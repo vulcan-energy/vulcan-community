@@ -10,6 +10,7 @@ import {
   threeXZToModelXY,
   modelSegmentToThreeYaw,
   PIXELS_PER_METER,
+  fitViewport,
 } from '../geometryTransform';
 
 describe('geometryTransform', () => {
@@ -87,5 +88,26 @@ describe('geometryTransform', () => {
 
     expect(canvasPoint.x).toBeCloseTo(threeX * PIXELS_PER_METER, 10);
     expect(canvasPoint.y).toBeCloseTo(threeZ * PIXELS_PER_METER, 10);
+  });
+});
+
+describe('fitViewport', () => {
+  const limits = { minScale: 0.5, maxScale: 9 };
+  it('frames the points, centred, with the margin free on the tighter axis', () => {
+    const stage = { width: 1000, height: 500 };
+    const view = fitViewport([{ x: 2, y: 1 }, { x: 12, y: 1 }, { x: 7, y: 6 }], stage, limits)!;
+    const canvasCenter = { x: 500, y: 250 };
+    const corner = (x: number, y: number) => modelToCanvas2D({ x, y }, { ...view, canvasCenter });
+    // 10 m wide and 5 m tall in 1000 x 500 px: both axes fit 800 x 400 px.
+    expect(corner(2, 1).x).toBeCloseTo(100);
+    expect(corner(12, 6).x).toBeCloseTo(900);
+    expect(corner(12, 6).y).toBeCloseTo(50);
+    expect(corner(2, 1).y).toBeCloseTo(450);
+  });
+
+  it('keeps the scale within the limits, and gives nothing with no points', () => {
+    expect(fitViewport([{ x: 3, y: 3 }], { width: 800, height: 600 }, limits)!.scale).toBe(9);
+    expect(fitViewport([{ x: 0, y: 0 }, { x: 1000, y: 0 }], { width: 800, height: 600 }, limits)!.scale).toBe(0.5);
+    expect(fitViewport([], { width: 800, height: 600 }, limits)).toBeNull();
   });
 });

@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { StateCreator } from 'zustand';
-import type { Floor } from '../../../geometry/types';
+import type { Element, Floor } from '../../../geometry/types';
+import { deletionSet } from '../../../lib/deletionSet';
 import { getElementCanvasFloorZValue } from '../../../lib/elementCanvasFloor';
+import { keepFacingWhereHostLost } from '../../../lib/parentOrientation';
 import {
   cascadeFloorStackChange,
   deriveZoneProperties,
-  getCumulativeBaseHeightsByFloorId,
   getStoreyHeight,
   storeyWallHeightPatches,
   heightlessStoreyWallPatches,
@@ -112,9 +113,8 @@ export const createFloorSlice: GeometryStoreSlice = (set, get) => ({
       const oldEff = withEffectiveStoreyHeights(state.floors, oldElements);
       const newEff = withEffectiveStoreyHeights(nextFloors, elements);
       const effectiveChanged = oldEff.some((f, i) => f.height !== newEff[i]?.height);
-      const oldBases = getCumulativeBaseHeightsByFloorId(state.floors, oldElements);
-      const newBases = getCumulativeBaseHeightsByFloorId(nextFloors, elements);
-      const baseChanged = state.floors.some((floor) => oldBases.get(floor.id) !== newBases.get(floor.id));
+      // A typed base, or one cleared back to the floor stack, moves the storey and those above it.
+      const baseChanged = 'baseHeight' in updates || 'baseHeightUserOverride' in updates;
       const deriveZones = (els: typeof elements) => (storeyHeightEdited
         ? state.zones.map((zone) => ({ ...zone, ...deriveZoneProperties(zone, els, nextFloors) }))
         : state.zones);
@@ -140,6 +140,11 @@ export const createFloorSlice: GeometryStoreSlice = (set, get) => ({
     }
   },
   removeFloor: (id: string) => {
+    // The floor's space labels go with it (a label on no floor names no room), and the room counts they gave.
+    const removedZ = get().floors.find((floor) => floor.id === id)?.zIndex;
+    for (const labelId of get().spaceLabelIds) {
+      if (removedZ !== undefined && get().spaceLabelsById[labelId]?.storey === removedZ) get().removeSpaceLabel(labelId);
+    }
     set((state) => {
       const floorToRemove = state.floors.find((floor) => floor.id === id);
       if (!floorToRemove) return state;
@@ -150,22 +155,23 @@ export const createFloorSlice: GeometryStoreSlice = (set, get) => ({
         ...floor,
         isRoofSpace: maxRemainingZ !== undefined && floor.zIndex === maxRemainingZ && floor.zIndex > 0,
       }));
-      const removedElementIds = new Set(
-        state.elementIds.filter((elementId) => {
-          const element = state.elementsById[elementId];
-          if (!element) return false;
-          const elementFloorZ = getElementCanvasFloorZValue(element, state.floors);
-          return elementFloorZ === floorToRemove.zIndex || element.floorId === floorToRemove.id;
-        }),
-      );
+      // A user delete: a bay, conservatory or dormer goes whole, with what it hosts, on any floor.
+      const { ids: deletedIds, updates } = deletionSet(state.elementsById, state.elementIds.filter((elementId) => {
+        const element = state.elementsById[elementId];
+        if (!element) return false;
+        const elementFloorZ = getElementCanvasFloorZValue(element, state.floors);
+        return elementFloorZ === floorToRemove.zIndex || element.floorId === floorToRemove.id;
+      }));
+      const removedElementIds = new Set(deletedIds);
       const removedElementNames = new Set(
         Array.from(removedElementIds)
           .map((elementId) => state.elementsById[elementId]?.name)
           .filter((name): name is string => typeof name === 'string' && name.trim().length > 0),
       );
-      const remainingElementsById = Object.fromEntries(
-        Object.entries(state.elementsById).filter(([elementId]) => !removedElementIds.has(elementId)),
-      );
+      const remainingElementsById: Record<string, Element> = {};
+      for (const [elementId, element] of Object.entries(state.elementsById)) {
+        if (!removedElementIds.has(elementId)) remainingElementsById[elementId] = updates[elementId] ? { ...element, ...updates[elementId] } as Element : element;
+      }
       const newElementIds = state.elementIds.filter((elementId) => !removedElementIds.has(elementId));
 
       for (const elementId of newElementIds) {
@@ -174,6 +180,8 @@ export const createFloorSlice: GeometryStoreSlice = (set, get) => ({
           remainingElementsById[elementId] = { ...element, parent_element: null };
         }
       }
+      // What a removed element hosted keeps the facing it had, as its own.
+      keepFacingWhereHostLost(state.elementsById, remainingElementsById, state.globalOrientationOffset, state);
 
       const remainingSelectedElementIds = state.selectedElementIds.filter((elementId) => !removedElementIds.has(elementId));
       const selectionRemoved =

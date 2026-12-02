@@ -7,7 +7,8 @@ import type { GeometryProductSlot } from '../../../geometry-editor-host/src/insp
 export const EVIDENCE_CODE = 'W_TARGET_EVIDENCE';
 
 export type BuildErrorItem = {
-  source: 'schema' | 'part_f_preflight' | 'fhs_preflight' | 'build';
+  /** `engine_preflight`: the target engine's own check of a model the converter passed (a host's live check). */
+  source: 'schema' | 'part_f_preflight' | 'fhs_preflight' | 'engine_preflight' | 'build';
   message: string;
   path?: string;
   code?: string;
@@ -16,6 +17,10 @@ export type BuildErrorItem = {
   technicalMessage?: string;
   schemaPath?: string;
   keyword?: string;
+  /** The model setting (a Metadata row) that resolves the error: a space heating's `E_PRODUCT_REQUIRED` names `Product_radiator` or `Product_ufh`. */
+  setting?: string;
+  /** The fields of which the model must state exactly one: HEM:EPC's error on an element that states neither its U-value nor its thermal resistance names both. */
+  alternatives?: string[];
   /** Non-blocking: shown as a warning, never counted against Save or run. */
   severity?: 'warning';
 };
@@ -32,10 +37,41 @@ export type TargetValidation = {
   ventilationZoneHeight?: number;
   /** The conversion's values for system fields, for pickers and placeholders (EPC). */
   systemDefaults?: TargetSystemDefaults;
+  /** Whether the target's conversion gives a cylinder primary pipework: stated, drawn or derived (EPC). */
+  primaryPipework?: boolean;
   /** The built form the conversion sends (an HEM:EPC `General.build_type`), worked out from the party walls. */
   builtForm?: string;
   /** An existing building's parts as the target's conversion found them (EPC), each with its elements' paths (`/Zone/<zone>/BuildingElement/<name>`). */
   buildingParts?: readonly BuildingPartElements[];
+  /** The elements the checked text was written from. An element whose object differs has changed since. */
+  elementsById?: Readonly<Record<string, unknown>>;
+};
+
+/**
+ * Whether an element has changed since the check: its messages, product slots and sizing describe
+ * an older version of it, so the inspector does not show them until the next check. A check that
+ * names no elements is current.
+ */
+export const changedSinceCheck = (check: TargetValidation | null | undefined, elementsById: Readonly<Record<string, unknown>>, id: string): boolean =>
+  !!check?.elementsById && check.elementsById[id] !== elementsById[id];
+
+/** The path of a check's message on the drawing as a whole ("The model has no wall lines", a storey outline). */
+export const DRAWING_ISSUE_PATH = '/Zone';
+
+/**
+ * Whether the drawing has changed since the check: an element added or removed, or one with new coordinates. The
+ * check's messages on the drawing as a whole then describe an older drawing. A check that names no elements is current.
+ */
+export const drawingChangedSinceCheck = (check: TargetValidation | null | undefined, elementsById: Readonly<Record<string, unknown>>): boolean => {
+  const checked = check?.elementsById;
+  if (!checked || checked === elementsById) return false;
+  const coordinates = (element: unknown) => (element as { coordinates?: unknown } | undefined)?.coordinates;
+  const ids = Object.keys(elementsById);
+  return ids.length !== Object.keys(checked).length || ids.some((id) => {
+    if (!(id in checked)) return true;
+    const [before, now] = [coordinates(checked[id]), coordinates(elementsById[id])];
+    return before !== now && JSON.stringify(before) !== JSON.stringify(now);
+  });
 };
 
 /** A building part the conversion found, and the elements it gives it. */

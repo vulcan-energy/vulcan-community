@@ -59,13 +59,13 @@ type PathMetadataKey = typeof PATH_METADATA_KEYS extends Set<infer Key>
   ? Key
   : never;
 
-export type GeometryDocumentResourceProjectionErrorCode =
+type GeometryDocumentResourceProjectionErrorCode =
   | 'invalid-metadata'
   | 'invalid-resource'
   | 'resource-conflict'
   | 'resource-read-failed';
 
-export type GeometryDocumentResourceProjectionErrorDetails = Readonly<{
+type GeometryDocumentResourceProjectionErrorDetails = Readonly<{
   metadataKey?: PathMetadataKey;
   path?: string;
   resourceId?: string;
@@ -104,7 +104,7 @@ export type GeometryDocumentVirtualResourceRegistration = Readonly<{
   bytes: Uint8Array;
 }>;
 
-export type GeometryDocumentEditorProjection = Readonly<{
+type GeometryDocumentEditorProjection = Readonly<{
   contents: GeometryDocumentContents;
   registrations: readonly GeometryDocumentVirtualResourceRegistration[];
 }>;

@@ -66,6 +66,15 @@ export function parseGeometryCsvLine(line: string): string[] {
   return fields;
 }
 
+/**
+ * Write one CSV field so parseGeometryCsvLine reads it back unchanged: quote a field that holds a
+ * quote, comma or carriage return, and double each quote inside it. A line feed is quoted too, but
+ * every reader splits the file into lines first, so a field must not hold one.
+ */
+export function formatGeometryCsvField(value: string): string {
+  return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
+
 export function isGeometryCsvSectionHeaderLine(
   fields: readonly string[],
 ): boolean {

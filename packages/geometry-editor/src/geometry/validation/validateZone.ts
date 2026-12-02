@@ -10,10 +10,17 @@ export type ZoneValidationContext = {
   elementsById?: Record<string, Element>;
   complianceValidationEnabled?: boolean;
   primaryFhsZoneId?: string;
-  /** False where the target takes thermal-bridge records only (see `simplifiedThermalBridgingOffered`). */
-  simplifiedThermalBridgingOffered?: boolean;
-  /** An existing building (construction bands): the converter reads only the zone's areas, not its height or volume. */
-  constructionBands?: boolean;
+  /**
+   * False where the target takes thermal-bridge records only (see `simplifiedThermalBridgingOffered`). Required, as is
+   * `constructionBands`: each caller states what its target reads, so a ticked zone's note never shows where the tick is
+   * not read.
+   */
+  simplifiedThermalBridgingOffered: boolean;
+  /**
+   * An existing building (construction bands): the converter reads only the zone's areas, not its
+   * height or volume, and takes thermal bridging from the age band, not from the zone's records.
+   */
+  constructionBands: boolean;
 };
 
 /** A numeric cell that held text on load blocks, as in the converter (E055 or a schema type error). */
@@ -28,7 +35,7 @@ export const nonNumericCellIssues = (
 
 const ZONE_FIELD_BY_COLUMN: Readonly<Record<string, string>> = { floor_area: 'floorArea' };
 
-export const validateZone = (zone: Zone, context: ZoneValidationContext = {}): ValidationResult => {
+export const validateZone = (zone: Zone, context: ZoneValidationContext): ValidationResult => {
   const issues: ValidationIssue[] = nonNumericCellIssues(zone.nonNumericCells, (column) => ZONE_FIELD_BY_COLUMN[column] ?? column);
   const warnings: ValidationIssue[] = [];
   const primaryFhsZoneId = context.primaryFhsZoneId;
@@ -61,26 +68,25 @@ export const validateZone = (zone: Zone, context: ZoneValidationContext = {}): V
     const hasRestOfDwellingArea =
       typeof restOfDwellingArea === 'number' && Number.isFinite(restOfDwellingArea);
 
+    // In the field's words (the zone's "Living" and "Rest of dwelling"), saying what to do (UI_Conventions §5).
     if (!hasLivingroomArea) {
-      issues.push(fhsIssue('FHS: livingroom_area is required on the first zone', 'livingroom_area'));
+      issues.push(fhsIssue('Enter the living area on the first zone.', 'livingroom_area'));
     }
     if (!hasRestOfDwellingArea) {
-      issues.push(
-        fhsIssue('FHS: restofdwelling_area is required on the first zone', 'restofdwelling_area'),
-      );
+      issues.push(fhsIssue('Enter the rest of dwelling area on the first zone.', 'restofdwelling_area'));
     }
     if (hasLivingroomArea && livingroomArea! < 0) {
-      issues.push(fhsIssue('FHS: livingroom_area cannot be negative', 'livingroom_area'));
+      issues.push(fhsIssue('Living area cannot be negative. Enter 0 or more.', 'livingroom_area'));
     }
     if (hasRestOfDwellingArea && restOfDwellingArea! < 0) {
-      issues.push(fhsIssue('FHS: restofdwelling_area cannot be negative', 'restofdwelling_area'));
+      issues.push(fhsIssue('Rest of dwelling area cannot be negative. Enter 0 or more.', 'restofdwelling_area'));
     }
     if (hasLivingroomArea && hasRestOfDwellingArea) {
       const splitTotal = livingroomArea! + restOfDwellingArea!;
       if (typeof zone.floorArea === 'number' && Number.isFinite(zone.floorArea) && Math.abs(splitTotal - zone.floorArea) > 0.005) {
         issues.push(
           fhsIssue(
-            `FHS: livingroom_area + restofdwelling_area (${splitTotal.toFixed(2)} m²) must equal floor area (${zone.floorArea.toFixed(2)} m²)`,
+            `Living and rest of dwelling add up to ${splitTotal.toFixed(2)} m², but the treated floor is ${zone.floorArea.toFixed(2)} m². Make them add up to it.`,
             'restofdwelling_area',
           ),
         );
@@ -133,39 +139,20 @@ export const validateZone = (zone: Zone, context: ZoneValidationContext = {}): V
     ? zoneHasDetailedThermalBridging(zone.id, context.elementsById)
     : false;
 
-  const offered = context.simplifiedThermalBridgingOffered !== false;
-  if (zone.simplifiedThermalBridging && !offered) {
-    issues.push(issue('This HEM version needs thermal-bridge records. Untick Simplified ψ and add thermal bridges', 'simplifiedThermalBridging'));
-  } else if (zone.simplifiedThermalBridging && hasDetailedThermalBridging) {
-    warnings.push(warn(
-      'Simplified ψ + detailed TB — simplified ψ wins',
-      'simplifiedThermalBridging'
-    ));
+  const offered = context.simplifiedThermalBridgingOffered;
+  // An existing building takes its thermal bridging from the age band: the zone's are not read.
+  const zoneBridgingRead = !context.constructionBands;
+  if (zoneBridgingRead && zone.simplifiedThermalBridging && !offered) {
+    issues.push(issue('This HEM version needs thermal bridges. Set Simplified thermal bridging to No, then click Add thermal bridges on the plan.', 'simplifiedThermalBridging'));
+  } else if (zoneBridgingRead && zone.simplifiedThermalBridging) {
+    // A new build (HEM:FHS, HEM:EPC) takes the total for early design; the HEM guidance for a new dwelling asks for
+    // a psi per junction. Never a blocker (method-note: new-build-simplified-thermal-bridging, epc-simplified-thermal-bridging).
+    const note = 'The HEM guidance asks for a psi for each junction of a new dwelling, not simplified thermal bridging';
+    warnings.push(warn(hasDetailedThermalBridging ? `${note}. It also replaces the zone's thermal bridges in the calculation.` : `${note}.`, 'simplifiedThermalBridging'));
   }
 
-  if (
-    !context.complianceValidationEnabled
-    && !zone.simplifiedThermalBridging
-    && !hasDetailedThermalBridging
-  ) {
-    warnings.push(warn(
-      offered
-        ? 'No thermal bridging — junction heat loss is 0; tick Simplified ψ or add thermal bridges'
-        : 'No thermal bridging — junction heat loss is 0; add thermal bridges',
-      'simplifiedThermalBridging'
-    ));
-  }
-
-  if (
-    context.complianceValidationEnabled
-    && !zone.simplifiedThermalBridging
-    && !hasDetailedThermalBridging
-  ) {
-    issues.push(fhsIssue(
-      offered ? 'FHS: Simplified ψ or TB elements required' : 'FHS: thermal bridge elements required',
-      'simplifiedThermalBridging'
-    ));
-  }
+  // A zone with no thermal bridges is the converter's E_ZONE_THERMAL_BRIDGING, which blocks the run on every
+  // target that reads the zone's bridges; the editor shows it from the live target preflight.
 
   return {
     hasIssues: issues.length > 0,

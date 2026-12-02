@@ -10,6 +10,7 @@
  * Intermediate-slab continuous **E6** lives in `proposeWallIntermediateContinuous.ts`.
  */
 
+import type { StackFloor } from '../../lib/elementCanvasFloor';
 import {
   elementBaseElevationMForTb,
   elementFloorZIndexForTb,
@@ -33,13 +34,14 @@ import {
   findLinkedGroundSlabForLineElement,
   nonBasementGroundSurfaceElevationM,
 } from '../../lib/suspendedFloorGeometry';
-import { isExternalLineWall } from './proposeExternalCorners';
+import { isHeatLossLineWall, type HeatLossLineWall } from './proposeExternalCorners';
 import {
   type FacadeOpeningTbProposal,
   SKIP_SILL_THERMAL_BRIDGE_BELOW_Z_M,
 } from './proposeFacadeOpenings';
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
 import { lineFaceRunsAtHeight } from '../../lib/profileLineFace';
+import { dist2XY, projectOnWallLine, zonesCompatible } from './proposeAdjacentWallJunction';
 
 const MIN_SEGMENT_M = 0.05;
 /** Opening foot must lie within this perpendicular distance (m) of the wall’s infinite line to subtract. */
@@ -61,7 +63,7 @@ export function adjacentConditionedHorizontalFloorPolygonEdgesXY(
   );
 }
 
-export function wallHasPositiveFabricExtent(w: BuildingElementOpaque): boolean {
+export function wallHasPositiveFabricExtent(w: HeatLossLineWall): boolean {
   const h = w.height;
   const ar = w.area;
   return (
@@ -74,7 +76,7 @@ export function wallHasPositiveFabricExtent(w: BuildingElementOpaque): boolean {
  * True when the wall is tied to a `BuildingElementGround` in the same zone by `parent_element` name,
  * or both wall endpoints lie within {@link GROUND_SLAB_PERIM_LINK_TOL_M} of that slab’s plan boundary.
  */
-export function wallLinkedToGroundSlabForContinuousE5(w: BuildingElementOpaque, elements: Element[]): boolean {
+export function wallLinkedToGroundSlabForContinuousE5(w: HeatLossLineWall, elements: Element[]): boolean {
   return linkedNonBasementGroundSlabForLineElement(w, elements) !== null;
 }
 
@@ -84,9 +86,9 @@ export function wallLinkedToGroundSlabForContinuousE5(w: BuildingElementOpaque, 
  * slab’s plan boundary. A `BuildingElementGround` is deliberately not an E6 host.
  */
 export function wallLinkedToIntermediateFloorSlabForContinuousE6(
-  w: BuildingElementOpaque,
+  w: HeatLossLineWall,
   elements: Element[],
-  floors: Floor[],
+  floors: StackFloor[],
 ): boolean {
   const floorZ = elementFloorZIndexForTb(w, floors);
 
@@ -101,41 +103,13 @@ export function wallLinkedToIntermediateFloorSlabForContinuousE6(
   return findLinkedAdjacentConditionedFloorForLineElement(w, conditionedFloors) !== null;
 }
 
-function opaqueWallBaseElevationM(w: BuildingElementOpaque): number {
+function opaqueWallBaseElevationM(w: HeatLossLineWall): number {
   const coords = w.coordinates;
   const z0 = typeof coords[0]?.z === 'number' && Number.isFinite(coords[0].z) ? coords[0].z : 0;
   const z1 = typeof coords[1]?.z === 'number' && Number.isFinite(coords[1].z) ? coords[1].z : 0;
-  const bh = w.base_height;
+  const bh = w.type === 'BuildingElementOpaque' ? w.base_height : w._base_height;
   if (typeof bh === 'number' && Number.isFinite(bh) && bh >= 0) return bh;
   return Math.min(z0, z1);
-}
-
-function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-/** Scalar projection of `p` onto the ray Wa→Wb, and perpendicular distance to the infinite line. */
-function projectOnWallLine(
-  Wa: { x: number; y: number },
-  Wb: { x: number; y: number },
-  p: { x: number; y: number },
-): { t: number; perp: number; wallLen: number } {
-  const vx = Wb.x - Wa.x;
-  const vy = Wb.y - Wa.y;
-  const wallLen = Math.hypot(vx, vy);
-  if (wallLen < 1e-9) {
-    return { t: 0, perp: Math.hypot(p.x - Wa.x, p.y - Wa.y), wallLen: 0 };
-  }
-  const ux = vx / wallLen;
-  const uy = vy / wallLen;
-  const t = (p.x - Wa.x) * ux + (p.y - Wa.y) * uy;
-  const perp = Math.abs(-uy * (p.x - Wa.x) + ux * (p.y - Wa.y));
-  return { t, perp, wallLen };
-}
-
-function zonesCompatible(a: string | undefined, b: string | undefined): boolean {
-  if (a !== undefined && b !== undefined && a !== b) return false;
-  return true;
 }
 
 function linkedNonBasementGroundSlabForLineElement(
@@ -151,7 +125,7 @@ function linkedNonBasementGroundSlabForLineElement(
 
 function groundContactElevationMForLinkedSlab(
   ground: BuildingElementGround,
-  floors?: Floor[],
+  floors?: StackFloor[],
 ): number {
   const linkedSurfaceM = nonBasementGroundSurfaceElevationM(ground);
   if (linkedSurfaceM !== null) return linkedSurfaceM;
@@ -164,11 +138,11 @@ function groundContactElevationMForLinkedSlab(
 
 /** Target elevation for the ground E5 junction: floor slab, or linked local ground surface when authored. */
 export function groundContactElevationTargetMForContinuousTb(
-  w: BuildingElementOpaque,
+  w: HeatLossLineWall,
   elements?: Element[],
-  floors?: Floor[],
+  floors?: StackFloor[],
 ): number | null {
-  if (!isExternalLineWall(w)) return null;
+  if (!isHeatLossLineWall(w)) return null;
   const linkedGround = elements ? linkedNonBasementGroundSlabForLineElement(w, elements) : null;
   if (linkedGround) return groundContactElevationMForLinkedSlab(linkedGround, floors);
   if (floors && floors.length > 0) {
@@ -185,8 +159,8 @@ export function groundContactElevationTargetMForContinuousTb(
 }
 
 export function isGroundContactExternalWallForContinuousTb(
-  w: BuildingElementOpaque,
-  floors?: Floor[],
+  w: HeatLossLineWall,
+  floors?: StackFloor[],
   elements?: Element[],
 ): boolean {
   const targetM = groundContactElevationTargetMForContinuousTb(w, elements, floors);
@@ -233,12 +207,12 @@ export function gapIntervalsAlongWall(wallLen: number, covered: [number, number]
 
 /**
  * Project an opening foot segment onto a wall; used to subtract spans for both ground (E5) and
- * intermediate-slab (E6) continuous runs.
+ * intermediate-slab (E6) continuous runs. E6 also subtracts a lintel at the slab this way.
  */
 export function footIntervalOnWallForRole(
-  wall: BuildingElementOpaque,
+  wall: HeatLossLineWall,
   foot: FacadeOpeningTbProposal,
-  footRole: 'wall_ground_foot' | 'wall_intermediate_floor_foot',
+  footRole: 'wall_ground_foot' | 'wall_intermediate_floor_foot' | 'lintel',
 ): [number, number] | null {
   if (foot.edgeRole !== footRole) return null;
   if (!zonesCompatible(wall.zoneId, foot.zoneId)) return null;
@@ -280,17 +254,17 @@ export function footIntervalOnWallForRole(
 export function proposeWallGroundContinuous(
   elements: Element[],
   openingProposals: FacadeOpeningTbProposal[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
 ): FacadeOpeningTbProposal[] {
-  // Bake wall-derived storey heights + user overrides into `floors` once; internal helpers and
+  // Bake wall-derived storey heights + user overrides into `rawFloors` once; internal helpers and
   // re-exported geometry3dMapper functions then see effective slab elevations for free.
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const feet = openingProposals.filter((p) => p.edgeRole === 'wall_ground_foot');
   const out: FacadeOpeningTbProposal[] = [];
 
   for (const el of elements) {
-    if (el.type !== 'BuildingElementOpaque') continue;
-    const w = el as BuildingElementOpaque;
+    if (!isHeatLossLineWall(el)) continue;
+    const w = el;
     if (!isGroundContactExternalWallForContinuousTb(w, floors, elements)) continue;
     if (!wallHasPositiveFabricExtent(w)) continue;
     if (!wallLinkedToGroundSlabForContinuousE5(w, elements)) continue;
@@ -352,7 +326,7 @@ export function proposeWallGroundContinuous(
  */
 export function isGroundContactPartyWallForP1Tb(
   pw: BuildingElementPartyWall,
-  floors: Floor[],
+  floors: StackFloor[],
   elements: Element[],
 ): boolean {
   const linkedGround = linkedNonBasementGroundSlabForLineElement(pw, elements);
@@ -378,7 +352,7 @@ export function partyWallLinkedToGroundSlabForP1(pw: BuildingElementPartyWall, e
 export function partyWallGroundFamilyClaimsElevation(
   pw: BuildingElementPartyWall,
   elements: Element[],
-  floors: Floor[],
+  floors: StackFloor[],
   elevationM: number,
 ): boolean {
   const linkedGround = linkedNonBasementGroundSlabForLineElement(pw, elements);

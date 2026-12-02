@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { withEffectiveStoreyHeights } from '../zoneDerivation';
+import type { StackFloor } from '../elementCanvasFloor';
 import { describe, expect, it, vi } from 'vitest';
-import type { Element, Floor } from '../../geometry/types';
+import type { Element } from '../../geometry/types';
 import { createGeometryStore } from '../../stores/geometryStore';
 import { getServiceLineLengthFromCoordinates as lengthOf } from '../serviceLineDrawModes';
 import { getHoverHintText } from '../drawModeTooltipPill';
@@ -19,7 +21,6 @@ import {
   planConnectedDrag,
   resolveOpeningSegmentParentFromCache,
   doorHostTypes,
-  lineDrawPresetProps,
   resolveDrawSnapPoint,
   getExactSnappedVertices,
   getWallSupportedSnappedVertices,
@@ -650,7 +651,7 @@ describe('getExactSnappedVertices', () => {
     const effectiveFloors = [
       { id: 'f0', name: '0', zIndex: 0, height: 2.5, isRoofSpace: false },
       { id: 'f1', name: '1', zIndex: 1, height: 2.5, isRoofSpace: false },
-    ] as Floor[];
+    ] as StackFloor[];
     const unit = { id: 'unit', name: 'MV', type: 'MechanicalVentilation', floorId: 'f1', coordinates: [{ x: 0, y: 0, z: 1 }] } as unknown as Element;
     const duct = (id: string, z: number) => ({ id, name: id, type: 'MechanicalVentilationDuctwork', parent_element: 'MV',
       coordinates: [{ x: 0, y: 0, z }, { x: 2, y: 0, z }] }) as unknown as Element;
@@ -666,7 +667,7 @@ describe('getExactSnappedVertices', () => {
   });
 
   it('welds, snap-dots and Alt-carries a primary pipe end on paired upper-storey plant in metres, never a combi', () => {
-    const effectiveFloors = [0, 1].map((zIndex) => ({ id: `f${zIndex}`, name: String(zIndex), zIndex, height: 2.5, isRoofSpace: false })) as Floor[];
+    const effectiveFloors = [0, 1].map((zIndex) => ({ id: `f${zIndex}`, name: String(zIndex), zIndex, height: 2.5, isRoofSpace: false })) as StackFloor[];
     const tank = (id: string, type: string, x: number) => ({ id, name: id, type: 'System', subcategory: 'HotWaterSource', floorId: 'f1',
       coordinates: [{ x, y: 0, z: 1 }], extra_json: { HotWaterSource: { hw: { type, HeatSource: { hp: { type: 'HeatSourceWet', name: 'hp' } } } } } }) as unknown as Element;
     const heatPump = { id: 'hp', name: 'hp', type: 'System', subcategory: 'HeatSourceWet', floorId: 'f0', coordinates: [{ x: 9, y: 9, z: 0 }],
@@ -994,7 +995,7 @@ describe('connected drag (Alt)', () => {
       ] as never);
       vi.runAllTimers();
       const state = store.getState();
-      const neighbours = findConnectedDragNeighbours(state.elementsById[unitId!]!, state.elementsById, 2, state.floors);
+      const neighbours = findConnectedDragNeighbours(state.elementsById[unitId!]!, state.elementsById, 2, withEffectiveStoreyHeights(state.floors, Object.values(state.elementsById)));
       expect(neighbours).toEqual([{ elementId: ductId, vertexIndex: 0 }]);
       state.commitConnectedPointDrag(unitId!, [{ x: 0, y: 1, z: 1 }], neighbours);
       vi.runAllTimers();
@@ -1287,21 +1288,5 @@ describe('vertex coincidence over many elements', () => {
           elements.filter((other) => other.id !== element.id && other.coordinates!.some((q) => pointsConnected(element, coord, other, q))));
       }
     }
-  });
-});
-
-describe('lineDrawPresetProps', () => {
-  const wallPreset = {
-    height: 2.4,
-    u_value: 0.18,
-    extra_json: { areal_heat_capacity: 'Medium', _element_preset: 'cavity_wall' },
-  };
-
-  it('gives a door none of the wall preset picked for External surface', () => {
-    expect(lineDrawPresetProps('door', wallPreset)).toEqual({});
-  });
-
-  it('keeps the preset for a drawn wall', () => {
-    expect(lineDrawPresetProps('line', wallPreset)).toBe(wallPreset);
   });
 });

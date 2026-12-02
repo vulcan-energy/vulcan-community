@@ -44,7 +44,7 @@ export function isNonEmptyEnumLike(resolved: JsonRecord): boolean {
 }
 
 /** A BARE null-typed schema: exactly `{type: 'null'}`, nothing else. */
-function isBareNullSchema(value: unknown): boolean {
+export function isBareNullSchema(value: unknown): boolean {
   return isRecord(value) && value.type === 'null' && Object.keys(value).length === 1;
 }
 

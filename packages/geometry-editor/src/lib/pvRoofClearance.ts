@@ -5,6 +5,7 @@ import type { BuildingElementOpaque, Element, OnSiteGeneration } from '../geomet
 import { inwardNormal2DForSlopedRoof } from './roofTopElevationAtPlanM';
 import { isOrientationPitchAxis, slopedPolygonPlaneBasis } from './slopePitchAxis';
 
+import { pitchFacing } from '../geometry/constants';
 type Pt2 = { x: number; y: number };
 
 export const PV_PARTY_WALL_CLEARANCE_GUIDANCE_M = 0.75;
@@ -54,7 +55,7 @@ function buildRoofSurfaceTransform(
     typeof pitch !== 'number' ||
     !Number.isFinite(pitch) ||
     pitch <= 0 ||
-    pitch >= 90
+    pitchFacing(pitch) !== 'up'
   ) {
     return {
       kind: 'plan',
@@ -331,4 +332,19 @@ export function computePvRoofClearanceGuidance(
       : [...guidance.items].sort((a, b) => primaryRank(a) - primaryRank(b) || a.distanceM - b.distanceM)[0]!;
 
   return guidance;
+}
+
+/**
+ * The clearance items to draw: the nearest one below guidance for each feature (the party wall is
+ * often several elements, one per storey, and each would draw the same chip), else the primary.
+ */
+export function pvClearanceItemsToShow(guidance: PvClearanceGuidance): PvClearanceItem[] {
+  const below = guidance.items.filter((item) => item.status === 'below-guidance');
+  if (below.length === 0) return guidance.primary ? [guidance.primary] : [];
+  const nearest = new Map<PvClearanceFeature, PvClearanceItem>();
+  for (const item of below) {
+    const best = nearest.get(item.feature);
+    if (!best || item.distanceM < best.distanceM) nearest.set(item.feature, item);
+  }
+  return [...nearest.values()];
 }

@@ -15,6 +15,7 @@
 
 import React from 'react';
 import { validateValueAgainstPropertyNode } from '../lib/schemaCache';
+import { moreHint } from '../lib/fieldSource';
 import { ResetFieldButton } from './ResetFieldButton';
 import { dereferenceSchemaNodeInRoot } from '../lib/subschemaCache';
 import {
@@ -37,6 +38,7 @@ import {
   segmentsFromLayoutScope,
   setAtPath,
 } from '../lib/jsonTypes';
+import { blocksField, childPointer, type TargetBlocked } from '../lib/buildErrorDisplay';
 import { resolveFieldLabelContent, startCaseKey } from '../lib/schemaDescriptionOverrides';
 import { isNonEmptyEnumLike, schemaTypeList, unwrapNullableSchema } from '../lib/schemaShape';
 import type { AdvancedFieldsLayoutNode } from '../lib/systemAdvancedUischema';
@@ -73,8 +75,11 @@ export type DirectAdvancedFieldsProps = {
   onDataChange: (next: Record<string, unknown>) => void;
   /** Shown after the fields and before the "More" group (`config.collapsedEngineFields`). */
   beforeMore?: React.ReactNode;
+  /** Controls shown just above or below a field, wherever that field shows (a pipe size above its diameters). Flat fields only. */
+  fieldExtras?: Readonly<Record<string, { before?: React.ReactNode; after?: React.ReactNode }>>;
   /** Host fields shown last inside the "More" group, named in its hint; `stated` opens it. */
-  hostMore?: { fields: React.ReactNode; stated: boolean; labels: readonly string[]; keys?: readonly string[] };
+  /** `reveal`: the keys of its fields that need a value now, which open More (as `emptyRequiredInMore` does). */
+  hostMore?: { fields: React.ReactNode; stated: boolean; labels: readonly string[]; keys?: readonly string[]; reveal?: string };
   /** A field the user was sent to (an error link); "More" opens when it holds it. */
   focusFieldKey?: string | null;
   focusFieldVersion?: number;
@@ -109,8 +114,7 @@ type DirectControlProps = React.ComponentProps<typeof TextControl>;
  * StandardDropdown component either way, but with validation-error forwarding and
  * helper text dropped, since only EnumControl forwards those.
  *
- * R4.3b (this slice, tracked in the parent repo's
- * docs/development/Community_Repo_Refactor_Plan.md, R4 section; Baz-approved, every
+ * R4.3b (this slice, tracked in the parent repo's Community refactor plan, R4 section; Baz-approved, every
  * visual delta screenshot-reviewed before merge): the strict-preservation constraint
  * above is DELIBERATELY LIFTED for exactly this function. Enum-like now wins outright,
  * ahead of type — this is the "written-table correction" the R4.3 docstring used to
@@ -479,17 +483,6 @@ const WINDOW_PART_TABLE_COPY = {
   addLabel: 'Add openable part',
 };
 
-const TANK_CONTROL_TABLE_COPY = {
-  hint: 'Each row is the thermostat of one heat source in the tank.',
-  invalid: 'Tank controls must be a list of controls. Correct the saved data before editing them.',
-  caption: 'tank controls',
-  rowHeader: 'Control',
-  rowLabel: 'Control',
-  removeLabel: 'tank control',
-  empty: '',
-  addLabel: 'Add tank control',
-};
-
 function SystemPerformanceTable({ args, copy = TEST_POINT_TABLE_COPY, issues }: {
   args: Parameters<typeof renderControlForProperty>[0];
   copy?: typeof TEST_POINT_TABLE_COPY;
@@ -504,10 +497,6 @@ function SystemPerformanceTable({ args, copy = TEST_POINT_TABLE_COPY, issues }: 
   const rowKeys = React.useMemo(() => Array.from({ length: rowCount }, () => crypto.randomUUID()), [rowCount]);
   const baseline = getAtPath(readRecord(config.systemSampleBaselineExtraJson), segments);
   const changed = JSON.stringify(value) !== JSON.stringify(baseline);
-  // A simple cylinder has no tank controls: show one add button, not an empty table.
-  if (copy === TANK_CONTROL_TABLE_COPY && !rows.length && value == null) {
-    return <button type="button" className="btn btn-nav btn-small" onClick={() => applyChange(segments, [{}])}>{copy.addLabel}</button>;
-  }
   return <GroupAccordion label={label} count={rows.length} openInitially={rows.length <= 3}>
     <p className="field-source-note" style={{ marginTop: 0 }}>{copy.hint}</p>
     {config.systemSampleMode === true && changed && Array.isArray(baseline) && <div style={{ marginBottom: 8 }}>
@@ -612,7 +601,7 @@ function BandsOrNumberControl(props: DirectControlProps & { shape: { bands: unkn
   const isNumber = !fromLayers && (numberChosen || typeof number === 'number');
   const { description, title } = schema as { description?: unknown; title?: unknown };
   const layersLabel = () => {
-    const kJ = `${Math.round((number as number) / 1000)} kJ/m²K`;
+    const kJ = `${Math.round((number as number) / 1000)} kJ/m²·K`;
     const band = config.arealHeatCapacityClasses && arealHeatCapacityBandFromJPerM2K(number as number, config.arealHeatCapacityClasses);
     return band ? `${band} · ${kJ}` : kJ;
   };
@@ -681,13 +670,16 @@ function renderControlForProperty(args: {
   applyChanges: (changes: readonly (readonly [string[], unknown])[]) => void;
 }): React.ReactElement {
   const { segments, resolved, value, label, scope, schema, config, elementType, replicateRequiredError, applyChange } = args;
-  // An unstated field whose default the run applies is not "required": the default shows as its placeholder.
-  // Under a product rule the conversion picks the product or names the one to pick, so the form does not ask for it.
-  const defaults = config as { derivedDefaults?: Record<string, unknown>; defaultProducts?: Record<string, unknown>; productRule?: boolean };
-  const pointer = `/${segments.map((part) => part.replace(/~/g, '~0').replace(/\//g, '~1')).join('/')}`;
+  // A live target check names the fields the run needs (`targetBlocked`): only those are required, and a
+  // value it fills shows as the placeholder. Without one, an unstated field whose default the run applies is
+  // not "required", and under a product rule the conversion picks the product or names the one to pick.
+  const defaults = config as { derivedDefaults?: Record<string, unknown>; defaultProducts?: Record<string, unknown>; productRule?: boolean; targetBlocked?: TargetBlocked };
+  const pointer = segments.reduce<string>(childPointer, '');
   const defaultApplies = defaults.derivedDefaults?.[segments[segments.length - 1] ?? ''] !== undefined || defaults.defaultProducts?.[pointer] !== undefined
     || (!!defaults.productRule && segments[segments.length - 1] === 'product_id');
-  const required = args.required && !(defaultApplies && (value == null || value === ''));
+  // Until the check has checked the element as it now is (`pending`), the schema's list stands in.
+  const required = defaults.targetBlocked instanceof Set ? blocksField(defaults.targetBlocked, pointer)
+    : args.required && !(defaultApplies && (value == null || value === ''));
 
   const path = segments.join('.');
   const leafKey = segments[segments.length - 1] ?? path;
@@ -804,9 +796,6 @@ function renderControlForProperty(args: {
   if (elementType === 'System' && leafKey === 'test_data_EN14825' && isRecord(resolved.items)) {
     return <SystemPerformanceTable key={path} args={args} />;
   }
-  if (elementType === 'System' && leafKey === 'tank_controls' && isRecord(resolved.items)) {
-    return <SystemPerformanceTable key={path} args={args} copy={TANK_CONTROL_TABLE_COPY} />;
-  }
 
   // A plant whose schema is a union the editor has no form for (HEM:EPC's product-shaped plants):
   // no text box over an object; the inputs are kept as saved, and a mismatch reads in words.
@@ -881,7 +870,6 @@ function renderControlForProperty(args: {
 const NO_ENGINE_FIELDS: ReadonlySet<string> = new Set();
 const isStated = (value: unknown) => value !== undefined && value !== null && value !== '';
 /** "heat capacity, mass distribution and 3 more": what "More" holds, in a few words. */
-const moreHint = (labels: readonly string[]) => (labels.length > 4 ? `${labels.slice(0, 3).join(', ')} and ${labels.length - 3} more` : labels.join(', '));
 
 export function DirectAdvancedFields({
   schema,
@@ -890,6 +878,7 @@ export function DirectAdvancedFields({
   layout,
   onDataChange,
   beforeMore,
+  fieldExtras,
   hostMore,
   focusFieldKey,
   focusFieldVersion,
@@ -975,6 +964,8 @@ export function DirectAdvancedFields({
     // A field under "More" renders there, after the others, in the same order; a required one stays in
     // view. With `collapsedStatedRequired` (a cylinder, whose heaters state their settings when added)
     // it stays under More too, which opens while one of them is empty: a field never moves as it is typed in.
+    // Placement reads the schema, so a field never moves as it is typed in: whether the run needs it is
+    // `renderControlForProperty`'s (a live target check's, where there is one).
     const required = parentRequired.includes(leafKey);
     if (collectingMore && engineKeys.has(leafKey) && (!required || collapseStatedRequired)) {
       moreNodes.push(node);
@@ -990,7 +981,7 @@ export function DirectAdvancedFields({
       schema,
       config,
       elementType,
-      required: parentRequired.includes(leafKey),
+      required,
       replicateRequiredError: true,
       applyChange,
       applyChanges,
@@ -1018,8 +1009,8 @@ export function DirectAdvancedFields({
   // Flat fields: the caller picks only fields with a default (an existing building's construction values, a colour's coefficient).
   const inMore = (key: string) => engineKeys.has(key);
   const engineEntries = flatEntries.filter(({ key }) => inMore(key));
-  const renderFlatEntry = ({ key, resolved }: { key: string; resolved: Record<string, unknown> }) =>
-    renderControlForProperty({
+  const renderFlatEntry = ({ key, resolved }: { key: string; resolved: Record<string, unknown> }) => {
+    const control = renderControlForProperty({
       // R4.3b: flat mode's segments are always a single-element array.
       segments: [key],
       resolved,
@@ -1034,6 +1025,9 @@ export function DirectAdvancedFields({
       applyChange,
       applyChanges,
     });
+    const extras = fieldExtras?.[key];
+    return extras ? <React.Fragment key={key}>{extras.before}{control}{extras.after}</React.Fragment> : control;
+  };
 
   const laidOut = layout ? renderLayoutNode(layout, 'root') : null;
   collectingMore = false;
@@ -1047,7 +1041,7 @@ export function DirectAdvancedFields({
   });
   // "More" opens for a field the user was sent to (an error link), and stays open while it is the one asked for.
   const moreReveal = focusFieldKey && (moreKeys.includes(focusFieldKey) || hostMore?.keys?.includes(focusFieldKey)) ? `${focusFieldKey}:${focusFieldVersion ?? 0}`
-    : emptyRequiredInMore.join(' ');
+    : [...emptyRequiredInMore, ...(hostMore?.reveal ? [hostMore.reveal] : [])].join(' ');
   const moreStated = layout
     ? !collapseStatedRequired && moreNodes.some((node) => isStated(getAtPath(data, segmentsFromLayoutScope(node.scope ?? ''))))
     : engineEntries.some(({ key }) => isStated(data[key]));
@@ -1068,8 +1062,7 @@ export function DirectAdvancedFields({
 
 /**
  * The explicit uischema-spec tree `DirectSpecFields` interprets, structurally
- * matching what `web/src/components/SimplifiedFabricEditor.tsx`'s `ui` memo and
- * `web/src/lib/jsonFormsPresentUi.ts` (parent repo, read-only) build by hand and used
+ * matching what the host app's simplified fabric editor and JsonForms presentation build by hand and used
  * to mount as a raw JsonForms `uischema` prop. Unknown `options` keys are ignored —
  * see `DirectSpecFields`'s own docstring for the one that matters (`helperText`).
  */

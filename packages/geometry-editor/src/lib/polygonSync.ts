@@ -10,8 +10,6 @@ import { deriveSlopedElementDimensions } from './slopedElementDimensions';
 import { derivePvDimensionsFromCoords } from './pvPanelFootprint';
 import { ensureCounterClockwisePolygon } from './polygonWinding';
 
-const HEM_UNHEATED_PITCHED_ROOF_MAX_PITCH_DEG = 60;
-
 const elementRecord = (element: Element): Record<string, unknown> =>
   element as unknown as Record<string, unknown>;
 
@@ -61,8 +59,9 @@ export function isAdjacentConditionedInternalFloorDoubled(
 }
 
 /**
- * Sync polygon-capable element properties based on coordinates
- * For polygon shapes (3+ coords), calculates area and derives width/height
+ * Sync polygon-capable element properties based on coordinates. For a fabric element (3+ coords)
+ * it derives width and height; its stored area is getDrawnStoredArea's (elementArea.ts), which the
+ * store sets. Any other polygon stores its plan area.
  */
 export function syncPolygonElement(
   element: Element,
@@ -78,7 +77,7 @@ export function syncPolygonElement(
   const baseArea = calculatePolygonArea(element.coordinates);
 
   // Adjacent/party fabric with 3+ vertices but zero XY footprint (vertical wall quads): do not overwrite
-  // stored width/height/area/pitch from CSV — shoelace area is 0 in plan but the face is still valid.
+  // stored width/height/pitch from CSV — shoelace area is 0 in plan but the face is still valid.
   const adjacentFabricTypes: Element['type'][] = [
     'BuildingElementAdjacentConditionedSpace',
     'BuildingElementAdjacentUnconditionedSpace_Simple',
@@ -88,9 +87,9 @@ export function syncPolygonElement(
     return updates;
   }
 
+  const fabricTypes: Element['type'][] = [...adjacentFabricTypes, 'BuildingElementOpaque', 'BuildingElementTransparent'];
+  if (!fabricTypes.includes(element.type)) updates.area = roundToTwoDecimals(baseArea);
   const area = isAdjacentConditionedInternalFloorDoubled(element) ? baseArea * 2 : baseArea;
-  const roundedArea = roundToTwoDecimals(area);
-  updates.area = roundedArea;
 
   // For polygon-capable types, derive width/height from area
   const polygonCapableTypes = [
@@ -103,17 +102,6 @@ export function syncPolygonElement(
   if (polygonCapableTypes.includes(element.type)) {
     const slopedDimensions = deriveSlopedElementDimensions(element, globalOrientationOffset);
     if (slopedDimensions) {
-      const usePlanArea =
-        element.type === 'BuildingElementOpaque' &&
-        (element as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof === true &&
-        typeof (element as { pitch?: unknown }).pitch === 'number' &&
-        (element as { pitch: number }).pitch < HEM_UNHEATED_PITCHED_ROOF_MAX_PITCH_DEG;
-      if (!usePlanArea) {
-        updates.area = element.type === 'BuildingElementAdjacentConditionedSpace' &&
-          !isVulcanUiPartyFloorElement(element)
-          ? roundToTwoDecimals(slopedDimensions.area * 2)
-          : slopedDimensions.area;
-      }
       if ((element as { _widthUserOverride?: boolean })._widthUserOverride !== true) {
         updates.width = slopedDimensions.width;
       }
@@ -143,16 +131,10 @@ export function syncPolygonElement(
   }
 
   // OnSiteGeneration: actual PV array dimensions from the sloped footprint.
-  // First edge is the lowest edge / width; polygon plan depth is corrected by pitch for height.
+  // The width runs along the slope's contour; polygon plan depth is corrected by pitch for height.
   if (element.type === 'OnSiteGeneration') {
     const pitch = getElementNumber(element, 'pitch') || 0;
     const coords = element.coordinates;
-
-    const pvDimensions = derivePvDimensionsFromCoords(coords, pitch);
-    if (pvDimensions) {
-      updates.width = roundToTwoDecimals(pvDimensions.width);
-      updates.height = roundToTwoDecimals(pvDimensions.height);
-    }
 
     // Area from polygon (already calculated above)
     // Set default pitch for horizontal polygons (0 = external face up)
@@ -172,12 +154,25 @@ export function syncPolygonElement(
         B.y,
         globalOrientationOffset,
       );
-      updates.orientation360 = roundToTwoDecimals(orientation360 ?? 0);
+      // A first edge with no direction gives no bearing: the element shows it is required.
+      if (orientation360 !== null) updates.orientation360 = roundToTwoDecimals(orientation360);
     } else if (
       isElementFieldUnset(element, 'orientation360')
     ) {
       // Flat or missing orientation: use neutral orientation
       updates.orientation360 = 0;
+    }
+
+    // The width runs along the contour of the bearing just set (see derivePvDimensionsFromCoords).
+    const bearing = (updates.orientation360 as number | undefined) ?? getElementNumber(element, 'orientation360');
+    const pvDimensions = derivePvDimensionsFromCoords(
+      coords,
+      pitch,
+      typeof bearing === 'number' ? bearing + globalOrientationOffset : undefined,
+    );
+    if (pvDimensions) {
+      updates.width = roundToTwoDecimals(pvDimensions.width);
+      updates.height = roundToTwoDecimals(pvDimensions.height);
     }
   }
 

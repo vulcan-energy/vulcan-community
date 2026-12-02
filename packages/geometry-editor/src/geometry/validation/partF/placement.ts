@@ -14,6 +14,7 @@ import {
   spaceLabelPlanAreaM2,
 } from '../../../lib/spaceLabelDerivation';
 import { pointInPolygon } from '../../../lib/spaceInference';
+import { calculateDerivedWindowMidHeight } from '../../../lib/zoneDerivation';
 import type { BatchPlan } from '../types';
 import type { PartFFinding } from './rules';
 import {
@@ -48,7 +49,7 @@ function windowPlanMidpoint(window: BuildingElementTransparent): { x: number; y:
 
 /**
  * Best-available mid-height for a vent parented to this window. Prefer the canonical
- * `mid_height` field, then derive from `base_height` + half-height, then the centroid z,
+ * `mid_height` field, then the derived one (calculateDerivedWindowMidHeight), then the centroid z,
  * and finally a 1.5 m fallback so the resulting vent never trips the per-element
  * `mid_height_air_flow_path === 0` validator.
  */
@@ -56,7 +57,8 @@ function windowMidHeight(window: BuildingElementTransparent): number {
   if (typeof window.mid_height === 'number' && window.mid_height > 0) return window.mid_height;
   const base = typeof window.base_height === 'number' ? window.base_height : 0;
   const h = typeof window.height === 'number' ? window.height : 0;
-  if (base + h / 2 > 0) return base + h / 2;
+  const derived = h > 0 ? calculateDerivedWindowMidHeight(base, h, 'whole', undefined, window.pitch) : base;
+  if (derived > 0) return derived;
   const centroidZ = windowPlanMidpoint(window).z;
   if (centroidZ > 0) return centroidZ;
   return FALLBACK_MID_HEIGHT_M;

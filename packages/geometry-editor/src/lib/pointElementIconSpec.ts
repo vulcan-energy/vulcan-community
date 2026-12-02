@@ -108,6 +108,7 @@ const SYSTEM_PRESET_ICONS: Record<string, IconNode> = {
   gas_boiler: Flame,
   hp: ThermometerSnowflake,
   hp_large: ThermometerSnowflake,
+  // Saved rows still name hp_upsized and cylinder, which left the shipped library.
   hp_upsized: ThermometerSnowflake,
   a2a_heat_pump: ThermometerSnowflake,
   exhaust_air_mev_heat_pump: ThermometerSnowflake,

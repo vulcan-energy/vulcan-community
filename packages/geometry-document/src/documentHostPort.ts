@@ -50,6 +50,8 @@ export type GeometryDocumentHostNewRequest = Readonly<{
   dirtyDecision?: GeometryDocumentDirtyDecision;
   /** A host-defined starting point for an empty document (the Files menu's `newDocumentStarts` id). */
   start?: string;
+  /** The host's answers that go with the start (a postcode), applied as part of the empty document. */
+  startValues?: Readonly<Record<string, string>>;
 }>;
 
 export type GeometryDocumentHostOpenRequest = Readonly<{
@@ -175,13 +177,23 @@ function captureNewRequest(value: unknown): GeometryDocumentHostNewRequest {
   if (start !== undefined && typeof start !== 'string') {
     throw new TypeError('Geometry document new start must be a string');
   }
+  const startValues = captureStartValues(candidate.startValues);
   return Object.freeze({
     ...(contents === undefined
       ? {}
       : { contents: captureGeometryDocumentContents(contents) }),
     ...(dirtyDecision === undefined ? {} : { dirtyDecision }),
     ...(start === undefined ? {} : { start }),
+    ...(startValues === undefined ? {} : { startValues }),
   });
+}
+
+function captureStartValues(value: unknown): Readonly<Record<string, string>> | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null) throw new TypeError('Geometry document new start values must be an object');
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.some(([, entry]) => typeof entry !== 'string')) throw new TypeError('Geometry document new start values must be text');
+  return Object.freeze(Object.fromEntries(entries) as Record<string, string>);
 }
 
 function captureOpenRequest(value: unknown): GeometryDocumentHostOpenRequest {

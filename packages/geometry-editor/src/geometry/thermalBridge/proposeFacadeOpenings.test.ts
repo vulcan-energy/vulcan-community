@@ -761,7 +761,7 @@ function makeTb(overrides: Partial<ThermalBridgeLinear> & Pick<ThermalBridgeLine
 }
 
 describe('annotateProposalsWithDedupe', () => {
-  it('marks duplicate when existing TB matches code and midpoint', () => {
+  it('marks duplicate when an existing TB of the code covers the line', () => {
     const w = makeWindow({ id: 'win-a', name: 'W1' });
     const proposals = proposeFacadeOpeningThermalBridges([w]);
     const sill = proposals.find((p) => p.edgeRole === 'sill')!;
@@ -806,7 +806,7 @@ describe('annotateProposalsWithDedupe', () => {
     expect(lintelAnn.matchedExistingId).toBe('tb-lintel-e2');
   });
 
-  it('does not match when midpoint is beyond tolerance', () => {
+  it('does not match when the row covers too little of the line', () => {
     const w = makeWindow({ id: 'win-a', name: 'W1' });
     const proposals = proposeFacadeOpeningThermalBridges([w]);
     const sill = proposals.find((p) => p.edgeRole === 'sill')!;
@@ -823,7 +823,7 @@ describe('annotateProposalsWithDedupe', () => {
     expect(sillAnn.status).toBe('new');
   });
 
-  it('matches when midpoint within default tolerance', () => {
+  it('matches when the row covers the line within the length tolerance', () => {
     const w = makeWindow({ id: 'win-a', name: 'W1' });
     const proposals = proposeFacadeOpeningThermalBridges([w]);
     const sill = proposals.find((p) => p.edgeRole === 'sill')!;
@@ -841,7 +841,7 @@ describe('annotateProposalsWithDedupe', () => {
     expect(sillAnn.matchedExistingId).toBe('tb-near');
   });
 
-  it('marks duplicate for wall_ground_foot when existing TB matches E5 and midpoint', () => {
+  it('marks duplicate for wall_ground_foot when an existing E5 row covers it', () => {
     const w = makeWindow({
       id: 'ground-win',
       name: 'Door',
@@ -890,25 +890,16 @@ describe('annotateProposalsWithDedupe', () => {
     expect(sillAnn.status).toBe('new');
   });
 
-  it('respects custom tolerance', () => {
+  it('a short row at the midpoint does not hide the sill, and a row beside the sill covers none of it', () => {
     const w = makeWindow({ id: 'win-a', name: 'W1' });
     const proposals = proposeFacadeOpeningThermalBridges([w]);
     const sill = proposals.find((p) => p.edgeRole === 'sill')!;
-    const dx = 0.05;
-    const tb = makeTb({
-      id: 'tb',
-      coordinates: [
-        { ...sill.coordinates[0], x: sill.coordinates[0].x + dx },
-        { ...sill.coordinates[1], x: sill.coordinates[1].x + dx },
-      ],
-      extra_json: { junction_type: 'E3' },
-    });
-    expect(
-      annotateProposalsWithDedupe(proposals, [w, tb], 0.01).find((p) => p.edgeRole === 'sill')!.status,
-    ).toBe('new');
-    expect(
-      annotateProposalsWithDedupe(proposals, [w, tb], 0.2).find((p) => p.edgeRole === 'sill')!.status,
-    ).toBe('duplicate');
+    const [a, b] = sill.coordinates;
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
+    const short = makeTb({ id: 'short', coordinates: [{ ...mid, x: mid.x - 0.05 }, { ...mid, x: mid.x + 0.05 }], extra_json: { junction_type: 'E3' } });
+    expect(annotateProposalsWithDedupe(proposals, [w, short]).find((p) => p.edgeRole === 'sill')!.status).toBe('new');
+    const beside = makeTb({ id: 'beside', coordinates: [{ ...a, y: a.y + 0.2 }, { ...b, y: b.y + 0.2 }], extra_json: { junction_type: 'E3' } });
+    expect(annotateProposalsWithDedupe(proposals, [w, beside]).find((p) => p.edgeRole === 'sill')!.status).toBe('new');
   });
 });
 

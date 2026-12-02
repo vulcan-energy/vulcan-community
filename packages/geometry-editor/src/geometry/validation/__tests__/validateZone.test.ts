@@ -5,9 +5,6 @@ import { describe, expect, it } from 'vitest';
 import { validateZone } from '../validateZone';
 import type { Element, Zone } from '../../types';
 
-const NO_TB_WARNING =
-  'No thermal bridging — junction heat loss is 0; tick Simplified ψ or add thermal bridges';
-
 const zone: Zone = {
   id: 'z1',
   name: 'Living',
@@ -19,39 +16,39 @@ const zone: Zone = {
 const wall = { id: 'w1', name: 'Wall', type: 'BuildingElementOpaque', zoneId: 'z1' } as Element;
 const bridge = { id: 'tb1', name: 'E1', type: 'ThermalBridgeLinear', zoneId: 'z1' } as Element;
 
-const tbWarnings = (z: Zone, elementsById: Record<string, Element>, compliance = false) =>
-  validateZone(z, { elementsById, complianceValidationEnabled: compliance })
-    .warnings.filter((w) => w.fieldKey === 'simplifiedThermalBridging')
-    .map((w) => w.message);
-
-describe('validateZone thermal bridging', () => {
-  it('warns that junction heat loss is 0 when a zone has no TB and simplified is off', () => {
-    expect(tbWarnings(zone, { w1: wall })).toEqual([NO_TB_WARNING]);
-  });
-
-  it('does not warn when simplified ψ is ticked or bridges exist', () => {
-    expect(tbWarnings({ ...zone, simplifiedThermalBridging: true }, { w1: wall })).toEqual([]);
-    expect(tbWarnings(zone, { w1: wall, tb1: bridge })).toEqual([]);
-  });
-
-  it('leaves compliance mode to its FHS issue', () => {
-    const result = validateZone(zone, { elementsById: { w1: wall }, complianceValidationEnabled: true });
-    expect(result.issues.map((i) => i.message)).toContain('FHS: Simplified ψ or TB elements required');
-    expect(tbWarnings(zone, { w1: wall }, true)).toEqual([]);
-  });
+// A zone with no bridges is the converter's E_ZONE_THERMAL_BRIDGING (editor_rule_owners.rs), not a zone issue.
+it('leaves a zone with no thermal bridges to the converter', () => {
+  for (const complianceValidationEnabled of [false, true]) {
+    for (const simplifiedThermalBridgingOffered of [false, true]) {
+      const result = validateZone(zone, { elementsById: { w1: wall }, complianceValidationEnabled, simplifiedThermalBridgingOffered, constructionBands: false });
+      expect([...result.issues, ...result.warnings].filter((i) => i.fieldKey === 'simplifiedThermalBridging')).toEqual([]);
+    }
+  }
 });
 
 describe('validateZone where the target takes thermal-bridge records only', () => {
-  const offered = { simplifiedThermalBridgingOffered: false };
-  it('asks for bridges, not simplified psi', () => {
-    const fhs = validateZone(zone, { elementsById: { w1: wall }, complianceValidationEnabled: true, ...offered });
-    expect(fhs.issues.map((i) => i.message)).toContain('FHS: thermal bridge elements required');
-    expect(validateZone(zone, { elementsById: { w1: wall }, ...offered }).warnings.map((w) => w.message))
-      .toContain('No thermal bridging — junction heat loss is 0; add thermal bridges');
-  });
+  const offered = { simplifiedThermalBridgingOffered: false, constructionBands: false };
   it('reports a stale simplified tick as an issue', () => {
     const result = validateZone({ ...zone, simplifiedThermalBridging: true }, { elementsById: { w1: wall }, ...offered });
-    expect(result.issues).toContainEqual(expect.objectContaining({ fieldKey: 'simplifiedThermalBridging', message: expect.stringContaining('Untick Simplified') }));
+    expect(result.issues).toContainEqual(expect.objectContaining({ fieldKey: 'simplifiedThermalBridging', message: 'This HEM version needs thermal bridges. Set Simplified thermal bridging to No, then click Add thermal bridges on the plan.' }));
+  });
+});
+
+// A new build (HEM:FHS, HEM:EPC) may take the simplified total for early design; an assessment needs each junction.
+describe('validateZone on a ticked zone the target reads', () => {
+  const NOTE = 'The HEM guidance asks for a psi for each junction of a new dwelling, not simplified thermal bridging';
+  const findings = (context: Partial<Parameters<typeof validateZone>[1]>) => {
+    const result = validateZone({ ...zone, simplifiedThermalBridging: true }, { simplifiedThermalBridgingOffered: true, constructionBands: false, ...context });
+    return [...result.issues.map((i) => ['issue', i.message]), ...result.warnings.map((w) => ['warning', w.message])];
+  };
+  it('notes, without blocking, that an assessment needs a psi for each junction', () => {
+    expect(findings({ elementsById: { w1: wall } })).toEqual([['warning', `${NOTE}.`]]);
+    expect(findings({ elementsById: { w1: wall, tb1: bridge } })).toEqual([
+      ['warning', `${NOTE}. It also replaces the zone's thermal bridges in the calculation.`],
+    ]);
+  });
+  it('says nothing on an existing building, which takes the age band', () => {
+    expect(findings({ elementsById: { w1: wall, tb1: bridge }, constructionBands: true })).toEqual([]);
   });
 });
 
@@ -59,9 +56,38 @@ describe('validateZone where the target takes thermal-bridge records only', () =
 it('checks the zone height and volume only where the target reads them', () => {
   const odd = { ...zone, height: 0, volume: 0, _heightUserOverride: true, _derivedHeight: 2.4 } as Zone;
   const keys = (constructionBands: boolean) => {
-    const result = validateZone(odd, { constructionBands });
+    const result = validateZone(odd, { constructionBands, simplifiedThermalBridgingOffered: true });
     return [...result.issues, ...result.warnings].map((i) => i.fieldKey).filter((key) => key === 'height' || key === 'volume');
   };
   expect(keys(false)).toEqual(['height', 'volume', 'height']);
   expect(keys(true)).toEqual([]);
+});
+
+describe('validateZone living area split', () => {
+  const primary = (fields: Partial<Zone>) => validateZone({ ...zone, ...fields } as Zone, { complianceValidationEnabled: true, primaryFhsZoneId: 'z1', simplifiedThermalBridgingOffered: true, constructionBands: false })
+    .issues.filter((i) => i.fieldKey === 'livingroom_area' || i.fieldKey === 'restofdwelling_area').map((i) => i.message);
+
+  it('says what is wrong and what to do, in the field\'s words, with no internal key (UI_Conventions §5)', () => {
+    expect(primary({})).toEqual(['Enter the living area on the first zone.', 'Enter the rest of dwelling area on the first zone.']);
+    expect(primary({ livingroom_area: -1, restofdwelling_area: 31 } as Partial<Zone>)).toContain('Living area cannot be negative. Enter 0 or more.');
+    expect(primary({ livingroom_area: 10, restofdwelling_area: 10 } as Partial<Zone>))
+      .toEqual(['Living and rest of dwelling add up to 20.00 m², but the treated floor is 30.00 m². Make them add up to it.']);
+    for (const message of [...primary({}), ...primary({ livingroom_area: 10, restofdwelling_area: 10 } as Partial<Zone>)]) {
+      expect(message).not.toMatch(/_area|FHS:/);
+    }
+  });
+});
+
+// An existing building takes its thermal bridging from the age band (HEMIE), not the zone's rows.
+it('checks no thermal bridging on an existing building', () => {
+  const findings = (z: Zone, complianceValidationEnabled: boolean, simplifiedThermalBridgingOffered = true) => {
+    const result = validateZone(z, {
+      elementsById: { w1: wall, tb1: bridge }, complianceValidationEnabled, simplifiedThermalBridgingOffered, constructionBands: true,
+    });
+    return [...result.issues, ...result.warnings].filter((i) => i.fieldKey === 'simplifiedThermalBridging');
+  };
+  expect(findings({ ...zone, simplifiedThermalBridging: true }, false)).toEqual([]);
+  expect(findings({ ...zone, simplifiedThermalBridging: true }, false, false)).toEqual([]);
+  expect(validateZone(zone, { elementsById: { w1: wall }, constructionBands: true, simplifiedThermalBridgingOffered: true }).warnings).toEqual([]);
+  expect(validateZone(zone, { elementsById: { w1: wall }, complianceValidationEnabled: true, constructionBands: true, simplifiedThermalBridgingOffered: true }).issues).toEqual([]);
 });

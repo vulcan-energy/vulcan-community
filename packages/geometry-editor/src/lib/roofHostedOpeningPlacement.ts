@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { BuildingElementOpaque, BuildingElementTransparent, Floor } from '../geometry/types';
+import type { StackFloor } from './elementCanvasFloor';
+import type { BuildingElementOpaque, BuildingElementTransparent } from '../geometry/types';
 import { inwardNormal2DForSlopedRoof, roofTopElevationAtPlanM } from './roofTopElevationAtPlanM';
 import {
   isOrientationPitchAxis,
@@ -9,6 +10,7 @@ import {
   slopedPolygonPlaneBasis,
 } from './slopePitchAxis';
 
+import { pitchFacing } from '../geometry/constants';
 type Pt2 = { x: number; y: number };
 
 export interface RoofHostedOpeningPlacement {
@@ -59,13 +61,13 @@ function edgesOf(ring: Pt2[]): Array<[Pt2, Pt2]> {
 export function computeRoofHostedOpeningPlacement(
   opening: Pick<BuildingElementTransparent, 'coordinates'>,
   roof: BuildingElementOpaque,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
   globalOrientationOffset?: number,
 ): RoofHostedOpeningPlacement | null {
   const orientationAxis = isOrientationPitchAxis(roof);
   if (orientationAxis && !Number.isFinite(globalOrientationOffset)) return null;
   const pitch = roof.pitch;
-  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || pitch <= 0 || pitch >= 90) {
+  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || pitch <= 0 || pitchFacing(pitch) !== 'up') {
     return null;
   }
 
@@ -186,7 +188,7 @@ export function computeRoofHostedOpeningPlacement(
 export function moveRoofHostedOpeningToSurfaceDistance(
   opening: Pick<BuildingElementTransparent, 'coordinates'>,
   roof: BuildingElementOpaque,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
   targetDistanceM: number,
   globalOrientationOffset?: number,
 ): OpeningCoordinate[] | null {
@@ -197,7 +199,7 @@ export function moveRoofHostedOpeningToSurfaceDistance(
   if (!placement) return null;
 
   const pitch = roof.pitch;
-  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || pitch <= 0 || pitch >= 90) {
+  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || pitch <= 0 || pitchFacing(pitch) !== 'up') {
     return null;
   }
 

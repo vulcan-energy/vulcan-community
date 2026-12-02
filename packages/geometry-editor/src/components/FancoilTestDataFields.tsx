@@ -9,9 +9,9 @@ import { useGeometrySchemaPort } from '../../../geometry-editor-host/src/editorS
 import { targetSchemaMode } from '../../../geometry-editor-host/src/schemaPort';
 import { fieldUnitForAdornment, resolveFieldPresentation } from '../lib/fieldPresentation';
 import {
-  defaultFancoilTestData,
   parseFancoilTestData,
   serialiseFancoilTestData,
+  statedNumber,
   type FancoilTestDataValue,
 } from '../lib/fancoilTestData';
 import { useKeyedState } from '../hooks/useKeyedState';
@@ -25,17 +25,13 @@ export interface FancoilTestDataFieldsProps {
 
 const ROW_MARGIN = (compact: boolean) => (compact ? '6px 0' : '10px 0');
 
-function powerOutputToText(powers: number[]): string {
-  return powers.map((p) => String(p)).join(', ');
+function powerOutputToText(powers: (number | null)[]): string {
+  return powers.map((p) => (p === null ? '' : String(p))).join(', ');
 }
 
-function textToPowerOutput(text: string): number[] {
-  const parts = text.split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean);
-  if (parts.length === 0) return [0];
-  return parts.map((p) => {
-    const n = parseFloat(p);
-    return Number.isFinite(n) ? Math.max(0, n) : 0;
-  });
+/** The outputs typed, each a number or blank (null) for text that is not one: none made up. */
+function textToPowerOutput(text: string): (number | null)[] {
+  return text.split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean).map(statedNumber);
 }
 
 export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
@@ -85,31 +81,30 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
     [onChange, setForm],
   );
 
+  // A new test point or fan power starts blank: the converter asks for its value (E062).
   const addSpeedRow = () => {
-    const nextRows = [...form.fan_speed_data, { temperature_diff: 1, power_output: [0] }];
-    setPoDraft((p) => [...p, '0']);
+    const nextRows = [...form.fan_speed_data, { temperature_diff: null, power_output: [] }];
+    setPoDraft((p) => [...p, '']);
     commit({ ...form, fan_speed_data: nextRows });
   };
 
   const removeSpeedRow = (index: number) => {
-    if (form.fan_speed_data.length <= 1) return;
     const nextRows = form.fan_speed_data.filter((_, i) => i !== index);
     setPoDraft((p) => p.filter((_, i) => i !== index));
     commit({ ...form, fan_speed_data: nextRows });
   };
 
-  const updateFanPower = (index: number, w: number) => {
+  const updateFanPower = (index: number, w: number | null) => {
     const next = [...form.fan_power_W];
-    next[index] = w > 0 ? w : 1;
+    next[index] = w;
     commit({ ...form, fan_power_W: next });
   };
 
   const addFanPower = () => {
-    commit({ ...form, fan_power_W: [...form.fan_power_W, 1] });
+    commit({ ...form, fan_power_W: [...form.fan_power_W, null] });
   };
 
   const removeFanPower = (index: number) => {
-    if (form.fan_power_W.length <= 1) return;
     commit({ ...form, fan_power_W: form.fan_power_W.filter((_, i) => i !== index) });
   };
 
@@ -118,9 +113,10 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
       <div style={{ display: 'flex', alignItems: 'center', marginBottom: '6px' }}>
         {renderFieldLabelWithTooltip('Fancoil test data', elementType)}
       </div>
+      {/* Each test point: a flow/return temperature difference (K) and its heat outputs (kW), comma-separated;
+          fan powers (W) line up with the test points. */}
       <div className="field-source-note" style={{ marginBottom: '8px' }}>
-        Per FHS: each test point has a flow/return temperature difference (K) and one or more heat outputs (kW).
-        Fan power (W) entries align with test indices. Use comma-separated kW values for multiple outputs at one ΔT.
+        Separate outputs at one ΔT with commas.
       </div>
 
       <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 4 }}>Fan speed test points</div>
@@ -142,10 +138,9 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
             <StandardInput
               type="number"
               unit={fieldUnitForAdornment(temperaturePresentation)}
-              value={String(row.temperature_diff)}
+              value={row.temperature_diff ?? ''}
               onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                const td = Number.isFinite(v) && v > 0 ? v : 1;
+                const td = statedNumber(e.target.value);
                 const nextRows = form.fan_speed_data.map((r, j) => (j === i ? { ...r, temperature_diff: td } : r));
                 commit({ ...form, fan_speed_data: nextRows });
               }}
@@ -192,7 +187,6 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
           <button
             type="button"
             className="btn btn-nav btn-small"
-            disabled={form.fan_speed_data.length <= 1}
             onClick={() => removeSpeedRow(i)}
           >
             Remove
@@ -220,11 +214,8 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
           <StandardInput
             type="number"
             unit={fieldUnitForAdornment(fanPowerPresentation)}
-            value={String(w)}
-            onChange={(e) => {
-              const v = parseFloat(e.target.value);
-              updateFanPower(i, Number.isFinite(v) ? v : 1);
-            }}
+            value={w ?? ''}
+            onChange={(e) => updateFanPower(i, statedNumber(e.target.value))}
             step="0.1"
             min="0.01"
             variant="ghost"
@@ -233,7 +224,6 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
           <button
             type="button"
             className="btn btn-nav btn-small"
-            disabled={form.fan_power_W.length <= 1}
             onClick={() => removeFanPower(i)}
           >
             Remove
@@ -244,18 +234,6 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
         Add fan power step
       </button>
 
-      <button
-        type="button"
-        className="btn btn-nav btn-small"
-        style={{ marginTop: 10 }}
-        onClick={() => {
-          const d = defaultFancoilTestData();
-          setPoDraft(d.fan_speed_data.map((r) => powerOutputToText(r.power_output)));
-          commit(d);
-        }}
-      >
-        Reset to minimal example
-      </button>
     </div>
   );
 };

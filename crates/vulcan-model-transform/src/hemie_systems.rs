@@ -4,7 +4,10 @@
 //! HEM:EPC existing-building systems (declared in `hemie.rs` as `systems`). DESNZ-defined: an
 //! existing building gives each system in its HEMIE form wherever the schema has one (marked by
 //! `model_type`), and the assessor may still state the full values, which that form accepts.
-//! Systems with no HEMIE form (boilers, heat batteries, ...) stay in their full form.
+//! Systems with no HEMIE form (boilers, heat batteries, ...) stay in their full form. A direct
+//! electric boiler's HEMIE form takes no product: with a picked product it stays in its product
+//! form, which the schema also takes for an existing building (as DESNZ's existing-building demo
+//! sends it).
 //!
 //! Mechanical ventilation moves into HEMIE Geometry: each vent sits in the wall, window or door
 //! its Ventilation Systems row names as `host_element` (a terminal's row, whose
@@ -13,7 +16,7 @@
 //! and pitch from that element. A vent's `vent_position` (bottom, middle or top) defaults to
 //! middle (DESNZ-defined).
 
-use super::{error, notice, Ctx, HemieWall, Row, Rows};
+use super::{error, notice, Ctx, HemieWall, Row, Rows, P};
 use crate::finalization::{project_model, SchemaOmission};
 use crate::{json_pointer, ValidationError};
 use serde_json::{json, Map, Value};
@@ -53,8 +56,19 @@ impl Defs {
     }
 }
 
+/// One path is the other's, or an ancestor of it.
+fn same_or_nested(a: &str, b: &str) -> bool {
+    let nested = |outer: &str, inner: &str| {
+        inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    nested(a, b) || nested(b, a)
+}
+
 /// Project `candidate` onto `def`, report the fields that form does not take, and name every
-/// field it still lacks.
+/// field it still lacks. A field an earlier error already names (the full-input checks) is not
+/// named again in the schema's words.
 fn to_form(
     candidate: &Value,
     def: &str,
@@ -63,11 +77,20 @@ fn to_form(
     errors: &mut Vec<ValidationError>,
     notices: &mut Vec<SchemaOmission>,
 ) -> Option<Value> {
+    let earlier = errors.len();
+    let push = |errors: &mut Vec<ValidationError>, at: String, message: String| {
+        if !errors[..earlier]
+            .iter()
+            .any(|e| same_or_nested(&e.path, &at))
+        {
+            errors.push(error("SYSTEM", at, message));
+        }
+    };
     let branch = defs.branch(def);
     let (projected, omitted) = match project_model(candidate, branch) {
         Ok(result) => result,
         Err(message) => {
-            errors.push(error("SYSTEM", path.into(), message));
+            push(errors, path.into(), message);
             return None;
         }
     };
@@ -92,7 +115,7 @@ fn to_form(
                 ),
                 None => (at, format!("{name}: {message}.")),
             };
-            errors.push(error("SYSTEM", format!("{path}{at}"), message));
+            push(errors, format!("{path}{at}"), message);
         }
     }
     valid.then_some(projected)
@@ -246,6 +269,18 @@ pub(super) fn map_systems(
                 continue;
             };
             let path = json_pointer(&[section, name]);
+            // A picked direct electric boiler product replaces its HEMIE descriptors: it takes
+            // its product form, which leaves out (and reports) a stated size.
+            if system["type"] == "DirectElectricBoiler"
+                && system.get("product_id").is_some_and(|v| !v.is_null())
+            {
+                let product = "HeatSourceDirectElectricBoilerProduct";
+                if let Some(projected) = to_form(system, product, &path, &mut defs, errors, notices)
+                {
+                    *system = projected;
+                }
+                continue;
+            }
             let mut hemie = system.clone();
             hemie.as_object_mut().expect("system").remove("Zone");
             hemie["model_type"] = json!("hemie");
@@ -423,8 +458,8 @@ pub(super) fn stated_values(model: &Value, csv: &Rows) -> Vec<(String, String)> 
     out
 }
 
-/// An existing building's direct electric boiler: its size category or rated power is an
-/// assessor input with no default; with neither its circulation pump power nor its manufacture
+/// An existing building's direct electric boiler with no product: its size category or rated
+/// power is an assessor input with no default; with neither its circulation pump power nor its manufacture
 /// year, the year is unknown (DESNZ-defined). False when it cannot convert.
 fn direct_electric_boiler(
     boiler: &mut Value,
@@ -434,7 +469,7 @@ fn direct_electric_boiler(
 ) -> bool {
     let has = |key: &str| boiler.get(key).is_some_and(|v| !v.is_null());
     if !has("rated_power") && !has("size_category") {
-        errors.push(error("SYSTEM", format!("{path}/size_category"), format!("Direct electric boiler '{name}': choose its size category, or state its rated power. There is no default.")));
+        errors.push(error("SYSTEM", format!("{path}/size_category"), format!("Direct electric boiler '{name}': pick its product, choose its size category, or state its rated power. There is no default.")));
         return false;
     }
     // The editor's manufacture year field shows "unknown" as its default.
@@ -444,7 +479,8 @@ fn direct_electric_boiler(
     true
 }
 
-/// A mechanical vent: a non-MVHR system's own row, or an MVHR terminal row.
+/// A mechanical vent: a non-MVHR system's own row, or a terminal row of an MVHR or
+/// decentralised continuous MEV.
 struct Vent<'r> {
     name: &'r str,
     row: &'r Row,
@@ -489,6 +525,15 @@ fn vents(csv: &Rows) -> Vec<Vent<'_>> {
                     .find(|r| name(r) == system)
                     .and_then(|r| text(r, "vent_type"))
                     .unwrap_or_default();
+                // DESNZ-defined: a vent is where air enters or leaves the dwelling, so centralised
+                // MEV and PIV have one, the system's own discharge or intake. Their terminals
+                // inside the dwelling are not vents.
+                if matches!(
+                    vent_type,
+                    "Centralised continuous MEV" | "Positive input ventilation"
+                ) {
+                    continue;
+                }
                 out.push(Vent {
                     name: name(row),
                     row,
@@ -522,37 +567,58 @@ pub(super) fn check_vents(ctx: &mut Ctx) {
     }
 }
 
-/// The mechanical vents in `host` (a wall, window or door), as HEMIE `mechanical_vents`.
+fn vent_value(vent: &Vent) -> Value {
+    let position = text(vent.row, "vent_position").unwrap_or("middle");
+    json!({"type": "Mechanical", "position": position, "vent_system": vent.vent_type})
+}
+
+/// A roof or roof window: an Exposed Elements row that faces up (a sloped pitch), or a window in one.
+fn on_roof(csv: &Rows, host: &str) -> bool {
+    let roof = |name: &str| {
+        csv.get("Exposed Elements")
+            .into_iter()
+            .flatten()
+            .any(|row| {
+                text(row, "Name") == Some(name)
+                    && row
+                        .get("pitch")
+                        .and_then(|p| {
+                            p.as_f64()
+                                .or_else(|| crate::builder::parse_finite(p.as_str()?))
+                        })
+                        .is_some_and(|p| {
+                            crate::builder::pitch_facing(p) == crate::builder::PitchFacing::Up
+                        })
+            })
+    };
+    roof(host)
+        || super::elements(csv).iter().any(|e| {
+            e.name == host && e.ty == "BuildingElementTransparent" && e.host().is_some_and(roof)
+        })
+}
+
+/// The mechanical vents in `host` (a wall, window or door), as HEMIE `mechanical_vents`. A vent
+/// on a roof is placed by `wall_vents`.
 pub(super) fn host_vents(ctx: &mut Ctx, host: &str) -> Option<Value> {
+    let csv = ctx.settings.csv;
     let mut out = Map::new();
-    for vent in vents(ctx.settings.csv) {
-        if vent.host() == Some(host) {
-            let position = text(vent.row, "vent_position").unwrap_or("middle");
-            out.insert(
-                vent.name.into(),
-                json!({"type": "Mechanical", "position": position, "vent_system": vent.vent_type}),
-            );
+    for vent in vents(csv) {
+        if vent.host() == Some(host) && !on_roof(csv, host) {
+            out.insert(vent.name.into(), vent_value(&vent));
         }
     }
     (!out.is_empty()).then_some(Value::Object(out))
 }
 
-/// HEMIE 0.18.1 takes no vents in a roof window (it collects them from walls, roof-room walls,
-/// dormers and bays only), so a vent there fails, naming it.
-pub(super) fn no_roof_window_vents(ctx: &mut Ctx, window: &str, value: &mut Value) {
-    let Some(Value::Object(vents)) = value
-        .as_object_mut()
-        .and_then(|w| w.remove("mechanical_vents"))
-    else {
-        return;
-    };
-    for name in vents.keys() {
-        ctx.errors.push(error("VENT", json_pointer(&[VENTILATION, name]), format!("Vent '{name}' is in roof window '{window}'. The existing-building EPC takes no mechanical vents in roof windows; name the wall, window or door it vents through.")));
-    }
-}
-
 /// Vents in storey walls go in the first outline edge of that wall: a wall's edges are
 /// collinear, so each gives the vent the same height, orientation and pitch.
+///
+/// method-note: epc-roof-fan. The existing-building EPC takes mechanical vents only in storey
+/// walls, windows and doors, and takes the vent's wind facade and height from its host. So a
+/// vent on a roof or in a roof window goes in the outside storey wall of its own room (the
+/// labelled room under its drawn point) nearest that point; when the room has none, the nearest
+/// outside wall of its storey; when that has none, of the lowest storey. A notice on the vent
+/// says which.
 pub(super) fn wall_vents(ctx: &mut Ctx, walls: &mut [HemieWall]) {
     let mut done = BTreeSet::new();
     for wall in walls.iter_mut() {
@@ -561,6 +627,104 @@ pub(super) fn wall_vents(ctx: &mut Ctx, walls: &mut [HemieWall]) {
                 wall.value.insert("mechanical_vents".into(), v);
             }
         }
+    }
+    let csv = ctx.settings.csv;
+    // Ours: a room's label may follow the inner face of its walls, within a wall's thickness of
+    // the wall line.
+    const ALONG: f64 = 0.5;
+    let rooms: Vec<(Vec<P>, i64)> = csv
+        .get("Space Labels")
+        .into_iter()
+        .flatten()
+        .map(super::parse_coords)
+        .filter(|(ring, _)| ring.len() >= 3)
+        .collect();
+    let outside: Vec<usize> = (0..walls.len())
+        .filter(|&i| super::wall_kind(walls[i].source) == Some(super::Kind::External))
+        .collect();
+    for vent in vents(csv) {
+        let Some(host) = vent.host().filter(|h| on_roof(csv, h)) else {
+            continue;
+        };
+        let (pts, level) = super::parse_coords(vent.row);
+        let point = pts.first().copied();
+        let room = point.and_then(|p| {
+            rooms
+                .iter()
+                .filter(|(ring, l)| *l <= level && super::inside_or_on(p, ring))
+                .max_by_key(|(_, l)| *l)
+        });
+        let bounds = |w: &HemieWall, (ring, l): &(Vec<P>, i64)| {
+            w.storey as i64 == *l
+                && (super::boundary_dist(super::mid(w.a, w.b), ring) <= ALONG
+                    || super::edges(ring)
+                        .any(|(a, b)| super::seg_dist(super::mid(a, b), w.a, w.b) <= ALONG))
+        };
+        // The fan's storey: its room's, else the highest storey with an outside wall at or
+        // below the fan.
+        let storey = room.map(|(_, l)| *l).or_else(|| {
+            outside
+                .iter()
+                .map(|&i| walls[i].storey as i64)
+                .filter(|s| *s <= level)
+                .max()
+        });
+        let lowest = outside.iter().map(|&i| walls[i].storey as i64).min();
+        let on = |s: Option<i64>| -> Vec<usize> {
+            outside
+                .iter()
+                .copied()
+                .filter(|&i| Some(walls[i].storey as i64) == s)
+                .collect()
+        };
+        let own: Vec<usize> = room
+            .map(|r| {
+                outside
+                    .iter()
+                    .copied()
+                    .filter(|&i| bounds(&walls[i], r))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (candidates, place) = if !own.is_empty() {
+            (own, "an outside wall of its room")
+        } else if !on(storey).is_empty() {
+            (
+                on(storey),
+                "the nearest outside wall of its storey, as its room has none",
+            )
+        } else {
+            (
+                on(lowest),
+                "an outside wall of the lowest storey, as its storey has none",
+            )
+        };
+        let near = |i: usize| point.map_or(0.0, |p| super::seg_dist(p, walls[i].a, walls[i].b));
+        // With no outside wall the vent stays unplaced: `mechanical_ventilation` names it.
+        let Some(chosen) = candidates
+            .into_iter()
+            .min_by(|&x, &y| near(x).total_cmp(&near(y)))
+        else {
+            continue;
+        };
+        let name = walls[chosen].source.name;
+        let first = walls
+            .iter_mut()
+            .find(|w| w.source.name == name)
+            .expect("the chosen wall");
+        first
+            .value
+            .entry("mechanical_vents")
+            .or_insert_with(|| json!({}))[vent.name] = vent_value(&vent);
+        let who = if vent.name == vent.system {
+            format!("'{}'", vent.name)
+        } else {
+            format!("Vent '{}' of '{}'", vent.name, vent.system)
+        };
+        ctx.notices.push(notice(
+            &json_pointer(&[VENTILATION, vent.name]),
+            format!("{who} is in the roof ('{host}'). The existing-building EPC takes mechanical vents in walls, windows and doors only, so the run takes it at '{name}', {place}. Its wind facade and height come from that wall."),
+        ));
     }
 }
 
@@ -580,12 +744,13 @@ fn placed_vents(value: &Value, out: &mut BTreeSet<String>) {
 }
 
 /// The model's mechanical ventilation as HEMIE Geometry `mechanical_ventilation_system`, from
-/// the full-input systems (products resolved) and the vents placed in `geometry`.
+/// the full-input systems (products resolved) and the vents placed in `geometry`. With no
+/// geometry (it failed), only what needs none is checked: a vent with no host, and the systems.
 pub(super) fn mechanical_ventilation(
     full: &Value,
     csv: &Rows,
     schema: &Value,
-    geometry: &mut Value,
+    geometry: Option<&mut Value>,
     errors: &mut Vec<ValidationError>,
     notices: &mut Vec<SchemaOmission>,
 ) {
@@ -593,16 +758,27 @@ pub(super) fn mechanical_ventilation(
         return;
     };
     let mut placed = BTreeSet::new();
-    placed_vents(geometry, &mut placed);
+    if let Some(geometry) = geometry.as_deref() {
+        placed_vents(geometry, &mut placed);
+    }
     let all = vents(csv);
     for vent in &all {
-        if placed.contains(vent.name) {
+        // A vent with a host waits for the geometry to place it.
+        if placed.contains(vent.name) || (geometry.is_none() && vent.host().is_some()) {
             continue;
         }
         let path = json_pointer(&[VENTILATION, vent.name]);
+        // A fan is its own system: its name once.
+        let who = if vent.name == vent.system {
+            format!("'{}'", vent.name)
+        } else {
+            format!("Vent '{}' of '{}'", vent.name, vent.system)
+        };
         errors.push(error("SYSTEM", path, match vent.host() {
-            None => format!("Vent '{}' of '{}' does not name the wall, window or door it sits in. An existing-building EPC places each mechanical vent in one, and takes its height, orientation and pitch from it: name that element.", vent.name, vent.system),
-            Some(host) => format!("Vent '{}' of '{}' is in '{host}', which is not a storey wall, window or door of the existing-building model. Name the wall, window or door it sits in.", vent.name, vent.system),
+            None => format!("{who} does not name the wall, window or door it sits in. An existing-building EPC places each mechanical vent in one, and takes its height, orientation and pitch from it: name that element."),
+            // A roof vent is unplaced only when the dwelling has no outside storey wall.
+            Some(_) if vent.host().is_some_and(|h| on_roof(csv, h)) => format!("{who} is on a roof and the dwelling has no outside wall to take its vent."),
+            Some(host) => format!("{who} is in '{host}', which is not a storey wall, window or door of the existing-building model. Name the wall, window or door it sits in."),
         }));
     }
     let mut defs = Defs::new(schema);
@@ -637,6 +813,9 @@ pub(super) fn mechanical_ventilation(
             out.insert(name.clone(), form);
         }
     }
+    let Some(geometry) = geometry else {
+        return;
+    };
     if !out.is_empty() {
         notices.push(notice(MV, "The existing-building EPC places each mechanical vent in its host element and takes the vent's height, orientation and pitch from it; the heights and directions stated on the Ventilation Systems rows are not used. It also takes MVHR ductwork as its default; drawn ducts are not used.".into()));
         geometry["mechanical_ventilation_system"] = Value::Object(out);
@@ -704,6 +883,38 @@ mod tests {
         }));
         assert!(errors.is_empty(), "{errors:#?}");
         assert_eq!(model["HeatSourceWet"]["e"]["manufacture_year"], "unknown");
+        assert_eq!(model["HeatSourceWet"]["e"]["model_type"], "hemie");
+        // A picked product keeps the boiler in its product form, with no size needed.
+        let (picked, errors, _) = run(json!({
+            "HeatSourceWet": {"e": {"type": "DirectElectricBoiler", "EnergySupply": "mains elec", "product_id": 690213}}
+        }));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert_eq!(
+            picked["HeatSourceWet"]["e"],
+            json!({"type": "DirectElectricBoiler", "EnergySupply": "mains elec", "product_id": 690213})
+        );
+        // Its stated size is left out, with the notice any input its form does not take gets.
+        let (sized, errors, sized_notices) = run(json!({
+            "HeatSourceWet": {"e": {"type": "DirectElectricBoiler", "EnergySupply": "mains elec", "product_id": 690213, "rated_power": 24, "size_category": "Boiler used for top-up or localised heating"}}
+        }));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert_eq!(sized["HeatSourceWet"]["e"], picked["HeatSourceWet"]["e"]);
+        let omitted: Vec<&str> = sized_notices.iter().map(|n| n.path.as_str()).collect();
+        assert_eq!(
+            omitted,
+            [
+                "/HeatSourceWet/e/rated_power",
+                "/HeatSourceWet/e/size_category"
+            ],
+            "{sized_notices:#?}"
+        );
+        // A null product is no pick: the boiler takes its HEMIE form.
+        let (null, errors, _) = run(json!({
+            "HeatSourceWet": {"e": {"type": "DirectElectricBoiler", "EnergySupply": "mains elec", "product_id": null, "rated_power": 24}}
+        }));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert_eq!(null["HeatSourceWet"]["e"]["model_type"], "hemie");
+        assert!(null["HeatSourceWet"]["e"].get("product_id").is_none());
         // The editor's manufacture year field shows "unknown" as its default: no notice repeats it.
         assert!(!notices
             .iter()
@@ -868,7 +1079,7 @@ mod tests {
             &full,
             &csv,
             &schema(),
-            &mut geometry,
+            Some(&mut geometry),
             &mut errors,
             &mut notices,
         );
@@ -887,7 +1098,7 @@ mod tests {
             &full,
             &csv,
             &schema(),
-            &mut empty,
+            Some(&mut empty),
             &mut errors,
             &mut notices,
         );
@@ -897,5 +1108,44 @@ mod tests {
                 .any(|e| e.path == "/Ventilation Systems/In" && e.message.contains("'Wall N'")),
             "{errors:#?}"
         );
+    }
+
+    #[test]
+    fn centralised_mev_and_piv_have_one_vent_the_systems_own() {
+        // HEMIE writes one output per listed vent, each at the system's full flow rate.
+        let csv = ventilation(&[
+            "MEV,MechanicalVentilation,,Wall N,,Centralised continuous MEV,",
+            "Kitchen,MechanicalVentilationTerminal,MEV,Wall E,,,",
+            "Bath,MechanicalVentilationTerminal,MEV,Wall S,,,",
+            "WC,MechanicalVentilationTerminal,MEV,Wall W,,,",
+            "PIV,MechanicalVentilation,,,,Positive input ventilation,",
+            "Landing,MechanicalVentilationTerminal,PIV,Wall E,,,",
+        ]);
+        let names: Vec<&str> = vents(&csv).iter().map(|v| v.name).collect();
+        assert_eq!(names, ["MEV", "PIV"]);
+        let full = json!({"InfiltrationVentilation": {"MechanicalVentilation": {
+            "MEV": {"vent_type": "Centralised continuous MEV", "product_id": 7, "installation_type": "installation_scheme",
+                "EnergySupply": "mains elec", "design_outdoor_air_flow_rate": 40}
+        }}});
+        let mut geometry = json!({"walls": [{"mechanical_vents": {"MEV": {}}}]});
+        let (mut errors, mut notices) = (Vec::new(), Vec::new());
+        mechanical_ventilation(
+            &full,
+            &csv,
+            &schema(),
+            Some(&mut geometry),
+            &mut errors,
+            &mut notices,
+        );
+        assert_eq!(
+            geometry["mechanical_ventilation_system"]["MEV"]["vents"],
+            json!(["MEV"])
+        );
+        // A PIV row that names no host still asks for it; its terminal is not offered instead.
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert_eq!(errors[0].path, "/Ventilation Systems/PIV");
+        assert!(errors[0]
+            .message
+            .contains("does not name the wall, window or door"));
     }
 }

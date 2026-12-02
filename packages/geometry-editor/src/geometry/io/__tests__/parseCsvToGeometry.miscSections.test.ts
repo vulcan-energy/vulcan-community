@@ -94,7 +94,7 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,"{""u_value"":0.25}"
     expect(ordinarySave).toContain('VulcanCsvVersion,1');
     expect(ordinarySave).toContain('mid_height_air_flow_path"":3.8');
     store.getState().requestCsvUpgrade();
-    expect(() => store.getState().generateCSV()).toThrow('CSV_U_VALUE_MEANING_REQUIRED');
+    expect(() => store.getState().generateCSV()).toThrow(/a U-value from an older version of Vulcan/);
     const draft = store.getState().generateCSV({ allowUnresolvedMigration: true });
     expect(draft).toContain('VulcanCsvVersion,1');
     const reopened = createGeometryStore();
@@ -106,22 +106,22 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,"{""u_value"":0.25}"
     store.getState().resolveCsvUValueInterpretation([party.id], 'whole_wall');
     expect(store.getState().generateCSV({ allowUnresolvedMigration: true })).toContain('VulcanCsvVersion,1');
     const upgraded = store.getState().generateCSV();
-    expect(upgraded).toContain('VulcanCsvVersion,4');
+    expect(upgraded).toContain('VulcanCsvVersion,5');
     const upgradedWindow = parseCsvToGeometry(upgraded).elements.find(element => element.type === 'BuildingElementTransparent')!;
     expect(upgradedWindow.mid_height).toBe(3.8);
     expect(upgradedWindow.extra_json?.window_part_list).toEqual([{ mid_height_air_flow_path: 3.8 }]);
   });
 
   it('rejects unsupported future Vulcan CSV versions instead of guessing', () => {
-    expect(() => parseCsvToGeometry(windowCsv('VulcanCsvVersion,5,,,,,,,,,,,,,', 1.4, 1.4)))
-      .toThrow('Unsupported VulcanCsvVersion: 5');
+    expect(() => parseCsvToGeometry(windowCsv('VulcanCsvVersion,6,,,,,,,,,,,,,', 1.4, 1.4)))
+      .toThrow('This model file is file version 6.');
   });
 
   it.each(['', '2.5', 'not-a-version'])(
     'rejects malformed Vulcan CSV version %j instead of treating it as legacy',
     (version) => {
       expect(() => parseCsvToGeometry(windowCsv(`VulcanCsvVersion,${version},,,,,,,,,,,,,`, 1.4, 1.4)))
-        .toThrow('Invalid VulcanCsvVersion');
+        .toThrow('not a whole number');
     },
   );
 
@@ -152,7 +152,7 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,"{""u_value"":0.25}"
     });
 
     const csv = store.getState().generateCSV();
-    expect(csv).toContain('VulcanCsvVersion,4');
+    expect(csv).toContain('VulcanCsvVersion,5');
     expect(csv).toContain('"{""window_part_list"":[{""mid_height_air_flow_path"":1.4}]}"');
 
     const parsed = parseCsvToGeometry(csv);
@@ -165,7 +165,7 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,"{""u_value"":0.25}"
     const reloaded = createGeometryStore({ defaultDefaultsPath: null });
     reloaded.getState().loadFromCSV(csv);
     const savedAgain = reloaded.getState().generateCSV();
-    expect(savedAgain).toContain('VulcanCsvVersion,4');
+    expect(savedAgain).toContain('VulcanCsvVersion,5');
     expect(savedAgain).toContain('"{""window_part_list"":[{""mid_height_air_flow_path"":1.4}]}"');
   });
 
@@ -244,7 +244,7 @@ Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,${terminal},,315,90,,"1.00
     expect(ordinarySave).toContain('Trickle,Vents,,,,,,4.3,');
     loaded.store.getState().requestCsvUpgrade();
     const upgraded = loaded.store.getState().generateCSV();
-    expect(upgraded).toContain('VulcanCsvVersion,4');
+    expect(upgraded).toContain('VulcanCsvVersion,5');
     expect(upgraded).toContain('Trickle,Vents,,,,,,1.5,');
     expect(upgraded).toContain('Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,1.8,');
     expect(ventHeights(upgraded)).toMatchObject({ vent: 4.3, terminal: 4.6 });
@@ -313,7 +313,7 @@ Ventilation Systems`);
     expect(window.mid_height).toBe(drawnAt + 1.5);
     loaded.store.getState().requestCsvUpgrade();
     const saved = loaded.store.getState().generateCSV();
-    expect(saved).toContain('VulcanCsvVersion,4');
+    expect(saved).toContain('VulcanCsvVersion,5');
     expect(saved).toContain('Trickle,Vents,,,,,,1.6,');
     expect(saved).toContain('Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,2.4,');
     expect(saved).toMatch(/Window 1,Living,BuildingElementTransparent,[^\n]*,1\.5,0\.4,/);
@@ -376,11 +376,16 @@ Ventilation Systems`);
       const byName = (name: string) => Object.values(store.getState().elementsById).find((e) => e.name === name) as any;
       return { store, vent: byName('Trickle').mid_height_air_flow_path, window: byName('Window 1').mid_height };
     };
-    const issues = (store: ReturnType<typeof createGeometryStore>) => store.getState().collectAllGeometryWarnings().criticalIssues;
+    // The converter fills the absent row from the defaults and the run goes ahead, so the ask is a warning, not a blocker.
+    const issues = (store: ReturnType<typeof createGeometryStore>) => {
+      const { criticalIssues, warnings } = store.getState().collectAllGeometryWarnings();
+      return [...criticalIssues, ...warnings];
+    };
 
     const opened = open(baseSourceCsv(''), 2.8);
     expect(opened).toMatchObject({ vent: 1.5, window: 1.4 });
-    expect(issues(opened.store)).toContainEqual(expect.stringContaining(askBase));
+    expect(opened.store.getState().collectAllGeometryWarnings().warnings).toContainEqual(expect.stringContaining(askBase));
+    expect(opened.store.getState().collectAllGeometryWarnings().criticalIssues.some((issue) => issue.includes('ventilation zone base height'))).toBe(false);
     expect(opened.store.getState().generateCSV()).not.toContain('Ventilation_ventilation_zone_base_height');
 
     opened.store.getState().setComplianceSettings({ Ventilation_ventilation_zone_base_height: 2.8 } as never);
@@ -488,17 +493,100 @@ FloorHeightOverride,-1,2.1,,,,,,,,,,,,,
     ]);
   });
 
-  it('drops a malformed FloorHeightOverride row (non-integer zIndex or non-finite height)', () => {
+  it('lists each editor-only value it cannot read with the values the save deletes, and applies none of them', () => {
+    // A saved file with a unit typed into a number ("2.7m") once read as 2.7; text dropped the row unnoticed.
     const csv = `
 Metadata,,,,,,,,,,,,,
-GlobalOrientationOffset,0.0,,,,,,,,,,,,,
+GlobalOrientationOffset,north,,,,,,,,,,,,,
 FloorHeightOverride,1.5,2.4,,,,,,,,,,,,,
-FloorHeightOverride,1,not-a-number,,,,,,,,,,,,,
+FloorHeightOverride,1,2.7m,,,,,,,,,,,,,
+FloorHeightOverride,0,abc,,,,,,,,,,,,,
+FloorBaseHeightOverride,0,0.3m,,,,,,,,,,,,,
+ContextShadingJoinParts,yes,,,,,,,,,,,,,
+
+Zone,,,,,,,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Dwelling,Zone,100,40,2.5,FALSE
+
+Space Labels,,,,,,,,,,,,,
+Name,Zone,storey,room_type,coords,height_override,extra_json
+Bed 1,Dwelling,0,bedroom,"0.000,0.000,0.000|3.000,0.000,0.000|3.000,4.000,0.000|0.000,4.000,0.000",2.7m,
+Bed 2,Dwelling,first,bedroom,,,
 `.trim();
 
     const parsed = parseCsvToGeometry(csv);
-
     expect(parsed.metadata.floorHeightOverrides).toEqual([]);
+    expect(parsed.metadata.floorBaseHeightOverrides).toEqual([]);
+    expect(parsed.metadata.globalOrientationOffset).toBe(0);
+    expect(parsed.spaceLabels[0].height_override).toBeUndefined();
+
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const { warnings } = store.getState().loadFromCSV(csv);
+    const lost = warnings.find((warning) => warning.startsWith('Saving the model will delete'));
+    for (const line of [
+      'Orientation offset (north) is left out, because Vulcan cannot read it as a number, so the model uses 0°',
+      'Storey height row (floor 1.5) is left out, because Vulcan cannot read the floor number',
+      'F2 storey height (2.7m) is left out, because Vulcan cannot read it as a number, so the drawing gives the height',
+      'F1 storey height (abc) is left out, because Vulcan cannot read it as a number, so the drawing gives the height',
+      'F1 storey base height (0.3m) is left out, because Vulcan cannot read it as a number, so the drawing gives the base',
+      'Join context shading parts (yes) is left out, because Vulcan reads only TRUE or FALSE there',
+      'Bed 1 height override (2.7m) is left out, because Vulcan cannot read it as a number',
+      'Bed 2 storey (first) is left out, because Vulcan cannot read it as a number',
+    ]) expect(lost).toContain(line);
+  });
+
+  // A hand-edited file whose label coords cell holds text that is not points x,y,z (here the walls'
+  // print, storey|x,y|x,y#...). The model opens; the label keeps its row with no outline, and the notice says so.
+  it('opens a label whose coords are not points, with no outline, and lists the outline as left out', () => {
+    const print = '0|0,0|4,0#0|4,0|4,3';
+    const csv = `
+Metadata,,,,,,,,,,,,,
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+
+Zone,,,,,,,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Dwelling,Zone,100,40,2.5,FALSE
+
+Space Labels,,,,,,,,,,,,,
+Name,Zone,storey,room_type,coords,height_override,extra_json
+Hall,Dwelling,0,hall,"${print}",,
+`.trim();
+    const parsed = parseCsvToGeometry(csv);
+    expect(parsed.spaceLabels.map((label) => [label.name, label.storey, label.coordinates])).toEqual([['Hall', 0, []]]);
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const { warnings } = store.getState().loadFromCSV(csv);
+    const lost = warnings.find((warning) => warning.startsWith('Saving the model will delete'));
+    expect(lost).toContain(`The outline of the room label 'Hall' (${print}) is left out, because Vulcan cannot read it as points x,y,z, so the label has no outline`);
+  });
+
+  it('keeps a model input it cannot read as typed, so the save writes it back and the run blocks on it', () => {
+    const csv = `
+Metadata,,,,,,,,,,,,,
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+General_built_form,0x2,,,,,,,,,,,,,
+General_storeys_in_dwelling,two,,,,,,,,,,,,,
+ColdWaterSource,tank,,,,,,,,,,,,,
+AirPermeability_env_area,50m2,,,,,,,,,,,,,
+`.trim();
+
+    const { complianceSettings } = parseCsvToGeometry(csv).metadata;
+    expect(complianceSettings.built_form).toBeUndefined();
+    expect(complianceSettings.storeys_in_dwelling).toBeUndefined();
+    expect(complianceSettings.ColdWaterSource).toBeUndefined();
+    expect(complianceSettings.AirPermeability_env_area).toBeUndefined();
+    expect(complianceSettings.unreadMetadataRows).toMatchObject({
+      General_built_form: '0x2', General_storeys_in_dwelling: 'two', ColdWaterSource: 'tank', AirPermeability_env_area: '50m2',
+    });
+
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().loadFromCSV(csv);
+    const saved = store.getState().generateCSV();
+    expect(saved).toMatch(/^ColdWaterSource,tank,/m);
+    expect(saved).toMatch(/^AirPermeability_env_area,50m2,/m);
+    expect(store.getState().collectAllGeometryWarnings().criticalIssues).toEqual(expect.arrayContaining([
+      "Global Settings: Cold water source is 'tank', which the target does not accept. Enter it in Global Settings.",
+      "Global Settings: Envelope area is '50m2', which the target does not accept. Enter it in Global Settings.",
+    ]));
   });
 
   it('parses FloorBaseHeightOverride metadata rows', () => {

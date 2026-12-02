@@ -18,7 +18,8 @@ import {
   getVertexDragState,
   setVertexDragState,
 } from '../components/canvas/vertexDragSession';
-import type { OrthogonalRoomEditingState } from './useDrawingMode';
+import type { DrawnRectangleRoomState } from './useDrawingMode';
+import { MIN_RECTANGLE_ROOM_SIDE_M } from '../lib/rectangleRoomSize';
 import { isElementOnActiveCanvasFloor, type CanvasFloorListEntry } from '../lib/elementCanvasFloor';
 import { selectionForElement } from '../lib/drawnElementSelection';
 import {
@@ -46,7 +47,8 @@ export interface UseMarqueeSelectionDeps {
   orthogonalRoomEnd: { x: number; y: number } | null;
   setOrthogonalRoomStart: (v: { x: number; y: number } | null) => void;
   setOrthogonalRoomEnd: (v: { x: number; y: number } | null) => void;
-  setOrthogonalRoomEditing: (v: OrthogonalRoomEditingState) => void;
+  setDrawnRectangleRoom: (v: DrawnRectangleRoomState) => void;
+  finalizeRoom: (roomElementIds: string[]) => void;
   createPlaceholderZone: () => string;
   createPlaceholderElement: (zoneId: string, elementType: any, name?: string) => string;
   drawElementType: string;
@@ -56,6 +58,16 @@ export interface UseMarqueeSelectionDeps {
   commitVertexPositionUpdates?: (updates: Array<{ elementId: string; vertexIndex: number; newPosition: { x: number; y: number; z: number } }>, skipAutoSave?: boolean) => void;
   /** An empty marquee (a click on empty canvas) asks this first; true when it set the selection itself. */
   leaveToOrigin?: () => boolean;
+}
+
+/**
+ * Whether Konva sends a click for this release: when it ends on empty stage, or on the node the
+ * press began on. Only then may the release skip "the next click", else it swallows the user's.
+ * (Konva sends none after a node drag either; neither caller arms after one: a drag stops the
+ * marquee and room moves.)
+ */
+export function releaseSendsClick(e: { target: { getStage?: () => unknown } }, pressTarget: unknown): boolean {
+  return e.target === e.target.getStage?.() || e.target === pressTarget;
 }
 
 export function roomFloorElementTypeForCanvasFloor(
@@ -82,7 +94,8 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
     orthogonalRoomEnd,
     setOrthogonalRoomStart,
     setOrthogonalRoomEnd,
-    setOrthogonalRoomEditing,
+    setDrawnRectangleRoom,
+    finalizeRoom,
     createPlaceholderZone,
     createPlaceholderElement,
     drawElementType,
@@ -97,6 +110,8 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
   const marqueeSelectionRef = useRef<MarqueeState | null>(null);
   const [marqueePreviewSignal] = useState(createMarqueeSelectionSignal);
   const marqueeJustCompletedRef = useRef<boolean>(false);
+  /** The node a draw or marquee press began on: Konva sends the release's click only if it ends there or on empty stage. */
+  const pressTargetRef = useRef<unknown>(null);
   const marqueeInteractionRef = useRef<CanvasInteractionSession | null>(null);
   const setMarqueeSelection = useCallback((next: MarqueeState | null) => {
     const activeNext = next?.isActive ? next : null;
@@ -121,6 +136,7 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
   const handleMarqueeStart = useCallback(
     (e: any) => {
       if (overlayMoveMode || overlayCalibrateMode) return;
+      pressTargetRef.current = e.target;
 
       if (drawMode === 'orthogonal-room') {
         const stage = e.target.getStage();
@@ -221,7 +237,7 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
         const width = maxX - minX;
         const height = maxY - minY;
 
-        if (width >= 0.1 && height >= 0.1) {
+        if (width >= MIN_RECTANGLE_ROOM_SIDE_M && height >= MIN_RECTANGLE_ROOM_SIDE_M) {
           const elementZ = currentFloorZ;
           const targetZoneId = zones.length > 0 ? zones[0].id : createPlaceholderZone();
 
@@ -266,18 +282,18 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
 
           setCurrentFloorZ(elementZ);
 
-          const stage = e.target.getStage();
-          const pointer = stage.getPointerPosition();
-          setOrthogonalRoomEditing({
-            isOpen: true,
-            roomElementIds: [...wallIds, floorId],
-            width,
-            height,
-            x: minX,
-            y: minY,
-            cursorX: pointer?.x ?? window.innerWidth / 2,
-            cursorY: pointer?.y ?? window.innerHeight / 2,
+          // The room is kept as drawn and selected. Its width and length show on two sides, the
+          // width ready to type (Tab goes to the length).
+          const roomElementIds = [...wallIds, floorId];
+          finalizeRoom(roomElementIds);
+          setSelectedElementIds(roomElementIds);
+          setSelection(null);
+          setDrawnRectangleRoom({
+            roomElementIds,
+            editor: { side: 'width', value: width.toFixed(2), typed: false, error: false },
           });
+          // The click that ends this drag must not clear the new selection.
+          marqueeJustCompletedRef.current = releaseSendsClick(e, pressTargetRef.current);
 
           setOrthogonalRoomStart(null);
           setOrthogonalRoomEnd(null);
@@ -325,7 +341,7 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
       });
 
       const elementIds = elementsInMarquee.map((el) => el.id);
-      marqueeJustCompletedRef.current = true;
+      marqueeJustCompletedRef.current = releaseSendsClick(e, pressTargetRef.current);
       if (elementIds.length === 0 && leaveToOrigin?.()) {
         // Left "Edit all N windows" for the window it was opened from.
       } else {
@@ -357,7 +373,8 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
       setDrawMode,
       setOrthogonalRoomStart,
       setOrthogonalRoomEnd,
-      setOrthogonalRoomEditing,
+      setDrawnRectangleRoom,
+      finalizeRoom,
       createPlaceholderElement,
       setCurrentFloorZ,
       setSelectedElementIds,

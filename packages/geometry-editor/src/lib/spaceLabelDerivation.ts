@@ -165,6 +165,9 @@ export function spaceLabelPlanAreaM2(label: SpaceLabel): number {
   return roundToTwoDecimals(calculatePolygonArea(coords));
 }
 
+/** How a model gets rooms: walls enclose them and labels type them. Shown where a check finds the rooms missing. */
+export const MAKE_ROOMS_HINT = 'draw the internal walls to make rooms, then label them in the Space Labeller.';
+
 export type DwellingCountField =
   | 'NumberOfBedrooms'
   | 'NumberOfWetRooms'
@@ -297,6 +300,10 @@ export type SpaceLabelAggregate = {
   totalFloorAreaM2: number;
   livingAreaM2: number;
   restAreaM2: number;
+  /** The part of the total from labels with no room type, from the same rounded areas. */
+  untypedAreaM2: number;
+  /** The labels with no room type that the total counts. */
+  countedUntypedLabelIds: string[];
   dwellingCounts: Record<DwellingCountField, number>;
   geometryAnalysis?: SpaceLabelGeometryAnalysis;
 };
@@ -326,17 +333,26 @@ export function aggregateSpaceLabelsForZone(
 
   let totalFloorAreaM2 = 0;
   let livingAreaM2 = 0;
+  let untypedAreaM2 = 0;
+  const countedUntypedLabelIds: string[] = [];
 
   const analysis = geometryAnalysis ?? analyzeZoneLabelsOnce(labels.filter((label) => label.zoneId === primaryZoneId));
+  // The labels give the zone's areas once one has a room type. Then a label with none is a room
+  // of the dwelling as well: its area counts as rest of the dwelling, as an unknown type's does.
+  const zoneLabels = labels.filter((label) => label.zoneId === primaryZoneId);
+  const typed = zoneLabels.some((label) => (label.room_type?.trim() ?? '') !== '');
 
-  for (const label of labels) {
-    if (label.zoneId !== primaryZoneId) continue;
-    const rawType = label.room_type?.trim() ?? '';
-    if (!rawType) continue;
-    const { rule } = resolveRoomTypeRule(rawType);
+  for (const label of typed ? zoneLabels : []) {
+    const roomType = label.room_type?.trim() ?? '';
+    const { rule } = resolveRoomTypeRule(roomType);
     const area = roundToTwoDecimals(analysis.effectiveAreasByLabelId[label.id] ?? spaceLabelPlanAreaM2(label));
     if (!rule.excludeFromFloorArea && area > 0) {
       totalFloorAreaM2 += area;
+      if (roomType === '') {
+        untypedAreaM2 += area;
+        countedUntypedLabelIds.push(label.id);
+      }
+      // A space with no door to the living room counts in its area (method-note: epc-living-room-area).
       if (rule.livingBucket === 'living' || isSpaceLabelOpenToLivingRoom(label)) livingAreaM2 += area;
     }
 
@@ -351,7 +367,7 @@ export function aggregateSpaceLabelsForZone(
   livingAreaM2 = roundToTwoDecimals(Math.min(livingAreaM2, totalFloorAreaM2));
   const restAreaM2 = roundToTwoDecimals(totalFloorAreaM2 - livingAreaM2);
 
-  return { totalFloorAreaM2, livingAreaM2, restAreaM2, dwellingCounts, geometryAnalysis: analysis };
+  return { totalFloorAreaM2, livingAreaM2, restAreaM2, untypedAreaM2: roundToTwoDecimals(untypedAreaM2), countedUntypedLabelIds, dwellingCounts, geometryAnalysis: analysis };
 }
 
 /** Stored FHS area vs the area the zone's labels give, when they differ materially. */
@@ -459,11 +475,15 @@ export function applySpaceLabelsToZonesAndCompliance(
 
   const height = primary.height || 0;
 
+  // Before 2 Dec 2026 the labels left out a label with no room type, and saved the area they gave
+  // as the zone's own: an area equal to that is the labels', not typed, and open corrects it.
+  const legacyLabelsM2 = roundToTwoDecimals(agg.totalFloorAreaM2 - agg.untypedAreaM2);
   const keepManualFloorAreaOverride =
     options?.preserveManualFloorAreaOverride === true &&
     hasFloor &&
     primary._floorAreaUserOverride === true &&
-    Math.abs((primary.floorArea || 0) - agg.totalFloorAreaM2) > FLOOR_AREA_MATCH_EPSILON_M2;
+    Math.abs((primary.floorArea || 0) - agg.totalFloorAreaM2) > FLOOR_AREA_MATCH_EPSILON_M2 &&
+    !(agg.untypedAreaM2 > 0 && Math.abs((primary.floorArea || 0) - legacyLabelsM2) <= FLOOR_AREA_MATCH_EPSILON_M2);
 
   const volume =
     hasFloor && height > 0 && !keepManualFloorAreaOverride

@@ -43,6 +43,11 @@ Wall,Missing,BuildingElementOpaque
         .parse_csv(csv)
         .expect_err("undefined zone must fail loudly");
     assert_eq!(error.code, "E008");
+    // The converter shows it as it is (plain): the line, then one sentence that says what to do.
+    assert_eq!(
+        error.to_string(),
+        "[E008] Line 3: This row names the zone \"Missing\", which the file does not have. Add the zone, or correct the name."
+    );
 }
 
 #[test]

@@ -14,17 +14,21 @@
  * ground element.
  */
 
+import type { StackFloor } from '../../lib/elementCanvasFloor';
 import {
   elementBaseElevationMForTb,
   elementFloorZIndexForTb,
   slabElevationMForFloorZ,
 } from '../../lib/geometry3dMapper';
 import { findLinkedBasementGroundForLineElement } from '../../lib/basementGeometry';
+import { isVulcanUiPartyFloorElement } from '../../lib/assemblyMaterialFabric';
+import { adjacentConditionedFloorPolygonEdgesXY } from '../../lib/suspendedFloorGeometry';
+import { planOverlapAdjacentOnWall } from './proposeAdjacentWallJunction';
 import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
 import type { Floor } from '../../geometry/types';
 import { roundToTwoDecimals } from '../constants';
-import type { BuildingElementOpaque, Element } from '../types';
-import { isExternalLineWall } from './proposeExternalCorners';
+import type { Element } from '../types';
+import { isHeatLossLineWall, type HeatLossLineWall } from './proposeExternalCorners';
 import {
   type FacadeOpeningTbProposal,
   SKIP_SILL_THERMAL_BRIDGE_BELOW_Z_M,
@@ -42,9 +46,9 @@ import {
 
 const MIN_SEGMENT_M = 0.05;
 
-function opaqueWallBaseElevationMForBasementE6(w: BuildingElementOpaque, floors?: Floor[]): number {
+function opaqueWallBaseElevationMForBasementE6(w: HeatLossLineWall, floors?: StackFloor[]): number {
   if (floors && floors.length > 0) return elementBaseElevationMForTb(w, floors);
-  const raw = w.base_height;
+  const raw = w.type === 'BuildingElementOpaque' ? w.base_height : w._base_height;
   if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
   const coords = w.coordinates;
   const z0 = typeof coords[0]?.z === 'number' && Number.isFinite(coords[0].z) ? coords[0].z : 0;
@@ -53,19 +57,19 @@ function opaqueWallBaseElevationMForBasementE6(w: BuildingElementOpaque, floors?
 }
 
 export function unheatedBasementWallFloorElevationTargetMForContinuousE6(
-  w: BuildingElementOpaque,
+  w: HeatLossLineWall,
   elements: Element[],
 ): number | null {
-  if (!isExternalLineWall(w)) return null;
+  if (!isHeatLossLineWall(w)) return null;
   const linked = findLinkedBasementGroundForLineElement(w, elements);
   if (!linked || linked.ground.floor_type !== 'Unheated_basement') return null;
   return linked.targetBaseHeightM;
 }
 
 export function isUnheatedBasementWallForContinuousE6(
-  w: BuildingElementOpaque,
+  w: HeatLossLineWall,
   elements: Element[],
-  floors?: Floor[],
+  floors?: StackFloor[],
 ): boolean {
   const targetM = unheatedBasementWallFloorElevationTargetMForContinuousE6(w, elements);
   if (targetM === null) return false;
@@ -77,9 +81,9 @@ export function isUnheatedBasementWallForContinuousE6(
  * Conditioned-slab perimeter wall: external line wall with its base near that storey’s slab.
  * Floor fabric linkage and ground-family exclusion are applied by the proposer.
  */
-export function isIntermediateSlabExternalWallForContinuousTb(w: BuildingElementOpaque, floors?: Floor[]): boolean {
+export function isIntermediateSlabExternalWallForContinuousTb(w: HeatLossLineWall, floors?: StackFloor[]): boolean {
   if (!floors || floors.length === 0) return false;
-  if (!isExternalLineWall(w)) return false;
+  if (!isHeatLossLineWall(w)) return false;
   const floorZ = elementFloorZIndexForTb(w, floors);
   const baseEl = elementBaseElevationMForTb(w, floors);
   const slabElev = slabElevationMForFloorZ(floorZ, floors);
@@ -87,7 +91,8 @@ export function isIntermediateSlabExternalWallForContinuousTb(w: BuildingElement
 }
 
 /**
- * E6 along external intermediate-slab wall runs, minus spans already taken by `wall_intermediate_floor_foot`.
+ * E6 along external intermediate-slab wall runs, minus spans already taken by `wall_intermediate_floor_foot`
+ * and by the lintel of an opening below whose head is at the slab.
  */
 export function proposeWallIntermediateContinuous(
   elements: Element[],
@@ -96,13 +101,17 @@ export function proposeWallIntermediateContinuous(
 ): FacadeOpeningTbProposal[] {
   const effectiveFloors = floors && floors.length > 0 ? withEffectiveStoreyHeights(floors, elements) : undefined;
   const feet = openingProposals.filter((p) => p.edgeRole === 'wall_intermediate_floor_foot');
+  // A door or window whose head is at the slab has its lintel there: the slab junction is that
+  // lintel over the opening's width, and E6 either side. Dedupe would otherwise drop the whole E6 run.
+  const lintels = openingProposals.filter((p) => p.edgeRole === 'lintel');
   const out: FacadeOpeningTbProposal[] = [];
 
   for (const el of elements) {
-    if (el.type !== 'BuildingElementOpaque') continue;
-    const w = el as BuildingElementOpaque;
+    if (!isHeatLossLineWall(el)) continue;
+    const w = el;
     if (!wallHasPositiveFabricExtent(w)) continue;
 
+    let slabRuns: Array<[number, number]> | null = null;
     const basementTargetM = unheatedBasementWallFloorElevationTargetMForContinuousE6(w, elements);
     const useUnheatedBasementE6 =
       basementTargetM !== null && isUnheatedBasementWallForContinuousE6(w, elements, effectiveFloors);
@@ -118,7 +127,12 @@ export function proposeWallIntermediateContinuous(
         wallLinkedToGroundSlabForContinuousE5(w, elements) &&
         isGroundContactExternalWallForContinuousTb(w, effectiveFloors, elements)
       ) continue;
-      if (!wallLinkedToIntermediateFloorSlabForContinuousE6(w, elements, effectiveFloors)) continue;
+      if (!wallLinkedToIntermediateFloorSlabForContinuousE6(w, elements, effectiveFloors)) {
+        // A wall longer than the floor below it (an overhang, a room over a garage): E6 only where
+        // it runs along the floor's edge; the rest stands on an exposed floor (E20).
+        slabRuns = runsAlongSameStoreyFloorEdges(w, elements, effectiveFloors);
+        if (slabRuns.length === 0) continue;
+      }
     }
 
     const c = w.coordinates;
@@ -127,21 +141,28 @@ export function proposeWallIntermediateContinuous(
     const wallLen = Math.hypot(Wb.x - Wa.x, Wb.y - Wa.y);
     if (wallLen < MIN_SEGMENT_M) continue;
 
-    const covered: [number, number][] = [];
-    for (const foot of feet) {
-      const iv = footIntervalOnWallForRole(w, foot, 'wall_intermediate_floor_foot');
-      if (iv) covered.push(iv);
-    }
-
-    // Only where the wall's bottom edge sits on the floor at its foot (not where it stands on a roof).
-    const gaps = gapIntervalsAlongWall(wallLen, covered).flatMap(([a, b]) =>
-      lineFaceRunsAtHeight(w, wallLen, a, b, 0, SKIP_SILL_THERMAL_BRIDGE_BELOW_Z_M));
     const zTargetM = useUnheatedBasementE6
       ? basementTargetM
       : effectiveFloors
         ? slabElevationMForFloorZ(elementFloorZIndexForTb(w, effectiveFloors), effectiveFloors)
         : null;
     if (zTargetM === null) continue;
+
+    const covered: [number, number][] = [];
+    for (const foot of feet) {
+      const iv = footIntervalOnWallForRole(w, foot, 'wall_intermediate_floor_foot');
+      if (iv) covered.push(iv);
+    }
+    for (const lintel of lintels) {
+      const headZ = Math.max(lintel.coordinates[0]!.z, lintel.coordinates[1]!.z);
+      if (Math.abs(headZ - zTargetM) > SKIP_SILL_THERMAL_BRIDGE_BELOW_Z_M) continue;
+      const iv = footIntervalOnWallForRole(w, lintel, 'lintel');
+      if (iv) covered.push(iv);
+    }
+
+    // Only where the wall's bottom edge sits on the floor at its foot (not where it stands on a roof).
+    const gaps = gapIntervalsAlongWall(wallLen, covered).flatMap(([a, b]) => clipRuns([a, b], slabRuns)
+      .flatMap(([lo, hi]) => lineFaceRunsAtHeight(w, wallLen, lo, hi, 0, SKIP_SILL_THERMAL_BRIDGE_BELOW_Z_M)));
     const z = roundToTwoDecimals(zTargetM);
     const ux = (Wb.x - Wa.x) / wallLen;
     const uy = (Wb.y - Wa.y) / wallLen;
@@ -176,4 +197,30 @@ export function proposeWallIntermediateContinuous(
   }
 
   return out;
+}
+
+/** Runs of a wall (m from its first point) along an edge of a same-storey conditioned floor. */
+function runsAlongSameStoreyFloorEdges(w: HeatLossLineWall, elements: Element[], floors: StackFloor[]): Array<[number, number]> {
+  const floorZ = elementFloorZIndexForTb(w, floors);
+  const Wa = w.coordinates[0]!;
+  const Wb = w.coordinates[1]!;
+  const runs: Array<[number, number]> = [];
+  for (const e of elements) {
+    if (e.type !== 'BuildingElementAdjacentConditionedSpace' || e.isPlaceholder || isVulcanUiPartyFloorElement(e)) continue;
+    if (e.zoneId !== w.zoneId || elementFloorZIndexForTb(e, floors) !== floorZ) continue;
+    for (const [[ax, ay], [bx, by]] of adjacentConditionedFloorPolygonEdgesXY(e)) {
+      const ov = planOverlapAdjacentOnWall(Wa, Wb, { x: ax, y: ay }, { x: bx, y: by });
+      if (ov) runs.push([ov.tLo, ov.tHi]);
+    }
+  }
+  return runs;
+}
+
+/** The parts of run [a, b] inside any of `runs`; all of it when `runs` is null. */
+function clipRuns([a, b]: [number, number], runs: Array<[number, number]> | null): Array<[number, number]> {
+  if (!runs) return [[a, b]];
+  return runs.flatMap(([lo, hi]): Array<[number, number]> => {
+    const run: [number, number] = [Math.max(a, lo), Math.min(b, hi)];
+    return run[1] - run[0] >= MIN_SEGMENT_M ? [run] : [];
+  });
 }

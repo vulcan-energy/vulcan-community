@@ -38,6 +38,8 @@ export interface HardcodedFieldInfo {
    */
   description?: string;
   type?: string;
+  /** The field is a list to choose from, where no schema is loaded to say so (`missingFieldKindOf`). */
+  choice?: true;
   units?: string;
   /** Explicit meaning for numeric values whose schema has no useful physical unit. */
   unitSemantic?: FieldUnitSemantic;
@@ -139,7 +141,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   // CSV control fields (affect processing but not merged into schema)
   'simplified_thermal_bridging': {
-    description: 'When TRUE, uses simplified thermal bridging calculation (0.2 * exposed_area). When FALSE, uses explicit thermal bridging elements. This is a CSV control field that affects zone-level thermal bridging but is not a schema property.',
+    description: 'When TRUE, uses simplified thermal bridging: 0.2 W/m²K times the area of the external elements (walls, windows, roofs, the ground floor, basement walls, and walls and floors to an unheated space; not party walls). When FALSE, uses explicit thermal bridging elements. This is a CSV control field that affects zone-level thermal bridging but is not a schema property.',
     type: 'boolean',
   },
   // CSV reference fields (used for lookups but not merged directly)
@@ -178,6 +180,25 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     description: 'Nominal energy efficiency ratio of the heat pump in cooling mode.',
     type: 'number',
   },
+  // A heat network's supply on HEM:FHS (`heatNetworkFactors.ts`), keyed as HEM names the factors.
+  'Emissions Factor kgCO2e/kWh': {
+    label: 'Heat network CO₂ emission factor',
+    description: 'The CO₂ emission factor that the heat network declares, for each kWh of heat it delivers. There is no default.',
+    type: 'number',
+    units: 'kgCO₂e/kWh',
+  },
+  'Emissions Factor kgCO2e/kWh including out-of-scope emissions': {
+    label: 'Heat network CO₂ emission factor including out-of-scope emissions',
+    description: 'The CO₂ emission factor that the heat network declares, with its out-of-scope emissions, for each kWh of heat it delivers. There is no default.',
+    type: 'number',
+    units: 'kgCO₂e/kWh',
+  },
+  'Primary Energy Factor kWh/kWh delivered': {
+    label: 'Heat network primary energy factor',
+    description: 'The primary energy factor that the heat network declares, for each kWh of heat it delivers. There is no default.',
+    type: 'number',
+    units: 'kWh/kWh',
+  },
   'temp_distribution_heat_network': {
     label: 'Heat Network Distribution Temperature',
     description: 'Distribution temperature of the heat network the heat pump draws heat from (unit: °C). Only for a heat pump on a heat network.',
@@ -212,6 +233,58 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'L/min',
     // The schema text says l/s, but HEM divides this value by 60 (heating_systems/emitters.py).
     correctsSchema: true,
+  },
+  // A smart hot water tank's pump: its key names the unit, which the label leaves out.
+  'power_pump_kW': {
+    description: 'Electrical power of the smart hot water tank pump.',
+    type: 'number',
+    units: 'kW',
+  },
+  // Keys whose unit the label leaves out, and which no schema text gives a unit.
+  'max_shift_hrs': {
+    description: 'Longest time the appliance use can move.',
+    type: 'number',
+    units: 'h',
+  },
+  'fan_power_W': {
+    description: 'Fan powers for which the fan coil test gives heat output.',
+    type: 'number',
+    units: 'W',
+  },
+  'inlet_diameter_mm': {
+    description: "Internal diameter of the heat battery heat exchanger's inlet tube.",
+    type: 'number',
+    units: 'mm',
+  },
+  'flow_rate_l_per_min': {
+    description: 'Flow rate through the heat battery.',
+    type: 'number',
+    units: 'L/min',
+  },
+  'flow_rate_charging_l_per_min': {
+    description: 'Flow rate through the heat battery while the heat source charges it.',
+    type: 'number',
+    units: 'L/min',
+  },
+  'power_electrical_input_kW': {
+    description: 'Electrical power input of the fan.',
+    type: 'number',
+    units: 'kW',
+  },
+  'power_heating_circ_pump': {
+    description: 'Power use of the heating circuit pump.',
+    type: 'number',
+    units: 'kW',
+  },
+  'power_source_circ_pump': {
+    description: 'Power use of the source circuit pump.',
+    type: 'number',
+    units: 'kW',
+  },
+  'max_flow_rate_pump_l_per_min': {
+    description: 'Maximum flow rate of the smart hot water tank pump.',
+    type: 'number',
+    units: 'L/min',
   },
   'min_flow_rate': {
     label: 'Minimum flow rate',
@@ -327,7 +400,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   // FHS wet emitter item fields — `input_fhs` omits descriptions on `emitters[]` items; copy below follows the DESNZ-defined emitter inputs.
   'WetEmitter:length': {
     description:
-      'Standard radiator: horizontal length of one panel. HEM text uses millimetres from PCDB sizing; this field is metres (mm ÷ 1000). For the c_per_m branch, Vulcan multiplies this by Unit number before sending total length to HEM. Towel radiators: model as T10 and enter equivalent length from heat‑emitting area — not duct length or linear‑bridge geometry.',
+      'The length of one radiator, in metres. A blank radiator takes the length of the line drawn. Vulcan multiplies it by the number of units. Model a towel radiator as a single panel (T10), with the length that gives its heated area.',
     type: 'number',
     units: 'm',
   },
@@ -338,50 +411,65 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'm',
   },
   'WetEmitter:n': {
+    label: 'Exponent n',
     description:
-      'Radiator: exponent n in the catalogue characteristic equation (BS EN 442 style). Separate from HEM “Number of elements”, i.e. how many radiators/fancoils share this spec — use Unit number for that count.',
+      'Radiator exponent n: output = c × (mean water temperature − room temperature)^n, from the radiator\'s BS EN 442 test data. A blank radiator takes its type\'s. Number of units, not n, counts radiators.',
     type: 'number',
     unitSemantic: 'unitless',
   },
+  // A party wall's fabric inputs, as its form names them: the rule's "U Value Whole Wall" says neither which side nor which part.
+  'BuildingElementPartyWall:u_value': { label: 'Half-construction U-value' },
+  'BuildingElementPartyWall:u_value_whole_wall': { label: 'Whole-wall U-value' },
+  'BuildingElementPartyWall:thermal_resistance_construction': { label: 'Construction resistance to midpoint' },
   'WetEmitter:c': {
+    label: 'Constant c',
     description:
-      'Radiator: overall characteristic constant c (dimensionless) paired with thermal_mass when heat output is not expressed per metre of panel length (alternative branch to length + c_per_m; see PCDB / catalogue data).',
+      'Radiator output constant c, in kW/K^n: output (kW) = c × (mean water temperature − room temperature)^n, for one radiator. HEM accepts at most 2. Easier: leave it blank and enter Output at ΔT50 (W); Vulcan works out c = output ÷ 1000 ÷ 50^n. A 1,500 W radiator with n of 1.34 has c of about 0.008.',
     type: 'number',
-    unitSemantic: 'unitless',
+    units: 'kW/K^n',
+  },
+  heat_output_dt50: {
+    description: 'Rated heat output of one radiator at ΔT50 (mean water 50 K above the room), in W, from the catalogue. Vulcan works out the output constant c from it and n. A blank field takes the radiator type\'s output over its length. A value typed in c is used instead.',
+    type: 'number',
+    units: 'W',
   },
   'WetEmitter:c_per_m': {
+    label: 'Constant c per metre',
     description:
-      'Radiator: characteristic constant per metre of horizontal panel length — use with length and thermal_mass_per_m when catalogue data is per metre.',
+      'Radiator output constant c for each metre of its length, in kW/K^n. A blank radiator takes its type\'s.',
     type: 'number',
-    units: '1/m',
+    units: 'kW/K^n/m',
   },
   'WetEmitter:thermal_mass': {
+    label: 'Thermal mass',
     description:
-      'Radiator: emitter thermal mass (kWh/K) for the overall‑c branch; complements c when not using the per‑metre c_per_m + length path.',
+      'Thermal mass of one radiator, in kWh/K. A blank radiator takes its type\'s thermal mass per metre times its length.',
     type: 'number',
     units: 'kWh/K',
   },
   'WetEmitter:thermal_mass_per_m': {
+    label: 'Thermal mass per metre',
     description:
-      'Radiator: thermal mass per metre of panel length (kWh/K/m) for the per‑metre branch together with c_per_m and length.',
+      'Radiator thermal mass for each metre of its length, in kWh/K/m. A blank radiator takes its type\'s.',
     type: 'number',
     units: 'kWh/K/m',
   },
   'WetEmitter:frac_convective': {
+    label: 'Convective fraction',
     description:
-      'Convection fraction: portion of heat to the room delivered by convection (0–1); 1 means fully convective. Same idea as for instant electric; for wet emitters this value is per emitter item on the circuit. If left blank HEM applies a default by emitter type — radiator 0.4, UFH 0.43, fancoil 1.0 — so set it explicitly to keep emitters on the same circuit consistent.',
+      'Convective fraction: the part of the emitter\'s heat given to the room air (0–1); 1 means fully convective. A blank radiator takes its type\'s. Underfloor heating and fan coils need a value.',
     type: 'number',
     unitSemantic: 'fraction',
   },
   'WetEmitter:equivalent_specific_thermal_mass': {
     description:
-      'Underfloor heating: equivalent thermal mass per m² of heated floor (kJ/m²K). Part of the UFH thermal response together with system performance factor and floor area.',
+      'Underfloor heating: the thermal mass of the heated floor per m² of floor (kJ/m²K), from the UFH manufacturer\'s data. HEM adds it to the circuit\'s thermal mass. Vulcan has no default for it.',
     type: 'number',
     units: 'kJ/m²K',
   },
   'WetEmitter:system_performance_factor': {
     description:
-      'Underfloor heating: heat output capability per m² of heated floor (W/m²K), used with equivalent specific thermal mass and gross heated floor area for that UFH entry.',
+      'Underfloor heating: heat output per m² of floor for each kelvin of mean water temperature above the room (W/m²K), from the UFH manufacturer\'s data. HEM works out the output as this × floor area × the temperature difference. Vulcan has no default for it.',
     type: 'number',
     units: 'W/m²K',
   },
@@ -393,7 +481,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'WetEmitter:n_units': {
     description:
-      'Fan coil: number of units of this specification in the zone. Prefer Unit number in the main form — it is merged into n_units on export.',
+      'Number of fan coils of this specification in the dwelling. Enter it as Number of units on the emitter.',
     type: 'integer',
     unitSemantic: 'unitless',
   },
@@ -409,7 +497,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'WetEmitter:unit_number': {
     description:
-      'Number of radiators or fan coil systems with this specification in the dwelling. Underfloor heating is described by total floor area instead of this count.',
+      'Number of radiators or fan coils with this specification in the dwelling. Leave it blank for one radiator. A fan coil needs a number. Underfloor heating uses its floor area instead.',
     type: 'number',
     unitSemantic: 'unitless',
   },
@@ -574,6 +662,8 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   'thermal_mass': { label: 'Thermal mass' },
   'variable_flow': { label: 'Variable flow' },
   'product_id': { label: 'Product ID' },
+  // A heat source's second supply: the electricity its pumps and fans use.
+  'EnergySupply_aux': { label: 'Auxiliary energy supply' },
   // Hot water cylinder size and heat loss, as their "Size from" and "Heat loss from" methods name them.
   'tank_volume_category': { label: 'Volume category' },
   'external_diameter': { label: 'External diameter' },
@@ -595,7 +685,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'System:HotWaterSource:heat_exchanger_surface_area': { description: 'Surface area of the heat exchanger coil (unit: m²)', type: 'number', units: 'm²' },
   'System:SpaceHeatSystem:thermal_mass': {
-    description: "Thermal mass of the circuit not in its emitters' own values (unit: kWh/K). HEM adds the radiators' own thermal mass (from their products) to it, so enter only the mass not in the radiators.",
+    description: "Thermal mass of the circuit that is not in its radiators, for example a buffer tank (unit: kWh/K). HEM adds the thermal mass of each radiator to it.",
     type: 'number',
     units: 'kWh/K',
   },
@@ -665,9 +755,26 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'degrees',
   },
   'System:HotWaterSource:rejected_factor_3': {
-    description: 'Dimensionless rejected-energy factor used by the combi-boiler calculation.',
+    description: 'The combi boiler\'s rejected energy factor F3, from its hot water test (EN 13203-2). Copy it from the product data.',
     type: 'number',
     unitSemantic: 'unitless',
+  },
+  'System:HotWaterSource:rejected_energy_1': {
+    description: 'The combi boiler\'s rejected energy proportion r1, from its hot water test (EN 13203-2). Copy it from the product data.',
+    type: 'number',
+    unitSemantic: 'unitless',
+    // The schema says kWh, but the engine multiplies r1 by the test energy in kWh: r1 has no unit.
+    correctsSchema: true,
+  },
+  'System:HotWaterSource:storage_loss_factor_1': {
+    description: 'The combi boiler\'s storage loss factor F1, from its hot water test (EN 13203-2). Copy it from the product data.',
+    type: 'number',
+    units: 'kWh/day',
+  },
+  'System:HotWaterSource:storage_loss_factor_2': {
+    description: 'The combi boiler\'s storage loss factor F2, from its hot water test (EN 13203-2). Copy it from the product data.',
+    type: 'number',
+    units: 'kWh/day',
   },
   // R4.6b-3 (DECISION 2, as CORRECTED by measurement): these two rows used to show a
   // tooltip belonging to a DIFFERENT parameter — `Distribution` showed
@@ -831,7 +938,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'm²',
   },
   'unit_number': {
-    description: 'Number of units. For WetEmitter: number of emitter units installed, required when subcategory is "radiator" or "fancoil". For radiators, used to calculate the characteristic constant (c value) for heat output.',
+    description: 'Number of units. For WetEmitter: number of emitter units installed, required when the emitter type is Radiator or Fan coil. For radiators, used to calculate the characteristic constant (c value) for heat output.',
     type: 'number',
     unitSemantic: 'unitless',
   },
@@ -858,7 +965,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   // HotWaterDemand
   'size': {
-    description: 'Size/volume measurement. For HotWaterDemand: volume held by bath (unit: litre), required when subcategory is "Bath". Used to calculate the total volume of water needed to fill the bath.',
+    description: 'Size/volume measurement. For HotWaterDemand: volume held by bath (unit: litre), required when the type is Bath. Used to calculate the total volume of water needed to fill the bath.',
     type: 'number',
     units: 'L',
   },
@@ -868,7 +975,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'L/min',
   },
   'rated_power': {
-    description: 'Rated power output. For HotWaterDemand: shower\'s rated electrical power (unit: kW), required when subcategory is "InstantElecShower". Used to calculate electrical energy consumption for instantaneous electric showers that heat cold water on-demand.',
+    description: 'Rated power output. For HotWaterDemand: shower\'s rated electrical power (unit: kW), required when the type is Instant electric shower. Used to calculate electrical energy consumption for instantaneous electric showers that heat cold water on-demand.',
     type: 'number',
     units: 'kW',
   },
@@ -878,7 +985,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'string',
   },
   'hot_water_demand_size': {
-    description: 'Volume held by bath (unit: litre). Required when subcategory is "Bath". Used to calculate the total volume of water needed to fill the bath.',
+    description: 'Volume held by bath (unit: litre). Required when the type is Bath. Used to calculate the total volume of water needed to fill the bath.',
     type: 'number',
     units: 'L',
   },
@@ -888,17 +995,17 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'L/min',
   },
   'hot_water_demand_rated_power': {
-    description: 'Shower\'s rated electrical power (unit: kW). Required when subcategory is "InstantElecShower". Used to calculate electrical energy consumption for instantaneous electric showers that heat cold water on-demand.',
+    description: 'Shower\'s rated electrical power (unit: kW). Required when the type is Instant electric shower. Used to calculate electrical energy consumption for instantaneous electric showers that heat cold water on-demand.',
     type: 'number',
     units: 'kW',
   },
   // ContextShading
   'shading_type': {
-    description: 'Type of shading geometry. For WindowShading: "overhang" (horizontal projection above window), "sidefinright" or "sidefinleft" (vertical fins on sides), "reveal" (recessed window), or "obstacle" (nearby obstruction). Determines which geometric parameters are required.',
+    description: 'Type of shading geometry. For WindowShading: "overhang" (horizontal projection above window), "sidefinright" or "sidefinleft" (a vertical fin on the right or left of the window, looking out from inside), "reveal" (recessed window), or "obstacle" (nearby obstruction). Determines which geometric parameters are required.',
     type: 'string',
   },
   'shading_type_WindowShading': {
-    description: 'Type of shading geometry: "overhang" (horizontal projection above window), "sidefinright" or "sidefinleft" (vertical fins on sides), "reveal" (recessed window), or "obstacle" (nearby obstruction). Determines which geometric parameters are required.',
+    description: 'Type of shading geometry: "overhang" (horizontal projection above window), "sidefinright" or "sidefinleft" (a vertical fin on the right or left of the window, looking out from inside), "reveal" (recessed window), or "obstacle" (nearby obstruction). Determines which geometric parameters are required.',
     type: 'string',
   },
   'shading_type_ContextShading': {
@@ -1254,7 +1361,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   // BuildingElementTransparent
   'free_area_height': {
-    description: 'Effective vertical airflow opening height used by the window ventilation model (unit: m). This is the open aperture height used to place airflow paths and pressure differences, not the full frame height. Use the openable airflow height at maximum opening.',
+    description: 'Height of the part that opens, less the height that its own frame covers (unit: m). For a window that opens at an angle, the height of the gap when it is fully open. A window that does not open needs none: set Part that opens to Fixed.',
     type: 'number',
     units: 'm',
   },
@@ -1264,12 +1371,17 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'm',
   },
   'max_window_open_area': {
-    description: 'The area of the opening for airflow when the window is fully open, also called its free area (unit: m²).',
+    description: 'The height × width of the part that opens (unit: m²). Do not take off its frame, and do not reduce the area for the opening angle.',
     type: 'number',
     units: 'm²',
   },
+  'BuildingElementTransparent:base_height': {
+    description: 'For a window in a wall, the sill: the height of its lowest edge above the foot of the wall, on any floor (unit: m). For any other window, the height of its lowest edge above the ground.',
+    type: 'number',
+    units: 'm',
+  },
   'BuildingElementTransparent:frame_area_fraction': {
-    description: 'Fraction of the window area occupied by the frame (0–1). The stored value remains a fraction; 0.25 means one quarter.',
+    description: 'The part of the whole window (the hole in the wall) that is frame, not glass: 1 − total glazed area ÷ whole window area, counting openable and fixed glass. 0.25 means one quarter is frame.',
     type: 'number',
     unitSemantic: 'fraction',
   },
@@ -1277,6 +1389,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   'floor_type': {
     description: 'Type of ground floor construction. The selected type controls which ISO 13370-style helper inputs are required and how the steady ground-floor u_value is calculated.',
     type: 'string',
+    choice: true,
   },
   // ThermalBridgeLinear
   'length': {
@@ -1550,7 +1663,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'm',
   },
   'thickness_walls': {
-    description: 'Wall thickness used in the ISO 13370-style ground-floor calculation (unit: m). For slab and suspended floors this is the perimeter wall thickness; for basements it is the wall thickness used in the basement floor / wall ground expressions.',
+    description: 'Vulcan uses the thickness of the walls round the floor to work out the heat loss through the ground, and fills it from the wall assemblies on this storey.',
     type: 'number',
     units: 'm',
   },
@@ -1834,6 +1947,242 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     description: 'Sets the hot water demand assumption for the dwelling: whether the Part G water efficiency design applies.',
     type: 'boolean',
   },
+  // The conservatory part panel (UI-only: the editor draws its walls, glazing and roof from these).
+  // Its eaves height is also the converter's default when blank, shown in the EPC report.
+  eavesHeight: {
+    description: 'Height from the conservatory floor to its eaves. If you leave it blank, the height of the wall it adjoins is used.',
+    type: 'number',
+    units: 'm',
+  },
+  'Conservatory:dwarfWallHeight': {
+    description: 'Height of the solid wall below the glazing, on every wall. To change one wall\'s glazing, edit that wall\'s glazing.',
+    type: 'number',
+    units: 'm',
+  },
+  'Conservatory:roof': {
+    description: 'The roof over the conservatory.',
+    type: 'string',
+  },
+  'Conservatory:roofGlazingFraction': {
+    description: 'Part of each roof slope that is glazed, above 0 and up to 1. 1 is a fully glazed roof.',
+    type: 'number',
+    unitSemantic: 'fraction',
+  },
+  'Conservatory:glazingOpens': {
+    description: 'How much of each glazed wall and roof opens. One choice for the whole conservatory.',
+    type: 'string',
+  },
+  // The bay part panel (UI-only: the editor draws its walls, windows and floor from these).
+  'Bay:openingWidth': {
+    description: 'Width of the opening in the wall the bay projects from.',
+    type: 'number',
+    units: 'm',
+  },
+  'Bay:depth': {
+    description: 'How far the bay projects from the wall.',
+    type: 'number',
+    units: 'm',
+  },
+  'Bay:frontWidth': {
+    description: 'Width of the front facet. If you leave it blank, the front is as wide as the opening (a box bay).',
+    type: 'number',
+    units: 'm',
+  },
+  'Bay:facets': {
+    description: 'Number of straight facets the curved front of a bow bay is drawn with: 3, 5, 7 or 9. The middle facet is the front.',
+    type: 'number',
+  },
+  'Bay:wallHeight': {
+    description: 'Height of the bay walls. If you leave it blank, the height of the wall it projects from is used.',
+    type: 'number',
+    units: 'm',
+  },
+  'Bay:roof': {
+    description: 'The roof over the bay. A bay with a bay above it has no roof.',
+    type: 'string',
+  },
+  'Bay:windowWidth': {
+    description: 'Width of the window in each facet. If you leave it blank, the window stops 0.15 m from each end of its facet and follows the facet. Enter 0 for no window.',
+    type: 'number',
+    units: 'm',
+  },
+  'Bay:windowHeight': {
+    description: 'Height of the window in each facet. If you leave it blank, it is 1.5 m, or less on a low bay.',
+    type: 'number',
+    units: 'm',
+  },
+  'Bay:sides': {
+    description: 'One window size for both sides. If the side windows differ in size, Vulcan enters one window of their mean area. If only one side has a window, Vulcan enters half its area in each side. Each gives a notice on the run.',
+    type: 'number',
+    units: 'm',
+  },
+  'Bay:windowsOpen': {
+    description: 'How the bay windows open. One choice for every bay window. There is no default. To give one window a different choice, select that window.',
+    type: 'string',
+  },
+  'Bay:sillHeight': {
+    description: 'Height of the window sills above the bay floor. If you leave it blank, each window is centred on the bay height.',
+    type: 'number',
+    units: 'm',
+  },
+  // The part panels (roof, dormer): UI-only; each tooltip is the description of one panel field.
+  'Conservatory:notEntered': {
+    description: "The EPC enters only a heated conservatory that is open to the dwelling. This one is separated or unheated, or has no type saved (Not stated). The part of the wall behind an unheated one is entered as a Sheltered wall. To enter the conservatory itself, choose Make it heated and open.",
+    type: 'string',
+  },
+  'Conservatory:unheatedSpaceType': {
+    description: "The kind of space the unheated conservatory is entered as: a corridor, garage, roof void or stairwell. The part of the wall behind it is entered as a Sheltered wall that borders this space.",
+    type: 'string',
+  },
+  'Conservatory:parts': {
+    description: "The walls, floor, roof and glazing of this conservatory.",
+    type: 'string',
+  },
+  'Bay:parts': {
+    description: "The walls, floor, roof and windows of this bay.",
+    type: 'string',
+  },
+  'Roof:parts': {
+    description: "The slopes and glazing of this roof.",
+    type: 'string',
+  },
+  'Roof:shape': {
+    description: "The shape of the roof. It sets the type of every edge. To give one edge a different type, select the edge on the plan.",
+    type: 'string',
+  },
+  'Roof:pitch': {
+    description: "Choose Steep (55°), Average (45°) or Moderate (35°), or type an angle in degrees. If you leave it blank, Vulcan uses Average (45°).",
+    type: 'string',
+  },
+  'Roof:bayPitch': {
+    description: "Choose Steep (55°), Average (45°) or Moderate (35°), or type an angle in degrees. If you leave it blank, Vulcan uses 45°.",
+    type: 'string',
+  },
+  'Roof:conservatoryPitch': {
+    description: "Choose Steep (55°), Average (45°) or Moderate (35°), or type an angle in degrees. If you leave it blank, Vulcan uses 20°.",
+    type: 'string',
+  },
+  'Roof:breakHeight': {
+    description: "Height above the eaves where the lower slope ends and the upper slope starts.",
+    type: 'number',
+    units: 'm',
+  },
+  'Roof:upperPitch': {
+    description: "Angle of the slopes above the break. The Pitch field sets the slopes below it.",
+    type: 'number',
+    units: '°',
+  },
+  'Roof:halfHipHeight': {
+    description: "Height above the eaves where the half-hip slope starts.",
+    type: 'number',
+    units: 'm',
+  },
+  'Roof:use': {
+    description: "Loft: the roof space is unheated. You give the loft insulation in Fabric › Pitched roof. Room in roof: the roof space has a heated room, which you measure. Vaulted ceiling: the slopes are the ceiling, so the insulation is in the slopes.",
+    type: 'string',
+  },
+  'Roof:roomWalls': {
+    description: "Common: the room is as wide as the roof, so its walls are the walls below it. Set in: the room is narrower than the roof, so its walls stand in from the walls below it.",
+    type: 'string',
+  },
+  'Roof:roomWidth': {
+    description: "Width of the room across the ridge, between its set-in walls. It must be at most the full width of the roof, and more than the flat ceiling width.",
+    type: 'number',
+    units: 'm',
+  },
+  'Roof:kneeWallHeight': {
+    description: "Height of the knee wall, from the room floor to the top of the wall where the slope starts.",
+    type: 'number',
+    units: 'm',
+  },
+  'Roof:maxCeilingHeight': {
+    description: "Height of the room at its highest point, above the room floor. It must be more than the knee wall height.",
+    type: 'number',
+    units: 'm',
+  },
+  'Roof:ceilingWidth': {
+    description: "Width of the flat part of the ceiling. If you leave it blank, the ceiling has no flat part.",
+    type: 'number',
+    units: 'm',
+  },
+  'Roof:fullWidth': {
+    description: "Width of the main part of the roof across the ridge, from eaves to eaves. Vulcan measures it from the outline.",
+    type: 'number',
+    units: 'm',
+  },
+  'Roof:length': {
+    description: "Length of the main part of the roof along the ridge. Vulcan measures it from the outline.",
+    type: 'number',
+    units: 'm',
+  },
+  'Roof:roomPitch': {
+    description: "Angle of the slope from the top of the knee wall to the edge of the flat ceiling. Vulcan works it out from the room measurements.",
+    type: 'number',
+    units: '°',
+  },
+  'Roof:gables': {
+    description: "The ends of the main part of the roof. Party: a gable on a party wall. External: a gable or half-hip on an outside wall. Hip end: a sloping end.",
+    type: 'string',
+  },
+  'Dormer:on': {
+    description: "The sloping roof element that the dormer is cut into. The list shows only elements with a pitch above 0° and below 89.5°.",
+    type: 'string',
+  },
+  'Dormer:shape': {
+    description: "The roof shape of the dormer. On an existing building, a hip dormer is entered as a dual dormer.",
+    type: 'string',
+  },
+  'Dormer:width': {
+    description: "Width of the dormer from one side wall to the other, measured level.",
+    type: 'number',
+    units: 'm',
+  },
+  'Dormer:frontHeight': {
+    description: "Height of the front wall, from its base on the roof slope to the front edge of the dormer roof.",
+    type: 'number',
+    units: 'm',
+  },
+  'Dormer:roofPitch': {
+    description: "Angle of the dormer roof. On a dual or hip dormer, it is the angle of the sloping sides.",
+    type: 'number',
+    units: '°',
+  },
+  'Dormer:windowWidth': {
+    description: "Width of the window in the front wall. Vulcan keeps a gap between the window and each side of the dormer.",
+    type: 'number',
+    units: 'm',
+  },
+  'Dormer:windowHeight': {
+    description: "Height of the window in the front wall. Vulcan keeps the window below the dormer roof.",
+    type: 'number',
+    units: 'm',
+  },
+  'Dormer:sillHeight': {
+    description: "Height of the window sill above the base of the front wall.",
+    type: 'number',
+    units: 'm',
+  },
+  'Dormer:frameFraction': {
+    description: "Share of the window area taken by the frame, as a number from 0 to 1.",
+    type: 'number',
+    unitSemantic: 'fraction',
+  },
+  'Dormer:sideWindows': {
+    description: "Whether the dormer has a window in each side wall.",
+    type: 'string',
+  },
+  'Dormer:roof': {
+    description: "The dormer roof: its shape, its angle if it slopes, and whether the space below it is heated. Select Edit to change them.",
+    type: 'string',
+  },
+  'Dormer:roofSpace': {
+    description: "Whether the dormer roof is over heated space, or is an unheated pitched roof.",
+    type: 'string',
+  },
+  'Dormer:parts': {
+    description: "The front wall, side walls, roof and window of this dormer. Select one to change its fabric.",
+    type: 'string',
+  },
 };
 
 function cleanDesc(s: string | undefined): string | null {
@@ -2026,6 +2375,9 @@ const LABEL_WORD_SPELLINGS: ReadonlyMap<string, string> = new Map([
   ['dhw', 'DHW'],
   ['cop', 'CoP'],
   ['onoff', 'On/Off'],
+  // HEM keys that run words together (livingroom_area, restofdwelling_area).
+  ['livingroom', 'Living Room'],
+  ['restofdwelling', 'Rest Of Dwelling'],
 ]);
 
 /**
@@ -2048,9 +2400,9 @@ const LABEL_HYPHENATIONS: ReadonlyMap<string, string> = new Map([
  * `mm` alone, because `mm` is the only suffix every affected row was checked against.
  * The check is not a formality: dropping a unit from a label that has no other unit on
  * screen is information loss, so `stripKeyDerivedUnitSuffix` REQUIRES the row to carry
- * the same unit in its metadata before it strips anything, and FHS's
- * `inlet_diameter_mm` (no override, no schema description) consequently keeps its
- * suffix. Add a token here only alongside that evidence.
+ * the same unit in its metadata before it strips anything. A FIELD_LABELS entry that
+ * drops a unit from its key (`inlet_diameter_mm`, `max_shift_hrs`) carries its own
+ * `units` entry for the same reason. Add a token here only alongside that evidence.
  *
  * Admissible titles never reach this step: a curated title carries its own spelling, and
  * every `_mm` title in Core is already written without the suffix.
@@ -2166,14 +2518,17 @@ function applyLabelSpellings(label: string): string {
 }
 
 /**
- * Labels for fabric fields whose key or title reads badly start-cased, in the sentence case
- * of the curated `label`s, so every row of a wall, window or floor reads alike. Kept apart
- * from TOOLTIP_OVERRIDES so a label never changes which entry supplies a description.
+ * Labels for fields whose key or title reads badly start-cased, in sentence case, so every row
+ * reads alike. The one map of field labels: the Advanced rows, the existing-building construction
+ * fields (`hemieFieldLabel`) and the preset fields (`presetFieldLabel`) all read it through
+ * `resolveFieldLabelContent`. Kept apart from TOOLTIP_OVERRIDES so a label never changes which
+ * entry supplies a description.
  */
 const FIELD_LABELS: Readonly<Record<string, string>> = {
   base_height: 'Base height',
   total_area: 'Total area',
   frame_area_fraction: 'Frame area fraction',
+  heat_output_dt50: 'Output at ΔT50',
   free_area_height: 'Free area height',
   mid_height: 'Mid height',
   max_window_open_area: 'Open area',
@@ -2199,12 +2554,89 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   thermal_resist_walls_base: 'Basement wall thermal resistance',
   height_basement_walls: 'Basement wall height above ground',
   thermal_transm_envi_base: 'Floor above basement thermal transmittance',
+  // A combi boiler's hot water test values, as its product data names them (EN 13203-2).
+  rejected_energy_1: 'Rejected energy proportion r1',
+  storage_loss_factor_1: 'Storage loss factor F1',
+  storage_loss_factor_2: 'Storage loss factor F2',
+  rejected_factor_3: 'Rejected energy factor F3',
+  // Existing-building construction fields (hemieFieldLabel) and the element editor's preset fields (presetFieldLabel).
+  areal_heat_capacity: 'Heat capacity per area',
+  power_limit_battery_import: 'Grid import limit for charging',
+  percentage_area_of_timber_joists: 'Timber joist area',
+  percentage_area_of_timber_rafters: 'Timber rafter area',
+  roof_characteristics: 'Cold roof characteristics',
+  solar_absorption_coefficient: 'Solar absorption coefficient',
+  solar_absorption_coeff: 'Solar absorption coefficient',
+  vulcan_assembly_v1: 'Build-up',
+  u_value_whole_wall: 'Whole-wall U-value',
+  window_sections: 'Part that opens',
+  treatment: 'Blinds / curtains',
+  // Keys that shorten words or end in a unit (the census test finds them in every target's schema).
+  backup_ctrl_type: 'Backup heater control',
+  chilled_water_flow_temp: 'Chilled water flow temperature',
+  chilled_water_temp_diff: 'Chilled water temperature difference',
+  count: 'Number of lamps',
+  design_evaporator_temp: 'Design evaporator temperature',
+  design_zone_cooling_covered_by_mech_vent: 'Design cooling load met by the ventilation',
+  design_zone_heating_covered_by_mech_vent: 'Design heating load met by the ventilation',
+  eahp_mixed_max_temp: 'Highest outdoor temperature for mixed operation',
+  eahp_mixed_min_temp: 'Lowest mixed air temperature',
+  env_area: 'Envelope area',
+  first_order_hlc: 'First-order heat loss coefficient',
+  second_order_hlc: 'Second-order heat loss coefficient',
+  solar_loop_piping_hlc: 'Solar loop pipework heat loss coefficient',
+  sol_loc: 'Solar loop location',
+  HIU_location: 'HIU location',
+  init_temp: 'Starting temperature',
+  state_of_charge_init: 'Starting state of charge',
+  is_heat_network: 'Heat network',
+  max_flow_rate_pump_l_per_min: 'Pump maximum flow rate',
+  max_shift_hrs: 'Maximum shift time',
+  min_modulation_rate_20: 'Minimum modulation rate at 20 °C flow temperature',
+  min_modulation_rate_35: 'Minimum modulation rate at 35 °C flow temperature',
+  min_modulation_rate_55: 'Minimum modulation rate at 55 °C flow temperature',
+  min_temp_diff_flow_return_for_hp_to_operate: 'Minimum flow-return temperature difference',
+  mvhr_eff: 'MVHR efficiency',
+  n: 'Exponent n',
+  n_units: 'Number of units',
+  power_pump_kW: 'Pump power',
+  temp_diff_threshold: 'Temperature difference threshold',
+  temp_lower_operating_limit: 'Lowest operating temperature',
+  temp_min_useful: 'Lowest useful temperature',
+  temp_outlet: 'Outlet temperature',
+  temp_return_feed_max: 'Highest return temperature',
+  temp_setback: 'Setback temperature',
+  temp_setpnt_basis: 'Setpoint temperature basis',
+  temp_source: 'Source temperature',
+  temp_test: 'Test temperature',
+  temp_usable: 'Usable temperature',
+  var_flow_temp_ctrl_during_test: 'Variable flow temperature control in the test',
+  unit_number: 'Number of units',
+  daily_HW_usage: 'Daily hot water use',
+  duct_speed_ref: 'Reference duct air speed',
+  fan_power_W: 'Fan power',
+  heat_transfer_coeff: 'Heat transfer coefficient',
+  hw_tapping_prof_daily_total: 'Daily hot water tapping energy',
+  hw_vessel_loss_daily: 'Daily hot water vessel heat loss',
+  inlet_diameter_mm: 'Inlet diameter',
+  power_electrical_input_kW: 'Electrical input power',
+  power_heating_circ_pump: 'Heating circuit pump power',
+  power_source_circ_pump: 'Source circuit pump power',
+  pressure_coeff_cowl_roof: 'Cowl pressure coefficient at roof height',
+  pressure_difference_ref: 'Reference pressure difference',
+  pressure_loss_coeff_zero_wind: 'Pressure loss coefficient in zero wind',
+  temperature_diff: 'Temperature difference',
+  flow_rate_l_per_min: 'Flow rate',
+  flow_rate_charging_l_per_min: 'Charging flow rate',
+  thickness_mm: 'Thickness',
 };
 
 /** Step 0 of the override ladder: an explicit `label` for this key. */
-function labelOverrideFor(propertyKey: string): string | undefined {
+function labelOverrideFor(propertyKey: string, elementType?: string): string | undefined {
   if (FIELD_LABELS[propertyKey]) return FIELD_LABELS[propertyKey];
-  const info = TOOLTIP_OVERRIDES[propertyKey] ?? TOOLTIP_OVERRIDES[`*:${propertyKey}`];
+  const info = (elementType ? TOOLTIP_OVERRIDES[`${elementType}:${propertyKey}`] : undefined)?.label
+    ? TOOLTIP_OVERRIDES[`${elementType}:${propertyKey}`]
+    : TOOLTIP_OVERRIDES[propertyKey] ?? TOOLTIP_OVERRIDES[`*:${propertyKey}`];
   const label = info?.label?.trim();
   return label && label.length > 0 ? label : undefined;
 }
@@ -2239,29 +2671,22 @@ function labelOverrideFor(propertyKey: string): string | undefined {
  * hand-authored label in the editor's own field groups — those are written by us, not
  * derived from a schema, and there is nothing for a rule to resolve.
  *
- * ONE TRIPWIRE, recorded because it is invisible from anything that renders today. A
- * census over every property node in both published schemas — not just the routes the
- * editor reaches — finds exactly two labels this rule would make WORSE: Core's `sol_loc`
- * (title "SolarCollectorLoopLocation" -> "Sol Loc") and `temp_setpnt_basis` (title
- * "ZoneTemperatureControlBasis" -> "Temp Setpnt Basis"), both keys whose abbreviation
- * carries less than the type name does. They are inert ONLY because both sit behind a
- * Core discriminated `oneOf` that the System walk never branch-selects, so no row exists
- * to be spoiled. Whoever teaches Core's flattening to select those branches inherits
- * both the same day; `HardcodedFieldInfo.label` is the reserved remedy, exactly as for
- * `sup_air_flw_ctrl`.
+ * A key that shortens a word (temp, ctrl, eff, hlc) gets a FIELD_LABELS entry: a census test in
+ * the parent app walks every property of the a9, a7 and HEM:EPC schemas and fails
+ * on one without.
  */
 export function resolveFieldLabelContent(
   propertyKey: string,
   title?: unknown,
   /**
-   * Only step 1 reads it, and only to ask the unit-metadata ladder the same question the
-   * adornment asks. Optional because the System walk has no element type to give — its
+   * Step 0 reads it for an element-scoped override label (`WetEmitter:c`), and step 1 to ask
+   * the unit-metadata ladder the same question the adornment asks. Optional because the System walk has no element type to give — its
    * rows fall to the ladder's bare-key arm, which is where every `_mm` unit is recorded
    * anyway.
    */
   elementType?: string,
 ): string {
-  const override = labelOverrideFor(propertyKey);
+  const override = labelOverrideFor(propertyKey, elementType);
   if (override) return override;
   const trimmed = typeof title === 'string' ? title.trim() : '';
   if (trimmed && titleIsAdmissible(propertyKey, trimmed)) {
@@ -2271,3 +2696,39 @@ export function resolveFieldLabelContent(
     stripKeyDerivedUnitSuffix(startCaseKey(propertyKey), propertyKey, elementType),
   );
 }
+
+/** A field label in running text: capitalised words go lower case; acronyms (PV, FHS) stay. */
+export const plainLabel = (label: string) => label.replace(/\b([A-Z])([a-z]+)/g, (_, first: string, rest: string) => first.toLowerCase() + rest);
+/** How a missing field is asked for: a value to enter, yes or no, or one from a list. */
+export type MissingFieldKind = 'value' | 'yesNo' | 'choice';
+
+/**
+ * A missing field's kind from its schema node (a boolean, an enum). Without one (no schema loaded), the field table
+ * says so: a `boolean` override in any scope (`security_risk` is `BuildingElementTransparent:security_risk`) is yes or
+ * no, and `choice` a list. Callers find the node with `missingFieldKindFor` (`schemaCache.ts`).
+ */
+export const missingFieldKindOf = (key: string | undefined, fieldSchema: unknown): MissingFieldKind => {
+  const property = fieldSchema as { type?: unknown; enum?: unknown; anyOf?: Array<{ type?: unknown; enum?: unknown }> } | undefined;
+  if (property?.type === 'boolean' || property?.anyOf?.some((branch) => branch.type === 'boolean')) return 'yesNo';
+  if (Array.isArray(property?.enum) || property?.anyOf?.some((branch) => Array.isArray(branch.enum))) return 'choice';
+  if (!key) return 'value';
+  if (fieldSchema === undefined && Object.entries(TOOLTIP_OVERRIDES)
+    .some(([name, info]) => (name === key || name.endsWith(`:${key}`)) && info.type === 'boolean')) return 'yesNo';
+  return TOOLTIP_OVERRIDES[key]?.choice ? 'choice' : 'value';
+};
+
+/** A missing field's ask, split into its lead ("Enter the", "Choose the", "Choose yes or no for") and its plain label. */
+export const missingFieldAsk = (label: string, kind: MissingFieldKind = 'value'): { lead: 'Enter the' | 'Choose the' | 'Choose yes or no for'; label: string } =>
+  kind === 'yesNo' ? { lead: 'Choose yes or no for', label: plainLabel(label.replace(/^Is /, '')) }
+    : { lead: kind === 'choice' ? 'Choose the' : 'Enter the', label: plainLabel(label) };
+
+/**
+ * What a missing field's message says, from its label: "Leakage When Stopped" -> "Enter the leakage when stopped";
+ * a yes/no field ("Is Unheated Pitched Roof") -> "Choose yes or no for unheated pitched roof"; a list ("Floor Type")
+ * -> "Choose the floor type". Capitalised words go lower case; acronyms (PV, FHS) stay. The editor's checks and the
+ * live target check's items both word it here.
+ */
+export const enterFieldMessage = (label: string, kind: MissingFieldKind = 'value'): string => {
+  const ask = missingFieldAsk(label, kind);
+  return `${ask.lead} ${ask.label}`;
+};

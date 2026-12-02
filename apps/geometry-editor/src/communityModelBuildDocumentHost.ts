@@ -19,7 +19,7 @@ import type { BuildErrorItem } from '../../../packages/geometry-editor/src/types
 
 export type CommunityModelProfile = 'core' | 'fhs';
 
-export type CommunityModelValidationError = Readonly<{
+type CommunityModelValidationError = Readonly<{
   path: string;
   code: string;
   message: string;
@@ -27,7 +27,7 @@ export type CommunityModelValidationError = Readonly<{
   keyword?: string;
 }>;
 
-export type CommunityModelPreflightError = Readonly<{
+type CommunityModelPreflightError = Readonly<{
   path: string;
   code: string;
   category: string;
@@ -73,13 +73,13 @@ export interface CommunityModelBuilder {
   dispose(): void;
 }
 
-export type CommunityModelBuildSnapshot = Readonly<{
+type CommunityModelBuildSnapshot = Readonly<{
   status: 'building' | 'ready';
   buildError: string | null;
   buildErrorItems: readonly BuildErrorItem[];
 }>;
 
-export type CommunityModelBuildDocumentHostOptions = Readonly<{
+type CommunityModelBuildDocumentHostOptions = Readonly<{
   documentHost: GeometryDocumentHostPort;
   flush(): GeometryDocumentSnapshot;
   session: GeometryDocumentSession;

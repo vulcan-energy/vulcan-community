@@ -1,14 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { BuildingElementOpaque, Element, Floor } from '../geometry/types';
-import { roundToTwoDecimals } from '../geometry/constants';
+import { readFiniteNumber, readRecord } from './jsonTypes';
+import type { StackFloor } from './elementCanvasFloor';
+import type { BuildingElementOpaque, Element } from '../geometry/types';
+import { roundToTwoDecimals, isVerticalPitch } from '../geometry/constants';
 import { calculateDerivedBaseHeight } from './zoneDerivation';
+import { getHemieBundle, parseRoofRole } from './hemieBundles';
+import type { RoofParameters } from './roofPart';
+import { roofCoversPlanPoint } from './fitRoof';
 
 export const UNHEATED_PITCHED_ROOF_CEILING_ELEVATION_KEY = 'unheated_pitched_roof_ceiling_elevation';
 
 export type UnheatedPitchedRoofCeilingElevationSource =
   | 'authored'
+  | 'roof-part'
   | 'wall-top'
   | 'storey-ceiling'
   | 'roof-base';
@@ -18,30 +24,12 @@ export interface UnheatedPitchedRoofCeilingElevation {
   source: UnheatedPitchedRoofCeilingElevationSource;
 }
 
-const ROOF_WALL_PLAN_INTERSECTION_TOL_M = 0.35;
 const WALL_TOP_ABOVE_ROOF_BASE_TOL_M = 1;
-
-function finiteNumber(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed === '') return null;
-    const parsed = Number(trimmed);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return null;
-}
-
-function readRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
 
 export function readAuthoredUnheatedPitchedRoofCeilingElevationM(
   roof: BuildingElementOpaque,
 ): number | null {
-  const value = finiteNumber(readRecord(roof.extra_json)[UNHEATED_PITCHED_ROOF_CEILING_ELEVATION_KEY]);
+  const value = readFiniteNumber(readRecord(roof.extra_json)[UNHEATED_PITCHED_ROOF_CEILING_ELEVATION_KEY]);
   return value !== null && value >= 0 ? roundToTwoDecimals(value) : null;
 }
 
@@ -58,7 +46,7 @@ export function mergeUnheatedPitchedRoofCeilingElevationExtraJson(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
-function floorZForElement(element: Element, floors: Floor[] | undefined): number | null {
+function floorZForElement(element: Element, floors: StackFloor[] | undefined): number | null {
   if (element.floorId && floors?.length) {
     const floor = floors.find((candidate) => candidate.id === element.floorId);
     if (floor && Number.isFinite(floor.zIndex)) return floor.zIndex;
@@ -73,11 +61,11 @@ function floorZForElement(element: Element, floors: Floor[] | undefined): number
   return Math.floor(Math.min(...zValues));
 }
 
-function baseElevationMForElement(element: Element, floors: Floor[] | undefined): number | null {
-  const schemaBaseHeight = finiteNumber((element as { base_height?: unknown }).base_height);
+function baseElevationMForElement(element: Element, floors: StackFloor[] | undefined): number | null {
+  const schemaBaseHeight = readFiniteNumber((element as { base_height?: unknown }).base_height);
   if (schemaBaseHeight !== null && schemaBaseHeight >= 0) return schemaBaseHeight;
 
-  const viewerBaseHeight = finiteNumber((element as { _base_height?: unknown })._base_height);
+  const viewerBaseHeight = readFiniteNumber((element as { _base_height?: unknown })._base_height);
   if (viewerBaseHeight !== null && viewerBaseHeight >= 0) return viewerBaseHeight;
 
   if (floors?.length) {
@@ -88,31 +76,18 @@ function baseElevationMForElement(element: Element, floors: Floor[] | undefined)
   return null;
 }
 
-function coordinateBbox(element: Element): { minX: number; minY: number; maxX: number; maxY: number } | null {
-  const coordinates = Array.isArray(element.coordinates) ? element.coordinates : [];
-  const points = coordinates.filter(
-    (coord) => Number.isFinite(coord.x) && Number.isFinite(coord.y),
-  );
-  if (points.length === 0) return null;
-  return {
-    minX: Math.min(...points.map((point) => point.x)),
-    minY: Math.min(...points.map((point) => point.y)),
-    maxX: Math.max(...points.map((point) => point.x)),
-    maxY: Math.max(...points.map((point) => point.y)),
-  };
-}
-
-function bboxIntersects(
-  a: { minX: number; minY: number; maxX: number; maxY: number },
-  b: { minX: number; minY: number; maxX: number; maxY: number },
-  toleranceM: number,
-): boolean {
-  return (
-    a.maxX + toleranceM >= b.minX &&
-    b.maxX + toleranceM >= a.minX &&
-    a.maxY + toleranceM >= b.minY &&
-    b.maxY + toleranceM >= a.minY
-  );
+/**
+ * A wall the roof is over, by the roof owner's plan rule (`roofCoversPlanPoint`): a point a quarter,
+ * half or three quarters along the wall lies under the roof's outline, or on an edge alongside the
+ * wall. A wall that only meets the outline at an end (a bay's side wall at the eaves) is not under it.
+ */
+function roofIsOverWall(roof: BuildingElementOpaque, wall: Element): boolean {
+  const [a, b] = wall.coordinates as Array<{ x: number; y: number }>;
+  const length = Math.hypot(b!.x - a!.x, b!.y - a!.y);
+  if (!(length > 0)) return false;
+  const dir = { x: (b!.x - a!.x) / length, y: (b!.y - a!.y) / length };
+  return [0.25, 0.5, 0.75].some((t) =>
+    roofCoversPlanPoint(roof.coordinates, { x: a!.x + (b!.x - a!.x) * t, y: a!.y + (b!.y - a!.y) * t }, dir));
 }
 
 function isVerticalWallCandidate(element: Element): boolean {
@@ -127,21 +102,25 @@ function isVerticalWallCandidate(element: Element): boolean {
   }
   if (!Array.isArray(element.coordinates) || element.coordinates.length !== 2) return false;
   if ((element as { is_unheated_pitched_roof?: unknown }).is_unheated_pitched_roof === true) return false;
-  const height = finiteNumber((element as { height?: unknown }).height);
+  const height = readFiniteNumber((element as { height?: unknown }).height);
   if (height === null || height <= 0) return false;
-  const pitch = finiteNumber((element as { pitch?: unknown }).pitch);
-  return pitch === null || Math.abs(pitch - 90) <= 1;
+  const pitch = readFiniteNumber((element as { pitch?: unknown }).pitch);
+  return pitch === null || isVerticalPitch(pitch);
 }
 
+/**
+ * The loft floor from the walls under the roof: the highest top of the walls of the storey the roof
+ * covers (the storey below the roof's; the ground storey for a roof drawn on it) that the roof is
+ * over in plan, other than walls fitted under a roof.
+ */
 function inferCeilingFromWallTopsM(
   roof: BuildingElementOpaque,
   elements: Element[],
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
 ): number | null {
-  const roofBbox = coordinateBbox(roof);
-  if (!roofBbox) return null;
+  if ((roof.coordinates?.length ?? 0) < 3) return null;
   const roofFloorZ = floorZForElement(roof, floors);
-  const roofBase = finiteNumber(roof.base_height);
+  const roofBase = readFiniteNumber(roof.base_height);
   let best: number | null = null;
 
   for (const element of elements) {
@@ -149,14 +128,17 @@ function inferCeilingFromWallTopsM(
     if (!isVerticalWallCandidate(element)) continue;
     if (roof.zoneId && element.zoneId && roof.zoneId !== element.zoneId) continue;
 
-    const wallBbox = coordinateBbox(element);
-    if (!wallBbox || !bboxIntersects(roofBbox, wallBbox, ROOF_WALL_PLAN_INTERSECTION_TOL_M)) continue;
+    if (!roofIsOverWall(roof, element)) continue;
 
-    const wallFloorZ = floorZForElement(element, floors);
-    if (roofFloorZ !== null && wallFloorZ !== null && wallFloorZ > roofFloorZ) continue;
+    // Only the storey the roof covers: a knee wall on the roof's own storey stands inside the loft,
+    // and a wall further down stops below the loft floor. A roof drawn on the ground storey covers
+    // its own walls, as there is no storey below it.
+    if (roofFloorZ === null || floorZForElement(element, floors) !== Math.max(roofFloorZ - 1, 0)) continue;
+    // A top fitted under a roof ("Under roof") follows the roof, not the storey: never read back.
+    if ((element.extra_json?.geometry_face as { top_mode?: unknown } | undefined)?.top_mode === 'roof') continue;
 
     const base = baseElevationMForElement(element, floors);
-    const height = finiteNumber((element as { height?: unknown }).height);
+    const height = readFiniteNumber((element as { height?: unknown }).height);
     if (base === null || height === null || height <= 0) continue;
 
     const top = base + height;
@@ -169,7 +151,7 @@ function inferCeilingFromWallTopsM(
 
 function inferCeilingFromRoofStoreyM(
   roof: BuildingElementOpaque,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
 ): number | null {
   if (!floors?.length) return null;
   const roofFloorZ = floorZForElement(roof, floors);
@@ -177,8 +159,8 @@ function inferCeilingFromRoofStoreyM(
   return calculateDerivedBaseHeight(roofFloorZ, floors);
 }
 
-function roofBaseFallbackM(roof: BuildingElementOpaque, floors: Floor[] | undefined): number {
-  const roofBase = finiteNumber(roof.base_height);
+function roofBaseFallbackM(roof: BuildingElementOpaque, floors: StackFloor[] | undefined): number {
+  const roofBase = readFiniteNumber(roof.base_height);
   if (roofBase !== null && roofBase >= 0) return roundToTwoDecimals(roofBase);
 
   const storeyBase = inferCeilingFromRoofStoreyM(roof, floors);
@@ -190,13 +172,38 @@ function roofBaseFallbackM(roof: BuildingElementOpaque, floors: Floor[] | undefi
   return zs.length > 0 ? roundToTwoDecimals(Math.min(...zs)) : 0;
 }
 
+/**
+ * A roof part's loft ceiling, from the part: the storey's wall tops (its eaves), and over a room in
+ * the roof's flat ceiling, the room's max ceiling height above them.
+ */
+function roofPartCeilingM(roof: BuildingElementOpaque, elements: Element[]): number | null {
+  const tag = getHemieBundle(roof);
+  if (tag?.kind !== 'roof') return null;
+  const anchor = tag.parameters ? roof : elements.find((e) => {
+    const other = getHemieBundle(e);
+    return other?.bundle_id === tag.bundle_id && !!other.parameters;
+  });
+  const p = getHemieBundle(anchor)?.parameters as unknown as RoofParameters | undefined;
+  if (typeof p?.eaves !== 'number') return null;
+  const over = parseRoofRole(tag.role)?.kind === 'over' && p.use === 'room' && typeof p.maxCeilingHeight === 'number';
+  return roundToTwoDecimals(p.eaves + (over ? p.maxCeilingHeight! : 0));
+}
+
+/**
+ * A cold loft's ceiling (its floor, the top of the heated volume under it), the one owner: the 3D
+ * view, the thermal bridge proposers and the wall shape's "Under roof" read it. Typed on the roof,
+ * else the roof part's (the same for every slope of the part), else the tops of the walls under it,
+ * else its storey's base, else the roof's base.
+ */
 export function getUnheatedPitchedRoofCeilingElevationM(
   roof: BuildingElementOpaque,
   elements: Element[] = [],
-  floors?: Floor[],
+  floors?: StackFloor[],
 ): UnheatedPitchedRoofCeilingElevation {
   const authored = readAuthoredUnheatedPitchedRoofCeilingElevationM(roof);
   if (authored !== null) return { value: authored, source: 'authored' };
+  const part = roofPartCeilingM(roof, elements);
+  if (part !== null) return { value: part, source: 'roof-part' };
 
   const wallTop = inferCeilingFromWallTopsM(roof, elements, floors);
   if (wallTop !== null) return { value: wallTop, source: 'wall-top' };

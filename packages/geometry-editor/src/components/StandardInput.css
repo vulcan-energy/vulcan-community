@@ -110,21 +110,21 @@
 
 /* Error state */
 .standard-input-error {
-  border-color: var(--error-text);
+  border-color: var(--validation-error-text);
 }
 
 .standard-input-error:hover:not(:focus):not(:disabled):not(:read-only) {
-  border-color: var(--error-text);
+  border-color: var(--validation-error-text);
 }
 
 .standard-input-error:focus {
-  border-color: var(--error-text);
+  border-color: var(--validation-error-text);
   box-shadow: 0 0 0 var(--focus-ring-width) var(--error-bg);
 }
 
 .standard-input-error-text {
   font-size: var(--font-size-sm);
-  color: var(--error-text);
+  color: var(--validation-error-text);
   font-weight: var(--font-weight-medium);
   margin-top: var(--spacing-xs);
 }

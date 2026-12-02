@@ -4,6 +4,7 @@
 import type { SpaceLabel, Zone } from '../types';
 import { withHostFindings, type HostValidationFindings, type ValidationIssue, type ValidationResult } from './types';
 import {
+  aggregateSpaceLabelsForZone,
   formatTreatedFloorAreaMismatch,
   getTreatedFloorAreaLabelMismatch,
   isLivingRoomSpaceLabel,
@@ -141,6 +142,8 @@ export function validateSpaceLabels(
   const geometryAnalysis = primaryZone
     ? analyzeZoneSpaceLabels(primaryZone.id, primaryLabels, elements)
     : analyzeSpaceLabelGeometry(primaryLabels);
+  // The untyped labels the zone's area counts as rest of the dwelling (none while no label has a type).
+  const countedUntyped = new Set(primaryZone ? aggregateSpaceLabelsForZone(primaryLabels, primaryZone.id, undefined, geometryAnalysis).countedUntypedLabelIds : []);
 
   for (const id of spaceLabelIds) {
     const label = spaceLabelsById[id];
@@ -150,7 +153,9 @@ export function validateSpaceLabels(
     if (!rt) {
       warnings.push(
         warn(
-          `Space label "${label.name}": set a room type (Space labels tool) so it counts toward compliance.`,
+          countedUntyped.has(id)
+            ? `Space label "${label.name}" has no room type, so Vulcan counts it as rest of the dwelling. Choose its room type.`
+            : `Space label "${label.name}" has no room type. Choose its room type.`,
           id,
         ),
       );

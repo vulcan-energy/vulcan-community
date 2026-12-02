@@ -18,6 +18,12 @@ export interface MissingElement {
   message: string;
   /** Short label shown on the Elements panel pill (e.g. “Space heating”, “Other outlet”). */
   pillQualifier?: string;
+  /**
+   * The run fails without it, whether or not the live target check says so (the FHS run's own
+   * preprocessing checks more than the converter does). A row without it is recommended unless a
+   * run blocker is at its path.
+   */
+  blocksRun?: boolean;
   /** When set, links this row to a zone field in the inspector (where supported). */
   fieldKey?: string;
   /**
@@ -61,7 +67,10 @@ export type HostValidationFindings = Readonly<{
   blockingWarnings?: readonly string[];
 }>;
 
-/** Moves the host's blocking warnings into `issues` and adds its own issues. */
+/**
+ * Moves the host's blocking warnings into `issues` and adds its own issues. A host issue in a
+ * warning's words replaces that warning (the host blocks on it).
+ */
 export function withHostFindings(
   issues: ValidationIssue[],
   warnings: ValidationIssue[],
@@ -69,13 +78,25 @@ export function withHostFindings(
   blockingWarnings: readonly string[] | undefined,
 ): { issues: ValidationIssue[]; warnings: ValidationIssue[] } {
   if (!own?.length && !blockingWarnings?.length) return { issues, warnings };
-  const blocking = new Set(blockingWarnings);
+  const blocking = new Set([...(blockingWarnings ?? []), ...(own ?? []).map((issue) => issue.message)]);
   return {
-    issues: [...issues, ...warnings.filter((w) => blocking.has(w.message)), ...(own ?? [])],
+    issues: [...issues, ...warnings.filter((w) => blocking.has(w.message) && !own?.some((o) => o.message === w.message)), ...(own ?? [])],
     warnings: warnings.filter((w) => !blocking.has(w.message)),
   };
 }
 
 export function issueMessages(items: ValidationIssue[]): string[] {
   return items.map((i) => i.message);
+}
+
+/**
+ * A validation message as an element's own panel shows it: without the "Name (Type): " the check puts in front, as
+ * the element is already named where it shows.
+ */
+export function compactElementMessage(message: string, element: { name?: string; type?: string } | null | undefined): string {
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let compact = message.trim().replace(/\s+/g, ' ');
+  if (element?.name) compact = compact.replace(new RegExp(`^${escape(element.name)}\\s*(?:\\([^)]*\\))?:\\s*`, 'i'), '');
+  if (element?.type) compact = compact.replace(new RegExp(`^\\(?${escape(element.type)}\\)?:\\s*`, 'i'), '');
+  return compact;
 }

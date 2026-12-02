@@ -16,6 +16,7 @@
  *
  * - **2-point** sloped roof: **eaves only** (the drawn segment = eaves line; no gable from geometry).
  */
+import type { StackFloor } from '../../lib/elementCanvasFloor';
 import { isSlopedPitchedRoofElementForEavesGable } from '../../lib/roofElement';
 export { isSlopedPitchedRoofElementForEavesGable } from '../../lib/roofElement';
 import { elementBaseElevationMForTb } from '../../lib/geometry3dMapper';
@@ -30,22 +31,20 @@ import type { BuildingElementOpaque, Element } from '../types';
 import { roundToTwoDecimals } from '../constants';
 import type { FacadeOpeningTbProposal } from './proposeFacadeOpenings';
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
-import { zonesCompatible } from './proposeAdjacentWallJunction';
+import { dist2XY, zonesCompatible } from './proposeAdjacentWallJunction';
 import { overlapEndpointsOnRoofPlanEdgeForPartyWall } from './partyWallRoofOverlap';
 import { isPartyWallVerticalEnvelopeLine } from './proposePartyWallToExternalE18';
 import type { MultiPolygon } from 'polygon-clipping';
 import { deriveRoofCutout, modelMayHaveRoofCutouts } from '../../lib/roofCutouts';
 import { isPointInPolygon2D } from '../../lib/pointInPolygon';
 import { FACADE_PROPOSAL_SUBSTANTIAL_OVERLAP_FRAC } from './thermalBridgeTolerances';
+import { openHostSpans, partOfRoof } from '../../lib/hemieBundles';
+import { normalizeStoreyIndex } from '../../lib/elementCanvasFloor';
 
 const MIN_LEN_M = 0.05;
 const GABLE_PERP_COS = 0.2;
 /** Plan edge **parallel** to eaves (low edge) — typical **ridge** line in a simple gable. */
 const RIDGE_PARALLEL_COS = 0.85;
-
-function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
 
 function eavesGableJunctionCodes(o: BuildingElementOpaque): { eaves: 'E10' | 'E11'; gable: 'E12' | 'E13' } {
   const cold = !!(o as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof;
@@ -105,7 +104,7 @@ function isRidgeEdgeRelativeToEaves(
   return cDot > RIDGE_PARALLEL_COS;
 }
 
-function zEavesM(o: BuildingElementOpaque, floors: Floor[] | undefined): number {
+function zEavesM(o: BuildingElementOpaque, floors: StackFloor[] | undefined): number {
   if (floors && floors.length > 0) {
     return elementBaseElevationMForTb(o, floors);
   }
@@ -124,7 +123,7 @@ function zEavesM(o: BuildingElementOpaque, floors: Floor[] | undefined): number 
 
 function pushEavesGableProposals(
   o: BuildingElementOpaque,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
   elements: Element[],
   out: FacadeOpeningTbProposal[],
   globalOrientationOffset?: number,
@@ -400,7 +399,7 @@ function pushEavesGableProposals(
 export function trimRoofEdgesInsideCutouts(
   proposals: FacadeOpeningTbProposal[],
   elements: Element[],
-  floors: Floor[],
+  floors: StackFloor[],
   globalOrientationOffset: number | undefined,
 ): FacadeOpeningTbProposal[] {
   if (!modelMayHaveRoofCutouts(elements)) return proposals;
@@ -486,12 +485,71 @@ function segmentPartsOutsidePolygons(
   return parts;
 }
 
+const OPEN_SPAN_ON_LINE_M = 0.02;
+
+/**
+ * The parts of edge a→b (as fractions along it) not over an opening a bay or conservatory took
+ * out of the wall below: the roof edge there meets no wall, so it is no junction.
+ */
+export function edgeOutsideOpenSpans(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  spans: Array<{ a: { x: number; y: number }; b: { x: number; y: number } }>,
+): Array<[number, number]> {
+  const len = dist2XY(a, b);
+  const ux = (b.x - a.x) / len;
+  const uy = (b.y - a.y) / len;
+  const off = (p: { x: number; y: number }) => Math.abs((p.x - a.x) * uy - (p.y - a.y) * ux);
+  const t = (p: { x: number; y: number }) => ((p.x - a.x) * ux + (p.y - a.y) * uy) / len;
+  let kept: Array<[number, number]> = [[0, 1]];
+  for (const span of spans) {
+    if (off(span.a) > OPEN_SPAN_ON_LINE_M || off(span.b) > OPEN_SPAN_ON_LINE_M) continue;
+    const lo = Math.max(0, Math.min(t(span.a), t(span.b)));
+    const hi = Math.min(1, Math.max(t(span.a), t(span.b)));
+    if (hi <= lo) continue;
+    kept = kept.flatMap(([s, e]) => [[s, Math.min(e, lo)], [Math.max(s, hi), e]].filter(([x, y]) => (y - x) * len >= OPEN_SPAN_MIN_M) as Array<[number, number]>);
+  }
+  return kept;
+}
+
+/**
+ * Roof-edge rows (eaves, gable, ridge) cut where they run over an opening a bay or conservatory
+ * took out of the storey's wall below: the roof edge there meets no wall, so it is no junction.
+ * A bay's or conservatory's own roof is not cut: its edge along the opening meets the host wall,
+ * which `applyBundleJunctionRules` decides (R8, E24, or nothing when level with the host's head).
+ */
+export function cutRoofEdgesOverOpenSpans(proposals: FacadeOpeningTbProposal[], elements: Element[]): FacadeOpeningTbProposal[] {
+  const spans = openHostSpans(elements);
+  if (!spans.length) return proposals;
+  const levelById = new Map(elements.flatMap((e) => (isPartRoof(e) ? [] : [[e.id, normalizeStoreyIndex(e.coordinates?.[0]?.z)] as const])));
+  return proposals.flatMap((p) => {
+    const level = levelById.get(p.openingId);
+    const below = level === undefined ? [] : spans.filter((span) => span.level === level - 1);
+    const [a, b] = p.coordinates;
+    if (!below.length || !a || !b || p.coordinates.length !== 2 || dist2XY(a, b) < OPEN_SPAN_MIN_M) return [p];
+    const parts = edgeOutsideOpenSpans(a, b, below);
+    if (parts.length === 1 && parts[0]![0] === 0 && parts[0]![1] === 1) return [p];
+    return parts.map(([t0, t1], k) => {
+      const at = (t: number) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t });
+      const coordinates: FacadeOpeningTbProposal['coordinates'] = [at(t0), at(t1)];
+      return { ...p, proposalId: `${p.proposalId}:${k}`, coordinates, suggestedLengthM: roundToTwoDecimals(dist2XY(coordinates[0], coordinates[1])) };
+    });
+  });
+}
+
+const OPEN_SPAN_MIN_M = 0.05;
+
+/** A bay's or conservatory's roof: its own, or the roof part over it (not a roof part over a storey, which is a dwelling roof). */
+export function isPartRoof(el: Element): boolean {
+  return !!partOfRoof(el);
+}
+
 export function proposeSlopedRoofEavesGableThermalBridges(
   elements: Element[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
   globalOrientationOffset?: number,
 ): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const out: FacadeOpeningTbProposal[] = [];
   for (const el of elements) {
     if (el.type !== 'BuildingElementOpaque' || el.isPlaceholder) continue;
@@ -503,7 +561,7 @@ export function proposeSlopedRoofEavesGableThermalBridges(
   // ponytail: drops the whole edge when party walls cover most of it; trim the remainder if a
   // party wall ever covers only part of a gable.
   const partyWalls = elements.filter(isPartyWallVerticalEnvelopeLine);
-  return trimRoofEdgesInsideCutouts(out, elements, floors ?? [], globalOrientationOffset).filter((p) => {
+  return cutRoofEdgesOverOpenSpans(trimRoofEdgesInsideCutouts(out, elements, floors ?? [], globalOrientationOffset), elements).filter((p) => {
     const [a, b] = p.coordinates;
     const spans = partyWalls
       .flatMap((pw) => {

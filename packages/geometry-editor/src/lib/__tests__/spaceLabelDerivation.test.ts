@@ -183,7 +183,7 @@ describe('spaceLabelDerivation', () => {
     expect(agg.geometryAnalysis?.issues.some((issue) => issue.kind === 'overlap')).toBe(true);
   });
 
-  it('skips unassigned room_type for aggregation', () => {
+  it('counts a label with no room type as rest of the dwelling where no typed label covers it', () => {
     const labels: SpaceLabel[] = [
       {
         id: 'a',
@@ -203,7 +203,42 @@ describe('spaceLabelDerivation', () => {
       },
     ];
     const agg = aggregateSpaceLabelsForZone(labels, 'zp');
-    expect(agg.totalFloorAreaM2).toBe(4);
+    expect(agg.totalFloorAreaM2).toBe(100);
+    expect(agg.livingAreaM2).toBe(0);
+    expect(agg.restAreaM2).toBe(100);
+    expect(agg.dwellingCounts.NumberOfBedrooms).toBe(1);
+  });
+
+  it('a typeless room on another storey stays in the floor area: living from the labels, the rest is the rest', () => {
+    const labels: SpaceLabel[] = [
+      { id: 'a', name: 'Living Room', zoneId: 'zp', storey: 0, room_type: 'living_room', coordinates: rect(0, 0, 5, 10) },
+      { id: 'b', name: 'Space 1', zoneId: 'zp', storey: 1, room_type: '', coordinates: rect(0, 0, 5, 10, 1) },
+    ];
+    const agg = aggregateSpaceLabelsForZone(labels, 'zp');
+    expect([agg.totalFloorAreaM2, agg.livingAreaM2, agg.restAreaM2]).toEqual([100, 50, 50]);
+  });
+
+  it('on open, corrects the area saved without several untyped labels whose areas round apart', () => {
+    // Each untyped label is 1.004 m²: the labels count 1.00 each, while their unrounded sum is 2.008.
+    const labels: SpaceLabel[] = [
+      { id: 'a', name: 'Living Room', zoneId: 'zp', storey: 0, room_type: 'living_room', coordinates: rect(0, 0, 10, 1) },
+      { id: 'b', name: 'Space 1', zoneId: 'zp', storey: 0, room_type: '', coordinates: rect(0, 2, 1, 3.004) },
+      { id: 'c', name: 'Space 2', zoneId: 'zp', storey: 0, room_type: '', coordinates: rect(2, 2, 3, 3.004) },
+    ];
+    const agg = aggregateSpaceLabelsForZone(labels, 'zp');
+    expect([agg.totalFloorAreaM2, agg.untypedAreaM2]).toEqual([12, 2]);
+    // Saved before 2 Dec 2026: the typed label's area only, marked as the zone's own.
+    const saved: Zone = { ...primaryZone, floorArea: 10, _floorAreaUserOverride: true };
+    const opened = applySpaceLabelsToZonesAndCompliance([saved], labels, undefined, { preserveManualFloorAreaOverride: true }).zones[0]!;
+    expect(opened.floorArea).toBe(12);
+  });
+
+  it('gives no area while no label has a room type: the drawing gives it', () => {
+    const labels: SpaceLabel[] = [
+      { id: 'b', name: 'Space 1', zoneId: 'zp', storey: 0, room_type: '', coordinates: rect(0, 0, 5, 10) },
+    ];
+    expect(aggregateSpaceLabelsForZone(labels, 'zp').totalFloorAreaM2).toBe(0);
+    expect(applySpaceLabelsToZonesAndCompliance([primaryZone], labels).zones[0]).toBe(primaryZone);
   });
 
   it('applySpaceLabelsToZonesAndCompliance updates primary zone and compliance patch', () => {
@@ -392,6 +427,19 @@ describe('treated floor area from floors and space labels', () => {
     expect(validate([label('a', 0, rect(0, 0, 10, 10))], [ground, overlapping]).warnings).toHaveLength(0);
     const forgottenStorey = validate([label('a', 0, rect(0, 0, 10, 10))], [ground, unlabelledCeiling, upperWall]);
     expect(forgottenStorey.warnings[0]!.message).toContain('Z=1: 100.0 m² of floor has no space label');
+  });
+
+  it('a room with no type is labelled floor: it asks for the type, not for a label', () => {
+    const elements = [ground, upperWall, internal('floor', 180, 2.5)];
+    const untyped = { ...label('b', 1, rect(0, 0, 10, 10, 1)), name: 'Space 1', room_type: '' };
+    const messages = validate([label('a', 0, rect(0, 0, 10, 10)), untyped], elements).warnings.map((w) => w.message);
+    expect(messages).toEqual(['Space label "Space 1" has no room type, so Vulcan counts it as rest of the dwelling. Choose its room type.']);
+  });
+
+  it('says an untyped room counts as rest of the dwelling only when the labels count it', () => {
+    // No label has a room type: the drawing gives the area, and the labels count nothing.
+    const untyped = { ...label('b', 0, rect(0, 0, 10, 10)), name: 'Space 1', room_type: '' };
+    expect(validate([untyped], [ground]).warnings.map((w) => w.message)).toContain('Space label "Space 1" has no room type. Choose its room type.');
   });
 
   it('raises one error per storey for a material area loss and none for rounding', () => {

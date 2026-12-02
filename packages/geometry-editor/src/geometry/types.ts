@@ -21,7 +21,7 @@ export interface SpaceLabel {
   zoneId: string;
   /** The Zone cell as typed when it names no zone, so the row saves as it was. */
   zoneName?: string;
-  /** Authoring storey index (0 = ground), aligned with schedule / canvas floor Z bands. */
+  /** The floor the outline is on: its Floor.zIndex, the z of its points (0 = ground; spaceLabelStorey). */
   storey: number;
   /** Registry key (e.g. bedroom, void); empty string = unassigned type. */
   room_type: string;

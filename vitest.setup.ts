@@ -8,12 +8,11 @@ import { vi } from 'vitest';
 // it. Each shim below stands in for one of those, and exists because a module under test
 // calls it during render rather than because the private harness happens to define it.
 
-// Canvas panels and the resizable inspector observe their own box to lay out.
-globalThis.ResizeObserver = vi.fn().mockImplementation(() => ({
-  observe: vi.fn(),
-  unobserve: vi.fn(),
-  disconnect: vi.fn(),
-}));
+// Canvas panels and the resizable inspector observe their own box to lay out. A function, not an
+// arrow, because the code under test calls it with `new` (vitest 4+ refuses to construct an arrow).
+globalThis.ResizeObserver = vi.fn().mockImplementation(function () {
+  return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() };
+});
 
 // The theme store reads the OS colour-scheme preference on first render.
 if (typeof globalThis.matchMedia === 'undefined') {

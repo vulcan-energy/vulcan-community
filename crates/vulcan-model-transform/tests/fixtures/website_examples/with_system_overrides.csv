@@ -1,0 +1,51 @@
+Metadata
+TargetBundleId,rust-fhs-a9-9e41af89-f2c2425f-v2
+DefaultsPath,input/defaults/defaults_template.json
+SchemaProfile,input_fhs
+PartO_active_cooling_required,FALSE
+NumberOfBedrooms,3
+NumberOfWetRooms,1
+NumberOfHotTappedRooms,2
+NumberOfUtilityRooms,0
+NumberOfBathrooms,1
+NumberOfSanitaryAccommodations,1
+NumberOfHabitableRooms,5
+GroundFloorArea,50
+BuildingLength,10
+BuildingWidth,5
+HeatingControlType,SeparateTempControl
+KitchenExtractorHoodExternal,FALSE
+PartGcompliance,TRUE
+
+Zone
+Name,Type,volume,floor_area,livingroom_area,restofdwelling_area,height,simplified thermal bridging
+Living,Zone,100,50,20,30,2.5,FALSE
+
+Exposed Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Wall1,Living,BuildingElementOpaque,20,90,8,2.5,180,0,FALSE,FALSE,,"0,0,0|8,0,0","{""u_value"":2.05,""thermal_resistance_construction"":0.48}"
+
+Lighting
+Name,Zone,efficacy,count,power,coords,extra_json
+L1,Living,80,1,10,"0,0,2.6","{}"
+
+Appliances
+Name,Type,appliancekey,coords
+Washer,Appliance,Clothes_washing,"1,1,0"
+Fridge,Appliance,Fridge-Freezer,"1.2,1,0"
+
+Hot Water Outlets
+Name,Type,subcategory,flowrate,size,rated_power,allow_low_flowrate,coords
+Kitchen Tap,HotWaterDemand,OtherWaterUseDetails,6,,,,"1.4,1,1"
+
+Wet Emitters
+Name,Zone,Type,subcategory,area,unit_number,coords,extra_json
+R1,Living,WetEmitter,radiator,2,,,"{""c"":1.2,""n"":0.3,""frac_convective"":0.15}"
+
+Systems
+Name,Zone,Type,subcategory,system_preset,coords,extra_json
+My HP,Living,System,HeatSourceWet,hp,"0,0,0","{""HeatSourceWet"":{""hp"":{""EnergySupply"":""mains elec"",""backup_ctrl_type"":""TopUp"",""min_modulation_rate_35"":0.43166666667,""min_modulation_rate_55"":0.64640883978,""min_temp_diff_flow_return_for_hp_to_operate"":0.0,""modulating_control"":true,""power_crankcase_heater"":0.01,""power_heating_circ_pump"":0.015,""power_off"":0.007,""power_source_circ_pump"":0.01,""power_standby"":0.008,""sink_type"":""Water"",""source_type"":""OutsideAir"",""temp_lower_operating_limit"":-15.0,""temp_return_feed_max"":70.0,""test_data_EN14825"":[{""capacity"":4.72,""cop"":2.69,""design_flow_temp"":35,""temp_outlet"":34,""temp_source"":-7,""temp_test"":-7,""test_letter"":""A""},{""capacity"":3.9,""cop"":4.24,""design_flow_temp"":35,""temp_outlet"":30,""temp_source"":2.0,""temp_test"":2.0,""test_letter"":""B""},{""capacity"":2.59,""cop"":5.75,""design_flow_temp"":35,""temp_outlet"":27,""temp_source"":7.0,""temp_test"":7.0,""test_letter"":""C""},{""capacity"":2.61,""cop"":7.27,""design_flow_temp"":35,""temp_outlet"":24,""temp_source"":12,""temp_test"":12,""test_letter"":""D""},{""capacity"":4.7,""cop"":2.29,""design_flow_temp"":35,""temp_outlet"":35,""temp_source"":-10,""temp_test"":-10,""test_letter"":""F""},{""capacity"":4.5,""cop"":2.02,""design_flow_temp"":55,""temp_outlet"":52,""temp_source"":-7,""temp_test"":-7,""test_letter"":""A""},{""capacity"":4.43,""cop"":3.17,""design_flow_temp"":55,""temp_outlet"":42,""temp_source"":3,""temp_test"":2,""test_letter"":""B""},{""capacity"":3.51,""cop"":4.2,""design_flow_temp"":55,""temp_outlet"":36,""temp_source"":7.0,""temp_test"":7.0,""test_letter"":""C""},{""capacity"":3.28,""cop"":5.82,""design_flow_temp"":55,""temp_outlet"":30,""temp_source"":12,""temp_test"":12,""test_letter"":""D""},{""capacity"":4.62,""cop"":1.74,""design_flow_temp"":55,""temp_outlet"":55,""temp_source"":-10,""temp_test"":-10,""test_letter"":""F""}],""time_constant_onoff_operation"":140,""power_max_backup"":3.0,""type"":""HeatPump"",""var_flow_temp_ctrl_during_test"":true}}}"
+
+On-Site Generation
+Name,Type,generation_type,pitch,orientation360,base_height,peak_power,coords,extra_json
+PV1,OnSiteGeneration,PhotovoltaicSystem,35,180,8,0.42,"0,5,0|4,5,0|4,5,2|0,5,2","{""type"":""PhotovoltaicSystem"",""EnergySupply"":""mains elec"",""ventilation_strategy"":""moderately_ventilated"",""shading"":[],""inverter_type"":""string_inverter"",""inverter_is_inside"":false,""inverter_peak_power_dc"":0.436,""inverter_peak_power_ac"":0.407,""_element_preset"":""pv_uk_ja_solar_415w"",""_pv_footprint_flip"":false,""_pv_bottom_is_long"":true}"

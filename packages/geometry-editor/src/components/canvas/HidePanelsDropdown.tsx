@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
 import './HideElementsDropdown.css';
+import { placeBelowAnchor, type PopoverPlacement } from '../../lib/anchoredPopover';
 
 export type HidePanelKey = 'file' | 'compass' | 'drawToolbar' | `contribution:${string}`;
 
@@ -29,7 +30,7 @@ export const HidePanelsDropdown: React.FC<HidePanelsDropdownProps> = ({
   onShowAll,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [dropdownPosition, setDropdownPosition] = useState({ x: 0, y: 0 });
+  const [dropdownPosition, setDropdownPosition] = useState<PopoverPlacement>({ left: 0, top: 0, maxHeight: 0 });
   const [isPositioned, setIsPositioned] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -49,8 +50,7 @@ export const HidePanelsDropdown: React.FC<HidePanelsDropdownProps> = ({
 
   const updatePosition = useCallback(() => {
     if (!buttonRef.current) return;
-    const r = buttonRef.current.getBoundingClientRect();
-    setDropdownPosition({ x: r.left, y: r.bottom + 8 });
+    setDropdownPosition(placeBelowAnchor(buttonRef.current.getBoundingClientRect(), { width: dropdownRef.current?.offsetWidth ?? 200 }));
     setIsPositioned(true);
   }, []);
 
@@ -91,13 +91,12 @@ export const HidePanelsDropdown: React.FC<HidePanelsDropdownProps> = ({
       ref={dropdownRef}
       className="files-dropdown hide-elements-dropdown hide-panels-dropdown"
       style={{
-        left: isPositioned ? dropdownPosition.x : -9999,
-        top: isPositioned ? dropdownPosition.y : -9999,
+        ...(isPositioned ? dropdownPosition : { left: -9999, top: -9999 }),
         position: 'fixed',
         zIndex: 10000,
         opacity: isPositioned ? 1 : 0,
         pointerEvents: isPositioned ? 'auto' : 'none',
-        maxHeight: 'min(70vh, 420px)',
+        maxHeight: isPositioned ? Math.min(dropdownPosition.maxHeight, 420) : 420,
         display: 'flex',
         flexDirection: 'column',
         boxSizing: 'border-box',

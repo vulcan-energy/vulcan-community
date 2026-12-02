@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
+// @vitest-environment jsdom
 
 import { act, renderHook } from '@testing-library/react';
 import { createElement, type ChangeEvent, type ReactNode } from 'react';
@@ -7,8 +8,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useWallSharedFormState } from '../../components/elementForms/wallShared';
 import type { Element } from '../../geometry/types';
+import { DEFAULT_DOOR_HEIGHT, DEFAULT_WALL_HEIGHT } from '../../geometry/constants';
 import { createGeometryStore, GeometryStoreProvider } from '../geometryStore';
 import { HISTORY_CAPTURE_QUIET_MS } from '../geometryStore/slices/historySlice';
+import { currentUndoToast, dismissUndoToast } from '../../lib/undoToast';
+import {
+  calculateDerivedBaseHeight,
+  calculateDwellingDetailsSuggestion,
+  calculateSuggestedVentilationHeight,
+  getCumulativeBaseHeightsByFloorId,
+  withEffectiveStoreyHeights,
+} from '../../lib/zoneDerivation';
+import { validateZone } from '../../geometry/validation/validateZone';
 
 type Store = ReturnType<typeof createGeometryStore>;
 
@@ -79,6 +90,34 @@ describe('storeys', () => {
     expect(drawn.area).toBe(20);
   });
 
+  it('a wall drawn in a new model, with no storey height yet, takes the default storey height', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const id = store.getState().createPlaceholderElement('', 'BuildingElementOpaque');
+    store.getState().updateElement(id, { coordinates: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }], pitch: 90 } as Partial<Element>);
+    const drawn = store.getState().elementsById[id] as Element & { height: number; area: number };
+    expect(drawn.height).toBe(DEFAULT_WALL_HEIGHT);
+    expect(drawn.area).toBe(5 * DEFAULT_WALL_HEIGHT);
+  });
+
+  it('a door drawn on a wall takes the default door height, so it opens without a height error', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const id = store.getState().createPlaceholderElement('', 'BuildingElementOpaque');
+    store.getState().updateElement(id, { coordinates: [{ x: 1, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }], pitch: 90, is_external_door: true } as Partial<Element>);
+    expect((store.getState().elementsById[id] as Element & { height: number }).height).toBe(DEFAULT_DOOR_HEIGHT);
+  });
+
+  it('a pasted or imported door, a bay or conservatory part, or a door with a drawn outline takes no default height', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const line = [{ x: 1, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }];
+    store.getState().addElements([{ type: 'BuildingElementOpaque', name: 'Pasted door', zoneId: '', pitch: 90, is_external_door: true, parent_element: null, coordinates: line }] as never);
+    expect(byName(store, 'Pasted door')).not.toHaveProperty('height');
+    for (const extra_json of [{ geometry_face: { top_mode: 'flat' } }, { hemie_bundle: { kind: 'bay', bundle_id: 'b1', role: 'door' } }]) {
+      const id = store.getState().createPlaceholderElement('', 'BuildingElementOpaque');
+      store.getState().updateElement(id, { coordinates: line, pitch: 90, is_external_door: true, extra_json } as Partial<Element>);
+      expect((store.getState().elementsById[id] as { height?: number }).height, JSON.stringify(extra_json)).not.toBe(DEFAULT_DOOR_HEIGHT);
+    }
+  });
+
   it('a storey height change moves the walls at the old height and the storeys above, one undo step', () => {
     const store = twoStoreys();
     settle();
@@ -94,6 +133,64 @@ describe('storeys', () => {
     expect((byName(store, 'Wall (S) 1') as { base_height: number }).base_height).toBe(2.5);
   });
 
+  it('a base typed for a storey whose base came from its walls moves its elements by the difference', () => {
+    // An upper-floor flat saved before floors had a typed base: the third storey stands at 5.6 m by its walls alone.
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Flat', floorArea: 20, height: 2.8, volume: 56 });
+    const zoneId = store.getState().zones[0]!.id;
+    store.getState().addElements([
+      { ...wall('Wall (S)', zoneId, 2, 0), base_height: 5.6, height: 2.8 },
+      { type: 'BuildingElementTransparent', name: 'Window', zoneId, height: 1.2, width: 1, area: 1.2, pitch: 90,
+        base_height: 6.4, parent_element: 'Wall (S)', coordinates: [{ x: 1, y: 0, z: 2 }, { x: 2, y: 0, z: 2 }] },
+    ] as never);
+    const f3 = store.getState().floors.find((floor) => floor.zIndex === 2)!;
+    store.getState().updateFloor(f3.id, { baseHeight: 5.9, baseHeightUserOverride: true });
+    expect((byName(store, 'Wall (S)') as { base_height: number }).base_height).toBe(5.9);
+    expect((byName(store, 'Window') as { base_height: number }).base_height).toBe(6.7);
+  });
+
+  it('a storey standing on its walls has their base for the floor picker and for what is drawn on it', () => {
+    // An upper-floor flat: the third storey stands at 5.6 m by its walls alone, with nothing drawn below.
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Flat', floorArea: 20, height: 2.8, volume: 56 });
+    const zoneId = store.getState().zones[0]!.id;
+    store.getState().addElements([{ ...wall('Wall (S)', zoneId, 2, 0), base_height: 5.6, height: 2.8 }] as never);
+    const { floors, elementsById } = store.getState();
+    const elements = Object.values(elementsById);
+    const f3 = floors.find((floor) => floor.zIndex === 2)!;
+    expect(getCumulativeBaseHeightsByFloorId(floors, elements).get(f3.id)).toBe(5.6);
+    expect(calculateDerivedBaseHeight(2, withEffectiveStoreyHeights(floors, elements))).toBe(5.6);
+  });
+
+  it('a storey standing on its walls moves with a height typed below it, by the change', () => {
+    const store = twoStoreys();
+    const upper = onFloor(store, 1).filter((el) => typeof (el as { base_height?: unknown }).base_height === 'number');
+    for (const el of upper) store.getState().updateElement(el.id, { base_height: (el as { base_height: number }).base_height + 0.5 } as Partial<Element>);
+    const f1 = store.getState().floors.find((floor) => floor.zIndex === 0)!;
+    store.getState().updateFloor(f1.id, { height: 2.7, heightUserOverride: true });
+    expect((byName(store, 'Wall (S) 1') as { base_height: number }).base_height).toBe(3.2);
+    expect((byName(store, 'Window 1') as { base_height: number }).base_height).toBe(4.1);
+  });
+
+  it('a cleared base takes the storey back to the floor stack', () => {
+    const store = twoStoreys();
+    const f2 = store.getState().floors.find((floor) => floor.zIndex === 1)!;
+    store.getState().updateFloor(f2.id, { baseHeight: 3, baseHeightUserOverride: true });
+    expect((byName(store, 'Wall (S) 1') as { base_height: number }).base_height).toBe(3);
+    store.getState().updateFloor(f2.id, { baseHeightUserOverride: false });
+    expect((byName(store, 'Wall (S) 1') as { base_height: number }).base_height).toBe(2.5);
+    expect((byName(store, 'Window 1') as { base_height: number }).base_height).toBe(3.4);
+  });
+
+  it('a base typed for the ground storey moves the storeys above it', () => {
+    const store = twoStoreys();
+    const f1 = store.getState().floors.find((floor) => floor.zIndex === 0)!;
+    store.getState().updateFloor(f1.id, { baseHeight: 0.3, baseHeightUserOverride: true });
+    expect((byName(store, 'Wall (S)') as { base_height: number }).base_height).toBe(0.3);
+    expect((byName(store, 'Wall (S) 1') as { base_height: number }).base_height).toBe(2.8);
+    expect((byName(store, 'Window 1') as { base_height: number }).base_height).toBe(3.7);
+  });
+
   it('a typed base above does not move with the storey below', () => {
     const store = twoStoreys();
     const f2 = store.getState().floors.find((floor) => floor.zIndex === 1)!;
@@ -103,7 +200,7 @@ describe('storeys', () => {
     expect((byName(store, 'Wall (S) 1') as { base_height: number }).base_height).toBe(2.5);
   });
 
-  it('Copy of F2 copies walls, openings, internal walls, emitters, lights and vents in place onto F3, as one undo step', () => {
+  it('Copy of F2 copies walls, openings, internal walls, emitters, lights and vents in place onto F3, with its floor, as one undo step', () => {
     const store = twoStoreys();
     settle();
     const historyBefore = store.getState().historyIndex;
@@ -112,7 +209,7 @@ describe('storeys', () => {
 
     const copied = onFloor(store, 2);
     expect(copied.map((el) => el.name).sort()).toEqual([
-      'Door 1 F3', 'Internal Wall F3', 'Knee wall F3', 'Light 1 F3', 'Radiator 1 F3', 'Vent 1 F3', 'Wall (S) 1 F3', 'Window 1 F3',
+      'Door 1 F3', 'Internal Floor F3', 'Internal Wall F3', 'Knee wall F3', 'Light 1 F3', 'Radiator 1 F3', 'Vent 1 F3', 'Wall (S) 1 F3', 'Window 1 F3',
     ]);
     const source = byName(store, 'Wall (S) 1')!;
     const copy = byName(store, 'Wall (S) 1 F3')! as Element & { base_height: number; height: number };
@@ -130,6 +227,115 @@ describe('storeys', () => {
     expect(store.getState().historyIndex).toBe(historyBefore + 1);
     store.getState().undo();
     expect(onFloor(store, 2)).toEqual([]);
+  });
+
+  it('an auto-named copy keeps its auto name, so a type change on the copy names it as on the source; a manual name takes the storey', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 0, volume: 0 });
+    const zoneId = store.getState().zones[0]!.id;
+    // Drawn, so auto-named.
+    const drawn = store.getState().createPlaceholderElement(zoneId, 'BuildingElementOpaque');
+    store.getState().updateElement(drawn, { coordinates: [{ x: 0, y: 0, z: 0 }, { x: 0, y: 5, z: 0 }], pitch: 90 } as Partial<Element>);
+    const autoName = store.getState().elementsById[drawn]!.name;
+    expect(autoName).toMatch(/^Wall \([EW]\)$/);
+    store.getState().addElements([
+      { type: 'BuildingElementOpaque', name: 'Front', zoneId, height: 2.4, pitch: 90, parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }] },
+      { type: 'BuildingElementTransparent', name: 'Kept window', zoneId, height: 1.2, width: 1, area: 1.2, pitch: 90, base_height: 0.9, parent_element: autoName, coordinates: [{ x: 0, y: 1, z: 0 }, { x: 0, y: 2, z: 0 }] },
+    ] as never);
+    dismissUndoToast();
+    store.getState().copyStorey(0, 1);
+    // Copy storey moves only whole copies, so the move takes no other elements and says nothing.
+    expect(currentUndoToast()?.message ?? '').not.toMatch(/^Moved/);
+    expect(onFloor(store, 1).filter((el) => el.type === 'BuildingElementOpaque').map((el) => el.name).sort()).toEqual(['Front F2', `${autoName} 1`]);
+    // The copied window stays on the copied wall through the rename.
+    expect(byName(store, 'Kept window F2')!.parent_element).toBe(`${autoName} 1`);
+    for (const z of [0, 1]) {
+      const wall = onFloor(store, z).find((el) => el.name.startsWith('Wall'))!;
+      store.getState().updateElement(wall.id, { type: 'BuildingElementPartyWall' } as Partial<Element>);
+    }
+    expect(onFloor(store, 0).filter((el) => el.type !== 'BuildingElementTransparent').map((el) => el.name).sort()).toEqual(['Front', 'Party Wall']);
+    expect(onFloor(store, 1).filter((el) => el.type !== 'BuildingElementTransparent').map((el) => el.name).sort()).toEqual(['Front F2', 'Party Wall 1']);
+  });
+
+  it('Copy of F1 leaves the ground storey\'s external doors, which open to the ground; the walls and windows copy', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 0, volume: 0 });
+    const zoneId = store.getState().zones[0]!.id;
+    store.getState().addElements([
+      wall('Front', zoneId, 0, 0),
+      wall('Door 1', zoneId, 0, 1, { is_external_door: true, height: 2.1, width: 1, area: 2.1, parent_element: 'Front' }),
+      { type: 'BuildingElementTransparent', name: 'Window 1', zoneId, height: 1.2, width: 1, area: 1.2, pitch: 90, base_height: 0.9, parent_element: 'Front', coordinates: [{ x: 2.5, y: 0, z: 0 }, { x: 3.5, y: 0, z: 0 }] },
+    ] as never);
+    store.getState().copyStorey(0, 1);
+    expect(onFloor(store, 1).map((el) => el.name).sort()).toEqual(['Front F2', 'Window 1 F2']);
+  });
+
+  it('with a basement, Copy of F1 still leaves the ground storey\'s front door', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 0, volume: 0 });
+    const zoneId = store.getState().zones[0]!.id;
+    store.getState().addElements([
+      wall('Basement wall', zoneId, -1, 0),
+      wall('Front', zoneId, 0, 0),
+      wall('Door 1', zoneId, 0, 1, { is_external_door: true, height: 2.1, width: 1, area: 2.1, parent_element: 'Front' }),
+    ] as never);
+    store.getState().copyStorey(0, 1);
+    expect(onFloor(store, 1).map((el) => el.name).sort()).toEqual(['Front F2']);
+  });
+
+  it('a flat drawn on F3 is its own lowest storey: Copy of F3 leaves its entrance door', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 0, volume: 0 });
+    const zoneId = store.getState().zones[0]!.id;
+    store.getState().addElements([
+      wall('Front F3', zoneId, 2, 0),
+      wall('Door 1', zoneId, 2, 1, { is_external_door: true, height: 2.1, width: 1, area: 2.1, parent_element: 'Front F3' }),
+    ] as never);
+    store.getState().copyStorey(2, 3);
+    expect(onFloor(store, 3).map((el) => el.name).sort()).toEqual(['Front F4']);
+  });
+
+  it('Copy of F1 gives F2 its floor, so the zone, storey count and ventilation height count both storeys', () => {
+    // A 5 x 9.5 m semi, 2.4 m storeys: 95 m², 228 m³, two storeys, ventilation zone height 4.8 m.
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 0, volume: 0 });
+    const zoneId = store.getState().zones[0]!.id;
+    const outline = [[0, 0], [5, 0], [5, 9.5], [0, 9.5]] as const;
+    store.getState().addElements([
+      ...outline.map(([x, y], i) => {
+        const [x2, y2] = outline[(i + 1) % 4]!;
+        return { type: 'BuildingElementOpaque', name: `Wall ${i}`, zoneId, height: 2.4, pitch: 90, parent_element: null, coordinates: [{ x, y, z: 0 }, { x: x2, y: y2, z: 0 }] };
+      }),
+      { type: 'BuildingElementGround', name: 'Ground Floor', zoneId, parent_element: null, coordinates: outline.map(([x, y]) => ({ x, y, z: 0 })) },
+    ] as never);
+    store.getState().copyStorey(0, 1);
+
+    const floor = onFloor(store, 1).find((el) => el.coordinates.length > 2)!;
+    expect(floor).toMatchObject({ type: 'BuildingElementAdjacentConditionedSpace', pitch: 180, zoneId });
+    const elements = Object.values(store.getState().elementsById);
+    const zone = store.getState().zones[0]!;
+    expect([zone.floorArea, zone.volume]).toEqual([95, 228]);
+    expect(calculateDwellingDetailsSuggestion(elements).storeysInDwelling).toBe(2);
+    expect(calculateSuggestedVentilationHeight(elements, store.getState().floors)).toBe(4.8);
+    expect(validateZone(zone, { complianceValidationEnabled: true, primaryFhsZoneId: zone.id, simplifiedThermalBridgingOffered: true, constructionBands: false }).issues.map((issue) => issue.message).join('\n')).not.toContain('no treated floor');
+  });
+
+  it('a duplicated floor counts in its zone at once, from the Duplicate button or a group duplicate', () => {
+    for (const duplicate of ['one', 'group'] as const) {
+      const store = createGeometryStore({ defaultDefaultsPath: null });
+      store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 0, volume: 0 });
+      const zoneId = store.getState().zones[0]!.id;
+      store.getState().addElements([
+        { type: 'BuildingElementOpaque', name: 'Wall', zoneId, height: 2.4, pitch: 90, parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }] },
+        { type: 'BuildingElementOpaque', name: 'Exposed Floor', zoneId, pitch: 180, parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }, { x: 5, y: 4, z: 0 }, { x: 0, y: 4, z: 0 }] },
+      ] as never);
+      expect(store.getState().zones[0]!.floorArea, duplicate).toBe(20);
+      const id = byName(store, 'Exposed Floor')!.id;
+      if (duplicate === 'one') store.getState().duplicateElement(id);
+      else store.getState().duplicateElements([id]);
+      // The zone's floor area sums its floors (calculateDerivedFloorArea): 2 x 20 m².
+      expect(store.getState().zones[0]!.floorArea, duplicate).toBe(40);
+    }
   });
 });
 

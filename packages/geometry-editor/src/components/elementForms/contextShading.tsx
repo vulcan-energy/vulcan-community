@@ -25,7 +25,7 @@ import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
 import { decimalInputProps, type NumericDraftInputBinding } from './formPrimitives';
-import { CONTEXT_SHADING_DEFAULT_CENTRE, isFloorPlate, planContextShadingLineEdit } from '../../lib/contextShadingGeometry';
+import { CONTEXT_SHADING_DEFAULT_CENTRE, isFloorPlate } from '../../lib/contextShadingGeometry';
 import { contextShadingSplitRefusal, isContextGeneratedElement } from '../../lib/developmentContextShading';
 import { ContextShadingDirections, type DirectionIssue, type DirectionRow } from './ContextShadingDirections';
 import { editStoredRow } from '../../lib/contextShadingDrawing';
@@ -151,12 +151,7 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
     // Null when the edit is taken, otherwise why it was refused.
     const editRow = (index: number, field: 'start_angle' | 'end_angle' | 'distance', value: number): string | null => {
       if (!shading) return 'Nothing is selected.';
-      if (drawn) {
-        const state = geometryStore.getState();
-        const plan = planContextShadingLineEdit(shading, Object.values(state.elementsById), state.floors, state.globalOrientationOffset, { field, value });
-        if ('refusal' in plan) return plan.refusal;
-        return state.editContextShadingLine(shading.id, { field, value }) ? null : "That edit couldn't be applied.";
-      }
+      if (drawn) return geometryStore.getState().editContextShadingLine(shading.id, { field, value });
       const update = editStoredRow(shading, index, field, value);
       if (!update) {
         if (field === 'distance') return 'Distance must be above 0 m.';
@@ -175,7 +170,7 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
     const canSplit = splittable && !splitRefusal;
     const centreState = getFieldValidationState('parent_element', parentElement);
     const centreOptions = [
-      { value: CONTEXT_SHADING_DEFAULT_CENTRE, label: 'Default (lowest floor)' },
+      { value: CONTEXT_SHADING_DEFAULT_CENTRE, label: 'Lowest floor' },
       ...elementIds
         .map(id => elementsById[id])
         .filter((el): el is Element => !!el && isFloorPlate(el))
@@ -190,8 +185,8 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
     return (
       <>
         {selectedName && unusedNames?.includes(selectedName) && (
-          <div className="element-editor-note" role="note">
-            This quadrant&apos;s band is stated, so this object doesn&apos;t change it. Reset the quadrant to use the drawing.
+          <div className="element-editor-note" role="note" title="To use the drawing, reset the quadrant's band.">
+            Not used: you stated this quadrant's band
           </div>
         )}
         {renderFieldLabel('Shading Type:', elementType)}
@@ -222,7 +217,7 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
               setContextShadingCentre(value || null);
             }}
             options={centreOptions}
-            placeholder="Choose a centre"
+            placeholder="Choose"
             variant="ghost"
             size="md"
           />
@@ -267,9 +262,7 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
               </button>
             )}
             {canSplit && (
-              <div className="element-editor-note">
-                Replaces this shape with one editable line per direction. Select a line to edit it. Undo restores the shape.
-              </div>
+              <div className="element-editor-note">One editable line per direction</div>
             )}
             {splitRefusal && <div className="element-editor-note">{splitRefusal}</div>}
           </div>

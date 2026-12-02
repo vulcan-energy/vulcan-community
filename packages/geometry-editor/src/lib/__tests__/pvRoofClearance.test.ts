@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { BuildingElementOpaque, BuildingElementPartyWall, Element, OnSiteGeneration } from '../../geometry/types';
 import {
   computePvRoofClearanceGuidance,
+  pvClearanceItemsToShow,
   PV_PARTY_WALL_CLEARANCE_GUIDANCE_M,
 } from '../pvRoofClearance';
 
@@ -120,5 +121,19 @@ describe('computePvRoofClearanceGuidance', () => {
 
     expect(guidance.items).toHaveLength(0);
     expect(guidance.primary).toBeNull();
+  });
+
+  it('shows one chip for the party wall when several party wall elements stand along the same line', () => {
+    const roof = makeRoof();
+    const panel = makePanel({ coordinates: square(5.25, 2, 1) });
+    const walls = ['party-1', 'party-2', 'party-3'].map((id) => makePartyWall(id, [
+      { x: 5, y: 0, z: 0 },
+      { x: 5, y: 10, z: 0 },
+    ]));
+
+    const guidance = computePvRoofClearanceGuidance(panel, roof, [roof, panel, ...walls] as Element[]);
+
+    expect(guidance.items).toHaveLength(3);
+    expect(pvClearanceItemsToShow(guidance)).toHaveLength(1);
   });
 });

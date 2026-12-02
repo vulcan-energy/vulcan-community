@@ -5,10 +5,8 @@ import React, { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useR
 import ReactDOM from 'react-dom';
 import type { ElementType } from '../geometry/types';
 import {
-  ELEMENT_TYPE_ORDER,
   getElementTypeMenuOption,
   getElementTypeMenuSections,
-  getElementTypeSectionId,
   type ElementTypeSectionId,
 } from '../lib/elementTypeMetadata';
 import './ElementTypePicker.css';
@@ -21,6 +19,13 @@ type ElementTypePickerProps = {
   valueLabel?: string;
   onChange: (type: ElementType) => void;
   disabled?: boolean;
+  /**
+   * Why the picker cannot be used yet (the target's refused choices are not read), with this as its
+   * tooltip; `retry` set (a failed read), opening it asks again instead of listing types.
+   */
+  waiting?: { reason: string; retry?: () => void };
+  /** Called when the list opens: after a failed read of the target's whole refused list, it asks again (`useTargetChoicesRetry`). */
+  onOpen?: () => void;
   placeholder?: string;
   ariaLabel?: string;
   className?: string;
@@ -57,14 +62,17 @@ export function ElementTypePicker({
   value,
   options,
   onChange,
-  disabled = false,
-  placeholder = 'Select element type',
+  disabled: disabledProp = false,
+  waiting,
+  onOpen,
+  placeholder = 'Choose',
   ariaLabel = 'Element type',
   className,
   triggerClassName,
   valueLabel,
   extraOptions = [],
 }: ElementTypePickerProps) {
+  const disabled = disabledProp || (!!waiting && !waiting.retry);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
@@ -73,10 +81,7 @@ export function ElementTypePicker({
   const selectedOption = value ? getElementTypeMenuOption(value) : null;
   const selectedSection = value ? sections.find((section) => section.types.includes(value)) : undefined;
   const lastNewSection = value === null ? sections.find((section) => section.id === lastNewTypeSectionId) : undefined;
-  const fallbackSectionId = lastNewSection?.id ?? sections[0]?.id ?? getElementTypeSectionId(value ?? ELEMENT_TYPE_ORDER[0]);
-  const [expandedSectionId, setExpandedSectionId] = useState<ElementTypeSectionId>(
-    selectedSection?.id ?? fallbackSectionId,
-  );
+  const openingSectionId = selectedSection?.id ?? lastNewSection?.id;
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
@@ -103,6 +108,18 @@ export function ElementTypePicker({
   useLayoutEffect(() => {
     if (open) updatePosition();
   }, [open, updatePosition]);
+
+  // Every group is listed; the menu opens at the picked type's group (or the last one picked from).
+  const positioned = position !== null;
+  useLayoutEffect(() => {
+    const menuNode = menuRef.current;
+    if (!open || !positioned || !openingSectionId || !menuNode) return;
+    const sectionNode = menuNode.querySelector<HTMLElement>(`[data-section-id="${openingSectionId}"]`);
+    if (!sectionNode) return;
+    menuNode.scrollTop = sectionNode.offsetTop;
+    // A picked type low in a long group may still be off-screen after the jump to its heading.
+    sectionNode.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [open, positioned, openingSectionId]);
 
   useEffect(() => {
     if (!open) return;
@@ -163,39 +180,29 @@ export function ElementTypePicker({
           }}
         >
           {sections.map((section) => {
-            const expanded = section.id === expandedSectionId;
+            const headingId = `element-type-picker-section-${section.id}`;
             return (
-              <div className="element-type-picker__section" key={section.id}>
-                <button
-                  type="button"
-                  className={`element-type-picker__section-button${expanded ? ' is-expanded' : ''}`}
-                  aria-expanded={expanded}
-                  onClick={() => setExpandedSectionId(section.id)}
-                >
-                  <span className="element-type-picker__section-text">
-                    <span className="element-type-picker__section-label">{section.label}</span>
-                    <span className="element-type-picker__section-summary">{section.summary}</span>
-                  </span>
-                </button>
-                {expanded ? (
-                  <div className="element-type-picker__options">
-                    {section.types.map((type) => {
-                      const option = getElementTypeMenuOption(type);
-                      const picked = () => {
-                        if (value === null) lastNewTypeSectionId = section.id;
-                        close();
-                      };
-                      return (
-                        <Fragment key={type}>
-                          <PickerOption label={option.label} subtitle={option.subtitle} selected={type === value && !extraSelected} onClick={() => { onChange(type); picked(); }} />
-                          {extraOptions.flatMap((extra) => (extra.after !== type ? [] : [
-                            <PickerOption key={extra.key} label={extra.label} subtitle={extra.subtitle} selected={extra.selected} onClick={() => { extra.onSelect(); picked(); }} />,
-                          ]))}
-                        </Fragment>
-                      );
-                    })}
-                  </div>
-                ) : null}
+              <div className="element-type-picker__section" key={section.id} role="group" aria-labelledby={headingId} data-section-id={section.id}>
+                <div className="element-type-picker__section-heading" id={headingId}>
+                  {section.label}
+                </div>
+                <div className="element-type-picker__options">
+                  {section.types.map((type) => {
+                    const option = getElementTypeMenuOption(type);
+                    const picked = () => {
+                      if (value === null) lastNewTypeSectionId = section.id;
+                      close();
+                    };
+                    return (
+                      <Fragment key={type}>
+                        <PickerOption label={option.label} subtitle={option.subtitle} selected={type === value && !extraSelected} onClick={() => { onChange(type); picked(); }} />
+                        {extraOptions.flatMap((extra) => (extra.after !== type ? [] : [
+                          <PickerOption key={extra.key} label={extra.label} subtitle={extra.subtitle} selected={extra.selected} onClick={() => { extra.onSelect(); picked(); }} />,
+                        ]))}
+                      </Fragment>
+                    );
+                  })}
+                </div>
               </div>
             );
           })}
@@ -214,10 +221,11 @@ export function ElementTypePicker({
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={valueLabel ?? (selectedOption ? `${selectedOption.label}: ${selectedOption.subtitle}` : placeholder)}
+        title={waiting?.reason ?? valueLabel ?? (selectedOption ? `${selectedOption.label}: ${selectedOption.subtitle}` : placeholder)}
         onClick={() => {
           if (disabled) return;
-          if (!open) setExpandedSectionId(selectedSection?.id ?? fallbackSectionId);
+          if (waiting?.retry) return waiting.retry();
+          if (!open) onOpen?.();
           setOpen(!open);
         }}
       >

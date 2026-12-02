@@ -6,6 +6,7 @@
  * (`pitch === 0°`). Roofs may be a **2-point edge** or a **plan polygon** (≥3 vertices); each polygon
  * boundary edge gets one proposal. Default **E14**; **E15** (parapet) is a user choice in the suggest modal.
  */
+import { dist2XY } from './proposeAdjacentWallJunction';
 import { deriveRoofCutout, flatRoofDeckElevationMForTb, isFlatRoofDeckLineForTb } from '../../lib/roofCutouts';
 import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
 import type { Floor } from '../../geometry/types';
@@ -13,15 +14,13 @@ import type { BuildingElementOpaque, Element } from '../types';
 import { roundToTwoDecimals } from '../constants';
 import type { FacadeOpeningTbProposal } from './proposeFacadeOpenings';
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
-import { trimRoofEdgesInsideCutouts } from './proposeSlopedRoofEavesGable';
+import { edgeOutsideOpenSpans, isPartRoof, trimRoofEdgesInsideCutouts } from './proposeSlopedRoofEavesGable';
+import { openHostSpans } from '../../lib/hemieBundles';
+import { normalizeStoreyIndex } from '../../lib/elementCanvasFloor';
 
 export { flatRoofDeckElevationMForTb, isFlatRoofDeckLineForTb };
 
 const MIN_EDGE_LEN_XY_M = 0.05;
-
-function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
 
 /** Drop repeated closing vertex when first ≈ last (common closed rings). */
 export function flatRoofDeckEffectivePolygonVertexCount(c: Array<{ x: number; y: number }>): number {
@@ -34,11 +33,12 @@ export function flatRoofDeckEffectivePolygonVertexCount(c: Array<{ x: number; y:
 
 export function proposeFlatRoofEdgeThermalBridges(
   elements: Element[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
   globalOrientationOffset?: number,
 ): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const out: FacadeOpeningTbProposal[] = [];
+  const openSpans = openHostSpans(elements);
   for (const el of elements) {
     if (el.type !== 'BuildingElementOpaque') continue;
     const o = el as BuildingElementOpaque;
@@ -72,26 +72,33 @@ export function proposeFlatRoofEdgeThermalBridges(
     }
 
     const nv = flatRoofDeckEffectivePolygonVertexCount(c);
+    // Openings taken out of the storey's walls under this deck (not under a bay's own roof).
+    const deckLevel = normalizeStoreyIndex(c[0]?.z);
+    const below = deckLevel === undefined || isPartRoof(o) ? [] : openSpans.filter((span) => span.level === deckLevel - 1);
     for (let i = 0; i < nv; i++) {
       const Ra = c[i]!;
       const Rb = c[(i + 1) % nv]!;
-      const lenM = dist2XY(Ra, Rb);
-      if (lenM < MIN_EDGE_LEN_XY_M) continue;
-      const p0 = { x: Ra.x, y: Ra.y, z };
-      const p1 = { x: Rb.x, y: Rb.y, z };
-      out.push({
-        proposalId: `${o.id}:flat_roof_edge:e${i}`,
-        openingId: o.id,
-        openingName: o.name,
-        zoneId: o.zoneId,
-        edgeRole: 'flat_roof_edge',
-        junctionCode,
-        suggestedLengthM: roundToTwoDecimals(lenM),
-        linearThermalTransmittance: psiTable37ForCode(junctionCode),
-        reason: `Flat roof (E14) or parapet flat roof (E15) along polygon edge ${i} of "${o.name}" (pitch 0°); choose in the junction list.`,
-        coordinates: [p0, p1],
-        parentElementForTb: o.name,
-      });
+      if (dist2XY(Ra, Rb) < MIN_EDGE_LEN_XY_M) continue;
+      const parts = edgeOutsideOpenSpans(Ra, Rb, below);
+      const cut = parts.length !== 1 || parts[0]![0] > 0 || parts[0]![1] < 1;
+      for (const [k, [t0, t1]] of parts.entries()) {
+        const at = (t: number) => ({ x: Ra.x + (Rb.x - Ra.x) * t, y: Ra.y + (Rb.y - Ra.y) * t, z });
+        const p0 = at(t0);
+        const p1 = at(t1);
+        out.push({
+          proposalId: `${o.id}:flat_roof_edge:e${i}${cut ? `:${k}` : ''}`,
+          openingId: o.id,
+          openingName: o.name,
+          zoneId: o.zoneId,
+          edgeRole: 'flat_roof_edge',
+          junctionCode,
+          suggestedLengthM: roundToTwoDecimals(dist2XY(p0, p1)),
+          linearThermalTransmittance: psiTable37ForCode(junctionCode),
+          reason: `Flat roof (E14) or parapet flat roof (E15) along polygon edge ${i} of "${o.name}" (pitch 0°); choose in the junction list.`,
+          coordinates: [p0, p1],
+          parentElementForTb: o.name,
+        });
+      }
     }
   }
   // Under a room built on the deck the deck is a floor inside the dwelling: no roof edge there,

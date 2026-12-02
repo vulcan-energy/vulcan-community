@@ -1,27 +1,134 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { useGeometryStore } from '../stores/geometryStore';
-import { dismissUndoToast, headStep, undoOfferedChange, useUndoToast } from '../lib/undoToast';
+import { currentUndoToast, dismissUndoToast, headStep, isOfferedStep, subscribeUndoToast, undoOfferedChange, type UndoToastPlace } from '../lib/undoToast';
+import './UndoToast.css';
 
 const SHOWN_MS = 8000;
 
-/** "Changed to … · Undo" after a change the editor made for the user (`changeWithUndo`). */
-export function UndoToast() {
-  const toast = useUndoToast();
+// How many open editors show the canvas's toast at their top. While one does, the canvas slot is empty.
+let editorSlots = 0;
+const slotListeners = new Set<() => void>();
+const subscribeSlots = (listener: () => void) => {
+  slotListeners.add(listener);
+  return () => { slotListeners.delete(listener); };
+};
+const editorSlotOpen = () => editorSlots > 0;
+const setEditorSlots = (delta: number) => {
+  editorSlots += delta;
+  for (const listener of slotListeners) listener();
+};
+
+/**
+ * "Deleted … · Undo" after a change the editor made for the user (`changeWithUndo`), and a notice
+ * with Dismiss (`showNotice`: what opening the model changed, a refusal), at the place the change
+ * names (`kind`). The canvas has one place, the editor's: `inEditor` at the top of the open editor;
+ * otherwise a panel of its own where the editor goes (`style`), so the two never stack.
+ * `children` go before Undo (the Fabric tab's Rename). Escape on its button dismisses it.
+ *
+ * The status region stays mounted while empty, so a screen reader reads each message as it comes.
+ * The offer waits while the pointer or focus is on it.
+ */
+export function UndoToast({ kind = 'canvas', inEditor = false, style, children }: {
+  kind?: UndoToastPlace;
+  inEditor?: boolean;
+  style?: CSSProperties;
+  children?: ReactNode;
+}) {
+  const toast = useSyncExternalStore(subscribeUndoToast, currentUndoToast, currentUndoToast);
+  const editorOpen = useSyncExternalStore(subscribeSlots, editorSlotOpen, editorSlotOpen);
   const head = useGeometryStore(headStep);
+  useLayoutEffect(() => {
+    if (!inEditor) return;
+    setEditorSlots(1);
+    return () => setEditorSlots(-1);
+  }, [inEditor]);
+  // The toast for this kind of place, if any: the canvas shows notices and its own offers.
+  const forKind = toast && (toast.at ?? 'canvas') === kind ? toast : null;
+  // The canvas slot gives way to an open editor's.
+  const here = kind !== 'canvas' || inEditor || !editorOpen;
+  const mine = here ? forKind : null;
+  // The offer's timer: held while the pointer or focus is on it, a full time again after.
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hold = () => {
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+  };
+  const release = () => {
+    hold();
+    // A notice lists what opening the model changed: it stays until dismissed or replaced.
+    // Only for the offer still current: a blur from a gone offer's Undo times nothing.
+    if (mine && mine.step !== null && currentUndoToast() === mine) timer.current = setTimeout(dismissUndoToast, SHOWN_MS);
+  };
+  // Each offer has its own time, even if focus left with the last one's Undo.
   useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(dismissUndoToast, SHOWN_MS);
-    return () => clearTimeout(timer);
-  }, [toast]);
+    if (!mine || mine.step === null) return;
+    timer.current = setTimeout(dismissUndoToast, SHOWN_MS);
+    return () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+      timer.current = null;
+    };
+  }, [mine]);
   // A later step makes the offer stale.
-  if (!toast || head !== toast.step) return null;
+  const live = forKind && (forKind.step === null || isOfferedStep(head, forKind.step)) ? forKind : null;
+  const shown = here ? live : null;
+  // Escape on its button dismisses it, and goes no further: the editor and the selection stay.
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || !shown) return;
+    event.stopPropagation();
+    dismissUndoToast();
+  };
+  // A question's answers and a change's own buttons ("Clear own values", "Try again").
+  const actions = shown?.actions?.map((action, index) => (
+    <button
+      key={action.label}
+      type="button"
+      className={`btn btn-sm ${shown.question && index === 0 ? 'btn-primary' : 'btn-ghost'}`}
+      onClick={() => action.run()}
+      onKeyDown={onKeyDown}
+    >
+      {action.label}
+    </button>
+  ));
+  const content = shown ? (
+    <>
+      <span key={shown.id} className={`undo-toast-message${shown.error ? ' undo-toast-message--error' : ''}`} aria-hidden={kind === 'canvas' ? true : undefined}>
+        {shown.message}
+        {shown.link ? <>{' '}<button type="button" className="field-source-note__link undo-toast-link" onClick={() => shown.link!.run()}>{shown.link.label}</button></> : null}
+      </span>
+      {shown.step === null
+        ? (
+          <span className="undo-toast-actions">
+            {actions}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={dismissUndoToast} onKeyDown={onKeyDown}>{shown.question ? 'Cancel' : 'Dismiss'}</button>
+          </span>
+        )
+        : (
+          <span className="undo-toast-actions">
+            {children}
+            {actions}
+            <button type="button" className="btn btn-ghost btn-sm" title="Undo (Ctrl/Cmd+Z)" aria-keyshortcuts="Control+Z Meta+Z" onClick={() => undoOfferedChange()} onKeyDown={onKeyDown}>Undo</button>
+          </span>
+        )}
+    </>
+  ) : null;
+  const marks = shown ? { [shown.step === null ? 'data-notice-toast' : 'data-undo-toast']: '' } : {};
+  const holds = { onPointerEnter: hold, onPointerLeave: release, onFocus: hold, onBlur: release };
+  if (kind === 'fabric') {
+    return <output className={shown ? 'undo-toast-region window-apply-line' : 'undo-toast-region'} {...marks} {...holds}>{content}</output>;
+  }
+  // The canvas's status region is the canvas slot's alone and holds the message wherever it shows,
+  // so a screen reader reads each message once, as it comes, and not again when it moves.
+  if (inEditor) return shown ? <div className="undo-toast undo-toast--in-editor" {...marks} {...holds}>{content}</div> : null;
   return (
-    <output className="window-apply-line" data-undo-toast>
-      <span>{toast.message}</span>
-      <button type="button" className="btn btn-ghost btn-sm" onClick={undoOfferedChange}>Undo</button>
-    </output>
+    <>
+      <output className="undo-toast-region undo-toast-announcer">
+        {/* Keyed on the publish: a repeated message is a new node, so it is read again. */}
+        {live ? <span key={live.id}>{live.message}</span> : null}
+      </output>
+      {shown ? <div className="undo-toast canvas-panel canvas-notice-panel" style={style} {...marks} {...holds}>{content}</div> : null}
+    </>
   );
 }

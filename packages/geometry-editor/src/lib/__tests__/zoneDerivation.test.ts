@@ -14,7 +14,10 @@ import {
   getMaxLineWallHeightOnFloor,
   calculateSharedGroundElementArea,
   withEffectiveStoreyHeights,
+  deriveZoneProperties,
 } from '../zoneDerivation';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const LINE_WALL_TYPES = [
   'BuildingElementOpaque',
@@ -349,7 +352,7 @@ describe('getStrictStoreyHeight source resolution', () => {
       parent_element: null,
     } as unknown as Element;
 
-    expect(calculateBaseHeightPatchForFloorStackChange(wall, oldFloors, newFloors)).toEqual({
+    expect(calculateBaseHeightPatchForFloorStackChange(wall, withEffectiveStoreyHeights(oldFloors, [wall]), withEffectiveStoreyHeights(newFloors, [wall]))).toEqual({
       base_height: 0.3,
     });
   });
@@ -616,5 +619,266 @@ describe('calculateDerivedHeight area weighting', () => {
     expect(load(1.35)).toBeUndefined(); // earlier suggestion: (2.4 + 0.3) / 2
     expect(load(2.4)).toBeUndefined(); // current suggestion
     expect(load(3)).toBe(3); // typed
+  });
+});
+
+/**
+ * The audit's house (8 x 6 m, two storeys at 2.65 m) with a single-storey extension (4 x 3 m) on
+ * its north side, drawn as one L-shaped ground floor and the house's first floor. The house's
+ * west wall runs flush along the extension as one 9 m wall at the extension's height.
+ */
+describe('a storey whose parts stand at different heights', () => {
+  type P = [number, number];
+  let n = 0;
+  const wall = (z: number, a: P, b: P, height: number): Element => ({
+    id: `w${n++}`, name: `w${n}`, zoneId: 'z', type: 'BuildingElementOpaque', pitch: 90, height,
+    width: Math.hypot(b[0] - a[0], b[1] - a[1]),
+    coordinates: [{ x: a[0], y: a[1], z }, { x: b[0], y: b[1], z }],
+  } as Element);
+  const polygon = (type: Element['type'], z: number, pts: P[]): Element => ({
+    id: `p${n++}`, name: `p${n}`, zoneId: 'z', type, pitch: 180,
+    coordinates: pts.map(([x, y]) => ({ x, y, z })),
+  } as Element);
+  const ring = (z: number, pts: P[], heights: number[]) =>
+    pts.map((p, i) => wall(z, p, pts[(i + 1) % pts.length]!, heights[i]!));
+  const floors: Floor[] = [0, 1].map((zIndex) => ({ id: `f${zIndex}`, name: `F${zIndex}`, zIndex, height: 0 }));
+  const house: P[] = [[0, 0], [8, 0], [8, 6], [0, 6]];
+  const outline: P[] = [[0, 0], [8, 0], [8, 6], [4, 6], [4, 9], [0, 9]];
+  const model = (extensionHeight: number) => [
+    ...ring(0, outline, [2.65, 2.65, 2.65, extensionHeight, extensionHeight, extensionHeight]),
+    ...ring(1, house, [2.65, 2.65, 2.65, 2.65]),
+    polygon('BuildingElementGround', 0, outline),
+    polygon('BuildingElementAdjacentConditionedSpace', 1, house),
+  ];
+  const volume = (elements: Element[]) => {
+    const height = calculateDerivedHeight('z', elements, floors);
+    return Math.round(108 * height * 100) / 100;
+  };
+
+  it('puts the first floor on the walls that carry it, not a vaulted extension wall', () => {
+    // Before: 3.2 m, the extension's walls.
+    const elements = model(3.2);
+    expect(getStrictStoreyHeight(floors[0]!, elements)).toBe(2.65);
+    expect(getCumulativeBaseHeightsByFloorId(floors, elements).get('f1')).toBe(2.65);
+  });
+
+  it('takes the extension at its own height in the volume', () => {
+    // By hand 48 x 2.65 x 2 + 12 x 3.2 = 292.8 m³ (before: 319.68 m³); the zone height rounds to
+    // 2.71 m, so the volume is 108 x 2.71.
+    expect(volume(model(3.2))).toBe(292.68);
+    // A lower extension: by hand 48 x 5.3 + 12 x 2.4 = 283.2 m³ (before: 286.2 m³).
+    expect(volume(model(2.4))).toBe(282.96);
+  });
+
+  it('leaves a storey of one height as it was', () => {
+    expect(volume(model(2.65))).toBe(286.2);
+  });
+
+  it("does not take the house's wall on the line where the extension meets it", () => {
+    // The extension's three walls (2.4 m) drawn against the house's north wall (2.65 m), each part
+    // with its own floor. By hand 48 x 5.3 + 12 x 2.4 = 283.2 m³; with the house wall averaged in,
+    // the extension stood at 2.47 m (284.04 m³).
+    const extension: P[] = [[0, 6], [4, 6], [4, 9], [0, 9]];
+    const elements = [
+      ...ring(0, house, [2.65, 2.65, 2.65, 2.65]),
+      wall(0, [4, 6], [4, 9], 2.4), wall(0, [4, 9], [0, 9], 2.4), wall(0, [0, 9], [0, 6], 2.4),
+      ...ring(1, house, [2.65, 2.65, 2.65, 2.65]),
+      polygon('BuildingElementGround', 0, house),
+      polygon('BuildingElementGround', 0, extension),
+      polygon('BuildingElementAdjacentConditionedSpace', 1, house),
+    ];
+    expect(volume(elements)).toBe(282.96);
+  });
+
+  // Each part counts at its own walls' height: the zone height (area-weighted, rounded to 0.01 m)
+  // gives the hand volume to within that rounding.
+  const expectVolume = (elements: Element[], area: number, byHand: number) => {
+    const height = calculateDerivedHeight('z', elements, floors);
+    expect(Math.abs(area * height - byHand)).toBeLessThanOrEqual(area * 0.005);
+  };
+  const extension: P[] = [[0, 6], [4, 6], [4, 9], [0, 9]];
+  const extensionWalls = (height: number) =>
+    [wall(0, [4, 6], [4, 9], height), wall(0, [4, 9], [0, 9], height), wall(0, [0, 9], [0, 6], height)];
+  const bungalow = (extensionHeight: number) => [
+    ...ring(0, house, [2.4, 2.4, 2.4, 2.4]),
+    ...extensionWalls(extensionHeight),
+    polygon('BuildingElementGround', 0, house),
+    polygon('BuildingElementGround', 0, extension),
+  ];
+
+  it('takes a lower extension beside a single-storey house at its own height', () => {
+    // By hand 48 x 2.4 + 12 x 2.2 = 141.6 m³ (before: 60 x 2.4 = 144 m³).
+    expectVolume(bungalow(2.2), 60, 141.6);
+  });
+
+  it('takes a vaulted extension beside a single-storey house at its own height, and the house at its own', () => {
+    // By hand 48 x 2.4 + 12 x 3 = 151.2 m³ (before: 60 x 3 = 180 m³, the extension's walls).
+    expectVolume(bungalow(3), 60, 151.2);
+  });
+
+  it.each([1, 4])('corrects the volume a CSV version %i file saved with the extension at the storey height, and says so on open', (version) => {
+    const wallRow = (name: string, height: number, a: P, b: P) =>
+      `${name},Z,BuildingElementOpaque,${height * Math.hypot(b[0] - a[0], b[1] - a[1])},90,${Math.hypot(b[0] - a[0], b[1] - a[1])},${height},${(Math.atan2(b[1] - a[1], a[0] - b[0]) * 180 / Math.PI + 360) % 360},0,FALSE,FALSE,,"${a[0]},${a[1]},0|${b[0]},${b[1]},0",`;
+    const csv = (height: number, volume: number, typed = false) => [
+      'Metadata,,', 'GlobalOrientationOffset,0,', `VulcanCsvVersion,${version}`, ...(typed ? ['_height_user_override,Z,TRUE'] : []), '',
+      'Zone,,,,,,,,,,,,,',
+      'Name,Type,volume,floor_area,height,simplified thermal bridging',
+      `Z,Zone,${volume},60,${height},FALSE`,
+      '',
+      'Exposed Elements,,,,,,,,,,,,,',
+      'Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json',
+      wallRow('S', 2.4, [0, 0], [8, 0]), wallRow('E', 2.4, [8, 0], [8, 6]), wallRow('N', 2.4, [8, 6], [0, 6]), wallRow('W', 2.4, [0, 6], [0, 0]),
+      wallRow('Ext E', 2.2, [4, 6], [4, 9]), wallRow('Ext N', 2.2, [4, 9], [0, 9]), wallRow('Ext W', 2.2, [0, 9], [0, 6]),
+      '',
+      'Ground Elements,,,,,,,,,,,,,',
+      'Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json',
+      'House,Z,BuildingElementGround,48,,,28,Slab_no_edge_insulation,,,0,,"0,0,0|8,0,0|8,6,0|0,6,0",',
+      'Extension,Z,BuildingElementGround,12,,,10,Slab_no_edge_insulation,,,0,,"0,6,0|4,6,0|4,9,0|0,9,0",',
+    ].join('\n');
+    const store = createGeometryStore();
+    const opened = store.getState().loadFromCSV(csv(2.4, 144));
+    const zone = store.getState().zones.find((candidate) => !candidate.isPlaceholder)!;
+    expect([zone.height, zone.volume, zone._heightUserOverride === true]).toEqual([2.36, 141.6, false]);
+    expect(opened.notices.join('\n')).toContain('Z volume changed from 144 to 141.6, because the floors and storey heights of its drawing give it\nZ height changed from 2.4 to 2.36, because the floors and storey heights of its drawing give it');
+    // A height the user typed stays.
+    if (version >= 3) {
+      store.getState().loadFromCSV(csv(2.4, 144, true));
+      expect(store.getState().zones.find((candidate) => !candidate.isPlaceholder)!.volume).toBe(144);
+    }
+  });
+
+  it('takes each of two extensions that meet at its own height', () => {
+    // A 3 x 3 m extension at 2.4 m beside a 5 x 3 m one at 3.2 m, both on the house's north wall.
+    // By hand 48 x 5.3 + 9 x 2.4 + 15 x 3.2 = 324 m³ (before, the two as one part at their
+    // walls' mean, 2.86 m: 322.8 m³).
+    const elements = [
+      ...ring(0, house, [2.65, 2.65, 2.65, 2.65]),
+      wall(0, [0, 6], [0, 9], 2.4), wall(0, [0, 9], [3, 9], 2.4),
+      wall(0, [3, 9], [8, 9], 3.2), wall(0, [8, 9], [8, 6], 3.2),
+      ...ring(1, house, [2.65, 2.65, 2.65, 2.65]),
+      polygon('BuildingElementGround', 0, house),
+      polygon('BuildingElementGround', 0, [[0, 6], [3, 6], [3, 9], [0, 9]]),
+      polygon('BuildingElementGround', 0, [[3, 6], [8, 6], [8, 9], [3, 9]]),
+      polygon('BuildingElementAdjacentConditionedSpace', 1, house),
+    ];
+    expectVolume(elements, 120, 324);
+  });
+
+  it('takes a bay at the height of its own walls', () => {
+    // A 2 x 1 m box bay on the house's south wall with 2.2 m walls, under the first floor's
+    // storey. By hand 48 x 5.3 + 2 x 2.2 = 258.8 m³ (before: 2 m² at 2.65 m, 259.7 m³).
+    const bay = (el: Element, role: string) =>
+      ({ ...el, extra_json: { hemie_bundle: { kind: 'bay', bundle_id: 'b', role } } }) as Element;
+    const elements = [
+      ...ring(0, house, [2.65, 2.65, 2.65, 2.65]),
+      bay(wall(0, [3, 0], [3, -1], 2.2), 'left-wall'),
+      bay(wall(0, [3, -1], [5, -1], 2.2), 'front-wall'),
+      bay(wall(0, [5, -1], [5, 0], 2.2), 'right-wall'),
+      bay(polygon('BuildingElementGround', 0, [[3, 0], [3, -1], [5, -1], [5, 0]]), 'floor'),
+      ...ring(1, house, [2.65, 2.65, 2.65, 2.65]),
+      polygon('BuildingElementGround', 0, house),
+      polygon('BuildingElementAdjacentConditionedSpace', 1, house),
+    ];
+    expectVolume(elements, 98, 258.8);
+  });
+
+  const tagged = (el: Element, tag: Record<string, unknown>) => ({ ...el, extra_json: { hemie_bundle: tag } }) as Element;
+  const derive = (elements: Element[]) => deriveZoneProperties({ id: 'z', name: 'Z' } as never, elements, floors);
+
+  it('counts the floor of a bay above the ground floor in the floor area and volume', () => {
+    // A 2 x 1 m box bay on the south wall of each storey; the bundle draws a floor only on the
+    // ground floor. By hand 98 + 2 = 100 m², and 48 x 5.3 + 2 x 2.65 + 2 x 2.4 = 264.5 m³
+    // (before: 98 m² x 2.65 m = 259.7 m³, the upper bay left out).
+    const bay = (id: string, z: number, height: number, floor: boolean) => {
+      const tag = (role: string) => ({ kind: 'bay', bundle_id: id, role, ...(role === 'front-wall' ? { bundle_name: `Bay ${z}` } : {}) });
+      return [
+        tagged(wall(z, [3, 0], [3, -1], height), tag('left-wall')),
+        tagged(wall(z, [3, -1], [5, -1], height), tag('front-wall')),
+        tagged(wall(z, [5, -1], [5, 0], height), tag('right-wall')),
+        ...(floor ? [tagged(polygon('BuildingElementGround', z, [[3, 0], [3, -1], [5, -1], [5, 0]]), tag('floor'))] : []),
+      ];
+    };
+    const elements = [
+      ...ring(0, house, [2.65, 2.65, 2.65, 2.65]),
+      ...bay('b0', 0, 2.65, true),
+      ...ring(1, house, [2.65, 2.65, 2.65, 2.65]),
+      ...bay('b1', 1, 2.4, false),
+      polygon('BuildingElementGround', 0, house),
+      polygon('BuildingElementAdjacentConditionedSpace', 1, house),
+    ];
+    const zone = derive(elements);
+    expect(zone.floorArea).toBe(100);
+    expect(zone._areaSource).toContain('Bay 1 floor (2 m²)');
+    expectVolume(elements, 100, 264.5);
+    // A floor drawn over the upper bay is the bay's floor, counted once.
+    expect(derive([...elements, polygon('BuildingElementAdjacentConditionedSpace', 1, [[3, 0], [3, -1], [5, -1], [5, 0]])]).floorArea).toBe(100);
+  });
+
+  it('counts the floor of an upper bay with a side wall drawn the other way', () => {
+    const tag = (role: string) => ({ kind: 'bay', bundle_id: 'b1', role });
+    const elements = [
+      ...ring(0, house, [2.65, 2.65, 2.65, 2.65]),
+      ...ring(1, house, [2.65, 2.65, 2.65, 2.65]),
+      tagged(wall(1, [3, 0], [3, -1], 2.65), tag('left-wall')),
+      tagged(wall(1, [3, -1], [5, -1], 2.65), tag('front-wall')),
+      // Flipped: it runs out from the host wall, as the left side does.
+      tagged(wall(1, [5, 0], [5, -1], 2.65), tag('right-wall')),
+      polygon('BuildingElementGround', 0, house),
+      polygon('BuildingElementAdjacentConditionedSpace', 1, house),
+    ];
+    expect(derive(elements).floorArea).toBe(98);
+  });
+
+  it.each([
+    // By hand 48 x 2.4 + 9 x 2.2 = 135 m³ (before: 57 x 2.4 = 136.8 m³).
+    ['non-separated', 57, 135],
+    // Out of the dwelling: neither its floor nor its walls count.
+    ['separated', 48, 115.2],
+  ])('takes a %s conservatory at the height of its own walls', (type, area, byHand) => {
+    const tag = (role: string) => ({ kind: 'conservatory', bundle_id: 'c', role, conservatory_type: type });
+    const elements = [
+      ...ring(0, house, [2.4, 2.4, 2.4, 2.4]),
+      tagged(wall(0, [5, 6], [5, 9], 2.2), tag('left-wall')),
+      tagged(wall(0, [5, 9], [2, 9], 2.2), tag('front-wall')),
+      tagged(wall(0, [2, 9], [2, 6], 2.2), tag('right-wall')),
+      tagged(polygon('BuildingElementGround', 0, [[2, 6], [5, 6], [5, 9], [2, 9]]), tag('floor')),
+      polygon('BuildingElementGround', 0, house),
+    ];
+    expect(derive(elements).floorArea).toBe(area);
+    expectVolume(elements, area, byHand);
+  });
+
+  it('takes a lean-to conservatory at its walls\' mean height under the slope', () => {
+    // Sides rise from 2.2 m at the front to 3 m at the house (saved at their 2.2 m eaves), so each
+    // stands at 2.6 m: (3 x 2.6 x 2 + 3 x 2.2) / 9 = 2.467 m. By hand 48 x 2.4 + 9 x 2.467 = 137.4 m³
+    // (at the eaves: 135 m³).
+    const tag = (role: string) => ({ kind: 'conservatory', bundle_id: 'c', role, conservatory_type: 'non-separated' });
+    const sloped = (el: Element, from: number, to: number) => ({
+      ...el,
+      extra_json: {
+        ...el.extra_json,
+        geometry_face: { kind: 'profiled-line-face', top_profile: [{ t: 0, h: from }, { t: 1, h: to }], bottom_profile: [{ t: 0, h: 0 }, { t: 1, h: 0 }] },
+      },
+    }) as Element;
+    const elements = [
+      ...ring(0, house, [2.4, 2.4, 2.4, 2.4]),
+      sloped(tagged(wall(0, [5, 6], [5, 9], 2.2), tag('left-wall')), 3, 2.2),
+      tagged(wall(0, [5, 9], [2, 9], 2.2), tag('front-wall')),
+      sloped(tagged(wall(0, [2, 9], [2, 6], 2.2), tag('right-wall')), 2.2, 3),
+      tagged(polygon('BuildingElementGround', 0, [[2, 6], [5, 6], [5, 9], [2, 9]]), tag('floor')),
+      polygon('BuildingElementGround', 0, house),
+    ];
+    expectVolume(elements, 57, 137.4);
+  });
+
+  it('corrects the volume a saved model held with its conservatory at the storey height, and says so on open', () => {
+    const csv = readFileSync(resolve(__dirname, '../../../../../apps/cli/src/__tests__/fixtures/bungalow_conservatory_dual.csv'), 'utf8');
+    const store = createGeometryStore();
+    const opened = store.getState().loadFromCSV(csv);
+    expect(store.getState().zones.find((candidate) => !candidate.isPlaceholder)!.volume).toBe(217.05);
+    expect(opened.notices.join('\n')).toContain('Zone 1 volume changed from 215.26 to 217.05, because the floors and storey heights of its drawing give it\nZone 1 height changed from 2.4 to 2.42, because the floors and storey heights of its drawing give it');
+    // A height the user typed stays.
+    store.getState().loadFromCSV(csv.replace('VulcanCsvVersion,1,', 'VulcanCsvVersion,1,\n_height_user_override,Zone 1,TRUE'));
+    expect(store.getState().zones.find((candidate) => !candidate.isPlaceholder)!.volume).toBe(215.26);
   });
 });

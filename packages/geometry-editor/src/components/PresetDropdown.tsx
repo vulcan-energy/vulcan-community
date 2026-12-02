@@ -6,6 +6,8 @@ import ReactDOM from 'react-dom';
 import './PresetDropdown.css';
 import './StandardDropdown.css';
 
+const NO_PROBLEMS: readonly string[] = [];
+
 export interface PresetDropdownOption {
   value: string;
   label: string;
@@ -17,6 +19,8 @@ interface PresetDropdownProps {
   onChange: (value: string) => void;
   options: PresetDropdownOption[];
   onDelete?: (value: string) => void;
+  /** Preset files left out of the list, each with its reason; shown at the end of the list. */
+  problems?: readonly string[];
   placeholder?: string;
   disabled?: boolean;
   size?: 'sm' | 'md' | 'lg';
@@ -27,6 +31,7 @@ export const PresetDropdown: React.FC<PresetDropdownProps> = ({
   onChange,
   options,
   onDelete,
+  problems = NO_PROBLEMS,
   placeholder = 'None (manual)',
   disabled = false,
   size = 'md',
@@ -139,7 +144,7 @@ export const PresetDropdown: React.FC<PresetDropdownProps> = ({
             >
               <span className="preset-dropdown-option-label">{opt.label}</span>
               {opt.source === 'system' && (
-                <span className="preset-dropdown-option-badge">built-in</span>
+                <span className="preset-dropdown-option-badge">Library</span>
               )}
               {opt.source === 'user' && onDelete && (
                 <button
@@ -152,6 +157,9 @@ export const PresetDropdown: React.FC<PresetDropdownProps> = ({
                 </button>
               )}
             </div>
+          ))}
+          {problems.map((problem) => (
+            <div key={problem} className="preset-dropdown-problem" role="note">{problem}</div>
           ))}
         </div>,
         document.body

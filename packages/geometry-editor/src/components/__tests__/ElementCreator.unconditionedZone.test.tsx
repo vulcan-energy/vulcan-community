@@ -17,15 +17,23 @@ import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometr
 
 afterEach(() => __setSchemaObjectForTests(null as never));
 
+const BACK_BOILER_REFUSED = 'This HEM:EPC version cannot run a back boiler, and there is no other way to enter one.';
+const DIRECT_REFUSED = 'This HEM:EPC version cannot run an unconditioned zone by the direct method. Use the calculated method and state the zone\'s elements.';
+
 // An unconditioned zone (an unheated garage or porch) on a HEM:EPC new build: a Systems row holding
 // the zone, and the unheated-space elements that border it.
-function renderSelected(elements: Element[], selected: string, { existing = false } = {}) {
+function renderSelected(elements: Element[], selected: string, { existing = false, hemieForm = existing, products = false } = {}) {
   __setSchemaObjectForTests(epcSchema as never);
-  const port: GeometrySchemaPort = { ...canonicalGeometrySchemaPort, targetSchemaMode: () => 'core' };
+  const port: GeometrySchemaPort = { ...canonicalGeometrySchemaPort, targetSchemaMode: () => 'core', targetRules: () => ({ constructionBands: hemieForm, hemDatabaseProducts: products }) };
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
   store.setState({
     elementsById: Object.fromEntries(elements.map((e) => [e.id, e])), elementIds: elements.map((e) => e.id),
     complianceSettings: { IsExistingBuilding: existing }, defaultsLoading: false,
+    // The target's refusals, as the host reads them when the target loads (`unsupported.rs`).
+    targetChoices: { existing, choices: existing ? [] : [
+      { on: 'ZoneUnconditioned', field: 'method', value: 'Direct', code: 'E_EPC_UNSUPPORTED_SYSTEM', reason: DIRECT_REFUSED, method_note: 'epc-unconditioned-zone-direct' },
+      { on: 'HeatSourceWet', field: 'type', value: 'BackBoiler', code: 'E_EPC_UNSUPPORTED_SYSTEM', reason: BACK_BOILER_REFUSED, method_note: 'epc-unsupported-heating' },
+    ] },
   } as never);
   const element = elements.find((e) => e.id === selected)!;
   render(
@@ -65,7 +73,7 @@ it('edits the zone envelope and shows Direct disabled with its reason; opening w
   const store = renderSelected([before], 'garage');
   expect(store.getState().elementsById.garage).toBe(before);
   expect(screen.getByRole('button', { name: 'Direct' })).toBeDisabled();
-  expect(screen.getByText('Direct is not available: HEM:EPC rejects it at present.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Direct' })).toHaveAttribute('title', DIRECT_REFUSED);
   const user = userEvent.setup();
   await user.click(screen.getByRole('button', { name: 'Add window' }));
   await user.click(screen.getByRole('button', { name: 'Add wall or roof' }));
@@ -82,7 +90,6 @@ it('edits the zone envelope and shows Direct disabled with its reason; opening w
 
 it('switches a Direct zone from a CSV to Calculated, dropping the Direct inputs', async () => {
   const store = renderSelected([garage({ method: 'Direct', factor_adjustment_unconditioned_zone: 0.5 })], 'garage');
-  expect(screen.getByText('HEM:EPC rejects the Direct method at present. Choose Calculated.')).toBeInTheDocument();
   await userEvent.setup().click(screen.getByRole('button', { name: 'Calculated' }));
   expect(store.getState().elementsById.garage.extra_json).toEqual({ ZoneUnconditioned: { Garage: { method: 'Calculated' } } });
 });
@@ -108,6 +115,11 @@ it('adds a zone when the model has none', async () => {
 it('asks nothing about zones on an existing building', () => {
   renderSelected([wall({})], 'wall', { existing: true });
   expect(screen.queryByText('Unheated space from')).not.toBeInTheDocument();
+});
+
+it('reads the target, not the row: an existing-building row on a target without HEMIE form still asks about zones', () => {
+  renderSelected([wall({})], 'wall', { existing: true, hemieForm: false });
+  expect(screen.getByText('Unheated space from')).toBeInTheDocument();
 });
 
 it('fills a zone window in order, with its area from width × height and shading as rows, never JSON', async () => {
@@ -177,4 +189,12 @@ it('keeps a CSV window area when width and height are entered later; a near-equa
   await user.tab();
   expect(window()).toMatchObject({ width: 1, height: 1, area: 2 });
   expect(screen.getByRole('button', { name: 'Use width × height' })).toBeInTheDocument();
+});
+
+it('lists a heat source type the target cannot run disabled, with its reason', () => {
+  renderSelected([system({ HeatSourceWet: { Garage: { type: 'Boiler' } } }, 'HeatSourceWet')], 'garage', { products: true });
+  const back = screen.getByRole('option', { name: 'Back boiler' }) as HTMLOptionElement;
+  expect(back.disabled).toBe(true);
+  expect(back.title).toBe(BACK_BOILER_REFUSED);
+  expect((screen.getByRole('option', { name: 'Boiler' }) as HTMLOptionElement).disabled).toBe(false);
 });

@@ -24,12 +24,28 @@ describe('sloped element dimensions', () => {
       pitch: 30,
     };
 
-    expect(getSlopedPolygonSurfaceArea(element.coordinates, element)).toBe(20.78);
+    expect(getSlopedPolygonSurfaceArea(element.coordinates, element)).toBeCloseTo(20.78, 2);
     expect(deriveSlopedElementDimensions(element)).toEqual({
       width: 6,
       height: 3.46,
       area: 20.78,
     });
+  });
+
+  it('rounds height once, from the unrounded area: a 0.8 m deep bay roof at 35° is 0.98 m up the slope', () => {
+    // The low edge measures 2.4000000000000004 m. Dividing the rounded area (2.34) by it gave 0.97.
+    const element = {
+      coordinates: [
+        { x: -3.54, y: -5.46, z: 1 },
+        { x: -1.14, y: -5.46, z: 1 },
+        { x: -1.14, y: -4.66, z: 1 },
+        { x: -3.54, y: -4.66, z: 1 },
+      ],
+      pitch: 35,
+    };
+    const slopeLength = 0.8 / Math.cos((35 * Math.PI) / 180);
+    expect(deriveSlopedElementDimensions(element)).toEqual({ width: 2.4, height: 0.98, area: 2.34 });
+    expect(deriveSlopedElementDimensions(element)!.height).toBe(Math.round(slopeLength * 100) / 100);
   });
 
   it('matches cos/tan of the exact decimal pitch, not a rounded integer', () => {
@@ -358,5 +374,42 @@ describe('deriveSlopedElementDimensions — equivalent-width formula for non-par
     expect(derived?.height).toBeCloseTo(expectedHeight, 2);
     expect(derived?.width).toBeCloseTo(derived!.area / derived!.height, 2);
     expect(derived?.width).not.toBe(4);
+  });
+});
+
+describe('sloped area of a concave roof face is its exact area', () => {
+  const at60 = (plan: Array<[number, number]>) => ({
+    coordinates: plan.map(([x, y]) => ({ x, y, z: 0 })),
+    pitch: 60,
+  });
+  // Each start vertex in turn, on the face's own slope: a fan of triangles from one vertex changes
+  // with it, the area does not.
+  const everyStart = <T,>(points: T[]) => points.map((_, start) => [...points.slice(start), ...points.slice(0, start)]);
+
+  it('L-shaped hip roof: the east face that wraps the valley of a narrower flush wing', () => {
+    // Main 12 x 6 hipped, wing 3 wide flush with the east end. The merged east face in plan:
+    // rectangle x 10.5..12, y 0..10 (15) less the triangle under the hip (1.125) plus the triangle
+    // up to the valley (2.25) = 16.125 m²; at 60° (cos 0.5) that is 32.25 m².
+    const face = at60([[12, 0], [12, 10], [10.5, 10], [10.5, 4.5], [9, 3]]);
+    for (const coordinates of everyStart(face.coordinates)) {
+      expect(getSlopedPolygonSurfaceArea(coordinates, face)).toBeCloseTo(32.25, 9);
+    }
+    // Eaves first: 3 m up to the hip in plan is 6 m up the slope; width is area ÷ height.
+    expect(deriveSlopedElementDimensions(face)).toEqual({ width: 5.38, height: 6, area: 32.25 });
+  });
+
+  it('T-shaped house: the back face of the crossbar, notched by the valleys of a narrower stem', () => {
+    // Trapezoid (12 + 8) / 2 x 2 = 20 m² less the 2 x 1 notch triangle (1) = 19 m²; at 60°, 38 m².
+    const face = at60([[0, 4], [5, 4], [6, 3], [7, 4], [12, 4], [10, 2], [2, 2]]);
+    for (const coordinates of everyStart(face.coordinates)) {
+      expect(getSlopedPolygonSurfaceArea(coordinates, face)).toBeCloseTo(38, 9);
+    }
+    expect(deriveSlopedElementDimensions(face)).toEqual({ width: 9.5, height: 4, area: 38 });
+  });
+
+  it('convex faces keep their areas', () => {
+    expect(deriveSlopedElementDimensions(at60([[0, 0], [4, 0], [4, 3], [0, 3]]))).toEqual({ width: 4, height: 6, area: 24 });
+    // Hip end: triangle, base 6, 3 deep in plan: 9 m² plan, 18 m² on the slope.
+    expect(deriveSlopedElementDimensions(at60([[0, 0], [6, 0], [3, 3]]))).toEqual({ width: 3, height: 6, area: 18 });
   });
 });

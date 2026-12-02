@@ -9,8 +9,10 @@ import type {
 } from '../../../geometry-editor-host/src/schemaPort';
 import { unavailableGeometrySchemaPort } from '../../../geometry-editor-host/src/schemaPort';
 import { getContextPathForElementType } from './fieldTooltipMap';
+import { MASS_CLASS_LABELS } from './assemblyAppliedUi';
 import {
   getFieldMetadata,
+  resolveFieldLabelContent,
   type FieldMetadataMatch,
 } from './schemaDescriptionOverrides';
 
@@ -133,6 +135,7 @@ const UNIT_ALIASES = new Map<string, string>([
   ['kwh/m^2/yr', 'kWh/m²/yr'],
   ['kwh/m2/yr', 'kWh/m²/yr'],
   ['kgco2/m2/yr', 'kgCO₂/m²/yr'],
+  ['kgco2/yr', 'kgCO₂/yr'],
   ['kwh/yr', 'kWh/yr'],
 ]);
 
@@ -296,6 +299,43 @@ export function sentenceCaseLabel(label: string): string {
   const last = parts.pop() ?? '';
   return [...parts, last.replace(/\([^)]*\)|(?<=[ -])[A-Z][a-z]+\b/g, (word) => (word.startsWith('(') ? word : word.toLowerCase()))].join(' · ');
 }
+
+/** "Number of units" for `n_units`: a field's label (FIELD_LABELS, else its key in words), in sentence case. */
+export const fieldLabel = (key: string): string => sentenceCaseLabel(resolveFieldLabelContent(key));
+
+/**
+ * Stored values that are engine codes or run words together, as an assessor reads them. The one map of
+ * value labels: schema lists (`EnumControl`) and the editor's own lists read it through `valueLabel`.
+ */
+const VALUE_LABELS: Readonly<Record<string, string>> = {
+  OutsideAir: 'Outside air',
+  ExhaustAirMEV: 'Exhaust air (extract ventilation)',
+  ExhaustAirMVHR: 'Exhaust air (MVHR)',
+  ExhaustAirMixed: 'Exhaust air (mixed)',
+  WaterGround: 'Ground water',
+  WaterSurface: 'Surface water',
+  HeatNetwork: 'Heat network',
+  glycol25: 'Glycol, 25%',
+  Glycol25: 'Glycol, 25%',
+  unknown: 'Not known',
+  Unknown: 'Not known',
+  TopUp: 'Top-up',
+  Otherdevices: 'Other devices',
+  'Fridge-Freezer': 'Fridge-freezer',
+  ufh: 'Underfloor heating',
+  fancoil: 'Fan coil',
+  OtherWaterUseDetails: 'Taps',
+  MixerShower: 'Mixer shower',
+  InstantElecShower: 'Instant electric shower',
+  ...MASS_CLASS_LABELS,
+};
+
+/** A value as words: a lower-case one with a capital (`other_wet_rooms`: "Other wet rooms"), any other with spaces for `_`. */
+const valueWords = (value: string): string =>
+  /^[a-z][a-z0-9]*([_ -][a-z0-9]+)*$/.test(value) ? `${value[0]!.toUpperCase()}${value.slice(1).replace(/_/g, ' ')}` : value.replace(/_/g, ' ');
+
+/** "Top-up" for `TopUp`, "Supply" for `supply`: a stored value as the editor shows it in a list. */
+export const valueLabel = (value: string, fallback: string = valueWords(value)): string => VALUE_LABELS[value] ?? fallback;
 
 /**
  * Canonical field metadata resolver for labels, tooltips, unit adornments and

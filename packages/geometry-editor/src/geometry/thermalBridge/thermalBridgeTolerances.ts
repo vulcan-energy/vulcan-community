@@ -50,3 +50,12 @@ export const TB_SEGMENT_PARALLEL_MIN_ABS_DOT = 0.996;
  * min(segment lengths) ≥ this fraction ({@link dedupeFacadeThermalBridgeProposals}).
  */
 export const FACADE_PROPOSAL_SUBSTANTIAL_OVERLAP_FRAC = 0.72;
+
+/** Two lengths differ by more than both the absolute and the relative tolerance. */
+export function lengthMismatch(tbLen: number, span: number): boolean {
+  const diff = Math.abs(tbLen - span);
+  if (diff <= LENGTH_VS_SPAN_ABS_TOL_M) return false;
+  const maxLen = Math.max(tbLen, span);
+  if (maxLen < 1e-6) return false;
+  return diff / maxLen > LENGTH_VS_SPAN_REL_TOL;
+}

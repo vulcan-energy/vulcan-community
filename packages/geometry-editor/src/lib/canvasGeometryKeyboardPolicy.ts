@@ -53,7 +53,9 @@ export function isCanvasKeydownTargetAFormControl(target: EventTarget | null): b
   ) {
     return true;
   }
-  return false;
+  // An open menu takes the keys, as a list does: a preset chooser's ArrowDown never nudges elements.
+  // (A closed menu button does not: Escape and Delete still reach the canvas.)
+  return !!el.closest('[role="menu"]');
 }
 
 const TEXT_TYPING_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', 'tel', 'password', '']);

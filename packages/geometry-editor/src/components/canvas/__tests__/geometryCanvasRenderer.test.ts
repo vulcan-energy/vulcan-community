@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
+// @vitest-environment jsdom
 
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';

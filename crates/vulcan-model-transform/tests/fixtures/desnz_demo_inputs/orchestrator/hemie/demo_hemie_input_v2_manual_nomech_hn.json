@@ -1,0 +1,308 @@
+{
+    "EnergySupply": {
+        "mains elec": {
+            "model_type": "hemie",
+            "fuel": "electricity"
+        }
+    },
+    "HeatSourceWet": {
+        "heat_network": {
+            "model_type": "hemie",
+            "EnergySupply": {
+                "is_export_capable": false,
+                "name": "custom_heat_network_supply",
+                "product_id": 210008
+            },
+            "HIU_location": "inside",
+            "is_heat_network": true,
+            "type": "HIU",
+            "product_id": 410000
+        }
+    },
+    "HotWaterSource": {
+        "hw cylinder": {
+            "type": "HIU",
+            "ColdWaterSource": "mains water",
+            "HeatSourceWet": "heat_network"
+        }
+    },
+    "SpaceHeatSystem": {
+        "main": {
+            "model_type": "hemie",
+            "type": "WetDistribution",
+            "HeatSource": {
+                "name": "heat_network"
+            },
+            "design_flow_temp": 45,
+            "ecodesign_controller": {
+                "product_id": 200021,
+                "weather_compensation_curve_id": 2
+            },
+            "emitters": [
+                {
+                    "product_id": 650064,
+                    "wet_emitter_type": "radiator",
+                    "length": 8.0
+                }
+            ],
+            "max_flow_rate": 21,
+            "min_flow_rate": 3.6,
+            "temp_diff_emit_dsgn": 5,
+            "thermal_mass": 0.055946206,
+            "variable_flow": true
+        }
+    },
+    "ExternalConditions": {
+        "shading_segments": {
+            "model_type": "hemie",
+            "DwellingShadingSegments": {
+                "shading_segment_reference_orientation": {
+                    "roof_shading": false,
+                    "shading_fraction": "Very light"
+                },
+                "reference_segment_reference_orientation_plus_90": {
+                    "roof_shading": false,
+                    "shading_fraction": "Very light"
+                },
+                "reference_segment_reference_orientation_plus_180": {
+                    "roof_shading": false,
+                    "shading_fraction": "Very light"
+                },
+                "reference_segment_reference_orientation_plus_270": {
+                    "roof_shading": false,
+                    "shading_fraction": "Very light"
+                }
+            }
+        }
+    },
+    "InfiltrationVentilation": {
+        "model_type": "hemie",
+        "cross_vent_possible": false,
+        "shield_class": "Normal",
+        "terrain_class": "Suburban",
+        "altitude": 70.0,
+        "noise_nuisance": false,
+        "Leaks": {
+            "env_area": 160,
+            "test_pressure": "Standard",
+            "test_result": 5.0,
+            "ventilation_zone_height": 4.25
+        }
+    },
+    "HasElectricitySmartMeter": false,
+    "NumberOfBedrooms": 3,
+    "NumberOfHabitableRooms": 8,
+    "NumberOfHotTappedRooms": 2,
+    "NumberOfWetRooms": 2,
+    "Appliances": {
+        "has_dryer": false,
+        "has_dishwasher": false,
+        "has_separate_fridge_or_freezer": true,
+        "Oven": {
+            "EnergySupply": "mains elec"
+        },
+        "Hobs": {
+            "EnergySupply": "mains elec"
+        }
+    },
+    "IsExistingBuilding": true,
+    "PartGcompliance": false,
+    "HeatingControlType": "SeparateTempControl",
+    "ColdWaterSource": "mains water",
+    "HotWaterDemand": {
+        "Shower": {
+            "mixer": {
+                "type": "MixerShower",
+                "flowrate": 8.0,
+                "ColdWaterSource": "mains water"
+            }
+        },
+        "Bath": {
+            "medium": {
+                "size": 180,
+                "ColdWaterSource": "mains water"
+            }
+        },
+        "Other": {
+            "other": {
+                "flowrate": 8.0,
+                "ColdWaterSource": "mains water"
+            }
+        }
+    },
+    "General": {
+        "build_type": "detached"
+    },
+    "Zone": {
+        "model_type": "hemie",
+        "age_band": "L",
+        "building_parts": {
+            "Main Building": {
+                "base_height": 0.0,
+                "glazing_construction": "glazing",
+                "floor": {
+                    "floor_type": "suspended",
+                    "construction": "floor",
+                    "total_area": 50
+                },
+                "roof": {
+                    "roof_type": "Unknown Pitched (Unheated)",
+                    "pitch_type": "dual",
+                    "slope_orientation": 0,
+                    "construction": "roof"
+                },
+                "walls": [
+                    {
+                        "floorplan_index": 0,
+                        "storey_index": 0,
+                        "wall_type": "external",
+                        "construction": "external_ground_floor",
+                        "doors": [
+                            {
+                                "construction": "external_door"
+                            }
+                        ],
+                        "windows": [
+                            {
+                                "height": 1.2,
+                                "width": 2.0,
+                                "window_sections": [
+                                    {
+                                        "window_type": "full opening",
+                                        "width_fraction": 1.0,
+                                        "window_part_list": [
+                                            {
+                                                "opening_angle_category": "standard"
+                                            }
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "height": 1.7,
+                                "width": 1.0,
+                                "window_sections": [
+                                    {
+                                        "window_type": "full opening",
+                                        "width_fraction": 1.0,
+                                        "window_part_list": [
+                                            {
+                                                "opening_angle_category": "standard"
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    },
+                    {
+                        "floorplan_index": 1,
+                        "storey_index": 0,
+                        "wall_type": "external",
+                        "construction": "external_ground_floor"
+                    },
+                    {
+                        "floorplan_index": 2,
+                        "storey_index": 0,
+                        "wall_type": "external",
+                        "construction": "external_ground_floor",
+                        "passive_vents": [
+                            {
+                                "area": 400,
+                                "position": "middle"
+                            }
+                        ]
+                    },
+                    {
+                        "floorplan_index": 3,
+                        "storey_index": 0,
+                        "wall_type": "external",
+                        "construction": "external_ground_floor"
+                    },
+                    {
+                        "floorplan_index": 0,
+                        "storey_index": 1,
+                        "wall_type": "external",
+                        "construction": "external_first_floor"
+                    },
+                    {
+                        "floorplan_index": 1,
+                        "storey_index": 1,
+                        "wall_type": "external",
+                        "construction": "external_first_floor"
+                    },
+                    {
+                        "floorplan_index": 2,
+                        "storey_index": 1,
+                        "wall_type": "external",
+                        "construction": "external_first_floor"
+                    },
+                    {
+                        "floorplan_index": 3,
+                        "storey_index": 1,
+                        "wall_type": "external",
+                        "construction": "external_first_floor"
+                    }
+                ],
+                "storeys": [
+                    {
+                        "ceiling_height": 2.0,
+                        "floorplan": "LINEARRING (5 10, 0 10, 0 0, 5 0, 5 10)"
+                    },
+                    {
+                        "ceiling_height": 2.0,
+                        "floorplan": "LINEARRING (5 10, 0 10, 0 0, 5 0, 5 10)"
+                    }
+                ]
+            }
+        },
+        "constructions": {
+            "external_ground_floor": {
+                "construction_type": "external_wall",
+                "wall_construction_type": "solid brick",
+                "surface_material": "Brick",
+                "finish": "Dark red (dry)"
+            },
+            "external_first_floor": {
+                "construction_type": "external_wall",
+                "wall_construction_type": "cavity",
+                "u_value": 0.1,
+                "surface_material": "Brick",
+                "finish": "Dark red (dry)"
+            },
+            "external_door": {
+                "construction_type": "external_door",
+                "areal_heat_capacity": 80000.0,
+                "is_insulated": true,
+                "u_value": 1.0,
+                "surface_material": "Timber",
+                "finish": "Weathered grey"
+            },
+            "floor": {
+                "construction_type": "suspended_floor"
+            },
+            "roof": {
+                "construction_type": "unheated_pitched_roof",
+                "insulation_location": "at_joists",
+                "surface_material": "Clay tile",
+                "finish": "Light glossy glaze"
+            },
+            "glazing": {
+                "construction_type": "window",
+                "areal_heat_capacity": 50000.0,
+                "frame_area_fraction": 0.3,
+                "glazing_type": "double",
+                "glazing_gap": 12,
+                "frame_material": "wood or PVC"
+            }
+        },
+        "build_type": "detached",
+        "livingroom_area": 30.0,
+        "NumberOfHabitableRooms": 8,
+        "reference_building_part": "Main Building",
+        "reference_orientation": 0.0,
+        "region": "England",
+        "restofdwelling_area": 70.0,
+        "ventilation_zone_base_height": 0.0
+    }
+}

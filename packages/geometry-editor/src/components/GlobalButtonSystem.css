@@ -182,6 +182,16 @@
   box-shadow: none;
 }
 
+/* Ghost with a danger colour: a destructive action that is not the panel's main one (Remove layer). */
+.btn-ghost.btn-ghost--danger {
+  color: var(--error-text) !important;
+  border-color: color-mix(in srgb, var(--error-text) 40%, transparent) !important;
+}
+
+.btn-ghost.btn-ghost--danger:hover:not(:disabled) {
+  border-color: var(--error-text) !important;
+}
+
 /* Text action -- uses the same themed hover, press and focus language as the
  * other button variants instead of falling back to the browser's text colour. */
 .btn.btn-link {
@@ -356,7 +366,27 @@
 }
 
 .save-error-details-button:hover {
-  color: #d4f04f;
+  color: var(--accent-text);
+}
+
+.save-error-item + .save-error-item {
+  margin-top: 8px;
+}
+
+/* Both classes are on a row that goes to its input: this rule decides, not load order. */
+.save-error-details-button.field-source-note__link {
+  color: var(--text-primary);
+}
+
+.save-error-details-button.field-source-note__link:hover,
+.save-error-details-button.field-source-note__link:focus-visible {
+  color: var(--accent-text);
+}
+
+/* A value in a line that asks for several: the value is the link to its field. */
+.save-error-ask.field-source-note__link:hover,
+.save-error-ask.field-source-note__link:focus-visible {
+  color: var(--accent-text);
 }
 
 .save-error-details-button:focus-visible {
@@ -420,6 +450,11 @@
   width: fit-content;
 }
 
+/* A row whose message names its place (a zone's unlabelled space) has no location pill; its column stays. */
+.save-error-location:empty {
+  visibility: hidden;
+}
+
 .save-error-user-message {
   color: var(--text-primary);
   flex: 1 1 auto;
@@ -445,7 +480,7 @@
   margin-top: 2px;
   max-width: 100%;
   overflow-wrap: anywhere;
-  white-space: normal;
+  white-space: pre-line;
   word-break: break-word;
 }
 

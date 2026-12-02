@@ -4,11 +4,18 @@
 /** Where a HEM input validation path lands in the editor. */
 export type IssueTarget = {
   zoneId?: string;
+  /** Every zone the row is about, where it names the Zone section as a whole (several zones on HEM:EPC); `zoneId` is the first. */
+  zoneIds?: readonly string[];
   elementId?: string;
   fieldKey?: string;
   section?: string;
   /** The object that owns the issue (element, zone-level key or top-level entry), as decoded segments. */
   ownerKey: string;
+  /** The zone's and the element's names as the editor shows them, when the model has them. */
+  zoneName?: string;
+  elementName?: string;
+  /** The drawing has no zone: a Zone path then names the defaults template's placeholder zone. */
+  noZoneDrawn?: boolean;
 };
 
 // Zone-level HEM keys whose editor control has a different field key.
@@ -35,19 +42,26 @@ const holdsPlant = (extra: unknown, section: string, key: string) => {
  * (window_part_list/0 → window_part_list). A row whose path names no element goes to the
  * first element its `message` names in single quotes ("The walls 'Wall (N) 2' do not join"),
  * when exactly one element (in the row's zone, if it has one) has that name. Failing both, a
- * top-level plant path goes to the unique Systems row holding that plant key, and the hot water
- * demand as a whole to the unique hot water system.
+ * top-level plant path goes to the unique Systems row holding that plant key, the hot water
+ * demand as a whole to the unique hot water system, and the Zone section as a whole to every zone.
  */
 export function resolveIssueTarget(path: string | undefined, model: IssueModel, message?: string): IssueTarget {
-  const target = resolvePath(path, model);
-  if (target.elementId) return target;
+  const target = model.zones.length === 0 ? { ...resolvePath(path, model), noZoneDrawn: true } : resolvePath(path, model);
+  // An emitter's path names its system; its message names the emitter's own row.
+  const emitterPath = issuePathSegments(path)[0] === 'SpaceHeatSystem' && issuePathSegments(path)[2] === 'emitters';
+  if (target.elementId && !emitterPath) return target;
   const elements = [...model.elements].filter((element) => element && (!target.zoneId || element.zoneId === target.zoneId));
   // The message's row first: an emitter or pipe error names its own row, not its system's.
+  // An emitter's own field (emitters/<n>/<field>) is a field on that row.
+  const emitterField = emitterPath && issuePathSegments(path).length === 5 ? issuePathSegments(path)[4] : undefined;
+  const s = issuePathSegments(path);
   for (const [, name] of message?.matchAll(/'([^']+)'/g) ?? []) {
     const matches = elements.filter((element) => element!.name === name);
-    if (matches.length === 1) return { ...target, elementId: matches[0]!.id, fieldKey: undefined };
+    // A row named as its plant: the plant's field is still the row's.
+    const field = emitterField ?? (s[1] && holdsPlant(matches[0]?.extra_json, s[0]!, s[1]) ? plantField(s) : undefined);
+    if (matches.length === 1) return { ...target, elementId: matches[0]!.id, elementName: matches[0]!.name, fieldKey: field };
   }
-  const s = issuePathSegments(path);
+  if (target.elementId) return target;
   // The hot water demand as a whole belongs to the hot water system it is drawn from.
   if (s[0] === 'HotWaterDemand' && !s[1]) {
     const systems = elements.filter((element) => {
@@ -56,11 +70,19 @@ export function resolveIssueTarget(path: string | undefined, model: IssueModel, 
     });
     return systems.length === 1 ? { ...target, elementId: systems[0]!.id } : target;
   }
+  if (s[0] === 'Zone' && !s[1] && model.zones.length > 0) return { ...target, zoneId: model.zones[0]!.id, zoneIds: model.zones.map((zone) => zone.id) };
   if (s[0] === 'Zone' || !s[1]) return target;
   const holders = elements.filter((element) => holdsPlant(element!.extra_json, s[0]!, s[1]!));
-  // A deeper path (a heat source inside the plant) has no control of its own on the row.
-  return holders.length === 1 ? { ...target, elementId: holders[0]!.id, fieldKey: s.length === 3 ? s[2] : undefined } : target;
+  return holders.length === 1 ? { ...target, elementId: holders[0]!.id, fieldKey: plantField(s) } : target;
 }
+
+/**
+ * The control a plant path is on: a plant field, a cylinder heater's own field
+ * (HeatSource/<heater>/thermostat_position, under More: Select opens More at it), or a heat network
+ * factor (EnergySupply_heat_network/factor/<factor>). Other deeper paths have no control of their own.
+ */
+const plantField = (s: string[]): string | undefined =>
+  s.length === 3 ? s[2] : s.length === 5 && (s[2] === 'HeatSource' || s[3] === 'factor') ? s[4] : undefined;
 
 function resolvePath(path: string | undefined, model: IssueModel): IssueTarget {
   const s = issuePathSegments(path);
@@ -81,7 +103,7 @@ function resolvePath(path: string | undefined, model: IssueModel): IssueTarget {
       section: s[0],
       elementId: matches.length === 1 ? matches[0]!.id : undefined,
       // An existing building's panel fields sit under panels/<n> (/OnSiteGeneration/PV/panels/0/mounting_type).
-      fieldKey: matches.length !== 1 ? undefined : s[2] === 'panels' && s[4] ? s[4] : s[2],
+      fieldKey: matches.length !== 1 ? undefined : s[2] === 'panels' ? s[4] : s[2],
       ownerKey: JSON.stringify(s.slice(0, 2)),
     };
   }
@@ -96,11 +118,12 @@ function resolvePath(path: string | undefined, model: IssueModel): IssueTarget {
         }
       }
     }
-    return { section: 'Zone', zoneId: zone?.id, elementId, fieldKey: s[4], ownerKey: JSON.stringify(s.slice(0, 4)) };
+    return { section: 'Zone', zoneId: zone?.id, zoneName: zone?.name, elementId, elementName: elementId ? s[3] : undefined, fieldKey: s[4], ownerKey: JSON.stringify(s.slice(0, 4)) };
   }
   return {
     section: 'Zone',
     zoneId: zone?.id,
+    zoneName: zone?.name,
     fieldKey: s[2] && (ZONE_FIELD_KEYS[s[2]] ?? s[2]),
     ownerKey: JSON.stringify(s.slice(0, 3)),
   };

@@ -7,7 +7,7 @@ Project origin: https://usevulcan.app/open-source
 AGPL-covered files that refer to the Vulcan Origin Terms are licensed under
 GNU AGPL version 3 only, supplemented by ADDITIONAL_TERMS.md. Other files may be
 licensed under Apache-2.0, CC BY 4.0 or an identified upstream licence as recorded
-in licence-manifest.json and their source headers.
+in PATH_RIGHTS.md and their source headers.
 
 Source repository for version 1.0.0:
 https://github.com/vulcan-energy/vulcan-community/tree/6b3e051ff93d1f5a10f3a3314ec131afef749e7e
@@ -26,6 +26,12 @@ The default linear thermal-transmittance values are from Home Energy Model
 guidance, Building Fabric, section 3.7.2, Table 3.7 (psi values for different
 types of junctions), published by the Department for Energy Security and Net
 Zero. Crown copyright.
+
+The HEM:EPC demo inputs in
+crates/vulcan-model-transform/tests/fixtures/desnz_demo_inputs/ are copied
+unchanged from the HEM EPC Orchestrator and Energy Performance Certificate
+wrapper reference repositories, under their MIT licences. Crown copyright.
+See the LICENCE.txt files in that folder.
 
 Contains public sector information licensed under the Open Government Licence
 v3.0. See LICENSES/OGL-UK-3.0.txt.

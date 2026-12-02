@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { StackFloor } from '../elementCanvasFloor';
 import { describe, expect, it } from 'vitest';
-import type { BuildingElementTransparent, Floor } from '../../geometry/types';
+import type { BuildingElementTransparent } from '../../geometry/types';
 import {
   buildTransparentOpeningNumericPatch,
-  calculateDerivedWindowMaxOpenArea,
   deriveTransparentOpeningDerivedValues,
 } from '../transparentOpeningDerivedFields';
+import { openAreaOf } from '../windowOpenings';
 
 const makeOpening = (
   overrides: Partial<BuildingElementTransparent> = {},
@@ -32,15 +33,21 @@ const makeOpening = (
   ...overrides,
 });
 
-const floors: Floor[] = [
-  { id: 'floor-0', name: 'Floor 0', zIndex: 0, height: 2.4, isRoofSpace: false },
-  { id: 'floor-1', name: 'Floor 1', zIndex: 1, height: 2.6, isRoofSpace: false },
+const floors: StackFloor[] = [
+  { id: 'floor-0', name: 'Floor 0', zIndex: 0, height: 2.4, isRoofSpace: false, wallBase: undefined },
+  { id: 'floor-1', name: 'Floor 1', zIndex: 1, height: 2.6, isRoofSpace: false, wallBase: undefined },
 ];
 
 describe('transparent opening derived fields', () => {
   it('derives max open area from width and free-area height, capped by opening area', () => {
-    expect(calculateDerivedWindowMaxOpenArea(1.2, 1, 0.4)).toBe(0.48);
-    expect(calculateDerivedWindowMaxOpenArea(1.2, 0.3, 0.5)).toBe(0.36);
+    expect(openAreaOf(1.2, 1, 0.4)).toBe(0.48);
+    expect(openAreaOf(1.2, 0.3, 0.5)).toBe(0.36);
+  });
+
+  it('never rounds the open area up past the window (HEM refuses that)', () => {
+    // 1.25 × 0.9 = 1.125: to 2 decimals it was 1.13, more than the window.
+    expect(openAreaOf(1.25, 0.9, 0.9)).toBeLessThanOrEqual(1.25 * 0.9);
+    expect(deriveTransparentOpeningDerivedValues(makeOpening({ width: 1.25, height: 0.9, free_area_height: 0.9 })).maxWindowOpenArea).toBe(1.125);
   });
 
   it('derives transparent opening automatic values from one helper', () => {

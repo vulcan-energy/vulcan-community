@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { BuildingElementTransparent, Floor } from '../geometry/types';
-import { roundToTwoDecimals } from '../geometry/constants';
+import type { StackFloor } from './elementCanvasFloor';
+import type { BuildingElementTransparent } from '../geometry/types';
 import {
   calculateDerivedBaseHeight,
   calculateDerivedWindowMidHeight,
 } from './zoneDerivation';
 import { lineFaceEnvelope } from './profileLineFace';
-import { windowOpeningFreeHeight, windowOpeningPart, type WindowOpeningSource } from './windowOpenings';
+import { openAreaOf, windowOpeningFreeHeight, windowOpeningPart, type WindowOpeningSource } from './windowOpenings';
 
 const DERIVED_VALUE_EPSILON = 0.005;
 
@@ -17,6 +17,7 @@ type TransparentOpeningNumericField =
   | 'height'
   | 'width'
   | 'free_area_height'
+  | 'pitch'
   | 'mid_height'
   | 'max_window_open_area';
 
@@ -46,20 +47,6 @@ const patchedNumber = (
   return finiteNumberOrZero(element[field]);
 };
 
-export function calculateDerivedWindowMaxOpenArea(
-  widthM: number,
-  heightM: number,
-  freeAreaHeightM: number,
-): number {
-  if (!Number.isFinite(widthM) || !Number.isFinite(heightM) || !Number.isFinite(freeAreaHeightM)) {
-    return 0;
-  }
-  if (widthM <= 0 || freeAreaHeightM <= 0) return 0;
-  const raw = widthM * freeAreaHeightM;
-  const cap = heightM > 0 ? widthM * heightM : raw;
-  return roundToTwoDecimals(Math.min(raw, cap));
-}
-
 function readElementStoreyForBaseHeight(element: Pick<BuildingElementTransparent, 'coordinates' | 'floorId'>): number {
   const rawZ = element.coordinates?.[0]?.z;
   if (typeof rawZ === 'number' && Number.isFinite(rawZ)) {
@@ -72,7 +59,7 @@ function readElementStoreyForBaseHeight(element: Pick<BuildingElementTransparent
 function deriveBaseHeightForMidHeight(
   element: BuildingElementTransparent,
   patch: TransparentOpeningNumericPatch,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): number {
   const baseHeight = hasOwn(patch, 'base_height')
     ? finiteNumberOrZero(patch.base_height)
@@ -86,7 +73,7 @@ function deriveBaseHeightForMidHeight(
 /** A blank or zero base resolves to the storey base, so a cleared base stays one position. */
 export function resolveWindowBaseHeight(
   element: BuildingElementTransparent,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): number {
   return deriveBaseHeightForMidHeight(element, {}, effectiveFloors);
 }
@@ -94,7 +81,7 @@ export function resolveWindowBaseHeight(
 function deriveWindowMidHeight(
   element: BuildingElementTransparent,
   patch: TransparentOpeningNumericPatch,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): number {
   return calculateDerivedWindowMidHeight(
     // A shaped window's equivalent rectangle starts at its lowest bottom point (as export does).
@@ -104,6 +91,7 @@ function deriveWindowMidHeight(
     hasOwn(patch, 'free_area_height')
       ? finiteNumberOrZero(patch.free_area_height)
       : windowOpeningFreeHeight(element as unknown as WindowOpeningSource),
+    hasOwn(patch, 'pitch') ? patch.pitch : element.pitch,
   );
 }
 
@@ -111,7 +99,7 @@ function deriveWindowMaxOpenArea(
   element: BuildingElementTransparent,
   patch: TransparentOpeningNumericPatch,
 ): number {
-  return calculateDerivedWindowMaxOpenArea(
+  return openAreaOf(
     patchedNumber(element, patch, 'width'),
     patchedNumber(element, patch, 'height'),
     patchedNumber(element, patch, 'free_area_height'),
@@ -128,10 +116,11 @@ function shouldPreserveAutomaticValue(
     || Math.abs(currentValue - previousDerivedValue) <= DERIVED_VALUE_EPSILON;
 }
 
+/** A window's mid height and max open area from its size, sill and free area height. method-note: fhs-openable-windows */
 export function deriveTransparentOpeningDerivedValues(
   element: BuildingElementTransparent,
   patch: TransparentOpeningNumericPatch = {},
-  context: { effectiveFloors?: Floor[] } = {},
+  context: { effectiveFloors?: StackFloor[] } = {},
 ): TransparentOpeningDerivedValues {
   const effectiveFloors = context.effectiveFloors ?? [];
   return {
@@ -143,7 +132,7 @@ export function deriveTransparentOpeningDerivedValues(
 export function buildTransparentOpeningNumericPatch(
   element: BuildingElementTransparent,
   directPatch: TransparentOpeningNumericPatch,
-  context: { effectiveFloors?: Floor[]; zeroIsAuthored?: boolean } = {},
+  context: { effectiveFloors?: StackFloor[]; zeroIsAuthored?: boolean } = {},
 ): TransparentOpeningNumericPatch {
   const patch: TransparentOpeningNumericPatch = { ...directPatch };
   const zeroIsAuthored = context.zeroIsAuthored === true;
@@ -151,7 +140,7 @@ export function buildTransparentOpeningNumericPatch(
   const previousDerived = deriveTransparentOpeningDerivedValues(element, {}, { effectiveFloors });
   const nextDerived = deriveTransparentOpeningDerivedValues(element, patch, { effectiveFloors });
 
-  const midInputsChanged = hasOwn(directPatch, 'base_height') || hasOwn(directPatch, 'height')
+  const midInputsChanged = hasOwn(directPatch, 'base_height') || hasOwn(directPatch, 'height') || hasOwn(directPatch, 'pitch')
     || (hasOwn(directPatch, 'free_area_height') && windowOpeningPart(element as unknown as WindowOpeningSource) !== 'whole');
   if (midInputsChanged && !hasOwn(directPatch, 'mid_height')) {
     const currentMidHeight = finiteNumberOrNull(element.mid_height);

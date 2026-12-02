@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! A cylinder heater's positions left blank on HEM:EPC: an existing building takes the heater
-//! position's default (HEMIE applies it), and a new build is asked for it. The thermostat position
-//! has no default on either: its tank control is required, so both are asked for it. The editor
+//! position's default (HEMIE applies it), and a new build takes it from the converter. A blank
+//! thermostat position takes its default on both, reported for the editor to show. The editor
 //! leaves both blank on HEM:EPC models (`DhwStorageHeatSourcePicker`).
 
 use vulcan_model_transform::{
@@ -54,26 +54,37 @@ fn position_errors(output: &TransformOutput) -> Vec<String> {
         .collect()
 }
 
-const THERMOSTAT: &str = "/HotWaterSource/hw cylinder/HeatSource/immersion/thermostat_position: Cylinder 'hw cylinder': enter its immersion heater's thermostat position (how far up the cylinder the thermostat sits, as a fraction of its height). There is no default.";
+/// A blank immersion heater thermostat position takes the default 0.33 as the heater's tank control.
+fn thermostat_default(output: &TransformOutput) {
+    assert_eq!(
+        output.model["HotWaterSource"]["hw cylinder"]["tank_controls"],
+        serde_json::json!([{"heat_source": "immersion", "thermostat_position": 0.33}])
+    );
+    // The editor shows it as the field's placeholder (`derivedFieldDefaults`).
+    assert!(output.derived_defaults.iter().any(|d| d.path
+        == "/HotWaterSource/hw cylinder/HeatSource/immersion"
+        && d.field == "thermostat_position"
+        && d.value == serde_json::json!(0.33)));
+}
 
 #[test]
 fn an_existing_building_leaves_a_blank_heater_position_to_the_default() {
     let output = convert("epc_existing_building.csv");
-    assert_eq!(position_errors(&output), [THERMOSTAT]);
+    assert_eq!(position_errors(&output), Vec::<String>::new());
     assert!(
         !output.model.to_string().contains("heater_position"),
         "no position is sent"
     );
+    thermostat_default(&output);
 }
 
 #[test]
-fn a_new_build_is_asked_for_both_blank_positions() {
+fn a_new_build_takes_the_heater_position_default() {
     let output = convert("epc_new_build.csv");
+    assert_eq!(position_errors(&output), Vec::<String>::new());
     assert_eq!(
-        position_errors(&output),
-        [
-            THERMOSTAT,
-            "/HotWaterSource/hw cylinder/HeatSource/immersion/heater_position: 'immersion' (ImmersionHeater) needs its heater position. A new build states it: there is no default.",
-        ],
+        output.model["HotWaterSource"]["hw cylinder"]["HeatSource"]["immersion"]["heater_position"],
+        0.2
     );
+    thermostat_default(&output);
 }

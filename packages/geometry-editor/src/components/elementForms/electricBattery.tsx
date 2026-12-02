@@ -10,12 +10,23 @@ import type { Element } from '../../geometry/types';
 import { roundToTwoDecimals } from '../../geometry/constants';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
-import { StandardDropdown } from '../StandardDropdown';
+import { CompactSegmentedControl, YesNoControl } from '../WindowDetailControls';
+import { SourceNote } from '../FieldSource';
 import { useTargetRules } from '../../hooks/useTargetRules';
 import { elementSchemaTakesField } from '../../lib/schemaCache';
 import { hemieFieldLabel } from '../../lib/hemieFabric';
+import { rowDerivedDefaults } from '../../lib/systemSchemaFlatten';
+import { encodePointerToken } from '../../lib/schemaRefResolver';
 import { decimalInputProps, readExtraJsonRecord, useDecimalInput } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
+
+/**
+ * The supply a battery charges from, as the converter links it (`builder.rs`
+ * `battery_energy_supply`): the one it names, else mains electricity. `batteryEnergySupply.test.ts`
+ * holds the default to the converter's.
+ */
+export const batteryEnergySupply = (extra: Readonly<Record<string, unknown>>): string =>
+  typeof extra.EnergySupply === 'string' && extra.EnergySupply ? extra.EnergySupply : 'mains elec';
 
 type BatteryLocation = '' | 'inside' | 'outside';
 
@@ -26,6 +37,8 @@ export interface ElectricBatteryFormState {
   setBatteryLocation: (value: BatteryLocation) => void;
   /** The target takes age, grid charging and grid export (TargetRules.batteryGridInputs). */
   gridInputs: boolean;
+  /** Existing building: HEMIE gives the supply's grid import limit a default; a new build has none. */
+  constructionBands: boolean;
   /** The target's battery schema takes capacity and efficiency; a HEM Database product states its own. */
   ratingInputs: boolean;
   /** The selected battery's `extra_json`, where age, grid charging, grid export and the supply's grid import limit are stored. */
@@ -37,7 +50,7 @@ function useFormState(ctx: ElementFormStateCtx): ElectricBatteryFormState {
   const batteryCapacityInput = useDecimalInput('', ctx.commitElementNumericField('capacity'), { commitOnChange: true });
   const batteryEfficiencyInput = useDecimalInput('', ctx.commitElementNumericField('charge_discharge_efficiency_round_trip'), { commitOnChange: true });
   const [batteryLocation, setBatteryLocation] = useState<BatteryLocation>('');
-  const gridInputs = useTargetRules().batteryGridInputs;
+  const { batteryGridInputs: gridInputs, constructionBands } = useTargetRules();
   const ratingInputs = elementSchemaTakesField(ctx.schemaPort, 'ElectricBattery', 'charge_discharge_efficiency_round_trip');
   const extra = readExtraJsonRecord(ctx.selection ? ctx.getElementById(ctx.selection.id)?.extra_json : undefined);
   const commitExtra = (key: string, value: unknown) => {
@@ -46,11 +59,12 @@ function useFormState(ctx: ElementFormStateCtx): ElectricBatteryFormState {
     else next[key] = value;
     ctx.commitExistingElementDraft({ extra_json: Object.keys(next).length ? next : undefined } as Partial<Element>);
   };
-  return { batteryCapacityInput, batteryEfficiencyInput, batteryLocation, setBatteryLocation, gridInputs, ratingInputs, extra, commitExtra };
+  return { batteryCapacityInput, batteryEfficiencyInput, batteryLocation, setBatteryLocation, gridInputs, constructionBands, ratingInputs, extra, commitExtra };
 }
 
-const yesNo = (value: unknown) => (value === true ? 'TRUE' : value === false ? 'FALSE' : '');
-const YES_NO = [{ value: 'TRUE', label: 'Yes' }, { value: 'FALSE', label: 'No' }];
+const LOCATIONS: Array<{ value: 'inside' | 'outside'; label: string }> = [{ value: 'inside', label: 'Inside' }, { value: 'outside', label: 'Outside' }];
+
+const booleanOrUndefined = (value: unknown) => (typeof value === 'boolean' ? value : undefined);
 
 export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormState> = {
   type: 'ElectricBattery',
@@ -82,7 +96,7 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
   },
 
   renderPanel(state, ctx) {
-    const { batteryCapacityInput, batteryEfficiencyInput, batteryLocation, setBatteryLocation, gridInputs, ratingInputs, extra, commitExtra } = state;
+    const { batteryCapacityInput, batteryEfficiencyInput, batteryLocation, setBatteryLocation, gridInputs, constructionBands, ratingInputs, extra, commitExtra } = state;
     const {
       elementType,
       fieldUnit,
@@ -93,12 +107,28 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
       globalComparisonFieldIndicators,
       commitExistingElementDraft,
     } = ctx;
-    const label = (key: string) => renderFieldLabel(hemieFieldLabel(key), elementType, key);
+    // A choice the battery leaves blank shows the conversion's default, chosen, with its source.
+    const label = (key: string, defaulted = false) => renderFieldLabel(hemieFieldLabel(key), elementType, key,
+      defaulted ? <SourceNote>default</SourceNote> : undefined);
+    // The conversion's defaults for a field the battery leaves blank (`epc_mappings.rs`), on the battery's supply.
+    const supply = batteryEnergySupply(extra);
+    const derived = rowDerivedDefaults(ctx.derivedDefaults, `/EnergySupply/${encodePointerToken(supply)}/ElectricBattery`) ?? {};
+    const shownLocation = batteryLocation || (LOCATIONS.find((option) => option.value === derived.battery_location)?.value ?? '');
+    // The supply's import limit applies only while a battery on the supply can charge from the grid.
+    // A battery's charging is its own pick, else the conversion's default (shared by the supply's
+    // batteries); where neither is known, the limit stays.
+    const charges = (other: Element) => {
+      const otherExtra = readExtraJsonRecord(other.extra_json);
+      if (batteryEnergySupply(otherExtra) !== supply) return false;
+      const own = otherExtra.grid_charging_possible;
+      return typeof own === 'boolean' ? own : typeof derived.grid_charging_possible === 'boolean' ? derived.grid_charging_possible : true;
+    };
+    const supplyCharges = Object.values(ctx.elementsById).some((other) => other.type === 'ElectricBattery' && charges(other));
     const gridLabels = gridInputs ? {
-      age: label('battery_age'),
-      charging: label('grid_charging_possible'),
-      exporting: label('grid_exporting_possible'),
-      importLimit: label('power_limit_battery_import'),
+      age: label('battery_age', typeof extra.battery_age !== 'number' && derived.battery_age !== undefined),
+      charging: label('grid_charging_possible', typeof extra.grid_charging_possible !== 'boolean' && typeof derived.grid_charging_possible === 'boolean'),
+      exporting: label('grid_exporting_possible', typeof extra.grid_exporting_possible !== 'boolean' && typeof derived.grid_exporting_possible === 'boolean'),
+      importLimit: label('power_limit_battery_import', typeof extra.power_limit_battery_import !== 'number'),
     } : null;
     return (
       <>
@@ -117,7 +147,7 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
           />
           <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('capacity', batteryCapacityInput.value)} issue={getFieldValidationIssue('capacity', batteryCapacityInput.value) || undefined} />
         </div>
-        {renderFieldLabel('Charge/Discharge Efficiency (Round Trip):', elementType)}
+        {renderFieldLabel('Round-trip efficiency:', elementType, 'charge_discharge_efficiency_round_trip')}
         <div className="element-input" ref={registerBaseFieldRefs('charge_discharge_efficiency_round_trip')}>
           <StandardInput
             {...decimalInputProps(batteryEfficiencyInput)}
@@ -132,22 +162,18 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
           <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('charge_discharge_efficiency_round_trip', batteryEfficiencyInput.value)} issue={getFieldValidationIssue('charge_discharge_efficiency_round_trip', batteryEfficiencyInput.value) || undefined} />
         </div>
         </>}
-        {label('battery_location')}
+        {label('battery_location', !batteryLocation && shownLocation !== '')}
         <div className="element-input" ref={registerBaseFieldRefs(['batteryLocation', 'battery_location'])}>
-          <StandardDropdown
-            value={batteryLocation}
-            onChange={(value) => {
-              const nextValue = value as 'inside' | 'outside';
+          <CompactSegmentedControl<'inside' | 'outside' | ''>
+            ariaLabel={hemieFieldLabel('battery_location')}
+            value={shownLocation}
+            onChange={(nextValue) => {
+              // Picking the answer shown keeps a blank location following the default, as a Yes/No answer does.
+              if (nextValue === shownLocation || !nextValue) return;
               setBatteryLocation(nextValue);
               commitExistingElementDraft({ battery_location: nextValue });
             }}
-            options={[
-              { value: 'inside', label: 'Inside' },
-              { value: 'outside', label: 'Outside' }
-            ]}
-            placeholder={gridInputs ? 'Outside (default)' : undefined}
-            variant="ghost"
-            size="md"
+            options={LOCATIONS}
           />
         </div>
         {gridLabels && (
@@ -162,7 +188,7 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
                   const value = event.target.value.trim();
                   commitExtra('battery_age', value === '' || !Number.isFinite(Number(value)) ? undefined : Number(value));
                 }}
-                placeholder="5 (default)"
+                placeholder={derived.battery_age === undefined ? undefined : String(derived.battery_age)}
                 min="0"
                 variant="ghost"
                 size="md"
@@ -171,26 +197,21 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
             </div>
             {gridLabels.charging}
             <div className="element-input" ref={registerBaseFieldRefs('grid_charging_possible')}>
-              <StandardDropdown
-                value={yesNo(extra.grid_charging_possible)}
-                onChange={(value) => commitExtra('grid_charging_possible', value === '' ? undefined : value === 'TRUE')}
-                options={YES_NO}
-                placeholder="Yes (default)"
-                variant="ghost"
-                size="md"
+              <YesNoControl
+                ariaLabel={hemieFieldLabel('grid_charging_possible')}
+                value={booleanOrUndefined(extra.grid_charging_possible) ?? booleanOrUndefined(derived.grid_charging_possible)}
+                onChange={(value) => commitExtra('grid_charging_possible', value)}
               />
             </div>
             {gridLabels.exporting}
             <div className="element-input" ref={registerBaseFieldRefs('grid_exporting_possible')}>
-              <StandardDropdown
-                value={yesNo(extra.grid_exporting_possible)}
-                onChange={(value) => commitExtra('grid_exporting_possible', value === '' ? undefined : value === 'TRUE')}
-                options={YES_NO}
-                placeholder="No (default)"
-                variant="ghost"
-                size="md"
+              <YesNoControl
+                ariaLabel={hemieFieldLabel('grid_exporting_possible')}
+                value={booleanOrUndefined(extra.grid_exporting_possible) ?? booleanOrUndefined(derived.grid_exporting_possible)}
+                onChange={(value) => commitExtra('grid_exporting_possible', value)}
               />
             </div>
+            {supplyCharges && <>
             {gridLabels.importLimit}
             <div className="element-input" ref={registerBaseFieldRefs('power_limit_battery_import')}>
               <StandardInput
@@ -200,8 +221,8 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
                   const value = event.target.value.trim();
                   commitExtra('power_limit_battery_import', value === '' || !Number.isFinite(Number(value)) ? undefined : Number(value));
                 }}
-                // DESNZ-defined; the target applies it when blank.
-                placeholder="18.4 (default)"
+                // Blank: an existing building takes DESNZ's 18.4 kW; a new build has no limit.
+                placeholder={constructionBands ? '18.4' : 'No limit'}
                 min="0"
                 step="any"
                 variant="ghost"
@@ -209,6 +230,7 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
                 className="flex-1"
               />
             </div>
+            </>}
           </>
         )}
       </>

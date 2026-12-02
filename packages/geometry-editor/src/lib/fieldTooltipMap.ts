@@ -205,6 +205,7 @@ const ELEMENT_TYPE_FIELD_MAP: Record<string, Record<string, string>> = {
   },
   'WetEmitter': {
     'subcategory': 'subcategory',
+    'emitter_type': 'subcategory',
     'unit_number': 'unit_number',
     'area': 'area',
     'wet_emitter_type': 'wet_emitter_type',
@@ -212,9 +213,11 @@ const ELEMENT_TYPE_FIELD_MAP: Record<string, Record<string, string>> = {
   'Appliance': {
     // Appliance schema has Energysupply, kWh_per_100cycle, etc. - not appliancekey
     // appliancekey is CSV-only
+    'appliance': 'appliancekey',
   },
   'HotWaterDemand': {
     'subcategory': 'subcategory',
+    'type': 'subcategory',
     'size': 'size',
     'flowrate': 'flowrate',
     'allow_low_flowrate': 'allow_low_flowrate',

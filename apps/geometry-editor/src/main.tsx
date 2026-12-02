@@ -21,12 +21,16 @@ import {
 import { createCommunityGeometryEditorRuntime } from './communityGeometryEditorRuntime';
 import { createCommunityGeometryWorkspaceResources } from './communityGeometryWorkspaceResources';
 import { loadCommunitySchemaText } from './communitySchemaAssets';
+import { loadCommunityFabricPresetRules } from './communityFabricPresetRules';
+import initModelWasm, * as modelWasm from './generated/model-wasm/vulcan_model_wasm.js';
 import '../../../packages/geometry-editor/src/design-system.css';
 import '../../../packages/geometry-editor/src/components/Badge.css';
 import './community-app.css';
 
 const workspaceResources = createCommunityGeometryWorkspaceResources();
 applyCommunityEditorAppearance();
+// The Fabric tab shows the presets when the rules arrive, or why they could not load.
+void loadCommunityFabricPresetRules(initModelWasm, modelWasm);
 configureGeometrySchemaAssetSource({ loadText: loadCommunitySchemaText });
 await Promise.all([
   canonicalGeometrySchemaPort.preload('core'),

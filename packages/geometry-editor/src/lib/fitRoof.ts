@@ -10,7 +10,10 @@
 // higher roof wins (the upper envelope), which makes the valleys. Heights are above the eaves.
 
 import polygonClipping, { type MultiPolygon, type Polygon, type Ring } from 'polygon-clipping';
+import { isPointInPolygon2D } from './pointInPolygon';
+import { interpolateProfileHeight } from './profileLineFace';
 
+import { pitchFacing } from '../geometry/constants';
 export type RoofEdgeType = 'eaves' | 'gable' | 'half-hip' | 'abuts';
 
 type P = { x: number; y: number };
@@ -22,6 +25,8 @@ export interface FitRoofInput {
   edges: RoofEdgeType[];
   /** Degrees: every slope, or a mansard's lower slopes. */
   pitch: number;
+  /** Degrees per edge, in the caller's numbering: an edge given one slopes at it instead of `pitch`. */
+  edgePitch?: Array<number | undefined>;
   flat?: boolean;
   /** Where a half-hip starts, above the eaves (m); absent, a half-hip edge is drawn as a gable. */
   halfHipHeight?: number;
@@ -75,7 +80,7 @@ function edgePlane(a: P, b: P, h0: number, pitch: number, edge: number, upper: b
 }
 
 /** Sutherland–Hodgman: the part of a convex polygon where f(p) ≤ 0, f linear. */
-function clip(poly: P[], f: (p: P) => number): P[] {
+export function clip(poly: P[], f: (p: P) => number): P[] {
   const out: P[] = [];
   for (let i = 0; i < poly.length; i += 1) {
     const a = poly[i];
@@ -95,7 +100,7 @@ function clip(poly: P[], f: (p: P) => number): P[] {
  * Drops repeated points, collinear points and spikes (the boundary turning back on itself, which
  * clipping leaves along a valley) until none is left; counter-clockwise.
  */
-function clean<T extends P>(ring: T[]): T[] {
+export function clean<T extends P>(ring: T[]): T[] {
   let pts = ring;
   let changed = true;
   while (changed && pts.length >= 3) {
@@ -287,7 +292,8 @@ export function fitRoof(input: FitRoofInput): RoofFit | { problem: string } {
       notes,
     };
   }
-  if (!(input.pitch > 0 && input.pitch < 90)) return { problem: 'Give the roof a pitch above 0° and below 90°.' };
+  const pitchOf = (k: number) => input.edgePitch?.[edgeOf(k)] ?? input.pitch;
+  if (![input.pitch, ...ring.map((_, k) => pitchOf(k))].every((d) => d > 0 && pitchFacing(d) === 'up')) return { problem: 'Give the roof a pitch above 0° and below 89.5°.' };
   if (!input.edges.some((t) => t === 'eaves' || (t === 'half-hip' && input.halfHipHeight !== undefined))) {
     return { problem: 'Make at least one edge eaves: a roof with only gables has no slope.' };
   }
@@ -300,12 +306,13 @@ export function fitRoof(input: FitRoofInput): RoofFit | { problem: string } {
     const a = ring[k];
     const b = ring[(k + 1) % n];
     const edge = edgeOf(k);
-    if (type(k) === 'half-hip' && input.halfHipHeight !== undefined) return [edgePlane(a, b, input.halfHipHeight, input.pitch, edge, false)];
+    const pitch = pitchOf(k);
+    if (type(k) === 'half-hip' && input.halfHipHeight !== undefined) return [edgePlane(a, b, input.halfHipHeight, pitch, edge, false)];
     if (type(k) !== 'eaves') return [];
-    const lower = edgePlane(a, b, 0, input.pitch, edge, false);
+    const lower = edgePlane(a, b, 0, pitch, edge, false);
     if (!input.mansard) return [lower];
     const { breakHeight, upperPitch } = input.mansard;
-    const d1 = breakHeight / Math.tan(deg(input.pitch));
+    const d1 = breakHeight / Math.tan(deg(pitch));
     return [lower, edgePlane(a, b, breakHeight - d1 * Math.tan(deg(upperPitch)), upperPitch, edge, true)];
   };
 
@@ -366,24 +373,13 @@ export function fitRoof(input: FitRoofInput): RoofFit | { problem: string } {
   }
   if (input.mansard && !out.some((f) => f.upper)) notes.push('The break is at or above the ridge: the roof is drawn as a single steep slope.');
 
-  const height = (p: P) => Math.max(0, ...out.flatMap((f) => (inside(p, f.ring) ? [faceHeight(f.ring, p)] : [])));
+  const height = (p: P) => roofHeightAt(out, p);
 
-  // Gable profiles: the roof's height at the face corners along the edge.
+  // Gable profiles, from the caller's edge start.
   const gables = ring.flatMap((a, k) => {
     if (type(k) !== 'gable' && type(k) !== 'half-hip') return [];
     const b = ring[(k + 1) % n];
-    const len = dist(a, b);
-    const ts = new Map<string, { t: number; h: number }>();
-    for (const p of [a, b, ...out.flatMap((f) => f.ring)]) {
-      const t = ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / (len * len);
-      if (Math.abs(cross(a, b, p)) / len > 1e-4 || t < -1e-6 || t > 1 + 1e-6) continue;
-      const tt = Math.min(1, Math.max(0, t));
-      const h = height({ x: a.x + tt * (b.x - a.x), y: a.y + tt * (b.y - a.y) });
-      const key = tt.toFixed(5);
-      if (!ts.has(key) || ts.get(key)!.h < h) ts.set(key, { t: tt, h });
-    }
-    const profile = clean2([...ts.values()].sort((x, y) => x.t - y.t));
-    // Profiles run from the caller's edge start.
+    const profile = roofProfileAlong(out, a, b);
     return [{ edge: edgeOf(k), profile: ccw ? profile : profile.map((q) => ({ t: 1 - q.t, h: q.h })).reverse() }];
   });
 
@@ -438,6 +434,362 @@ export function fitRoof(input: FitRoofInput): RoofFit | { problem: string } {
   };
 }
 
+/** The roof's height at `p` above the eaves: the highest face over it (0 off the roof). */
+function roofHeightAt(faces: Array<{ ring: P3[] }>, p: P): number {
+  return Math.max(0, ...faces.flatMap((f) => (inside(p, f.ring) ? [faceHeight(f.ring, p)] : [])));
+}
+
+/**
+ * The roof's height along the line a→b (t from a), above the eaves: the face over each point
+ * (`roofEdgeAlong`), 0 where no face covers the line.
+ */
+export function roofProfileAlong(faces: Array<{ ring: P3[] }>, a: P, b: P): Array<{ t: number; h: number }> {
+  const fit = roofEdgeAlong(a, b, faces.map((f) => ({ ring: f.ring, height: (p: P) => faceHeight(f.ring, p) })), 'top', undefined, 0);
+  // A line under 1 cm has no length to sample: its ends, each at the face over it.
+  if (!fit) return [{ t: 0, h: roofHeightAt(faces, a) }, { t: 1, h: roofHeightAt(faces, b) }];
+  // Faces meeting at one point on the line give it once, at the highest.
+  const ts = new Map<string, { t: number; h: number }>();
+  for (const q of fit.profile) {
+    const key = q.t.toFixed(5);
+    if (!ts.has(key) || ts.get(key)!.h < q.h) ts.set(key, q);
+  }
+  return clean2([...ts.values()]);
+}
+
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/**
+ * The top of a wall a→b under a roof whose eaves are `eaves` above the wall's base: level at the
+ * eaves under eaves, or, where the roof rises over the wall (a gable end, the side of a lean-to),
+ * a profiled face following the roof. Its height is the face's lowest point.
+ */
+export function wallTopUnderRoof(faces: Array<{ ring: P3[] }>, a: P, b: P, eaves: number): {
+  height: number;
+  geometry_face?: { kind: 'profiled-line-face'; top_profile: Array<{ t: number; h: number }>; bottom_profile: Array<{ t: number; h: number }> };
+} {
+  // Stored to 3 decimals: a point that rounds onto the one before it moves 1 mm on, and is
+  // dropped where that would reach the next point, so the points run in order.
+  const top: Array<{ t: number; h: number }> = [];
+  const raw = roofProfileAlong(faces, a, b);
+  raw.forEach((q, i) => {
+    const prev = top[top.length - 1];
+    let t = round3(q.t);
+    if (prev && t <= prev.t) t = round3(prev.t + 0.001);
+    const next = i < raw.length - 1 ? round3(raw[i + 1]!.t) : Infinity;
+    if (t > 1 || (i < raw.length - 1 && t >= next)) return;
+    top.push({ t, h: round3(eaves + q.h) });
+  });
+  const height = Math.min(...top.map((q) => q.h));
+  if (top.every((q) => q.h === height)) return { height };
+  return { height, geometry_face: { kind: 'profiled-line-face', top_profile: top, bottom_profile: [{ t: 0, h: 0 }, { t: 1, h: 0 }] } };
+}
+
+/** A fresh fit may differ from a wall's stored roof edge by this much before the wall shows "Roof changed". */
+export const ROOF_FIT_TOLERANCE_M = 0.005;
+/**
+ * A wall edge is stored to 2 decimals, so a stored edge sits up to 5 mm from the roof it follows;
+ * this margin is twice that.
+ */
+const STORED_ROUNDING_M = 0.01;
+/**
+ * A rise or fall in a wall's stored bottom over at most this plan length is a step, not a slope.
+ * A steep slope between two close stored points also reads as one; that only skips samples where
+ * the face under the wall already meets the bottom, so the fit does not change.
+ */
+const STEP_MAX_WIDTH_M = 0.05;
+/** Plan distance either side of a step in a wall's bottom within which the roof under it is not read. */
+const STEP_NEAR_M = 0.02;
+
+// A plan point this close to a roof edge running alongside the wall counts as covered: a gable
+// wall sits on the roof's edge in plan, and drawn models put it a few centimetres either side
+// (6.4 cm in one test house). Within a wall thickness, so a roof this close is the one over or under the
+// wall. An edge the wall crosses does not stretch the roof: the wall leaves the roof there.
+const OUTLINE_TOL_M = 0.1;
+// Sine of the largest angle between the wall and a roof edge "alongside" it (about 6°).
+const ALONGSIDE_SIN = 0.1;
+// Containment is sampled this far either side of a roof edge; it is also the width of the
+// step drawn where the roof edge is not at the wall foot (an eaves the wall runs past).
+const SIDE_M = 0.005;
+
+/**
+ * Distance from `p` to the ring edges that run alongside direction `dir` (a unit vector), and the
+ * part of it to edges `p` lies beside (projects onto within the edge's span): a point past an
+ * edge's end is measured to that end.
+ */
+function edgesAlongside(p: P, ring: P[], dir: P): { any: number; beside: number } {
+  let any = Infinity;
+  let beside = Infinity;
+  for (let i = 0; i < ring.length; i += 1) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % ring.length]!;
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const len2 = ex * ex + ey * ey;
+    if (Math.abs(dir.x * ey - dir.y * ex) > ALONGSIDE_SIN * Math.sqrt(len2)) continue;
+    const raw = len2 < 1e-18 ? 0 : ((p.x - a.x) * ex + (p.y - a.y) * ey) / len2;
+    const u = Math.max(0, Math.min(1, raw));
+    const d = Math.hypot(p.x - a.x - ex * u, p.y - a.y - ey * u);
+    any = Math.min(any, d);
+    if (raw === u) beside = Math.min(beside, d);
+  }
+  return { any, beside };
+}
+
+function distanceToEdgesAlongside(p: P, ring: P[], dir: P): number {
+  return edgesAlongside(p, ring, dir).any;
+}
+
+/**
+ * True when a roof's plan outline covers `p` on a wall running in direction `dir` (unit vector),
+ * counting points within a wall thickness of a roof edge alongside the wall.
+ */
+export function roofCoversPlanPoint(ring: P[], p: P, dir: P): boolean {
+  return isPointInPolygon2D(p, ring) || distanceToEdgesAlongside(p, ring, dir) < OUTLINE_TOL_M;
+}
+
+/** t (0..1 along a→b, away from the ends) where the line a→b crosses a roof's plan edge. */
+export function roofEdgeCrossings(a: P, b: P, rings: P[][], sideT: number): number[] {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const ts: number[] = [];
+  for (const ring of rings) {
+    for (let i = 0; i < ring.length; i += 1) {
+      const p = ring[i]!;
+      const q = ring[(i + 1) % ring.length]!;
+      const ex = q.x - p.x;
+      const ey = q.y - p.y;
+      const den = dx * ey - dy * ex;
+      if (Math.abs(den) < 1e-12) continue;
+      const t = ((p.x - a.x) * ey - (p.y - a.y) * ex) / den;
+      const u = ((p.x - a.x) * dy - (p.y - a.y) * dx) / den;
+      if (t > sideT && t < 1 - sideT && u >= 0 && u <= 1) ts.push(t);
+    }
+  }
+  return ts;
+}
+
+/** A roof over a wall line: its plan ring, its name, and its height above the wall's foot at a plan point (null: none). */
+export interface RoofOverLine { ring: P[]; name?: string; height: (p: P) => number | null }
+
+/**
+ * Fits one edge of the wall line a→b to the roofs whose plan outline covers it. Heights are above
+ * the wall's foot, unrounded; t runs 0..1 from a to b.
+ *
+ * At every sample the wall takes the roof whose plan outline holds the point; where no outline
+ * holds it (a wall drawn a few centimetres outside the roof), the nearest roof within the outline
+ * tolerance. Among roofs at the same distance (faces meeting on the line), the top takes the
+ * lowest and the bottom the highest. Samples are 5 mm inside each end and 5 mm either side of
+ * each breakpoint (breakpoints closer than that count as one), so a roof that only touches an end
+ * is not over the wall.
+ *
+ * - `top` (a wall under a roof): the roofs over the wall: not below `limit` (the bottom edge),
+ *   somewhere more than a stored-rounding step above it, and never a face the wall stands on (one
+ *   within that step of the bottom wherever it is the nearest face, steps in the bottom aside); at
+ *   or above the foot when `limit` is omitted. Null unless a roof qualifies along the whole line, or, with `offRoof`, that height
+ *   where none does.
+ * - `bottom` (a wall on a roof): the roofs the wall stands on: those above the foot and more than
+ *   the fit tolerance below `limit` (the top edge) at one or more points, so a roof wholly over
+ *   the wall, or one that only meets its top, is not mistaken for the one under it.
+ *   h(t) = max(0, that roof), following the roof even where it rises through the top.
+ *
+ * Breakpoints are the line's ends, every crossing with a roof's plan edge, every bend of `limit`,
+ * and every point where the chosen roof changes or meets `limit`/the foot. Null for a line
+ * shorter than two sample offsets (1 cm).
+ */
+export function roofEdgeAlong(
+  a: P,
+  b: P,
+  roofs: RoofOverLine[],
+  edge: 'top' | 'bottom',
+  limit?: Array<{ t: number; h: number }>,
+  offRoof?: number,
+): { profile: Array<{ t: number; h: number }>; roofNames: string[] } | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const length = Math.hypot(dx, dy);
+  if (length < 2 * SIDE_M) return null;
+  const sideT = SIDE_M / length;
+  const at = (t: number) => ({ x: a.x + dx * t, y: a.y + dy * t });
+  const limitAt = (t: number) => (limit ? interpolateProfileHeight(limit, t) : edge === 'top' ? 0 : Infinity);
+  const above = (roof: RoofOverLine, t: number) => roof.height(at(t));
+  const dir = { x: dx / length, y: dy / length };
+  const covers = (roof: RoofOverLine, t: number) => roofCoversPlanPoint(roof.ring, at(t), dir);
+  const covering = (t: number) => roofs.filter((roof) => covers(roof, t));
+  // Plan distance from the point at t to a roof's outline, for ranking the roofs that cover it: 0
+  // where the outline holds it, else to an edge the point lies beside. A face that ends at a step
+  // covers a point just past its end only by its corner, so it ranks behind a face beside the point.
+  const planDistance = (roof: RoofOverLine, t: number) => {
+    if (inside(at(t), roof.ring)) return 0;
+    const { any, beside } = edgesAlongside(at(t), roof.ring, dir);
+    return Math.min(beside, OUTLINE_TOL_M + any);
+  };
+  // A roof is nearest at t when no roof that covers the point is nearer in plan.
+  const isNearest = (roof: RoofOverLine, t: number) => {
+    const d = planDistance(roof, t);
+    return covering(t).every((other) => planDistance(other, t) >= d - 1e-6);
+  };
+
+  // Crossings of the wall line with each roof's plan edges, plus the bends of `limit`.
+  const ts = new Set([0, 1, ...(limit ?? []).map((p) => p.t), ...roofEdgeCrossings(a, b, roofs.map((r) => r.ring), sideT)]);
+
+  // Inside each span the same roofs cover the wall and each roof, the foot and `limit` are
+  // straight lines in t, so the chosen roof can only change where two of those lines cross.
+  const spans = [...ts].sort((x, y) => x - y);
+  for (let i = 0; i < spans.length - 1; i += 1) {
+    const t0 = spans[i]!;
+    const t1 = spans[i + 1]!;
+    const lines: Array<readonly [number, number]> = [[0, 0]];
+    if (limit) lines.push([limitAt(t0), limitAt(t1)]);
+    for (const roof of covering((t0 + t1) / 2)) {
+      const h0 = above(roof, t0);
+      const h1 = above(roof, t1);
+      if (h0 !== null && h1 !== null) lines.push([h0, h1]);
+    }
+    for (let j = 0; j < lines.length; j += 1) {
+      for (let k = j + 1; k < lines.length; k += 1) {
+        const d0 = lines[j]![0] - lines[k]![0];
+        const d1 = lines[j]![1] - lines[k]![1];
+        if (d0 * d1 < 0) ts.add(t0 + ((t1 - t0) * d0) / (d0 - d1));
+      }
+    }
+  }
+
+  const sorted = [...ts].sort((x, y) => x - y);
+  // A roof is under the wall if, somewhere it covers the wall line, it is above the foot and
+  // more than the fit tolerance below the top: a roof that only meets the top would leave the
+  // wall no height. It then counts along everything it covers, even where it rises through the
+  // top: the fitted edge follows the roof and wallFaceProblem names the stretch where the wall
+  // passes through it. Roofs entirely above the top are over the wall, never its bottom. Every
+  // quantity is linear between breakpoints, so breakpoints and span midpoints are enough.
+  const samples = sorted.flatMap((t, i) => (i === 0 ? [t] : [(sorted[i - 1]! + t) / 2, t]));
+  const under = new Set(roofs.filter((roof) => samples.some((t) => {
+    const h = covers(roof, t) ? above(roof, t) : null;
+    return h !== null && h > 1e-9 && h < limitAt(t) - ROOF_FIT_TOLERANCE_M;
+  })));
+
+  // A roof that may give the edge at t, chosen by its coverage at `side`. For the bottom, a roof
+  // under the wall above the foot. For the top (with no bottom, at or above the foot): not below
+  // the bottom at t, and somewhere it covers the wall line more than a stored-rounding step above
+  // the bottom. The roof the wall stands on stays within that step of a bottom stored to 2
+  // decimals all along it, so the top never takes it; a gable that meets the bottom at an end
+  // rises clear of it further along, so it qualifies however short the span at that end.
+  // A face the wall stands on is never its top: one that, wherever it is the nearest covering
+  // face, stays within a stored-rounding step of the bottom. Where another face holds the line it
+  // is not under the wall there, so it may cover the line beside it (within the outline
+  // tolerance) far above the bottom and still be the face the wall stands on.
+  // A step in `limit` (a fitted bottom draws one 5 mm wide; a typed one may be wider, or sit a few
+  // mm off the roof edge) is not a roof height: samples on it, or within the step margin of it,
+  // do not decide it. The margin is at most a quarter of the wall. With no sample left, no face
+  // counts as the one the wall stands on, and none is taken unless it is clear of the bottom.
+  const stepT = STEP_MAX_WIDTH_M / length;
+  const nearT = Math.min(STEP_NEAR_M / length, 0.25);
+  const steps = (edge === 'top' ? limit ?? [] : []).flatMap((p, i) => {
+    const q = limit![i + 1];
+    return q && q.t - p.t <= stepT && Math.abs(q.h - p.h) > STORED_ROUNDING_M ? [[p.t, q.t] as const] : [];
+  });
+  const onStep = (s: number) => steps.some(([t0, t1]) => s > t0 - nearT && s < t1 + nearT);
+  const standsOn = new Set(roofs.filter((roof) => {
+    const near = samples.filter((s) => !onStep(s) && covers(roof, s) && isNearest(roof, s));
+    return near.length > 0 && near.every((s) => {
+      const h = above(roof, s);
+      return h !== null && Math.abs(h - limitAt(s)) <= STORED_ROUNDING_M;
+    });
+  }));
+  const overTheWall = new Set(roofs.filter((roof) => !standsOn.has(roof) && samples.some((s) => {
+    const h = covers(roof, s) ? above(roof, s) : null;
+    return h !== null && h > limitAt(s) + STORED_ROUNDING_M;
+  })));
+  const qualifies = (roof: RoofOverLine, t: number, _side: number, h: number) => {
+    if (edge === 'bottom') return under.has(roof) && h > 1e-9;
+    if (h < limitAt(t) - 1e-6) return false;
+    return !limit || overTheWall.has(roof);
+  };
+  const names = new Set<string>();
+  // Height at t, from the roof chosen at `side` (just inside an end, or just either side of a
+  // breakpoint) and evaluated at t. Undefined for the top edge where no roof qualifies.
+  const heightAt = (t: number, side: number): number | undefined => {
+    let best: number | undefined;
+    let chosen: RoofOverLine | undefined;
+    let nearest = Infinity;
+    for (const roof of covering(side)) {
+      const h = above(roof, t);
+      if (h === null || !qualifies(roof, t, side, h)) continue;
+      const d = planDistance(roof, side);
+      const better = d < nearest - 1e-6
+        || (d < nearest + 1e-6 && (edge === 'top' ? h < best! - 1e-9 : h > best! + 1e-9));
+      if (better) {
+        nearest = Math.min(nearest, d);
+        best = h;
+        chosen = roof;
+      }
+    }
+    if (chosen?.name !== undefined) names.add(chosen.name);
+    if (best === undefined) return edge === 'bottom' ? 0 : offRoof;
+    return best;
+  };
+  // Breakpoints closer together than the sample offset (5 mm) are one: the roofs are sampled
+  // just before the first and just after the last, so a sliver between two drawn faces is not
+  // sampled and the points stay in order. At an end, both samples are just inside it.
+  const groups: Array<[number, number]> = [];
+  for (const t of sorted) {
+    const g = groups[groups.length - 1];
+    if (g && t - g[1] <= sideT) g[1] = t;
+    else groups.push([t, t]);
+  }
+  if (groups.length < 2) return null;
+  const profile: Array<{ t: number; h: number }> = [];
+  for (let i = 0; i < groups.length; i += 1) {
+    const [t0, t1] = groups[i]!;
+    const first = i === 0;
+    const last = i === groups.length - 1;
+    const back = t0 - sideT;
+    const ahead = t1 + sideT;
+    const t = last ? 1 : t0;
+    const before = heightAt(t, first ? ahead : back);
+    if (before === undefined) return null;
+    profile.push({ t, h: Math.max(0, before) });
+    if (first || last) continue;
+    const after = heightAt(t1, ahead);
+    if (after === undefined) return null;
+    if (Math.abs(after - before) > ROOF_FIT_TOLERANCE_M) profile.push({ t: ahead, h: Math.max(0, after) });
+  }
+  return { profile, roofNames: [...names].sort() };
+}
+
+/** A roof plane: `base` high along its foot line through `foot`, rising at `pitch` toward `up` (a unit vector in plan). */
+export interface RoofPlane { foot: P; up: P; base: number; pitch: number }
+
+/** A sloped plane's own: its first edge is its foot, and it rises to the left of it. */
+export function roofPlaneOf(slope: { coordinates: P[]; pitch: number; base_height: number }): RoofPlane {
+  const [a, b] = slope.coordinates;
+  const len = dist(a, b);
+  return { foot: a, up: { x: -(b.y - a.y) / len, y: (b.x - a.x) / len }, base: slope.base_height, pitch: slope.pitch };
+}
+
+// A roof window is drawn this far above its plane, so the two do not flicker in 3D.
+export const ROOF_WINDOW_LIFT = 0.02;
+
+/**
+ * A roof window in its roof plane: its foot (lowest point) on the plane (its mid height is
+ * `calculateDerivedWindowMidHeight`'s). A window drawn as a line (its foot edge) also gets the face it covers on the plane,
+ * `height` up the slope or `outline` in plan, so it lies on the roof and does not stand upright. A
+ * window drawn as a shape is drawn in its plane already.
+ */
+export function roofWindowInPlane(plane: RoofPlane, coordinates: P[], height?: number, outline?: P[]): {
+  foot: number;
+  face?: { kind: 'planar-face-3d'; points: P3[] };
+} {
+  const tan = Math.tan(deg(plane.pitch));
+  const inward = (q: P) => (q.x - plane.foot.x) * plane.up.x + (q.y - plane.foot.y) * plane.up.y;
+  const foot = plane.base + tan * Math.max(0, Math.min(...coordinates.map(inward)));
+  if (coordinates.length !== 2 || (height === undefined && !outline)) return { foot };
+  const run = (height ?? 0) * Math.cos(deg(plane.pitch));
+  const up = (q: P) => ({ x: q.x + plane.up.x * run, y: q.y + plane.up.y * run });
+  const ring = outline ?? [coordinates[0], coordinates[1], up(coordinates[1]), up(coordinates[0])];
+  const points = ring.map((q) => ({ x: round3(q.x), y: round3(q.y), z: round3(plane.base + inward(q) * tan + ROOF_WINDOW_LIFT) }));
+  return { foot, face: { kind: 'planar-face-3d', points } };
+}
+
 /** The height of a face's plane at `p`, from three of its own corners. */
 function faceHeight(ring: P3[], p: P): number {
   const [a, b, c] = ring;
@@ -450,11 +802,19 @@ function faceHeight(ring: P3[], p: P): number {
 
 /** Drops points on the straight line between their neighbours (and repeats). */
 function clean2(points: Array<{ t: number; h: number }>): Array<{ t: number; h: number }> {
-  return points.filter((q, i) => {
-    if (i === 0 || i === points.length - 1) return true;
-    const a = points[i - 1];
-    const b = points[i + 1];
-    if (Math.abs(q.t - a.t) < 1e-6) return false;
-    return Math.abs((q.h - a.h) * (b.t - a.t) - (b.h - a.h) * (q.t - a.t)) > 1e-6;
+  // Points closer than 1e-6 are one (the highest), so a ridge that two faces give a hair apart stays.
+  const unique: Array<{ t: number; h: number }> = [];
+  for (const q of points) {
+    const last = unique[unique.length - 1];
+    if (last && Math.abs(q.t - last.t) < 1e-6) unique[unique.length - 1] = q.h > last.h ? q : last;
+    else unique.push(q);
+  }
+  // A point on the line between the last one kept and the next one adds nothing.
+  const out: Array<{ t: number; h: number }> = [];
+  unique.forEach((q, i) => {
+    const a = out[out.length - 1];
+    const b = unique[i + 1];
+    if (!a || !b || Math.abs((q.h - a.h) * (b.t - a.t) - (b.h - a.h) * (q.t - a.t)) > 1e-6) out.push(q);
   });
+  return out;
 }

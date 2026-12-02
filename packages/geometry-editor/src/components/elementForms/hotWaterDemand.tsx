@@ -15,10 +15,20 @@ import type { Element } from '../../geometry/types';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
+import { YesNoControl } from '../WindowDetailControls';
 import { decimalInputProps, useDecimalInput } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
+import { valueLabel } from '../../lib/fieldPresentation';
 
 type HotWaterDemandElement = Extract<Element, { type: 'HotWaterDemand' }>;
+
+/** HEM's instantaneous WWHRS configurations: where the recovered heat goes. */
+const WWHRS_OPTIONS = [
+  { value: '', label: 'None' },
+  { value: 'A', label: 'To the shower and the water heater (A)' },
+  { value: 'B', label: 'To the shower only (B)' },
+  { value: 'C', label: 'To the water heater only (C)' },
+];
 type HotWaterSubcategory = '' | 'MixerShower' | 'Bath' | 'InstantElecShower' | 'OtherWaterUseDetails';
 
 export interface HotWaterDemandFormState {
@@ -72,10 +82,14 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
 
   renderPanel(state, ctx) {
     const { hotWaterSubcategory, setHotWaterSubcategory, allowLowFlowrate, setAllowLowFlowrate, sizeInput, flowrateInput, ratedPowerInput } = state;
-    const { elementType, fieldUnit, renderFieldLabel, registerBaseFieldRefs, getFieldValidationIssue, commitExistingElementDraft } = ctx;
+    const { elementType, fieldUnit, renderFieldLabel, registerBaseFieldRefs, getFieldValidationIssue, commitExistingElementDraft, hemDatabaseProducts, selection, getElementById } = ctx;
+    // HEM:EPC: a shower's waste water heat recovery is its configuration; the converter adds the
+    // WWHRS system and its HEM Database product for it.
+    const extra = (selection ? getElementById(selection.id)?.extra_json : undefined) ?? {};
+    const wwhrs = typeof extra.WWHRS_configuration === 'string' ? extra.WWHRS_configuration : '';
     return (
       <>
-        {renderFieldLabel('Subcategory:', elementType)}
+        {renderFieldLabel('Type:', elementType, 'subcategory')}
         <div className="element-input" ref={registerBaseFieldRefs('subcategory')}>
           <StandardDropdown
             value={hotWaterSubcategory}
@@ -87,49 +101,45 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
                 allow_low_flowrate: nextValue === 'MixerShower' ? allowLowFlowrate : undefined,
               });
             }}
-            options={[
-              { value: 'OtherWaterUseDetails', label: 'Taps' },
-              { value: 'MixerShower', label: 'Mixer Shower' },
-              { value: 'InstantElecShower', label: 'Instant Electric Shower' },
-              { value: 'Bath', label: 'Bath' }
-            ]}
+            options={(['OtherWaterUseDetails', 'MixerShower', 'InstantElecShower', 'Bath'] as const)
+              .map((value) => ({ value, label: valueLabel(value) }))}
             variant="ghost"
             size="md"
           />
         </div>
+        {ctx.productSlots}
         {hotWaterSubcategory === 'MixerShower' && (
           <>
             {renderFieldLabel('Air Pressure Shower?', elementType, 'allow_low_flowrate')}
-            <div
-              className="element-input"
-              ref={registerBaseFieldRefs('allow_low_flowrate')}
-              style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}
-            >
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                <input
-                  type="radio"
-                  name="allow-low-flowrate"
-                  checked={allowLowFlowrate === true}
-                  onChange={() => {
-                    setAllowLowFlowrate(true);
-                    commitExistingElementDraft({ allow_low_flowrate: true });
-                  }}
-                />
-                <span>Yes</span>
-              </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                <input
-                  type="radio"
-                  name="allow-low-flowrate"
-                  checked={allowLowFlowrate === false}
-                  onChange={() => {
-                    setAllowLowFlowrate(false);
-                    commitExistingElementDraft({ allow_low_flowrate: false });
-                  }}
-                />
-                <span>No</span>
-              </label>
+            <div className="element-input" ref={registerBaseFieldRefs('allow_low_flowrate')}>
+              <YesNoControl
+                ariaLabel="Air pressure shower"
+                value={allowLowFlowrate}
+                onChange={(airPressure) => {
+                  setAllowLowFlowrate(airPressure);
+                  commitExistingElementDraft({ allow_low_flowrate: airPressure });
+                }}
+              />
             </div>
+            {hemDatabaseProducts && (
+              <>
+                {renderFieldLabel('Waste water heat recovery', elementType, 'WWHRS_configuration')}
+                <div className="element-input" ref={registerBaseFieldRefs('WWHRS_configuration')}>
+                  <StandardDropdown
+                    aria-label="Waste water heat recovery"
+                    value={wwhrs}
+                    onChange={(value) => {
+                      const rest = { ...extra };
+                      delete rest.WWHRS_configuration;
+                      commitExistingElementDraft({ extra_json: value ? { ...rest, WWHRS_configuration: value } : rest });
+                    }}
+                    options={WWHRS_OPTIONS}
+                    variant="ghost"
+                    size="md"
+                  />
+                </div>
+              </>
+            )}
           </>
         )}
         {hotWaterSubcategory === 'Bath' && (

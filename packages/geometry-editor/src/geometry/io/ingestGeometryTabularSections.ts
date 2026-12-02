@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { plainMessageError } from '../../lib/jsonTypes';
 import { roundToTwoDecimals } from '../constants';
+import { openNoticeLeftOut } from '../../lib/openNoticeLine';
+import { spaceLabelStorey } from '../../lib/storeySemantics';
 import { resolveBuildingElementPitch } from '../derivePitchFromGeometry';
 import { calculatePolygonArea } from '../../lib/polygonSync';
 import { derivePvDimensionsFromCoords } from '../../lib/pvPanelFootprint';
@@ -39,7 +42,9 @@ import type { CsvRow, CsvSection } from './csvSectionRows';
 import { wallFootFromExportedBaseHeight } from '../../lib/profileLineFace';
 import {
   decodePromotedExtraJsonFields,
+  NUMBER_CELL,
   parseContextShadingPartsCell,
+  readCoordsCell,
   validateGeometrySectionHeaders,
 } from './geometryCsvLayouts';
 import {
@@ -50,25 +55,12 @@ import {
 
 const generateId = () => Math.random().toString(36).substr(2, 9);
 
-/** A finite number as the converter parses a cell (Rust f64 syntax); any other text is E055 or a schema type error there. */
-export const NUMBER_CELL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
 
-function parseOptionalCoordsColumn(raw: string | undefined): Array<{ x: number; y: number; z: number }> {
-  const trimmed = String(raw ?? '').trim();
-  if (!trimmed) return [];
-  const cleanCoords = trimmed.replace(/"/g, '');
-  return cleanCoords
-    .split('|')
-    .map((point) => {
-      const [xRaw, yRaw, zRaw] = point.split(',');
-      const x = Number(xRaw);
-      const y = Number(yRaw);
-      const z = Number(zRaw);
-      return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)
-        ? { x, y, z }
-        : null;
-    })
-    .filter((coord): coord is { x: number; y: number; z: number } => coord !== null);
+/** The row's points; a cell with a point that is not three numbers gives none and is kept as typed (`nonNumericCells`). */
+function parseOptionalCoordsColumn(raw: string): Array<{ x: number; y: number; z: number }> {
+  const { points, unreadable } = readCoordsCell(raw);
+  if (unreadable !== undefined) rowText.coords = raw.trim();
+  return points;
 }
 
 function parseOptionalEnumColumn<T extends string>(
@@ -226,7 +218,7 @@ const CSV_ROW_TYPES = {
   }
 };
 // csv-row-types:end
-const BUILDING_SECTIONS = new Set(['Exposed Elements', 'Window Elements', 'Ground Elements', 'Non-Exposed Elements']);
+export const BUILDING_SECTIONS = new Set(['Exposed Elements', 'Window Elements', 'Ground Elements', 'Non-Exposed Elements']);
 export const BUILDING_ALIASES: Readonly<Record<string, string>> = { ...CSV_ROW_TYPES.buildingAliases, ...CSV_ROW_TYPES.epcBuildingAliases };
 const UNKEPT_TYPES: Readonly<Record<string, Readonly<Record<string, string>>>> = CSV_ROW_TYPES.unkeptTypes;
 /**
@@ -258,22 +250,22 @@ function assertRowKeys(section: CsvSection, d: CsvRow['data'], zoneNames: Readon
   const name = V(d, 'Name');
   const row = name ? `${section.name} row '${name}'` : `${/^[AEIOU]/.test(section.name) ? 'An' : 'A'} ${section.name} row`;
   for (const key of ['Name', ...(REQUIRED_ROW_KEYS[section.name] ?? [])]) {
-    if (!V(d, key)) throw new Error(`${row} has no ${key}. Enter the ${key} in the file and open it again.`);
+    if (!V(d, key)) throw plainMessageError(`${row} has no ${key}. Enter the ${key} in the file and open it again.`);
   }
   const types = ROW_TYPES[section.name];
   const type = section.name === 'Systems' ? systemsRowType(d) : V(d, 'Type');
   const unkept = UNKEPT_TYPES[BUILDING_SECTIONS.has(section.name) ? 'Building' : section.name]?.[type];
-  if (unkept) throw new Error(`${row} has Type '${type}', ${unkept} in the file and open it again.`);
+  if (unkept) throw plainMessageError(`${row} has Type '${type}', ${unkept} in the file and open it again.`);
   // Only with its system in extra_json does the converter read a SpaceHeatSystem row as a System row.
   if (section.name === 'Systems' && type === 'SpaceHeatSystem' && !extraJsonHasSpaceHeatSystem(V(d, 'extra_json'))) {
-    throw new Error(`${row} has Type 'SpaceHeatSystem' with no SpaceHeatSystem key in extra_json, which the converter builds from the defaults' wet distribution template; the editor has no such row. Enter the system in extra_json under SpaceHeatSystem in the file and open it again.`);
+    throw plainMessageError(`${row} is a space heating system with no system details. The editor cannot show it. Add the system details to the file and open it again.`);
   }
   if (types && !types.includes(type)) {
-    throw new Error(`${row} ${type ? `has Type '${type}', which is not a ${section.name} type` : 'has no Type'}. Enter one of ${types.join(', ')} in the file and open it again.`);
+    throw plainMessageError(`${row} ${type ? `has Type '${type}', which is not a ${section.name} type` : 'has no Type'}. Enter one of ${types.join(', ')} in the file and open it again.`);
   }
   const zone = V(d, 'Zone');
   if (zone && section.columnHeaders.includes('Zone') && !(zone in zoneNames)) {
-    throw new Error(`${row} names zone '${zone}', which is not in the Zone section. Correct the zone in the file and open it again.`);
+    throw plainMessageError(`${row} names zone '${zone}', which is not in the Zone section. Correct the zone in the file and open it again.`);
   }
 }
 
@@ -285,7 +277,7 @@ function findOverflowCoordsCell(
   if (coordsIndex < 0) return '';
   for (const field of row.fields.slice(coordsIndex + 1)) {
     const candidate = field.trim();
-    if (parseOptionalCoordsColumn(candidate).length > 0) return candidate;
+    if (readCoordsCell(candidate).points.length > 0) return candidate;
   }
   return '';
 }
@@ -293,7 +285,10 @@ function findOverflowCoordsCell(
 export function ingestGeometryTabularSections(
   sections: CsvSection[],
   parseExtraJson: (jsonString: string, elementName?: string) => Record<string, unknown> | undefined,
-): { zones: Zone[]; elements: Element[]; spaceLabels: SpaceLabel[] } {
+  globalOrientationOffset: number,
+): { zones: Zone[]; elements: Element[]; spaceLabels: SpaceLabel[]; leftOut: string[] } {
+  /** Open-notice lines for the label outlines Vulcan cannot read (openNoticeLeftOut). */
+  const leftOut: string[] = [];
   const newZones: Zone[] = [];
   const zoneNameToId: Record<string, string> = {};
   const newElements: Element[] = [];
@@ -352,14 +347,20 @@ export function ingestGeometryTabularSections(
         if (slName === 'Name' || Object.values(d).every((cell) => !cell?.trim())) continue;
         const zoneName = V(d, 'Zone');
         const zoneId = zoneNameToId[zoneName] ?? '';
-        const parsedStorey = num(d, 'storey');
-        const storey = parsedStorey === undefined ? undefined : Math.max(0, Math.floor(parsedStorey));
+        rowText = {};
         const room_type = V(d, 'room_type').trim();
-        const coords = parseOptionalCoordsColumn(V(d, 'coords'));
-        const hoRaw = V(d, 'height_override');
-        const hoParsed = hoRaw !== '' ? parseFloat(hoRaw) : NaN;
-        const height_override =
-          hoRaw !== '' && Number.isFinite(hoParsed) ? hoParsed : undefined;
+        // No field keeps a label cell Vulcan cannot read: an outline that is not points x,y,z is left
+        // out, and the open notice lists it. The label stays, with no outline.
+        const { points: coords, unreadable } = readCoordsCell(V(d, 'coords'));
+        if (unreadable !== undefined) {
+          leftOut.push(openNoticeLeftOut({ what: `The outline of the room label '${slName}'`, before: V(d, 'coords'), why: 'Vulcan cannot read it as points x,y,z, so the label has no outline' }));
+        }
+        // The outline gives the storey; the cell is read only for a label with none.
+        const parsedStorey = coords.length ? undefined : num(d, 'storey');
+        const storey = parsedStorey === undefined ? undefined : Math.max(0, Math.floor(parsedStorey));
+        const height_override = num(d, 'height_override');
+        // No field holds a label's text cell: it is dropped, and the open notice lists it as left out.
+        rowText = {};
         const extra = parseExtraJson(V(d, 'extra_json'), V(d, 'Name'));
         const rawSource = typeof extra?.space_label_source === 'string' ? extra.space_label_source : '';
         const source =
@@ -371,7 +372,8 @@ export function ingestGeometryTabularSections(
           name: slName,
           zoneId,
           ...(zoneId ? {} : { zoneName }),
-          storey: csvRequiredValue(storey),
+          // The outline's floor is the storey; a saved storey that disagrees (an older save's list position) is corrected.
+          storey: coords.length ? spaceLabelStorey(coords) : csvRequiredValue(storey),
           room_type,
           coordinates: coords,
           ...(source ? { source } : {}),
@@ -671,6 +673,7 @@ export function ingestGeometryTabularSections(
               const derived = derivePvDimensionsFromCoords(
                 onSiteElement.coordinates,
                 onSiteElement.pitch,
+                onSiteElement.orientation360 === undefined ? undefined : onSiteElement.orientation360 + globalOrientationOffset,
               );
               if (derived) {
                 if (onSiteElement.width === undefined) {
@@ -956,5 +959,5 @@ export function ingestGeometryTabularSections(
     }
   }
 
-  return { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels };
+  return { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut };
 }

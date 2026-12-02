@@ -16,7 +16,9 @@
  * **No E5/E6** — Wall–floor substitutions under openings are not applied to roof windows.
  */
 
-import { roundToTwoDecimals } from '../constants';
+import { dist2XY } from './proposeAdjacentWallJunction';
+import type { StackFloor } from '../../lib/elementCanvasFloor';
+import { roundToTwoDecimals, isVerticalPitch } from '../constants';
 import type { BuildingElementOpaque, BuildingElementTransparent, Element } from '../types';
 import type { Floor } from '../../geometry/types';
 import { roofTopElevationAtPlanM } from '../../lib/roofTopElevationAtPlanM';
@@ -29,10 +31,6 @@ import {
   type FacadeOpeningTbProposal,
 } from './proposeFacadeOpenings';
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
-
-function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
 
 function dist3(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number {
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
@@ -52,7 +50,7 @@ export function isRoofWindowOpening(el: BuildingElementTransparent): boolean {
   if (!coords || (coords.length !== 2 && coords.length < 4)) return false;
 
   const pitch = el.pitch;
-  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || pitch === 90) {
+  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || isVerticalPitch(pitch)) {
     return false;
   }
 
@@ -81,7 +79,7 @@ function roofOpeningVertex(
   t: BuildingElementTransparent,
   host: BuildingElementOpaque | null,
   point: { x: number; y: number; z: number },
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
   globalOrientationOffset?: number,
 ): { x: number; y: number; z: number } | null {
   const source = host ?? (t as unknown as BuildingElementOpaque);
@@ -99,7 +97,7 @@ function roofOpeningVertex(
 function polygonRoofOpeningProposals(
   t: BuildingElementTransparent,
   elements: Element[],
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
   globalOrientationOffset?: number,
 ): FacadeOpeningTbProposal[] {
   const coords = t.coordinates;
@@ -206,10 +204,10 @@ function polygonRoofOpeningProposals(
 /** Up to four linear TB proposals (R1, R2, two R3) per qualifying roof window / rooflight. */
 export function proposeRoofOpeningThermalBridges(
   elements: Element[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
   globalOrientationOffset?: number,
 ): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const out: FacadeOpeningTbProposal[] = [];
 
   for (const el of elements) {

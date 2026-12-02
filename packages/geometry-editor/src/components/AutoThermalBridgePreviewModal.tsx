@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import ReactDOM from 'react-dom';
 import './GlobalButtonSystem.css';
 import { ModalHeader } from './ModalHeader';
+import { StandardDropdown } from './StandardDropdown';
 import { useKeyedState } from '../hooks/useKeyedState';
 import { useGeometryStore } from '../stores/geometryStore';
 import { JUNCTION_TYPE_DESCRIPTIONS } from '../lib/simplifiedFabricMap';
@@ -38,113 +39,105 @@ import {
 const TB_PREVIEW_CATEGORIES: readonly {
   id: string;
   title: string;
-  /** How rows in this group are chosen (shown under the category title). */
+  /** How rows in this group are chosen (shown under the category title). Plain text. */
   rule: string;
   roles: readonly FacadeOpeningEdgeRole[];
 }[] = [
   {
     id: 'opening_lintel_sill',
     title: 'Opening lintel & sill',
-    rule: 'Top and bottom of each vertical wall window or door you drew as a straight line.',
+    rule: 'Vulcan adds a line at the top and bottom of each window and door in a wall.',
     roles: ['lintel', 'sill'],
   },
   {
     id: 'opening_jambs',
     title: 'Opening jambs',
-    rule: 'Left and right vertical sides of each opening — from the ends of the line you drew, not “building left/right”.',
+    rule: 'Vulcan adds a line at each side of each window and door in a wall.',
     roles: ['jamb_first', 'jamb_second'],
   },
   {
     id: 'roof_window_head_sill',
     title: 'Roof window head & sill',
-    rule:
-      'Top and bottom of each roof window or flat rooflight drawn on a roof plane, with pitch set (not 90°). Table 3.7 R1 / R2. The lower edge can use R11 instead of R2 for a kerb or upstand.',
+    rule: 'Vulcan adds a line at the top (R1) and bottom (R2) of each roof window. For a kerb or upstand, select R11 for the bottom line.',
     roles: ['roof_window_head', 'roof_window_sill'],
   },
   {
     id: 'roof_window_jambs',
     title: 'Roof window jambs',
-    rule: 'Side edges of each roof opening (R3).',
+    rule: 'Vulcan adds a line at each side of each roof window (R3).',
     roles: ['roof_window_jamb_first', 'roof_window_jamb_second'],
   },
   {
     id: 'opening_wall_floor',
     title: 'Wall–floor at openings',
-    rule: 'Where the opening meets the floor slab; the sill detail is swapped for a wall–floor junction — ground (E5) when the linked slab is a ground-contact floor, intermediate (E6) otherwise.',
+    rule: 'Where a window or door stands on a floor, Vulcan adds a wall–floor line in place of the sill line: E5 on a ground floor, E6 on an upper floor.',
     roles: ['wall_ground_foot', 'wall_intermediate_floor_foot'],
   },
   {
     id: 'continuous_wall_floor',
     title: 'Continuous wall–floor',
-    rule: 'Along external walls at floor level; stretches already covered under a door or window on the same wall are left out.',
+    rule: 'Vulcan adds a line along each external wall at floor level. It leaves out the lengths that a window or door line already covers.',
     roles: ['wall_ground_continuous', 'wall_intermediate_continuous'],
   },
   {
     id: 'external_corners',
     title: 'External corners',
-    rule: 'Where the external wall outline turns in plan — outward corners vs inward (bay) corners.',
+    rule: 'Vulcan adds a line at each corner of the external walls: E16 at an outer corner, E17 at an inner corner.',
     roles: ['external_corner_convex', 'external_corner_reentrant'],
   },
   {
     id: 'flat_roof_edge',
     title: 'Flat roof edge',
-    rule:
-      'Along each horizontal roof line (name contains "roof" or unheated-pitched flag, pitch 0°). Choose E14 (flat roof) or E15 (parapet) in the junction list — same geometry.',
+    rule: 'Vulcan adds a line along each edge of a flat roof. Select E14 for a flat roof edge or E15 for a parapet.',
     roles: ['flat_roof_edge'],
   },
   {
     id: 'sloped_roof_eaves_gable',
     title: 'Sloped roof eaves, gable & ridge',
-    rule:
-      'Pitched roof (0° < pitch < 90°, name or unheated-pitched). First plan edge = low eaves; edges perpendicular to eaves in plan get E12–E13; a nearly parallel (non–first-edge) run gets a ridge R4 (or R5 inverted).',
-    roles: ['sloped_roof_eaves', 'sloped_roof_gable', 'sloped_roof_ridge'],
+    rule: 'Vulcan adds a line at the eaves, gables, hips and ridge of each pitched roof.',
+    roles: ['sloped_roof_eaves', 'sloped_roof_gable', 'sloped_roof_ridge', 'sloped_roof_hip'],
   },
   {
     id: 'room_in_roof_roof_wall_r89',
-    title: 'Room-in-roof roof ↔ adjacent wall (R8 / R9)',
-    rule:
-      'Where a vertical adjacent line (conditioned or unheated void) is plan-coincident with an edge of a sloped roof opaque, with vertical overlap. Cold roof (`is_unheated_pitched_roof`) → R9 (ceiling line); warm roof → R8 (rafter line). Dropdown can swap R8/R9.',
+    title: 'Room-in-roof roof to wall (R8 / R9)',
+    rule: 'Where a pitched roof meets a wall of a room in the roof, Vulcan adds R9 for a cold roof and R8 for a warm roof. You can change between R8 and R9.',
     roles: ['sloped_roof_to_adjacent_wall_r8_r9'],
   },
   {
     id: 'dormer_roof_to_host_roof_r10',
     title: 'Dormer roof to host roof (R10)',
-    rule:
-      'Dormer roof edges that tie back into the host roof and are not eaves, gables, ridges, or roof-window surrounds — Table 3.7 R10.',
+    rule: 'Where a dormer roof meets the main roof, Vulcan adds R10. It does not add R10 at eaves, gables, ridges or roof windows.',
     roles: ['dormer_roof_to_host_roof_r10'],
   },
   {
     id: 'e7_party_floor',
     title: 'Party floor / ceiling vs external wall (E7)',
-    rule:
-      'Where a **horizontal** conditioned-adjacent line (pitch 0°) is marked with the “party” UI flag — party **floor** slab or top storey **party ceiling** — plan-coincident with an external wall at that line’s Z within the wall height — E7, not a vertical P-line.',
+    rule: 'Where a party floor or a party ceiling meets an external wall, Vulcan adds E7.',
     roles: ['e7_party_floor_external'],
   },
   {
     id: 'basement_ground',
     title: 'Basement floor (E22)',
-    rule: 'For each `BuildingElementGround` with `Heated_basement` or `Unheated_basement` floor type, one E22 per plan edge.',
+    rule: 'Vulcan adds E22 along each edge of a basement floor.',
     roles: ['basement_floor_edge'],
   },
   {
     id: 'party_wall_to_roof',
     title: 'Party wall to roof (P4 / P5)',
-    rule:
-      '**Pitched** roof: `BuildingElementPartyWall` plan-coincident with a sloped roof polygon edge — **P4** / **P5** from cold vs warm deck on the roof. **Flat** roof (`pitch` 0°, named roof or unheated-pitched flag): **P4** where the party line meets a flat deck edge.',
+    rule: 'Where a party wall meets a pitched roof, Vulcan adds P4 for a cold roof and P5 for a warm roof. Where a party wall meets a flat roof, Vulcan adds P4.',
     roles: ['party_wall_to_sloped_roof', 'party_wall_to_flat_roof'],
   },
   {
     id: 'adjacent_wall_junctions',
-    title: 'Party walls & unheated adjacent floors',
+    title: 'Party wall to floor, and exposed floors',
     rule:
-      `**Party wall × intermediate floor:** plan coincidence within ${(ADJACENT_WALL_COINCIDENT_PERP_TOL_M * 100).toFixed(0)} cm — **P2** / **P3**. **Unheated horizontal exposed floor × external wall:** **E20** / **E21** (not **P7**/**P8**, which are the party-wall analogues in Table 3.7).`,
+      `Where a party wall and an upper floor edge are within ${(ADJACENT_WALL_COINCIDENT_PERP_TOL_M * 100).toFixed(0)} cm in plan, Vulcan adds P2 or P3. Where an external wall meets an exposed floor above an unheated space, Vulcan adds E20 or E21.`,
     roles: ['party_wall_junction', 'unheated_adjacent_wall_junction'],
   },
   {
     id: 'party_wall_to_external_e18',
     title: 'Party wall to external (E18)',
-    rule:
-      'Where a vertical `BuildingElementPartyWall` line is plan-coincident with an external wall, with height overlap. One line per wall–pair at the mid-overlap. P2/P3 in the other category are for floors / adjacent zones, not this wall–wall case.',
+    rule: 'Where a party wall meets an external wall, Vulcan adds E18.',
     roles: ['party_to_external_e18'],
   },
 ];
@@ -188,6 +181,7 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
   onClose,
   externalDetailCatalogue,
 }) => {
+  const titleId = useId();
   const elementsById = useGeometryStore((s) => s.elementsById);
   const zones = useGeometryStore((s) => s.zones);
   const floors = useGeometryStore((s) => s.floors);
@@ -314,8 +308,8 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
   }, [suggestedRows]);
 
   const inventoryRows = useMemo(
-    () => buildThermalBridgeInventoryRows(elementsById, zones, linearTbIssues),
-    [elementsById, zones, linearTbIssues],
+    () => buildThermalBridgeInventoryRows(elementsById, zones, linearTbIssues, baseProposals),
+    [elementsById, zones, linearTbIssues, baseProposals],
   );
   const inventoryDraft = useMemo(() => Object.fromEntries(
     inventoryRows.map((row) => [row.tb.id, false]),
@@ -353,6 +347,8 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
   );
 
   const handleBackdropClick = (e: React.MouseEvent) => {
+    // A press in the modal stays in the modal; a press on the backdrop closes it.
+    e.stopPropagation();
     if (e.target === e.currentTarget) onClose();
   };
 
@@ -393,14 +389,17 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
 
   return ReactDOM.createPortal(
     <div className="modal-backdrop" role="presentation" onMouseDown={handleBackdropClick}>
-      <div
+      <dialog
+        open
         className="modal-container"
+        aria-modal="true"
+        aria-labelledby={titleId}
         style={{ maxWidth: 880, width: '92vw', maxHeight: '85vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
-        onMouseDown={(e) => e.stopPropagation()}
       >
         <div style={{ flexShrink: 0 }}>
           <ModalHeader
             title="Thermal bridges"
+            titleId={titleId}
             onClose={onClose}
           />
         </div>
@@ -485,25 +484,24 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
                     <strong style={{ color: 'var(--text-primary)' }}>{group.junctionCode}</strong>
                     {` · ${group.sourceShortName} · ${group.rowCount} row${group.rowCount === 1 ? '' : 's'}`}
                   </span>
-                  <select
-                    className="standard-dropdown standard-dropdown-ghost"
-                    value={group.selectedDetailKey}
-                    onChange={(e) =>
-                      setExternalDetailSelection((prev) => ({
-                        ...prev,
-                        [group.groupKey]: e.target.value,
-                      }))
-                    }
-                    aria-label={`Detail choice for ${group.junctionCode}`}
-                    style={{ minWidth: 260 }}
-                  >
-                    <option value="">No detail</option>
-                    {group.candidates.map((candidate) => (
-                      <option key={externalDetailCandidateKey(candidate)} value={externalDetailCandidateKey(candidate)}>
-                        {externalDetailCandidateLabel(candidate)}
-                      </option>
-                    ))}
-                  </select>
+                  <div style={{ minWidth: 260 }}>
+                    <StandardDropdown
+                      variant="ghost"
+                      size="md"
+                      value={group.selectedDetailKey}
+                      onChange={(value) =>
+                        setExternalDetailSelection((prev) => ({
+                          ...prev,
+                          [group.groupKey]: value,
+                        }))
+                      }
+                      aria-label={`Detail choice for ${group.junctionCode}`}
+                      options={[{ value: '', label: 'No detail' }, ...group.candidates.map((candidate) => ({
+                        value: externalDetailCandidateKey(candidate),
+                        label: externalDetailCandidateLabel(candidate),
+                      }))]}
+                    />
+                  </div>
                 </label>
               ))}
             </div>
@@ -659,7 +657,7 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
                             <th style={{ padding: '4px 6px' }}>Parent</th>
                             <th style={{ padding: '4px 6px' }}>Junction</th>
                             <th style={{ padding: '4px 6px' }}>L (m)</th>
-                            <th style={{ padding: '4px 6px' }}>Host span</th>
+                            <th style={{ padding: '4px 6px' }}>Expected L (m)</th>
                             <th style={{ padding: '4px 6px' }}>Notes</th>
                           </tr>
                         </thead>
@@ -690,10 +688,10 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
                                 {inv.junctionType ?? '—'}
                               </td>
                               <td style={{ padding: '4px 6px', verticalAlign: 'top' }}>
-                                {inv.tbLengthM !== undefined ? inv.tbLengthM.toFixed(3) : '—'}
+                                {inv.tbLengthM !== undefined ? inv.tbLengthM.toFixed(2) : '—'}
                               </td>
                               <td style={{ padding: '4px 6px', verticalAlign: 'top' }}>
-                                {inv.impliedHostSpanM !== undefined ? inv.impliedHostSpanM.toFixed(3) : '—'}
+                                {inv.expectedLengthM !== undefined ? inv.expectedLengthM.toFixed(2) : '—'}
                               </td>
                               <td style={{ padding: '4px 6px', verticalAlign: 'top', fontSize: 10 }} title={inv.notes.join(' ')}>
                                 {inv.notes.join(' · ') || '—'}
@@ -766,7 +764,7 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
             </>
           )}
         </div>
-      </div>
+      </dialog>
     </div>,
     portalTarget,
   );
@@ -790,10 +788,11 @@ const edgeLabel: Record<string, string> = {
   rooflight_kerb: 'Rooflight kerb / upstand (R11)',
   party_wall_junction: 'Party / conditioned adjacent (P1–P3)',
   unheated_adjacent_wall_junction: 'Unheated exposed floor ↔ external wall (E20 / E21)',
-  flat_roof_edge: 'Flat roof edge (E14 / E15)',
+  flat_roof_edge: 'Flat roof edge (E14 / E15 / E24)',
   sloped_roof_eaves: 'Sloped eaves (E10 / E11)',
   sloped_roof_gable: 'Gable in plan (E12 / E13)',
-  sloped_roof_ridge: 'Ridge in plan (R4 / R5)',
+  sloped_roof_ridge: 'Ridge or flat ceiling (R4 / R5 / R6)',
+  sloped_roof_hip: 'Hip or valley (R10)',
   party_to_external_e18: 'Party line ↔ external (E18)',
   e7_party_floor_external: 'Party floor line ↔ external (E7)',
   basement_floor_edge: 'Basement floor edge (E22)',
@@ -823,19 +822,16 @@ const SuggestedFacadeRow: React.FC<{
     <td style={{ padding: '5px 6px', verticalAlign: 'top' }}>{row.openingName}</td>
     <td style={{ padding: '5px 6px', verticalAlign: 'top' }}>{edgeLabel[row.edgeRole] ?? row.edgeRole}</td>
     <td style={{ padding: '5px 6px', verticalAlign: 'top' }}>
-      <select
-        className="standard-dropdown standard-dropdown-ghost"
-        value={junctionCode}
-        onChange={(e) => onJunctionChange(e.target.value)}
-        aria-label="Junction type and short description (Table 3.7)"
-        style={{ minWidth: 180, maxWidth: 340 }}
-      >
-        {junctionOptionsForAutoThermalBridgeCandidate(row).map((c) => (
-          <option key={c} value={c}>
-            {junctionSelectLabel(c)}
-          </option>
-        ))}
-      </select>
+      <div style={{ minWidth: 180, maxWidth: 340 }}>
+        <StandardDropdown
+          variant="ghost"
+          size="md"
+          value={junctionCode}
+          onChange={onJunctionChange}
+          aria-label="Junction type and short description (Table 3.7)"
+          options={junctionOptionsForAutoThermalBridgeCandidate(row).map((c) => ({ value: c, label: junctionSelectLabel(c) }))}
+        />
+      </div>
     </td>
     <td style={{ padding: '5px 6px', verticalAlign: 'top', fontSize: 11 }}>
       {row.externalDetailSuggestion?.selected ? (

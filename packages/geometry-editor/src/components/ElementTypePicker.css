@@ -38,64 +38,32 @@
 }
 
 .element-type-picker__section + .element-type-picker__section {
-  margin-top: 4px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
 }
 
-.element-type-picker__section-button {
-  width: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: center;
-  padding: 8px 10px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.element-type-picker__section-button:hover,
-.element-type-picker__section-button.is-expanded {
-  background: var(--hover-bg);
-  color: var(--text-primary);
-}
-
-.element-type-picker__section-button.is-expanded {
-  border-color: var(--border-subtle);
-}
-
-.element-type-picker__section-text {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.element-type-picker__section-label {
+/* A group heading is a label, not a control: no card and no hover, stronger than the items it holds. */
+.element-type-picker__section-heading {
+  padding: 6px 8px 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--font-size-sm);
   font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
   line-height: 1.2;
-}
-
-.element-type-picker__section-summary {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
-  line-height: 1.2;
+  cursor: default;
+  user-select: none;
 }
 
 .element-type-picker__options {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 6px 0 4px;
+  gap: 2px;
+  padding: 2px 0 2px 24px;
 }
 
 .element-type-picker__option {
@@ -135,8 +103,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--font-size-base);
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
   line-height: 1.15;
 }
 

@@ -7,8 +7,7 @@ import './GlobalButtonSystem.css';
 import './DeleteConfirmModal.css';
 import { ModalHeader } from './ModalHeader';
 
-// Focus-trap primitives, adapted from the parent app's ModalFrame (web/src/components/
-// ModalFrame.tsx) — reimplemented here rather than imported, since this package does not
+// Focus-trap primitives, adapted from the parent app's ModalFrame, reimplemented here rather than imported, since this package does not
 // depend on the parent app. Kept local to this file; promote to a shared helper if a second
 // community component needs the same trap.
 const FOCUSABLE_SELECTOR = [

@@ -3,8 +3,10 @@
 
 import type { GeometryDocumentSourceFileRole } from './contracts';
 import {
+  containsControlCharacter,
   geometryDocumentNameKey,
   geometryProjectGroupNameKey,
+  isWellFormedUnicode,
   normalizeGeometryDocumentName,
   normalizeGeometryProjectGroupName,
 } from './documentNaming';
@@ -170,33 +172,6 @@ function fail(
 
 function compareStrings(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function isWellFormedUnicode(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const following = value.charCodeAt(index + 1);
-      if (following < 0xdc00 || following > 0xdfff) return false;
-      index += 1;
-      continue;
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) return false;
-  }
-  return true;
-}
-
-function containsControlCharacter(value: string): boolean {
-  for (const character of value) {
-    const codePoint = character.codePointAt(0);
-    if (
-      codePoint !== undefined &&
-      (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f))
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function requireCanonicalString(

@@ -39,21 +39,25 @@
  * **Vertical extent:** Each corner TB spans the **vertical overlap** of the two incident external
  * walls at the corner (`max(bottom)` → `min(top)`, read from each wall's face at that end, so a gable
  * or a wall standing on a roof counts only its height there). Zone storey height is not used —
- * differing wall heights clip the line to the shared range.
+ * differing wall heights clip the line to the shared range. The plan is walked once per height band
+ * (between the heights where any wall starts or stops), so storeys that differ in plan each keep
+ * their own corners; a corner's runs in consecutive bands join into one line.
  */
 
 import { isRoofLikeOpaqueElement } from '../../lib/roofElement';
-import type { BuildingElementOpaque, Element } from '../types';
-import { roundToTwoDecimals } from '../constants';
+import type { BuildingElementAdjacentUnconditionedSpace_Simple, BuildingElementOpaque, Element, Floor } from '../types';
+import { getWallAboveStoreyCeiling } from '../../lib/elementArea';
+import { roundToTwoDecimals, isVerticalPitch } from '../constants';
 import type { FacadeOpeningEdgeRole, FacadeOpeningTbProposal } from './proposeFacadeOpenings';
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
 import { lineFaceEdgesAt } from '../../lib/profileLineFace';
 
-function wallBaseElevationM(w: BuildingElementOpaque): number {
+function wallBaseElevationM(w: HeatLossLineWall): number {
   const coords = w.coordinates;
   const z0 = typeof coords[0]?.z === 'number' && Number.isFinite(coords[0].z) ? coords[0].z : 0;
   const z1 = typeof coords[1]?.z === 'number' && Number.isFinite(coords[1].z) ? coords[1].z : 0;
-  const bh = w.base_height;
+  // A wall to an unheated space carries its height above ground as the viewer base height.
+  const bh = w.type === 'BuildingElementOpaque' ? w.base_height : w._base_height;
   if (typeof bh === 'number' && Number.isFinite(bh)) return bh;
   return Math.min(z0, z1);
 }
@@ -88,6 +92,29 @@ interface WallSeg {
   pitch?: number;
 }
 
+/**
+ * A vertical line wall to an unheated space (a garage, an unheated corridor): heat-loss envelope, so
+ * its wall–floor and corner junctions count as an external wall's do, at the full Table 3.7 ψ.
+ * Follow-up refinement: BR 497 reduces ψ for a junction to an unheated space (its temperature
+ * factor); nothing applies that reduction yet.
+ */
+export function isShelteredLineWall(el: Element): boolean {
+  if (el.type !== 'BuildingElementAdjacentUnconditionedSpace_Simple' || el.isPlaceholder) return false;
+  const coords = el.coordinates;
+  if (!coords || coords.length !== 2) return false;
+  const pitch = (el as { pitch?: unknown }).pitch;
+  if (typeof pitch === 'number' && Number.isFinite(pitch) && !isVerticalPitch(pitch)) return false;
+  return Math.hypot(coords[1].x - coords[0].x, coords[1].y - coords[0].y) >= MIN_WALL_LEN_XY_M;
+}
+
+/** A wall whose wall–floor and corner junctions count: external, or to an unheated space. */
+export type HeatLossLineWall = BuildingElementOpaque | BuildingElementAdjacentUnconditionedSpace_Simple;
+
+/** An external or sheltered vertical line wall: the walls whose wall–floor and corner junctions count. */
+export function isHeatLossLineWall(el: Element): el is HeatLossLineWall {
+  return isExternalLineWall(el) || isShelteredLineWall(el);
+}
+
 /** Exported for wall–floor continuous TB pass; same predicate as corner graph (external vertical line walls). */
 export function isExternalLineWall(el: Element): el is BuildingElementOpaque {
   if (el.type !== 'BuildingElementOpaque') return false;
@@ -97,7 +124,7 @@ export function isExternalLineWall(el: Element): el is BuildingElementOpaque {
   const coords = w.coordinates;
   if (!coords || coords.length !== 2) return false;
   const pitch = w.pitch;
-  if (typeof pitch === 'number' && Number.isFinite(pitch) && pitch !== 90) return false;
+  if (typeof pitch === 'number' && Number.isFinite(pitch) && !isVerticalPitch(pitch)) return false;
   const loc = (w as { location?: string }).location;
   if (loc === 'internal') return false;
   const dx = coords[1].x - coords[0].x;
@@ -106,22 +133,27 @@ export function isExternalLineWall(el: Element): el is BuildingElementOpaque {
   return true;
 }
 
-function collectWallSegments(elements: Element[]): WallSeg[] {
+function collectWallSegments(elements: Element[], floors?: Floor[]): WallSeg[] {
   const out: WallSeg[] = [];
+  const byId = floors?.length ? Object.fromEntries(elements.map((el) => [el.id, el])) : null;
   for (const el of elements) {
-    if (!isExternalLineWall(el)) continue;
+    if (!isHeatLossLineWall(el)) continue;
     const c = el.coordinates;
     const k0 = clusterKeyRaw(c[0].x, c[0].y);
     const k1 = clusterKeyRaw(c[1].x, c[1].y);
     if (k0 === k1) continue;
     const h = typeof el.height === 'number' && el.height > 0 ? el.height : 0;
     if (h <= 0) continue;
-    const ori = el.orientation360;
+    const ori = (el as { orientation360?: number }).orientation360;
     const pi = el.pitch;
     const foot = wallBaseElevationM(el);
+    // Where the storey above stands over the wall, the wall stops at its slab, as its area does.
+    const above = byId && floors ? getWallAboveStoreyCeiling(el, byId, floors) : null;
     const spanAt = (t: number): EndSpan => {
       const { bottom, top } = lineFaceEdgesAt(el, t);
-      return { zBase: foot + bottom, height: top - bottom };
+      const under = above?.under.some(([t0, t1]) => t >= t0 - 1e-9 && t <= t1 + 1e-9);
+      const clipped = under ? Math.min(top, above!.ceilingAboveFootM) : top;
+      return { zBase: foot + bottom, height: clipped - bottom };
     };
     out.push({
       id: el.id,
@@ -320,7 +352,7 @@ function orientationAlignmentDot(
 ): number {
   if (!seg) return 0;
   const pitch = seg.pitch ?? 90;
-  if (Math.abs(pitch - 90) > 1) return 0;
+  if (!isVerticalPitch(pitch)) return 0;
   if (typeof seg.orientation360 !== 'number' || !Number.isFinite(seg.orientation360)) return 0;
   const n = outwardNormalFromOrientation360Deg(seg.orientation360);
   const g = geometricOutwardRightOfDirectedEdge(from, to);
@@ -550,12 +582,62 @@ function cornersFromOrderedPolyline(
   return proposals;
 }
 
+const BAND_EPS_M = 1e-3;
+
+/** Heights where any wall end starts or stops: between two of them the plan is one set of walls. */
+function wallHeightBands(segments: WallSeg[]): Array<[number, number]> {
+  const zs: number[] = [];
+  for (const s of segments) {
+    for (const sp of [s.span0, s.span1]) zs.push(sp.zBase, sp.zBase + sp.height);
+  }
+  zs.sort((a, b) => a - b);
+  const cuts: number[] = [];
+  for (const z of zs) if (cuts.length === 0 || z - cuts[cuts.length - 1]! > BAND_EPS_M) cuts.push(z);
+  const bands: Array<[number, number]> = [];
+  for (let i = 0; i + 1 < cuts.length; i++) bands.push([cuts[i]!, cuts[i + 1]!]);
+  return bands;
+}
+
+function coversBand(sp: EndSpan, zLo: number, zHi: number): boolean {
+  return sp.zBase <= zLo + BAND_EPS_M && sp.zBase + sp.height >= zHi - BAND_EPS_M;
+}
+
+/** The end span inside one band; an end that does not reach the band keeps no height there. */
+function clipSpan(sp: EndSpan, zLo: number, zHi: number): EndSpan {
+  if (!coversBand(sp, zLo, zHi)) return { zBase: zLo, height: 0 };
+  return { zBase: zLo, height: zHi - zLo };
+}
+
+/** One row per corner and code: runs in consecutive bands at the same plan node join into one line. */
+function joinCornerRuns(runs: FacadeOpeningTbProposal[]): FacadeOpeningTbProposal[] {
+  const out: FacadeOpeningTbProposal[] = [];
+  const open = new Map<string, FacadeOpeningTbProposal>();
+  const sorted = [...runs].sort((a, b) => a.coordinates[0]!.z - b.coordinates[0]!.z);
+  for (const run of sorted) {
+    const key = `${run.zoneId ?? ''}:${run.openingId}:${run.junctionCode}`;
+    const prev = open.get(key);
+    // Storeys drawn with a slight gap or overlap at the floor still make one corner.
+    if (prev && run.coordinates[0]!.z - prev.coordinates[1]!.z <= MIN_CORNER_VERTICAL_OVERLAP_M) {
+      const top = run.coordinates[1]!.z > prev.coordinates[1]!.z ? run.coordinates[1]! : prev.coordinates[1]!;
+      prev.coordinates = [prev.coordinates[0]!, { ...top }];
+      prev.suggestedLengthM = roundToTwoDecimals(top.z - prev.coordinates[0]!.z);
+      continue;
+    }
+    const next = { ...run, coordinates: [{ ...run.coordinates[0]! }, { ...run.coordinates[1]! }] as typeof run.coordinates };
+    // A second, separate run at the same corner (a storey without the corner between) keeps its own id.
+    if (prev) next.proposalId = `${run.proposalId}:${roundToTwoDecimals(run.coordinates[0]!.z)}`;
+    open.set(key, next);
+    out.push(next);
+  }
+  return out;
+}
+
 /**
  * Propose E16/E17 vertical junctions at external opaque wall corners in plan (one proposal per eligible vertex).
  * Vertical extent follows the overlap of the two host walls at each corner (not zone storey height).
  */
-export function proposeExternalCornerThermalBridges(elements: Element[]): FacadeOpeningTbProposal[] {
-  let segments = collectWallSegments(elements);
+export function proposeExternalCornerThermalBridges(elements: Element[], floors?: Floor[]): FacadeOpeningTbProposal[] {
+  let segments = collectWallSegments(elements, floors);
   const allKeys = new Set<string>();
   for (const s of segments) {
     allKeys.add(s.k0);
@@ -570,10 +652,16 @@ export function proposeExternalCornerThermalBridges(elements: Element[]): Facade
     if (!byZone.has(zid)) byZone.set(zid, []);
     byZone.get(zid)!.push(s);
   }
+  // Storeys can differ in plan (an extension, an overhang, a room over a garage). Walk the plan at
+  // each height band where the set of walls is constant, then join a corner's runs up the storeys.
+  const zoneBands = [...byZone.values()].flatMap((zoneWalls) => wallHeightBands(zoneWalls).map(([zLo, zHi]) =>
+    zoneWalls.flatMap((s) => (coversBand(s.span0, zLo, zHi) || coversBand(s.span1, zLo, zHi)
+      ? [{ ...s, span0: clipSpan(s.span0, zLo, zHi), span1: clipSpan(s.span1, zLo, zHi) }]
+      : []))));
 
   const proposals: FacadeOpeningTbProposal[] = [];
 
-  for (const comp of byZone.values()) {
+  for (const comp of zoneBands) {
     const dedupedPerimeter = dedupeParallelWallSegmentsInPlan(comp);
     const components = segmentsByConnectedComponent(dedupedPerimeter);
     for (const sub of components) {
@@ -659,5 +747,5 @@ export function proposeExternalCornerThermalBridges(elements: Element[]): Facade
     }
   }
 
-  return proposals;
+  return joinCornerRuns(proposals);
 }

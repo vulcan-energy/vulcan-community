@@ -18,7 +18,7 @@ import { nonBasementGroundSurfaceElevationM } from '../../lib/suspendedFloorGeom
 import type { Floor } from '../../geometry/types';
 import type { BuildingElementGround, BuildingElementPartyWall, Element } from '../types';
 import { roundToTwoDecimals } from '../constants';
-import { planOverlapAdjacentOnWall, zonesCompatible } from './proposeAdjacentWallJunction';
+import { dist2XY, planOverlapAdjacentOnWall, pointOnWallAtT, zonesCompatible } from './proposeAdjacentWallJunction';
 import {
   groundSlabPolygonEdgesXY,
   isGroundContactPartyWallForP1Tb,
@@ -32,30 +32,12 @@ import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
 const MIN_PLAN_OVERLAP_M = 0.05;
 const Z_BAND_EPS_M = 0.04;
 
-function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-function pointOnWallAtT(
-  Wa: { x: number; y: number },
-  Wb: { x: number; y: number },
-  t: number,
-  wallLen: number,
-): { x: number; y: number } {
-  const vx = Wb.x - Wa.x;
-  const vy = Wb.y - Wa.y;
-  if (wallLen < 1e-9) return { x: Wa.x, y: Wa.y };
-  const ux = vx / wallLen;
-  const uy = vy / wallLen;
-  return { x: Wa.x + ux * t, y: Wa.y + uy * t };
-}
-
 export function proposePartyWallGroundP1P6ThermalBridges(
   elements: Element[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
 ): FacadeOpeningTbProposal[] {
-  if (!floors || floors.length === 0) return [];
-  floors = withEffectiveStoreyHeights(floors, elements);
+  if (!rawFloors || rawFloors.length === 0) return [];
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
 
   const partyWalls = elements.filter((e): e is BuildingElementPartyWall => isPartyWallVerticalEnvelopeLine(e));
   const grounds = elements.filter(
@@ -101,7 +83,8 @@ export function proposePartyWallGroundP1P6ThermalBridges(
           const junctionCode = 'P1';
           out.push({
             proposalId: `p1:${pw.id}:${g.id}:e${edgeIdx}:${roundToTwoDecimals(tLo)}`,
-            openingId: g.id,
+            // The party wall is the linked element: its row then takes the shared ψ/N.
+            openingId: pw.id,
             openingName: `${g.name ?? g.id} ↔ ${pw.name}`,
             zoneId: pw.zoneId ?? g.zoneId,
             edgeRole: 'party_wall_junction',

@@ -42,7 +42,7 @@ const fhsPrepared = {
     hp: {
       type: 'HeatPump', EnergySupply: 'mains elec', backup_ctrl_type: 'TopUp', sink_type: 'Water', source_type: 'OutsideAir',
       modulating_control: true, min_modulation_rate_35: 0.35, min_modulation_rate_55: 0.4, power_max_backup: 3.0,
-      test_data_EN14825: hpRows,
+      temp_lower_operating_limit: -5.0, test_data_EN14825: hpRows,
     },
   },
   SpaceHeatSystem: {
@@ -67,12 +67,14 @@ const fhsPrepared = {
 };
 
 describe('sizeHeating on real prepared models', () => {
-  it('FHS preprocessed heat pump: point A at 55 C falls short; radiators cover the loss', () => {
+  it('FHS preprocessed heat pump: it stops at -5 C, so it gives no heat on the -6.5 C design day; radiators cover the loss', () => {
     const loss: DesignHeatLoss = {
       coldestHourC: -6.5,
       setpointC: 21,
       weatherName: 'Bedford',
       zones: { 'whole dwelling': zone(330.1189154595861, 9.078270175138618) },
+      // The engine's output: -6.5 C is below temp_lower_operating_limit -5 C (heat_pump.rs outside_operating_limits).
+      heatPumps: { hp: { sourceTempC: -6.5, lowerLimitC: -5, stops: true, capacity: [] } },
     };
     const { systems, heatSources } = sizeHeating(fhsPrepared, loss);
     const [radiators, backup] = systems;
@@ -85,18 +87,17 @@ describe('sizeHeating on real prepared models', () => {
     expect(p).toBeCloseTo(21.29, 2);
     // 9.08 kW runs at 13.0 l/min, inside 3..18, so the drop is the design 10 K and the flow is mean + 5 K.
     expect(radiators.minFlowC).toBe(39);
-    // At 39 C the heat pump gives 8.48 kW, below 9.08 kW: no lower flow is suggested.
+    // The heat pump gives no heat on the design day: no lower flow is suggested.
     expect(radiators.suggestedFlowC).toBeNull();
     expect(backup).toMatchObject({ zone: 'whole dwelling', status: 'unsupported', designLossKw: 9.078270175138618 });
     expect(heatSources[0]).toMatchObject({
-      status: 'ok', verdict: 'too-small', maxKw: 8.8, hasBackupHeater: true, otherSystemsInZone: true, testPointC: -7, designBelowTestPointK: null,
+      status: 'ok', verdict: 'too-small', maxKw: 0, minKw: null, stopsAtC: -5, balancePointC: null,
+      backup: { kw: 3, replacesHeatPump: false }, otherSystemsInZone: true,
     });
-    expect(heatSources[0].minKw).toBeCloseTo(0.4 * 8.8, 9);
-    expect(heatSources[0].shortfallKw).toBeCloseTo(9.078270175138618 - 8.8, 9);
-    expect(heatSources[0].balancePointC).toBeCloseTo(21 - 8800 / 330.1189154595861, 9);
+    expect(heatSources[0].shortfallKw).toBeCloseTo(9.078270175138618, 9);
   });
 
-  it('Core heat pump demo: the design day is 0.2 K below the coldest declared point', () => {
+  it('Core heat pump demo: the -7.2 C design day is at or below its -5 C operating limit', () => {
     const loss: DesignHeatLoss = {
       coldestHourC: -7.2,
       setpointC: 21,
@@ -105,6 +106,8 @@ describe('sizeHeating on real prepared models', () => {
         zone1_livingroom: zone(22.497391377745206, 0.6344264368524147),
         zone2_restofdwelling: zone(58.243869127930324, 1.642477109407635),
       },
+      // The engine's output (hem-target-core tests/design_heat_loss.rs, the same demo and weather).
+      heatPumps: { hp: { sourceTempC: -7.2, lowerLimitC: -5, stops: true, capacity: [] } },
     };
     const { systems, heatSources } = sizeHeating(coreExample('demo_hp_no_variable_flow'), loss);
     expect(systems[0]).toMatchObject({ status: 'ok', verdict: 'ok' });
@@ -113,11 +116,9 @@ describe('sizeHeating on real prepared models', () => {
     expect(p).toBeCloseTo(pair(55 - p / (2 * carries(12))), 9);
     expect(p).toBeCloseTo(11.50, 2);
     expect(systems[1]).toMatchObject({ status: 'unsupported', reason: expect.stringMatching(/Underfloor heating is not sized yet/) });
-    // A and F are both declared at -7 C; F at 55 C is 8.8 kW. 0.4 x 8.8 kW is above 2.28 kW.
-    expect(heatSources[0]).toMatchObject({ status: 'ok', verdict: 'too-big', maxKw: 8.8, testPointC: -7 });
+    // Declared 8.8 kW at -7 C (A and F), but the engine gives no heat at or below -5 C.
+    expect(heatSources[0]).toMatchObject({ status: 'ok', verdict: 'too-small', maxKw: 0, minKw: null, stopsAtC: -5, balancePointC: null });
     expect(heatSources[0].designLossKw).toBeCloseTo(0.6344264368524147 + 1.642477109407635, 12);
-    expect(heatSources[0].designBelowTestPointK).toBeCloseTo(0.2, 12);
-    expect(heatSources[0].minKw).toBeCloseTo(0.4 * 8.8, 12);
   });
 
   it('Core combi boiler demo: 30% of 24 kW is above the design loss', () => {

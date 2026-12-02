@@ -1,0 +1,49 @@
+/* SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* The chips sit over the canvas label's own pills and match them: 12 px high, 8 px text, the
+   label's pill fill and border (GeometryCanvas readCanvasLabelTheme). */
+.wall-quick-add-chips {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1300;
+}
+
+.wall-quick-add-chip {
+  position: absolute;
+  box-sizing: border-box;
+  height: 12px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 8px;
+  border: 1px solid var(--canvas-label-pill-border, rgba(255, 255, 255, 0.24));
+  background: var(--canvas-label-pill-bg, rgba(255, 255, 255, 0.14));
+  color: var(--canvas-label-text, var(--text-overlay-primary, #ffffff));
+  font-family: Arial, sans-serif;
+  font-size: 8px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.wall-quick-add-chip:hover {
+  border-color: var(--accent-primary);
+}
+
+.wall-quick-add-chip:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.wall-quick-add-chip svg {
+  width: 7px;
+  height: 7px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}

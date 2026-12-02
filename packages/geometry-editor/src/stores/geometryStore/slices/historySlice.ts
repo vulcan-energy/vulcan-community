@@ -3,6 +3,7 @@
 
 import type { StateCreator } from 'zustand';
 import { logGeometryHistory } from '../../../lib/geometryHistoryDebug';
+import { errorMessageFromUnknown } from '../../../lib/jsonTypes';
 import type { GeometryState } from '../../geometryStore';
 import type { Floor } from '../../../geometry/types';
 import { stripModelVersionRow } from '../../../geometry/io/geometryCsvCanonical';
@@ -31,6 +32,11 @@ export const HISTORY_CAPTURE_QUIET_MS = 300;
  * row, so only history entries are stripped.
  */
 export type HistoryEntry = {
+  /**
+   * The step's identity. A later write can rewrite the entry (a derived write joins the head step, a
+   * selection is recorded): the copy keeps its `seq`, so an offer of this step still finds it.
+   */
+  seq: number;
   csv: string;
   floors: Floor[];
   currentFloorId: string | null;
@@ -152,6 +158,8 @@ export function isHistoryOnlyChange(state: GeometryState, previous: GeometryStat
   return true;
 }
 
+let nextHistorySeq = 0;
+
 export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
   // Keyed by state identity: any store change misses, history bookkeeping keeps it.
   let documentCsvCache: { state: GeometryState; csv: string } | null = null;
@@ -200,7 +208,7 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
       csv = stripModelVersionRow(getDocumentCsv());
     } catch (error) {
       // An un-exportable model cannot be a history step; the save flow reports why.
-      logGeometryHistory('capture:skip-unexportable', { label, error: String(error) });
+      logGeometryHistory('capture:skip-unexportable', { label, error: errorMessageFromUnknown(error) });
       return;
     }
     const state = get();
@@ -220,7 +228,7 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
     selectionBeforeEdit = null;
     const history = [
       ...kept,
-      { csv, floors: state.floors, currentFloorId: state.currentFloorId, label, ...entrySelection(state) },
+      { seq: nextHistorySeq += 1, csv, floors: state.floors, currentFloorId: state.currentFloorId, label, ...entrySelection(state) },
     ].slice(-state.maxHistorySize);
     setHistory({
       history,
@@ -239,7 +247,7 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
     const entry = state.history[target];
     if (!entry) return;
     try {
-      state.replaceDocumentFromCsv(entry.csv, { currentFloorId: entry.currentFloorId, floors: entry.floors });
+      state.replaceDocumentFromCsv(entry.csv, { currentFloorId: entry.currentFloorId, floors: entry.floors, history: true });
     } catch (error) {
       console.error('[GeometryHistory] could not restore history entry:', error);
       return;
@@ -357,7 +365,11 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
     getDocumentCsv,
     // ponytail: saveToHistory call sites are now optional labels (capture is
     // automatic); delete them in a later pass.
-    saveToHistory: (source = 'unspecified') => capture(source),
+    // The editor's own writes add no step (`writeAs`): a follower's add inside a user edit (a part
+    // drawn again after a move) rides in that edit's step, which the pending capture takes.
+    saveToHistory: (source = 'unspecified') => {
+      if (systemWriteDepth === 0) capture(source);
+    },
     saveToHistoryDebounced: () => {},
     seedHistory: (label, csv) => {
       if (captureTimer !== null) {

@@ -3,7 +3,6 @@ IsExistingBuilding,TRUE
 HEMIE_age_band,I
 Postcode,MK40 1AA
 HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}"
-HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}"
 HEMIE_construction_window,"{""frame_material"":""wood"",""glazing_gap"":""16"",""glazing_type"":""double""}"
 
 Zone,,

@@ -7,12 +7,17 @@ import type {
   Element,
   Floor,
 } from '../geometry/types';
+import { plainMessageError } from './jsonTypes';
 import { getOpaqueHostBaseElevationAlignedWith3D } from './geometry3dMapper';
-import { normalizeOrientation360Deg, roundToTwoDecimals } from '../geometry/constants';
+import { normalizeOrientation360Deg, roundToTwoDecimals, pitchFacing } from '../geometry/constants';
+import polygonClipping, { type Pair } from 'polygon-clipping';
 import { calculatePolygonArea } from './polygonSync';
+import { planarPolygonArea3D } from './planarPolygonArea';
 import { dropAssemblyEnvelopeOnFabricOverride } from './assemblyAppliedUi';
 import type { ArealHeatCapacityInput } from '../../../geometry-editor-host/src/schemaPort';
 import { reverseProfiledLineFace, type ProfileLineFace } from './profileLineFace';
+import { formatRoofRole, parseRoofRole } from './hemieBundles';
+import { openAreaOf } from './windowOpenings';
 import {
   computeSlopedPolygonInwardNormal2D,
   elevationAtSlopedVertexM,
@@ -328,25 +333,6 @@ export function dormerThermalOverrideAfterEdit(
   return edited && dropAssemblyEnvelopeOnFabricOverride(elementType, base, edited, arealHeatCapacity);
 }
 
-function calculatePlanarFaceArea3D(points: Array<{ x: number; y: number; z: number }>): number {
-  if (points.length < 3) return 0;
-  const origin = points[0];
-  let area = 0;
-  for (let index = 1; index < points.length - 1; index += 1) {
-    const a = points[index];
-    const b = points[index + 1];
-    const ab = { x: a.x - origin.x, y: a.y - origin.y, z: a.z - origin.z };
-    const ac = { x: b.x - origin.x, y: b.y - origin.y, z: b.z - origin.z };
-    const cross = {
-      x: ab.y * ac.z - ab.z * ac.y,
-      y: ab.z * ac.x - ab.x * ac.z,
-      z: ab.x * ac.y - ab.y * ac.x,
-    };
-    area += 0.5 * Math.hypot(cross.x, cross.y, cross.z);
-  }
-  return roundToThreeDecimals(area);
-}
-
 type DormerLinePoint = { x: number; y: number; z: number };
 
 type ProfiledLineFaceGeometry = ProfileLineFace;
@@ -648,14 +634,17 @@ export function getDormerDrawPreviewCutoutPolygon(
   windowCenterPlanPoint: DormerPlanPoint,
   floors: Floor[] = [],
   globalOrientationOffset?: number,
+  /** The model: the preview runs up into the slope over a room's ceiling, as the placed dormer does. */
+  elements?: Iterable<Element>,
 ): Array<{ x: number; y: number; z: number }> | null {
   const resolved = resolveDormerGeometry({
     host,
     dormerType: 'mono-pitch',
     windowCenterPlanPoint,
     placementDefaults: getDormerPlacementDefaults(),
-    hostBaseElevationM: getDormerHostBaseElevationM(host, floors),
+    hostBaseElevationM: getDormerHostBaseElevationM(host, floors, elements),
     globalOrientationOffset,
+    ...(elements ? { continuation: dormerHostContinuation(host, elements) } : {}),
   });
   if (!resolved?.cutoutPolygon?.length) return null;
   return resolved.cutoutPolygon;
@@ -666,8 +655,9 @@ export function getDormerDrawPreviewCutoutPolygon(
  * preview for that opaque. Callers pass the current host + floors whenever the host’s `base_height`,
  * name (roof-like), or storey binding changes so dormer solids stay aligned with the host surface.
  */
-export function getDormerHostBaseElevationM(host: BuildingElementOpaque, floors: Floor[] = []): number {
-  return getOpaqueHostBaseElevationAlignedWith3D(host, floors);
+export function getDormerHostBaseElevationM(host: BuildingElementOpaque, floors: Floor[] = [], elements: Iterable<Element> = []): number {
+  // The model's walls place the storey the host stands on (calculateDerivedBaseHeight).
+  return getOpaqueHostBaseElevationAlignedWith3D(host, floors, [...elements]);
 }
 
 export function getDormerBundleInfo(element: Element | null | undefined): DormerBundleInfo | null {
@@ -888,8 +878,10 @@ export function isValidDormerHost(
 ): element is BuildingElementOpaque {
   if (element.type !== 'BuildingElementOpaque') return false;
   if (!Array.isArray(element.coordinates) || element.coordinates.length < 3) return false;
+  // A dormer opens into the dwelling: a loft roof is not its envelope.
+  if (element.is_unheated_pitched_roof === true) return false;
   const pitch = element.pitch;
-  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || pitch <= 0 || pitch >= 90) return false;
+  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || pitch <= 0 || pitchFacing(pitch) !== 'up') return false;
 
   const pts = getHostPlanPoints(element);
   if (isOrientationPitchAxis(element)) {
@@ -906,6 +898,45 @@ export function isValidDormerHost(
   if (!normalize2D(eavesEnd[0] - eavesStart[0], eavesEnd[1] - eavesStart[1])) return false;
 
   return computeSlopedPolygonInwardNormal2D(pts) !== null;
+}
+
+/**
+ * A room in the roof's slope runs on, in its plane, as the slope over the room's flat ceiling. A
+ * dormer on the room slope may run up into it (its roof meets the main roof above the ceiling).
+ */
+export function dormerHostContinuation(
+  host: BuildingElementOpaque,
+  elements: Iterable<Element>,
+): BuildingElementOpaque | undefined {
+  const tag = host.extra_json?.hemie_bundle as { kind?: unknown; bundle_id?: unknown; role?: unknown } | undefined;
+  if (tag?.kind !== 'roof' || typeof tag.role !== 'string') return undefined;
+  const slope = parseRoofRole(tag.role);
+  if (slope?.kind !== 'slope') return undefined;
+  const role = formatRoofRole('over', slope.rest);
+  for (const element of elements) {
+    const other = element.extra_json?.hemie_bundle as { bundle_id?: unknown; role?: unknown } | undefined;
+    if (element.type !== 'BuildingElementOpaque' || other?.bundle_id !== tag.bundle_id || other?.role !== role
+      || element.zoneId !== host.zoneId) continue;
+    // The roof part draws both pieces from one face: a different pitch is a drawing error.
+    const [pitch, hostPitch] = [element.pitch, host.pitch];
+    if (typeof pitch !== 'number' || !Number.isFinite(pitch)) {
+      throw plainMessageError(`'${element.name}' has no pitch, so a dormer cannot run up into it from '${host.name}'. Redraw the roof part.`);
+    }
+    if (typeof hostPitch === 'number' && Math.abs(pitch - hostPitch) > 0.05) {
+      throw plainMessageError(`'${element.name}' does not continue '${host.name}' at its pitch (${pitch}° against ${hostPitch}°). Set its pitch to ${hostPitch}°, or redraw the roof part.`);
+    }
+    return element;
+  }
+  return undefined;
+}
+
+const planRing = (points: Array<{ x: number; y: number }> | Array<[number, number]>): Pair[] =>
+  points.map((p) => (Array.isArray(p) ? [p[0], p[1]] : [p.x, p.y]) as Pair);
+
+/** The plan polygons of `a` within `b`. */
+function planIntersection(a: Array<{ x: number; y: number }>, b: Array<[number, number]>): Array<Array<{ x: number; y: number; z: number }>> {
+  return polygonClipping.intersection([planRing(a)], [planRing(b)])
+    .map((poly) => poly[0].slice(0, -1).map(([x, y]) => ({ x, y, z: 0 })));
 }
 
 export function deriveDormerHostBasis(
@@ -1005,7 +1036,7 @@ export function getDormerCutoutSurfaceArea(
   if (polygon.length < 3) return 0;
   const hostBasis = deriveDormerHostBasis(host, globalOrientationOffset);
   const hostPitch = host.pitch;
-  if (!hostBasis || !isFiniteNumber(hostPitch) || hostPitch <= 0 || hostPitch >= 90) {
+  if (!hostBasis || !isFiniteNumber(hostPitch) || hostPitch <= 0 || pitchFacing(hostPitch) !== 'up') {
     if (isOrientationPitchAxis(host)) return 0;
     return getDormerCutoutProjectedArea(polygon);
   }
@@ -1022,7 +1053,7 @@ export function getDormerCutoutSurfaceArea(
     ),
   }));
 
-  return roundToThreeDecimals(calculatePlanarFaceArea3D(liftedCutout));
+  return roundToThreeDecimals(planarPolygonArea3D(liftedCutout));
 }
 
 export function resolveDormerGeometry(params: {
@@ -1032,6 +1063,8 @@ export function resolveDormerGeometry(params: {
   placementDefaults?: Partial<DormerPlacementDefaults>;
   hostBaseElevationM?: number;
   globalOrientationOffset?: number;
+  /** The slope the host runs on into ({@link dormerHostContinuation}): the dormer may run up into it. */
+  continuation?: BuildingElementOpaque;
 }): DormerResolvedGeometry | null {
   const {
     host,
@@ -1079,15 +1112,24 @@ export function resolveDormerGeometry(params: {
     hostPitchDeg,
   );
   const hostPlanPoints = getHostPlanPoints(host);
+  // Room for the dormer: the host, and the slope it runs on into, joined.
+  const joined = params.continuation
+    ? polygonClipping.union([planRing(hostPlanPoints)], [planRing(getHostPlanPoints(params.continuation))])
+    : [];
+  if (params.continuation && (joined.length !== 1 || joined[0].length !== 1)) {
+    throw plainMessageError(`'${params.continuation.name}' does not meet '${host.name}' along an edge, so a dormer cannot run up into it. Redraw the roof part.`);
+  }
+  const continuation = params.continuation;
+  const depthPlanPoints = continuation ? joined[0][0].slice(0, -1).map(([x, y]) => [x, y] as [number, number]) : hostPlanPoints;
   const availableDepthLeft = distanceAlongDirectionToPolygonBoundary(
     [frontLeft.x, frontLeft.y],
     hostBasis.vAxis,
-    hostPlanPoints,
+    depthPlanPoints,
   );
   const availableDepthRight = distanceAlongDirectionToPolygonBoundary(
     [frontRight.x, frontRight.y],
     hostBasis.vAxis,
-    hostPlanPoints,
+    depthPlanPoints,
   );
   const maxAvailableDepth = Math.min(
     availableDepthLeft ?? Number.POSITIVE_INFINITY,
@@ -1148,6 +1190,13 @@ export function resolveDormerGeometry(params: {
     y: frontCenter.y + vy * dormerDepth,
     z,
   };
+  // One fit rule for every shape: the roof keeps its pitch, and the front wall is as high as asked
+  // where the slope has room, else as high as the slope allows (a single roof's front is set below).
+  if (!hasSingleRoof(dormerType)) {
+    const gableRise = Math.tan((desiredGableRoofPitch * Math.PI) / 180) * (dormerWidth / 2);
+    frontWallHeight = Math.min(requestedFrontWallHeight, rearBaseHeight - frontBaseHeight - gableRise);
+    if (frontWallHeight <= MIN_FRONT_WALL_HEIGHT_M) return null;
+  }
   const valleyDepth = clamp(frontWallHeight / hostPitchTan, 0, dormerDepth);
   const leftValleyPlanPoint = offsetPointAlongAxis(frontLeft, hostBasis.vAxis, valleyDepth);
   const rightValleyPlanPoint = offsetPointAlongAxis(frontRight, hostBasis.vAxis, valleyDepth);
@@ -1193,8 +1242,7 @@ export function resolveDormerGeometry(params: {
       : roundToThreeDecimals((Math.atan2(roofRise, dormerDepth) * 180) / Math.PI);
     ridgeHeight = rearBaseHeight;
   } else {
-    roofFrontBaseHeight = frontBaseHeight + requestedFrontWallHeight;
-    frontWallHeight = requestedFrontWallHeight;
+    roofFrontBaseHeight = frontBaseHeight + frontWallHeight;
     const computedGableRise = ridgeHeight - roofFrontBaseHeight;
     if (computedGableRise <= MIN_ROOF_RISE_M) return null;
     gableRoofPitch = roundToThreeDecimals(
@@ -1252,6 +1300,16 @@ export function resolveDormerGeometry(params: {
     }
   }
 
+  // Run up into the slope over the ceiling, the host loses only its own part (sloped). Our
+  // assumption: the slope over the ceiling is not netted. Past the ceiling's edge the dormer's
+  // heated space sits over the flat ceiling, and its faces against the loft void (two side
+  // triangles and the back) are not drawn; the loft ceiling kept under it stands in for them, a
+  // close match: the faces come to about 0.9 of the ceiling kept at a 30° roof (a 2 m wide dormer
+  // 1 m past the edge: 1.8 m² against 2.0 m²) and about 1.5 of it at 45°.
+  const hostCut = continuation ? planIntersection(cutoutPolygon, hostPlanPoints) : [cutoutPolygon];
+  const hostCutoutProjectedArea = hostCut.reduce((sum, ring) => sum + getDormerCutoutProjectedArea(ring), 0);
+  const hostCutoutSurfaceArea = hostCut.reduce((sum, ring) => sum + getDormerCutoutSurfaceArea(host, ring, globalOrientationOffset), 0);
+
   const maxWindowWidth = Math.max(MIN_WINDOW_WIDTH_M, dormerWidth - WINDOW_SIDE_CLEARANCE_M * 2);
   const windowWidth = clamp(requested.windowWidth, MIN_WINDOW_WIDTH_M, maxWindowWidth);
   const maxWindowHeight = Math.max(
@@ -1286,8 +1344,8 @@ export function resolveDormerGeometry(params: {
     windowCenterPlanPoint,
     hostBaseElevationM: resolvedHostBaseElevationM,
     cutoutPolygon,
-    hostCutoutProjectedArea: getDormerCutoutProjectedArea(cutoutPolygon),
-    hostCutoutSurfaceArea: getDormerCutoutSurfaceArea(host, cutoutPolygon, globalOrientationOffset),
+    hostCutoutProjectedArea: roundToThreeDecimals(hostCutoutProjectedArea),
+    hostCutoutSurfaceArea: roundToThreeDecimals(hostCutoutSurfaceArea),
     frontLeft,
     frontRight,
     backRight,
@@ -1353,6 +1411,8 @@ export function buildDormerBundleDraft(params: {
    * sets it (a stated value overrides that).
    */
   omitFrameAreaFraction?: boolean;
+  /** The model: a dormer on a room in the roof's slope may run up into the slope over its ceiling. */
+  elements?: Iterable<Element>;
 }): DormerBundleDraft | null {
   const {
     host,
@@ -1378,7 +1438,7 @@ export function buildDormerBundleDraft(params: {
 
   const effectiveHostBaseElevationM =
     hostBaseElevationM ??
-    (floors !== undefined ? getDormerHostBaseElevationM(host, floors) : undefined);
+    (floors !== undefined ? getDormerHostBaseElevationM(host, floors, params.elements) : undefined);
 
   const resolved = resolveDormerGeometry({
     host,
@@ -1387,6 +1447,7 @@ export function buildDormerBundleDraft(params: {
     placementDefaults,
     hostBaseElevationM: effectiveHostBaseElevationM,
     globalOrientationOffset,
+    ...(params.elements ? { continuation: dormerHostContinuation(host, params.elements) } : {}),
   });
   if (!resolved) return null;
 
@@ -1566,8 +1627,8 @@ export function buildDormerBundleDraft(params: {
     }, thermalOverrides.cheek_walls),
   };
 
-  const leftRoofArea = calculatePlanarFaceArea3D(resolved.leftRoofFacePoints);
-  const rightRoofArea = calculatePlanarFaceArea3D(resolved.rightRoofFacePoints);
+  const leftRoofArea = roundToThreeDecimals(planarPolygonArea3D(resolved.leftRoofFacePoints));
+  const rightRoofArea = roundToThreeDecimals(planarPolygonArea3D(resolved.rightRoofFacePoints));
   const hipFrontRoofPoints = resolved.ridgeFront
     ? [
         { x: resolved.frontLeft.x, y: resolved.frontLeft.y, z: resolved.roofFrontBaseHeight },
@@ -1575,7 +1636,7 @@ export function buildDormerBundleDraft(params: {
         { x: resolved.ridgeFront.x, y: resolved.ridgeFront.y, z: resolved.ridgeHeight },
       ]
     : [];
-  const hipFrontRoofArea = calculatePlanarFaceArea3D(hipFrontRoofPoints);
+  const hipFrontRoofArea = roundToThreeDecimals(planarPolygonArea3D(hipFrontRoofPoints));
 
   const roofs: Array<{ role: DormerBundleRole; name: string; element: Partial<BuildingElementOpaque> }> =
     hasSingleRoof(resolved.dormerType)
@@ -1807,7 +1868,7 @@ export function buildDormerBundleDraft(params: {
     frame_area_fraction: omitFrameAreaFraction ? undefined : resolved.frameAreaFraction,
     free_area_height: resolved.windowHeight,
     mid_height: roundToThreeDecimals(resolved.windowBaseHeight + resolved.windowHeight / 2),
-    max_window_open_area: windowArea,
+    max_window_open_area: openAreaOf(resolved.windowWidth, resolved.windowHeight),
     extra_json: mergeDormerStructuralAndThermalExtraJson({
       dormer_bundle: {
         ...sharedBundleMeta,
@@ -1823,7 +1884,7 @@ export function buildDormerBundleDraft(params: {
     const from = WINDOW_SIDE_CLEARANCE_M;
     const to = from + resolved.windowWidth;
     if (to + WINDOW_SIDE_CLEARANCE_M > span) {
-      throw new Error(`The side window does not fit the dormer's side wall '${cheekName}'. Make the window smaller or the dormer deeper.`);
+      throw plainMessageError(`The side window does not fit the dormer's side wall '${cheekName}'. Make the window smaller or the dormer deeper.`);
     }
     const at = (x: number) => {
       const t = x / span;

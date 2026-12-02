@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { roundToTwoDecimals } from '../geometry/constants';
+import { roundToTwoDecimals, pitchFacing } from '../geometry/constants';
 import {
   computeSlopedPolygonInwardNormal2D,
   elevationAtSlopedVertexM,
 } from './geometry3dSloped';
 import { isOrientationPitchAxis, slopedPolygonPlaneBasis } from './slopePitchAxis';
+import { planarPolygonArea3D } from './planarPolygonArea';
 import type { Element } from '../geometry/types';
 
 export type SlopedPolygonPoint3D = {
@@ -239,27 +240,10 @@ export const slopedPolygonNeedsRectangleRebuild = (args: {
   });
 };
 
-const calculatePlanarFaceArea3D = (points: SlopedPolygonPoint3D[]): number => {
-  if (points.length < 3) return 0;
-
-  const origin = points[0];
-  let grossArea = 0;
-  for (let index = 1; index < points.length - 1; index += 1) {
-    const a = points[index];
-    const b = points[index + 1];
-    const ab = { x: a.x - origin.x, y: a.y - origin.y, z: a.z - origin.z };
-    const ac = { x: b.x - origin.x, y: b.y - origin.y, z: b.z - origin.z };
-    const cross = {
-      x: ab.y * ac.z - ab.z * ac.y,
-      y: ab.z * ac.x - ab.x * ac.z,
-      z: ab.x * ac.y - ab.y * ac.x,
-    };
-    grossArea += 0.5 * Math.hypot(cross.x, cross.y, cross.z);
-  }
-
-  return grossArea;
-};
-
+/**
+ * Surface area (m²) of a polygon lifted onto the host's sloped plane, unrounded. Every scalar
+ * derived from it is rounded once, at the end, by its caller.
+ */
 export const getSlopedPolygonSurfaceArea = (
   polygon: SlopedPolygonPoint3D[],
   slopeReference: SlopedElementDimensionSource,
@@ -267,7 +251,7 @@ export const getSlopedPolygonSurfaceArea = (
 ): number | null => {
   if (polygon.length < 3) return null;
   const pitch = slopeReference.pitch;
-  if (!isFiniteNumber(pitch) || pitch <= 0 || pitch >= 90) return null;
+  if (!isFiniteNumber(pitch) || pitch <= 0 || pitchFacing(pitch) !== 'up') return null;
   const coordinates = slopeReference.coordinates;
   if (!Array.isArray(coordinates) || coordinates.length < 3) return null;
 
@@ -293,7 +277,35 @@ export const getSlopedPolygonSurfaceArea = (
     ),
   }));
 
-  return roundToTwoDecimals(calculatePlanarFaceArea3D(liftedPoints));
+  return planarPolygonArea3D(liftedPoints);
+};
+
+/** The one place a sloped element's scalar dimensions are rounded, from unrounded inputs. */
+const roundSlopedDimensions = (width: number, height: number, area: number): SlopedElementDimensions => ({
+  width: roundToTwoDecimals(width),
+  height: roundToTwoDecimals(height),
+  area: roundToTwoDecimals(area),
+});
+
+/** Unrounded low-edge length and surface area of a bottom-edge sloped polygon. */
+const lowEdgeSurface = (
+  element: SlopedElementDimensionSource,
+): { lowEdgeWidth: number; area: number } | null => {
+  const coords = element.coordinates;
+  if (!Array.isArray(coords) || coords.length < 3) return null;
+  const pitch = element.pitch;
+  if (!isFiniteNumber(pitch) || pitch <= 0 || pitchFacing(pitch) !== 'up') return null;
+
+  const first = coords[0];
+  const second = coords[1];
+  if (!first || !second) return null;
+
+  const lowEdgeWidth = Math.hypot(second.x - first.x, second.y - first.y);
+  if (!Number.isFinite(lowEdgeWidth) || lowEdgeWidth <= 1e-9) return null;
+
+  const area = getSlopedPolygonSurfaceArea(coords, { coordinates: coords, pitch });
+  if (!isFiniteNumber(area) || area <= 0) return null;
+  return { lowEdgeWidth, area };
 };
 
 /**
@@ -307,26 +319,9 @@ export const getSlopedPolygonSurfaceArea = (
 export const deriveLegacySlopedElementDimensions = (
   element: SlopedElementDimensionSource,
 ): SlopedElementDimensions | null => {
-  const coords = element.coordinates;
-  if (!Array.isArray(coords) || coords.length < 3) return null;
-  const pitch = element.pitch;
-  if (!isFiniteNumber(pitch) || pitch <= 0 || pitch >= 90) return null;
-
-  const first = coords[0];
-  const second = coords[1];
-  if (!first || !second) return null;
-
-  const lowEdgeWidth = Math.hypot(second.x - first.x, second.y - first.y);
-  if (!Number.isFinite(lowEdgeWidth) || lowEdgeWidth <= 1e-9) return null;
-
-  const area = getSlopedPolygonSurfaceArea(coords, { coordinates: coords, pitch });
-  if (!isFiniteNumber(area) || area <= 0) return null;
-
-  return {
-    width: roundToTwoDecimals(lowEdgeWidth),
-    height: roundToTwoDecimals(area / lowEdgeWidth),
-    area: roundToTwoDecimals(area),
-  };
+  const surface = lowEdgeSurface(element);
+  if (!surface) return null;
+  return roundSlopedDimensions(surface.lowEdgeWidth, surface.area / surface.lowEdgeWidth, surface.area);
 };
 
 export const deriveSlopedElementDimensions = (
@@ -338,7 +333,7 @@ export const deriveSlopedElementDimensions = (
   const orientationAxis = isOrientationPitchAxis(element as Element);
   if (orientationAxis) {
     if (!Array.isArray(coords) || coords.length < 3) return null;
-    if (!isFiniteNumber(pitch) || pitch <= 0 || pitch >= 90) return null;
+    if (!isFiniteNumber(pitch) || pitch <= 0 || pitchFacing(pitch) !== 'up') return null;
     if (!Number.isFinite(globalOrientationOffset)) return null;
     const area = getSlopedPolygonSurfaceArea(coords, element, globalOrientationOffset);
     if (!isFiniteNumber(area) || area <= 0) return null;
@@ -361,21 +356,18 @@ export const deriveSlopedElementDimensions = (
     const cosPitch = Math.cos((pitch * Math.PI) / 180);
     const slopeExtent = cosPitch > 1e-9 ? dMax / cosPitch : dMax;
     if (!Number.isFinite(slopeExtent) || slopeExtent <= 1e-9) return null;
-    return {
-      width: roundToTwoDecimals(area / slopeExtent),
-      height: roundToTwoDecimals(slopeExtent),
-      area: roundToTwoDecimals(area),
-    };
+    return roundSlopedDimensions(area / slopeExtent, slopeExtent, area);
   }
 
   // For parallelograms the legacy formula is already exact (height = area / low-edge width =
-  // true slope length), so it doubles as the guard clauses and the parallelogram result here.
-  const parallelogramDimensions = deriveLegacySlopedElementDimensions(element);
-  if (!parallelogramDimensions) return null;
+  // true slope length), so it is the parallelogram result here.
+  const surface = lowEdgeSurface(element);
+  if (!surface) return null;
+  const { area } = surface;
+  const parallelogramDimensions = roundSlopedDimensions(surface.lowEdgeWidth, area / surface.lowEdgeWidth, area);
 
   const bottomEdgeCoords = element.coordinates as ReadonlyArray<{ x: number; y: number }>;
   const bottomEdgePitch = element.pitch as number;
-  const area = parallelogramDimensions.area;
 
   const semantics = getPolygonScalarDimensionSemantics(bottomEdgeCoords);
   if (!semantics?.usesEquivalentWidth) return parallelogramDimensions;
@@ -403,11 +395,7 @@ export const deriveSlopedElementDimensions = (
   const slopeExtent = cosPitch > 1e-9 ? dMax / cosPitch : dMax;
   if (!Number.isFinite(slopeExtent) || slopeExtent <= 1e-9) return parallelogramDimensions;
 
-  return {
-    width: roundToTwoDecimals(area / slopeExtent),
-    height: roundToTwoDecimals(slopeExtent),
-    area: roundToTwoDecimals(area),
-  };
+  return roundSlopedDimensions(area / slopeExtent, slopeExtent, area);
 };
 
 export const getPolygonScalarDimensionSemantics = (

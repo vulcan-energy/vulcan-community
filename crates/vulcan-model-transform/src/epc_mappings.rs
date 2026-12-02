@@ -8,7 +8,7 @@
 
 use crate::finalization::SchemaOmission;
 use crate::target_mappings::TARGET_INPUT_WARNING;
-use crate::{json_pointer, ValidationError};
+use crate::{json_pointer, ModelProfile, ValidationError};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -21,11 +21,14 @@ fn error(code: &str, path: String, message: String) -> ValidationError {
         message,
         schema_path: None,
         keyword: None,
+        setting: None,
+        alternatives: Vec::new(),
     }
 }
 
 fn notice(path: &str, message: String) -> SchemaOmission {
     SchemaOmission {
+        condition: None,
         label: None,
         code: TARGET_INPUT_WARNING.into(),
         path: path.into(),
@@ -34,8 +37,9 @@ fn notice(path: &str, message: String) -> SchemaOmission {
 }
 
 /// Cavity types that take a lining type; every other cavity type must not state one
-/// (HEM Core 2.0.0a4 `BuildingElementPartyWall.validate_party_wall_lining_type`).
-const LINED_PARTY_WALL_CAVITIES: [&str; 3] =
+/// (HEM Core 2.0.0a4 `BuildingElementPartyWall.validate_party_wall_lining_type`). The same
+/// cavities let heat through the wall, so only they take its U-value (`name_missing_fabric`).
+pub(crate) const LINED_PARTY_WALL_CAVITIES: [&str; 3] =
     ["filled_unsealed", "unfilled_sealed", "unfilled_unsealed"];
 
 /// A party wall's lining type must be stated for a lined cavity type and absent otherwise.
@@ -217,26 +221,306 @@ const PV_PANEL_KEYS: [&str; 10] = [
     "shading",
 ];
 
-/// One On-Site Generation row is one PV system with one panel array.
-pub(crate) fn map_pv_panels(model: &mut Value) {
+/// A shower that states its WWHRS configuration and names no WWHRS system is served by an
+/// instantaneous WWHRS for that configuration, `WWHRS <letter>`, added here on its cold water
+/// source: the editor states only the configuration (A, B or C). One WWHRS per configuration,
+/// so its product follows it (`epc_products`).
+pub(crate) fn map_shower_wwhrs(model: &mut Value) {
+    let mut added: Vec<(String, Value)> = Vec::new();
+    for shower in model
+        .get_mut("HotWaterDemand")
+        .and_then(|demand| demand.get_mut("Shower"))
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, shower)| shower.as_object_mut())
+    {
+        let Some(letter) = shower
+            .get("WWHRS_configuration")
+            .and_then(Value::as_str)
+            .filter(|_| !shower.contains_key("WWHRS"))
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let name = format!("WWHRS {letter}");
+        shower.insert("WWHRS".into(), json!(name));
+        if !added.iter().any(|(n, _)| *n == name) {
+            let cold = shower
+                .get("ColdWaterSource")
+                .cloned()
+                .unwrap_or(Value::Null);
+            added.push((name, cold));
+        }
+    }
+    if added.is_empty() {
+        return;
+    }
+    let systems = model
+        .as_object_mut()
+        .expect("model")
+        .entry("WWHRS")
+        .or_insert_with(|| json!({}));
+    if let Some(systems) = systems.as_object_mut() {
+        for (name, cold) in added {
+            systems
+                .entry(name)
+                .or_insert_with(|| json!({"type": "WWHRS_Instantaneous", "ColdWaterSource": cold}));
+        }
+    }
+}
+
+/// Shared PV: the dwelling's share of an array's output, a percentage (DESNZ-defined: shared PV is
+/// apportioned by floor area; the assessor states the share). The whole array is entered.
+const DWELLING_SHARE: &str = "dwelling_share";
+/// The peak power of an array of unknown power, per m² of array (DESNZ-defined).
+const PEAK_POWER_PER_ARRAY_AREA: f64 = 0.15;
+
+/// The dwelling's share of a shared array: its peak power, stated or (by the drawn width and
+/// height, with no panel count) the default for its area, times the share. An array
+/// sized by its panel count needs its peak power stated.
+fn share_peak_power(
+    panel: &mut Map<String, Value>,
+    share: f64,
+    name: &str,
+    errors: &mut Vec<ValidationError>,
+    derived: &mut Vec<crate::DerivedDefault>,
+) {
+    let whole = match panel.get("peak_power").and_then(Value::as_f64) {
+        Some(peak) => Some(peak),
+        None if !panel.contains_key("panel_count") => area_peak_power(panel, name, derived),
+        None => None,
+    };
+    match whole {
+        Some(whole) => {
+            let peak = round4(whole * share / 100.0);
+            panel.insert("peak_power".into(), json!(peak));
+        }
+        None => errors.push(error(
+            "E_EPC_PV_SHARE",
+            json_pointer(&["OnSiteGeneration", name, "peak_power"]),
+            format!("PV '{name}' is shared: enter the whole array's peak power, so that this dwelling's {share}% share of it can be taken."),
+        )),
+    }
+}
+
+/// The On-Site Generation field naming the PV row whose inverter this row's array shares.
+const SHARED_INVERTER: &str = "inverter_shared_with";
+/// A PV system's own inverter fields, which an array on another row's inverter cannot state.
+const INVERTER_KEYS: [&str; 4] = [
+    "inverter_type",
+    "inverter_is_inside",
+    "inverter_peak_power_ac",
+    "inverter_peak_power_dc",
+];
+
+/// One On-Site Generation row is one PV array. A row is its own PV system, or with
+/// `inverter_shared_with` one more array of the named row's system: several faces on one
+/// inverter. Its panels join that system's, in row order, and it states no inverter of its own.
+pub(crate) fn map_pv_panels(
+    model: &mut Value,
+    errors: &mut Vec<ValidationError>,
+    notices: &mut Vec<SchemaOmission>,
+    derived: &mut Vec<crate::DerivedDefault>,
+) {
+    let existing = model["IsExistingBuilding"] == true;
     let Some(systems) = model
         .get_mut("OnSiteGeneration")
         .and_then(Value::as_object_mut)
     else {
         return;
     };
-    for system in systems.values_mut().filter_map(Value::as_object_mut) {
+    for (name, system) in systems
+        .iter_mut()
+        .filter_map(|(name, system)| Some((name, system.as_object_mut()?)))
+    {
         if system.get("type").and_then(Value::as_str) != Some("PhotovoltaicSystem")
             || system.contains_key("panels")
         {
             continue;
         }
-        let panel: Map<String, Value> = PV_PANEL_KEYS
+        let mut panel: Map<String, Value> = PV_PANEL_KEYS
             .iter()
             .filter_map(|key| Some((key.to_string(), system.remove(*key)?)))
             .collect();
+        if let Some(stated) = system.remove(DWELLING_SHARE) {
+            match stated.as_f64().filter(|share| *share > 0.0 && *share <= 100.0) {
+                Some(share) => share_peak_power(&mut panel, share, name, errors, derived),
+                None => errors.push(error(
+                    "E_EPC_PV_SHARE",
+                    json_pointer(&["OnSiteGeneration", name, DWELLING_SHARE]),
+                    format!("PV '{name}': its share for this dwelling ({stated}) is not a percentage above 0, at most 100. Enter one, or leave it blank for the whole array."),
+                )),
+            }
+        }
+        // A new build's blank peak power: the default for the drawn array's area.
+        if !existing && panel.get("peak_power").is_none_or(Value::is_null) {
+            if let Some(peak) = area_peak_power(&panel, name, derived) {
+                panel.insert("peak_power".into(), json!(round4(peak)));
+            }
+        }
         system.insert("panels".into(), json!([panel]));
     }
+    let sharing: Vec<(String, String)> = systems
+        .iter()
+        .filter_map(|(name, system)| {
+            Some((
+                name.clone(),
+                system.get(SHARED_INVERTER)?.as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let mut on_shared: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, with) in sharing {
+        let path = json_pointer(&["OnSiteGeneration", &name, SHARED_INVERTER]);
+        let host_ok = systems.get(&with).is_some_and(|host| {
+            host["type"] == "PhotovoltaicSystem" && host.get(SHARED_INVERTER).is_none()
+        });
+        if with == name || !host_ok {
+            errors.push(error("E_EPC_PV_INVERTER", path, format!("PV '{name}' shares the inverter of '{with}', which is not a PV array with its own inverter. Choose a PV array that has one.")));
+            continue;
+        }
+        let mut array = systems.remove(&name).expect("listed");
+        if let Some(stated) = INVERTER_KEYS.iter().find(|key| array.get(**key).is_some()) {
+            errors.push(error("E_EPC_PV_INVERTER", path, format!("PV '{name}' shares the inverter of '{with}', so it cannot state its own {}. Remove it, or give the array its own inverter.", stated.replace('_', " "))));
+            systems.insert(name, array);
+            continue;
+        }
+        let panels = array
+            .get_mut("panels")
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        if let Some(host) = systems
+            .get_mut(&with)
+            .and_then(|h| h.get_mut("panels").and_then(Value::as_array_mut))
+        {
+            host.extend(panels);
+        }
+        on_shared.entry(with).or_default().push(name);
+    }
+    // A new build's blank PV inputs take their DESNZ-defined defaults.
+    if !existing {
+        for (name, system) in systems
+            .iter_mut()
+            .filter_map(|(name, system)| Some((name, system.as_object_mut()?)))
+        {
+            if system.get("type").and_then(Value::as_str) == Some("PhotovoltaicSystem") {
+                new_build_inverter_defaults(system, name, derived);
+            }
+        }
+    }
+    // A shared inverter's stated DC rating below its arrays' peak power limits their output.
+    for (host, arrays) in on_shared {
+        let system = &systems[&host];
+        let total: Option<f64> = system["panels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|panel| panel["peak_power"].as_f64())
+            .sum();
+        if let (Some(total), Some(dc)) = (total, system["inverter_peak_power_dc"].as_f64()) {
+            if total > dc {
+                notices.push(notice(
+                    &json_pointer(&["OnSiteGeneration", &host, "inverter_peak_power_dc"]),
+                    format!("PV '{host}' and the arrays on its inverter ({}) have {} kWp, more than the inverter's DC peak power of {dc} kW, so the inverter limits their output. Check the inverter's rating.", arrays.join(", "), (total * 1e3).round() / 1e3),
+                ));
+            }
+        }
+    }
+}
+
+/// A target other than HEM:EPC takes neither a shared inverter nor a dwelling's share of a PV
+/// array: they are dropped and change nothing there.
+pub(crate) fn drop_epc_pv_inputs(model: &mut Value) {
+    for system in model
+        .get_mut("OnSiteGeneration")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, system)| system.as_object_mut())
+    {
+        system.remove(SHARED_INVERTER);
+        system.remove(DWELLING_SHARE);
+    }
+}
+
+/// The ratio of an inverter's AC peak power to its arrays' peak power, and of its DC to its AC
+/// peak power (DESNZ-defined).
+const INVERTER_AC_RATIO: f64 = 0.8;
+const INVERTER_DC_RATIO: f64 = 1.3;
+
+fn round4(v: f64) -> f64 {
+    (v * 1e4).round() / 1e4
+}
+
+/// The peak power of a row's array from its drawn width and height (`PEAK_POWER_PER_ARRAY_AREA`),
+/// reported as the row's peak power default (the whole array's, as the row states it).
+fn area_peak_power(
+    panel: &Map<String, Value>,
+    name: &str,
+    derived: &mut Vec<crate::DerivedDefault>,
+) -> Option<f64> {
+    let peak = PEAK_POWER_PER_ARRAY_AREA
+        * panel.get("width")?.as_f64()?
+        * panel.get("height")?.as_f64()?;
+    derived.push(crate::DerivedDefault {
+        path: json_pointer(&["OnSiteGeneration", name]),
+        field: "peak_power".into(),
+        value: json!(round4(peak)),
+    });
+    Some(peak)
+}
+
+/// A new build's PV inverter: each blank input with a DESNZ-defined default takes it, reported on
+/// the row that states the inverter. A string inverter, inside; its AC peak power from all its
+/// arrays' peak power (a shared array's is the dwelling's share) and its DC peak power from that.
+/// A stated value always wins.
+fn new_build_inverter_defaults(
+    system: &mut Map<String, Value>,
+    name: &str,
+    derived: &mut Vec<crate::DerivedDefault>,
+) {
+    let total: Option<f64> = system
+        .get("panels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|panel| panel.get("peak_power").and_then(Value::as_f64))
+        .sum();
+    let ac = total.map(|total| json!(round4(INVERTER_AC_RATIO * total)));
+    let defaults = [
+        ("inverter_type", Some(json!("string_inverter"))),
+        ("inverter_is_inside", Some(json!(true))),
+        ("inverter_peak_power_ac", ac),
+    ];
+    for (field, value) in defaults {
+        apply_inverter_default(system, name, field, value, derived);
+    }
+    let dc = system
+        .get("inverter_peak_power_ac")
+        .and_then(Value::as_f64)
+        .map(|ac| json!(round4(INVERTER_DC_RATIO * ac)));
+    apply_inverter_default(system, name, "inverter_peak_power_dc", dc, derived);
+}
+
+/// A blank (absent or null) inverter input takes its default, reported on the row.
+fn apply_inverter_default(
+    system: &mut Map<String, Value>,
+    name: &str,
+    field: &str,
+    value: Option<Value>,
+    derived: &mut Vec<crate::DerivedDefault>,
+) {
+    let Some(value) = value.filter(|_| system.get(field).is_none_or(Value::is_null)) else {
+        return;
+    };
+    system.insert(field.into(), value.clone());
+    derived.push(crate::DerivedDefault {
+        path: json_pointer(&["OnSiteGeneration", name]),
+        field: field.into(),
+        value,
+    });
 }
 
 const VENTILATION_DEFAULT_FIELDS: [&str; 2] = ["sup_air_flw_ctrl", "sup_air_temp_ctrl"];
@@ -325,6 +609,7 @@ pub(crate) fn report_ventilation_defaults(
 /// Each descriptor field the drawing gives one value for is mapped from it; a field the system
 /// states in its own `ductwork` object keeps that value; every other field takes the
 /// DESNZ-defined default, and the notice names it.
+/// method-note: epc-mvhr-duct-band
 pub(crate) fn mvhr_ductwork(
     name: &str,
     stated: Option<&Map<String, Value>>,
@@ -381,10 +666,11 @@ pub(crate) fn mvhr_ductwork(
     };
     let mut missing = Vec::new();
     for duct_type in counted {
-        let lengths: Vec<f64> = ducts
+        // A duct with a blank length makes the sum unknown: the default, named below.
+        let lengths: Option<Vec<f64>> = ducts
             .iter()
             .filter(|d| d["duct_type"] == *duct_type)
-            .filter_map(|d| d["length"].as_f64())
+            .map(|d| d["length"].as_f64())
             .collect();
         let label = match *duct_type {
             "intake" => "intake duct length",
@@ -392,7 +678,9 @@ pub(crate) fn mvhr_ductwork(
             "supply" => "supply duct length",
             _ => "extract duct length",
         };
-        let length = (!lengths.is_empty()).then(|| json!(lengths.iter().sum::<f64>()));
+        let length = lengths
+            .filter(|l| !l.is_empty())
+            .map(|l| json!(l.iter().sum::<f64>()));
         set(&format!("{duct_type}_length"), length, &mut missing, label);
     }
     let shape = one(ducts
@@ -432,12 +720,13 @@ pub(crate) fn mvhr_ductwork(
             .unwrap_or(2);
         json!(["small", "medium", "large"][band])
     });
+    // A blank thickness says nothing about the insulation: the default, named below.
     let insulated = one(ducts
         .iter()
         .map(|d| {
-            Some(json!(
-                d["insulation_thickness_mm"].as_f64().unwrap_or(0.0) > 0.0
-            ))
+            d["insulation_thickness_mm"]
+                .as_f64()
+                .map(|t| json!(t > 0.0))
         })
         .collect());
     set(
@@ -466,7 +755,7 @@ pub(crate) fn mvhr_ductwork(
         "reflective surface",
     );
     if !missing.is_empty() {
-        notices.push(notice(&path, format!("The MVHR '{name}' ductwork uses the default {}: its drawn ducts give no single value. Draw the missing ducts, or give the drawn ones one value, to change it.", missing.join(", "))));
+        notices.push(notice(&path, format!("The MVHR '{name}' ductwork uses the default {}: the drawn ducts do not give one value for each. Draw the missing ducts, fill in blank values, or give the drawn ducts one value, to change them.", missing.join(", "))));
     }
     (Value::Object(out), notices)
 }
@@ -487,13 +776,175 @@ pub(crate) fn drop_mvhr_vent_type(model: &mut Value) {
     }
 }
 
-const COIL_FIELDS: [(&str, &str); 2] = [
-    (
-        "primary_flow_rate",
-        "primary flow rate (L/min, the flow between the heat source and the cylinder)",
-    ),
-    ("heat_transfer_rate_W_per_K", "heat transfer rate (W/K)"),
-];
+/// HEM:EPC fails a cylinder whose heaters share a heater position (it fires them in position
+/// order). An existing building's heater with no position takes 0.2 (DESNZ-defined; HEMIE applies
+/// it), so two of them clash; a new build's blank one has taken its default (`apply_input_defaults`,
+/// which names it) or been asked for already. Each heater at a
+/// shared position is an error, naming the others, so the result never depends on their order.
+/// A tank control whose thermostat sits below its heater is an error too.
+fn check_heater_positions(
+    model: &Value,
+    existing: bool,
+    defaulted: &[String],
+    errors: &mut Vec<ValidationError>,
+) {
+    const DEFAULT: f64 = 0.2;
+    for section in ["HotWaterSource", "PreHeatedWaterSource"] {
+        for (source_name, source) in model[section].as_object().into_iter().flatten() {
+            if source["type"] != "StorageTank" {
+                continue;
+            }
+            // (key, position, how errors name it, whether the position is the default)
+            let placed: Vec<(&str, f64, &str, bool)> = source["HeatSource"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, heater)| {
+                    let heater = heater.as_object()?;
+                    let stated = heater.get("heater_position").and_then(Value::as_f64);
+                    let position = stated.or(existing.then_some(DEFAULT))?;
+                    let path = json_pointer(&[section, source_name, "HeatSource", name]);
+                    Some((
+                        name.as_str(),
+                        position,
+                        heater_words(heater),
+                        stated.is_none() || defaulted.contains(&path),
+                    ))
+                })
+                .collect();
+            for (name, position, kind, defaulted) in &placed {
+                let others: Vec<_> = placed
+                    .iter()
+                    .filter(|(other, at, _, _)| other != name && at == position)
+                    .collect();
+                if others.is_empty() {
+                    continue;
+                }
+                let default = *defaulted || others.iter().any(|(_, _, _, d)| *d);
+                let with = and_list(
+                    &others
+                        .iter()
+                        .map(|(_, _, k, _)| format!("its {k}"))
+                        .collect::<Vec<_>>(),
+                );
+                errors.push(error(
+                    "E_EPC_HEATER_POSITION",
+                    json_pointer(&[section, source_name, "HeatSource", name, "heater_position"]),
+                    format!(
+                        "Cylinder '{source_name}': its {kind} sits at heater position {position}{}, as {with} {}. HEM:EPC needs each heater at its own height in the cylinder: enter a different heater position for one of them.",
+                        if default { ", the default for a heater with none" } else { "" },
+                        if others.len() == 1 { "does" } else { "do" }
+                    ),
+                ));
+            }
+            // HEM fails a tank control whose thermostat sits below its heater.
+            for control in source["tank_controls"].as_array().into_iter().flatten() {
+                let (Some(key), Some(thermostat)) = (
+                    control["heat_source"].as_str(),
+                    control["thermostat_position"].as_f64(),
+                ) else {
+                    continue;
+                };
+                let Some((_, position, kind, defaulted)) =
+                    placed.iter().find(|(name, ..)| *name == key)
+                else {
+                    continue;
+                };
+                if thermostat < *position {
+                    errors.push(error(
+                        "E_EPC_TANK_THERMOSTAT",
+                        json_pointer(&[section, source_name, "HeatSource", key, "thermostat_position"]),
+                        format!(
+                            "Cylinder '{source_name}': its {kind}'s thermostat position {thermostat} is below its heater position {position}{}. HEM:EPC needs the thermostat at or above its heater: raise the thermostat position or lower the heater position.",
+                            if *defaulted { ", the default for a heater with none" } else { "" }
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// A model value in the words a message uses ("OutsideAir" is "outside air").
+fn model_value_words(value: &str) -> String {
+    match value {
+        "HeatPump" => "heat pump".into(),
+        "HIU" => "heat interface unit".into(),
+        "ExhaustAirMEV" => "exhaust air (MEV)".into(),
+        "ExhaustAirMVHR" => "exhaust air (MVHR)".into(),
+        "ExhaustAirMixed" => "mixed exhaust air".into(),
+        "WaterGround" => "ground water".into(),
+        "WaterSurface" => "surface water".into(),
+        "Ground" => "the ground".into(),
+        "HeatNetwork" => "a heat network".into(),
+        "Glycol25" => "glycol (25%)".into(),
+        // Split at each lower-to-upper change; an acronym ("MVHR") keeps its capitals.
+        other => {
+            let mut words: Vec<String> = vec![String::new()];
+            let mut previous_lower = false;
+            for c in other.chars() {
+                if c.is_ascii_uppercase() && previous_lower {
+                    words.push(String::new());
+                }
+                previous_lower = c.is_ascii_lowercase();
+                words.last_mut().expect("one word").push(c);
+            }
+            words
+                .iter()
+                .map(|w| {
+                    if w.chars().all(|c| c.is_ascii_uppercase()) {
+                        w.clone()
+                    } else {
+                        w.to_lowercase()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    }
+}
+
+/// A heat source as a message names it: "a heat pump that takes heat from outside air and heats water".
+pub(crate) fn heat_source_words(kind: &str, source: Option<&str>, sink: Option<&str>) -> String {
+    let what = if kind == "none" {
+        "a heat source with no type".to_string()
+    } else {
+        format!("a {}", model_value_words(kind))
+    };
+    let mut does = Vec::new();
+    match source {
+        Some("none") => does.push("does not say where it takes heat from".to_string()),
+        Some(source) => does.push(format!("takes heat from {}", model_value_words(source))),
+        None => {}
+    }
+    match sink {
+        Some("none") => does.push("does not say what it heats".to_string()),
+        Some(sink) => does.push(format!("heats {}", model_value_words(sink))),
+        None => {}
+    }
+    if does.is_empty() {
+        what
+    } else {
+        format!("{what} that {}", does.join(" and "))
+    }
+}
+
+fn system_section_words(section: &str) -> &str {
+    match section {
+        "SpaceHeatSystem" => "Space heating",
+        "SpaceCoolSystem" => "Space cooling",
+        "HeatSourceWet" => "Heat source",
+        other => other,
+    }
+}
+
+fn system_kind_words(kind: &str) -> String {
+    match kind {
+        "HeatPumpAirCooling" => "air cooling".into(),
+        "HeatPumpFanCoilCooling" => "fan coil cooling".into(),
+        other => model_value_words(other),
+    }
+}
 
 /// A cylinder heater as its errors name it.
 fn heater_words(heater: &Map<String, Value>) -> &'static str {
@@ -501,16 +952,33 @@ fn heater_words(heater: &Map<String, Value>) -> &'static str {
         Some("HeatSourceWet") => "coil",
         Some("ImmersionHeater") => "immersion heater",
         Some("HeatPump_HWOnly") => "hot water heat pump",
+        Some("SolarThermalSystem") => "solar thermal",
         _ => "heater",
     }
 }
 
-/// Thermostat positions move into `tank_controls`, and each heater but a solar one (it has its
-/// own control) needs one, or the run fails: a missing position is an error, never a template
-/// value. A tank control's heat source is typed text: in a cylinder with one such heater it is
-/// that heater; otherwise it names a heater by its key, or a coil by its heat source. A wet coil
-/// must state its flow and heat transfer rates; a missing one is an error naming the cylinder.
-pub(crate) fn map_cylinder_coils(model: &mut Value, errors: &mut Vec<ValidationError>) {
+/// A cylinder heater's unstated thermostat position (a fraction of the cylinder's height): an
+/// immersion heater's, and any other heater's but a solar one (a coil's), or the heater's own
+/// stated position when that is higher.
+/// method-note: epc-tank-thermostat
+const IMMERSION_THERMOSTAT_POSITION: f64 = 0.33;
+const COIL_THERMOSTAT_POSITION: f64 = 0.5;
+
+/// Thermostat positions move into `tank_controls`, and each heater but a solar one (it keeps its
+/// own thermostat on the heater, as HEM controls it) needs one, or the run fails. A tank
+/// control's heat source is typed text: in a cylinder with one such heater it is that heater;
+/// otherwise it names a heater by its key, else a coil by its heat source. One thermostat per
+/// heater (HEM would OR two): a heater that states its own position keeps it, and a tank control
+/// naming that heater is left out with a notice, as is a second control for a heater with no
+/// position of its own; a control with no position is an error. The editor's open fix copies these rules
+/// (`tankControlsOnHeaters`, geometry-editor `parseCsvToGeometry.ts`). A wet coil's unstated
+/// flow and heat transfer rates take defaults (`apply_desnz_defaults`).
+pub(crate) fn map_cylinder_coils(
+    model: &mut Value,
+    errors: &mut Vec<ValidationError>,
+    notices: &mut Vec<SchemaOmission>,
+    derived: &mut Vec<crate::DerivedDefault>,
+) {
     let Some(sources) = model
         .get_mut("HotWaterSource")
         .and_then(Value::as_object_mut)
@@ -524,108 +992,170 @@ pub(crate) fn map_cylinder_coils(model: &mut Value, errors: &mut Vec<ValidationE
         if source.get("type").and_then(Value::as_str) != Some("StorageTank") {
             continue;
         }
-        let mut controls = match source.remove("tank_controls") {
+        let stated_controls = match source.remove("tank_controls") {
             Some(Value::Array(controls)) => controls,
             Some(other) => vec![other],
             None => Vec::new(),
         };
-        let stated = controls.len();
-        let mut controlled = Vec::new();
-        // (key, the coil's heat source name, how its errors name it)
-        let mut heaters: Vec<(String, Option<String>, String)> = Vec::new();
+        // (key, the coil's heat source name, its default thermostat position, its own position)
+        let mut heaters: Vec<(String, Option<String>, f64, Option<Value>)> = Vec::new();
         if let Some(heat_sources) = source.get_mut("HeatSource").and_then(Value::as_object_mut) {
-            let kinds: Vec<&str> = heat_sources
-                .values()
-                .filter_map(Value::as_object)
-                .map(heater_words)
-                .collect();
             for (name, heat_source) in heat_sources.iter_mut() {
                 let Some(heat_source) = heat_source.as_object_mut() else {
                     continue;
                 };
-                let kind = heater_words(heat_source);
-                let who = if kinds.iter().filter(|k| **k == kind).count() > 1 {
-                    format!("{kind} '{name}'")
-                } else {
-                    kind.to_string()
-                };
-                let path = json_pointer(&["HotWaterSource", source_name, "HeatSource", name]);
-                if let Some(position) = heat_source.remove("thermostat_position") {
-                    controls.push(json!({"heat_source": name, "thermostat_position": position}));
-                    controlled.push(name.clone());
-                }
-                if heat_source.get("type").and_then(Value::as_str) != Some("SolarThermalSystem") {
-                    heaters.push((
-                        name.clone(),
-                        heat_source
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        who.clone(),
-                    ));
-                }
-                if heat_source.get("type").and_then(Value::as_str) != Some("HeatSourceWet") {
+                // A solar heater keeps its own thermostat: HEM never puts it on a tank control.
+                if heat_source.get("type").and_then(Value::as_str) == Some("SolarThermalSystem") {
                     continue;
                 }
-                for (field, words) in COIL_FIELDS
-                    .into_iter()
-                    .filter(|(f, _)| !heat_source.contains_key(*f))
-                {
-                    errors.push(error(
-                        "E_EPC_CYLINDER_COIL",
-                        format!("{path}/{field}"),
-                        format!("Cylinder '{source_name}': enter its {who}'s {words}. There is no default."),
-                    ));
-                }
+                let default =
+                    if heat_source.get("type").and_then(Value::as_str) == Some("ImmersionHeater") {
+                        IMMERSION_THERMOSTAT_POSITION
+                    } else {
+                        COIL_THERMOSTAT_POSITION
+                    };
+                // HEM fails a thermostat below its heater, and reads a tank control with no
+                // thermostat at the heater: a heater stated above the default takes its own height.
+                let default = heat_source
+                    .get("heater_position")
+                    .and_then(Value::as_f64)
+                    .map_or(default, |at| default.max(at));
+                heaters.push((
+                    name.clone(),
+                    heat_source
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    default,
+                    heat_source.remove("thermostat_position"),
+                ));
             }
         }
-        for (index, control) in controls.iter_mut().take(stated).enumerate() {
-            let Some(control) = control.as_object_mut() else {
+        let mut controls = Vec::new();
+        let mut controlled = Vec::new();
+        for (index, mut control) in stated_controls.into_iter().enumerate() {
+            let Some(fields) = control.as_object_mut() else {
+                controls.push(control);
                 continue;
             };
-            let named = control
+            let named = fields
                 .get("heat_source")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
             let found = match heaters.as_slice() {
-                [(key, _, _)] => Some(key.clone()),
+                [heater] => Some(heater),
                 _ => heaters
                     .iter()
-                    .find(|(key, coil, _)| *key == named || coil.as_deref() == Some(&named))
-                    .map(|(key, _, _)| key.clone()),
+                    .find(|(key, _, _, _)| *key == named)
+                    .or_else(|| {
+                        heaters
+                            .iter()
+                            .find(|(_, coil, _, _)| coil.as_deref() == Some(&named))
+                    }),
             };
-            match found {
-                Some(key) => {
-                    control.insert("heat_source".into(), json!(key));
-                    controlled.push(key);
+            // A control with no position, for a heater with none of its own, would pass through and
+            // the schema would reject it later: refuse it here, on its row. (A heater's own
+            // position wins and leaves the control out, with a notice.)
+            if let Some((key, _, _, None)) = found {
+                if fields.get("thermostat_position").is_none_or(Value::is_null) {
+                    errors.push(error(
+                        "E_EPC_TANK_CONTROL",
+                        json_pointer(&[
+                            "HotWaterSource",
+                            source_name,
+                            "tank_controls",
+                            &index.to_string(),
+                            "thermostat_position",
+                        ]),
+                        format!(
+                            "Cylinder '{source_name}': tank control {} for heater '{key}' has no thermostat position. Enter one, or remove the tank control.",
+                            index + 1
+                        ),
+                    ));
+                    controls.push(control);
+                    continue;
                 }
-                None => errors.push(error(
-                    "E_EPC_TANK_CONTROL",
-                    json_pointer(&[
+            }
+            match found {
+                Some((key, _, _, Some(own))) => notices.push(notice(
+                    &json_pointer(&[
                         "HotWaterSource",
                         source_name,
                         "tank_controls",
                         &index.to_string(),
-                        "heat_source",
                     ]),
                     format!(
-                        "Cylinder '{source_name}': tank control {} names '{named}', which is not one of its heaters ({}). Choose one of them.",
+                        "Cylinder '{source_name}': tank control {} ({}) is left out, because heater '{key}' states its own thermostat position ({own}).",
                         index + 1,
-                        heaters.iter().map(|(key, _, _)| key.as_str()).collect::<Vec<_>>().join(", ")
+                        fields.get("thermostat_position").map_or_else(|| "no position".to_string(), Value::to_string),
                     ),
                 )),
+                // One thermostat per heater: the first control for it stays, as in the editor.
+                Some((key, _, _, None)) if controlled.contains(key) => {
+                    let first = controls
+                        .iter()
+                        .find(|kept| kept["heat_source"] == json!(key))
+                        .map_or_else(String::new, |kept| kept["thermostat_position"].to_string());
+                    notices.push(notice(
+                        &json_pointer(&[
+                            "HotWaterSource",
+                            source_name,
+                            "tank_controls",
+                            &index.to_string(),
+                        ]),
+                        format!(
+                            "Cylinder '{source_name}': tank control {} ({}) is left out, because another tank control already gives heater '{key}' its thermostat position ({first}).",
+                            index + 1,
+                            fields["thermostat_position"],
+                        ),
+                    ));
+                }
+                Some((key, _, _, None)) => {
+                    fields.insert("heat_source".into(), json!(key));
+                    controlled.push(key.clone());
+                    controls.push(control);
+                }
+                None => {
+                    errors.push(error(
+                        "E_EPC_TANK_CONTROL",
+                        json_pointer(&[
+                            "HotWaterSource",
+                            source_name,
+                            "tank_controls",
+                            &index.to_string(),
+                            "heat_source",
+                        ]),
+                        format!(
+                            "Cylinder '{source_name}': tank control {} names '{named}', which is not one of its heaters ({}). Choose one of them.",
+                            index + 1,
+                            heaters.iter().map(|(key, _, _, _)| key.as_str()).collect::<Vec<_>>().join(", ")
+                        ),
+                    ));
+                    controls.push(control);
+                }
             }
         }
-        for (key, _, who) in heaters
+        for (key, _, _, own) in &heaters {
+            if let Some(position) = own {
+                controls.push(json!({"heat_source": key, "thermostat_position": position}));
+                controlled.push(key.clone());
+            }
+        }
+        // Assumption pending DESNZ (Vulcan's assumption registry lists it): a heater with no
+        // thermostat position takes the value DESNZ's own example inputs use most for its type,
+        // 0.33 for an immersion heater and 0.5 for a coil. If DESNZ answers differently, change
+        // or delete this.
+        for (key, _, default, _) in heaters
             .iter()
-            .filter(|(key, _, _)| !controlled.contains(key))
+            .filter(|(key, _, _, _)| !controlled.contains(key))
         {
-            errors.push(error(
-                "E_EPC_TANK_CONTROL",
-                json_pointer(&["HotWaterSource", source_name, "HeatSource", key, "thermostat_position"]),
-                format!("Cylinder '{source_name}': enter its {who}'s thermostat position (how far up the cylinder the thermostat sits, as a fraction of its height). There is no default."),
-            ));
+            controls.push(json!({"heat_source": key, "thermostat_position": default}));
+            derived.push(crate::DerivedDefault {
+                path: json_pointer(&["HotWaterSource", source_name, "HeatSource", key]),
+                field: "thermostat_position".into(),
+                value: json!(default),
+            });
         }
         if !controls.is_empty() {
             source.insert("tank_controls".into(), Value::Array(controls));
@@ -657,13 +1187,54 @@ pub(crate) fn check_solar_absorption(model: &Value, errors: &mut Vec<ValidationE
     }
 }
 
-/// Inputs a new build states and an existing building may leave to a DESNZ-defined default: the
-/// model path, the `type` that has the field (empty: any), the field, and the existing-building
-/// default (None: HEMIE applies it, or asks for it). Values: direct feed maximum power 15 kW,
-/// mixer shower 9 L/min; a tank's location has none; the rest are HEMIE's (air conditioning and heat-pump warm-air convective fraction, instant
+/// The DESNZ-defined default a new build's blank input takes, by system type and field (`kind` is
+/// empty for a buffer tank); None where there is none and the new build states it. An existing
+/// building leaves these to HEMIE. Where `STATED_OR_DEFAULTED` gives a default, both take it.
+pub(crate) fn new_build_default(kind: &str, field: &str) -> Option<Value> {
+    Some(match (kind, field) {
+        ("ImmersionHeater", "power") => json!(3.0),
+        ("ImmersionHeater" | "SolarThermalSystem", "heater_position") => json!(0.2),
+        ("SolarThermalSystem", "sol_loc") => json!("OUT"),
+        ("InstantElecHeater", "rated_power") => json!(2.0),
+        ("InstantElecHeater", "convective_type") => {
+            json!("Air heating (convectors, fan coils etc.)")
+        }
+        ("AirConditioning" | "WarmAir", "frac_convective") => json!(0.95),
+        ("HeatPumpFanCoilCooling" | "ElecStorageHeater", "n_units") => json!(1),
+        ("HeatPumpFanCoilCooling", "chilled_water_flow_temp") => json!(7.0),
+        ("HeatPumpFanCoilCooling", "chilled_water_temp_diff") => json!(5.0),
+        ("", "pump_fixed_flow_rate") => json!(26.5),
+        _ => return None,
+    })
+}
+
+/// Inputs an existing building may leave to a DESNZ-defined default: the model path, the `type`
+/// that has the field (empty: any), the field, and the default the converter applies (None:
+/// HEMIE applies it, or asks for it; a new build takes `new_build_default` or states it). Values:
+/// direct feed maximum power 15 kW, mixer shower 9 L/min, on both; a tank's location has none;
+/// the rest are HEMIE's (air conditioning and heat-pump warm-air convective fraction, instant
 /// heater power and convective type, storage heater units, immersion power and position, coil
-/// position, a hot water heat pump's heater and thermostat positions, solar loop inputs, buffer tank pump flow rate).
-const STATED_OR_DEFAULTED: [(&[&str], &str, &str, Option<f64>); 21] = [
+/// position, a hot water heat pump's heater and thermostat positions, solar loop location, buffer
+/// tank pump flow rate, fan coil cooling).
+const STATED_OR_DEFAULTED: [(&[&str], &str, &str, Option<f64>); 22] = [
+    (
+        &["SpaceCoolSystem", "*"],
+        "HeatPumpFanCoilCooling",
+        "n_units",
+        None,
+    ),
+    (
+        &["SpaceCoolSystem", "*"],
+        "HeatPumpFanCoilCooling",
+        "chilled_water_flow_temp",
+        None,
+    ),
+    (
+        &["SpaceCoolSystem", "*"],
+        "HeatPumpFanCoilCooling",
+        "chilled_water_temp_diff",
+        None,
+    ),
     (&["HotWaterSource", "*"], "StorageTank", "location", None),
     (
         &["HotWaterSource", "*"],
@@ -769,18 +1340,6 @@ const STATED_OR_DEFAULTED: [(&[&str], &str, &str, Option<f64>); 21] = [
         None,
     ),
     (
-        &["HotWaterSource", "*", "HeatSource", "*"],
-        "SolarThermalSystem",
-        "collector_mass_flow_rate",
-        None,
-    ),
-    (
-        &["HotWaterSource", "*", "HeatSource", "*"],
-        "SolarThermalSystem",
-        "solar_loop_piping_hlc",
-        None,
-    ),
-    (
         &["HeatSourceWet", "*", "BufferTank"],
         "",
         "pump_fixed_flow_rate",
@@ -788,7 +1347,289 @@ const STATED_OR_DEFAULTED: [(&[&str], &str, &str, Option<f64>); 21] = [
     ),
 ];
 
-/// Assumption pending DESNZ (Vulcan's assumption registry lists it): a combi boiler's daily hot
+/// A new build's blank solar loop inputs, from the collector (DESNZ-defined; an existing
+/// building leaves them to HEMIE): the mass flow rate 0.02 kg/s per m² of collector, and the loop
+/// piping heat loss coefficient from the product's first and second order heat loss coefficients
+/// and the overall loss 5 + A/2 W/K, A the aperture area (gross area times the collector type's
+/// aperture ratio). A stated value always wins.
+/// method-note: epc-solar-loop
+pub(crate) fn new_build_solar_loop_defaults(
+    model: &mut Value,
+    db: &crate::epc_products::ProductDatabase,
+    errors: &mut Vec<ValidationError>,
+    derived: &mut Vec<crate::DerivedDefault>,
+) {
+    if model["IsExistingBuilding"] == true {
+        return;
+    }
+    for pattern in [
+        &["HotWaterSource", "*", "HeatSource", "*"],
+        &["PreHeatedWaterSource", "*", "HeatSource", "*"],
+    ] {
+        let mut found = Vec::new();
+        collect(model, pattern, Vec::new(), &mut found);
+        for (segments, heater) in found {
+            let Some(heater) = heater
+                .as_object_mut()
+                .filter(|h| h.get("type") == Some(&json!("SolarThermalSystem")))
+            else {
+                continue;
+            };
+            let number = |f: &str| heater.get(f).and_then(Value::as_f64);
+            let (Some(area), Some(modules)) = (number("area_module"), number("modules")) else {
+                continue;
+            };
+            // An unpicked product has its own error.
+            let product = heater
+                .get("product_id")
+                .and_then(Value::as_u64)
+                .and_then(|id| db.products.get(&id));
+            let field =
+                |f: &str| product.and_then(|p| crate::builder::parse_finite(p.fields.get(f)?));
+            let path = json_pointer(&segments.iter().map(String::as_str).collect::<Vec<_>>());
+            let hlc = match product
+                .map(|p| p.fields.get("collector_type").map_or("", String::as_str))
+            {
+                None => None,
+                Some(collector) => match aperture_ratio(collector) {
+                    Some(ratio) => {
+                        let aperture = ratio * area;
+                        match (field("first_order_hlc"), field("second_order_hlc")) {
+                            (Some(first), Some(second)) => Some(
+                                first
+                                    + 40.0 * second
+                                    + (5.0 + aperture / 2.0) / (aperture * modules),
+                            ),
+                            _ => None,
+                        }
+                    }
+                    None if heater
+                        .get("solar_loop_piping_hlc")
+                        .is_some_and(|v| !v.is_null()) =>
+                    {
+                        None
+                    }
+                    None => {
+                        errors.push(error("E_EPC_REQUIRED_INPUT", format!("{path}/solar_loop_piping_hlc"), format!("'{}' (solar thermal): state its solar loop piping hlc. Vulcan has no aperture ratio for the product's collector type '{collector}'.", segments.last().map_or("", String::as_str))));
+                        None
+                    }
+                },
+            };
+            for (name, value) in [
+                ("collector_mass_flow_rate", Some(0.02 * area * modules)),
+                ("solar_loop_piping_hlc", hlc),
+            ] {
+                let Some(value) = value.filter(|_| heater.get(name).is_none_or(Value::is_null))
+                else {
+                    continue;
+                };
+                heater.insert(name.into(), json!(value));
+                derived.push(crate::DerivedDefault {
+                    path: path.clone(),
+                    field: name.into(),
+                    value: json!(value),
+                });
+            }
+        }
+    }
+}
+
+/// A solar collector's ratio of aperture to gross area, by its product's collector type
+/// (DESNZ-defined).
+fn aperture_ratio(collector_type: &str) -> Option<f64> {
+    match collector_type {
+        "Unglazed collector" => Some(1.0),
+        "Glazed collector" => Some(0.9),
+        "Evacuated tubular circular absorber" | "Evacuated tubular flat absorber" => Some(0.72),
+        _ => None,
+    }
+}
+
+/// DESNZ-defined values a blank system input takes, before anything reads them (the zone
+/// convective fractions, the heater positions). HEMIE applies the existing-building defaults of
+/// every system with a HEMIE form itself; a new build takes them here, and states the inputs that
+/// have none. Each applied value is reported for the editor to show on its field.
+pub(crate) fn apply_input_defaults(
+    model: &mut Value,
+    errors: &mut Vec<ValidationError>,
+    derived: &mut Vec<crate::DerivedDefault>,
+) {
+    let existing = model["IsExistingBuilding"] == true;
+    // The heaters whose position is the default, so a clash says so.
+    let mut defaulted_heaters = Vec::new();
+    for (pattern, kind, field, default) in STATED_OR_DEFAULTED {
+        let mut found = Vec::new();
+        collect(model, pattern, Vec::new(), &mut found);
+        for (segments, system) in found {
+            // A mixer shower's product gives its flow rate.
+            let Some(system) = system.as_object_mut().filter(|s| {
+                (kind.is_empty() || s.get("type") == Some(&json!(kind)))
+                    && !(kind == "MixerShower" && s.contains_key("product_id"))
+            }) else {
+                continue;
+            };
+            if system.get(field).is_some_and(|v| !v.is_null()) {
+                continue;
+            }
+            let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+            let path = json_pointer(&segments);
+            let name = segments[..segments.len() - usize::from(kind.is_empty())]
+                .last()
+                .copied()
+                .unwrap_or_default();
+            let words = field.replace('_', " ");
+            let applied = match default {
+                Some(value) => Some(json!(value)),
+                None if existing => None,
+                None => new_build_default(kind, field),
+            };
+            match (existing, applied) {
+                // The editor shows it as the field's default.
+                (_, Some(value)) => {
+                    system.insert(field.into(), value.clone());
+                    if field == "heater_position" {
+                        defaulted_heaters.push(path.clone());
+                    }
+                    derived.push(crate::DerivedDefault {
+                        path: path.clone(),
+                        field: field.into(),
+                        value,
+                    });
+                }
+                (true, None) => {}
+                (false, None) => {
+                    // A blank value, so the schema adds no second error for it.
+                    system.remove(field);
+                    errors.push(error("E_EPC_REQUIRED_INPUT", format!("{path}/{field}"), format!("'{name}' ({}) needs its {words}. A new build states it: there is no default.", match kind { "" => "buffer tank", "StorageTank" => "storage tank", "SmartHotWaterTank" => "smart hot water tank", "HeatPump_HWOnly" => "hot water heat pump", _ => kind })));
+                }
+            }
+        }
+    }
+    check_heater_positions(model, existing, &defaulted_heaters, errors);
+}
+
+/// method-note: epc-ground-junction-psi. A new build's ground floor with no wall-floor junction
+/// psi takes it from the model's own thermal bridges. HEM's `psi_wall_floor_junc` is the linear
+/// thermal transmittance of the junction between the floor and its walls: SAP Table K1's ground
+/// floor junction E5 or E19, or E22 for a basement floor. HEMIE takes that junction's Table K1
+/// value for an existing building, and the FHS notional dwelling states 0.16 for both the floor's
+/// psi and its E5. The engine uses it only for the monthly swing of the ground temperature (BS EN
+/// ISO 13370 eq. C.4 less its steady part, eq. F.2, in `building_element.rs`): the steady loss of
+/// the junction stays in the thermal bridges, so it is not counted twice. The floor takes the mean
+/// of its zone's junctions of its kind, weighted by length; a typed psi wins. With no such
+/// junction the floor takes HEMIE's Table K1 value for its kind when its zone uses simplified
+/// thermal bridging (it has no junction rows): 0.32 for a slab or suspended floor, 0.22 for a
+/// basement floor. A detailed zone with no matching junction gets the one error.
+// ponytail: one psi per floor kind in a zone; match junctions to each floor's own perimeter if
+// pieces of one floor in a zone ever carry different junction details.
+pub(crate) fn derive_ground_junction_psi(
+    model: &mut Value,
+    errors: &mut Vec<ValidationError>,
+    derived: &mut Vec<crate::DerivedDefault>,
+) {
+    if model["IsExistingBuilding"] == true {
+        return;
+    }
+    let default_psi = |floor_type: &str| {
+        if floor_type.ends_with("_basement") {
+            0.22
+        } else {
+            0.32
+        }
+    };
+    let codes = |floor_type: &str| -> &'static [&'static str] {
+        if floor_type.ends_with("_basement") {
+            &["E22"]
+        } else {
+            &["E5", "E19"]
+        }
+    };
+    // Each linear thermal bridge's zone, junction, length and psi. A zone with simplified thermal
+    // bridging has a number, not bridges.
+    let bridges: Vec<(String, String, f64, f64)> = model["Zone"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, zone)| Some((name, zone["ThermalBridging"].as_object()?)))
+        .flat_map(|(zone, bridges)| bridges.values().map(move |bridge| (zone, bridge)))
+        .filter_map(|(zone, bridge)| {
+            Some((
+                zone.clone(),
+                bridge["junction_type"].as_str()?.to_string(),
+                bridge["length"].as_f64()?,
+                bridge["linear_thermal_transmittance"].as_f64()?,
+            ))
+        })
+        .collect();
+    let floors: Vec<(String, String, &'static [&'static str], f64)> = model["Zone"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(zone, value)| {
+            value["BuildingElement"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, e)| {
+                    e["type"] == "BuildingElementGround" && e.get("psi_wall_floor_junc").is_none()
+                })
+                // No floor type: the schema names it.
+                .filter_map(|(name, e)| {
+                    let floor_type = e["floor_type"].as_str()?;
+                    Some((
+                        zone.clone(),
+                        name.clone(),
+                        codes(floor_type),
+                        default_psi(floor_type),
+                    ))
+                })
+        })
+        .collect();
+    for (zone, name, kinds, default) in floors {
+        let (psi_length, length) = bridges
+            .iter()
+            .filter(|(in_zone, code, length, _)| {
+                *in_zone == zone && kinds.contains(&code.as_str()) && *length > 0.0
+            })
+            .fold((0.0, 0.0), |(sum, total), (_, _, length, psi)| {
+                (sum + length * psi, total + length)
+            });
+        let path = json_pointer(&[
+            "Zone",
+            &zone,
+            "BuildingElement",
+            &name,
+            "psi_wall_floor_junc",
+        ]);
+        let simplified = model["Zone"][&zone]["ThermalBridging"].is_number();
+        if length == 0.0 && !simplified {
+            // Its own code: the editor shows this message, not its generic "Enter the …".
+            errors.push(error(
+                "E_EPC_GROUND_JUNCTION_PSI",
+                path,
+                format!(
+                    "Ground floor '{name}' needs its wall-floor junction psi. Add the junction between the floor and its walls as a thermal bridge ({}), or enter the psi.",
+                    kinds.join(" or ")
+                ),
+            ));
+            continue;
+        }
+        // To 0.001 W/(m·K), so the form shows the value the run takes.
+        let value = if length > 0.0 {
+            json!((psi_length / length * 1000.0).round() / 1000.0)
+        } else {
+            json!(default)
+        };
+        model["Zone"][&zone]["BuildingElement"][&name]["psi_wall_floor_junc"] = value.clone();
+        derived.push(crate::DerivedDefault {
+            path: json_pointer(&["Ground Elements", &name]),
+            field: "psi_wall_floor_junc".into(),
+            value,
+        });
+    }
+}
+
+/// method-note: epc-combi-hot-water. A combi boiler's daily hot
 /// water usage is not an assessor input but the HEM:EPC usage profile's daily average, the EPC
 /// wrapper's own `hot_water_volume_daily_average` for its occupancy (from the bedrooms, and for one
 /// bedroom the floor area), in whole litres because the new-build input takes an integer. The FHS
@@ -808,6 +1649,90 @@ fn combi_daily_hot_water(bedrooms: u64, floor_area: f64) -> u64 {
     volume.round() as u64
 }
 
+/// A heat pump's unstated upper flow temperature limit (°C), by what it heats: its hot water
+/// coil 60 and its heating circuit 65, as DESNZ's own standardised heat pump system sets them
+/// (the FHS notional uses the same, and every DESNZ example input states 65 on a circuit). HEM
+/// needs it wherever a heat pump heats and has no default. If DESNZ answers differently, change
+/// or delete these; the host check then reports the field as required
+/// (`E_EPC_HEAT_PUMP_FLOW_LIMIT`).
+/// method-note: epc-hp-coil-flow-temp
+const HEAT_PUMP_FLOW_LIMIT_HOT_WATER: u64 = 60;
+const HEAT_PUMP_FLOW_LIMIT_SPACE_HEATING: u64 = 65;
+
+/// Fills `temp_flow_limit_upper` where a heat pump heats and none is stated: a cylinder coil, or
+/// a heating circuit's heat source (one, or each in a list). Assumption pending DESNZ (Vulcan's
+/// assumption registry lists it).
+fn default_heat_pump_flow_limits(
+    model: &mut Value,
+    heat_source_types: &BTreeMap<String, String>,
+    derive: &mut impl FnMut(String, &str, Value),
+) {
+    let heat_pump = |source: &Value| {
+        source["name"]
+            .as_str()
+            .and_then(|n| heat_source_types.get(n))
+            .is_some_and(|t| t == "HeatPump")
+    };
+    let mut fill = |source: &mut Value, path: String, limit: u64| {
+        if heat_pump(source)
+            && source
+                .get("temp_flow_limit_upper")
+                .is_none_or(Value::is_null)
+        {
+            source["temp_flow_limit_upper"] = json!(limit);
+            derive(path, "temp_flow_limit_upper", json!(limit));
+        }
+    };
+    for (name, source) in model
+        .get_mut("HotWaterSource")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+    {
+        for (heater_name, heater) in source
+            .get_mut("HeatSource")
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flatten()
+            .filter(|(_, heater)| heater["type"] == "HeatSourceWet")
+        {
+            let path = json_pointer(&["HotWaterSource", name, "HeatSource", heater_name]);
+            fill(heater, path, HEAT_PUMP_FLOW_LIMIT_HOT_WATER);
+        }
+    }
+    for (name, system) in model
+        .get_mut("SpaceHeatSystem")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+    {
+        match system.get_mut("HeatSource") {
+            Some(Value::Array(sources)) => {
+                for (index, source) in sources.iter_mut().enumerate() {
+                    let path =
+                        json_pointer(&["SpaceHeatSystem", name, "HeatSource", &index.to_string()]);
+                    fill(source, path, HEAT_PUMP_FLOW_LIMIT_SPACE_HEATING);
+                }
+            }
+            Some(source @ Value::Object(_)) => {
+                let path = json_pointer(&["SpaceHeatSystem", name, "HeatSource"]);
+                fill(source, path, HEAT_PUMP_FLOW_LIMIT_SPACE_HEATING);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A cylinder coil's unstated primary flow rate (L/min) and heat transfer rate (W/K).
+/// method-note: epc-coil-flow-rate
+const COIL_DEFAULTS: [(&str, f64); 2] = [
+    ("primary_flow_rate", 10.0),
+    ("heat_transfer_rate_W_per_K", 300.0),
+];
+/// An existing building's radiator circuit's unstated thermal mass (kWh/K).
+/// method-note: epc-circuit-thermal-mass
+const CIRCUIT_THERMAL_MASS: f64 = 0.055946206;
+
 /// DESNZ's defaults for HEM:EPC inputs, each applied only when the input is absent and
 /// reported; values the converter works out from the model are reported too.
 /// - Battery: location outside, age 5 years, grid charging possible, no grid export
@@ -815,9 +1740,10 @@ fn combi_daily_hot_water(bedrooms: u64, floor_area: f64) -> u64 {
 /// - Wet distribution: no variable flow, and then a design flow rate of 0.06 L/s
 ///   (DESNZ-defined), written as 3.6 because HEM reads `design_flow_rate` in L/min; the design
 ///   flow temperature by emitter type (the first emitter's when they differ) and temperature
-///   difference by heat source type (DESNZ-defined).
-/// - Hot water: a combi's daily usage from the occupancy; a heat pump coil's upper flow limit
-///   60 °C.
+///   difference by heat source type (DESNZ-defined); an existing building's radiator circuit's
+///   thermal mass 0.055946206 kWh/K.
+/// - Hot water: a combi's daily usage from the occupancy; a coil's primary flow rate 10 L/min and
+///   heat transfer rate 300 W/K; a heat pump coil's upper flow limit 60 °C.
 /// - Ventilation zone base height: 0 m for a house, bungalow or park home, or a dwelling whose
 ///   base storey is the ground floor (DESNZ-defined); any other built form must state it.
 /// - Window shading: a window with no drawn shading has none, derived from the drawing.
@@ -827,7 +1753,7 @@ pub(crate) fn apply_desnz_defaults(
     notices: &mut Vec<SchemaOmission>,
     derived: &mut Vec<crate::DerivedDefault>,
 ) {
-    let existing = model["IsExistingBuilding"] == true;
+    let hemie = crate::takes_hemie_form(ModelProfile::Epc, model["IsExistingBuilding"] == true);
     let mut derive = |path: String, field: &str, value: Value| {
         derived.push(crate::DerivedDefault {
             path,
@@ -835,7 +1761,12 @@ pub(crate) fn apply_desnz_defaults(
             value,
         })
     };
-    for (supply, value) in model["EnergySupply"].as_object_mut().into_iter().flatten() {
+    for (supply, value) in model
+        .get_mut("EnergySupply")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+    {
         // The battery states its supply's grid import limit for charging, a supply field. Not
         // stated, the target's own default applies (18.4 kW, DESNZ-defined; the schema default).
         if let Some(limit) = value
@@ -851,7 +1782,7 @@ pub(crate) fn apply_desnz_defaults(
         else {
             continue;
         };
-        let mut used = Vec::new();
+        // The battery form shows each as its field's default: no notice repeats them.
         for (field, default) in [
             ("battery_location", json!("outside")),
             ("battery_age", json!(5)),
@@ -859,12 +1790,13 @@ pub(crate) fn apply_desnz_defaults(
             ("grid_exporting_possible", json!(false)),
         ] {
             if !battery.contains_key(field) {
-                used.push(format!("{field} {default}"));
-                battery.insert(field.into(), default);
+                battery.insert(field.into(), default.clone());
+                derive(
+                    json_pointer(&["EnergySupply", supply, "ElectricBattery"]),
+                    field,
+                    default,
+                );
             }
-        }
-        if !used.is_empty() {
-            notices.push(notice(&json_pointer(&["EnergySupply", supply, "ElectricBattery"]), format!("The battery on '{supply}' does not state {}, so it uses the defaults. State them on the battery to change them.", used.join(", ").replace('_', " "))));
         }
     }
     let heat_source_types: BTreeMap<String, String> = model["HeatSourceWet"]
@@ -873,8 +1805,9 @@ pub(crate) fn apply_desnz_defaults(
         .flatten()
         .filter_map(|(name, source)| Some((name.clone(), source["type"].as_str()?.to_string())))
         .collect();
-    for (name, system) in model["SpaceHeatSystem"]
-        .as_object_mut()
+    for (name, system) in model
+        .get_mut("SpaceHeatSystem")
+        .and_then(Value::as_object_mut)
         .into_iter()
         .flatten()
     {
@@ -884,14 +1817,22 @@ pub(crate) fn apply_desnz_defaults(
         else {
             continue;
         };
-        let mut used = Vec::new();
+        // The system form shows each as its field's default: no notice repeats them.
         if !system.contains_key("variable_flow") {
             system.insert("variable_flow".into(), json!(false));
-            used.push("variable_flow false".to_string());
+            derive(
+                json_pointer(&["SpaceHeatSystem", name]),
+                "variable_flow",
+                json!(false),
+            );
         }
         if system["variable_flow"] == false && !system.contains_key("design_flow_rate") {
             system.insert("design_flow_rate".into(), json!(3.6));
-            used.push("design_flow_rate 3.6 (L/min)".to_string());
+            derive(
+                json_pointer(&["SpaceHeatSystem", name]),
+                "design_flow_rate",
+                json!(3.6),
+            );
         }
         // DESNZ-defined: the design temperature difference by heat source type, when every heat
         // source agrees (otherwise the system states it), and the design flow temperature by
@@ -903,7 +1844,7 @@ pub(crate) fn apply_desnz_defaults(
                 .all(|v| *v == Some(first))
                 .then(|| first.to_string())
         };
-        // Assumption pending DESNZ (Vulcan's assumption registry lists it): with emitters of
+        // method-note: epc-mixed-emitters-flow-temp. With emitters of
         // different types, the first emitter's type sets the design flow temperature, as HEMIE's
         // `_serialize_design_flow_temp` does. If DESNZ gives a rule for a mix, apply it here.
         let types: Vec<Option<&str>> = system
@@ -962,7 +1903,7 @@ pub(crate) fn apply_desnz_defaults(
         // naming the system, before the run fails on it.
         let path = json_pointer(&["SpaceHeatSystem", name]);
         let mut need = |field: &str, why: String| {
-            errors.push(error("E_EPC_REQUIRED_INPUT", format!("{path}/{field}"), format!("Wet distribution '{name}': state its {} on the system. There is no default {why}.", field.replace('_', " "))));
+            errors.push(error("E_EPC_REQUIRED_INPUT", format!("{path}/{field}"), format!("Space heating '{name}': state its {} on the system. There is no default {why}.", field.replace('_', " "))));
         };
         if !system.contains_key("design_flow_temp") {
             need(
@@ -989,54 +1930,13 @@ pub(crate) fn apply_desnz_defaults(
             .into_iter()
             .flatten()
             .any(|e| e["wet_emitter_type"] == "radiator");
-        // HEMIE requires the circuit's thermal mass with radiators, and HEM adds it to each
-        // radiator's own (from its product), so it is only the mass not in the radiators.
-        if existing && radiators && system.get("thermal_mass").is_none_or(Value::is_null) {
-            need(
-                "thermal_mass",
-                "for the radiators of an existing building. HEM adds it to the radiators' own thermal mass, which their products give, so enter only the mass not in the radiators".into(),
-            );
-        }
-        if !used.is_empty() {
-            notices.push(notice(&path, format!("Wet distribution '{name}' does not state {}, so it uses the defaults. State them on the system to change them.", used.join(", ").replace('_', " "))));
-        }
-    }
-    // DESNZ-defined values an existing building takes when they are not stated, and a new build
-    // must state (DESNZ: a new build gives full information). HEMIE applies the existing-building
-    // defaults of every system with a HEMIE form itself; these are the ones it does not.
-    for (pattern, kind, field, default) in STATED_OR_DEFAULTED {
-        let mut found = Vec::new();
-        collect(model, pattern, Vec::new(), &mut found);
-        for (segments, system) in found {
-            // A mixer shower's product gives its flow rate.
-            let Some(system) = system.as_object_mut().filter(|s| {
-                (kind.is_empty() || s.get("type") == Some(&json!(kind)))
-                    && !(kind == "MixerShower" && s.contains_key("product_id"))
-            }) else {
-                continue;
-            };
-            if system.get(field).is_some_and(|v| !v.is_null()) {
-                continue;
-            }
-            let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
-            let path = json_pointer(&segments);
-            let name = segments[..segments.len() - usize::from(kind.is_empty())]
-                .last()
-                .copied()
-                .unwrap_or_default();
-            let words = field.replace('_', " ");
-            match (existing, default) {
-                // The field shows the default (`systemFieldDefaults` in the editor).
-                (true, Some(value)) => {
-                    system.insert(field.into(), json!(value));
-                }
-                (true, None) => {}
-                (false, _) => {
-                    // A blank value, so the schema adds no second error for it.
-                    system.remove(field);
-                    errors.push(error("E_EPC_REQUIRED_INPUT", format!("{path}/{field}"), format!("'{name}' ({}) needs its {words}. A new build states it: there is no default.", match kind { "" => "buffer tank", "StorageTank" => "storage tank", "SmartHotWaterTank" => "smart hot water tank", "HeatPump_HWOnly" => "hot water heat pump", _ => kind })));
-                }
-            }
+        // Assumption pending DESNZ (Vulcan's assumption registry lists it): HEMIE requires the
+        // circuit's thermal mass with radiators and gives no value; an unstated one takes the
+        // 0.055946206 kWh/K DESNZ's own existing-building example inputs use. HEM adds it to each
+        // radiator's own (from its product). If DESNZ answers differently, change or delete this.
+        if hemie && radiators && system.get("thermal_mass").is_none_or(Value::is_null) {
+            system.insert("thermal_mass".into(), json!(CIRCUIT_THERMAL_MASS));
+            derive(path.clone(), "thermal_mass", json!(CIRCUIT_THERMAL_MASS));
         }
     }
     // DESNZ-defined: an unstated design outdoor air flow rate is the greater of 13 l/s plus
@@ -1052,8 +1952,9 @@ pub(crate) fn apply_desnz_defaults(
     let by_rooms = model["NumberOfBedrooms"]
         .as_u64()
         .map(|b| 13.0 + 6.0 * b as f64);
-    for (name, system) in model["InfiltrationVentilation"]["MechanicalVentilation"]
-        .as_object_mut()
+    for (name, system) in model
+        .pointer_mut("/InfiltrationVentilation/MechanicalVentilation")
+        .and_then(Value::as_object_mut)
         .into_iter()
         .flatten()
     {
@@ -1073,7 +1974,7 @@ pub(crate) fn apply_desnz_defaults(
             None => errors.push(error("E_EPC_REQUIRED_INPUT", path, format!("'{name}' does not state its design outdoor air flow rate, and the model states no number of bedrooms to estimate it from. State the flow rate on the system, or the number of bedrooms in Global Settings > Rooms and services."))),
         }
     }
-    // Assumption pending DESNZ (Vulcan's assumption registry lists it): the EPC wrapper's
+    // method-note: epc-studio-one-bedroom. The EPC wrapper's
     // occupancy is defined from one bedroom up, and its one-bedroom occupancy follows the floor
     // area, so a dwelling with no bedroom (a studio) is sent as one bedroom. The design outdoor air
     // flow estimate above keeps the stated count. If DESNZ answers differently, change or delete
@@ -1084,8 +1985,9 @@ pub(crate) fn apply_desnz_defaults(
     }
     if let Some(bedrooms) = model["NumberOfBedrooms"].as_u64() {
         let usage = combi_daily_hot_water(bedrooms, area);
-        for (name, source) in model["HotWaterSource"]
-            .as_object_mut()
+        for (name, source) in model
+            .get_mut("HotWaterSource")
+            .and_then(Value::as_object_mut)
             .into_iter()
             .flatten()
         {
@@ -1101,13 +2003,9 @@ pub(crate) fn apply_desnz_defaults(
             }
         }
     }
-    // Assumption pending DESNZ (Vulcan's assumption registry lists it): a heat pump's hot water
-    // coil with no upper flow temperature limit takes 60 °C (DESNZ-defined for a standardised heat
-    // pump cylinder; the FHS notional uses the same). HEM needs it for a heat pump and has no
-    // default. If DESNZ answers differently, change or delete this; the run then reports
-    // the field as required again (`E_EPC_HEAT_PUMP_FLOW_LIMIT`).
-    for (name, source) in model["HotWaterSource"]
-        .as_object_mut()
+    for (name, source) in model
+        .get_mut("HotWaterSource")
+        .and_then(Value::as_object_mut)
         .into_iter()
         .flatten()
     {
@@ -1117,29 +2015,31 @@ pub(crate) fn apply_desnz_defaults(
             .into_iter()
             .flatten()
         {
-            let heat_pump = heater["name"]
-                .as_str()
-                .and_then(|n| heat_source_types.get(n))
-                .is_some_and(|t| t == "HeatPump");
-            if heater["type"] == "HeatSourceWet"
-                && heat_pump
-                && heater
-                    .get("temp_flow_limit_upper")
-                    .is_none_or(Value::is_null)
-            {
-                heater["temp_flow_limit_upper"] = json!(60);
-                derive(
-                    json_pointer(&["HotWaterSource", name, "HeatSource", heater_name]),
-                    "temp_flow_limit_upper",
-                    json!(60),
-                );
+            // Assumption pending DESNZ (Vulcan's assumption registry lists it): a coil with no
+            // primary flow rate or heat transfer rate takes 10 L/min and 300 W/K, the values
+            // DESNZ's own example inputs use. If DESNZ answers differently, change or delete this.
+            if heater["type"] == "HeatSourceWet" {
+                let path = json_pointer(&["HotWaterSource", name, "HeatSource", heater_name]);
+                for (field, value) in COIL_DEFAULTS {
+                    if heater.get(field).is_none_or(Value::is_null) {
+                        heater[field] = json!(value);
+                        derive(path.clone(), field, json!(value));
+                    }
+                }
             }
         }
     }
+    default_heat_pump_flow_limits(model, &heat_source_types, &mut derive);
     // A window with no drawn shading has none; the window shows "None" for its attached shading.
-    for (_, zone_value) in model["Zone"].as_object_mut().into_iter().flatten() {
-        for element in zone_value["BuildingElement"]
-            .as_object_mut()
+    for (_, zone_value) in model
+        .get_mut("Zone")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+    {
+        for element in zone_value
+            .get_mut("BuildingElement")
+            .and_then(Value::as_object_mut)
             .into_iter()
             .flat_map(|elements| elements.values_mut())
         {
@@ -1163,11 +2063,11 @@ pub(crate) fn apply_desnz_defaults(
             let stated = |field: &str| source.get(field).is_some_and(|v| !v.is_null());
             if source["type"] != "HIU"
                 || stated("building_level_distribution_losses")
-                || existing && stated("performance_category")
+                || hemie && stated("performance_category")
             {
                 continue;
             }
-            let alternative = if existing {
+            let alternative = if hemie {
                 ", or its heat network performance category"
             } else {
                 ""
@@ -1177,9 +2077,8 @@ pub(crate) fn apply_desnz_defaults(
     }
     // DESNZ-defined: an existing building may give its base storey instead, and
     // HEMIE estimates the base height from it.
-    let new_build = model.get("IsExistingBuilding") != Some(&Value::Bool(true));
     let storey = crate::hemie::base_storey(model);
-    let base_storey = (!new_build).then_some(storey).flatten();
+    let base_storey = hemie.then_some(storey).flatten();
     if let Some(ventilation) = model
         .get_mut("InfiltrationVentilation")
         .and_then(Value::as_object_mut)
@@ -1215,14 +2114,16 @@ pub(crate) fn apply_desnz_defaults(
         // Absent: the builder removed the template's value (`desnz_default_rows`). HEMIE
         // applies its own default on an existing building.
         // The field shows "No (default)".
-        if new_build && ventilation.get("noise_nuisance").is_none_or(Value::is_null) {
+        if !hemie && ventilation.get("noise_nuisance").is_none_or(Value::is_null) {
             ventilation.insert("noise_nuisance".into(), json!(false));
         }
     }
 }
 
-/// Each building element states every field its schema definition requires, named in one
-/// error per element: there is no template value. The definition is the target schema's own
+/// Each building element states every field its schema definition requires: one error per
+/// missing field, on the field's own path, so the editor names it as its form labels it and marks
+/// it (`buildErrorDisplay.ts`); an unmet alternative (U-value or resistance) is one error on the
+/// element. There is no template value. The definition is the target schema's own
 /// for the element's `type` (and `floor_type`, for ground floors).
 pub(crate) fn check_element_fields(
     model: &Value,
@@ -1258,19 +2159,33 @@ pub(crate) fn check_element_fields(
             let Some(def) = def else {
                 continue;
             };
-            let mut missing: Vec<String> = def["required"]
+            let missing: Vec<String> = def["required"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
                 .filter(|field| !element.contains_key(*field))
-                // A field another check already named has its own error.
+                // The floor calculation works out a ground floor's U-value (`ground_u_value.rs`).
+                // When it cannot, the cause has its own error: no construction resistance (this
+                // check), no area (E055), or inputs the calculation lacks (E068, E072).
                 .filter(|field| {
-                    let path = json_pointer(&["Zone", zone, "BuildingElement", name, field]);
-                    !errors.iter().any(|e| e.path == path)
+                    !(*field == "u_value"
+                        && element.get("type").and_then(Value::as_str)
+                            == Some("BuildingElementGround"))
                 })
-                .map(str::to_string)
+                .map(|field| json_pointer(&["Zone", zone, "BuildingElement", name, field]))
+                // A field another check already named has its own error.
+                .filter(|path| !errors.iter().any(|e| e.path == *path))
                 .collect();
+            for path in missing {
+                let field = path.rsplit('/').next().unwrap_or_default();
+                let words = field_words(&[field]);
+                errors.push(error(
+                    "E_EPC_REQUIRED_INPUT",
+                    path,
+                    format!("Element '{name}' needs its {words}. HEM:EPC has no default for it."),
+                ));
+            }
             // Alternatives (`oneOf`/`anyOf` of `required` lists), at the top or in `allOf`.
             let parts = std::iter::once(def).chain(def["allOf"].as_array().into_iter().flatten());
             for part in parts {
@@ -1287,36 +2202,69 @@ pub(crate) fn check_element_fields(
                             .iter()
                             .any(|g| g.iter().all(|f| element.contains_key(*f)))
                     {
-                        missing.push(format!(
-                            "one of {}",
-                            groups
-                                .iter()
-                                .map(|g| g.join(" + "))
-                                .collect::<Vec<_>>()
-                                .join(" or ")
-                        ));
+                        let mut alternatives: Vec<String> = groups
+                            .iter()
+                            .map(|g| match field_words(g).as_str() {
+                                "u value" => "a U-value".to_string(),
+                                "thermal resistance construction" => {
+                                    "a thermal resistance".to_string()
+                                }
+                                _ => format!(
+                                    "its {}",
+                                    and_list(
+                                        &g.iter().map(|f| field_words(&[f])).collect::<Vec<_>>()
+                                    )
+                                ),
+                            })
+                            .collect();
+                        // The U-value first, as the editor words it.
+                        alternatives.sort_by_key(|a| a != "a U-value");
+                        let element_path = json_pointer(&["Zone", zone, "BuildingElement", name]);
+                        let message = format!(
+                            "Element '{name}' needs {}. HEM:EPC has no default for it.",
+                            alternatives.join(" or ")
+                        );
+                        // The U-value-or-resistance error sits where the schema's own does and
+                        // names the two, so the editor words both alike (`buildErrorDisplay.ts`).
+                        errors.push(if crate::finalization::u_value_or_resistance(&part[key]) {
+                            ValidationError {
+                                alternatives: vec![
+                                    "u_value".into(),
+                                    "thermal_resistance_construction".into(),
+                                ],
+                                ..error(
+                                    "E_EPC_REQUIRED_INPUT",
+                                    element_path + crate::finalization::U_VALUE_OR_RESISTANCE_FIELD,
+                                    message,
+                                )
+                            }
+                        } else {
+                            error("E_EPC_REQUIRED_INPUT", element_path, message)
+                        });
                     }
                 }
-            }
-            if !missing.is_empty() {
-                let kind = element
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                errors.push(error(
-                    "E_EPC_REQUIRED_INPUT",
-                    json_pointer(&["Zone", zone, "BuildingElement", name]),
-                    format!(
-                        "Element '{name}' ({kind}) needs {}. HEM:EPC has no default for them.",
-                        field_words(&missing)
-                    ),
-                ));
             }
         }
     }
 }
 
 /// Schema field names as words for a message: "internal diameter (mm)".
+/// Items as a sentence lists them: "a", "a and b", "a, b and c".
+fn and_list<S: AsRef<str>>(items: &[S]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.as_ref().to_owned(),
+        [rest @ .., last] => format!(
+            "{} and {}",
+            rest.iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<_>>()
+                .join(", "),
+            last.as_ref()
+        ),
+    }
+}
+
 fn field_words<S: AsRef<str>>(fields: &[S]) -> String {
     fields
         .iter()
@@ -1325,20 +2273,178 @@ fn field_words<S: AsRef<str>>(fields: &[S]) -> String {
         .join(", ")
 }
 
-/// Each drawn primary pipe states every field the target schema's pipe definition requires,
-/// named in one error per pipe (the builder names its Water Pipework row): the EPC template
-/// has no pipe values.
+/// Fills the primary pipe fields the pipe does not state with their DESNZ-defined values (both
+/// HEM:EPC pathways, and FHS: `merge_water_pipework`): internal location, 22 mm external and 20 mm internal diameter, insulation of 0.04 W/m·K conductivity and 0 mm thickness
+/// (uninsulated; an insulated pipe states 20 mm), not reflective, water. A pipe that states one
+/// diameter takes the other 2 mm apart from it (Vulcan's, as the default pair). Returns the fields
+/// filled.
+pub(crate) fn fill_primary_pipe(pipe: &mut Map<String, Value>) -> Vec<&'static str> {
+    let stated = |pipe: &Map<String, Value>, field: &str| pipe.get(field).and_then(Value::as_f64);
+    let (external, internal) = match (
+        stated(pipe, "external_diameter_mm"),
+        stated(pipe, "internal_diameter_mm"),
+    ) {
+        (Some(e), Some(i)) => (e, i),
+        (Some(e), None) => (e, e - 2.0),
+        (None, Some(i)) => (i + 2.0, i),
+        (None, None) => (22.0, 20.0),
+    };
+    let mut filled = Vec::new();
+    for (field, value) in [
+        ("location", json!("internal")),
+        ("external_diameter_mm", json!(external)),
+        ("internal_diameter_mm", json!(internal)),
+        ("insulation_thermal_conductivity", json!(0.04)),
+        ("insulation_thickness_mm", json!(0)),
+        ("surface_reflectivity", json!(false)),
+        ("pipe_contents", json!("water")),
+    ] {
+        if pipe.get(field).is_none_or(Value::is_null) {
+            pipe.insert(field.into(), value);
+            filled.push(field);
+        }
+    }
+    filled
+}
+
+/// method-note: epc-primary-pipe. A cylinder heated by a separate (wet) heat source has primary
+/// pipework (DESNZ-defined). With
+/// none stated or drawn, it takes one pipe of the default values ([`fill_primary_pipe`]) whose
+/// length is the horizontal run plus the storey height of each storey between the heat source
+/// and the cylinder (DESNZ-defined). Both are taken from where their Systems rows are drawn: the
+/// horizontal run is the plan distance along x plus along y, and the storeys are those between
+/// their floors. Where either is not drawn, the run is half the dwelling's width (`width`, the EPC
+/// wrapper's building width; with no floor drawn the Orchestrator's 1 m) with no storeys between,
+/// and the notice names the row to place. One row for both, or a run of HEM's 0.05 m minimum or
+/// less, is one unit: no pipe.
+///
+/// The one owner of whether a cylinder has primary pipework: overheating reads the converted
+/// model's `primary_pipework`, not the CSV. The editor's auto-pipe (`planPrimaryPipeworkByPair`,
+/// geometry-editor `lib/mvhrDuctwork.ts`) is not a second copy of this rule: it draws Water
+/// Pipework rows, which are stated pipework with their own lengths, so this rule never runs for them.
+pub(crate) fn derive_primary_pipework(
+    model: &mut Value,
+    csv: &Rows,
+    width: Option<f64>,
+    notices: &mut Vec<SchemaOmission>,
+) {
+    for (name, source) in model
+        .get_mut("HotWaterSource")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+    {
+        if !matches!(
+            source["type"].as_str(),
+            Some("StorageTank" | "SmartHotWaterTank")
+        ) || source.get("primary_pipework").is_some_and(|p| !p.is_null())
+        {
+            continue;
+        }
+        let Some(heater) = source["HeatSource"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .find(|(_, h)| h["type"] == "HeatSourceWet")
+            .map(|(key, h)| h["name"].as_str().unwrap_or(key).to_string())
+        else {
+            continue;
+        };
+        let (tank_row, tank) = crate::hemie::system_position(csv, "HotWaterSource", name);
+        let (heater_row, heat_source) =
+            crate::hemie::system_position(csv, "HeatSourceWet", &heater);
+        if tank_row.is_some() && tank_row == heater_row {
+            continue;
+        }
+        let path = json_pointer(&["HotWaterSource", name, "primary_pipework"]);
+        let (length, how) = match (tank, heat_source) {
+            (Some((a, la)), Some((b, lb))) => {
+                let mut run = (a[0] - b[0]).abs() + (a[1] - b[1]).abs();
+                for level in la.min(lb)..la.max(lb) {
+                    match crate::hemie::storey_height(csv, level) {
+                        Some(h) => run += h,
+                        None => notices.push(notice(&path, format!("Floor {level} has no wall with a height, so the primary pipework of cylinder '{name}' counts no height for it. Draw the floor's walls."))),
+                    }
+                }
+                let storeys = match (la - lb).abs() {
+                    0 => "on the same floor".to_string(),
+                    1 => "one floor apart".to_string(),
+                    n => format!("{n} floors apart"),
+                };
+                (
+                    run,
+                    format!("the drawn distance from '{heater}' to the cylinder, {storeys}"),
+                )
+            }
+            _ => {
+                let missing: Vec<String> = [
+                    (tank_row, tank, name.as_str()),
+                    (heater_row, heat_source, heater.as_str()),
+                ]
+                .into_iter()
+                .filter(|(_, at, _)| at.is_none())
+                .map(|(row, _, entry)| format!("'{}'", row.unwrap_or(entry)))
+                .collect();
+                // With no floor drawn the run keeps the Orchestrator's 1 m building width, as its
+                // own hot water pipework does (`hemie::hidden_dwelling_inputs` says so).
+                (
+                    width.unwrap_or(1.0) / 2.0,
+                    format!("half the dwelling's width on one storey, because {} is not placed on the plan (or is still where it was added): drag it to its place on its floor to measure the run", missing.join(" and ")),
+                )
+            }
+        };
+        let length = (length * 100.0).round() / 100.0;
+        if length <= 0.05 {
+            continue;
+        }
+        let mut pipe = Map::new();
+        pipe.insert("length".into(), json!(length));
+        fill_primary_pipe(&mut pipe);
+        source["primary_pipework"] = json!([pipe]);
+        notices.push(notice(&path, format!("Cylinder '{name}' is heated by '{heater}' and no primary pipework is drawn, so it takes the default pipe: {length} m long ({how}), internal, 22 mm external and 20 mm internal diameter, uninsulated, carrying water. Draw the primary pipework as Water Pipework to state its real run, size and insulation.")));
+    }
+}
+
+/// Each primary pipe takes the default for each pipe field it does not state, reported, and
+/// must state every other field the target schema's pipe definition requires (its length),
+/// named in one error per pipe (the builder names its Water Pipework row).
 pub(crate) fn check_primary_pipework(
-    model: &Value,
+    model: &mut Value,
     schema: &Value,
     errors: &mut Vec<ValidationError>,
+    notices: &mut Vec<SchemaOmission>,
 ) {
-    let required: Vec<&str> = schema["$defs"]
+    for (cylinder, source) in model
+        .get_mut("HotWaterSource")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+    {
+        for (i, pipe) in source
+            .get_mut("primary_pipework")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let Some(pipe) = pipe.as_object_mut() else {
+                continue;
+            };
+            let filled = fill_primary_pipe(pipe);
+            if !filled.is_empty() {
+                notices.push(notice(&json_pointer(&["HotWaterSource", cylinder, "primary_pipework", &i.to_string()]), format!("This primary pipe of cylinder '{cylinder}' does not state its {}, so it uses the defaults{}. State them on the pipe to change them.", field_words(&filled), if filled.contains(&"insulation_thickness_mm") { " (uninsulated: an insulated pipe states 20 mm)" } else { "" })));
+            }
+        }
+    }
+    let pipe_def = schema["$defs"]
         .as_object()
         .into_iter()
         .flatten()
         .find(|(name, _)| name.ends_with("input_output__input__WaterPipework"))
-        .and_then(|(_, def)| def["required"].as_array())
+        .map(|(_, def)| def);
+    let properties = pipe_def.map_or(&Value::Null, |def| &def["properties"]);
+    let required: Vec<&str> = pipe_def
+        .and_then(|def| def["required"].as_array())
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
@@ -1350,16 +2456,22 @@ pub(crate) fn check_primary_pipework(
             .flatten()
             .enumerate()
         {
-            let missing: Vec<&str> = required
+            // Each named by its schema title ("length"), as a sentence reads it.
+            let missing: Vec<String> = required
                 .iter()
-                .copied()
-                .filter(|field| pipe.get(*field).is_none_or(Value::is_null))
+                .filter(|field| pipe.get(**field).is_none_or(Value::is_null))
+                .map(|field| {
+                    properties[*field]["title"]
+                        .as_str()
+                        .map_or_else(|| field_words(&[field]), str::to_lowercase)
+                })
                 .collect();
             if !missing.is_empty() {
+                let it = if missing.len() == 1 { "it" } else { "them" };
                 errors.push(error(
                     "E_EPC_REQUIRED_INPUT",
                     json_pointer(&["HotWaterSource", cylinder, "primary_pipework", &i.to_string()]),
-                    format!("This primary pipe of cylinder '{cylinder}' needs {}. HEM:EPC has no default for them.", field_words(&missing)),
+                    format!("This primary pipe of cylinder '{cylinder}' needs its {}. HEM:EPC has no default for {it}.", and_list(&missing)),
                 ));
             }
         }
@@ -1377,6 +2489,8 @@ const AIR_COOLING: &[Need] = &[
     ("source_type", "sourceType", "OutsideAir"),
     ("sink_type", "sinkType", "Air"),
 ];
+/// Warm air from a heat pump: an air-to-air one (HEM Core `heat_pump` raises for any other).
+const WARM_AIR: &[Need] = &[("type", "", "HeatPump"), ("sink_type", "sinkType", "Air")];
 const FAN_COIL_COOLING: &[Need] = &[
     ("type", "", "HeatPump"),
     ("source_type", "sourceType", "OutsideAir"),
@@ -1402,12 +2516,14 @@ const SYSTEM_REFERENCES: [SystemReference; 7] = [
         "/HeatSourceWarmAir",
         &[],
     ),
+    // Only what the heat source must be: a link to none is the builder's
+    // (`report_unresolved_space_heat_links`).
     (
         "SpaceHeatSystem",
         Some("WarmAir"),
         "/HeatSource/name",
         "/HeatSourceWet",
-        &[],
+        WARM_AIR,
     ),
     (
         "SpaceHeatSystem",
@@ -1452,12 +2568,18 @@ const SYSTEM_REFERENCES: [SystemReference; 7] = [
 /// or a second diverter on one supply, is an error naming it.
 pub(crate) fn map_pv_diverter(model: &mut Value, errors: &mut Vec<ValidationError>) {
     let mut diverters: Vec<(String, String, String)> = Vec::new();
-    for (cylinder, source) in model["HotWaterSource"]
-        .as_object_mut()
+    for (cylinder, source) in model
+        .get_mut("HotWaterSource")
+        .and_then(Value::as_object_mut)
         .into_iter()
         .flatten()
     {
-        for (name, heat_source) in source["HeatSource"].as_object_mut().into_iter().flatten() {
+        for (name, heat_source) in source
+            .get_mut("HeatSource")
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flatten()
+        {
             let Some(heat_source) = heat_source.as_object_mut() else {
                 continue;
             };
@@ -1503,14 +2625,11 @@ pub(crate) fn check_system_catalogue(
             }
             let path = json_pointer(&["Zone", zone, "BuildingElement", name]);
             let named = element["ZoneUnconditioned"].as_str().unwrap_or_default();
-            if model["IsExistingBuilding"] == true {
-                // HEMIE Geometry has no element next to an unconditioned zone.
-                errors.push(error(
-                    "E_EPC_UNSUPPORTED_SYSTEM",
-                    path,
-                    format!("Element '{name}' ({kind}) is next to an unconditioned zone, which an existing building's EPC input cannot state. Draw it as BuildingElementAdjacentUnconditionedSpace_Simple with the unheated space's thermal resistance."),
-                ));
-            } else if model["ZoneUnconditioned"].get(named).is_none() {
+            // An existing building's is refused (`unsupported::check`).
+            if crate::takes_hemie_form(ModelProfile::Epc, model["IsExistingBuilding"] == true) {
+                continue;
+            }
+            if model["ZoneUnconditioned"].get(named).is_none() {
                 errors.push(error(
                     "E_EPC_SYSTEM_REFERENCE",
                     format!("{path}/ZoneUnconditioned"),
@@ -1519,48 +2638,9 @@ pub(crate) fn check_system_catalogue(
             }
         }
     }
-    // ponytail: a defect of the pinned Orchestrator 0.13.2a0, which passes
-    // coeff_ventilation_unconditioned_zone to the wrapper even when unset; drop on a re-pin
-    // that fixes it.
-    for (name, _) in model["ZoneUnconditioned"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(_, zone)| zone["method"] == "Direct")
-    {
-        errors.push(error(
-            "E_EPC_UNSUPPORTED_SYSTEM",
-            json_pointer(&["ZoneUnconditioned", name, "method"]),
-            format!("Unconditioned zone '{name}' uses method Direct, which this HEM:EPC target rejects. Use method Calculated and state the zone's envelope in building_element."),
-        ));
-    }
-    // ponytail: defects of the pinned Orchestrator 0.13.2a0, which stop the run inside it; drop
-    // each on a re-pin that fixes it. It has no product substitution for a back boiler, and a
-    // heat pump product with no heating circulation pump power (the air-to-air one) reaches HEM
-    // Core as null, which Core rejects; the assessor cannot state the value.
-    for (name, source) in model["HeatSourceWet"].as_object().into_iter().flatten() {
-        let product = source["product_id"]
-            .as_u64()
-            .and_then(|id| db.products.get(&id));
-        let message = match source["type"].as_str() {
-            Some("BackBoiler") => {
-                format!("Back boiler '{name}': this HEM:EPC target cannot run a back boiler, and there is no other way to enter one. Until a later HEM:EPC target supports it, remove it to run the model.")
-            }
-            Some("HeatPump")
-                if product
-                    .and_then(|p| p.fields.get("powerHeatingCirculationPump"))
-                    .is_some_and(|v| v.is_empty() || v == "NULL") =>
-            {
-                format!("Heat pump '{name}': this HEM:EPC target cannot run its product, an air-to-air heat pump that gives no heating circulation pump power, and there is no other way to enter one. Until a later HEM:EPC target supports it, remove it to run the model.")
-            }
-            _ => continue,
-        };
-        errors.push(error(
-            "E_EPC_UNSUPPORTED_SYSTEM",
-            json_pointer(&["HeatSourceWet", name]),
-            message,
-        ));
-    }
+    // method-note: epc-unsupported-heating
+    // The choices this target cannot run, with their reasons: one owner, which the editor reads too.
+    crate::unsupported::check(model, db, errors);
     // A room heater whose product gives auxiliary power fields (even 0) states the supply for
     // them: the wrapper rejects one without (`validate_power_aux_needs_supply`). A back
     // boiler's integrated room heater takes the back boiler's product.
@@ -1615,18 +2695,6 @@ pub(crate) fn check_system_catalogue(
             ));
         }
     }
-    for name in model["InfiltrationVentilation"]["CombustionAppliances"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(name, _)| name)
-    {
-        errors.push(error(
-            "E_EPC_UNSUPPORTED_SYSTEM",
-            json_pointer(&["InfiltrationVentilation", "CombustionAppliances", name]),
-            format!("Combustion appliance '{name}' has no HEM:EPC input. Model the fire or stove as a room heater (CombustionRoomHeater) whose FlueConfig names a passive duct, and remove the Combustion Appliances row."),
-        ));
-    }
     for (section, kind, field, target, needs) in SYSTEM_REFERENCES {
         for (name, system) in model[section].as_object().into_iter().flatten() {
             let system_kind = system["type"].as_str().unwrap_or_default();
@@ -1650,6 +2718,9 @@ pub(crate) fn check_system_catalogue(
             };
             let path = format!("{}{field}", json_pointer(&[section, name]));
             let Some(entry) = model.pointer(target).and_then(|e| e.get(reference)) else {
+                if section == "SpaceHeatSystem" && field == "/HeatSource/name" {
+                    continue;
+                }
                 errors.push(error("E_EPC_SYSTEM_REFERENCE", path, format!("'{name}' names {field_name} '{reference}', but the model has no {field_name} of that name. Add it or correct the name.")));
                 continue;
             };
@@ -1672,15 +2743,30 @@ pub(crate) fn check_system_catalogue(
                 .zip(&found)
                 .any(|(need, found)| need.2 != *found)
             {
-                let list = |values: Vec<&str>| {
-                    needs
-                        .iter()
-                        .zip(values)
-                        .map(|(need, value)| format!("{} {value}", need.0))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                // A heat source of the wrong type is named by its type alone.
+                let needed_type = needs
+                    .iter()
+                    .find(|need| need.0 == "type")
+                    .map(|need| need.2);
+                let words = |values: Vec<&str>| {
+                    let of = |key: &str| {
+                        needs
+                            .iter()
+                            .zip(&values)
+                            .find(|(need, _)| need.0 == key)
+                            .map(|(_, v)| *v)
+                    };
+                    let kind = of("type").unwrap_or("none");
+                    if needed_type.is_some_and(|t| t != kind) {
+                        return heat_source_words(kind, None, None);
+                    }
+                    heat_source_words(kind, of("source_type"), of("sink_type"))
                 };
-                errors.push(error("E_EPC_SYSTEM_REFERENCE", path, format!("{section} '{name}' ({system_kind}) takes its {field_name} from '{reference}', which has {}; it needs {}. Name a heat source that has.", list(found.clone()), list(needs.iter().map(|n| n.2).collect()))));
+                let (section_words, kind_words) = (
+                    system_section_words(section),
+                    system_kind_words(system_kind),
+                );
+                errors.push(error("E_EPC_SYSTEM_REFERENCE", path, format!("{section_words} '{name}' ({kind_words}) takes its {field_name} from '{reference}', which is {}. It needs {}. Link a heat source of that kind.", words(found.clone()), words(needs.iter().map(|n| n.2).collect()))));
             }
         }
     }
@@ -1706,10 +2792,11 @@ pub(crate) fn check_system_catalogue(
     }
 }
 
-/// The plan length of a row drawn as a line: the sum of its segments, or `None` for a point.
+/// The plan length of a row drawn as a line: the sum of its segments, or `None` for a point or a
+/// line still where the editor put it ([`at_default_coords`]).
 pub(crate) fn plan_length(row: &BTreeMap<String, Value>) -> Option<f64> {
     let points = plan_points(row);
-    (points.len() >= 2).then(|| {
+    (points.len() >= 2 && !at_default_coords(row)).then(|| {
         points
             .windows(2)
             .map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]))
@@ -1717,18 +2804,39 @@ pub(crate) fn plan_length(row: &BTreeMap<String, Value>) -> Option<f64> {
     })
 }
 
-fn plan_points(row: &BTreeMap<String, Value>) -> Vec<[f64; 2]> {
-    row.get("coords")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .split('|')
-        .filter_map(|p| {
-            let v: Vec<f64> = p
-                .split(',')
-                .map(|v| v.trim().parse().ok())
-                .collect::<Option<_>>()?;
-            (v.len() >= 2).then(|| [v[0], v[1]])
+/// Whether a row's coords are still the ones the editor gave it when it added the row for the
+/// user (`_default_coords` in its extra_json, `[[x, y, z], ...]`). The user has not drawn or
+/// placed it, so a length or position read from them is not drawn. A move or resize changes the
+/// coords, and the drawing then states them.
+pub(crate) fn at_default_coords(row: &BTreeMap<String, Value>) -> bool {
+    let Some(default) = row
+        .get("extra_json")
+        .and_then(|extra| extra.get(crate::parser::DEFAULT_COORDS_MARKER))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    let coords: Vec<Vec<f64>> = crate::builder::coords_of(row)
+        .iter()
+        .map(|p| vec![p.x, p.y, p.z])
+        .collect();
+    // The CSV writes coords to 3 decimals.
+    coords.len() == default.len()
+        && coords.iter().zip(default).all(|(at, stated)| {
+            let stated: Vec<f64> = stated
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_f64)
+                .collect();
+            at.len() == stated.len() && at.iter().zip(&stated).all(|(a, b)| (a - b).abs() < 0.0015)
         })
+}
+
+fn plan_points(row: &BTreeMap<String, Value>) -> Vec<[f64; 2]> {
+    crate::builder::coords_of(row)
+        .iter()
+        .map(|p| [p.x, p.y])
         .collect()
 }
 
@@ -1737,7 +2845,7 @@ pub(crate) fn storeys(csv: &Rows) -> Option<usize> {
         match crate::builder::extract_metadata_field(row) {
             (Some(name), Some(value)) if name == "General_storeys_in_dwelling" => value
                 .as_f64()
-                .or_else(|| value.as_str()?.trim().parse().ok()),
+                .or_else(|| crate::builder::parse_finite(value.as_str()?)),
             _ => None,
         }
     });
@@ -1754,7 +2862,7 @@ pub(crate) fn storeys(csv: &Rows) -> Option<usize> {
         .filter(|storey| {
             let level = storey
                 .as_f64()
-                .or_else(|| storey.as_str()?.trim().parse().ok());
+                .or_else(|| crate::builder::parse_finite(storey.as_str()?));
             roof_room.is_none_or(|r| level != Some(r as f64))
         })
         .map(Value::to_string)
@@ -1909,8 +3017,9 @@ const fn slot(
 
 /// Every full-input (`epc`) definition of the Orchestrator 0.13.2a0 schema whose `required`
 /// lists `product_id`, at the model path that reaches it. `slot_table_matches_the_schema`
-/// fails when the vendored schema and this table differ. Not listed: `MixerShower`, whose
-/// inline definition stays valid (`ShowerMixerProduct` is an alternative, not a requirement).
+/// fails when the vendored schema and this table differ. A `MixerShower` stays inline
+/// (`ShowerMixerProduct` is an alternative, not a requirement) unless it is an air pressure shower
+/// (`allow_low_flowrate`), which is the database's air powered shower (`epc_products`).
 pub(crate) const PRODUCT_SLOTS: &[SlotRule] = &[
     slot(
         &["HeatSourceWet", "*"],
@@ -1978,6 +3087,10 @@ pub(crate) const PRODUCT_SLOTS: &[SlotRule] = &[
     ),
     slot(&["WWHRS", "*"], Some(("type", &["WWHRS_Instantaneous"]))),
     slot(
+        &["HotWaterDemand", "Shower", "*"],
+        Some(("type", &["MixerShower"])),
+    ),
+    slot(
         &["EnergySupply", "*", "ElectricBattery"],
         Some(("type", &["stationary"])),
     ),
@@ -2027,6 +3140,99 @@ pub(crate) fn collect<'a>(
 
 #[cfg(test)]
 mod tests {
+    /// Both defaults passes, in the builder's order.
+    fn all_defaults(
+        model: &mut Value,
+        errors: &mut Vec<ValidationError>,
+        notices: &mut Vec<SchemaOmission>,
+        derived: &mut Vec<crate::DerivedDefault>,
+    ) {
+        apply_input_defaults(model, errors, derived);
+        apply_desnz_defaults(model, errors, notices, derived);
+    }
+
+    /// An element that states neither its U-value nor a thermal resistance gets one error, in plain words.
+    #[test]
+    fn an_element_without_u_value_or_resistance_says_so_plainly() {
+        // As the HEM:EPC schema writes them: each alternative also refuses null.
+        let schema = json!({"$defs": {"wall": {
+            "properties": {"type": {"const": "BuildingElementOpaque"}},
+            "oneOf": [
+                {"properties": {"thermal_resistance_construction": {"not": {"type": "null"}}}, "required": ["thermal_resistance_construction"]},
+                {"properties": {"u_value": {"not": {"type": "null"}}}, "required": ["u_value"]}]}}});
+        let model = json!({"Zone": {"Z": {"BuildingElement": {"Wall": {"type": "BuildingElementOpaque"}}}}});
+        let mut errors = Vec::new();
+        check_element_fields(&model, &schema, &mut errors);
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert_eq!(errors[0].message, "Element 'Wall' needs a U-value or a thermal resistance. HEM:EPC has no default for it.");
+        // On the U-value, where the schema's own error on them sits, naming the two: a converter
+        // error carries no schema keyword.
+        assert_eq!(errors[0].keyword, None);
+        assert_eq!(
+            errors[0].alternatives,
+            ["u_value", "thermal_resistance_construction"]
+        );
+        assert_eq!(errors[0].path, "/Zone/Z/BuildingElement/Wall/u_value");
+        // Other alternatives stay on the element, in the converter's words.
+        let schema = json!({"$defs": {"wall": {
+            "properties": {"type": {"const": "BuildingElementOpaque"}},
+            "oneOf": [{"required": ["pitch"]}, {"required": ["orientation360"]}]}}});
+        let mut errors = Vec::new();
+        check_element_fields(&model, &schema, &mut errors);
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert_eq!(errors[0].path, "/Zone/Z/BuildingElement/Wall");
+        assert!(errors[0].alternatives.is_empty());
+    }
+
+    /// A primary pipe without its length: the error names it as the schema titles it.
+    #[test]
+    fn a_primary_pipe_without_its_length_names_it_plainly() {
+        let schema = json!({"$defs": {"hem_core__input_output__input__WaterPipework": {
+            "required": ["length", "location"],
+            "properties": {"length": {"title": "Length"}, "location": {}}}}});
+        let mut model = json!({"HotWaterSource": {"hw cylinder": {"primary_pipework": [{}]}}});
+        let (mut errors, mut notices) = (Vec::new(), Vec::new());
+        check_primary_pipework(&mut model, &schema, &mut errors, &mut notices);
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert_eq!(
+            errors[0].path,
+            "/HotWaterSource/hw cylinder/primary_pipework/0"
+        );
+        assert_eq!(errors[0].message, "This primary pipe of cylinder 'hw cylinder' needs its length. HEM:EPC has no default for it.");
+        // Three or more, as a list reads: "a, b and c".
+        let schema = json!({"$defs": {"hem_core__input_output__input__WaterPipework": {
+            "required": ["length", "velocity", "bend_count"],
+            "properties": {"length": {"title": "Length"}, "velocity": {"title": "Velocity"},
+                "bend_count": {"title": "Bend Count"}}}}});
+        let mut model = json!({"HotWaterSource": {"hw cylinder": {"primary_pipework": [{}]}}});
+        let (mut errors, mut notices) = (Vec::new(), Vec::new());
+        check_primary_pipework(&mut model, &schema, &mut errors, &mut notices);
+        assert_eq!(errors[0].message, "This primary pipe of cylinder 'hw cylinder' needs its length, velocity and bend count. HEM:EPC has no default for them.");
+    }
+
+    /// A pipe that states one diameter takes the other 2 mm away from it, either way, so a stated
+    /// internal diameter never exceeds a default external one.
+    #[test]
+    fn a_half_stated_primary_pipe_takes_its_other_diameter_from_the_stated_one() {
+        let filled = |pipe: Value| {
+            let mut pipe = pipe.as_object().unwrap().clone();
+            fill_primary_pipe(&mut pipe);
+            (
+                pipe["external_diameter_mm"].as_f64(),
+                pipe["internal_diameter_mm"].as_f64(),
+            )
+        };
+        assert_eq!(
+            filled(json!({"internal_diameter_mm": 25})),
+            (Some(27.0), Some(25.0))
+        );
+        assert_eq!(
+            filled(json!({"external_diameter_mm": 28})),
+            (Some(28.0), Some(26.0))
+        );
+        assert_eq!(filled(json!({})), (Some(22.0), Some(20.0)));
+    }
+
     /// A cylinder as the editor writes it: one coil under the picker's key, its rates stated.
     fn cylinder(heaters: Value, extra: Value) -> Value {
         let mut tank = json!({"type": "StorageTank", "HeatSource": heaters});
@@ -2046,7 +3252,7 @@ mod tests {
 
     fn mapped(mut model: Value) -> (Value, Vec<(String, String)>) {
         let mut errors = Vec::new();
-        map_cylinder_coils(&mut model, &mut errors);
+        map_cylinder_coils(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
         let errors = errors.into_iter().map(|e| (e.path, e.message)).collect();
         (model, errors)
     }
@@ -2068,24 +3274,109 @@ mod tests {
             .is_none());
     }
 
-    /// The run fails on a heater no tank control names, so a missing thermostat position is a
-    /// Build Error on the cylinder, before the run.
+    /// The run fails on a heater no tank control names, so a heater with no thermostat position
+    /// takes its type's default as its tank control (a coil 0.5, an immersion heater 0.33), shown
+    /// as the default; a stated one wins.
     #[test]
-    fn a_heater_with_no_thermostat_position_is_asked_for_it() {
-        let (model, errors) = mapped(cylinder(
-            json!({"linked_heat_source": coil(json!({}))}),
+    fn a_heater_with_no_thermostat_position_takes_the_default() {
+        let mut model = cylinder(
+            json!({"linked_heat_source": coil(json!({})), "immersion": {"type": "ImmersionHeater"},
+                "stated": {"type": "ImmersionHeater", "thermostat_position": 0.8}}),
             json!({}),
-        ));
-        assert_eq!(
-            errors,
-            [(
-                "/HotWaterSource/Hot water/HeatSource/linked_heat_source/thermostat_position".to_string(),
-                "Cylinder 'Hot water': enter its coil's thermostat position (how far up the cylinder the thermostat sits, as a fraction of its height). There is no default.".to_string()
-            )]
         );
-        assert!(model["HotWaterSource"]["Hot water"]
-            .get("tank_controls")
-            .is_none());
+        let (mut errors, mut derived) = (Vec::new(), Vec::new());
+        map_cylinder_coils(&mut model, &mut errors, &mut Vec::new(), &mut derived);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            model["HotWaterSource"]["Hot water"]["tank_controls"],
+            json!([
+                {"heat_source": "stated", "thermostat_position": 0.8},
+                {"heat_source": "linked_heat_source", "thermostat_position": 0.5},
+                {"heat_source": "immersion", "thermostat_position": 0.33}
+            ])
+        );
+        let shown: Vec<_> = derived
+            .iter()
+            .map(|d| (d.field.as_str(), d.value.clone()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("thermostat_position", json!(0.5)),
+                ("thermostat_position", json!(0.33))
+            ]
+        );
+    }
+
+    /// HEM fails a thermostat below its heater: a heater stated above its type's default
+    /// thermostat position takes a thermostat at its own height, shown as the default.
+    #[test]
+    fn a_high_heater_with_no_thermostat_takes_its_own_height() {
+        let mut model = cylinder(
+            json!({"immersion": {"type": "ImmersionHeater", "heater_position": 0.8},
+                "low": {"type": "ImmersionHeater", "heater_position": 0.1}}),
+            json!({}),
+        );
+        let (mut errors, mut derived) = (Vec::new(), Vec::new());
+        map_cylinder_coils(&mut model, &mut errors, &mut Vec::new(), &mut derived);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            model["HotWaterSource"]["Hot water"]["tank_controls"],
+            json!([
+                {"heat_source": "immersion", "thermostat_position": 0.8},
+                {"heat_source": "low", "thermostat_position": 0.33}
+            ])
+        );
+        assert_eq!(derived[0].value, json!(0.8));
+    }
+
+    /// A thermostat stated below its heater fails the run, so it is an error naming both
+    /// positions, before the run; at the heater's height it passes.
+    #[test]
+    fn a_thermostat_below_its_heater_is_an_error() {
+        for (existing, heater, thermostat, expected) in [
+            (
+                false,
+                json!({"heater_position": 0.8}),
+                0.5,
+                Some("0.5 is below its heater position 0.8."),
+            ),
+            (false, json!({"heater_position": 0.8}), 0.8, None),
+            (
+                true,
+                json!({}),
+                0.1,
+                Some("0.1 is below its heater position 0.2, the default"),
+            ),
+        ] {
+            let mut immersion =
+                json!({"type": "ImmersionHeater", "power": 3, "thermostat_position": thermostat});
+            immersion
+                .as_object_mut()
+                .unwrap()
+                .extend(heater.as_object().unwrap().clone());
+            let mut model = json!({"IsExistingBuilding": existing,
+                "HotWaterSource": {"hw": {"type": "StorageTank", "location": "internal",
+                    "HeatSource": {"immersion": immersion}}}});
+            let mut errors = Vec::new();
+            map_cylinder_coils(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+            all_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+            let found: Vec<_> = errors
+                .iter()
+                .filter(|e| e.code == "E_EPC_TANK_THERMOSTAT")
+                .collect();
+            match expected {
+                Some(text) => {
+                    assert_eq!(found.len(), 1, "{errors:#?}");
+                    assert_eq!(
+                        found[0].path,
+                        "/HotWaterSource/hw/HeatSource/immersion/thermostat_position"
+                    );
+                    assert!(found[0].message.contains(text), "{}", found[0].message);
+                }
+                None => assert!(found.is_empty(), "{found:#?}"),
+            }
+        }
     }
 
     /// The tank control's heat source is typed text: with one heater in the cylinder, it can
@@ -2101,6 +3392,24 @@ mod tests {
             model["HotWaterSource"]["Hot water"]["tank_controls"],
             json!([{"heat_source": "linked_heat_source", "thermostat_position": 0.4}])
         );
+    }
+
+    /// HEM controls a solar heater by its own thermostat, never a tank control: its position
+    /// stays on the heater, and only the coil's moves.
+    #[test]
+    fn a_solar_heaters_thermostat_position_stays_on_the_heater() {
+        let solar = json!({"type": "SolarThermalSystem", "thermostat_position": 0.5});
+        let (model, errors) = mapped(cylinder(
+            json!({"linked_heat_source": coil(json!({"thermostat_position": 0.33})), "solar": solar}),
+            json!({}),
+        ));
+        assert!(errors.is_empty(), "{errors:?}");
+        let tank = &model["HotWaterSource"]["Hot water"];
+        assert_eq!(
+            tank["tank_controls"],
+            json!([{"heat_source": "linked_heat_source", "thermostat_position": 0.33}])
+        );
+        assert_eq!(tank["HeatSource"]["solar"], solar);
     }
 
     #[test]
@@ -2132,6 +3441,133 @@ mod tests {
         );
     }
 
+    /// One thermostat per heater: a heater that states its own position keeps it, and a tank
+    /// control naming that heater is left out with a notice (HEM would OR the two thermostats).
+    /// The editor's open fix copies this rule (`tankControlsOnHeaters`).
+    #[test]
+    fn a_tank_control_for_a_heater_that_states_its_own_thermostat_is_left_out() {
+        let mut model = cylinder(
+            json!({"linked_heat_source": coil(json!({})),
+                "immersion": {"type": "ImmersionHeater", "thermostat_position": 0.33}}),
+            json!({"tank_controls": [
+                {"heat_source": "immersion", "thermostat_position": 0.5},
+                {"heat_source": "Heat source wet", "thermostat_position": 0.6}
+            ]}),
+        );
+        let (mut errors, mut notices) = (Vec::new(), Vec::new());
+        map_cylinder_coils(&mut model, &mut errors, &mut notices, &mut Vec::new());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            model["HotWaterSource"]["Hot water"]["tank_controls"],
+            json!([
+                {"heat_source": "linked_heat_source", "thermostat_position": 0.6},
+                {"heat_source": "immersion", "thermostat_position": 0.33}
+            ])
+        );
+        let said: Vec<_> = notices
+            .iter()
+            .map(|n| (n.code.as_str(), n.path.as_str(), n.message.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [(
+                TARGET_INPUT_WARNING,
+                "/HotWaterSource/Hot water/tank_controls/0",
+                "Cylinder 'Hot water': tank control 1 (0.5) is left out, because heater 'immersion' states its own thermostat position (0.33)."
+            )]
+        );
+    }
+
+    /// Two tank controls for one heater with no position of its own: the first gives its
+    /// thermostat and the second is left out with a notice (HEM would OR the two).
+    #[test]
+    fn a_second_tank_control_for_one_heater_is_left_out() {
+        let mut model = cylinder(
+            json!({"linked_heat_source": coil(json!({})),
+                "immersion": {"type": "ImmersionHeater"}}),
+            json!({"tank_controls": [
+                {"heat_source": "immersion", "thermostat_position": 0.4},
+                {"heat_source": "immersion", "thermostat_position": 0.45}
+            ]}),
+        );
+        let (mut errors, mut notices) = (Vec::new(), Vec::new());
+        map_cylinder_coils(&mut model, &mut errors, &mut notices, &mut Vec::new());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            model["HotWaterSource"]["Hot water"]["tank_controls"],
+            json!([
+                {"heat_source": "immersion", "thermostat_position": 0.4},
+                {"heat_source": "linked_heat_source", "thermostat_position": 0.5}
+            ])
+        );
+        let said: Vec<_> = notices
+            .iter()
+            .map(|n| (n.path.as_str(), n.message.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [(
+                "/HotWaterSource/Hot water/tank_controls/1",
+                "Cylinder 'Hot water': tank control 2 (0.45) is left out, because another tank control already gives heater 'immersion' its thermostat position (0.4)."
+            )]
+        );
+    }
+
+    /// A tank control that names a heater but states no thermostat position is an error on its
+    /// row: HEM:EPC's schema would reject it later.
+    #[test]
+    fn a_tank_control_with_no_thermostat_position_is_an_error() {
+        let (_, errors) = mapped(cylinder(
+            json!({"linked_heat_source": coil(json!({}))}),
+            json!({"tank_controls": [{"heat_source": "linked_heat_source"}]}),
+        ));
+        assert_eq!(
+            errors,
+            [(
+                "/HotWaterSource/Hot water/tank_controls/0/thermostat_position".to_string(),
+                "Cylinder 'Hot water': tank control 1 for heater 'linked_heat_source' has no thermostat position. Enter one, or remove the tank control.".to_string()
+            )]
+        );
+    }
+
+    /// A heater's own position wins: a tank control with no position for it is left out with a
+    /// notice, not refused.
+    #[test]
+    fn a_position_less_tank_control_for_a_heater_with_its_own_position_is_left_out() {
+        let mut model = cylinder(
+            json!({"linked_heat_source": coil(json!({"thermostat_position": 0.4}))}),
+            json!({"tank_controls": [{"heat_source": "linked_heat_source"}]}),
+        );
+        let (mut errors, mut notices) = (Vec::new(), Vec::new());
+        map_cylinder_coils(&mut model, &mut errors, &mut notices, &mut Vec::new());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0].message.contains("no position"),
+            "{}",
+            notices[0].message
+        );
+        assert_eq!(
+            model["HotWaterSource"]["Hot water"]["tank_controls"],
+            json!([{"heat_source": "linked_heat_source", "thermostat_position": 0.4}])
+        );
+    }
+
+    /// A tank control names a heater by its key before a coil by its heat source, as the
+    /// editor's open fix matches them (`tankControlsOnHeaters`).
+    #[test]
+    fn a_tank_control_matches_a_heater_key_before_a_coil_name() {
+        let (model, errors) = mapped(cylinder(
+            json!({"a": {"type": "HeatSourceWet", "name": "b"}, "b": {"type": "ImmersionHeater"}}),
+            json!({"tank_controls": [{"heat_source": "b", "thermostat_position": 0.4}]}),
+        ));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            model["HotWaterSource"]["Hot water"]["tank_controls"][0],
+            json!({"heat_source": "b", "thermostat_position": 0.4})
+        );
+    }
+
     /// A solar thermal system has its own control: no tank control names it.
     #[test]
     fn a_solar_heater_needs_no_tank_control() {
@@ -2143,17 +3579,44 @@ mod tests {
     }
 
     #[test]
-    fn coil_rates_are_asked_for_in_words() {
-        let (_, errors) = mapped(cylinder(
-            json!({"linked_heat_source": {"type": "HeatSourceWet", "name": "Heat source wet", "thermostat_position": 0.33}}),
+    fn a_coil_with_no_rates_takes_10_l_per_min_and_300_w_per_k() {
+        let mut model = cylinder(
+            json!({
+                "coil": {"type": "HeatSourceWet", "name": "Heat source wet", "thermostat_position": 0.33},
+                "stated": coil(json!({"thermostat_position": 0.5}))
+            }),
             json!({}),
-        ));
-        let messages: Vec<_> = errors.iter().map(|(_, m)| m.as_str()).collect();
+        );
+        let mut errors = Vec::new();
+        let mut derived = Vec::new();
+        map_cylinder_coils(&mut model, &mut errors, &mut Vec::new(), &mut derived);
+        all_defaults(&mut model, &mut errors, &mut Vec::new(), &mut derived);
+        assert!(
+            !errors
+                .iter()
+                .any(|e| e.path.contains("/HeatSource/") && !e.path.ends_with("heater_position")),
+            "{errors:?}"
+        );
+        let heaters = &model["HotWaterSource"]["Hot water"]["HeatSource"];
+        assert_eq!(heaters["coil"]["primary_flow_rate"], 10.0);
+        assert_eq!(heaters["coil"]["heat_transfer_rate_W_per_K"], 300.0);
+        assert_eq!(heaters["stated"]["primary_flow_rate"], 10);
+        assert_eq!(heaters["stated"]["heat_transfer_rate_W_per_K"], 200);
+        let shown: Vec<(&str, &str)> = derived
+            .iter()
+            .map(|d| (d.path.as_str(), d.field.as_str()))
+            .collect();
         assert_eq!(
-            messages,
+            shown,
             [
-                "Cylinder 'Hot water': enter its coil's primary flow rate (L/min, the flow between the heat source and the cylinder). There is no default.",
-                "Cylinder 'Hot water': enter its coil's heat transfer rate (W/K). There is no default.",
+                (
+                    "/HotWaterSource/Hot water/HeatSource/coil",
+                    "primary_flow_rate"
+                ),
+                (
+                    "/HotWaterSource/Hot water/HeatSource/coil",
+                    "heat_transfer_rate_W_per_K"
+                ),
             ]
         );
     }
@@ -2193,6 +3656,69 @@ mod tests {
     }
 
     use super::*;
+
+    /// A cylinder whose heat source is on its own Systems row (an integral unit) takes no pipe.
+    #[test]
+    fn a_cylinder_on_its_heat_sources_row_takes_no_primary_pipe() {
+        let mut model = json!({"HotWaterSource": {"hw": {"type": "StorageTank",
+            "HeatSource": {"coil": {"type": "HeatSourceWet", "name": "hp"}}}}});
+        let row: BTreeMap<String, Value> = [
+            ("Name".to_string(), json!("Heat pump cylinder")),
+            ("coords".to_string(), json!("1,2,0")),
+            (
+                "extra_json".to_string(),
+                json!({"HeatSourceWet": {"hp": {}}, "HotWaterSource": {"hw": {}}}),
+            ),
+        ]
+        .into();
+        let csv: Rows = [("Systems".to_string(), vec![row])].into();
+        let mut notices = Vec::new();
+        derive_primary_pipework(&mut model, &csv, Some(8.0), &mut notices);
+        assert!(model["HotWaterSource"]["hw"]
+            .get("primary_pipework")
+            .is_none());
+        assert!(notices.is_empty(), "{notices:?}");
+    }
+
+    /// A stated empty list is the model's own answer: no pipe, and none derived. Overheating reads
+    /// this from the converted model (`convertedPrimaryPipework` in the host's overheating input).
+    #[test]
+    fn a_stated_empty_primary_pipework_list_takes_no_derived_pipe() {
+        let mut model = json!({"HotWaterSource": {"hw": {"type": "StorageTank", "primary_pipework": [],
+            "HeatSource": {"coil": {"type": "HeatSourceWet", "name": "hp"}}}}});
+        let row = |name: &str, coords: &str, extra: Value| -> BTreeMap<String, Value> {
+            [
+                ("Name".to_string(), json!(name)),
+                ("coords".to_string(), json!(coords)),
+                ("extra_json".to_string(), extra),
+            ]
+            .into()
+        };
+        let csv: Rows = [(
+            "Systems".to_string(),
+            vec![
+                row("Heat pump", "1,2,0", json!({"HeatSourceWet": {"hp": {}}})),
+                row("Cylinder", "4,6,0", json!({"HotWaterSource": {"hw": {}}})),
+            ],
+        )]
+        .into();
+        let mut notices = Vec::new();
+        derive_primary_pipework(&mut model, &csv, Some(8.0), &mut notices);
+        assert_eq!(model["HotWaterSource"]["hw"]["primary_pipework"], json!([]));
+        assert!(notices.is_empty(), "{notices:?}");
+        // With no list stated, the same rows derive one pipe.
+        model["HotWaterSource"]["hw"]
+            .as_object_mut()
+            .unwrap()
+            .remove("primary_pipework");
+        derive_primary_pipework(&mut model, &csv, Some(8.0), &mut notices);
+        assert_eq!(
+            model["HotWaterSource"]["hw"]["primary_pipework"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+    }
 
     #[test]
     fn an_appliance_answer_the_plan_contradicts_is_on_that_answer() {
@@ -2525,11 +4051,275 @@ mod tests {
         out
     }
 
+    /// Shared PV: the dwelling's share of an array scales its peak power, stated or (with no
+    /// panel count) the default from the array's area, 0.15 kWp per m². Without either it asks.
+    #[test]
+    fn a_shared_pv_arrays_peak_power_is_the_dwellings_share() {
+        let shared = |extra: Value| {
+            let mut row = json!({"type": "PhotovoltaicSystem", "EnergySupply": "mains elec", "width": 4.0, "height": 2.0, "dwelling_share": 25});
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let mut model = json!({"OnSiteGeneration": {"Roof PV": row}});
+            let mut errors = Vec::new();
+            map_pv_panels(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+            (model["OnSiteGeneration"]["Roof PV"].clone(), errors)
+        };
+        let (pv, errors) = shared(json!({"peak_power": 10.0}));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(pv["panels"][0]["peak_power"], 2.5);
+        assert!(
+            pv.get("dwelling_share").is_none() && pv["panels"][0].get("dwelling_share").is_none()
+        );
+        let (pv, _) = shared(json!({}));
+        assert_eq!(pv["panels"][0]["peak_power"], 0.3);
+        let (_, errors) = shared(json!({"panel_count": 12}));
+        let found: Vec<_> = errors
+            .iter()
+            .map(|e| (e.path.as_str(), e.message.as_str()))
+            .collect();
+        assert_eq!(found, [("/OnSiteGeneration/Roof PV/peak_power", "PV 'Roof PV' is shared: enter the whole array's peak power, so that this dwelling's 25% share of it can be taken.")]);
+    }
+
+    /// A share that is not a percentage above 0, at most 100, is an error, never dropped.
+    #[test]
+    fn a_pv_share_outside_0_to_100_is_an_error() {
+        for share in [json!(150), json!(0), json!("forty")] {
+            let mut model = json!({"OnSiteGeneration": {"Roof PV": {"type": "PhotovoltaicSystem", "peak_power": 2.0, "dwelling_share": share}}});
+            let mut errors = Vec::new();
+            map_pv_panels(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+            let found: Vec<_> = errors
+                .iter()
+                .map(|e| (e.code.as_str(), e.path.as_str()))
+                .collect();
+            assert_eq!(
+                found,
+                [("E_EPC_PV_SHARE", "/OnSiteGeneration/Roof PV/dwelling_share")],
+                "{share}"
+            );
+        }
+    }
+
+    /// Arrays on one inverter with more peak power than its stated DC rating: a notice on it.
+    #[test]
+    fn a_shared_inverter_below_its_arrays_peak_power_is_noticed() {
+        let mut model = json!({"OnSiteGeneration": {
+            "South": {"type": "PhotovoltaicSystem", "peak_power": 2.5, "inverter_peak_power_dc": 3.0},
+            "North": {"type": "PhotovoltaicSystem", "peak_power": 2.5, "inverter_shared_with": "South"},
+        }});
+        let mut notices = Vec::new();
+        map_pv_panels(&mut model, &mut Vec::new(), &mut notices, &mut Vec::new());
+        let found: Vec<_> = notices
+            .iter()
+            .map(|n| (n.path.as_str(), n.message.as_str()))
+            .collect();
+        assert_eq!(found, [("/OnSiteGeneration/South/inverter_peak_power_dc", "PV 'South' and the arrays on its inverter (North) have 5 kWp, more than the inverter's DC peak power of 3 kW, so the inverter limits their output. Check the inverter's rating.")]);
+    }
+
+    /// Showers on different WWHRS configurations: one WWHRS for each configuration.
+    #[test]
+    fn each_wwhrs_configuration_has_its_own_wwhrs() {
+        let shower = |letter: &str| json!({"type": "MixerShower", "ColdWaterSource": "mains water", "WWHRS_configuration": letter});
+        let mut model = json!({"HotWaterDemand": {"Shower": {"one": shower("A"), "two": shower("B"), "three": shower("A")}}});
+        map_shower_wwhrs(&mut model);
+        let names: Vec<_> = model["WWHRS"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(names, ["WWHRS A", "WWHRS B"]);
+        assert_eq!(
+            model["HotWaterDemand"]["Shower"]["three"]["WWHRS"],
+            "WWHRS A"
+        );
+        // No shower states one: nothing is added.
+        let mut none = json!({"HotWaterDemand": {}});
+        map_shower_wwhrs(&mut none);
+        assert_eq!(none, json!({"HotWaterDemand": {}}));
+    }
+
+    /// Another target drops a shared inverter and a dwelling share, and adds nothing.
+    #[test]
+    fn another_target_drops_the_epc_pv_inputs() {
+        let mut model = json!({"OnSiteGeneration": {"PV": {"type": "PhotovoltaicSystem", "inverter_shared_with": "X", "dwelling_share": 40}}});
+        drop_epc_pv_inputs(&mut model);
+        assert_eq!(
+            model,
+            json!({"OnSiteGeneration": {"PV": {"type": "PhotovoltaicSystem"}}})
+        );
+        let mut empty = json!({});
+        drop_epc_pv_inputs(&mut empty);
+        assert_eq!(empty, json!({}));
+    }
+
+    /// A new build's PV takes the DESNZ-defined defaults for what it leaves blank: peak power
+    /// from the array area, a string inverter inside, its AC power 80% of the arrays' peak power
+    /// and its DC power 1.3 times that. A stated value wins; an existing building leaves them to
+    /// its HEMIE form.
+    #[test]
+    fn a_new_builds_pv_takes_the_defined_defaults() {
+        let pv = |extra: Value| {
+            let mut row = json!({"type": "PhotovoltaicSystem", "EnergySupply": "mains elec", "width": 4.0, "height": 2.5, "pitch": 30, "orientation360": 180});
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            row
+        };
+        let mut model = json!({"IsExistingBuilding": false, "OnSiteGeneration": {
+            "South": pv(json!({})),
+            "West": pv(json!({"peak_power": 1.0, "inverter_shared_with": "South"})),
+            "Stated": pv(json!({"peak_power": 2.0, "inverter_type": "optimised_inverter", "inverter_is_inside": false, "inverter_peak_power_ac": 1.5})),
+            "Nulls": pv(json!({"peak_power": 2.0, "inverter_type": null, "inverter_is_inside": null, "inverter_peak_power_ac": null, "inverter_peak_power_dc": null})),
+        }});
+        let mut errors = Vec::new();
+        map_pv_panels(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+        assert!(errors.is_empty(), "{errors:?}");
+        let south = &model["OnSiteGeneration"]["South"];
+        assert_eq!(south["panels"][0]["peak_power"], 1.5);
+        assert_eq!(
+            (
+                south["inverter_type"].as_str(),
+                south["inverter_is_inside"].as_bool()
+            ),
+            (Some("string_inverter"), Some(true))
+        );
+        assert_eq!(
+            (
+                south["inverter_peak_power_ac"].as_f64(),
+                south["inverter_peak_power_dc"].as_f64()
+            ),
+            (Some(2.0), Some(2.6))
+        );
+        // A stored null is blank.
+        let nulls = &model["OnSiteGeneration"]["Nulls"];
+        assert_eq!(
+            (
+                nulls["inverter_type"].as_str(),
+                nulls["inverter_is_inside"].as_bool(),
+                nulls["inverter_peak_power_ac"].as_f64(),
+                nulls["inverter_peak_power_dc"].as_f64()
+            ),
+            (Some("string_inverter"), Some(true), Some(1.6), Some(2.08))
+        );
+        let stated = &model["OnSiteGeneration"]["Stated"];
+        assert_eq!(
+            (
+                stated["inverter_type"].as_str(),
+                stated["inverter_is_inside"].as_bool()
+            ),
+            (Some("optimised_inverter"), Some(false))
+        );
+        assert_eq!(
+            (
+                stated["inverter_peak_power_ac"].as_f64(),
+                stated["inverter_peak_power_dc"].as_f64()
+            ),
+            (Some(1.5), Some(1.95))
+        );
+        let mut existing =
+            json!({"IsExistingBuilding": true, "OnSiteGeneration": {"South": pv(json!({}))}});
+        map_pv_panels(
+            &mut existing,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        assert!(existing["OnSiteGeneration"]["South"]
+            .get("inverter_type")
+            .is_none());
+        assert!(existing["OnSiteGeneration"]["South"]["panels"][0]
+            .get("peak_power")
+            .is_none());
+    }
+
+    /// A new build reports each PV default it applies on the row whose field it fills: a blank peak
+    /// power on its own row (the whole array's, for a shared array), and the inverter's on the row
+    /// that states it, from every array on it, a shared array by the dwelling's share.
+    #[test]
+    fn a_new_builds_pv_defaults_are_reported_on_their_rows() {
+        let mut model = json!({"OnSiteGeneration": {
+            "South": {"type": "PhotovoltaicSystem", "peak_power": 2.0},
+            "West": {"type": "PhotovoltaicSystem", "width": 4.0, "height": 2.0, "dwelling_share": 50, "inverter_shared_with": "South"},
+        }});
+        let (mut errors, mut derived) = (Vec::new(), Vec::new());
+        map_pv_panels(&mut model, &mut errors, &mut Vec::new(), &mut derived);
+        assert!(errors.is_empty(), "{errors:?}");
+        let found: Vec<_> = derived
+            .iter()
+            .map(|d| (d.path.as_str(), d.field.as_str(), d.value.clone()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("/OnSiteGeneration/West", "peak_power", json!(1.2)),
+                (
+                    "/OnSiteGeneration/South",
+                    "inverter_type",
+                    json!("string_inverter")
+                ),
+                ("/OnSiteGeneration/South", "inverter_is_inside", json!(true)),
+                (
+                    "/OnSiteGeneration/South",
+                    "inverter_peak_power_ac",
+                    json!(2.08)
+                ),
+                (
+                    "/OnSiteGeneration/South",
+                    "inverter_peak_power_dc",
+                    json!(2.704)
+                ),
+            ]
+        );
+        assert_eq!(
+            model["OnSiteGeneration"]["South"]["inverter_peak_power_ac"],
+            2.08
+        );
+    }
+
+    /// Several faces on one inverter: an array naming another row's inverter joins that system.
+    #[test]
+    fn a_pv_array_on_another_rows_inverter_joins_its_system() {
+        let pv = |extra: Value| {
+            let mut row = json!({"type": "PhotovoltaicSystem", "EnergySupply": "mains elec", "peak_power": 2.0, "pitch": 30, "orientation360": 180});
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            row
+        };
+        let mut model = json!({"OnSiteGeneration": {
+            "South": pv(json!({"inverter_type": "string_inverter"})),
+            "West": pv(json!({"orientation360": 270, "inverter_shared_with": "South"})),
+        }});
+        let mut errors = Vec::new();
+        map_pv_panels(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+        assert!(errors.is_empty(), "{errors:?}");
+        let systems = model["OnSiteGeneration"].as_object().unwrap();
+        assert_eq!(systems.keys().collect::<Vec<_>>(), ["South"]);
+        let faces: Vec<_> = systems["South"]["panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["orientation360"].clone())
+            .collect();
+        assert_eq!(faces, [json!(180), json!(270)]);
+        assert_eq!(systems["South"]["inverter_type"], "string_inverter");
+        // An array on a missing row, or one that also states its own inverter, is an error.
+        for (west, message) in [
+            (json!({"inverter_shared_with": "East"}), "PV 'West' shares the inverter of 'East', which is not a PV array with its own inverter. Choose a PV array that has one."),
+            (json!({"inverter_shared_with": "South", "inverter_type": "optimised_inverter"}), "PV 'West' shares the inverter of 'South', so it cannot state its own inverter type. Remove it, or give the array its own inverter."),
+        ] {
+            let mut model = json!({"OnSiteGeneration": {"South": pv(json!({})), "West": pv(west)}});
+            let mut errors = Vec::new();
+            map_pv_panels(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+            let found: Vec<_> = errors.iter().map(|e| (e.path.as_str(), e.message.as_str())).collect();
+            assert_eq!(found, [("/OnSiteGeneration/West/inverter_shared_with", message)]);
+        }
+    }
+
     #[test]
     fn slot_table_matches_the_schema() {
-        let mut schema = schema_product_slots();
-        // Inline `MixerShower` stays valid; see `PRODUCT_SLOTS`.
-        assert!(schema.remove("HotWaterDemand/Shower/*").is_some());
+        let schema = schema_product_slots();
         let table: BTreeMap<String, Option<std::collections::BTreeSet<String>>> = PRODUCT_SLOTS
             .iter()
             .map(|rule| {
@@ -2548,7 +4338,7 @@ mod tests {
         let battery = |extra: Value| {
             let mut model = json!({"EnergySupply": {"mains elec": {"fuel": "electricity", "ElectricBattery": extra}}});
             let mut notices = Vec::new();
-            apply_desnz_defaults(&mut model, &mut Vec::new(), &mut notices, &mut Vec::new());
+            all_defaults(&mut model, &mut Vec::new(), &mut notices, &mut Vec::new());
             (model["EnergySupply"]["mains elec"].clone(), notices)
         };
         let (supply, _) = battery(json!({"type": "stationary", "power_limit_battery_import": 7.2}));
@@ -2586,7 +4376,7 @@ mod tests {
             "HotWaterSource": {"combi": {"type": "CombiBoiler"}, "stated": {"type": "CombiBoiler", "daily_HW_usage": 120}}
         });
         let mut derived = Vec::new();
-        apply_desnz_defaults(&mut model, &mut Vec::new(), &mut Vec::new(), &mut derived);
+        all_defaults(&mut model, &mut Vec::new(), &mut Vec::new(), &mut derived);
         assert_eq!(model["HotWaterSource"]["combi"]["daily_HW_usage"], 100);
         assert_eq!(model["HotWaterSource"]["stated"]["daily_HW_usage"], 120);
         assert!(
@@ -2594,6 +4384,22 @@ mod tests {
                 && derived[0].path == "/HotWaterSource/combi"
                 && derived[0].field == "daily_HW_usage"
         );
+    }
+
+    #[test]
+    fn the_pv_diverter_mapping_adds_no_heat_source_to_a_combi_boiler() {
+        // Indexing a missing key mutably inserts null: a combi boiler then carried
+        // `"HeatSource": null`, which the run dropped with a notice on every combi model.
+        let mut model = json!({"HotWaterSource": {"hw cylinder": {"type": "CombiBoiler", "HeatSourceWet": "boiler"}}});
+        let before = model.clone();
+        let mut errors = Vec::new();
+        map_pv_diverter(&mut model, &mut errors);
+        assert_eq!(model, before);
+        assert!(errors.is_empty());
+        // A model with no hot water source keeps none.
+        let mut model = json!({});
+        map_pv_diverter(&mut model, &mut errors);
+        assert_eq!(model, json!({}));
     }
 
     #[test]
@@ -2606,7 +4412,7 @@ mod tests {
                 "InfiltrationVentilation": {"MechanicalVentilation": {"mv": {"vent_type": "MVHR"}}}
             });
             let mut derived = Vec::new();
-            apply_desnz_defaults(&mut model, &mut Vec::new(), &mut Vec::new(), &mut derived);
+            all_defaults(&mut model, &mut Vec::new(), &mut Vec::new(), &mut derived);
             (model, derived)
         };
         let flow = |model: &Value| {
@@ -2629,28 +4435,61 @@ mod tests {
     }
 
     #[test]
-    fn a_heat_pump_coil_with_no_upper_flow_limit_takes_60() {
+    fn a_heat_pump_with_no_upper_flow_limit_takes_60_on_a_coil_and_65_on_a_circuit() {
         let mut model = json!({
             "HeatSourceWet": {"hp": {"type": "HeatPump"}, "boiler": {"type": "Boiler"}},
             "HotWaterSource": {"cyl": {"type": "StorageTank", "HeatSource": {
                 "coil": {"type": "HeatSourceWet", "name": "hp"},
                 "stated": {"type": "HeatSourceWet", "name": "hp", "temp_flow_limit_upper": 55},
                 "boiler coil": {"type": "HeatSourceWet", "name": "boiler"}
-            }}}
+            }}},
+            "SpaceHeatSystem": {
+                "hp circuit": {"type": "WetDistribution", "HeatSource": {"name": "hp"}},
+                "stated circuit": {"type": "WetDistribution", "HeatSource": {"name": "hp", "temp_flow_limit_upper": 50}},
+                "boiler circuit": {"type": "WetDistribution", "HeatSource": {"name": "boiler"}},
+                "two sources": {"type": "WetDistribution", "HeatSource": [{"name": "boiler"}, {"name": "hp"}]}
+            }
         });
         let mut derived = Vec::new();
-        apply_desnz_defaults(&mut model, &mut Vec::new(), &mut Vec::new(), &mut derived);
+        all_defaults(&mut model, &mut Vec::new(), &mut Vec::new(), &mut derived);
         let heaters = &model["HotWaterSource"]["cyl"]["HeatSource"];
         assert_eq!(heaters["coil"]["temp_flow_limit_upper"], 60);
         assert_eq!(heaters["stated"]["temp_flow_limit_upper"], 55);
         assert!(heaters["boiler coil"]
             .get("temp_flow_limit_upper")
             .is_none());
-        assert!(derived
+        let circuits = &model["SpaceHeatSystem"];
+        assert_eq!(
+            circuits["hp circuit"]["HeatSource"]["temp_flow_limit_upper"],
+            65
+        );
+        assert_eq!(
+            circuits["stated circuit"]["HeatSource"]["temp_flow_limit_upper"],
+            50
+        );
+        assert!(circuits["boiler circuit"]["HeatSource"]
+            .get("temp_flow_limit_upper")
+            .is_none());
+        assert!(circuits["two sources"]["HeatSource"][0]
+            .get("temp_flow_limit_upper")
+            .is_none());
+        assert_eq!(
+            circuits["two sources"]["HeatSource"][1]["temp_flow_limit_upper"],
+            65
+        );
+        let shown: Vec<_> = derived
             .iter()
-            .any(|d| d.path == "/HotWaterSource/cyl/HeatSource/coil"
-                && d.field == "temp_flow_limit_upper"
-                && d.value == 60));
+            .filter(|d| d.field == "temp_flow_limit_upper")
+            .map(|d| (d.path.as_str(), d.value.clone()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("/HotWaterSource/cyl/HeatSource/coil", json!(60)),
+                ("/SpaceHeatSystem/hp circuit/HeatSource", json!(65)),
+                ("/SpaceHeatSystem/two sources/HeatSource/1", json!(65))
+            ]
+        );
     }
 
     #[test]
@@ -2662,7 +4501,7 @@ mod tests {
                     "emitters": [{"wet_emitter_type": first}, {"wet_emitter_type": second}]}}
             });
             let mut errors = Vec::new();
-            apply_desnz_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+            all_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
             assert!(
                 !errors
                     .iter()
@@ -2683,25 +4522,48 @@ mod tests {
             "SpaceHeatSystem": {"c": {"type": "WetDistribution", "HeatSource": {"name": "stove"}, "emitters": [{"wet_emitter_type": "radiator"}]}}
         });
         let mut errors = Vec::new();
-        apply_desnz_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+        all_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
         let found: Vec<&str> = errors
             .iter()
             .map(|e| e.path.as_str())
             .filter(|p| p.starts_with("/SpaceHeatSystem"))
             .collect();
-        assert_eq!(
-            found,
-            [
-                "/SpaceHeatSystem/c/temp_diff_emit_dsgn",
-                "/SpaceHeatSystem/c/thermal_mass"
-            ]
-        );
+        assert_eq!(found, ["/SpaceHeatSystem/c/temp_diff_emit_dsgn"]);
         assert!(errors[0]
             .message
             .contains("for a SolidFuelBoiler heat source"));
-        assert!(errors[1]
-            .message
-            .contains("enter only the mass not in the radiators"));
+    }
+
+    #[test]
+    fn an_existing_radiator_circuit_with_no_thermal_mass_takes_desnzs_demo_value() {
+        let run = |existing: bool, extra: Value| {
+            let mut system = json!({"type": "WetDistribution", "HeatSource": {"name": "hp"}, "emitters": [{"wet_emitter_type": "radiator"}]});
+            for (k, v) in extra.as_object().unwrap() {
+                system[k] = v.clone();
+            }
+            let mut model = json!({
+                "IsExistingBuilding": existing,
+                "HeatSourceWet": {"hp": {"type": "HeatPump"}},
+                "SpaceHeatSystem": {"c": system}
+            });
+            let mut derived = Vec::new();
+            all_defaults(&mut model, &mut Vec::new(), &mut Vec::new(), &mut derived);
+            let shown = derived.iter().any(|d| {
+                d.path == "/SpaceHeatSystem/c"
+                    && d.field == "thermal_mass"
+                    && d.value == 0.055946206
+            });
+            (
+                model["SpaceHeatSystem"]["c"].get("thermal_mass").cloned(),
+                shown,
+            )
+        };
+        assert_eq!(run(true, json!({})), (Some(json!(0.055946206)), true));
+        assert_eq!(
+            run(true, json!({"thermal_mass": 0.2})),
+            (Some(json!(0.2)), false)
+        );
+        assert_eq!(run(false, json!({})), (None, false));
     }
 
     #[test]
@@ -2761,6 +4623,93 @@ mod tests {
         assert!(notices[0].message.contains("size"));
     }
 
+    /// A new build's blank inputs that have a DESNZ-defined default take it (shown on the field
+    /// as its default); a stated value wins, and an input with no default is still asked for.
+    #[test]
+    fn a_new_build_takes_the_defined_defaults_and_states_win() {
+        let mut model = json!({
+            "IsExistingBuilding": false,
+            "HotWaterSource": {"hw": {"type": "StorageTank", "volume": 200, "daily_losses": 1.6, "location": "internal",
+                "HeatSource": {"immersion": {"type": "ImmersionHeater", "power": 3}, "coil": {"type": "HeatSourceWet", "name": "Boiler"}}}},
+            "SpaceCoolSystem": {"ac": {"type": "AirConditioning"}, "stated": {"type": "AirConditioning", "frac_convective": 0.8},
+                "fan coil": {"type": "HeatPumpFanCoilCooling"}},
+            "SpaceHeatSystem": {"heater": {"type": "InstantElecHeater"}},
+            "HeatSourceWet": {"df": {"type": "DirectFeed"}}
+        });
+        let mut errors = Vec::new();
+        let mut derived = Vec::new();
+        all_defaults(&mut model, &mut errors, &mut Vec::new(), &mut derived);
+        let heater = &model["SpaceHeatSystem"]["heater"];
+        assert_eq!(
+            (
+                heater["rated_power"].as_f64(),
+                heater["convective_type"].as_str()
+            ),
+            (Some(2.0), Some("Air heating (convectors, fan coils etc.)"))
+        );
+        assert_eq!(model["HeatSourceWet"]["df"]["power_max"], 15.0);
+        assert_eq!(
+            model["HotWaterSource"]["hw"]["HeatSource"]["immersion"]["power"],
+            3
+        );
+        // Each shows on its own field in the editor.
+        assert!(derived
+            .iter()
+            .any(|d| d.path == "/HotWaterSource/hw/HeatSource/immersion"
+                && d.field == "heater_position"
+                && d.value == json!(0.2)));
+        assert!(!derived.iter().any(|d| d.path == "/SpaceCoolSystem/stated"));
+        assert_eq!(
+            model["HotWaterSource"]["hw"]["HeatSource"]["immersion"]["heater_position"],
+            0.2
+        );
+        assert_eq!(model["SpaceCoolSystem"]["ac"]["frac_convective"], 0.95);
+        assert_eq!(model["SpaceCoolSystem"]["stated"]["frac_convective"], 0.8);
+        let fan_coil = &model["SpaceCoolSystem"]["fan coil"];
+        assert_eq!(
+            (
+                fan_coil["n_units"].as_f64(),
+                fan_coil["chilled_water_flow_temp"].as_f64(),
+                fan_coil["chilled_water_temp_diff"].as_f64()
+            ),
+            (Some(1.0), Some(7.0), Some(5.0))
+        );
+        // A coil's heater position has no defined default: still asked.
+        let asked: Vec<&str> = errors
+            .iter()
+            .filter(|e| {
+                e.code == "E_EPC_REQUIRED_INPUT" && !e.path.starts_with("/InfiltrationVentilation")
+            })
+            .map(|e| e.path.as_str())
+            .collect();
+        assert_eq!(
+            asked,
+            ["/HotWaterSource/hw/HeatSource/coil/heater_position"],
+            "{errors:#?}"
+        );
+    }
+
+    /// A new build's blank immersion and solar heater both take 0.2: the clash says it is the
+    /// default, as it does for an existing building.
+    #[test]
+    fn a_new_builds_defaulted_heater_positions_clash_naming_the_default() {
+        let mut model = json!({"IsExistingBuilding": false, "HotWaterSource": {"hw": {"type": "StorageTank", "volume": 200, "location": "internal",
+            "HeatSource": {"immersion": {"type": "ImmersionHeater", "power": 3}, "solar": {"type": "SolarThermalSystem"}}}}});
+        let mut errors = Vec::new();
+        all_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+        let clash: Vec<_> = errors
+            .iter()
+            .filter(|e| e.code == "E_EPC_HEATER_POSITION")
+            .collect();
+        assert_eq!(clash.len(), 2, "{errors:#?}");
+        assert!(
+            clash
+                .iter()
+                .all(|e| e.message.contains(", the default for a heater with none")),
+            "{clash:#?}"
+        );
+    }
+
     #[test]
     fn a_new_build_tank_states_its_location_and_an_existing_one_leaves_it_to_hemie() {
         for (existing, errors_expected) in [(false, 2), (true, 0)] {
@@ -2772,7 +4721,7 @@ mod tests {
                 }
             });
             let mut errors = Vec::new();
-            apply_desnz_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+            all_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
             let found: Vec<&str> = errors
                 .iter()
                 .map(|e| e.path.as_str())
@@ -2792,6 +4741,75 @@ mod tests {
         }
     }
 
+    /// HEM:EPC fails a cylinder whose heaters share a heater position. An existing building's
+    /// heater with none takes 0.2, so two such heaters (a coil and its immersion backup, or a coil
+    /// and solar thermal) are a Build Error on each, before the run.
+    #[test]
+    fn two_heaters_at_one_heater_position_are_asked_to_differ() {
+        let cases = [
+            (
+                true,
+                json!({}),
+                json!({}),
+                Some("0.2, the default for a heater with none"),
+            ),
+            (true, json!({"heater_position": 0.6}), json!({}), None),
+            (
+                false,
+                json!({"heater_position": 0.3}),
+                json!({"heater_position": 0.3}),
+                Some("0.3"),
+            ),
+            (false, json!({}), json!({}), None),
+        ];
+        for (existing, coil, solar, shared) in cases {
+            let mut coil_heater = json!({"type": "HeatSourceWet", "name": "Boiler"});
+            coil_heater
+                .as_object_mut()
+                .unwrap()
+                .extend(coil.as_object().unwrap().clone());
+            let mut solar_heater = json!({"type": "SolarThermalSystem", "product_id": 1});
+            solar_heater
+                .as_object_mut()
+                .unwrap()
+                .extend(solar.as_object().unwrap().clone());
+            let mut model = json!({
+                "IsExistingBuilding": existing,
+                "HotWaterSource": {"hw": {"type": "StorageTank", "location": "internal",
+                    "HeatSource": {"coil": coil_heater, "solar": solar_heater}}}
+            });
+            let mut errors = Vec::new();
+            all_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+            let found: Vec<(&str, &str)> = errors
+                .iter()
+                .filter(|e| e.code == "E_EPC_HEATER_POSITION")
+                .map(|e| (e.path.as_str(), e.message.as_str()))
+                .collect();
+            let message = |at: &str, kind: &str, other: &str| {
+                format!(
+                "Cylinder 'hw': its {kind} sits at heater position {at}, as its {other} does. HEM:EPC needs each heater at its own height in the cylinder: enter a different heater position for one of them."
+            )
+            };
+            let expected: Vec<(&str, String)> = shared
+                .map(|at| {
+                    vec![
+                        (
+                            "/HotWaterSource/hw/HeatSource/coil/heater_position",
+                            message(at, "coil", "solar thermal"),
+                        ),
+                        (
+                            "/HotWaterSource/hw/HeatSource/solar/heater_position",
+                            message(at, "solar thermal", "coil"),
+                        ),
+                    ]
+                })
+                .unwrap_or_default();
+            let expected: Vec<(&str, &str)> =
+                expected.iter().map(|(p, m)| (*p, m.as_str())).collect();
+            assert_eq!(found, expected, "existing {existing}: {errors:#?}");
+        }
+    }
+
     #[test]
     fn a_new_build_hot_water_heat_pump_states_its_positions_and_an_existing_one_leaves_them() {
         for existing in [false, true] {
@@ -2807,7 +4825,7 @@ mod tests {
                 "PreHeatedWaterSource": {"preheated tank": {"type": "StorageTank", "HeatSource": {"hp": hp}}}
             });
             let mut errors = Vec::new();
-            apply_desnz_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
+            all_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
             let mut found: Vec<&str> = errors
                 .iter()
                 .filter(|e| e.code == "E_EPC_REQUIRED_INPUT")

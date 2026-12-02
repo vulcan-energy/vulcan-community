@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { Element, Floor } from '../geometry/types';
+import type { StackFloor } from './elementCanvasFloor';
+import type { Element } from '../geometry/types';
 import { isStoreyIndexPoint, networkPoint3, normalizeStoreyIndex, parseExtraJsonRecord, physicalZUsesFloorId } from './elementCanvasFloor';
 import type { SnapEvent } from './snapEvent';
 import { roundToTwoDecimals } from '../geometry/constants';
@@ -160,7 +161,7 @@ function distance(a: WeldPoint, b: WeldPoint): number {
 }
 
 /** Fixed points a duct's ends may weld to, in metres: its MVHR unit and same-role terminals. */
-function ductPointTargets(duct: NetworkElement, all: NetworkElement[], effectiveFloors: Floor[]): WeldPoint[] {
+function ductPointTargets(duct: NetworkElement, all: NetworkElement[], effectiveFloors: StackFloor[]): WeldPoint[] {
   if (!duct.parent_element) return [];
   return all
     .filter((el) =>
@@ -231,7 +232,7 @@ function isPrimaryPipe(pipe: { pipework_type?: string }): boolean {
 }
 
 /** Fixed points a primary pipe's ends may weld to, in metres: paired heat source and cylinder plant. */
-function pipePointTargets(pipe: NetworkElement, all: NetworkElement[], effectiveFloors: Floor[]): WeldPoint[] {
+function pipePointTargets(pipe: NetworkElement, all: NetworkElement[], effectiveFloors: StackFloor[]): WeldPoint[] {
   if (!isPrimaryPipe(pipe)) return [];
   const paired = pairedPrimaryPlantIds(all);
   return all
@@ -251,7 +252,7 @@ export function planServiceLineEndpointWelds(
   elementsById: Record<string, Element>,
   elementIds: string[],
   tolerance: number,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): ServiceLineWeld[] {
   const all = Object.values(elementsById) as NetworkElement[];
   const ends: Array<{ elementId: string; vertexIndex: number; network: string; original: WeldPoint; point: WeldPoint; fixed: boolean }> = [];
@@ -771,16 +772,6 @@ export const doorHostTypes = (partyOrShelteredDoors: boolean): ReadonlySet<strin
 export const doorOffWallMessage = (partyOrShelteredDoors: boolean): string => (partyOrShelteredDoors
   ? 'Draw the door along an outside, party or sheltered wall. A door between two rooms is not drawn.'
   : 'Draw the door along an outside wall. Leave out a door onto a corridor or between two rooms: it counts as part of that wall.');
-
-/**
- * The preset or carried values a drawn line starts from. The Door tool keeps the External surface
- * type, so a wall preset picked for it would give the door the wall's height, U-value and heat
- * capacity: a door starts from none.
- */
-export const lineDrawPresetProps = (
-  drawMode: string,
-  drawPresetProps: Record<string, unknown>,
-): Record<string, unknown> => (drawMode === 'door' ? {} : drawPresetProps);
 
 function isOpaqueLineWallParent(
   hit: OpeningParentHit | null,
@@ -1331,7 +1322,7 @@ export type GetExactSnappedVerticesOptions = {
    * with a metre-z element (duct, pipe, terminal) is compared at its storey's base height.
    * Without them both points are compared as stored.
    */
-  effectiveFloors?: Floor[];
+  effectiveFloors?: StackFloor[];
 };
 
 /**
@@ -1509,7 +1500,7 @@ export function findConnectedDragNeighbours(
   element: Element,
   elementsById: Record<string, Element>,
   angleTolDeg: number,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): Array<{ elementId: string; vertexIndex: number }> {
   const pointInMetres = isStoreyIndexPoint(element) ? networkPoint3(element, effectiveFloors) : undefined;
   let pairedIds: Set<string> | undefined;

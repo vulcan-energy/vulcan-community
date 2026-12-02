@@ -18,24 +18,30 @@ import type { Element } from '../../geometry/types';
 import type { TargetValidation } from '../../types/buildErrors';
 import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
 
-// A two-storey house with a one-storey rear extension (the converter's fixture). The parts are
-// the conversion's (`building_parts`, as the converter's test lists them): the editor maps their
-// paths to elements and offers to select the element's part.
-const fixture = readFileSync(join(import.meta.dirname, '../../../../../crates/vulcan-model-transform/tests/fixtures/hemie_rear_extension.csv'), 'utf8');
-const parsed = parseCsvToGeometry(fixture);
-const elements = parsed.elements as Element[];
+// A two-storey house with a one-storey rear extension, as the converter's fixtures draw it: apart,
+// and with one L-shaped floor and one west wall along both parts. The parts are the conversion's
+// (`building_parts`), from the fixture the converter's own test checks against its output.
+const fixtures = join(import.meta.dirname, '../../../../../crates/vulcan-model-transform/tests/fixtures');
+const converted = JSON.parse(readFileSync(join(fixtures, 'hemie_rear_extension_parts.json'), 'utf8')) as Record<'separate' | 'shared', { name: string; elements: string[] }[]>;
+const drawings = {
+  separate: parseCsvToGeometry(readFileSync(join(fixtures, 'hemie_rear_extension.csv'), 'utf8')),
+  shared: parseCsvToGeometry(readFileSync(join(fixtures, 'hemie_rear_extension_shared.csv'), 'utf8')),
+};
+let elements = drawings.separate.elements as Element[];
 const id = (name: string) => elements.find((e) => e.name === name)!.id;
 const paths = (names: string[]) => names.map((name) => `/Zone/Z/BuildingElement/${name}`);
-const extension = ['Ext E', 'Ext N', 'Ext W', 'Ext floor', 'Ext roof', 'Ext window'];
-const parts: TargetValidation['buildingParts'] = [
-  { name: 'Main', elements: paths(['Main S', 'Main E', 'Main N', 'Main W', 'Up S', 'Up E', 'Up N', 'Up W', 'Roof S', 'Roof N', 'Front', 'Main floor']) },
-  { name: 'Extension 1', elements: paths(extension) },
-];
+const asParts = (list: { name: string; elements: string[] }[]): TargetValidation['buildingParts'] =>
+  list.map((part) => ({ name: part.name, elements: paths(part.elements) }));
+const parts = asParts(converted.separate);
+const extension = converted.separate[1]!.elements;
 
 // A wall's host fields sit in its advanced fields, which read the schema.
 beforeAll(async () => {
   configureGeometrySchemaAssetSource({ loadText: async (mode) => JSON.stringify(mode === 'fhs' ? fhsSchema : coreSchema) });
   await Promise.all([canonicalGeometrySchemaPort.preload('core'), canonicalGeometrySchemaPort.preload('fhs')]);
+  // ElementCreator lazy-loads these two. Loading them here keeps the cold import out of the
+  // first findBy's 1 s wait, which a loaded machine can exceed.
+  await Promise.all([import('../AdvancedFieldsEditor'), import('../AssemblyLayers')]);
 });
 afterAll(() => resetGeometrySchemaAssetsForTests());
 
@@ -47,7 +53,9 @@ const contributions = defineGeometryInspectorContributions({
   elementFields: { elementTypes: ['BuildingElementOpaque', 'BuildingElementGround', 'BuildingElementTransparent'], render: AgeBandStub },
 });
 
-function renderFor(name: string, buildingParts: TargetValidation['buildingParts'] | null = parts) {
+function renderFor(name: string, buildingParts: TargetValidation['buildingParts'] | null = parts, drawing = drawings.separate) {
+  elements = drawing.elements as Element[];
+  const parsed = drawing;
   const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ constructionBands: true }) };
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
   store.setState({ zones: parsed.zones, elementsById: Object.fromEntries(elements.map((e) => [e.id, e])), elementIds: elements.map((e) => e.id), defaultsLoading: false,
@@ -91,21 +99,31 @@ it.each([
   expect(screen.queryByRole('button', { name: 'Select this part' })).toBeNull();
 });
 
-// The ground floor and a party wall run under and along both parts: the converter lists them in
-// each, so neither part's selection takes them, and they offer no link themselves.
-const shared = [
-  { name: 'Main', elements: [...parts![0]!.elements, ...paths(['Ext E'])] },
-  { name: 'Extension 1', elements: paths([...extension, 'Main floor']) },
-];
+// The L-shaped floor and the west wall run under and along both parts: the converter lists them
+// in each and gives each part the element's one age band, so each part's selection takes them, and
+// the link says which are shared.
+const shared = asParts(converted.shared);
+const sharedNames = (part: number) => [...converted.shared[part]!.elements].sort();
 
-it('leaves an element two parts list out of the selection', async () => {
-  const store = renderFor('Ext N', shared);
+it('selects an element two parts list with each part, and says so', async () => {
+  const store = renderFor('Ext N', shared, drawings.shared);
   await userEvent.setup().click(await screen.findByRole('button', { name: 'Select this part' }));
-  expect(names(store.getState().selectedElementIds)).toEqual(['Ext N', 'Ext W', 'Ext floor', 'Ext roof', 'Ext window']);
+  expect(names(store.getState().selectedElementIds)).toEqual(sharedNames(1));
+  expect(document.querySelector('[data-shared-part-note]')!.textContent)
+    .toBe(' · 2 elements shared with Main');
 });
 
-it.each(['Ext E', 'Main floor'])('offers no part selection on %s, which two parts list', async (name) => {
-  renderFor(name, shared);
-  await screen.findByLabelText('Age band');
-  expect(screen.queryByRole('button', { name: 'Select this part' })).toBeNull();
+it.each(['West', 'Ground'])('offers both parts on %s, which two parts list', async (name) => {
+  const store = renderFor(name, shared, drawings.shared);
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'Select Main' }));
+  expect(names(store.getState().selectedElementIds)).toEqual(sharedNames(0));
+  expect(screen.getByRole('button', { name: 'Select Extension 1' })).toBeTruthy();
+  expect(document.querySelector('[data-shared-part-note]')!.textContent)
+    .toBe(' · in both parts');
+});
+
+it('says nothing of sharing when no element is shared', async () => {
+  renderFor('Ext N');
+  await screen.findByRole('button', { name: 'Select this part' });
+  expect(document.querySelector('[data-shared-part-note]')).toBeNull();
 });

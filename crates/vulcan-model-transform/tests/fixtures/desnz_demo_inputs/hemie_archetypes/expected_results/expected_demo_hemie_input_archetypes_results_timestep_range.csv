@@ -1,0 +1,11 @@
+Metric Name,Dwelling Archetype,Dwelling Average,Timestep Minimum,Timestep Maximum,Lowest Acceptable Value,Highest Acceptable Value,Within Range
+Total Heat Balance,demo_hemie_input,,-8.286921682583914e-12,-8.286921682583914e-12,0.0,0.0,True
+Solar Gains Intensity,demo_hemie_input,29.122112560430406,7.618294038475667,53.841109725537514,6.0,38.0,False
+Internal Air Temperature,demo_hemie_input,19.97260930331118,17.99999999999998,24.657163492882557,15.0,33.8,True
+Heat Loss Parameter,demo_hemie_input,,0.9297120430102805,0.9297120430102805,0.2,5.6,True
+Heat Transfer Coefficient,demo_hemie_input,,92.97120430102805,92.97120430102805,42.7,208.8,True
+Space Heating Energy Demand Intensity,demo_hemie_input,8.998894891891227,0.0,21.092496387590554,1.6,16.7,False
+Hot Water Energy Demand Intensity,demo_hemie_input,1.28213349841256,0.901069166888875,1.5877110389702194,0.59,1.1,False
+Distribution Pipework Losses,demo_hemie_input,,2.484872331003886,2.484872331003886,0.0,5.0,True
+Total Unmet Demand,demo_hemie_input,17.858269208689205,0,36.267627780993486,,10.0,False
+Winter/Summer Energy Demand Ratio,demo_hemie_input,,47.38064070937881,47.38064070937881,3.0,8.0,False

@@ -7,8 +7,8 @@ import {
   collectCavityLayerIndices,
   defaultAnnexFAirVoidLevelForCavityType,
   effectiveAnnexFAirVoidLevelForStack,
+  annexFEnvelopeInputs,
   resolveAnnexFPrimaryCavityLayerIndex,
-  resolveAnnexFR1LayerIndex,
 } from '../annexFCavity';
 
 const sampleRows: CavityRow[] = [
@@ -37,14 +37,6 @@ describe('annexFCavity', () => {
     expect(resolveAnnexFPrimaryCavityLayerIndex(layers, null)).toBe(0);
   });
 
-  it('resolveAnnexFR1LayerIndex uses cavity when primary is cavity', () => {
-    const layers: AssemblyLayer[] = [
-      { kind: 'solid', materialId: 'a', thickness_m: 0.1 },
-      { kind: 'cavity', cavityType: 'c', fixedResistance_m2K_W: 0.18 },
-    ];
-    expect(resolveAnnexFR1LayerIndex(layers, [0.5, 0.18], 1)).toBe(1);
-  });
-
   it('effectiveAnnexFAirVoidLevelForStack reads primary cavity layer', () => {
     const layers: AssemblyLayer[] = [
       { kind: 'cavity', cavityType: 'unventilated_wall_cavity_high_emissivity', fixedResistance_m2K_W: 0.18 },
@@ -53,5 +45,19 @@ describe('annexFCavity', () => {
     expect(effectiveAnnexFAirVoidLevelForStack(layers, sampleRows, 0)).toBe(
       defaultAnnexFAirVoidLevelForCavityType('unventilated_wall_cavity_high_emissivity', sampleRows),
     );
+  });
+
+  it('annexFEnvelopeInputs stores the inputs only when one is not at its default', () => {
+    const layers: AssemblyLayer[] = [
+      { kind: 'solid', materialId: 'a', thickness_m: 0.1 },
+      { kind: 'cavity', cavityType: 'unventilated_wall_cavity_high_emissivity', fixedResistance_m2K_W: 0.18 },
+      { kind: 'solid', materialId: 'a', thickness_m: 0.1 },
+    ];
+    const defaults = { nf: 0, chi: 0, invertedRoof: false, pMm: 2.5, fTimesX: 0.04 };
+    expect(annexFEnvelopeInputs(layers, sampleRows, 1, defaults)).toBeUndefined();
+    expect(annexFEnvelopeInputs(layers, sampleRows, 1, { ...defaults, nf: 4, chi: 0.002 })).toEqual({
+      airVoidLevel: 0, airVoidLayerIndex: 1, fastenerNf_per_m2: 4, fastenerChi_W_per_m2K: 0.002,
+      invertedRoof: false, p_mm_per_day: 2.5, f_times_x: 0.04,
+    });
   });
 });

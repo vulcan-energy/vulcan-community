@@ -293,7 +293,8 @@ export function analyzeSpaceLabelGeometry(
         continue;
       }
 
-      const countingLabel = typedContainingLabels[0];
+      // A label with no room type is still a room of the dwelling: it counts where no typed label does.
+      const countingLabel = typedContainingLabels[0] ?? containingLabels[0];
       if (countingLabel) {
         effectiveAreasByLabelId[countingLabel.id] = (effectiveAreasByLabelId[countingLabel.id] ?? 0) + face.netArea;
       }
@@ -305,7 +306,7 @@ export function analyzeSpaceLabelGeometry(
 
 /**
  * The one analysis behind every treated-area figure. Each label's own plan level finds its floors:
- * `label.storey` is only an index, and the editor and a parsed CSV can hold different floor lists.
+ * a label's outline is at its floor's index (`label.storey`), not at a height in metres.
  */
 export function analyzeZoneSpaceLabels(
   zoneId: string,

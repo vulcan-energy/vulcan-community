@@ -25,7 +25,7 @@ const BASE_NAME_MAP: Record<ElementType, string> = {
   WetEmitter: 'Radiator',
   Appliance: 'Appliance',
   HotWaterDemand: 'Hot Water',
-  ContextShading: 'Context',
+  ContextShading: 'External shading',
   Vents: 'Vent',
   MechanicalVentilation: 'Ventilation',
   CombustionAppliances: 'Heater',

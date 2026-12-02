@@ -2,19 +2,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DrawToolbar } from '../DrawToolbar';
 import type { DrawMode } from '../../../hooks/useDrawingMode';
 import type { ElementType } from '../../../geometry/types';
 import { createGeometryStore, GeometryStoreProvider } from '../../../stores/geometryStore';
+import { GeometryEditorServicePortsProvider } from '../../../../../geometry-editor-host/src/editorServicePorts';
+import { unavailableGeometryWorkspaceResourcePort } from '../../../../../geometry-editor-host/src/workspaceResourcePort';
+import { canonicalGeometrySchemaPort } from '../../../lib/geometrySchemaPort';
+import { CHECKING_TARGET_CHOICES } from '../../../lib/unsupportedChoices';
 
 function renderToolbar(
   drawElementType: ElementType,
   overrides: Partial<React.ComponentProps<typeof DrawToolbar>> = {},
+  port?: typeof canonicalGeometrySchemaPort,
+  store = createGeometryStore({ defaultDefaultsPath: null, ...(port ? { schemaPort: port } : {}) }),
 ) {
-  return render(
-    <GeometryStoreProvider store={createGeometryStore()}>
+  const toolbar = (
+    <GeometryStoreProvider store={store}>
     <DrawToolbar
       drawMode={'tb-plan-line' as DrawMode}
       setDrawMode={vi.fn()}
@@ -48,8 +54,11 @@ function renderToolbar(
       setViewMode={vi.fn()}
       {...overrides}
     />
-    </GeometryStoreProvider>,
+    </GeometryStoreProvider>
   );
+  return render(port
+    ? <GeometryEditorServicePortsProvider schemaPort={port} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>{toolbar}</GeometryEditorServicePortsProvider>
+    : toolbar);
 }
 
 describe('DrawToolbar shape dropdown and internal draw modes', () => {
@@ -70,7 +79,7 @@ describe('DrawToolbar shape dropdown and internal draw modes', () => {
     const select = container.querySelector('.shape-dropdown select') as HTMLSelectElement;
     expect(select).not.toBeNull();
     expect(select.value).toBe('');
-    expect(select.selectedOptions[0]).toHaveTextContent('Select shape...');
+    expect(select.selectedOptions[0]).toHaveTextContent('Shape');
     expect(screen.queryByText(/\(not in list\)/)).not.toBeInTheDocument();
   });
 });
@@ -82,7 +91,6 @@ describe('DrawToolbar service-line modes', () => {
     renderToolbar('BuildingElementOpaque');
 
     fireEvent.click(screen.getByRole('button', { name: 'Element type for new drawings' }));
-    fireEvent.click(screen.getByRole('button', { name: /Heating & Hot Water/i }));
 
     expect(screen.getByRole('option', { name: /Primary pipework/i })).toBeInTheDocument();
   });
@@ -97,24 +105,52 @@ describe('DrawToolbar service-line modes', () => {
     expect(setDrawMode).toHaveBeenCalledWith('door');
   });
 
-  it('hides the wall preset picker for the Door tool, which ignores it', () => {
-    const presetOptions = [{ value: 'cavity_wall', label: 'Cavity wall' }];
-    const { container, unmount } = renderToolbar('BuildingElementOpaque', { drawMode: 'line', presetOptions });
-    expect(container.querySelector('.preset-dropdown')).not.toBeNull();
-    unmount();
-    expect(renderToolbar('BuildingElementOpaque', { drawMode: 'door', presetOptions }).container.querySelector('.preset-dropdown')).toBeNull();
+  // The default target is not the existing-building EPC: a conservatory is ordinary walls,
+  // glazing, floor and roof, which `editor_parts.rs` converts on FHS and an EPC new build.
+  it('lists Conservatory on every target', () => {
+    const setDrawMode = vi.fn();
+    renderToolbar('BuildingElementOpaque', { drawMode: 'line', setDrawMode });
+    fireEvent.click(screen.getByRole('button', { name: 'Element type for new drawings' }));
+    fireEvent.click(screen.getByRole('option', { name: /^Conservatory/ }));
+    expect(setDrawMode).toHaveBeenCalledWith('conservatory');
   });
 
-  it('shows one element type section at a time', () => {
+  it('lists the dwelling\'s presets of the kind drawn, the first chosen, then Edit presets…', () => {
+    const onChoose = vi.fn();
+    const onEdit = vi.fn();
+    const entries = [{ id: null, name: 'Standard template', keyValue: 'U 0.18' }, { id: 'tc', name: 'Timber-clad wall', keyValue: 'U 0.22' }];
+    renderToolbar('BuildingElementOpaque', { drawMode: 'door', dwellingPresets: { entries, currentId: null, onChoose, onEdit } });
+    const trigger = screen.getByRole('button', { name: 'Preset: Standard template' });
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu', { name: 'Presets' });
+    expect(within(menu).getAllByRole('menuitemradio').map((item) => item.textContent)).toEqual(['Standard templateU 0.18', 'Timber-clad wallU 0.22']);
+    // The toolbar's list adds nothing to save or update: only Edit presets….
+    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Edit presets…']);
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: /Timber-clad wall/ }));
+    expect(onChoose).toHaveBeenCalledWith('tc');
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit presets…' }));
+    expect(onEdit).toHaveBeenCalled();
+  });
+
+  it('lists preset files only where no dwelling preset list is given (PV, plant, ventilation)', () => {
+    const presetOptions = [{ value: 'panel', label: 'Panel' }];
+    const { container, unmount } = renderToolbar('OnSiteGeneration', { drawMode: 'polygon', presetOptions });
+    expect(container.querySelector('.preset-dropdown select')).not.toBeNull();
+    unmount();
+    const entries = [{ id: null, name: 'Standard template' }];
+    const toolbar = renderToolbar('BuildingElementOpaque', { drawMode: 'line', presetOptions, dwellingPresets: { entries, currentId: null, onChoose: vi.fn(), onEdit: vi.fn() } });
+    expect(toolbar.container.querySelector('.preset-dropdown select')).toBeNull();
+  });
+
+  it('lists every element type group at once, under headings that are not controls', () => {
     renderToolbar('BuildingElementOpaque');
 
     fireEvent.click(screen.getByRole('button', { name: 'Element type for new drawings' }));
-    expect(screen.getByRole('option', { name: /External surface/i })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: /Primary pipework/i })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /Heating & Hot Water/i }));
-    expect(screen.getByRole('option', { name: /Primary pipework/i })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: /External surface/i })).not.toBeInTheDocument();
+    const menu = screen.getByRole('listbox', { name: 'Element type for new drawings' });
+    expect(within(menu).queryAllByRole('button')).toHaveLength(0);
+    expect(within(within(menu).getByRole('group', { name: 'Building Fabric' })).getByRole('option', { name: /External surface/i })).toBeInTheDocument();
+    expect(within(within(menu).getByRole('group', { name: 'Heating & Hot Water' })).getByRole('option', { name: /Primary pipework/i })).toBeInTheDocument();
   });
 
   it.each(['WaterPipework', 'MechanicalVentilationDuctwork'] as const)(
@@ -152,7 +188,6 @@ describe('DrawToolbar service-line modes', () => {
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Element type for new drawings' }));
-    fireEvent.click(screen.getByRole('button', { name: /Ventilation/i }));
     fireEvent.click(screen.getByRole('option', { name: /MVHR terminal/i }));
 
     expect(setDrawElementType).toHaveBeenCalledWith('MechanicalVentilationTerminal');
@@ -196,5 +231,38 @@ describe('DrawToolbar Context Shading shapes', () => {
       expect.arrayContaining(['— Line [L]', '□ Polygon [P]']),
     );
     expect(select.value).toBe('polygon');
+  });
+});
+
+
+// A target that references products, whose element type refusals are not read yet: the current type may be one it refuses.
+describe('DrawToolbar while the target\'s refused choices are not known', () => {
+  afterEach(cleanup);
+
+  it('stops the draw and offers no shape until they are read', () => {
+    const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hemDatabaseProducts: true }) };
+    const setDrawMode = vi.fn();
+    const { container } = renderToolbar('BuildingElementOpaque', { drawMode: 'line', setDrawMode }, port as typeof canonicalGeometrySchemaPort);
+    expect(setDrawMode).toHaveBeenCalledWith('none');
+    const shapes = [...container.querySelectorAll<HTMLOptionElement>('.shape-dropdown option')].filter((option) => option.value !== '');
+    expect(shapes.length).toBeGreaterThan(0);
+    expect(shapes.every((option) => option.disabled && option.title === CHECKING_TARGET_CHOICES)).toBe(true);
+  });
+
+  it('draws once the element type refusals are read, before the product refusals', () => {
+    const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hemDatabaseProducts: true }) } as typeof canonicalGeometrySchemaPort;
+    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
+    store.getState().setTargetChoices({ targetBundleId: store.getState().targetBundleId, existing: false, fixed: [] });
+    const setDrawMode = vi.fn();
+    const { container } = renderToolbar('BuildingElementOpaque', { drawMode: 'line', setDrawMode }, port, store);
+    expect(setDrawMode).not.toHaveBeenCalled();
+    const shapes = [...container.querySelectorAll<HTMLOptionElement>('.shape-dropdown option')].filter((option) => option.value !== '');
+    expect(shapes.some((option) => option.disabled)).toBe(false);
+  });
+
+  it('draws on a target that references no products', () => {
+    const setDrawMode = vi.fn();
+    renderToolbar('BuildingElementOpaque', { drawMode: 'line', setDrawMode });
+    expect(setDrawMode).not.toHaveBeenCalled();
   });
 });

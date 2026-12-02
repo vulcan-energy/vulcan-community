@@ -82,6 +82,7 @@ const ALL_FACADE_EDGE_ROLES: readonly FacadeOpeningEdgeRole[] = [
   'sloped_roof_eaves',
   'sloped_roof_gable',
   'sloped_roof_ridge',
+  'sloped_roof_hip',
   'e7_party_floor_external',
   'basement_floor_edge',
   'party_wall_to_sloped_roof',

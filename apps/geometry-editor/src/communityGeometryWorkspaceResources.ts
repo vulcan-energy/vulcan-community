@@ -32,7 +32,7 @@ type VirtualFile = Readonly<{
   bytes: Uint8Array;
 }>;
 
-export type CommunityGeometryWorkspaceResourcesSnapshot = Readonly<{
+type CommunityGeometryWorkspaceResourcesSnapshot = Readonly<{
   version: number;
   availability: GeometryWorkspaceResourcePort['availability'];
   /** Exact resource access supplied by the current directory connection. */
@@ -56,7 +56,7 @@ export interface CommunityGeometryWorkspaceResources {
   clearDocumentResources(): void;
 }
 
-export type CommunityGeometryWorkspaceAccessOptions = Readonly<{
+type CommunityGeometryWorkspaceAccessOptions = Readonly<{
   access: BrowserDirectoryWorkspaceAccess;
   resources: CommunityGeometryWorkspaceResources;
   initializeConnectedWorkspace?: (

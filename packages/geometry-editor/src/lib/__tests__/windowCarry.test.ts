@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import type { Element } from '../../geometry/types';
 import { createGeometryStore } from '../../stores/geometryStore';
 import { unavailableGeometrySchemaPort } from '../../../../geometry-editor-host/src/schemaPort';
-import { carryChangeLabel, carryChanges, carryPatch, matchingOpenings, openingCarry, openingCarrySummary, openingKind } from '../windowCarry';
+import { baseForHeightOnWall, heightOnWall } from '../parentOrientation';
+import { carryChangeLabel, carryChanges, carryFor, carryResetKey, carryPatch, doorCarry, matchingOpenings, openingCarry, openingCarrySummary, openingKind } from '../windowCarry';
 
 const line = [{ x: 0, y: 0, z: 0 }, { x: 1.1, y: 0, z: 0 }];
 const shape = [{ x: 0, y: 0, z: 3 }, { x: 1, y: 0, z: 3 }, { x: 1, y: 1, z: 3 }, { x: 0, y: 1, z: 3 }];
@@ -128,5 +129,74 @@ describe('after-edit apply', () => {
       height: 1.3,
       extra_json: { window_sections: [{ window_type: 'half opening top' }], glazing_type: 'triple', frame_material: 'wood', glazing_gap: '16mm', _name_auto_sync: true },
     });
+  });
+});
+
+describe('doorCarry', () => {
+  const door = (over: Record<string, unknown> = {}) => ({
+    id: 'd', name: 'Front Door', type: 'BuildingElementOpaque', zoneId: 'z', coordinates: line, is_external_door: true,
+    width: 0.9, height: 2.1, base_height: 0, parent_element: 'Wall (S)', orientation360: 180, pitch: 90,
+    extra_json: { u_value: 1.4, areal_heat_capacity: 50000, solar_absorption_coeff: 0.6, mass_distribution_class: 'IE', age_band: 'A', is_front_door: true, _name_auto_sync: false },
+    ...over,
+  }) as unknown as Element;
+
+  it('carries height and thermal values, never the front-door mark, name, host, position or width', () => {
+    expect(doorCarry(door())).toEqual({
+      height: 2.1,
+      extra_json: { u_value: 1.4, areal_heat_capacity: 50000, solar_absorption_coeff: 0.6, mass_distribution_class: 'IE', age_band: 'A' },
+    });
+  });
+
+  it('only a drawn external door carries', () => {
+    expect(doorCarry(door({ is_external_door: false }))).toBeNull();
+    expect(doorCarry(win('1'))).toBeNull();
+    expect(doorCarry(door({ height: undefined, extra_json: { is_front_door: true } }))).toBeNull();
+  });
+
+  it('a door is never "like" a window: carryFor keeps the kinds apart', () => {
+    expect(carryFor('door', win('1'))).toBeNull();
+    expect(carryFor('window', door())).toBeNull();
+    expect(carryFor('door', door())).toEqual(doorCarry(door()));
+  });
+});
+
+describe('carryResetKey', () => {
+  it('changes on New and on opening a file, not on an edit', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: unavailableGeometrySchemaPort });
+    const key = () => carryResetKey(store.getState(), false);
+    const fresh = key();
+    store.getState().loadFromCSV('Metadata,,\nGlobalOrientationOffset,0,\nVulcanCsvVersion,3\n');
+    const opened = key();
+    expect(opened).not.toBe(fresh);
+    store.getState().setCurrentFloorZ(0);
+    expect(key()).toBe(opened);
+    store.getState().clearAll();
+    expect(key()).not.toBe(opened);
+    expect(carryResetKey(store.getState(), true)).not.toBe(key());
+  });
+});
+
+describe('a window sill means the same on every floor', () => {
+  const wall = (name: string, z: number, base: number) => ({
+    id: name, name, type: 'BuildingElementOpaque', zoneId: 'z', pitch: 90, height: 2.8, base_height: base,
+    coordinates: [{ x: 0, y: 0, z }, { x: 4, y: 0, z }],
+  }) as unknown as Element;
+  const upstairs = win('u', { parent_element: 'Wall (N)', base_height: 6.4, coordinates: [{ x: 1, y: 0, z: 2 }, { x: 2, y: 0, z: 2 }] });
+  const model = {
+    elementsById: Object.fromEntries([wall('Wall (S)', 0, 0), wall('Wall (N)', 2, 5.6), upstairs].map((el) => [el.id, el])),
+    floors: [{ id: 'f3', name: '2', zIndex: 2, height: 2.8, baseHeight: 5.6, baseHeightUserOverride: true }],
+  };
+
+  it('reads above the window\'s wall foot, and writes back above the ground', () => {
+    expect(heightOnWall(upstairs, model)).toBe(0.8);
+    expect(heightOnWall(win('g'), model)).toBe(0.9);
+    // The ground-floor window's sill carried upstairs lands at that sill above the upper wall.
+    expect(baseForHeightOnWall(upstairs, heightOnWall(win('g'), model)!, model)).toBe(6.5);
+  });
+
+  it('reads a window with no wall above its storey, and a rooflight above the ground', () => {
+    const free = win('f', { parent_element: null, base_height: 6.5, coordinates: [{ x: 1, y: 3, z: 2 }, { x: 2, y: 3, z: 2 }] });
+    expect(heightOnWall(free, model)).toBe(0.9);
+    expect(heightOnWall(win('r', { coordinates: shape, base_height: 5 }), model)).toBe(5);
   });
 });

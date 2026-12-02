@@ -1,0 +1,409 @@
+{
+    "IsExistingBuilding": false,
+    "PartGcompliance":true,
+    "NumberOfBedrooms": 2,
+    "NumberOfHabitableRooms": 3,
+    "NumberOfWetRooms": 2,
+    "NumberOfHotTappedRooms": 3,
+    "HeatingControlType": "SeparateTempControl",
+    "HasElectricitySmartMeter": false,
+    "ExternalConditions": {
+        "shading_segments": [
+            {"start360": 0, "end360": 45},
+            {"start360": 45, "end360": 90},
+            {"start360": 90, "end360": 135},
+            {"start360": 135, "end360": 180,
+                "shading": [
+                    {"type": "obstacle", "height": 10.5, "distance": 12}
+                ]
+            },
+            {"start360": 180, "end360": 225},
+            {"start360": 225, "end360": 270},
+            {"start360": 270, "end360": 315},
+            {"start360": 315, "end360": 360}
+        ]
+    },
+    "Appliances": {
+        "has_dryer": false,
+        "has_dishwasher": false,
+        "has_separate_fridge_or_freezer": true,
+        "Oven": {
+            "EnergySupply": "mains elec"
+        },
+        "Hobs": {
+            "EnergySupply": "mains gas"
+        }
+    },
+    "ColdWaterSource": "header tank",
+    "EnergySupply": {
+        "mains elec": {
+            "fuel": "electricity",
+            "ElectricBattery": {
+                "product_id": 70007,
+                "type": "stationary",
+                "battery_location": "inside",
+                "grid_charging_possible": true,
+                "grid_exporting_possible": false,
+                "threshold_charges_import": [0.8, 0.8, 0.7, 0.4, 0.0, 0.0, 0.0, 0.2, 0.5, 0.7, 0.8, 0.8],
+                "threshold_prices_import": [20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0]
+            },
+            "diverter": {
+                "HeatSource": "immersion"
+            }
+        },
+        "mains gas": {
+            "fuel": "mains_gas"
+        }
+    },
+    "OnSiteGeneration": {
+        "PV 1": {
+            "type": "PhotovoltaicSystem",
+            "EnergySupply": "mains elec",
+            "inverter_peak_power_dc": 3.5,
+            "inverter_peak_power_ac": 2.4,
+            "inverter_is_inside": false,
+            "inverter_type": "optimised_inverter",
+            "panels": [
+                {
+                    "peak_power": 3.5,
+                    "ventilation_strategy": "moderately_ventilated",
+                    "pitch": 30,
+                    "orientation360": 180,
+                    "base_height":10,
+                    "height":1,
+                    "width":1,
+                    "shading": []
+                }
+            ]
+        }
+    },
+    "HotWaterSource": {
+        "hw cylinder": {
+            "type": "StorageTank",
+            "volume": 80.0,
+            "daily_losses": 1.68,
+            "ColdWaterSource": "header tank",
+            "HeatSource": {
+                "immersion": {
+                    "type": "ImmersionHeater",
+                    "power": 3.0,
+                    "EnergySupply": "mains elec",
+                    "heater_position": 0.1
+                }
+            },
+            "tank_controls": [
+                {
+                    "heat_source": "immersion",
+                    "thermostat_position": 0.33
+                }
+            ]
+        }
+    },
+    "HotWaterDemand": {
+        "Shower": {
+            "mixer": {
+                "type": "MixerShower",
+                "flowrate": 8.0,
+                "ColdWaterSource": "header tank",
+                "WWHRS": "Waste Water Heat Recovery System"
+            }
+        },
+        "Bath": {
+            "medium": {
+                "size": 180,
+                "ColdWaterSource": "header tank"
+            }
+        },
+        "Other": {
+            "other": {
+                "flowrate": 8.0,
+                "ColdWaterSource": "header tank"
+            }
+        }
+    },
+    "WWHRS": {
+        "Waste Water Heat Recovery System": {
+            "product_id": 83000,
+            "type": "WWHRS_Instantaneous",
+            "ColdWaterSource": "header tank"
+        }
+    },
+    "SpaceHeatSystem": {
+        "main": {
+            "product_id": 697102,
+            "type": "ElecStorageHeater",
+            "n_units": 2,
+            "Zone": "whole dwelling",
+            "EnergySupply": "mains elec"
+        }
+    },
+    "SpaceCoolSystem": {
+        "cooling system": {
+            "type": "AirConditioning",
+            "cooling_capacity": 6.0,
+            "efficiency": 4.3,
+            "frac_convective": 0.95,
+            "EnergySupply": "mains elec"
+        }
+    },
+
+    "General": {
+        "build_type": "detached"
+    },
+
+    "InfiltrationVentilation": {
+        "cross_vent_possible": true,
+        "shield_class": "Normal",
+        "terrain_class": "OpenField",
+        "ventilation_zone_base_height": 2.5,
+        "altitude": 30,
+        "noise_nuisance" : true,
+        "Vents": {
+            "vent1": {
+                "mid_height_air_flow_path": 1.5,
+                "area_cm2": 100,
+                "orientation360": 180,
+                "pitch": 60
+            },
+            "vent2": {
+                "mid_height_air_flow_path": 1.5,
+                "area_cm2": 100,
+                "orientation360": 0,
+                "pitch": 60
+            }
+        },
+        "Leaks" : {
+            "ventilation_zone_height" : 6,
+            "test_pressure": "Standard",
+            "test_result": 1.2,
+            "env_area":220
+        },
+        "MechanicalVentilation": {}
+    },
+    "Zone": {
+        "whole dwelling": {
+            "frac_convective_heating": 0.35,
+            "frac_convective_cooling": 0.95,
+            "SpaceHeatSystem": "main",
+            "SpaceCoolSystem": "cooling system",
+            "livingroom_area": 8.0,
+            "restofdwelling_area": 80.0,
+            "volume": 500.0,
+            "Lighting": {
+                "bulbs": [
+                    {"count": 20, "power": 3, "efficacy": 150}
+                ]
+            },
+            "BuildingElement": {
+                "roof 0": {
+                    "type": "BuildingElementOpaque",
+                    "is_unheated_pitched_roof": true,
+                    "solar_absorption_coeff": 0.6,
+                    "thermal_resistance_construction": 0.7,
+                    "areal_heat_capacity": "Very light",
+                    "mass_distribution_class": "IE: Mass divided over internal and external side",
+                    "pitch": 45,
+                    "orientation360": 90,
+                    "base_height": 2.5,
+                    "height": 2.5,
+                    "width": 10,
+                    "area": 20.0
+                },
+                "wall 0": {
+                    "type": "BuildingElementOpaque",
+                    "solar_absorption_coeff": 0.6,
+                    "thermal_resistance_construction": 0.7,
+                    "areal_heat_capacity": "Very light",
+                    "mass_distribution_class": "IE: Mass divided over internal and external side",
+                    "pitch": 90,
+                    "orientation360": 90,
+                    "base_height": 0,
+                    "height": 2.5,
+                    "width": 10,
+                    "area": 20.0
+                },
+                "wall 1":{
+                    "type": "BuildingElementOpaque",
+                    "solar_absorption_coeff": 0.6,
+                    "thermal_resistance_construction": 0.71,
+                    "areal_heat_capacity": "Very light",
+                    "mass_distribution_class": "M: Mass concentrated inside",
+                    "pitch": 90,
+                    "orientation360": 270,
+                    "base_height": 0,
+                    "height": 2.5,
+                    "width": 10,
+                    "area": 25.0
+                },
+                "wall 2": {
+                    "type": "BuildingElementOpaque",
+                    "solar_absorption_coeff": 0.6,
+                    "thermal_resistance_construction": 0.72,
+                    "areal_heat_capacity": "Very light",
+                    "mass_distribution_class": "E: Mass concentrated at external side",
+                    "pitch": 90,
+                    "orientation360": 0,
+                    "base_height": 0,
+                    "height": 2.5,
+                    "width": 8,
+                    "area": 20.0
+                },
+                "wall 3":{
+                    "type": "BuildingElementOpaque",
+                    "solar_absorption_coeff": 0.6,
+                    "thermal_resistance_construction": 0.73,
+                    "areal_heat_capacity": "Very light",
+                    "mass_distribution_class": "I: Mass concentrated at internal side",
+                    "pitch": 90,
+                    "orientation360": 180,
+                    "base_height": 0,
+                    "height": 2.5,
+                    "width": 6,
+                    "area": 15.0
+                },
+                "window 0":{
+                    "type": "BuildingElementTransparent",
+                    "thermal_resistance_construction": 0.4,
+                    "pitch": 90,
+                    "orientation360": 90,
+                    "g_value": 0.75,
+                    "frame_area_fraction": 0.25,
+                    "base_height": 1,
+                    "height": 1.25,
+                    "width": 4,
+                    "security_risk" : true,
+                    "window_part_list": [
+                        {"free_area_height": 1.25, "max_window_open_area": 3, "mid_height": 1.5}
+                    ],
+                    "shading": [
+                        {"type": "overhang", "depth": 0.5, "distance": 0.5},
+                        {"type": "sidefinleft", "depth": 0.25, "distance": 0.1},
+                        {"type": "sidefinright", "depth":0.25, "distance":0.1}
+                    ]
+                },
+                "window 1":{
+                    "type": "BuildingElementTransparent",
+                    "thermal_resistance_construction": 0.4,
+                    "pitch": 90,
+                    "orientation360": 270,
+                    "g_value": 0.75,
+                    "frame_area_fraction": 0.25,
+                    "base_height": 1,
+                    "height": 1.25,
+                    "width": 4,
+                    "security_risk" : true,
+                    "window_part_list": [
+                        {"free_area_height": 1.25, "max_window_open_area": 3, "mid_height": 1.5}
+                    ],
+                    "shading": [
+                        {"type": "overhang", "depth": 0.5, "distance": 0.5},
+                        {"type": "sidefinleft", "depth": 0.25, "distance": 0.1},
+                        {"type": "sidefinright", "depth":0.25, "distance":0.1}
+                    ]
+                },
+                "ground":{
+                    "type": "BuildingElementGround",
+                    "total_area": 15.0,
+                    "area": 15.0,
+                    "u_value": 1.4,
+                    "thermal_resistance_floor_construction": 0.2,
+                    "areal_heat_capacity": "Very light",
+                    "mass_distribution_class": "D: Mass equally distributed",
+                    "floor_type": "Slab_no_edge_insulation",
+                    "thickness_walls": 0.2,
+                    "perimeter": 16.0,
+                    "psi_wall_floor_junc": 0.5
+                },
+                "wall 4":{
+                    "type": "BuildingElementAdjacentConditionedSpace",
+                    "adjacent_zone": "whole dwelling",
+                    "area": 20.0,
+                    "pitch": 0.0,
+                    "thermal_resistance_construction": 0.74,
+                    "areal_heat_capacity": "Very light",
+                    "mass_distribution_class": "I: Mass concentrated at internal side"
+                },
+                "wall 5": {
+                    "type": "BuildingElementOpaque",
+                    "solar_absorption_coeff": 0.6,
+                    "thermal_resistance_construction": 0.7,
+                    "areal_heat_capacity": "Very light",
+                    "mass_distribution_class": "IE: Mass divided over internal and external side",
+                    "pitch": 90,
+                    "orientation360": 90,
+                    "base_height": 0,
+                    "height": 2.5,
+                    "width": 10,
+                    "area": 20.0
+                },
+                "wall 6": {
+                    "type": "BuildingElementPartyWall",
+                    "party_wall_cavity_type": "solid",
+                    "thermal_resistance_construction": 5,
+                    "areal_heat_capacity": "Very light",
+                    "mass_distribution_class": "IE: Mass divided over internal and external side",
+                    "pitch": 90,
+                    "area": 20.0
+                },
+                "window 2":{
+                    "type": "BuildingElementTransparent",
+                    "thermal_resistance_construction": 0.4,
+                    "pitch": 90,
+                    "orientation360": 90,
+                    "g_value": 0.75,
+                    "frame_area_fraction": 0.25,
+                    "base_height": 1,
+                    "height": 1.25,
+                    "width": 4,
+                    "security_risk" : false,
+                    "window_part_list": [
+                        {"free_area_height": 1.25, "max_window_open_area": 3, "mid_height": 1.5}
+                    ],
+                    "shading": [
+                        {"type": "overhang", "depth": 0.5, "distance": 0.5},
+                        {"type": "sidefinleft", "depth": 0.25, "distance": 0.1},
+                        {"type": "sidefinright", "depth":0.25, "distance":0.1}
+                    ]
+                },
+                "window 3":{
+                    "type": "BuildingElementTransparent",
+                    "thermal_resistance_construction": 0.4,
+                    "pitch": 90,
+                    "orientation360": 270,
+                    "g_value": 0.75,
+                    "frame_area_fraction": 0.25,
+                    "base_height": 1,
+                    "height": 1.25,
+                    "width": 4,
+                    "security_risk" : false,
+                    "window_part_list": [
+                        {"free_area_height": 1.25, "max_window_open_area": 3, "mid_height": 1.5}
+                    ],
+                    "shading": [
+                        {"type": "overhang", "depth": 0.5, "distance": 0.5},
+                        {"type": "sidefinleft", "depth": 0.25, "distance": 0.1},
+                        {"type": "sidefinright", "depth":0.25, "distance":0.1}
+                    ]
+                }
+            },
+            "ThermalBridging": {
+                "TB1": {
+                    "type": "ThermalBridgeLinear",
+                    "linear_thermal_transmittance": 1.0,
+                    "length": 3.0,
+                    "junction_type": "R5"
+                },
+                "TB2": {
+                    "type": "ThermalBridgeLinear",
+                    "linear_thermal_transmittance": 0.1,
+                    "length": 2.0,
+                    "junction_type": "R5"
+                },
+                "TB3": {
+                    "type": "ThermalBridgePoint",
+                    "heat_transfer_coeff": 2.0
+                }
+            }
+        }
+    }
+}

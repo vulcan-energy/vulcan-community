@@ -66,10 +66,10 @@ function isOtherDormerRoofEdge(
 
 export function proposeDormerRoofToHostRoofR10ThermalBridges(
   elements: Element[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
   globalOrientationOffset?: number,
 ): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const roofByName = new Map<string, BuildingElementOpaque>();
   for (const e of elements) {
     if (e.type !== 'BuildingElementOpaque' || e.isPlaceholder) continue;

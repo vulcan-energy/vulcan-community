@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { getAjvInstance, ensureRootSchema, resetGeometrySchemaValidators } from './ajvCache';
+import type { Range } from './rangeMessage';
 import { errorMessageFromUnknown, isRecord } from './jsonTypes';
 import { asSchemaNode, isSchemaNode, type SchemaNode } from './schemaTypes';
 import { resolveRefChain, resolveRefNode } from './schemaRefResolver';
 import { flattenIfThenAllOfProperties } from './systemSchemaFlatten';
 import { isForbiddenSchemaNode } from './schemaShape';
 import { dereferenceSchemaNodeInRoot, sharedDereferencedNodeInRoot } from './subschemaCache';
-import { targetRules, targetSchemaMode, type GeometrySchemaMode, type GeometrySchemaPort } from '../../../geometry-editor-host/src/schemaPort';
+import { targetSchemaMode, type GeometrySchemaMode, type GeometrySchemaPort } from '../../../geometry-editor-host/src/schemaPort';
+import { excludedElementTypes, type UnsupportedChoice } from './unsupportedChoices';
+import { missingFieldKindOf, type MissingFieldKind } from './schemaDescriptionOverrides';
 
 export type GeometrySchemaAssetSource = Readonly<{
   loadText(mode: GeometrySchemaMode): Promise<string>;
@@ -203,6 +206,40 @@ export function getApplianceKeysForMode(useFHSSchema: boolean): string[] {
 export function applianceRequiresEnergySupply(root: unknown, applianceKey: string): boolean {
   const entry = rootAppliancesSchema(root)?.properties?.[applianceKey];
   return isRecord(entry) && Array.isArray(entry.required) && entry.required.includes('EnergySupply');
+}
+
+/** Whether the target's schema requires a top-level input (`HotWaterSource`). */
+export function schemaRequiresRootInput(root: unknown, key: string): boolean {
+  const required = isRecord(root) ? root.required : undefined;
+  return Array.isArray(required) && required.includes(key);
+}
+
+/**
+ * Whether the target's schema requires an input on every zone (`Lighting`): a zone map's entry
+ * requires it, in the Zone section itself or in one of its forms (HEM:EPC's zones or building parts).
+ */
+export function schemaRequiresZoneInput(root: unknown, key: string): boolean {
+  const zone = isRecord(root) && isRecord(root.properties) ? root.properties.Zone : undefined;
+  if (!isRecord(zone)) return false;
+  const section = dereferenceSchemaNodeInRoot(zone, root) as SchemaNode;
+  const forms = [section, ...(Array.isArray(section.anyOf) ? section.anyOf : [])];
+  return forms.some((form) => {
+    const entry = isRecord(form) ? (dereferenceSchemaNodeInRoot(form, root) as SchemaNode).additionalProperties : undefined;
+    const required = isRecord(entry) ? (dereferenceSchemaNodeInRoot(entry, root) as SchemaNode).required : undefined;
+    return Array.isArray(required) && required.includes(key);
+  });
+}
+
+/** Whether the target's schema requires a hot water tap: its HotWaterDemand form requires `Other` (HEM:EPC, FHS). */
+export function schemaRequiresHotWaterTap(root: unknown): boolean {
+  const demand = isRecord(root) && isRecord(root.properties) ? root.properties.HotWaterDemand : undefined;
+  if (!isRecord(demand)) return false;
+  const section = dereferenceSchemaNodeInRoot(demand, root) as SchemaNode;
+  const forms = [section, ...(Array.isArray(section.anyOf) ? section.anyOf : [])];
+  return forms.some((form) => {
+    const required = isRecord(form) ? (dereferenceSchemaNodeInRoot(form, root) as SchemaNode).required : undefined;
+    return Array.isArray(required) && required.includes('Other');
+  });
 }
 
 /** Appliances the target's schema requires by name, each with its energy supply (HEM:EPC's oven and hob). */
@@ -2211,7 +2248,8 @@ export function validateValueAgainstPropertyNode(
     const errs = readableSchemaErrors(validate.errors || []);
     return { valid: false, errors: errs };
   } catch (e) {
-    return { valid: false, errors: [String(e)] };
+    console.error('[schemaCache] Value check failed:', e);
+    return { valid: false, errors: ['Vulcan could not check this value. Reload the page, then try again.'] };
   }
 }
 
@@ -2371,7 +2409,8 @@ export function validatePropertyValue(elementType: string, key: string, value: u
     ensureRootSchema(root);
     return validatePropertyValueAgainstSchemaRoot(root, subschema, elementType, key, value);
   } catch (e) {
-    return { valid: false, errors: [String(e)] };
+    console.error('[schemaCache] Value check failed:', e);
+    return { valid: false, errors: ['Vulcan could not check this value. Reload the page, then try again.'] };
   }
 }
 
@@ -2401,7 +2440,8 @@ export function validatePropertyValueForMode(
       ensureRootSchema(root);
       return validatePropertyValueAgainstSchemaRoot(root, subschema, elementType, key, value);
     } catch (e) {
-      return { valid: false, errors: [String(e)] };
+      console.error('[schemaCache] Value check failed:', e);
+    return { valid: false, errors: ['Vulcan could not check this value. Reload the page, then try again.'] };
     }
   }
 
@@ -2570,9 +2610,10 @@ export type ElementTypeAvailability =
 export function elementTypeAvailability(
   port: GeometrySchemaPort,
   elementType: string,
-  modelSettings: Readonly<Record<string, unknown>>,
+  unsupported: readonly UnsupportedChoice[],
 ): ElementTypeAvailability {
-  const excluded = targetRules(port, modelSettings).excludedElementTypes[elementType];
+  // The converter's list of the element types the target does not take (`unsupported.rs`).
+  const excluded = excludedElementTypes(unsupported)[elementType];
   if (excluded) return { available: false, reason: excluded.reason };
   if (port.availability !== 'available' || TYPES_WITHOUT_OWN_SCHEMA_SECTION.has(elementType)) return { available: true };
   const mode = targetSchemaMode(port);
@@ -2638,9 +2679,80 @@ export function targetFieldEnum(root: unknown, path: readonly string[]): string[
   return isRecord(node) && Array.isArray(node.enum) ? node.enum.filter((value): value is string => typeof value === 'string') : undefined;
 }
 
+/** The numeric limits the target's schema states for a root-path field; undefined when it states none or no schema is loaded. */
+export function targetFieldRange(root: unknown, path: readonly string[]): Range | undefined {
+  if (targetFieldAvailability(root, path) !== 'available') return undefined;
+  const node = dereferenceSchemaNodeInRoot(targetFieldNode(root, path) as SchemaNode, root);
+  if (!isRecord(node)) return undefined;
+  const limit = (key: string) => (typeof node[key] === 'number' ? node[key] as number : undefined);
+  const min = limit('exclusiveMinimum') ?? limit('minimum');
+  const max = limit('exclusiveMaximum') ?? limit('maximum');
+  if (min === undefined && max === undefined) return undefined;
+  return { min, max, minExclusive: limit('exclusiveMinimum') !== undefined, maxExclusive: limit('exclusiveMaximum') !== undefined };
+}
+
 /** False when the target's schema (as {@link targetFieldAvailability} reads it) lacks the field or rejects the value. */
 export function targetFieldAccepts(root: unknown, path: readonly string[], value: unknown): boolean {
   if (targetFieldAvailability(root, path) === 'unknown') return true;
   const node = targetFieldNode(root, path);
   return isSchemaNode(node) && validateValueAgainstPropertyNode(root as SchemaNode, node, 'Metadata', path.join('.'), value).valid;
+}
+
+/** A schema node's own kind (a boolean, a list) with each `$ref` and `anyOf`/`oneOf` branch resolved; null when it says none. */
+function nodeKind(root: SchemaNode, value: unknown, depth = 0): MissingFieldKind | null {
+  const node = resolveRefChain(root, value);
+  if (!node || depth > 4) return null;
+  if (node.type === 'boolean') return 'yesNo';
+  // A list, or one branch of a union picked by this field (the core schema's `floor_type`).
+  if (Array.isArray(node.enum) || typeof node.const === 'string') return 'choice';
+  for (const branch of [...(Array.isArray(node.anyOf) ? node.anyOf : []), ...(Array.isArray(node.oneOf) ? node.oneOf : [])]) {
+    const kind = nodeKind(root, branch, depth + 1);
+    if (kind) return kind;
+  }
+  return null;
+}
+
+/** Each declaration of a field named `key` in `root` (arrays walked; an `if` or `not` tests, so it declares nothing). */
+function fieldDeclarations(root: SchemaNode, key: string): unknown[] {
+  const found: unknown[] = [];
+  const seen = new Set<unknown>();
+  const stack: unknown[] = [root];
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object' || seen.has(node)) continue;
+    seen.add(node);
+    if (Array.isArray(node)) { stack.push(...node); continue; }
+    const record = node as Record<string, unknown>;
+    if (isRecord(record.properties) && record.properties[key] !== undefined) found.push(record.properties[key]);
+    for (const [name, value] of Object.entries(record)) if (name !== 'if' && name !== 'not') stack.push(value);
+  }
+  return found;
+}
+
+/** A field's kind from its declarations in a loaded schema, per schema object (a new or test schema starts again). */
+const kindsByRoot = new WeakMap<SchemaNode, Map<string, MissingFieldKind | null>>();
+function declaredKind(root: SchemaNode, key: string): MissingFieldKind | null {
+  let kinds = kindsByRoot.get(root);
+  if (!kinds) kindsByRoot.set(root, (kinds = new Map()));
+  if (!kinds.has(key)) {
+    const declarations = fieldDeclarations(root, key);
+    const kind = declarations.map((node) => nodeKind(root, node)).find((k) => k !== null);
+    // Declarations that name no kind leave it to the field table (`missingFieldKindOf`), which says 'value' by default.
+    kinds.set(key, kind ?? null);
+  }
+  return kinds.get(key)!;
+}
+
+/**
+ * How a missing field is asked for ("Enter the …", "Choose the …", yes or no), from the schema of the target's mode
+ * (HEM:EPC reads the core schema, FHS targets the FHS one): the element's own property where the caller has it, which
+ * decides; else the field's declarations in that schema. The editor's checks and the live check's items both ask here,
+ * so one field reads the same on the form and in the run blockers list. With no schema loaded, the field table
+ * says so (`missingFieldKindOf`).
+ */
+export function missingFieldKindFor(key: string | undefined, mode: GeometrySchemaMode, fieldSchema?: unknown): MissingFieldKind {
+  const root = getSchemaObjectForMode(mode === 'fhs');
+  if (!root) return missingFieldKindOf(key, fieldSchema);
+  if (fieldSchema !== undefined) return nodeKind(root, fieldSchema) ?? 'value';
+  return (key ? declaredKind(root, key) : null) ?? missingFieldKindOf(key, undefined);
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import '@testing-library/jest-dom/vitest';
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import fhs from '../../../../../data/schemas/input_fhs.schema.json';
 import { canonicalGeometrySchemaPort, configureGeometrySchemaAssetSource, resetGeometrySchemaAssetsForTests } from '../../lib/geometrySchemaPort';
@@ -282,6 +282,13 @@ describe('validateElement window rules', () => {
       expect(messages(windowElement(undefined, opening({ mid_height: 1 })), port(physicalItems))).toEqual([]);
       expect(messages(windowElement(undefined, opening({ mid_height: 2 })), port(physicalItems))).toEqual([]);
     });
+
+    it('on a roof window, takes the head as height x sin(pitch) above the sill, as the converter does', () => {
+      // 1 m up a 30° slope rises 0.5 m: the window spans 1 m to 1.5 m above ground.
+      const roof = (mid: number) => windowElement(undefined, { pitch: 30, ...opening({ mid_height: mid, free_area_height: 0.4 }) });
+      expect(messages(roof(1.8), port(physicalItems))[0]).toContain('Mid height');
+      expect(messages(roof(1.25), port(physicalItems))).toEqual([]);
+    });
   });
 });
 
@@ -303,6 +310,12 @@ describe('main-form window opening inputs', () => {
   });
   afterAll(resetGeometrySchemaAssetsForTests);
 
+  /** The window's derived values sit under More, which the advanced fields show once loaded: open it. */
+  async function openMore() {
+    const summary = (await screen.findByText('More', { selector: 'summary span' })).closest('summary')!;
+    if (!summary.closest('details')!.open) fireEvent.click(summary);
+  }
+
   function renderForm(element: Element, schemaPort: GeometrySchemaPort = canonicalGeometrySchemaPort, inspectorContributions?: GeometryInspectorContributions, others: Element[] = [], setSelection = vi.fn()) {
     const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort });
     store.setState({
@@ -310,6 +323,8 @@ describe('main-form window opening inputs', () => {
       elementIds: [element.id, ...others.map((el) => el.id)],
       zones: [{ id: 'zone-1', name: 'Zone', floorArea: 1, height: 2 }],
       zoneIds: ['zone-1'],
+      // Selected, as in the app: the advanced fields read the selected window (PhysicalWindowPartsField).
+      selection: { type: 'element', id: element.id },
     });
     render(
       <GeometryEditorServicePortsProvider schemaPort={schemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
@@ -340,11 +355,12 @@ describe('main-form window opening inputs', () => {
       expect(stored(store)).toEqual(element);
     });
 
-    it('single opening: Top moves a following mid height to head − free height ÷ 2, Whole moves it back', () => {
+    it('single opening: Top moves a following mid height to head − free height ÷ 2, Whole moves it back', async () => {
       const store = renderForm(windowElement({ window_part_list: [{ mid_height_air_flow_path: 1.5 }] }, follows));
       fireEvent.click(screen.getByRole('button', { name: 'Top' }));
       expect(stored(store)).toMatchObject({ mid_height: 1.85, extra_json: { _vulcan_ui_opening_part: 'top', window_part_list: [{ mid_height_air_flow_path: 1.85 }] } });
-      expect(screen.getByText('top − free height ÷ 2')).toBeInTheDocument();
+      await openMore();
+      expect(screen.getByText(/^Mid height/).closest('details')).toHaveTextContent('Mid heightfrom the drawing');
       fireEvent.click(screen.getByRole('button', { name: 'Whole' }));
       expect(stored(store)).toMatchObject({ mid_height: 1.5, extra_json: { window_part_list: [{ mid_height_air_flow_path: 1.5 }] } });
       expect(stored(store).extra_json).not.toHaveProperty('_vulcan_ui_opening_part');
@@ -358,11 +374,12 @@ describe('main-form window opening inputs', () => {
         extra_json: { _vulcan_ui_opening_part: 'bottom', window_part_list: [{ mid_height_air_flow_path: 1.15 }] } });
     });
 
-    it('keeps a typed mid height and offers the part\'s value instead', () => {
+    it('keeps a typed mid height and offers the part\'s value instead', async () => {
       const store = renderForm(windowElement({ window_part_list: [{ mid_height_air_flow_path: 1.65 }] }, { free_area_height: 0.3 }));
       fireEvent.click(screen.getByRole('button', { name: 'Top' }));
       expect(stored(store)).toMatchObject({ mid_height: 1.65, extra_json: { _vulcan_ui_opening_part: 'top' } });
-      expect(screen.getByRole('button', { name: /Mid height: use top − free height ÷ 2, 1\.85 m/ })).toBeInTheDocument();
+      await openMore();
+      expect(screen.getByRole('button', { name: /Mid height: use the drawing, 1\.85 m/ })).toBeInTheDocument();
     });
 
     it('a7: a list that follows the mid height moves with it; one that does not stays', () => {
@@ -387,8 +404,9 @@ describe('main-form window opening inputs', () => {
     });
   });
 
-  it('shows the three inputs when the schema moved them into the parts', () => {
+  it('shows the three inputs when the schema moved them into the parts: free area height, and its derived values under More', async () => {
     renderForm(windowElement());
+    await openMore();
     for (const name of [/^Free area height/, /^Mid height/, /^Open area/]) {
       expect(screen.getByText(name)).toBeInTheDocument();
     }
@@ -447,7 +465,8 @@ describe('main-form window opening inputs', () => {
     const host = screen.getByTestId('host-opening');
     expect(after(screen.getByText('Add openable part'), host)).toBe(true);
     expect(after(screen.getByLabelText('Security risk'), host)).toBe(true);
-    expect(after(host, screen.getByText('Frame area fraction'))).toBe(true);
+    // Overheating comes last: the window's own inputs above it do not read as overheating inputs.
+    expect(after(screen.getByText('Frame area fraction'), host)).toBe(true);
   });
 
   it('shows the host part fields in each part row and saves them on that part', () => {
@@ -463,16 +482,16 @@ describe('main-form window opening inputs', () => {
       .toHaveAttribute('data-host-field-key', 'window_part_list.1.mid_height');
   });
 
-  it('asks for Security risk in plain words and saves the same boolean', () => {
+  it('asks for Security risk as Yes or No, says what each means, and saves the same boolean', () => {
     const store = renderForm(windowElement({ security_risk: false }));
-    const select = screen.getByLabelText('Security risk');
-    expect(Array.from(select.querySelectorAll('option')).map((option) => option.textContent))
-      .toEqual(expect.arrayContaining(['Yes · cannot be left open at night', 'No · can be left open at night']));
-    fireEvent.change(select, { target: { value: 'true' } });
+    const answer = screen.getByRole('group', { name: 'Security risk' });
+    expect(within(answer).getByRole('button', { name: 'No' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(answer).getByRole('button', { name: 'Yes' })).toHaveAttribute('title', 'Cannot be left open at night');
+    fireEvent.click(within(answer).getByRole('button', { name: 'Yes' }));
     expect((stored(store).extra_json as Record<string, unknown>).security_risk).toBe(true);
   });
 
-  it('asks a dormer window for Security risk in its Window Properties and keeps the choice', () => {
+  it('asks a dormer window for Security risk under its Window part and keeps the choice', () => {
     const { elements, floors, dormerNames } = buildSemiDetachedWithDormer();
     const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
     store.setState({ elementsById: Object.fromEntries(elements.map((element) => [element.id, element])), elementIds: elements.map((element) => element.id), floors });
@@ -484,14 +503,16 @@ describe('main-form window opening inputs', () => {
         </GeometryStoreProvider>
       </GeometryEditorServicePortsProvider>,
     );
-    fireEvent.change(screen.getByLabelText('Security risk'), { target: { value: 'true' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Window' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Security risk' })).getByRole('button', { name: 'Yes' }));
     expect((byName(dormerNames.window).extra_json as Record<string, unknown>).security_risk).toBe(true);
   });
 
   it('on construction bands: host opening fields after Opening type, and no openable parts', () => {
     const bands: GeometrySchemaPort = {
       ...canonicalGeometrySchemaPort,
-      targetRules: () => ({ constructionBands: true }) as never,
+      // As HEM:EPC's rules give an existing building: the window's own openings are unread.
+      targetRules: () => ({ constructionBands: true, hiddenFields: { BuildingElementTransparent: ['window_part_list', 'free_area_height', 'mid_height', 'max_window_open_area'] } }) as never,
     };
     renderForm(windowElement({ window_part_list: [part(1.2), part(2)] }), bands, hostOpening);
     expect(after(screen.getByText('Add glazing section'), screen.getByTestId('host-opening'))).toBe(true);
@@ -502,6 +523,16 @@ describe('main-form window opening inputs', () => {
   it('offers Add openable part on a closed window', () => {
     renderForm(windowElement({ window_part_list: [] }));
     expect(screen.getByRole('button', { name: 'Add openable part' })).toBeInTheDocument();
+  });
+
+  it('marks a window Fixed and opens it again with Part that opens', () => {
+    const store = renderForm(windowElement(undefined, { free_area_height: 0.5, mid_height: 1.5, max_window_open_area: 0.5 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fixed' }));
+    expect(stored(store).extra_json?.window_part_list).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Fixed' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Whole' }));
+    expect(stored(store).extra_json?.window_part_list).toBeUndefined();
+    expect(stored(store).free_area_height).toBe(0.5);
   });
 
   const inputFor = (label: RegExp) => {
@@ -539,36 +570,194 @@ describe('main-form window opening inputs', () => {
     expect(stored(store).max_window_open_area).toBe(0.6);
   });
 
-  it('reads Outline · Rectangle, opens the shape rows in place, and shows no Area line for a plain rectangle', () => {
+  /** Whether `a` comes before `b` in the panel. */
+  const before = (a: Element | HTMLElement, b: HTMLElement) =>
+    !!((a as HTMLElement).compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const legend = () => [...document.querySelectorAll('.wall-shape-legend span')].map((span) => span.textContent);
+
+  it('heads the size group with Shape · Rectangle, opens the shape rows in place, and shows no Area line for a plain rectangle', () => {
     renderForm(windowElement());
-    const outline = screen.getByRole('button', { name: 'Outline · Rectangle' });
-    expect(outline).toHaveAttribute('aria-expanded', 'false');
+    const shape = screen.getByRole('button', { name: 'Shape: Rectangle' });
+    expect(shape).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('wall-shape-top')).toBeNull();
     expect(screen.queryByRole('status', { name: 'Area' })).toBeNull();
-    fireEvent.click(outline);
-    expect(screen.getByRole('button', { name: 'Outline · Rectangle' })).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(shape);
+    expect(screen.getByRole('button', { name: 'Shape: Rectangle' })).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('wall-shape-top')).toBeInTheDocument();
+  });
+
+  it('keeps Width, Height and Sill in one order under Shape, open or closed, with the shape rows after them', () => {
+    renderForm(windowElement());
+    const order = () => {
+      const shape = screen.getByRole('button', { name: /^Shape: / });
+      const width = screen.getByLabelText('Width', { selector: 'input' });
+      const height = screen.getByLabelText('Height', { selector: 'input' });
+      const sill = screen.getByLabelText('Sill', { selector: 'input' });
+      return before(shape, width) && before(width, height) && before(height, sill);
+    };
+    expect(order()).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Shape: Rectangle' }));
+    expect(order()).toBe(true);
+    expect(before(screen.getByLabelText('Sill', { selector: 'input' }), screen.getByTestId('wall-shape-top'))).toBe(true);
+    // The flat top is the Height field: the Top row adds no second height input.
+    expect(screen.getAllByLabelText('Height', { selector: 'input' })).toHaveLength(1);
+    expect(screen.queryByLabelText('Top height above base (m)')).toBeNull();
+    // A window with no wall is drawn and named as a window, on its sill.
+    expect(legend()).toEqual(['Window', 'Sill']);
+  });
+
+  it('draws a window in its wall: the wall faint, the window named, its sill line labelled', () => {
+    const wall = {
+      id: 'wall-1', name: 'Wall (S)', type: 'BuildingElementOpaque', zoneId: 'zone-1', floorId: '0', parent_element: null,
+      coordinates: [{ x: -1, y: 0, z: 0 }, { x: 3, y: 0, z: 0 }], width: 4, height: 2.5, area: 10, pitch: 90, base_height: 0,
+    } as unknown as Element;
+    renderForm(windowElement(undefined, { parent_element: 'Wall (S)' } as never), undefined, undefined, [wall]);
+    fireEvent.click(screen.getByRole('button', { name: 'Shape: Rectangle' }));
+    expect(screen.getByRole('img', { name: 'Window in its wall, seen face-on' })).toBeInTheDocument();
+    expect(legend()).toEqual(['Window', 'Wall', 'Sill']);
+    expect(screen.getByText('Top (m above sill)')).toBeInTheDocument();
+  });
+
+  it('shows and takes the sill above the wall\'s foot on an upper floor; base_height stays above the ground', () => {
+    const wall = {
+      id: 'wall-1', name: 'Wall (S)', type: 'BuildingElementOpaque', zoneId: 'zone-1', floorId: '2', parent_element: null,
+      coordinates: [{ x: -1, y: 0, z: 2 }, { x: 3, y: 0, z: 2 }], width: 4, height: 2.8, area: 11.2, pitch: 90, base_height: 5.6,
+    } as unknown as Element;
+    const store = renderForm(windowElement(undefined, { parent_element: 'Wall (S)', base_height: 6.4, coordinates: [{ x: 0, y: 0, z: 2 }, { x: 1, y: 0, z: 2 }] } as never),
+      undefined, undefined, [wall]);
+    const sill = () => screen.getByLabelText('Sill', { selector: 'input' }) as HTMLInputElement;
+    expect(Number(sill().value)).toBe(0.8);
+    fireEvent.change(sill(), { target: { value: '0.9' } });
+    fireEvent.blur(sill());
+    expect(stored(store).base_height).toBe(6.5);
+  });
+
+  it('gives a door the same size group: Shape, then Width and Height in one row, drawn as a door in its wall', () => {
+    const wall = {
+      id: 'wall-1', name: 'Wall (S)', type: 'BuildingElementOpaque', zoneId: 'zone-1', floorId: '0', parent_element: null,
+      coordinates: [{ x: -1, y: 0, z: 0 }, { x: 3, y: 0, z: 0 }], width: 4, height: 2.5, area: 10, pitch: 90, base_height: 0,
+    } as unknown as Element;
+    const door = {
+      id: 'door-1', name: 'Door', type: 'BuildingElementOpaque', zoneId: 'zone-1', floorId: '0', parent_element: 'Wall (S)', is_external_door: true,
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }], width: 1, height: 2, area: 2, pitch: 90, base_height: 0,
+    } as unknown as Element;
+    renderForm(door, undefined, undefined, [wall]);
+    const shape = screen.getByRole('button', { name: 'Shape: Rectangle' });
+    const width = screen.getByLabelText('Width', { selector: 'input' });
+    const height = screen.getByLabelText('Height', { selector: 'input' });
+    expect(before(shape, width) && before(width, height)).toBe(true);
+    expect(width.closest('[data-opening-size-row]')).toBe(height.closest('[data-opening-size-row]'));
+    fireEvent.click(shape);
+    expect(legend()).toEqual(['Door', 'Wall', 'Base']);
+  });
+
+  it('a window with no wall shows where to put it, and its own orientation and pitch, open under On', () => {
+    const wall = {
+      id: 'wall-1', name: 'Wall (S)', type: 'BuildingElementOpaque', zoneId: 'zone-1', floorId: '0', parent_element: null,
+      coordinates: [{ x: -1, y: 0, z: 0 }, { x: 3, y: 0, z: 0 }], width: 4, height: 2.5, area: 10, pitch: 90, base_height: 0,
+    } as unknown as Element;
+    renderForm(windowElement(), undefined, undefined, [wall]);
+    const link = document.querySelector('[data-window-wall-link]') as HTMLElement;
+    // Nothing to open: the wall picker, then the window's orientation and pitch, before its size.
+    expect(link.querySelector('[aria-expanded]')).toBeNull();
+    expect(screen.getByRole('option', { name: 'Put on a wall or roof' })).toBeInTheDocument();
+    const orientation = screen.getByText(/^Orientation/);
+    const pitch = screen.getByText(/^Pitch/);
+    const width = screen.getByLabelText('Width', { selector: 'input' });
+    expect(before(link, orientation) && before(orientation, width) && before(pitch, width)).toBe(true);
+  });
+
+  it('a window in a wall keeps the picker closed behind On, and shows no orientation of its own', () => {
+    const wall = {
+      id: 'wall-1', name: 'Wall (S)', type: 'BuildingElementOpaque', zoneId: 'zone-1', floorId: '0', parent_element: null,
+      coordinates: [{ x: -1, y: 0, z: 0 }, { x: 3, y: 0, z: 0 }], width: 4, height: 2.5, area: 10, pitch: 90, base_height: 0,
+    } as unknown as Element;
+    renderForm(windowElement(undefined, { parent_element: 'Wall (S)' } as never), undefined, undefined, [wall]);
+    expect(screen.getByRole('button', { name: 'Move to another wall or roof' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/^Orientation/)).toBeNull();
+  });
+
+  describe('front door', () => {
+    const bands: GeometrySchemaPort = { ...canonicalGeometrySchemaPort, targetRules: () => ({ constructionBands: true }) as never };
+    const wall = {
+      id: 'wall-1', name: 'Wall (S)', type: 'BuildingElementOpaque', zoneId: 'zone-1', floorId: '0', parent_element: null,
+      coordinates: [{ x: -1, y: 0, z: 0 }, { x: 3, y: 0, z: 0 }], width: 4, height: 2.5, area: 10, pitch: 90, base_height: 0,
+    } as unknown as Element;
+    const door = (id: string, extra?: Record<string, unknown>) => ({
+      id, name: `Door ${id}`, type: 'BuildingElementOpaque', zoneId: 'zone-1', floorId: '0', parent_element: 'Wall (S)', is_external_door: true,
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }], width: 1, height: 2, area: 2, pitch: 90, base_height: 0, extra_json: extra,
+    }) as unknown as Element;
+
+    const group = (name: string) => screen.getByRole('group', { name });
+    const pick = (name: string, option: 'Yes' | 'No') => fireEvent.click(within(group(name)).getByRole('button', { name: option }));
+    const pressed = (name: string) => within(group(name)).getAllByRole('button').find((b) => b.getAttribute('aria-pressed') === 'true')?.textContent;
+
+    it('pairs External door and Front door as Yes/No right after the size, and moves the mark in one step', () => {
+      // A stale mark on an element that is no longer a door goes too.
+      const old = { ...door('c', { is_front_door: true }), is_external_door: false } as unknown as Element;
+      const store = renderForm(door('b'), bands, undefined, [wall, door('a', { is_front_door: true }), old]);
+      expect(before(screen.getByLabelText('Height', { selector: 'input' }), group('External door'))).toBe(true);
+      expect(group('External door').closest('[data-door-fields]')).toBe(group('Front door').closest('[data-door-fields]'));
+      expect(pressed('External door')).toBe('Yes');
+      expect(pressed('Front door')).toBe('No');
+      act(() => store.getState().seedHistory('start'));
+      pick('Front door', 'Yes');
+      expect(store.getState().elementsById.b!.extra_json).toEqual({ is_front_door: true });
+      expect(store.getState().elementsById.a!.extra_json).toEqual({});
+      expect(store.getState().elementsById.c!.extra_json).toEqual({});
+      act(() => store.getState().undo());
+      expect(store.getState().elementsById.a!.extra_json).toEqual({ is_front_door: true });
+    });
+
+    it('names the door that is the front door, and its link selects it', () => {
+      const setSelection = vi.fn();
+      renderForm(door('b'), bands, undefined, [wall, door('a', { is_front_door: true })], setSelection);
+      expect(screen.getByText(/^Front door:/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Door a' }));
+      expect(setSelection).toHaveBeenCalledWith({ type: 'element', id: 'a' });
+    });
+
+    it('a door made not external drops its front-door mark with it', () => {
+      const store = renderForm(door('b', { is_front_door: true }), bands, undefined, [wall, door('a')]);
+      pick('External door', 'No');
+      expect(store.getState().elementsById.b!.is_external_door).toBe(false);
+      expect(store.getState().elementsById.b!.extra_json).toEqual({});
+    });
+
+    it('reads Yes on the only door, which is the front door without a mark', () => {
+      renderForm(door('a'), bands, undefined, [wall]);
+      expect(screen.queryByRole('group', { name: 'Front door' })).toBeNull();
+      expect(screen.getByRole('status', { name: 'Front door' })).toHaveTextContent('Yes');
+      expect(screen.getByText('the only door')).toBeInTheDocument();
+    });
+
+    it('asks nothing outside construction bands', () => {
+      renderForm(door('a'), undefined, undefined, [wall, door('b')]);
+      expect(screen.queryByText('Front door')).toBeNull();
+      expect(group('External door')).toBeInTheDocument();
+    });
   });
 
   it('a shaped outline reads as a summary, stays closed until asked, and its height is set in the outline', () => {
     const face = { kind: 'profiled-line-face', top_profile: [{ t: 0, h: 1 }, { t: 0.5, h: 1.3 }, { t: 1, h: 1 }], bottom_profile: [{ t: 0, h: 0 }, { t: 1, h: 0 }] };
     renderForm(windowElement({ geometry_face: face }, { height: 1.3 }));
-    expect(screen.getByRole('button', { name: 'Outline · Custom top' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: 'Shape: Custom top' })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('wall-shape-top')).toBeNull();
-    expect(screen.getByLabelText('Height', { selector: 'input' })).toBeDisabled();
-    // The outline sets the area, so the width is the drawn line's: text, not an input.
+    // The outline sets the height and the area, so both read as text, not inputs.
+    expect(screen.getByRole('status', { name: 'Height' })).toHaveTextContent('1.3m');
+    expect(screen.queryByLabelText('Height', { selector: 'input' })).toBeNull();
     expect(screen.getByRole('status', { name: 'Width' })).toHaveTextContent('1m');
     expect(screen.queryByLabelText('Width', { selector: 'input' })).toBeNull();
   });
 
-  it('a wall fitted under a roof that changed says so on its closed outline', () => {
+  it('a wall fitted under a roof that changed says so on its closed Shape button', () => {
     const wall = {
       id: 'wall-1', name: 'Gable', type: 'BuildingElementOpaque', zoneId: 'zone-1', floorId: '0', parent_element: null,
       coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }], width: 4, height: 3, area: 10, pitch: 90, base_height: 0,
       extra_json: { geometry_face: { kind: 'profiled-line-face', top_mode: 'roof', top_profile: [{ t: 0, h: 2 }, { t: 0.5, h: 3 }, { t: 1, h: 2 }], bottom_profile: [{ t: 0, h: 0 }, { t: 1, h: 0 }] } },
     } as unknown as Element;
     renderForm(wall);
-    expect(screen.getByRole('button', { name: 'Outline · Top under roof · roof changed' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: 'Shape: Top under roof · roof changed' })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByLabelText('Width', { selector: 'input' })).toBeNull();
   });
 
@@ -654,6 +843,7 @@ describe('main-form window opening inputs', () => {
     // Width, height and sill share one row: each input is named.
     fireEvent.change(screen.getByLabelText('Height', { selector: 'input' }), { target: { value: '1.4' } });
     await act(async () => {});
+    await openMore();
     expect(inputFor(/^Mid height/).value).toBe('1.5');
   });
 

@@ -34,11 +34,11 @@ export const thermalBridgePointFormModule: ElementFormModule<ThermalBridgePointF
 
   renderPanel(state, ctx) {
     const { heatTransferCoeffInput } = state;
-    const { elementType, fieldUnit, renderFieldLabel } = ctx;
+    const { elementType, fieldUnit, renderFieldLabel, registerBaseFieldRefs } = ctx;
     return (
       <>
         {renderFieldLabel('Heat Transfer Coefficient (W/K):', elementType)}
-        <div className="element-input">
+        <div className="element-input" ref={registerBaseFieldRefs('heat_transfer_coeff')}>
           <StandardInput
             {...decimalInputProps(heatTransferCoeffInput)}
             unit={fieldUnit('heat_transfer_coeff')}

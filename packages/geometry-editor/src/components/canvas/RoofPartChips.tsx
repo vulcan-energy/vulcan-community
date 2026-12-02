@@ -8,7 +8,7 @@
 import { useMemo } from 'react';
 import type { Element } from '../../geometry/types';
 import type { RoofEdgeType } from '../../lib/fitRoof';
-import { fitRoofPart, roofEdgeTypes, roofParameters, roofRoom, roomHeight, storeyOutline, turnedEdges, type RoofParameters } from '../../lib/roofPart';
+import { fitRoofPart, roofEdgeTypes, roofParameters, roofOutline, roofRoom, roomHeight, turnedEdges, type RoofParameters } from '../../lib/roofPart';
 import '../HemieBundleEditor.css';
 
 type P = { x: number; y: number };
@@ -24,7 +24,7 @@ export function RoofPartChips({ anchor, elementsById, toScreen, commit }: {
   const p = roofParameters(anchor);
   // Fitted once per change to the model, not on every pan or zoom.
   const view = useMemo(() => {
-    const outline = p && storeyOutline(Object.values(elementsById), p.level, p.at);
+    const outline = p && roofOutline(Object.values(elementsById), p);
     if (!p || !outline || p.flat) return null;
     const fit = fitRoofPart(outline, p);
     // The ridge height the section and 3D show: a room in the roof shifts the fitted roof.

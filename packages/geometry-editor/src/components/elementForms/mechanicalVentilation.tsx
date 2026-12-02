@@ -7,32 +7,24 @@
 //
 // MechanicalVentilation is the bridging-rule family alongside Vents
 // (elementForms/vents.tsx, the precedent this module follows):
-// parentElement, pitch, and orientation360 are shared with the not-yet-
+// parentElement is shared with the not-yet-
 // extracted wall family (see elementForms/types.ts's ElementFormSharedCtx doc
-// comment) and are read/written only through ctx.shared, captured into this
+// comment) and is read/written only through ctx.shared, captured into this
 // module's own returned state during useFormState (same precedent as
 // OnSiteGeneration's getCurrentOrientation) so hydrate/reset/
 // renderPanel — which the module contract doesn't hand ctx.shared directly —
 // can still reach them.
 //
-// Choosing a parent wall/window makes an *optimistic display write* of that
-// parent's pitch/orientation360 into the shared inputs, exactly like Vents —
-// but unlike Vents' own inline duplicate of that logic, this module routes
-// the write through ctx.shared.applyParentPitchOrientationForDisplay itself
-// (rounded the same way the legacy inline handler rounded, so the result is
-// unchanged). Manual edits of the orientation/pitch fields, by contrast, use
-// the raw ctx.shared.setOrientation360/setPitch setters directly — ventilation
-// units never rotate canvas geometry, so this module never calls
-// ctx.shared.applyOrientationToGeometry (the wall family's rotate-the-polygon
-// path).
+// An unhosted fan's orientation and pitch are its own inputs (as a terminal's),
+// not the wall family's shared pitch/orientation: those start at 90 and 0, so a
+// fan with no position read as if it had one and the same value typed stored
+// nothing. Blank shows blank; each edit stores the exhaust position.
 //
 // renderPanel reads elementIds/elementsById/getGlobalOrientationOffset from
 // its ElementFormRenderCtx.
 //
-// getParentByName/getParentOrientation360/buildMechanicalVentilationParentPatch
-// are pure functions shared with the wall family (still inline in
-// ElementCreator.tsx) and now live in lib/parentOrientation.ts — see that
-// file's header and the slice-4 brief's decision (f).1.
+// A hosted fan's orientation and pitch are its host's: the readouts show
+// hostFacing (lib/parentOrientation.ts); nothing is copied onto the fan.
 //
 // commitMechanicalVentilationPositionField closes over ctx.selection/
 // ctx.getElementById/ctx.commitExistingElementDraft, all already exposed on
@@ -43,11 +35,9 @@
 import { useState } from 'react';
 import { roundToTwoDecimals } from '../../geometry/constants';
 import type { Element } from '../../geometry/types';
-import {
-  buildMechanicalVentilationParentPatch,
-  getParentByName,
-  getParentOrientation360,
-} from '../../lib/parentOrientation';
+import { hostFacing, roofFanMidHeight } from '../../lib/parentOrientation';
+import { resolveVentilationZoneBaseDrawingZ } from '../../lib/effectiveDwellingDetails';
+import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
 import {
   applyMechanicalVentilationCsvPositionColumns,
   canMechanicalVentilationInheritHostPlacement,
@@ -60,11 +50,13 @@ import { StandardDropdown } from '../StandardDropdown';
 import {
   decimalInputProps,
   formatConditionalDecimals,
+  integerInputProps,
   readExtraJsonRecord,
   useDecimalInput,
+  useIntegerInput,
 } from './formPrimitives';
 import { useGeometryStore } from '../../stores/geometryStore';
-import { isExistingBuilding } from '../../lib/windowOpenings';
+import { useTargetRules } from '../../hooks/useTargetRules';
 import { ParentSourceNote, Readout } from '../FieldSource';
 import type { ElementFormModule, ElementFormSelection, ElementFormStateCtx } from './types';
 
@@ -79,14 +71,13 @@ export interface MechanicalVentilationFormState {
     field: 'mid_height_air_flow_path' | 'orientation360' | 'pitch',
   ) => (value: number | '') => void;
   mechanicalVentilationMidHeightInput: ReturnType<typeof useDecimalInput>;
+  /** The ventilation zone base a roof fan's height is measured from. */
+  ventilationZoneBaseHeightM: number;
+  orientationInput: ReturnType<typeof useIntegerInput>;
+  pitchInput: ReturnType<typeof useIntegerInput>;
   /** Shared with the wall family — see module header comment. */
   parentElement: string;
   setParentElement: (value: string) => void;
-  pitch: number;
-  setPitch: (value: number) => void;
-  orientation360: number;
-  setOrientation360: (value: number) => void;
-  applyParentPitchOrientationForDisplay: (pitch: number | undefined, orientation: number | undefined) => void;
 }
 
 function useFormState(ctx: ElementFormStateCtx): MechanicalVentilationFormState {
@@ -122,21 +113,34 @@ function useFormState(ctx: ElementFormStateCtx): MechanicalVentilationFormState 
     { commitOnChange: true },
   );
 
+  const orientationInput = useIntegerInput('', commitMechanicalVentilationPositionField('orientation360'), { commitOnChange: true });
+  const pitchInput = useIntegerInput('', commitMechanicalVentilationPositionField('pitch'), { commitOnChange: true });
+
+  const ventilationZoneBaseHeightM = useGeometryStore((state) =>
+    resolveVentilationZoneBaseDrawingZ({
+      zones: state.zones,
+      elementsById: state.elementsById,
+      elementIds: state.elementIds,
+      spaceLabelsById: state.spaceLabelsById,
+      spaceLabelIds: state.spaceLabelIds,
+      complianceSettings: state.complianceSettings,
+      floors: state.floors,
+    }),
+  );
+
   return {
-    existingBuilding: useGeometryStore(isExistingBuilding),
+    ventilationZoneBaseHeightM,
+    existingBuilding: useTargetRules().constructionBands,
     offersPositiveInputVentilation: ctx.schemaPort.availability === 'available'
       && !!(ctx.schemaPort.getRootSchema(ctx.schemaMode) as { $defs?: Record<string, unknown> } | null)?.$defs?.MechanicalVentilationWithoutHeatRecovery,
     ventType,
     setVentType,
     commitMechanicalVentilationPositionField,
     mechanicalVentilationMidHeightInput,
+    orientationInput,
+    pitchInput,
     parentElement: ctx.shared.parentElement,
     setParentElement: ctx.shared.setParentElement,
-    pitch: ctx.shared.pitch,
-    setPitch: ctx.shared.setPitch,
-    orientation360: ctx.shared.orientation360,
-    setOrientation360: ctx.shared.setOrientation360,
-    applyParentPitchOrientationForDisplay: ctx.shared.applyParentPitchOrientationForDisplay,
   };
 }
 
@@ -157,17 +161,17 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
         ? roundToTwoDecimals(positionValues.mid_height_air_flow_path)
         : '',
     );
-    if (typeof positionValues.orientation360 === 'number') {
-      state.setOrientation360(Math.round(positionValues.orientation360));
-    }
-    if (typeof positionValues.pitch === 'number') {
-      state.setPitch(Math.round(positionValues.pitch));
-    }
+    state.orientationInput.setValue(
+      typeof positionValues.orientation360 === 'number' ? Math.round(positionValues.orientation360) : '',
+    );
+    state.pitchInput.setValue(typeof positionValues.pitch === 'number' ? Math.round(positionValues.pitch) : '');
   },
 
   reset(state) {
     state.setVentType('');
     state.mechanicalVentilationMidHeightInput.setValue('');
+    state.orientationInput.setValue('');
+    state.pitchInput.setValue('');
   },
 
   renderPanel(state, ctx) {
@@ -176,19 +180,15 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
       existingBuilding,
       ventType,
       setVentType,
-      commitMechanicalVentilationPositionField,
       mechanicalVentilationMidHeightInput,
+      ventilationZoneBaseHeightM,
       parentElement,
       setParentElement,
-      pitch,
-      setPitch,
-      orientation360,
-      setOrientation360,
-      applyParentPitchOrientationForDisplay,
+      orientationInput,
+      pitchInput,
     } = state;
     const {
       elementType,
-      elementIds,
       elementsById,
       fieldUnit,
       renderFieldLabel,
@@ -202,10 +202,17 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
       updateElement,
       commitExistingElementDraft,
       getGlobalOrientationOffset,
+      getFloors,
       renderMvhrDuctAndTerminalManager,
     } = ctx;
 
     const mechanicalVentilationCanBeHosted = canMechanicalVentilationInheritHostPlacement(ventType);
+    const selected = selection ? getElementById(selection.id) : undefined;
+    const hosted = selected ? hostFacing(selected, elementsById, getGlobalOrientationOffset()) : {};
+    // On a roof, the roof's height at the fan's point (as the save writes it).
+    const roofMidHeight = selected
+      ? roofFanMidHeight(selected, elementsById, withEffectiveStoreyHeights(getFloors(), Object.values(elementsById)), getGlobalOrientationOffset(), ventilationZoneBaseHeightM)
+      : undefined;
 
     return (
       <>
@@ -220,19 +227,8 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
                 setParentElement('');
               }
               if (selection?.type === 'element' || selection?.type === 'global') {
-                const current = getElementById(selection.id);
-                const parent = getParentByName(elementsById, elementIds, parentElement);
-                const parentPatch = buildMechanicalVentilationParentPatch(
-                  current,
-                  parent,
-                  canMechanicalVentilationInheritHostPlacement(nextValue) ? parentElement : '',
-                  nextValue,
-                  getGlobalOrientationOffset(),
-                );
-                commitExistingElementDraft({
-                  vent_type: nextValue,
-                  ...parentPatch,
-                } as Partial<Element>);
+                // The store drops the parent of a type that cannot be hosted.
+                commitExistingElementDraft({ vent_type: nextValue } as Partial<Element>);
               }
             }}
             options={[
@@ -246,6 +242,7 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
             size="md"
           />
         </div>
+        {ctx.productSlots}
         {mechanicalVentilationCanBeHosted && (
           <>
             {renderFieldLabel('Parent Element:', elementType, 'parent_element')}
@@ -254,42 +251,22 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
                 value={parentElement}
                 onChange={(value) => {
                   setParentElement(value);
-                  const parent = getParentByName(elementsById, elementIds, value);
-                  if (parent) {
-                    const parentOrientation = getParentOrientation360(
-                      parent,
-                      getGlobalOrientationOffset(),
-                    );
-                    const parentPitch = (parent as { pitch?: unknown }).pitch;
-                    applyParentPitchOrientationForDisplay(
-                      typeof parentPitch === 'number' ? Math.round(parentPitch) : undefined,
-                      typeof parentOrientation === 'number' ? Math.round(parentOrientation) : undefined,
-                    );
-                  }
                   if (selection?.type === 'element' || selection?.type === 'global') {
-                    const current = getElementById(selection.id);
-                    updateElement(
-                      selection.id,
-                      buildMechanicalVentilationParentPatch(
-                        current,
-                        parent,
-                        value,
-                        ventType,
-                        getGlobalOrientationOffset(),
-                      ),
-                    );
+                    updateElement(selection.id, { parent_element: value || null } as Partial<Element>);
                   }
                 }}
                 elementType={elementType}
                 zoneId=""
-                placeholder="Select a parent wall/window element (optional)"
+                placeholder={existingBuilding ? "Choose" : "Not stated"}
                 selfId={selection?.type === 'element' ? selection.id : undefined}
               />
             </div>
-            {!existingBuilding && (
-              <>
-            {renderFieldLabel('Mid height air flow path (m):', elementType, 'mid_height_air_flow_path')}
+            {!ctx.hidden('mid_height_air_flow_path') && <>
+            {renderFieldLabel('Mid height air flow path (m):', elementType, 'mid_height_air_flow_path', roofMidHeight !== undefined ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} /> : undefined)}
             <div className="element-input" ref={registerBaseFieldRefs(['mechanicalVentilationMidHeight', 'mid_height_air_flow_path'])}>
+              {roofMidHeight !== undefined ? (
+                <Readout value={roofMidHeight === null ? '' : formatConditionalDecimals(roofMidHeight)} unit={fieldUnit('mid_height_air_flow_path')} label="Mid height" />
+              ) : (<>
               <StandardInput
                 {...decimalInputProps(mechanicalVentilationMidHeightInput)}
                 unit={fieldUnit('mid_height_air_flow_path')}
@@ -303,22 +280,18 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
                 hasIssue={!!getFieldValidationIssue('mid_height_air_flow_path', mechanicalVentilationMidHeightInput.value)}
                 issue={getFieldValidationIssue('mid_height_air_flow_path', mechanicalVentilationMidHeightInput.value) || undefined}
               />
+              </>)}
             </div>
+            </>}
+            {!ctx.hidden('orientation360') && <>
             {renderFieldLabel('Orientation (degrees):', elementType, 'orientation360', parentElement ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} /> : undefined)}
             <div className="element-input" style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }} ref={registerBaseFieldRefs('orientation360')}>
               {parentElement ? (
-                <Readout value={Number.isFinite(orientation360) ? orientation360 : ''} unit={fieldUnit('orientation360')} label="Orientation" />
+                <Readout value={hosted.orientation360 ?? ''} unit={fieldUnit('orientation360')} label="Orientation" />
               ) : (
               <StandardInput
-                type="text"
-                inputMode="numeric"
-                value={Number.isFinite(orientation360) ? orientation360 : ''}
+                {...integerInputProps(orientationInput)}
                 unit={fieldUnit('orientation360')}
-                onChange={(e) => {
-                  const parsed = Math.round(parseFloat(e.target.value) || 0);
-                  setOrientation360(parsed);
-                  commitMechanicalVentilationPositionField('orientation360')(parsed);
-                }}
                 step="1"
                 min="0"
                 max="360"
@@ -327,21 +300,16 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
               />
               )}
             </div>
+            </>}
+            {!ctx.hidden('pitch') && <>
             {renderFieldLabel('Pitch (degrees):', elementType, 'pitch', parentElement ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} /> : undefined)}
             <div className="element-input" style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }} ref={registerBaseFieldRefs('pitch')}>
               {parentElement ? (
-                <Readout value={Number.isFinite(pitch) ? formatConditionalDecimals(pitch) : ''} unit={fieldUnit('pitch')} label="Pitch" />
+                <Readout value={hosted.pitch !== undefined ? formatConditionalDecimals(hosted.pitch) : ''} unit={fieldUnit('pitch')} label="Pitch" />
               ) : (
               <StandardInput
-                type="text"
-                inputMode="numeric"
-                value={Number.isFinite(pitch) ? formatConditionalDecimals(pitch) : ''}
+                {...integerInputProps(pitchInput)}
                 unit={fieldUnit('pitch')}
-                onChange={(e) => {
-                  const parsed = Math.round(parseFloat(e.target.value) || 0);
-                  setPitch(parsed);
-                  commitMechanicalVentilationPositionField('pitch')(parsed);
-                }}
                 step="1"
                 min="0"
                 max="180"
@@ -350,8 +318,7 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
               />
               )}
             </div>
-              </>
-            )}
+            </>}
           </>
         )}
         {ventType === 'MVHR' ? renderMvhrDuctAndTerminalManager() : null}

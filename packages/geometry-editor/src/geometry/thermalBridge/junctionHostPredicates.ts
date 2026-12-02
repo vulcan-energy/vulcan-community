@@ -23,7 +23,7 @@ import {
 import { isPartyHorizontalConditionedFloorSlabHost } from './proposeE7PartyFloorExternalWall';
 import { isFlatRoofDeckLineForTb } from './proposeFlatRoofEdge';
 import { isFlatRoofOpaqueForPartyWallToFlatRoofP4 } from './proposePartyWallToFlatRoofP4';
-import { isExternalLineWall } from './proposeExternalCorners';
+import { isExternalLineWall, isHeatLossLineWall } from './proposeExternalCorners';
 import { isExternalDoorFacadeOpening, isWallFacadeOpening } from './proposeFacadeOpenings';
 import { isRoofWindowOpening } from './proposeRoofOpenings';
 import { isPartyWallVerticalEnvelopeLine } from './proposePartyWallToExternalE18';
@@ -191,13 +191,18 @@ export function validateHostForProposerPattern(
           'Expected a façade opening or external door (2-point vertical segment, width/height > 0, pitch unset or 90°).',
       };
     case 'external_opaque_wall_2pt':
-      if (isExternalLineWall(host)) return { ok: true, detail: '' };
+      // A knee wall to the eaves void (E6 at its foot) is a sheltered wall line, so this covers it.
+      if (isHeatLossLineWall(host)) return { ok: true, detail: '' };
       return {
         ok: false,
-        detail: 'Expected an external opaque wall line (2 points, vertical envelope, non-internal).',
+        detail: 'Expected an external or sheltered wall line (2 points, vertical envelope, non-internal).',
       };
     case 'roof_opaque_polygon_edge':
       if (host.type === 'BuildingElementOpaque' && isSlopedPitchedRoofElementForEavesGable(host as BuildingElementOpaque)) {
+        return { ok: true, detail: '' };
+      }
+      // A flat roof against a higher wall is E24 too.
+      if (junctionType === 'E24' && host.type === 'BuildingElementOpaque' && isFlatRoofDeckLineForTb(host as BuildingElementOpaque)) {
         return { ok: true, detail: '' };
       }
       return {

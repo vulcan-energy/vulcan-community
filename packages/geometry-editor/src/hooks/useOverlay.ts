@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { shownErrorText } from '../lib/jsonTypes';
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import type { GeometryWorkspaceResourcePort } from '../../../geometry-editor-host/src/workspaceResourcePort';
 import type { GeometryCanvasOverlayEvidenceRequest } from '../../../geometry-editor-host/src/canvasEvidenceContribution';
@@ -355,7 +356,8 @@ export function useOverlay(deps: UseOverlayDeps) {
 
       cancelOverlayPdfImport();
     } catch (e) {
-      setOverlayPdfError(e instanceof Error ? e.message : String(e));
+      console.error(e);
+      setOverlayPdfError(shownErrorText(e, 'Vulcan could not add the PDF page as the overlay. Try again.'));
     } finally {
       setOverlayPdfImporting(false);
     }
@@ -451,7 +453,8 @@ export function useOverlay(deps: UseOverlayDeps) {
         source: null,
       });
     } catch (e: unknown) {
-      alert(e instanceof Error ? e.message : String(e));
+      console.error(e);
+      alert(shownErrorText(e, 'Vulcan could not open the file. Try again.'));
       setOverlayPdfPreviewLoading(false);
     }
   }, [
@@ -489,7 +492,8 @@ export function useOverlay(deps: UseOverlayDeps) {
       })
       .catch((e) => {
         if (cancelled) return;
-        setOverlayPdfError(e instanceof Error ? e.message : String(e));
+        console.error(e);
+        setOverlayPdfError(shownErrorText(e, 'Vulcan could not show the PDF page. Try again.'));
         setOverlayPdfPreviewUrl((current) => {
           if (current) {
             try { URL.revokeObjectURL(current); } catch { /* no-op */ }

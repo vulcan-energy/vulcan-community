@@ -20,7 +20,7 @@ npx @vulcan-energy/community-cli check house.csv --summary
 | `thermal-bridges <csv> --validate` | Validate the CSV's thermal-bridge rows (`--with-auto` adds the proposals). |
 | `convert <csv>` | Convert a geometry CSV to HEM input JSON. Source build only; see below. |
 | `preflight <csv\|json>` | Future Homes Standard ingest and Part F preflight, without a simulation. Not a compliance result. Source build only, as `convert`. |
-| `sizing <model.json> --design-heat-loss <file>` | Size the heat sources and space heating systems of a preprocessed HEM core model against its static design heat loss. |
+| `sizing <model.json> --design-heat-loss <file>` | Size the heat sources and space heating of a preprocessed HEM core model against its static design heat loss. |
 | `version` | Version and legal notices. |
 
 The npm package runs `check`, `thermal-bridges`, `sizing` and `version`. It does not ship the
@@ -34,20 +34,22 @@ building (HEMIE) when the CSV's Metadata has `IsExistingBuilding,TRUE`. EPC `pre
 conversion and the HEM:EPC schema check; the EPC wrapper itself is not run.
 
 `sizing` runs no HEM target. It reads a preprocessed HEM core model and its design heat loss
-(`{ coldestHourC, setpointC, weatherName, zones }`), the output of a Rust HEM:FHS target's `design_heat_loss`
-export. The Vulcan repository's `scripts/hem-targets/design-heat-loss.mjs` writes both files;
+(`{ coldestHourC, setpointC, weatherName, zones, heatPumps, cylinder }`), the output of a Rust HEM:FHS target's `design_heat_loss`
+export, which writes both files. Without `heatPumps` (each heat pump's output from the engine), heat pumps are not sized;
 released targets do not have that export yet. Exit codes: 0 when sized (a "Too small" verdict is a
 result); 3 when `--design-heat-loss` is not given, or its file is missing, cannot be read as JSON, or
 lacks `coldestHourC`, `setpointC`, `weatherName` or a `zones` object; 1 when a zone is not an object
 or has a missing or non-finite number, and on any other failure (a usage error, or a model file that
 is missing or not JSON). `--json`
 gives `status` (`sized` or `unavailable`), then `reason` when unavailable, or `coldestHourC`,
-`setpointC`, `weatherName`, `zoneCount`, `systems`, `heatSources` and `notes` when sized.
+`setpointC`, `weatherName`, `zoneCount`, `systems`, `heatSources`, `cylinder` and `notes` when sized.
 
 `sizing` answers three questions for the coldest hour of the weather file: is each heat pump or
 boiler big enough, is it too big, and what is the lowest flow temperature at which the radiators
-still give enough heat. It does not judge efficiency over the year (that is the full run), single
-rooms, or hot water.
+still give enough heat. A heat pump that is too small alone but whose backup heater covers the gap
+is "Uses backup". With `cylinder` (the target's standard cylinder size for the dwelling), it also
+compares the cylinder volume with that size. It does not judge efficiency over the year (that is the
+full run), single rooms, or hot water heating.
 
 Radiator output follows the HEM engine's own formula. Each radiator gives c × (T_mean − T_room)^n,
 where T_mean is the mean water temperature, (flow + return) / 2, and T_room is the set-point. With
@@ -73,8 +75,8 @@ Heating sizing
 Coldest hour in the Bedford weather file: −6.5 °C outside, 21 °C inside.
 
 Heat source "hp": Too small
-  Below −6 °C outside, the backup heater covers the gap.
-  House needs 9.0 kW. Heat pump gives 8.8 kW on the design day and turns down to 3.5 kW.
+  It stops at −5 °C and below, so it gives no heat on the design day. The 3.0 kW backup heater cannot cover the 9.0 kW the house needs. Rooms run below set-point.
+  House needs 9.0 kW. Heat pump gives 0.0 kW on the design day.
 
 System "radiators" (whole dwelling): Big enough at 55 °C
   Radiators give enough heat from 38.9 °C flow.
@@ -82,11 +84,11 @@ System "radiators" (whole dwelling): Big enough at 55 °C
 
 System "backup" (whole dwelling): Not sized: Direct electric heaters are not sized yet.
 
-Space heating only. Hot water is not included.
+Heat sources are sized for space heating only, not for hot water.
 ```
 
-There is no suggestion here: at 39 °C the heat pump gives 8.5 kW, still below 9.0 kW. With a heat
-pump 1.5 times as big, the system lines read:
+There is no suggestion here: the heat pump gives no heat on the design day. With a heat pump that
+gives heat on the design day and is neither too small nor too big at 39 °C, the system lines read:
 
 ```
 System "radiators" (whole dwelling): Big enough at 55 °C
