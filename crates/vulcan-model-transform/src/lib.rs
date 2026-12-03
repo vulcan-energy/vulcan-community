@@ -130,9 +130,10 @@ impl ModelProfile {
         }
     }
 
-    /// A zone with no living room area (its spaces not labelled) is one error asking for the
-    /// labels, before the schema's failure of the zone as a whole. FHS keeps its own checks.
-    pub(crate) fn asks_for_space_labels(self) -> bool {
+    /// A zone with no living room area (none entered, no living room labelled) is one error asking
+    /// for it, before the schema's failure of the zone as a whole. FHS keeps its own checks. Its code,
+    /// E_EPC_SPACE_LABELS, keeps its name for telemetry: it means "no living room area".
+    pub(crate) fn asks_for_living_room_area(self) -> bool {
         match self {
             Self::Core | Self::Fhs => false,
             Self::Epc => true,
@@ -1434,7 +1435,7 @@ pub(crate) fn takes_hemie_form(profile: ModelProfile, existing_building: bool) -
 /// sets (`builder::metadata_row_pointer`).
 fn explained_at(error: &ValidationError) -> String {
     match error.path.strip_prefix("/Metadata/") {
-        Some(row) if error.code == "E_EPC_REQUIRED_INPUT" => builder::metadata_row_pointer(row),
+        Some(row) if error.code == "E_REQUIRED_INPUT" => builder::metadata_row_pointer(row),
         _ => error.path.clone(),
     }
 }
@@ -1538,7 +1539,7 @@ fn repeats_converter_error(
             // A ground floor with neither its U-value nor its construction resistance is named
             // once, at its U-value (`name_missing_fabric`): a schema that requires the resistance
             // repeats it.
-            || (error.code == "E_EPC_REQUIRED_INPUT"
+            || (error.code == "E_REQUIRED_INPUT"
                 && error.path.strip_suffix("/u_value").is_some_and(|element| {
                     missing.as_deref()
                         == Some(json_pointer_child(element, "thermal_resistance_floor_construction").as_str())
@@ -1547,7 +1548,7 @@ fn repeats_converter_error(
             // row (`builder.rs` `insulation_facts`, `duct_facts`): the schema's "required" error for
             // the same field on a pipe or duct repeats it. An unknown thickness also stands for the
             // conductivity and the reflective surface, which follow from it.
-            || (error.code == "E_EPC_REQUIRED_INPUT"
+            || (error.code == "E_REQUIRED_INPUT"
                 && service_line_rows(&schema_error.path).is_some_and(|rows| error.path.starts_with(rows))
                 && missing.as_deref().and_then(|m| m.rsplit('/').next()).is_some_and(|field| {
                     let asked = error.path.rsplit('/').next().unwrap_or_default();
@@ -1579,12 +1580,13 @@ fn service_line_rows(path: &str) -> Option<&'static str> {
 }
 
 /// Converter errors that say why the schema check fails at or inside their path, so the schema's
-/// own error there would only repeat them: an EPC mapping error (`E_EPC_*`), an unpicked
-/// product, a blank outlet input, a fan's terminal or field (E040), the heat source wet emitters
+/// own error there would only repeat them: an EPC mapping error (`E_EPC_*`), a required input the
+/// model does not state (`E_REQUIRED_INPUT`, every target's), an unpicked product, a blank outlet input, a fan's terminal or field (E040), the heat source wet emitters
 /// lack (E044) and an unusable cell (E055).
 fn explains_schema_errors(code: &str) -> bool {
     code.starts_with("E_EPC_")
         || [
+            "E_REQUIRED_INPUT",
             "E_PRODUCT_REQUIRED",
             "E_HOT_WATER_OUTLET_INPUT",
             "E040",

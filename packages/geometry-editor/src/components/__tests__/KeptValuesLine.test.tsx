@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-host/src/editorServicePorts';
 import { unavailableGeometrySchemaPort, type TargetRules } from '../../../../geometry-editor-host/src/schemaPort';
+import type { GeometryUnusedKeysContribution } from '../../../../geometry-editor-host/src/inspectorContributions';
 import { unavailableGeometryWorkspaceResourcePort } from '../../../../geometry-editor-host/src/workspaceResourcePort';
 import type { Element } from '../../geometry/types';
 import { createGeometryStore, GeometryStoreProvider, useGeometryStore } from '../../stores/geometryStore';
@@ -33,9 +34,9 @@ const EXISTING: Partial<TargetRules> = { targetLabel: 'HEM:EPC 0.13.2', modelPro
 const FHS: Partial<TargetRules> = { targetLabel: 'HEM:FHS 1.0.0a9', modelProfile: 'fhs', constructionBands: false, hiddenFields: {}, derivedFields: {} };
 
 /** The selected elements as the panel has them: as they are now. */
-function Selected({ ids }: { ids: string[] }) {
+function Selected({ ids, unusedKeys }: { ids: string[]; unusedKeys?: GeometryUnusedKeysContribution }) {
   const elementsById = useGeometryStore((state) => state.elementsById);
-  return <ElementKeptValues elements={ids.map((id) => elementsById[id]!)} />;
+  return <ElementKeptValues elements={ids.map((id) => elementsById[id]!)} unusedKeys={unusedKeys} />;
 }
 
 function setup(rules: Partial<TargetRules>, elements: Element[], unusedInputs?: { path: string; message?: string }[]) {
@@ -46,9 +47,9 @@ function setup(rules: Partial<TargetRules>, elements: Element[], unusedInputs?: 
   // As an opened model: one history entry, the one Undo returns to.
   store.getState().seedHistory('open');
   if (unusedInputs) store.getState().setTargetValidation({ hemVersion: '1.0.0a9', items: [], unusedInputs: { checkedFor: unusedInputsKey('rust-fhs-a9', undefined), inputs: unusedInputs } });
-  const view = (ids: string[]) => render(
+  const view = (ids: string[], unusedKeys?: GeometryUnusedKeysContribution) => render(
     <GeometryEditorServicePortsProvider schemaPort={port} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
-      <GeometryStoreProvider store={store}><Selected ids={ids} /></GeometryStoreProvider>
+      <GeometryStoreProvider store={store}><Selected ids={ids} unusedKeys={unusedKeys} /></GeometryStoreProvider>
     </GeometryEditorServicePortsProvider>,
   );
   return { store, view };
@@ -192,4 +193,45 @@ it('gives a suspended floor\'s typed vent area and upper surface height back to 
   expect(extra.area_per_perimeter_vent).toBeGreaterThan(0);
   expect(extra._area_per_perimeter_vent_filled).toBe(extra.area_per_perimeter_vent);
   expect(screen.queryByRole('note')).toBeNull();
+});
+
+it('lists the host values kept while the host does not use them, in the same line and words, and clears them in one undo step', () => {
+  vi.useFakeTimers();
+  const unusedKeys: GeometryUnusedKeysContribution = { reason: 'overheating is off', keys: [
+    { key: '_vulcan_overheating_restrictor_mm', label: 'restrictor', unit: 'mm' },
+    { key: '_vulcan_overheating_opening_angle', label: 'opens to', unit: '°' },
+    { key: '_vulcan_overheating_guarding_fitted', label: 'guarding fitted' },
+  ] };
+  const { store, view } = setup(FHS, [wall('w', { u_value: 0.3, _vulcan_overheating_restrictor_mm: 100, _vulcan_overheating_opening_angle: 30, _vulcan_overheating_guarding_fitted: true }), wall('x', { u_value: 0.3 })]);
+  view(['w'], unusedKeys);
+  expect(line()).toHaveTextContent('Not used while overheating is off: restrictor 100 mm, opens to 30°, guarding fitted Yes. The model keeps them for when you turn overheating on. Clear them');
+  expect(screen.getByRole('button', { name: 'Clear them' })).toHaveAttribute('title', 'Removes them from the model. Overheating will not have them when you turn it on.');
+  const before = store.getState().historyIndex;
+  fireEvent.click(screen.getByRole('button', { name: 'Clear them' }));
+  act(() => { vi.runAllTimers(); });
+  expect(store.getState().elementsById.w!.extra_json).toEqual({ u_value: 0.3 });
+  expect(screen.queryByRole('note')).toBeNull();
+  expect(store.getState().historyIndex).toBe(before + 1);
+  act(() => store.getState().undo());
+  expect(store.getState().elementsById.w!.extra_json).toMatchObject({ _vulcan_overheating_restrictor_mm: 100 });
+  cleanup();
+  // Nothing to list for an element that holds none, or when the host offers none (overheating on).
+  view(['x'], unusedKeys);
+  expect(screen.queryByRole('note')).toBeNull();
+  cleanup();
+  view(['w']);
+  expect(screen.queryByRole('note')).toBeNull();
+});
+
+it('shows the target\'s line and the host\'s line apart, each clearing its own values', () => {
+  const unusedKeys: GeometryUnusedKeysContribution = { reason: 'overheating is off', keys: [{ key: '_vulcan_overheating_restrictor_mm', label: 'restrictor', unit: 'mm' }] };
+  const { store, view } = setup(EXISTING, [ground('g', { psi_wall_floor_junc: 0.16, _vulcan_overheating_restrictor_mm: 100 })]);
+  view(['g'], unusedKeys);
+  const lines = screen.getAllByRole('note');
+  expect(lines.map((node) => node.textContent)).toEqual([
+    expect.stringMatching(/^Not used by HEM:EPC 0\.13\.2 \(existing building\): wall-floor junction psi 0\.16 W\/m·K\./),
+    expect.stringMatching(/^Not used while overheating is off: restrictor 100 mm\. The model keeps it for when you turn overheating on\./),
+  ]);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Clear it' })[1]!);
+  expect(store.getState().elementsById.g!.extra_json).toEqual({ psi_wall_floor_junc: 0.16 });
 });

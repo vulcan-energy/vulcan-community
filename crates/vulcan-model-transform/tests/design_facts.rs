@@ -56,7 +56,7 @@ fn an_unstated_room_count_or_air_test_result_is_named_not_taken_from_the_templat
             .filter(|e| e.path == format!("/Metadata/{row}"))
             .collect();
         assert_eq!(at.len(), 1, "one error for {row}: {errors:#?}");
-        assert_eq!(at[0].code, "E_EPC_REQUIRED_INPUT");
+        assert_eq!(at[0].code, "E_REQUIRED_INPUT");
     }
     // Named once: the schema's own required errors for these inputs are left out.
     assert!(
@@ -119,5 +119,5 @@ fn a_wall_with_a_blank_pitch_gives_the_height_and_no_wall_names_the_row() {
         .filter(|e| e.path == "/Metadata/AirPermeability_ventilation_zone_height")
         .collect();
     assert_eq!(at.len(), 1, "{errors:#?}");
-    assert_eq!(at[0].code, "E_EPC_REQUIRED_INPUT");
+    assert_eq!(at[0].code, "E_REQUIRED_INPUT");
 }

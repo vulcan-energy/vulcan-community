@@ -4,6 +4,7 @@
 import { calculatePolygonArea } from './polygonSync';
 import { roundToTwoDecimals } from '../geometry/constants';
 import type { SpaceLabel, Zone } from '../geometry/types';
+import { restOfDwellingArea } from './zoneDerivation';
 import { analyzeSpaceLabelGeometry,
   isMaterialTreatedAreaDifference, type SpaceLabelGeometryAnalysis } from './spaceLabelGeometry';
 
@@ -304,6 +305,8 @@ export type SpaceLabelAggregate = {
   untypedAreaM2: number;
   /** The labels with no room type that the total counts. */
   countedUntypedLabelIds: string[];
+  /** A counted label is a living room (or a studio): only then do the labels give the living room area. */
+  livingLabelled: boolean;
   dwellingCounts: Record<DwellingCountField, number>;
   geometryAnalysis?: SpaceLabelGeometryAnalysis;
 };
@@ -334,6 +337,7 @@ export function aggregateSpaceLabelsForZone(
   let totalFloorAreaM2 = 0;
   let livingAreaM2 = 0;
   let untypedAreaM2 = 0;
+  let livingLabelled = false;
   const countedUntypedLabelIds: string[] = [];
 
   const analysis = geometryAnalysis ?? analyzeZoneLabelsOnce(labels.filter((label) => label.zoneId === primaryZoneId));
@@ -352,6 +356,7 @@ export function aggregateSpaceLabelsForZone(
         untypedAreaM2 += area;
         countedUntypedLabelIds.push(label.id);
       }
+      if (rule.livingBucket === 'living') livingLabelled = true;
       // A space with no door to the living room counts in its area (method-note: epc-living-room-area).
       if (rule.livingBucket === 'living' || isSpaceLabelOpenToLivingRoom(label)) livingAreaM2 += area;
     }
@@ -367,7 +372,7 @@ export function aggregateSpaceLabelsForZone(
   livingAreaM2 = roundToTwoDecimals(Math.min(livingAreaM2, totalFloorAreaM2));
   const restAreaM2 = roundToTwoDecimals(totalFloorAreaM2 - livingAreaM2);
 
-  return { totalFloorAreaM2, livingAreaM2, restAreaM2, untypedAreaM2: roundToTwoDecimals(untypedAreaM2), countedUntypedLabelIds, dwellingCounts, geometryAnalysis: analysis };
+  return { totalFloorAreaM2, livingAreaM2, restAreaM2, untypedAreaM2: roundToTwoDecimals(untypedAreaM2), countedUntypedLabelIds, livingLabelled, dwellingCounts, geometryAnalysis: analysis };
 }
 
 /** Stored FHS area vs the area the zone's labels give, when they differ materially. */
@@ -490,6 +495,10 @@ export function applySpaceLabelsToZonesAndCompliance(
       ? roundToTwoDecimals(agg.totalFloorAreaM2 * height)
       : primary.volume;
 
+  // The labels give the living room area only when a label is a living room. Otherwise the stored area stays:
+  // the assessor's (the zone asks for it while the labels do not give it). A label edit that stops the labels
+  // giving it clears it (`livingAreaAfterLabelEdit`).
+  const livingArea = agg.livingLabelled ? agg.livingAreaM2 : primary.livingroom_area;
   const updatedPrimary: Zone = {
     ...primary,
     ...(hasFloor
@@ -511,8 +520,8 @@ export function applySpaceLabelsToZonesAndCompliance(
     // discard CSV-carried split corrections.
     ...(hasFloor && !keepManualFloorAreaOverride
       ? {
-          livingroom_area: agg.livingAreaM2,
-          restofdwelling_area: agg.restAreaM2,
+          livingroom_area: livingArea,
+          restofdwelling_area: restOfDwellingArea(agg.totalFloorAreaM2, livingArea),
         }
       : {}),
   };
@@ -521,4 +530,31 @@ export function applySpaceLabelsToZonesAndCompliance(
     zones: zones.map((z) => (z.id === primary.id ? updatedPrimary : z)),
     compliancePatch,
   };
+}
+
+/**
+ * Whether a label edit stops the labels giving the zone's living room area. While they give it, the zone shows it
+ * read-only, so the stored area is theirs: it goes with them, and the zone asks for the area. Both sides are
+ * measured on the same drawn floors.
+ */
+export function labelsStopGivingLivingArea(
+  before: SpaceLabel[],
+  after: SpaceLabel[],
+  zoneId: string,
+  analyze: (labels: SpaceLabel[]) => SpaceLabelGeometryAnalysis,
+): boolean {
+  const gives = (labels: SpaceLabel[]) => labels.some((label) => label.zoneId === zoneId)
+    && aggregateSpaceLabelsForZone(labels, zoneId, DEFAULT_SPACE_LABEL_ROOM_REGISTRY, analyze(labels)).livingLabelled;
+  return gives(before) && !gives(after);
+}
+
+/**
+ * Labels with no living room saved a living room area of 0 before 3 Dec 2026. It is not an area, so open clears it
+ * and the zone asks for one. Open never clears another value: an assessor cannot enter 0 (validateZone refuses it).
+ * When spaces were marked open to living, the labels saved their area. Open keeps it, and the assessor can edit it.
+ */
+export function isLegacyLabelLivingArea(zone: Zone, labels: SpaceLabel[], geometryAnalysis?: SpaceLabelGeometryAnalysis): boolean {
+  if (zone.livingroom_area !== 0) return false;
+  const agg = aggregateSpaceLabelsForZone(labels, zone.id, DEFAULT_SPACE_LABEL_ROOM_REGISTRY, geometryAnalysis);
+  return agg.totalFloorAreaM2 > 0 && !agg.livingLabelled;
 }

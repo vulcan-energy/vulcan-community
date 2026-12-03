@@ -94,7 +94,7 @@ fn a_circuit_names_its_design_flow_temperature_and_takes_the_notional_method_val
         .filter(|e| e.path == format!("{circuit}/design_flow_temp"))
         .collect();
     assert_eq!(at.len(), 1, "{:#?}", output.validation.errors);
-    assert_eq!(at[0].code, "E_EPC_REQUIRED_INPUT");
+    assert_eq!(at[0].code, "E_REQUIRED_INPUT");
     let model = &output.model;
     assert!(model
         .pointer(&format!("{circuit}/design_flow_temp"))
@@ -192,8 +192,7 @@ fn circuit_errors(output: &TransformOutput) -> Vec<String> {
         .iter()
         // The converter's named design facts; not the a7 test schema's radiator circuit mass.
         .filter(|e| {
-            e.code == "E_EPC_REQUIRED_INPUT"
-                && e.path.starts_with("/SpaceHeatSystem/Zone 1 circuit")
+            e.code == "E_REQUIRED_INPUT" && e.path.starts_with("/SpaceHeatSystem/Zone 1 circuit")
         })
         .map(|e| e.path.clone())
         .collect()
@@ -264,7 +263,7 @@ fn pipe_asks(output: &TransformOutput) -> Vec<&str> {
         .iter()
         .filter(|e| e.path.starts_with("/Water Pipework/Pipe/"))
         .map(|e| {
-            assert_eq!(e.code, "E_EPC_REQUIRED_INPUT");
+            assert_eq!(e.code, "E_REQUIRED_INPUT");
             e.path.rsplit('/').next().unwrap()
         })
         .collect()
@@ -436,7 +435,7 @@ fn fhs_names_each_design_fact_the_template_held() {
                 .validation
                 .errors
                 .iter()
-                .any(|e| e.code == "E_EPC_REQUIRED_INPUT" && e.path == format!("/Metadata/{row}")),
+                .any(|e| e.code == "E_REQUIRED_INPUT" && e.path == format!("/Metadata/{row}")),
             "{row}"
         );
     }

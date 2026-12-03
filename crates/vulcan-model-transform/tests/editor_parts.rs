@@ -68,7 +68,7 @@ fn member_errors(output: &TransformOutput, prefix: &str) -> Vec<String> {
                 .starts_with(&format!("/Zone/Zone 1/BuildingElement/{prefix}"))
         })
         .filter(|e| {
-            !(e.code == "E_EPC_REQUIRED_INPUT"
+            !(e.code == "E_REQUIRED_INPUT"
                 || e.code == "E_EPC_GROUND_JUNCTION_PSI"
                 || e.code == "E_EPC_SOLAR_ABSORPTION"
                 || (e.code == "E026" && e.message.ends_with("is a required property")))

@@ -147,3 +147,104 @@ it("deleting a floor deletes its space labels and keeps the other floors'", () =
   expect(Object.keys(store.getState().spaceLabelsById)).toEqual([ground]);
   expect(store.getState().complianceSettings.NumberOfBedrooms).toBe(0);
 });
+
+/** A drawn zone with an 8 m x 8 m ground floor: the drawing gives 64 m² of treated floor. */
+function drawnWithFloor(): { store: Store; zoneId: string } {
+  const { store, zoneId } = drawn();
+  store.getState().addElements([{
+    type: 'BuildingElementGround', name: 'Ground floor', zoneId, area: 64, pitch: 180, base_height: 0, parent_element: null,
+    coordinates: square(0, 8),
+  }] as never);
+  return { store, zoneId };
+}
+const zoneOf = (store: Store, zoneId: string) => store.getState().zones.find((zone) => zone.id === zoneId)!;
+
+it('an entered living room area needs no labels: the rest of the dwelling is the drawn floor less it', () => {
+  const { store, zoneId } = drawnWithFloor();
+  expect(zoneOf(store, zoneId).floorArea).toBe(64);
+  expect(zoneOf(store, zoneId).livingroom_area).toBeUndefined();
+
+  store.getState().updateZone(zoneId, { livingroom_area: 20 });
+  expect(zoneOf(store, zoneId)).toMatchObject({ livingroom_area: 20, restofdwelling_area: 44 });
+
+  // The drawing changes: the rest follows the floor; the living room area stays as entered.
+  const floorId = store.getState().elementIds.find((id) => store.getState().elementsById[id]?.type === 'BuildingElementGround')!;
+  store.getState().updateElement(floorId, { coordinates: [{ x: 0, y: 0, z: 0 }, { x: 10, y: 0, z: 0 }, { x: 10, y: 8, z: 0 }, { x: 0, y: 8, z: 0 }] } as never);
+  expect(zoneOf(store, zoneId)).toMatchObject({ floorArea: 80, livingroom_area: 20, restofdwelling_area: 60 });
+
+  // Saved and opened again: the same values, and nothing for the open notice to list.
+  const reopened = createGeometryStore({ defaultDefaultsPath: null });
+  reopened.getState().loadFromCSV(store.getState().generateCSV());
+  expect(reopened.getState().zones.find((zone) => !zone.isPlaceholder)).toMatchObject({ livingroom_area: 20, restofdwelling_area: 60 });
+});
+
+it('labels with no living room give no living room area: an entered one stays, and a living room label gives it', () => {
+  const { store, zoneId } = drawnWithFloor();
+  store.getState().addSpaceLabel({ zoneId, room_type: 'bedroom', coordinates: square(0, 4) });
+  // Not 0: a dwelling has a living room, so the area is asked for.
+  expect(zoneOf(store, zoneId).livingroom_area).toBeUndefined();
+  expect(zoneOf(store, zoneId).restofdwelling_area).toBeUndefined();
+
+  store.getState().updateZone(zoneId, { livingroom_area: 10 });
+  store.getState().addSpaceLabel({ zoneId, room_type: 'bedroom', coordinates: square(4, 4) });
+  // The labels give the treated floor (32 m²); the entered living room area stays.
+  expect(zoneOf(store, zoneId)).toMatchObject({ floorArea: 32, livingroom_area: 10, restofdwelling_area: 22 });
+
+  // A living room label gives the area; when no label is a living room again, the labels' value goes with it.
+  const living = store.getState().addSpaceLabel({ zoneId, room_type: 'living_room', coordinates: [{ x: 0, y: 4, z: 0 }, { x: 3, y: 4, z: 0 }, { x: 3, y: 8, z: 0 }, { x: 0, y: 8, z: 0 }] });
+  expect(zoneOf(store, zoneId)).toMatchObject({ livingroom_area: 12, restofdwelling_area: 32 });
+  store.getState().updateSpaceLabel(living, { room_type: 'kitchen' });
+  expect(zoneOf(store, zoneId).livingroom_area).toBeUndefined();
+});
+
+it('an area the labels gave goes when the last label goes, or when a clipped living room is retyped', () => {
+  const { store, zoneId } = drawnWithFloor();
+  // The label overhangs the 8 m x 8 m floor: the drawn floor clips it to 4 m x 4 m.
+  const living = store.getState().addSpaceLabel({ zoneId, room_type: 'living_room', coordinates: [{ x: 4, y: 4, z: 0 }, { x: 10, y: 4, z: 0 }, { x: 10, y: 8, z: 0 }, { x: 4, y: 8, z: 0 }] });
+  expect(zoneOf(store, zoneId).livingroom_area).toBe(16);
+  store.getState().updateSpaceLabel(living, { room_type: 'kitchen' });
+  expect(zoneOf(store, zoneId).livingroom_area).toBeUndefined();
+
+  store.getState().updateSpaceLabel(living, { room_type: 'living_room' });
+  expect(zoneOf(store, zoneId).livingroom_area).toBe(16);
+  store.getState().removeSpaceLabel(living);
+  expect(zoneOf(store, zoneId).livingroom_area).toBeUndefined();
+  expect(zoneOf(store, zoneId).restofdwelling_area).toBeUndefined();
+});
+
+it('opening a model saved with the living room area that labels with no living room wrote clears it, and says so', () => {
+  const { store, zoneId } = drawnWithFloor();
+  store.getState().addSpaceLabel({ zoneId, room_type: 'bedroom', coordinates: square(0, 4) });
+  // Saved before 3 Dec 2026: such labels wrote a living room area of 0.
+  const saved = store.getState().generateCSV().replace(/^(Zone 1,Zone,[^\n]*,FALSE),,$/m, '$1,0,16');
+  expect(saved).toMatch(/,FALSE,0,16$/m);
+  const reopened = createGeometryStore({ defaultDefaultsPath: null });
+  const { notices } = reopened.getState().loadFromCSV(saved);
+  expect(reopened.getState().zones.find((zone) => !zone.isPlaceholder)?.livingroom_area).toBeUndefined();
+  expect(notices.join('\n')).toMatch(/living room area[^\n]*no space is labelled living room, so enter the living room area on the zone/);
+});
+
+it('keeps a typed living room area on open', () => {
+  const { store, zoneId } = drawnWithFloor();
+  store.getState().addSpaceLabel({ zoneId, room_type: 'bedroom', coordinates: square(0, 4) });
+  store.getState().updateZone(zoneId, { livingroom_area: 12 });
+  const reopened = createGeometryStore({ defaultDefaultsPath: null });
+  reopened.getState().loadFromCSV(store.getState().generateCSV());
+  expect(reopened.getState().zones.find((zone) => !zone.isPlaceholder)?.livingroom_area).toBe(12);
+});
+
+it('Undo brings back the living room area the last living room label gave', () => {
+  const { store: labelled, zoneId: zone } = drawnWithFloor();
+  const living = labelled.getState().addSpaceLabel({ zoneId: zone, room_type: 'living_room', coordinates: square(0, 4) });
+  vi.runAllTimers();
+  expect(zoneOf(labelled, zone).livingroom_area).toBe(16);
+  labelled.getState().removeSpaceLabel(living);
+  vi.runAllTimers();
+  expect(zoneOf(labelled, zone).livingroom_area).toBeUndefined();
+  expect(labelled.getState().spaceLabelIds).not.toContain(living);
+  labelled.getState().undo();
+  expect(zoneOf(labelled, zone).livingroom_area).toBe(16);
+  // Undo restores the label (under a new id), so the area comes from it again.
+  const restored = labelled.getState().spaceLabelIds.map((id) => labelled.getState().spaceLabelsById[id]);
+  expect(restored.map((label) => label?.room_type)).toEqual(['living_room']);
+});

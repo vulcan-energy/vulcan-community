@@ -212,7 +212,7 @@ pub(super) fn stated(settings: &Settings) -> Result<Map<String, Value>, Box<Vali
                 })
         })
     });
-    valid.ok_or_else(|| Box::new(error("SHADING", "/Metadata".into(), format!("The stated distant shading ({field}) is malformed. Choose each stated band again on the canvas, or give a JSON object keyed by segment, for example {{\"{}\": {{\"shading_fraction\": \"Light\"}}}}, with levels {}.", SEGMENTS[0], LEVELS.join(", ")))))
+    valid.ok_or_else(|| Box::new(error("SHADING", "/Metadata".into(), format!("Vulcan cannot read the distant shading in the model. Choose each side's band again on the canvas, or give a JSON object keyed by side, for example {{\"{}\": {{\"shading_fraction\": \"Light\"}}}}, with levels {}.", SEGMENTS[0], LEVELS.join(", ")))))
 }
 
 /// HEMIE's distant shading input and the editor's view of it. Per segment, the level and roof
@@ -317,7 +317,7 @@ pub(super) fn distant(
             if wholly_stated {
                 continue;
             }
-            errors.push(error("SHADING", super::json_pointer(&["Context Shading", name]), format!("Context Shading row '{name}' has no height, or no distance above 0, which distant shading is measured from. Give both, or state the band of each quadrant it lies in.")));
+            errors.push(error("SHADING", super::json_pointer(&["Context Shading", name]), format!("Context Shading row '{name}' has no height, or no distance above 0, so Vulcan cannot measure its distant shading. Give both, or choose the band of each side it lies in.")));
             continue;
         };
         // DESNZ-defined: objects below the lowest storey are ignored, an overhang as well as an
@@ -472,9 +472,14 @@ pub(super) fn distant(
         .all(|q| q.source == "none" && q.roof_source == "none");
     // Objects all below the dwelling are said to be left out, which nothing else shows.
     if nothing_anywhere && below {
-        notices.push(notice(SHADING_POINTER, "Distant shading: everything drawn sits below the dwelling and is left out, so each side takes the default, very light, and the roof is not shaded. Draw what shades a side, or choose its band.".into()));
+        notices.push(notice(SHADING_POINTER, "Everything drawn sits below the dwelling, so Vulcan leaves it out of distant shading, and each side stays Very light. Draw what shades a side, or choose its band.".into()));
     } else if !nothing_anywhere {
-        notices.push(notice(SHADING_POINTER, format!("Distant shading, seen from {base:.2} m (the lowest storey), the roof shaded where what rises above the dwelling's {dwelling_height:.2} m blocks at least half the roof's sky that shading it at the side's band would: {}.", described.join("; "))));
+        let replace = if quadrants.iter().any(|q| q.source == "drawn") {
+            " Choose a side's band to replace what the drawing gives."
+        } else {
+            ""
+        };
+        notices.push(notice(SHADING_POINTER, format!("Vulcan measures distant shading from {base:.2} m (the lowest storey). It shades the roof when the drawing blocks at least half of the roof's sky above the dwelling's {dwelling_height:.2} m height: {}.{replace}", described.join("; "))));
     }
     // The sides the assessor left unset (no band chosen, nothing drawn), on the Site row. A side
     // chosen as very light is their answer and is not named.
@@ -567,21 +572,23 @@ pub(super) fn close(ctx: &mut Ctx, e: &El, w: &mut Value) {
             ctx.errors.push(error("SHADING", 
                 e.path(),
                 format!(
-                    "Window '{}' has Window Shading of type '{kind}', which the existing-building EPC does not take.",
+                    "Window '{}' has Window Shading of type '{kind}', which the existing-building EPC does not take. Change the type to overhang, side fin or object.",
                     e.name
                 ),
             ));
             continue;
         };
+        let what = match *field {
+            "side_fin_left" => "left side fin",
+            "side_fin_right" => "right side fin",
+            "obstacle" => "balcony front",
+            other => other,
+        };
         match w.get(*field) {
-            Some(stated) => shown.push(format!("{measured} → stated {field} {stated}")),
+            Some(stated) => shown.push(format!(
+                "the drawn {measured} takes the stated {what} {stated}"
+            )),
             None => {
-                let what = match *field {
-                    "side_fin_left" => "left side fin",
-                    "side_fin_right" => "right side fin",
-                    "obstacle" => "balcony front",
-                    other => other,
-                };
                 ctx.errors.push(error("SHADING", e.path(), format!("Window '{}' has a drawn {measured}. Choose what it is in the window's {what} field ({choices}); its size alone does not say.", e.name)))
             }
         }
@@ -844,7 +851,7 @@ mod tests {
             assert!(
                 out.errors
                     .iter()
-                    .any(|e| e.message.contains("is malformed")),
+                    .any(|e| e.message.contains("cannot read the distant shading")),
                 "{:?}",
                 out.errors
             );
@@ -940,7 +947,7 @@ mod tests {
             "",
         );
         assert!(
-            out.notice("everything drawn sits below the dwelling and is left out, so each side takes the default"),
+            out.notice("Everything drawn sits below the dwelling, so Vulcan leaves it out of distant shading, and each side stays Very light"),
             "{:?}",
             out.notices
         );
@@ -1144,9 +1151,9 @@ mod tests {
         let w = window_of(&model);
         assert_eq!(w["overhang"], "small fixed canopy");
         assert_eq!(w["side_fin_left"], "opaque");
-        assert!(notices.iter().any(|n| n
-            .message
-            .contains("overhang 0.6 m deep → stated overhang \"small fixed canopy\"")));
+        assert!(notices.iter().any(|n| n.message.contains(
+            "the drawn overhang 0.6 m deep takes the stated overhang \"small fixed canopy\""
+        )));
     }
 
     #[test]

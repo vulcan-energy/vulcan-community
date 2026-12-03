@@ -2139,6 +2139,16 @@ export function calculateLegacyMeanZoneHeight(zoneId: string, elements: Element[
  * Returns updates object with derived metadata.
  * Auto-updates `floorArea` and `height` from geometry unless the respective user-override flag is set.
  */
+/**
+ * The rest of the dwelling: the treated floor area less the living room area. The one rule for it, wherever the
+ * living room area comes from (the space labels, or the assessor). None while either area is unknown.
+ */
+export function restOfDwellingArea(floorArea: number | undefined, livingArea: number | undefined): number | undefined {
+  if (typeof livingArea !== 'number' || !Number.isFinite(livingArea)) return undefined;
+  if (typeof floorArea !== 'number' || !Number.isFinite(floorArea) || floorArea <= 0) return undefined;
+  return roundToTwoDecimals(floorArea - livingArea);
+}
+
 export function deriveZoneProperties(zone: Zone, elements: Element[], floors: Floor[]): Partial<Zone> {
   const updates: Partial<Zone> = {};
 
@@ -2186,6 +2196,11 @@ export function deriveZoneProperties(zone: Zone, elements: Element[], floors: Fl
 
   // --- Volume calculation ---
   const effectiveFloorArea = zone._floorAreaUserOverride ? currentArea : (floorArea > 0 ? floorArea : currentArea);
+  // The rest of the dwelling follows the treated floor, whichever source gives the living room area.
+  // With no living room area there is no rest either: it is asked for as the living room area.
+  if (zone.livingroom_area !== undefined || zone.restofdwelling_area !== undefined) {
+    updates.restofdwelling_area = restOfDwellingArea(effectiveFloorArea, zone.livingroom_area);
+  }
   const effectiveHeight = zone._heightUserOverride ? currentHeight : (derivedHeight > 0 ? derivedHeight : currentHeight);
 
   if (effectiveHeight > 0 && effectiveFloorArea > 0) {

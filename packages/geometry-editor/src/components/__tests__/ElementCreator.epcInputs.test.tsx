@@ -213,5 +213,32 @@ it.each([[true, false], [false, true]])('shows the zone height and volume only w
   );
   expect(screen.queryByText('Height') !== null).toBe(shown);
   expect(screen.queryByText('Volume') !== null).toBe(shown);
-  expect(screen.getByText('Living (m²)')).toBeInTheDocument();
+  // No space is labelled living room: the living room area is entered here, and the rest follows from it.
+  expect(screen.getByLabelText('Living room area')).toHaveValue('50');
+  expect(screen.getByLabelText('Rest of dwelling area')).toHaveTextContent('28.89m²');
+});
+
+// Labels are a source of the living room area, not a prerequisite: with none labelled living room, it is typed here.
+it('takes a typed living room area on the zone and shows the rest of the dwelling from it', async () => {
+  const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ constructionBands: true }) };
+  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
+  store.setState({ zones: [{ id: 'z', name: 'Zone 1', floorArea: 80, height: 2.4, volume: 192 }], defaultsLoading: false } as never);
+  render(
+    <GeometryEditorServicePortsProvider schemaPort={port} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+      <GeometryStoreProvider store={store}>
+        <ElementCreator selection={{ type: 'zone', id: 'z' } as never} setSelection={vi.fn()} useCard={false}
+          inspectorContributions={emptyGeometryInspectorContributions} />
+      </GeometryStoreProvider>
+    </GeometryEditorServicePortsProvider>,
+  );
+  const living = screen.getByLabelText('Living room area');
+  expect(living).toHaveValue('');
+  await userEvent.type(living, '24{Enter}');
+  expect(store.getState().zones[0]).toMatchObject({ livingroom_area: 24, restofdwelling_area: 56 });
+  expect(screen.getByLabelText('Rest of dwelling area')).toHaveTextContent('56m²');
+  // A blank clears it, and the rest goes with it.
+  await userEvent.clear(screen.getByLabelText('Living room area'));
+  await userEvent.tab();
+  expect(store.getState().zones[0]?.livingroom_area).toBeUndefined();
+  expect(store.getState().zones[0]?.restofdwelling_area).toBeUndefined();
 });

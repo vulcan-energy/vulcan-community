@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { ValidationIssue, ValidationResult } from '../geometry/validation/types';
-import { EVIDENCE_CODE, type BuildErrorItem, type IssueFix, type TargetValidation } from '../types/buildErrors';
+import { canonicalErrorCode, EVIDENCE_CODE, REQUIRED_INPUT_CODE, type BuildErrorItem, type IssueFix, type TargetValidation } from '../types/buildErrors';
 import { isContextShadingJoinPartsError } from './contextShadingGeometry';
 import { rangeMessage } from './rangeMessage';
 import { issuePathSegments, resolveIssueTarget, type IssueTarget } from './issueTarget';
@@ -83,23 +83,33 @@ type AskLead = 'Enter the' | 'Choose the' | 'Choose yes or no for' | 'Label the 
 /** Global Settings room counts: the save writes them from the space labels, so the fix is to label the spaces. */
 const ROOM_COUNT_FIELDS: ReadonlySet<string> = new Set(['NumberOfBedrooms', 'NumberOfWetRooms', 'NumberOfHabitableRooms',
   'NumberOfHotTappedRooms', 'NumberOfUtilityRooms', 'NumberOfBathrooms', 'NumberOfSanitaryAccommodations']);
-/** A zone's areas the space labels give (the zone shows them read-only). */
-const LABELLED_ZONE_FIELDS: ReadonlySet<string> = new Set(['livingroom_area', 'restofdwelling_area']);
+/**
+ * A zone's living room area: the assessor enters it on the zone, or a living room label gives it. The rest of the
+ * dwelling follows from it and the treated floor area (`restOfDwellingArea`), so it is never asked for itself.
+ */
+const ZONE_LIVING_ASK: BuildErrorAsk = { label: 'living room area', lead: 'Enter the' };
+/** With the living room area given, a zone lacks its rest of dwelling area only while it has no floor drawn. */
+const ZONE_REST_MESSAGE = 'Draw the floors to give the rest of dwelling area.';
 
 /** Global Settings rows asked as Yes or No (its `YesNoField`s). */
 const YES_NO_SETTINGS = new Set([...TARGET_INPUT_ROW_SET, 'PartGcompliance']);
 
 /**
- * Whether the fix for a row is to label the spaces (the Space Labeller): the converter's own space-label rows, a
- * room count, or a zone's living room or rest of dwelling area. The one owner of the rule: the wording and where
- * the row goes both read it.
+ * Whether the fix for a row is to label the spaces (the Space Labeller): a room count. The one owner of the rule:
+ * the wording and where the row goes both read it. A zone's living room area is entered on the zone, where the
+ * Space Labeller opens too, so it goes to the zone.
  */
 export const fixedBySpaceLabels = (item: Pick<BuildErrorItem, 'code' | 'path' | 'message' | 'keyword'>): boolean => {
-  if (item.code === 'E_EPC_SPACE_LABELS' || item.code === 'E_FHS_MISSING_ROOM_COUNT') return true;
+  if (item.code === 'E_FHS_MISSING_ROOM_COUNT') return true;
   const field = globalSettingsFieldOf(item.path, item);
-  if (field) return ROOM_COUNT_FIELDS.has(field);
+  return !!field && ROOM_COUNT_FIELDS.has(field);
+};
+
+/** The zone area a row asks for: its living room area or its rest of dwelling area. */
+const zoneAreaAsked = (item: Pick<BuildErrorItem, 'path' | 'message' | 'keyword'>): 'livingroom_area' | 'restofdwelling_area' | undefined => {
   const segments = issuePathSegments(item.path);
-  return segments[0] === 'Zone' && segments.length === 2 && LABELLED_ZONE_FIELDS.has(itemField(item) ?? '');
+  const field = segments[0] === 'Zone' && segments.length === 2 ? itemField(item) : undefined;
+  return field === 'livingroom_area' || field === 'restofdwelling_area' ? field : undefined;
 };
 
 export type DisplayBuildError = {
@@ -295,7 +305,7 @@ const formatBuildErrorForDisplay = (item: BuildErrorItem, epcForm: boolean): Dis
   const keyword = item.keyword || '';
   // A schema `required` failure, or a building element field the converter requires (on the field's own path).
   const rawRequiredField = item.keyword === 'required' ? itemField(item)
-    : item.code === 'E_EPC_REQUIRED_INPUT' && pathSegments[0] === 'Zone' && pathSegments[2] === 'BuildingElement' ? pathSegments[4] : undefined;
+    : canonicalErrorCode(item.code) === REQUIRED_INPUT_CODE && pathSegments[0] === 'Zone' && pathSegments[2] === 'BuildingElement' ? pathSegments[4] : undefined;
   // Named as the editor labels the field, not from its key.
   const requiredField = rawRequiredField && resolveFieldLabelContent(rawRequiredField);
   const minimum = minimumFromMessage(item.message);
@@ -305,7 +315,7 @@ const formatBuildErrorForDisplay = (item: BuildErrorItem, epcForm: boolean): Dis
 
   // A Global Settings row's unit, from the same table that labels its field.
   const limitUnit = settingsRow(pathSegments) ? TOOLTIP_OVERRIDES[`Global:${settingsRow(pathSegments)}`]?.units : undefined;
-  const requiredRow = item.code === 'E_EPC_REQUIRED_INPUT' && pathSegments[0] === 'Metadata' ? pathSegments[1] : undefined;
+  const requiredRow = canonicalErrorCode(item.code) === REQUIRED_INPUT_CODE && pathSegments[0] === 'Metadata' ? pathSegments[1] : undefined;
   const inputKey = requiredRow ?? missingInput;
   // The HEM:EPC form's own label where it words a field differently.
   const unstatedInput = inputKey && ((epcForm && EPC_FORM_LABELS[inputKey])
@@ -371,11 +381,17 @@ const formatBuildErrorForDisplay = (item: BuildErrorItem, epcForm: boolean): Dis
       : 'Enter the U-value or the thermal resistance.';
   } else if (requiredField || keyword === 'required') {
     if (requiredField) {
-      // Worded as the editor's own check words it (one owner, by the field's schema); a zone's labelled areas come from the space labels.
+      // Worded as the editor's own check words it (one owner, by the field's schema); a room count comes from the space labels.
       const asked = missingFieldAsk(requiredField, missingFieldKindFor(rawRequiredField, epcForm ? 'core' : 'fhs'));
-      const fieldAsk: BuildErrorAsk = fixedBySpaceLabels(item) ? { label: asked.label, lead: 'Label the spaces to give the' } : asked;
-      ask = fieldAsk;
-      userMessage = `${fieldAsk.lead} ${fieldAsk.label}.`;
+      const zoneArea = zoneAreaAsked(item);
+      if (zoneArea === 'restofdwelling_area') {
+        userMessage = ZONE_REST_MESSAGE;
+      } else {
+        const fieldAsk: BuildErrorAsk = zoneArea ? ZONE_LIVING_ASK
+          : fixedBySpaceLabels(item) ? { label: asked.label, lead: 'Label the spaces to give the' } : asked;
+        ask = fieldAsk;
+        userMessage = `${fieldAsk.lead} ${fieldAsk.label}.`;
+      }
     } else {
       userMessage = 'Add the missing required field.';
     }
@@ -563,13 +579,20 @@ const withoutRepeats = (errors: DisplayBuildError[]) => {
   });
 };
 
+/** A zone that lacks its living room area lacks its rest of dwelling area for that reason: one row asks for the first. */
+const withoutDerivedRest = (errors: DisplayBuildError[]) => {
+  const livingAsked = new Set<string | undefined>();
+  for (const error of errors) if (zoneAreaAsked(error.item) === 'livingroom_area') livingAsked.add(error.item.path);
+  return errors.filter((error) => !(zoneAreaAsked(error.item) === 'restofdwelling_area' && livingAsked.has(error.item.path)));
+};
+
 /** The rows the build-error list shows: user wording, noise and repeats dropped, consequences folded. */
 export const displayBuildErrorRows = (
   items: readonly BuildErrorItem[],
   resolve: (path?: string, message?: string) => IssueTarget,
   { epcForm = false }: BuildErrorDisplayOptions = {},
 ): DisplayBuildErrorRow[] => collapseDerivedBuildErrors(
-  withoutRepeats(filterDisplayBuildErrors(items.map((item) => formatBuildErrorForDisplay(item, epcForm)))), resolve);
+  withoutRepeats(withoutDerivedRest(filterDisplayBuildErrors(items.map((item) => formatBuildErrorForDisplay(item, epcForm))))), resolve);
 
 /**
  * The converter's hot water or space heating link to a heat source while the model has none

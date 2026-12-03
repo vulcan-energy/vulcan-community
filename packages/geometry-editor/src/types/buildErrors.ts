@@ -6,6 +6,14 @@ import type { GeometryProductSlot } from '../../../geometry-editor-host/src/insp
 /** The converter's code for a stated value that expects evidence, on the field that states it. */
 export const EVIDENCE_CODE = 'W_TARGET_EVIDENCE';
 
+/**
+ * The converter's code for a required input the model does not state, on every target. HEM:EPC raised it as
+ * `E_EPC_REQUIRED_INPUT` before FHS did; a saved or older item may still hold that, and reads as this one.
+ */
+export const REQUIRED_INPUT_CODE = 'E_REQUIRED_INPUT';
+export const canonicalErrorCode = <T extends string | undefined>(code: T): T | typeof REQUIRED_INPUT_CODE =>
+  code === 'E_EPC_REQUIRED_INPUT' ? REQUIRED_INPUT_CODE : code;
+
 export type BuildErrorItem = {
   /** `engine_preflight`: the target engine's own check of a model the converter passed (a host's live check). */
   source: 'schema' | 'part_f_preflight' | 'fhs_preflight' | 'engine_preflight' | 'build';

@@ -6,16 +6,18 @@ import { useTargetRules } from '../hooks/useTargetRules';
 import { useGeometryStore } from '../stores/geometryStore';
 import type { Element } from '../geometry/types';
 import './KeptValuesLine.css';
-import { clearedPatch, keptItems, keptPlaces, keptTargetName, unusedByElement, unusedInputsKey, type KeptItem } from '../lib/keptValues';
+import type { GeometryUnusedKeysContribution } from '../../../geometry-editor-host/src/inspectorContributions';
+import { clearedPatch, hostKeptPlaces, keptItems, keptPlaces, keptTargetName, unusedByElement, unusedInputsKey, type KeptItem } from '../lib/keptValues';
 
 /**
  * One line for the values the model keeps that the current target does not use (UI conventions §2): "Not used by
  * HEM:EPC 0.13.2 (existing building): wall-floor junction psi 0.16. The model keeps it for other HEM versions." A
  * target switch clears nothing; Clear removes them in one undo step. `them` counts the values when one item names
- * several.
+ * several. `reason` (a host's: "overheating is off") replaces the target: "Not used while overheating is off: ...".
  */
-export function KeptValuesLine({ target, items, onClear, them = items.length > 1 }: Readonly<{
-  target: string;
+export function KeptValuesLine({ target, reason, items, onClear, them = items.length > 1 }: Readonly<{
+  target?: string;
+  reason?: string;
   items: readonly KeptItem[];
   onClear?: () => void;
   them?: boolean;
@@ -23,16 +25,16 @@ export function KeptValuesLine({ target, items, onClear, them = items.length > 1
   if (items.length === 0) return null;
   return (
     <div className="kept-values-line" role="note" data-kept-values>
-      Not used by {target}: {items.map((item, index) => (
+      Not used {reason ? `while ${reason}` : `by ${target}`}: {items.map((item, index) => (
         <React.Fragment key={item.key}>
           {index > 0 ? ', ' : ''}
           {item.label}
           {item.mixed ? <> <span title={item.mixed}>Mixed</span></> : item.value ? ` ${item.value}` : ''}
         </React.Fragment>
-      ))}. The model keeps {them ? 'them' : 'it'} for other HEM versions.
+      ))}. The model keeps {them ? 'them' : 'it'}{reason ? ' for when you turn overheating on' : ' for other HEM versions'}.
       {onClear ? (
         <> <button type="button" className="btn btn-small btn-secondary" onClick={onClear}
-          title={them ? 'Removes them from the model. A HEM version that uses them will not have them.' : 'Removes it from the model. A HEM version that uses it will not have it.'}>
+          title={`Removes ${them ? 'them' : 'it'} from the model. ${reason ? 'Overheating' : 'A HEM version that uses ' + (them ? 'them' : 'it')} will not have ${them ? 'them' : 'it'}${reason ? ' when you turn it on' : ''}.`}>
           {them ? 'Clear them' : 'Clear it'}
         </button></>
       ) : null}
@@ -41,10 +43,11 @@ export function KeptValuesLine({ target, items, onClear, them = items.length > 1
 }
 
 /**
- * The kept-values line of the selected elements, the last item of their fields: each value any of them states that
- * the target does not use. Clear removes them from every selected element in one undo step.
+ * The kept-values lines of the selected elements, the last item of their fields: each value any of them states that
+ * the target does not use, then each of the host's own that it does not use now (`unusedKeys`). Clear removes a
+ * line's values from every selected element in one undo step.
  */
-export function ElementKeptValues({ elements }: Readonly<{ elements: readonly Element[] }>) {
+export function ElementKeptValues({ elements, unusedKeys }: Readonly<{ elements: readonly Element[]; unusedKeys?: GeometryUnusedKeysContribution | null }>) {
   const rules = useTargetRules();
   // The last check's, only while the model is on the target and pathway it checked.
   const unused = useGeometryStore((state) => {
@@ -60,14 +63,24 @@ export function ElementKeptValues({ elements }: Readonly<{ elements: readonly El
     () => new Map(elements.map((element) => [element.id, keptPlaces(element, rules, byElement.get(element.id))])),
     [elements, rules, byElement],
   );
+  const hostPlacesById = useMemo(
+    () => new Map(elements.map((element) => [element.id, hostKeptPlaces(element, unusedKeys)])),
+    [elements, unusedKeys],
+  );
   const items = useMemo(() => keptItems(elements, placesById), [elements, placesById]);
-  const clear = () => {
+  const hostItems = useMemo(() => keptItems(elements, hostPlacesById, unusedKeys), [elements, hostPlacesById, unusedKeys]);
+  const clearer = (byId: ReadonlyMap<string, readonly ReturnType<typeof keptPlaces>[number][]>) => () => {
     const patches = elements.flatMap((element) => {
-      const places = placesById.get(element.id) ?? [];
+      const places = byId.get(element.id) ?? [];
       return places.length ? [[element.id, clearedPatch(element, places)] as const] : [];
     });
     // One undo step: every change but the last skips its own history entry.
     patches.forEach(([id, patch], index) => updateElement(id, patch, index < patches.length - 1));
   };
-  return <KeptValuesLine target={keptTargetName(rules)} items={items} onClear={clear} />;
+  return (
+    <>
+      <KeptValuesLine target={keptTargetName(rules)} items={items} onClear={clearer(placesById)} />
+      <KeptValuesLine reason={unusedKeys?.reason} items={hostItems} onClear={clearer(hostPlacesById)} />
+    </>
+  );
 }

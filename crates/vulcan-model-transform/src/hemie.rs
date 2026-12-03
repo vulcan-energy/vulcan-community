@@ -4961,7 +4961,7 @@ fn infiltration(
             None if required || key == "noise_nuisance" => {}
             None => ctx.notices.push(default_shown(
                 &format!("/InfiltrationVentilation/{key}"),
-                "No shield class is given, so it uses the default: from the terrain class.".into(),
+                "No shield class is given, so Vulcan takes it from the terrain class.".into(),
             )),
         }
     }

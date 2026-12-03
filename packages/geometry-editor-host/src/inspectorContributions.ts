@@ -286,6 +286,16 @@ export type GeometrySpaceLabelFieldsContribution = Readonly<{
   header?: ComponentType;
 }>;
 
+/**
+ * Element values the host keeps but is not using now (overheating's, while it is off): the panel's kept-values line
+ * lists those the selected elements hold, with Clear. `reason` finishes "Not used while ...". A key a host component
+ * on the panel still shows must not be here.
+ */
+export type GeometryUnusedKeysContribution = Readonly<{
+  reason: string;
+  keys: readonly Readonly<{ key: string; label: string; unit?: string }>[];
+}>;
+
 export type GeometryInspectorContributions = Readonly<{
   evidence: GeometryInspectorEvidenceContribution | null;
   detailedJunctionSolver: GeometryDetailedJunctionSolverContribution | null;
@@ -296,6 +306,7 @@ export type GeometryInspectorContributions = Readonly<{
   openingPartFields: GeometryInspectorOpeningPartFieldsContribution | null;
   windowTreatmentNote: GeometryWindowTreatmentNoteContribution | null;
   spaceLabelFields: GeometrySpaceLabelFieldsContribution | null;
+  unusedKeys: GeometryUnusedKeysContribution | null;
 }>;
 
 export function defineGeometryInspectorContributions(
@@ -311,6 +322,7 @@ export function defineGeometryInspectorContributions(
     openingPartFields: contributions.openingPartFields ?? null,
     windowTreatmentNote: contributions.windowTreatmentNote ?? null,
     spaceLabelFields: contributions.spaceLabelFields ?? null,
+    unusedKeys: contributions.unusedKeys ?? null,
   });
 }
 

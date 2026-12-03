@@ -155,6 +155,26 @@ it('redraws the dormer when its shape changes, and says why when the dormer does
   expect(within(shape).getByRole('button', { name: 'Hip' })).toHaveAttribute('aria-pressed', 'true');
 });
 
+it('does not offer Space below on a dormer roof with no slope', async () => {
+  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+  store.setState({ zones: drawing.zones, elementsById: Object.fromEntries(elements.map((e) => [e.id, e])), elementIds: elements.map((e) => e.id), defaultsLoading: false } as never);
+  const front = elements.find((e) => e.name === 'Roof 1 Wall (S) slope Dormer Front Wall')!;
+  render(
+    <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+      <GeometryStoreProvider store={store}>
+        <ElementCreator selection={{ type: 'element', id: front.id } as never} setSelection={() => {}} useCard={false} />
+      </GeometryStoreProvider>
+    </GeometryEditorServicePortsProvider>,
+  );
+  await openRoof();
+  // A sloped roof is asked; a level one is not, as the roof panel does not ask (`notPitchedRoofPatch`).
+  expect(await screen.findByRole('group', { name: 'Dormer roof' })).toBeInTheDocument();
+  const pitch = (await screen.findByText('Roof pitch')).closest('.part-editor__field')!.querySelector('input')!;
+  fireEvent.change(pitch, { target: { value: '0' } });
+  fireEvent.blur(pitch);
+  expect(screen.queryByRole('group', { name: 'Dormer roof' })).toBeNull();
+});
+
 it('lays the dormer out as a part (mock-4): its roof in one row with Edit, its parts as chips, and no type, shape or storey row', async () => {
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
   store.setState({ zones: drawing.zones, elementsById: Object.fromEntries(elements.map((e) => [e.id, e])), elementIds: elements.map((e) => e.id), defaultsLoading: false } as never);
