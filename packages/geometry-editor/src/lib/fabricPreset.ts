@@ -8,6 +8,7 @@ import { GROUND_U_VALUE_MANUAL_KEY } from './groundSuspendedFabricSync';
 import type { CreationDefaultAssemblyIds } from './multiSelectAssemblyApply';
 import { PRESET_FIELDS, type PresetKind } from './elementPresetFields';
 import { openAreaOf } from './windowOpenings';
+import { setConverterFloorZoneSource } from './converterFloorZone';
 
 /**
  * Fabric presets: the dwelling's presets, stored once, in the model's `FabricPreset` Metadata row.
@@ -157,6 +158,7 @@ export const fabricPresetRulesFailure = (): string | null => failure;
 
 function changed(): void {
   catalogue = null;
+  setConverterFloorZoneSource(rules ? () => readCatalogue().hemie_band_defaults.floor_zone_m : null, failure);
   memo = new WeakMap();
   version += 1;
   for (const listener of listeners) listener();
@@ -198,6 +200,14 @@ export type HemieBandDefaults = Readonly<{
   warm_roof_location: Readonly<Record<'flat' | 'pitched', string>>;
   roof_insulation_column: Readonly<Record<'cold_flat' | 'warm_flat' | 'cold_pitched' | 'warm_pitched' | 'heated_pitched', RoofInsulationColumn>>;
   default_mass_distribution_class: Readonly<Record<string, string>>;
+  /**
+   * The floor zone (m): the depth between a storey's ceiling and the floor or roof above, which is
+   * in no storey's ceiling height (`hemie.rs` `STOREY_GAP`, from RdSAP 10). HEMIE takes it on an
+   * existing building; elsewhere it is a storey's floor zone until one is typed.
+   */
+  floor_zone_m: number;
+  /** The pitch an existing building's wall takes, in degrees from horizontal (`hemie.rs` `wall_pitch`). */
+  wall_pitch_deg: Readonly<{ exclusive_minimum: number; maximum: number }>;
 }>;
 type RoofInsulationColumn = 'cold_pitched' | 'warm_pitched' | 'flat';
 

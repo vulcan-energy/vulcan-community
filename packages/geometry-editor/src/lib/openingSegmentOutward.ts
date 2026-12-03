@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import {
-  DEFAULT_WALL_HEIGHT,
   MIN_BEARING_SEGMENT_M,
   normalizeOrientation360Deg,
   roundToTwoDecimals,
@@ -42,7 +41,7 @@ export function drawnBearingToleranceDeg(a: { x: number; y: number }, b: { x: nu
 /**
  * Derive the rounded dimensions and metrics for a two-point wall. Orientation is its drawn bearing
  * (drawnLineBearing360); a line with no direction keeps its stated bearing, or has none, and emits
- * GEO-007. The default wall height applies when the element has no usable height.
+ * GEO-007.
  */
 export const deriveWallProperties = (
   element: Element,
@@ -57,7 +56,8 @@ export const deriveWallProperties = (
   center_y: number;
 } => {
   const coordinates = element.coordinates;
-  const height = ('height' in element) ? element.height || DEFAULT_WALL_HEIGHT : DEFAULT_WALL_HEIGHT;
+  // A wall with no height yet has none: its perimeter is its length twice, and its area 0.
+  const height = 'height' in element && typeof element.height === 'number' && element.height > 0 ? element.height : 0;
 
   if (coordinates.length !== 2) {
     throw new Error('Wall must have exactly 2 coordinates');

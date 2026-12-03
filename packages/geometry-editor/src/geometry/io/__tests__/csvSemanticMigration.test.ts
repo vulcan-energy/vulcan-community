@@ -43,7 +43,7 @@ TargetBundleId,${rustA7}`])(
       store.getState().requestCsvUpgrade();
       expect(store.getState().getCsvMigrationIssues()).toEqual([]);
       const saved = store.getState().generateCSV();
-      expect(saved).toContain('VulcanCsvVersion,5');
+      expect(saved).toContain('VulcanCsvVersion,6');
       const reopened = createGeometryStore({ defaultDefaultsPath: null });
       reopened.getState().loadFromCSV(saved);
       expect(reopened.getState().getCsvMigrationIssues()).toEqual([]);
@@ -167,7 +167,7 @@ TargetBundleId,${rustA7}`, { u_value: .25, u_value_interpretation: meaning, u_va
     store.getState().resolveCsvUValueInterpretation(['q'], 'half_construction');
     store.getState().setTargetBundleId('test:immutable-pin');
     const csv = store.getState().generateCSV();
-    expect(csv).toContain('VulcanCsvVersion,5');
+    expect(csv).toContain('VulcanCsvVersion,6');
     const reopened = createGeometryStore();
     reopened.getState().loadFromCSV(csv);
     expect(reopened.getState().getCsvMigrationIssues()).toEqual([]);
@@ -203,7 +203,7 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,,"{""u_value"":0.25}"
     expect(state.generateCSV()).toContain('VulcanCsvVersion,1');
     state.requestCsvUpgrade();
     const upgraded = store.getState().generateCSV();
-    expect(upgraded).toContain('VulcanCsvVersion,5');
+    expect(upgraded).toContain('VulcanCsvVersion,6');
     expect(upgraded).not.toContain('ProvenanceMarkers,');
     const reopened = createGeometryStore({ defaultDefaultsPath: null });
     reopened.getState().loadFromCSV(upgraded);
@@ -250,7 +250,7 @@ Window,Living,BuildingElementTransparent,2,90,1,2,0,1,,0.25,1,2,0.6,,"{""securit
   });
 
   it('does not use an old provenance row to accept an unknown CSV format', () => {
-    expect(() => parseCsvToGeometry('Metadata\nVulcanCsvVersion,6\nProvenanceMarkers,3\n')).toThrow('This model file is file version 6.');
+    expect(() => parseCsvToGeometry('Metadata\nVulcanCsvVersion,7\nProvenanceMarkers,3\n')).toThrow('This model file is file version 7.');
   });
 
   it.each([

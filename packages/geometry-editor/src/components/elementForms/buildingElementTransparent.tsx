@@ -179,7 +179,7 @@ import { CompactSegmentedControl, YesNoControl } from '../WindowDetailControls';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import type { Element } from '../../geometry/types';
 import {
-  decimalInputProps,
+  numericInputProps,
   useDecimalInput,
   formatToTwoDecimals,
   readExtraJsonRecord,
@@ -682,7 +682,7 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
     const conservatoryRoofGlazing = selectedElement?.type === 'BuildingElementTransparent' && !!partOfRoof(selectedElement);
     const baseHeightInput = (
       <StandardInput
-        {...decimalInputProps(state.sillInput)}
+        {...numericInputProps(state.sillInput)}
         unit={fieldUnit('base_height')}
         step="0.01"
         min="0"
@@ -731,18 +731,17 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
       {renderFieldLabel('Orientation (degrees):', elementType, 'orientation360')}
       <div className="element-input" ref={registerBaseFieldRef('orientation360')}>
         <StandardInput
-          type="text"
-          inputMode="numeric"
+          type="number"
           value={Number.isFinite(state.orientation360) ? state.orientation360 : (state.getCurrentOrientation(currentElementForOrientationFallback() as Element) ?? '')}
           unit={fieldUnit('orientation360')}
-          onChange={(e) => state.setOrientation360(Math.round(parseFloat(e.target.value) || 0))}
+          // StandardInput passes on only text that reads as a number; a blank keeps the drawn orientation.
+          onChange={(e) => { if (e.target.value.trim() !== '') state.setOrientation360(Number(e.target.value)); }}
           onBlur={(e) => {
             if (e.currentTarget.value.trim() === '') return;
-            const parsed = Math.round(parseFloat(e.currentTarget.value) || 0);
-            state.setOrientation360(parsed);
-            state.applyOrientationToGeometry(parsed);
+            const typed = Number(e.currentTarget.value);
+            state.setOrientation360(typed);
+            state.applyOrientationToGeometry(typed);
           }}
-          step="1"
           min="0"
           max="360"
           variant="ghost"
@@ -763,7 +762,7 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
         {renderFieldLabel('Frame area fraction', elementType, 'frame_area_fraction', frameTag)}
         <div className="element-input" ref={registerBaseFieldRef('frame_area_fraction')}>
           <StandardInput
-            {...decimalInputProps(state.freeAreaFractionInput)}
+            {...numericInputProps(state.freeAreaFractionInput)}
             placeholder={presetFrame !== undefined ? String(presetFrame) : frameAreaFractionDefault === undefined ? undefined : String(frameAreaFractionDefault)}
             unit={fieldUnit('frame_area_fraction')}
             step="0.01"
@@ -844,7 +843,7 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
           ref={registerBaseFieldRef('freeAreaHeight')}
         >
           <StandardInput
-            {...decimalInputProps(state.freeAreaHeightInput)}
+            {...numericInputProps(state.freeAreaHeightInput)}
             placeholder={presetFree === undefined ? undefined : String(presetFree)}
             unit={fieldUnit('free_area_height')}
             step="0.01"
@@ -1041,7 +1040,7 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
             ref={registerBaseFieldRef('midHeight')}
           >
             <StandardInput
-              {...decimalInputProps(state.midHeightInput)}
+              {...numericInputProps(state.midHeightInput)}
               unit={fieldUnit('mid_height')}
               step="0.01"
               min="0"
@@ -1088,7 +1087,7 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
             ref={registerBaseFieldRef('maxWindowOpenArea')}
           >
             <StandardInput
-              {...decimalInputProps(state.maxWindowOpenAreaInput)}
+              {...numericInputProps(state.maxWindowOpenAreaInput)}
               unit={fieldUnit('max_window_open_area')}
               step="0.01"
               min="0"

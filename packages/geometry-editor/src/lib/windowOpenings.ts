@@ -234,7 +234,7 @@ export const WINDOW_SHADING_TYPE_LABELS: Readonly<Record<WindowShading['shading_
  * Window Shading `Type` values the target's window `shading` accepts, in CSV spelling (the CSV
  * writes the schema's `obstacle` as `object`), or `null` with no schema. A schema that lists one
  * shape per type (`items.anyOf`) gives the union. An existing building keeps its reveals: the
- * conversion leaves them out with a run notice.
+ * EPC conversion leaves them out with a run notice, and overheating reads them.
  */
 export function allowedWindowShadingTypes(
   schemaPort: GeometrySchemaPort,

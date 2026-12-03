@@ -337,6 +337,22 @@ fn fixed(existing: bool) -> Vec<Refusal> {
                 fix: "",
             });
         }
+        // `hemie_systems.rs` `map_systems`: HEMIE takes its default MVHR ductwork, so the
+        // converter leaves drawn ducts out.
+        out.push(Refusal {
+            choice: choice(
+                "MechanicalVentilationDuctwork",
+                None,
+                None,
+                None,
+                "",
+                "The existing-building EPC uses its own MVHR ductwork and does not use drawn ducts.",
+                "epc-existing-left-out",
+            ),
+            model: None,
+            kind: None,
+            fix: "",
+        });
         // hemie models/space_heat_system.py:94-100 (`validate_curves`): weather compensation is
         // only for classes II, III, VI and VII; a curve ID fills the coefficients
         // (shared_substitution.py:1482-1489), which it then rejects.

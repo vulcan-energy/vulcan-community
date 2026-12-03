@@ -6,7 +6,7 @@ import { groundAdvancedUValueMatchesComputed, isMeaningfulExplicitValue } from '
 import React, { useState } from 'react';
 import { StandardInput } from './StandardInput';
 import { ResetFieldButton } from './ResetFieldButton';
-import { numericInputAttributesFromSchema, useNumericDraftInput } from './numericDraftInput';
+import { numericInputAttributesFromSchema, numericInputProps, readNumberText, useNumericDraftInput } from './numericDraftInput';
 import { StandardDropdown } from './StandardDropdown';
 import { StandardControlShell } from './StandardControlShell';
 import { DefaultNote, Readout, SourceNote } from './FieldSource';
@@ -1800,7 +1800,10 @@ export const NumberControl: React.FC<AdvancedControlProps> = ({ data, handleChan
   // rank-90 NumberControl dispatch quirks (deleted with `standardRenderers` itself) —
   // dead on the only render path left.
   if (preamble.result) return renderResultFieldRow(preamble, propKey, label);
-  const fieldError = cfg.validateValue ? cfg.validateValue(numberDraftInput.inputValue.trim() === '' ? '' : Number(numberDraftInput.inputValue)).errors?.[0] : localError;
+  // Unreadable text shows its own message (StandardInput); the checks read only a number or blank.
+  const draftNumber = readNumberText(numberDraftInput.inputValue, { integer: isIntegerSchema });
+  const fieldError = numberDraftInput.unreadable || draftNumber === null ? undefined
+    : cfg.validateValue ? cfg.validateValue(draftNumber).errors?.[0] : localError;
   return renderAdvancedFieldRow(
     propKey,
     isCompact,
@@ -1821,11 +1824,8 @@ export const NumberControl: React.FC<AdvancedControlProps> = ({ data, handleChan
               <StandardInput
                 label={undefined}
                 aria-label={cfg.tableCell ? label : undefined}
-                type="text"
+                {...numericInputProps(numberDraftInput)}
                 {...numberInputAttributes}
-                value={numberDraftInput.inputValue}
-                onChange={numberDraftInput.handleInputChange}
-                onBlur={numberDraftInput.handleBlur}
                 error={cfg.validateValue ? fieldError ?? undefined : undefined}
                 size={cfg.tableCell ? "sm" : "md"}
                 variant="ghost"
@@ -1846,11 +1846,8 @@ export const NumberControl: React.FC<AdvancedControlProps> = ({ data, handleChan
           <StandardInput
             label={undefined}
                 aria-label={cfg.tableCell ? label : undefined}
-            type="text"
+            {...numericInputProps(numberDraftInput)}
             {...numberInputAttributes}
-            value={numberDraftInput.inputValue}
-            onChange={numberDraftInput.handleInputChange}
-            onBlur={numberDraftInput.handleBlur}
             error={cfg.validateValue ? fieldError ?? undefined : undefined}
             size={cfg.tableCell ? "sm" : "md"}
             variant="ghost"

@@ -6157,6 +6157,11 @@
         "park_home_flat_roof": "D: Mass equally distributed",
         "park_home_pitched_roof": "IE: Mass divided over internal and external side",
         "thatched_roof": "E: Mass concentrated at external side"
+      },
+      "floor_zone_m": 0.25,
+      "wall_pitch_deg": {
+        "exclusive_minimum": 60.0,
+        "maximum": 120.0
       }
     }
   }

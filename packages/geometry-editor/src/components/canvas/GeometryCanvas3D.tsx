@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import type { Element, Floor } from '../../geometry/types';
 import { useGeometryStore } from '../../stores/geometryStore';
 import { useThemeStore } from '../../stores/themeStore';
+import { useFabricPresetRulesVersion } from '../../hooks/useFabricPresetRulesVersion';
 import {
   buildGeometry3DPrimitives,
   type Geometry3DPrimitive,
@@ -2904,6 +2905,16 @@ export const GeometryCanvas3D = memo<GeometryCanvas3DProps>(function GeometryCan
   const snapCorners = useGeometryStore((state) => state.snapCorners);
   const snapTol = useGeometryStore((state) => ((state as { PROJECT_DEFAULTS?: { snap_m?: number } }).PROJECT_DEFAULTS?.snap_m ?? 0.1));
   const previewActive = Boolean(thermalBridgePreview?.active);
+  // The floor between storeys is drawn as deep as its floor zone, which comes with the converter's rules.
+  const floorsForZones = useGeometryStore((state) => state.floorsForZones);
+  const complianceSettings = useGeometryStore((state) => state.complianceSettings);
+  const rulesVersion = useFabricPresetRulesVersion();
+  const zoneFloors = useMemo(() => {
+    void complianceSettings;
+    void rulesVersion;
+    // A new list when the rules arrive, so the scene is built again.
+    return [...floorsForZones(floors)];
+  }, [floors, floorsForZones, complianceSettings, rulesVersion]);
   const [editDragging, setEditDragging] = useState(false);
   const [editPreviewElementsById, setEditPreviewElementsById] = useState<Geometry3DEditPreviewElementsById | null>(null);
   const primitives = useMemo(
@@ -2911,11 +2922,11 @@ export const GeometryCanvas3D = memo<GeometryCanvas3DProps>(function GeometryCan
       void themeId;
       void customTheme;
       return withStablePrimitives(
-        buildGeometry3DPrimitives({ elementsById, elementIds, floors, currentFloorZ, globalOrientationOffset }),
+        buildGeometry3DPrimitives({ elementsById, elementIds, floors: zoneFloors, currentFloorZ, globalOrientationOffset }),
         elementsById,
       );
     },
-    [elementsById, elementIds, floors, currentFloorZ, globalOrientationOffset, themeId, customTheme],
+    [elementsById, elementIds, zoneFloors, currentFloorZ, globalOrientationOffset, themeId, customTheme],
   );
   const previewRelatedElementIds = useMemo(() => {
     return new Set(thermalBridgePreview?.highlightedHostIds ?? []);
@@ -2966,12 +2977,12 @@ export const GeometryCanvas3D = memo<GeometryCanvas3DProps>(function GeometryCan
       ? buildGeometry3DPrimitives({
           elementsById: editPreviewSceneElementsById,
           elementIds: editPreviewElementIds,
-          floors,
+          floors: zoneFloors,
           currentFloorZ,
           globalOrientationOffset,
         })
       : [],
-    [currentFloorZ, editPreviewElementIds, editPreviewElementsById, editPreviewSceneElementsById, floors, globalOrientationOffset],
+    [currentFloorZ, editPreviewElementIds, editPreviewElementsById, editPreviewSceneElementsById, zoneFloors, globalOrientationOffset],
   );
 
   const center = useMemo<[number, number, number]>(() => {

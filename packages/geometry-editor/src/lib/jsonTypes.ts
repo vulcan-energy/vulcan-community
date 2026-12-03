@@ -39,8 +39,10 @@ export function errorMessageFromUnknown(error: unknown): string {
  * An error whose message is written for the person who reads it (what is wrong, and what to do). Mark a throw with
  * it only when the whole message is Vulcan's own sentence: never wrap an error's own text (a browser, worker, server
  * or parse message), which goes in `cause`.
+ * `messageId`: a stable snake_case id of the message (telemetry's `message_id`), so the failure is counted by its
+ * kind with no text: the message itself can name the user's rows and files.
  */
-export function plainMessageError(message: string, fields: { name?: string; cause?: unknown } = {}): Error {
+export function plainMessageError(message: string, fields: { name?: string; cause?: unknown; messageId?: string } = {}): Error {
   return Object.assign(new Error(message), { plain: true as const }, fields);
 }
 

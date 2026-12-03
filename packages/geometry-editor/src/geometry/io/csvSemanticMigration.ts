@@ -51,7 +51,8 @@ export function csvUValueMeaningMessage(elementNames: readonly string[]): string
 export function assertCsvMigrationResolved(elements: readonly Element[], sourceCsvVersion = 3): void {
   const issues = csvMigrationIssues(elements, sourceCsvVersion);
   if (issues.length) {
-    throw Object.assign(plainMessageError(csvUValueMeaningMessage(issues.map(issue => issue.elementName))), { code: 'CSV_U_VALUE_MEANING_REQUIRED' as const });
+    throw Object.assign(plainMessageError(csvUValueMeaningMessage(issues.map(issue => issue.elementName)), { messageId: 'csv_u_value_meaning' }),
+      { code: 'CSV_U_VALUE_MEANING_REQUIRED' as const });
   }
 }
 

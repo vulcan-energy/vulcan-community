@@ -655,7 +655,7 @@ pub(super) fn wall_vents(ctx: &mut Ctx, walls: &mut [HemieWall]) {
                 .max_by_key(|(_, l)| *l)
         });
         let bounds = |w: &HemieWall, (ring, l): &(Vec<P>, i64)| {
-            w.storey as i64 == *l
+            w.level == *l
                 && (super::boundary_dist(super::mid(w.a, w.b), ring) <= ALONG
                     || super::edges(ring)
                         .any(|(a, b)| super::seg_dist(super::mid(a, b), w.a, w.b) <= ALONG))
@@ -665,16 +665,16 @@ pub(super) fn wall_vents(ctx: &mut Ctx, walls: &mut [HemieWall]) {
         let storey = room.map(|(_, l)| *l).or_else(|| {
             outside
                 .iter()
-                .map(|&i| walls[i].storey as i64)
+                .map(|&i| walls[i].level)
                 .filter(|s| *s <= level)
                 .max()
         });
-        let lowest = outside.iter().map(|&i| walls[i].storey as i64).min();
+        let lowest = outside.iter().map(|&i| walls[i].level).min();
         let on = |s: Option<i64>| -> Vec<usize> {
             outside
                 .iter()
                 .copied()
-                .filter(|&i| Some(walls[i].storey as i64) == s)
+                .filter(|&i| Some(walls[i].level) == s)
                 .collect()
         };
         let own: Vec<usize> = room

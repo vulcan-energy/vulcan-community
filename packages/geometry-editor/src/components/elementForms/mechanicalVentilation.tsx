@@ -48,12 +48,11 @@ import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
 import {
-  decimalInputProps,
+  numericInputProps,
   formatConditionalDecimals,
-  integerInputProps,
   readExtraJsonRecord,
   useDecimalInput,
-  useIntegerInput,
+  type NumericDraftInputBinding,
 } from './formPrimitives';
 import { useGeometryStore } from '../../stores/geometryStore';
 import { useTargetRules } from '../../hooks/useTargetRules';
@@ -73,8 +72,8 @@ export interface MechanicalVentilationFormState {
   mechanicalVentilationMidHeightInput: ReturnType<typeof useDecimalInput>;
   /** The ventilation zone base a roof fan's height is measured from. */
   ventilationZoneBaseHeightM: number;
-  orientationInput: ReturnType<typeof useIntegerInput>;
-  pitchInput: ReturnType<typeof useIntegerInput>;
+  orientationInput: NumericDraftInputBinding;
+  pitchInput: NumericDraftInputBinding;
   /** Shared with the wall family — see module header comment. */
   parentElement: string;
   setParentElement: (value: string) => void;
@@ -113,8 +112,8 @@ function useFormState(ctx: ElementFormStateCtx): MechanicalVentilationFormState 
     { commitOnChange: true },
   );
 
-  const orientationInput = useIntegerInput('', commitMechanicalVentilationPositionField('orientation360'), { commitOnChange: true });
-  const pitchInput = useIntegerInput('', commitMechanicalVentilationPositionField('pitch'), { commitOnChange: true });
+  const orientationInput = useDecimalInput('', commitMechanicalVentilationPositionField('orientation360'), { commitOnChange: true, formatOnBlur: 'number' });
+  const pitchInput = useDecimalInput('', commitMechanicalVentilationPositionField('pitch'), { commitOnChange: true, formatOnBlur: 'number' });
 
   const ventilationZoneBaseHeightM = useGeometryStore((state) =>
     resolveVentilationZoneBaseDrawingZ({
@@ -268,7 +267,7 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
                 <Readout value={roofMidHeight === null ? '' : formatConditionalDecimals(roofMidHeight)} unit={fieldUnit('mid_height_air_flow_path')} label="Mid height" />
               ) : (<>
               <StandardInput
-                {...decimalInputProps(mechanicalVentilationMidHeightInput)}
+                {...numericInputProps(mechanicalVentilationMidHeightInput)}
                 unit={fieldUnit('mid_height_air_flow_path')}
                 step="0.1"
                 min="0"
@@ -290,7 +289,7 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
                 <Readout value={hosted.orientation360 ?? ''} unit={fieldUnit('orientation360')} label="Orientation" />
               ) : (
               <StandardInput
-                {...integerInputProps(orientationInput)}
+                {...numericInputProps(orientationInput)}
                 unit={fieldUnit('orientation360')}
                 step="1"
                 min="0"
@@ -308,7 +307,7 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
                 <Readout value={hosted.pitch !== undefined ? formatConditionalDecimals(hosted.pitch) : ''} unit={fieldUnit('pitch')} label="Pitch" />
               ) : (
               <StandardInput
-                {...integerInputProps(pitchInput)}
+                {...numericInputProps(pitchInput)}
                 unit={fieldUnit('pitch')}
                 step="1"
                 min="0"

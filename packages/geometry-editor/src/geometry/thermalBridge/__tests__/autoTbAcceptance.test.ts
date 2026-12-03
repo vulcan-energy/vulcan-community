@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-
+import { registerFakeFabricPresets } from '../../../lib/__tests__/fakeFabricPresets';
 import { bayParameters, drawHemieBundle, getHemieBundle } from '../../../lib/hemieBundles';
 import { editorFloorsAndElementsForParsedCsv } from '../../../lib/floorDerivation';
 import { drawRoofPart, partRoofParameters, roofOutlineChanged, roofParameters } from '../../../lib/roofPart';
@@ -20,6 +20,10 @@ import { proposeAutoThermalBridges } from '../autoThermalBridgePipeline';
 import { getEffectiveLinearPsiForFacadeProposal, getPApportionedLinearPsiForEditor, sharedDwellingCountForPartyProposal } from '../linearTbPsi';
 import { psiTable37ForCode } from '../../../lib/simplifiedFabricMap';
 import type { FacadeOpeningTbProposal } from '../proposeFacadeOpenings';
+
+// With the converter's floor zone, as in the app: a room in the roof fitted on the bungalow keeps
+// its 2.40 m ceiling, so the walls under it take the 0.25 m floor zone (2.65 m) and the roof moves up.
+registerFakeFabricPresets();
 
 const FIXTURES = resolve(import.meta.dirname, '../__fixtures__');
 /** An 11.08 × 7.12 m bungalow, walls 2.40 m, three windows and a door on its east wall. */
@@ -164,7 +168,7 @@ describe('B2 room in the roof on the bungalow (knee wall 0.90, flat ceiling 2.0 
   it('common walls, gable: one R6 on the flat-ceiling line', () => {
     const rows = bungalowRoof({ ...room, edges: { 'Wall (E)': 'gable', 'Wall (W)': 'gable' } }, addRoomFloor);
     expectSchedule(rows, {
-      ...BUNGALOW_FLOOR, E6: 36.4, E11: 22.16, E12: 4, E13: 11.88, E16: 4 * 3.3, R6: 22.16,
+      ...BUNGALOW_FLOOR, E6: 36.4, E11: 22.16, E12: 4, E13: 11.88, E16: 4 * 3.55, R6: 22.16,
     });
   });
 
@@ -178,13 +182,13 @@ describe('B2 room in the roof on the bungalow (knee wall 0.90, flat ceiling 2.0 
     // external wall's: each of the two knee walls meets each room gable at a convex corner over the
     // knee wall's 1.00 m, 4 × 1.00 on top of the house's four corners.
     expectSchedule(rows, {
-      ...BUNGALOW_FLOOR, E6: 22.16, E10: 22.16, E12: 4.24 + 3, E13: 8.96, E16: 4 * 2.4 + 4 * 1.0, R6: 22.16, R8: 22.16,
+      ...BUNGALOW_FLOOR, E6: 22.16, E10: 22.16, E12: 4.24 + 3, E13: 8.96, E16: 4 * 2.65 + 4 * 1.0, R6: 22.16, R8: 22.16,
     });
   });
 
   it('hipped, common walls: R6 round the flat ceiling and R10 on the hips', () => {
     const rows = bungalowRoof(room, addRoomFloor);
-    expectSchedule(rows, { ...BUNGALOW_FLOOR, E6: 36.4, E11: 36.4, E16: 4 * 3.3, R6: 15.92, R10: 15.68 });
+    expectSchedule(rows, { ...BUNGALOW_FLOOR, E6: 36.4, E11: 36.4, E16: 4 * 3.55, R6: 15.92, R10: 15.68 });
     expect(of(rows, 'R10').map((r) => r.suggestedLengthM)).toEqual([3.92, 3.92, 3.92, 3.92]);
   });
 });

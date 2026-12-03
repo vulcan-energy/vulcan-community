@@ -217,6 +217,24 @@ describe('dormerGeometry', () => {
     expect(left.width).toBe(0.6);
     expect(draft!.members.filter((member) => member.role === 'window')).toHaveLength(1);
     expect(buildDormerBundleDraft({ host: makeHostRoof(), dormerType: 'mono-pitch', windowCenterPlanPoint: { x: 2, y: 1 } })!.members.some((member) => member.role.endsWith('-side-window'))).toBe(false);
+    expect((draft!.frontWall.extra_json as { dormer_bundle: { parameters: Record<string, unknown> } }).dormer_bundle.parameters).not.toHaveProperty('sideWindows');
+    const one = buildDormerBundleDraft({ host: makeHostRoof(), dormerType: 'mono-pitch', windowCenterPlanPoint: { x: 2, y: 1 }, placementDefaults: { sideWindows: { left: false, right: true }, dormerDepth: 2.5, windowWidth: 0.6 } })!;
+    expect(one.members.filter((member) => member.role.endsWith('-side-window')).map((member) => member.role)).toEqual(['right-side-window']);
+  });
+
+  it('makes the front window only when asked, and stores no answer: the window member is the answer', () => {
+    const none = buildDormerBundleDraft({
+      host: makeHostRoof(),
+      dormerType: 'mono-pitch',
+      windowCenterPlanPoint: { x: 2, y: 1 },
+      placementDefaults: { frontWindow: false },
+    })!;
+    expect(none.members.some((member) => member.type === 'BuildingElementTransparent')).toBe(false);
+    const parameters = (draft: typeof none) => (draft.frontWall.extra_json as { dormer_bundle: { parameters: Record<string, unknown> } }).dormer_bundle.parameters;
+    expect(parameters(none)).not.toHaveProperty('frontWindow');
+    const fresh = buildDormerBundleDraft({ host: makeHostRoof(), dormerType: 'mono-pitch', windowCenterPlanPoint: { x: 2, y: 1 } })!;
+    expect(fresh.members.filter((member) => member.role === 'window')).toHaveLength(1);
+    expect(parameters(fresh)).not.toHaveProperty('frontWindow');
   });
 
   it('names the side wall when the side windows do not fit', () => {

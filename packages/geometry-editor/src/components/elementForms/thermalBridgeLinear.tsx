@@ -31,7 +31,7 @@ import { junctionPsiSource } from '../../lib/junctionPsiDefaultsCsv';
 import { isServiceLineElementType } from '../../lib/serviceLineDrawModes';
 import { baseLinearPsiForJunction, getPApportionedLinearPsiForEditor } from '../../geometry/thermalBridge/linearTbPsi';
 import { StandardInput } from '../StandardInput';
-import { decimalInputProps, useDecimalInput, type NumericDraftInputBinding } from './formPrimitives';
+import { numericInputProps, useDecimalInput, type NumericDraftInputBinding } from './formPrimitives';
 import {
   hydrateServiceLineFromElement,
   renderServiceLineCoreFields,
@@ -238,7 +238,7 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
         <div className="element-input" ref={ctx.registerBaseFieldRefs('linear_thermal_transmittance')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
             <StandardInput
-              {...decimalInputProps(linearThermalTransmittanceInput)}
+              {...numericInputProps(linearThermalTransmittanceInput)}
               unit={fieldUnit('linear_thermal_transmittance')}
               step="any"
               variant="ghost"

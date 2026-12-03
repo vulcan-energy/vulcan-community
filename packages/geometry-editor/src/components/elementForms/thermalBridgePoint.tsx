@@ -7,7 +7,7 @@
 // global-selection chain), so this module's single hydrate covers it.
 
 import { StandardInput } from '../StandardInput';
-import { decimalInputProps, useDecimalInput } from './formPrimitives';
+import { numericInputProps, useDecimalInput } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
 
 export interface ThermalBridgePointFormState {
@@ -40,7 +40,7 @@ export const thermalBridgePointFormModule: ElementFormModule<ThermalBridgePointF
         {renderFieldLabel('Heat Transfer Coefficient (W/K):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs('heat_transfer_coeff')}>
           <StandardInput
-            {...decimalInputProps(heatTransferCoeffInput)}
+            {...numericInputProps(heatTransferCoeffInput)}
             unit={fieldUnit('heat_transfer_coeff')}
             step="0.01"
             min="0"

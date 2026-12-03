@@ -56,7 +56,7 @@ import {
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { Readout } from '../FieldSource';
-import { decimalInputProps, useDecimalInput, type NumericDraftInputBinding } from './formPrimitives';
+import { numericInputProps, useDecimalInput, type NumericDraftInputBinding } from './formPrimitives';
 import type { ElementFormRenderCtx, ElementFormSelection } from './types';
 
 export interface ServiceLineFormGroup {
@@ -264,7 +264,7 @@ export function renderServiceLineCoreFields(
       {renderFieldLabel(opts.lengthLabel(mode), elementType)}
       <div className="element-input" ref={registerBaseFieldRefs('length')}>
         <StandardInput
-          {...decimalInputProps(lengthInput)}
+          {...numericInputProps(lengthInput)}
           unit={fieldUnit('length')}
           onChange={lengthReadOnly ? undefined : lengthInput.handleInputChange}
           onBlur={lengthReadOnly ? undefined : lengthInput.handleBlur}
@@ -280,7 +280,7 @@ export function renderServiceLineCoreFields(
       {renderFieldLabel(mode === 'plan' ? 'Height:' : 'Height at line start:', elementType)}
       <div className="element-input" ref={registerBaseFieldRefs(z0Key)}>
         <StandardInput
-          {...decimalInputProps(tbZ0Input)}
+          {...numericInputProps(tbZ0Input)}
           unit={fieldUnit(z0Key)}
           step="0.01"
           variant="ghost"
@@ -293,7 +293,7 @@ export function renderServiceLineCoreFields(
           {renderFieldLabel('Height at line end:', elementType)}
           <div className="element-input" ref={registerBaseFieldRefs(z1Key)}>
             <StandardInput
-              {...decimalInputProps(tbZ1Input)}
+              {...numericInputProps(tbZ1Input)}
               unit={fieldUnit(z1Key)}
               step="0.01"
               variant="ghost"

@@ -17,6 +17,10 @@ import { validateZone } from '../../geometry/validation/validateZone';
 import { getHemieBundle } from '../hemieBundles';
 import { drawRoofPart, roofParameters, type RoofParameters } from '../roofPart';
 import { getUnheatedPitchedRoofCeilingElevationM } from '../unheatedPitchedRoofCeiling';
+import { registerFakeFabricPresets } from './fakeFabricPresets';
+
+// The converter's floor zone: fitting a room in the roof keeps the ceiling height below it.
+registerFakeFabricPresets();
 
 const load = (name: string) => {
   const store = createGeometryStore();

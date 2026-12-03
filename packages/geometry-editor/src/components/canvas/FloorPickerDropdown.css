@@ -129,6 +129,11 @@
   cursor: text;
 }
 
+.floor-picker-height-shell-fixed {
+  background: transparent;
+  cursor: default;
+}
+
 .floor-picker-metric-label {
   color: var(--text-secondary);
   font-size: var(--font-size-caption);
@@ -136,7 +141,7 @@
 }
 
 .floor-picker-metric-value {
-  width: 44px;
+  width: 36px;
   color: var(--text-primary);
   font-size: var(--font-size-xs);
   font-weight: 600;

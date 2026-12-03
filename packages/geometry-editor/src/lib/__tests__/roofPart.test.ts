@@ -21,6 +21,10 @@ import {
   type RoofParameters,
 } from '../roofPart';
 import { createGeometryStore } from '../../stores/geometryStore';
+import { registerFakeFabricPresets } from './fakeFabricPresets';
+
+// The converter's floor zone: fitting a room in the roof keeps the ceiling height below it.
+registerFakeFabricPresets();
 
 let n = 0;
 const wall = (name: string, a: [number, number], b: [number, number], level = 0, type: Element['type'] = 'BuildingElementOpaque') => ({
@@ -283,6 +287,18 @@ describe('roof part', () => {
     expect(byName('Shape window').extra_json?.geometry_face).toBeUndefined();
   });
 
+  it('a wing beside a two-storey house takes its eaves from its own walls, not the house wall it abuts', () => {
+    const tall = (name: string, a: [number, number], b: [number, number]) => ({ ...wall(name, a, b), height: 2.75 }) as Element;
+    const elements = [
+      tall('Front', [0, 0], [8, 0]), tall('East', [8, 0], [8, 5]), tall('Rear', [8, 5], [0, 5]), tall('West', [0, 5], [0, 0]),
+      wall('Front 1', [0, 0], [8, 0], 1), wall('East 1', [8, 0], [8, 5], 1), wall('Rear 1', [8, 5], [0, 5], 1), wall('West 1', [0, 5], [0, 0], 1),
+      wall('Wing S', [8, 1], [11, 1]), wall('Wing E', [11, 1], [11, 4]), wall('Wing N', [11, 4], [8, 4]),
+    ];
+    const outline = storeyOutline(elements, 0, { x: 10, y: 2.5 })!;
+    expect(outline.edges.find((e) => e.wall === 'East')?.fixed).toBe('abuts');
+    expect(outline.eaves).toBe(2.5);
+  });
+
   describe('room in the roof', () => {
     // Detached, 8 × 5 and square.
     const detached = () => [wall('Front', [0, 0], [8, 0]), wall('East', [8, 0], [8, 5]), wall('Rear', [8, 5], [0, 5]), wall('Party', [0, 5], [0, 0])];
@@ -309,14 +325,18 @@ describe('roof part', () => {
       expect(of('void')).toHaveLength(2);
       expect(of('over')).toHaveLength(2);
       expect([...of('void'), ...of('over')].every((m) => (m as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof)).toBe(true);
+      // The storey under the room keeps its 2.5 m ceiling: its walls take the 0.25 m floor zone,
+      // and the roof moves up with them.
+      expect(all().filter((e) => !getHemieBundle(e)).map((e) => num(e, 'height'))).toEqual([2.75, 2.75, 2.75, 2.75]);
       // The slope rises from the eaves on the walls (1.1 m in, at 45°, it is 1.1 m up).
-      expect(of('void').map((m) => num(m, 'base_height'))).toEqual([2.5, 2.5]);
-      expect(of('slope').map((m) => num(m, 'base_height'))).toEqual([3.6, 3.6]);
-      expect(of('over').map((m) => num(m, 'base_height'))).toEqual([4.6, 4.6]);
+      expect(of('void').map((m) => num(m, 'base_height'))).toEqual([2.75, 2.75]);
+      expect(of('slope').map((m) => num(m, 'base_height'))).toEqual([3.85, 3.85]);
+      expect(of('over').map((m) => num(m, 'base_height'))).toEqual([4.85, 4.85]);
       const knees = of('knee');
-      expect(knees.map((k) => [k.type, num(k, 'height'), num(k, 'base_height'), k.coordinates[0].z])).toEqual([
-        ['BuildingElementAdjacentUnconditionedSpace_Simple', 1.1, 2.5, 1],
-        ['BuildingElementAdjacentUnconditionedSpace_Simple', 1.1, 2.5, 1],
+      // A wall to unheated space keeps its moved base in `_base_height`, as every cascade writes it.
+      expect(knees.map((k) => [k.type, num(k, 'height'), num(k, '_base_height') ?? num(k, 'base_height'), k.coordinates[0].z])).toEqual([
+        ['BuildingElementAdjacentUnconditionedSpace_Simple', 1.1, 2.75, 1],
+        ['BuildingElementAdjacentUnconditionedSpace_Simple', 1.1, 2.75, 1],
       ]);
       const gable = of('gable');
       expect(gable).toHaveLength(2);
@@ -337,9 +357,9 @@ describe('roof part', () => {
       const pitch = (Math.atan(2.8 / 3) * 180) / Math.PI;
       expect(of('slope').map((m) => num(m, 'pitch'))).toEqual([pitch, pitch].map((x) => Math.round(x * 100) / 100));
       // The room's slope from the knee wall tops to the max height; the void from the eaves, at atan(1.0/1.5).
-      expect(of('void').map((m) => [num(m, 'base_height'), num(m, 'pitch')])).toEqual([[2.5, 33.69], [2.5, 33.69]]);
-      expect(of('slope').map((m) => num(m, 'base_height'))).toEqual([3.5, 3.5]);
-      expect(of('over').map((m) => num(m, 'base_height'))).toEqual([4.9, 4.9]);
+      expect(of('void').map((m) => [num(m, 'base_height'), num(m, 'pitch')])).toEqual([[2.75, 33.69], [2.75, 33.69]]);
+      expect(of('slope').map((m) => num(m, 'base_height'))).toEqual([3.75, 3.75]);
+      expect(of('over').map((m) => num(m, 'base_height'))).toEqual([5.15, 5.15]);
       expect(of('knee').map((k) => [num(k, 'height'), k.coordinates[0].y])).toEqual([[1, 1.5], [1, 5.5]]);
       const profile = (of('gable')[0].extra_json as { geometry_face: { top_profile: Array<{ h: number }> } }).geometry_face.top_profile;
       expect([Math.min(...profile.map((q) => q.h)), Math.max(...profile.map((q) => q.h))]).toEqual([1, 2.4]);
@@ -351,7 +371,7 @@ describe('roof part', () => {
       expect(num(of('slope')[0], 'pitch')).toBeCloseTo((Math.atan(0.4) * 180) / Math.PI, 1);
       expect(of('void')).toHaveLength(0);
       expect(of('over')).toHaveLength(0);
-      expect(of('slope').map((m) => num(m, 'base_height'))).toEqual([3.6, 3.6]);
+      expect(of('slope').map((m) => num(m, 'base_height'))).toEqual([3.85, 3.85]);
       expect(of('knee').map((k) => [k.type, num(k, 'width')])).toEqual([['BuildingElementOpaque', 8], ['BuildingElementOpaque', 8]]);
       expect(of('gable').map((g) => num(g, 'width'))).toEqual([5, 5]);
     });

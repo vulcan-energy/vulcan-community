@@ -1,0 +1,97 @@
+Metadata,,,,,,,,,,,,,
+IsExistingBuilding,TRUE
+HEMIE_age_band,K
+NumberOfHotTappedRooms,2
+HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}"
+HEMIE_construction_sheltered_wall,"{""wall_construction_type"":""timber frame""}"
+HEMIE_construction_window,"{""frame_material"":""wood or PVC"",""glazing_type"":""double"",""glazing_gap"":16}"
+Ventilation_cross_vent_possible,FALSE
+Ventilation_terrain_class,Suburban
+Ventilation_altitude,0
+Postcode,MK40 1AA
+AirPermeability_test_pressure,Standard
+AirPermeability_test_result,4
+AirPermeability_ventilation_zone_height,2.4
+Appliances_has_dryer,FALSE
+Appliances_has_dishwasher,TRUE
+Appliances_has_separate_fridge_or_freezer,FALSE
+HasElectricitySmartMeter,FALSE
+ColdWaterSource,mains water
+Product_radiator,650047,
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+DefaultAssemblyWall,,,,,,,,,,,,,,
+DefaultAssemblyRoof,,,,,,,,,,,,,,
+DefaultAssemblyGroundFloor,,,,,,,,,,,,,,
+DefaultThermalBridging,0.2,,,,,,,,,,,,,
+NumberOfBedrooms,1,,,,,,,,,,,,,
+NumberOfWetRooms,1,,,,,,,,,,,,,
+HeatingControlType,SeparateTempControl,,,,,,,,,,,,,
+PartGcompliance,TRUE,,,,,,,,,,,,,
+General_storey_of_dwelling,1,,,,,,,,,,,,,
+General_build_type,flat,
+NumberOfHabitableRooms,2,,,,,,,,,,,,,
+General_storeys_in_dwelling,1,,,,,,,,,,,,,
+,,,,,,,,,,,,
+Zone,,,,,,,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Zone 1,Zone,106.2,44.25,2.4,FALSE,20,24.25
+
+Exposed Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Wall (W),Zone 1,BuildingElementOpaque,0,90,5.68,2.4,270,0,FALSE,FALSE,,"-4.580,1.820,0.000|-4.580,-3.861,0.000",
+Wall (S),Zone 1,BuildingElementOpaque,0,90,6.5,2.4,180,0,FALSE,FALSE,,"-4.580,-3.861,0.000|1.922,-3.861,0.000",
+Wall (E),Zone 1,BuildingElementOpaque,0,90,2.32,2.4,90,0,FALSE,FALSE,,"1.922,-3.861,0.000|1.922,-1.539,0.000",
+Wall (S) 1,Zone 1,BuildingElementOpaque,0,90,2.18,2.4,180,0,FALSE,FALSE,,"1.922,-1.539,0.000|4.100,-1.539,0.000",
+Wall (N),Zone 1,BuildingElementOpaque,0,90,8.68,2.4,0,0,FALSE,FALSE,,"4.100,1.820,0.000|-4.580,1.820,0.000",
+Door,Zone 1,BuildingElementOpaque,2,90,1,2,180,0,FALSE,TRUE,Wall (S),"-2.000,-3.861,0.000|-1.000,-3.861,0.000","{""u_value"":1.5,""is_front_door"":true}"
+
+Ground Elements,,,,,,,,,,,,,
+Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,parent_element,coords,extra_json
+Floor,Zone 1,BuildingElementGround,44.25,0,0,25.36,Slab_no_edge_insulation,,,,"-4.580,1.820,0.000|-4.580,-3.861,0.000|1.922,-3.861,0.000|1.922,-1.539,0.000|4.100,-1.539,0.000|4.100,1.820,0.000",
+
+Non-Exposed Elements,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
+Party Wall,Zone 1,BuildingElementPartyWall,8.06,90,3.36,2.4,0,,"4.100,-1.539,0.000|4.100,1.820,0.000",
+Party Ceiling,Zone 1,BuildingElementAdjacentConditionedSpace,44.25,0,,,,,"-4.580,1.820,1.000|-4.580,-3.861,1.000|1.922,-3.861,1.000|1.922,-1.539,1.000|4.100,-1.539,1.000|4.100,1.820,1.000","{""_vulcan_ui_party_element"":true}"
+
+Context Shading,,,,,,,,,,
+Name,Type,shading_type,start_angle,end_angle,distance,height,parent_element,coords,extra_json,
+
+Window Elements,,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json
+Window,Zone 1,BuildingElementTransparent,2.4,90,2,1.2,180,0.9,Wall (S),0.1,1,1.5,1,"-4.400,-3.861,0.000|-2.400,-3.861,0.000","{""window_sections"":[{""window_type"":""full opening""}],""security_risk"":false}"
+Window 1,Zone 1,BuildingElementTransparent,2.4,90,2,1.2,0,0.9,Wall (N),0.1,1,1.5,1,"1.000,1.820,0.000|-1.000,1.820,0.000","{""window_sections"":[{""window_type"":""full opening""}],""security_risk"":false}"
+
+Lighting,,,,,,
+Name,Zone,efficacy,count,power,coords,extra_json
+Light,Zone 1,80,1,10,"-1.000,-1.000,0.000",
+Light 1,Zone 1,80,1,10,"-3.000,0.000,0.000",
+
+Ventilation Systems,,,,,,,,,,,,
+Name,Type,length,duct_type,parent_element,mid_height_air_flow_path,area_cm2,orientation360,pitch,vent_type,coords,extra_json
+Background Vent 1,Vents,,,,1.5,30,180,90,,"-3.400,-3.861,0.000",
+Background Vent 2,Vents,,,,1.5,30,0,90,,"0.000,1.820,0.000",
+
+Wet Emitters,,,,,,,,,
+Name,Zone,Type,subcategory,area,unit_number,coords,extra_json,space_heat_system
+Radiator A,Zone 1,WetEmitter,radiator,,1,"-3.500,1.500,0.000|-2.060,1.500,0.000","{""length"":1.44}",Heating circuit
+Radiator B,Zone 1,WetEmitter,radiator,,1,"-3.500,-3.500,0.000|-2.060,-3.500,0.000","{""length"":1.44}",Heating circuit
+
+Appliances,,,,
+Name,Type,appliancekey,extra_json
+Dishwasher,Appliance,Dishwasher,
+Fridge Freezer,Appliance,Fridge-Freezer,
+Oven,Appliance,Oven,"{""EnergySupply"":""mains elec""}"
+Hobs,Appliance,Hobs,"{""EnergySupply"":""mains elec""}"
+
+Hot Water Outlets,,,,,,,,
+Name,Type,subcategory,flowrate,size,rated_power,allow_low_flowrate,coords
+Tap,HotWaterDemand,OtherWaterUseDetails,6,,,,"-3.000,1.500,0.000"
+Bath,HotWaterDemand,Bath,,100,,,"-3.500,0.500,0.000"
+Shower,HotWaterDemand,MixerShower,8,100,,FALSE,"-3.000,0.800,0.000"
+
+Systems,,,,,,,
+Name,Zone,Type,subcategory,system_preset,coords,extra_json
+Heat Pump,Zone 1,System,HeatSourceWet,hp_large,"-2.000,0.500,0.000","{""HeatSourceWet"":{""hp"":{""product_id"":693003,""EnergySupply"":""mains elec"",""backup_ctrl_type"":""TopUp"",""min_modulation_rate_35"":0.43166666667,""min_modulation_rate_55"":0.64640883978,""min_temp_diff_flow_return_for_hp_to_operate"":0,""modulating_control"":true,""power_crankcase_heater"":0.01,""power_heating_circ_pump"":0.015,""power_off"":0.007,""power_source_circ_pump"":0.01,""power_standby"":0.008,""sink_type"":""Water"",""source_type"":""OutsideAir"",""temp_lower_operating_limit"":-15,""temp_return_feed_max"":70,""test_data_EN14825"":[{""capacity"":7.08,""cop"":2.69,""design_flow_temp"":35,""temp_outlet"":34,""temp_source"":-7,""temp_test"":-7,""test_letter"":""A""},{""capacity"":5.85,""cop"":4.24,""design_flow_temp"":35,""temp_outlet"":30,""temp_source"":2,""temp_test"":2,""test_letter"":""B""},{""capacity"":3.885,""cop"":5.75,""design_flow_temp"":35,""temp_outlet"":27,""temp_source"":7,""temp_test"":7,""test_letter"":""C""},{""capacity"":3.915,""cop"":7.27,""design_flow_temp"":35,""temp_outlet"":24,""temp_source"":12,""temp_test"":12,""test_letter"":""D""},{""capacity"":7.050000000000001,""cop"":2.29,""design_flow_temp"":35,""temp_outlet"":35,""temp_source"":-10,""temp_test"":-10,""test_letter"":""F""},{""capacity"":6.75,""cop"":2.02,""design_flow_temp"":55,""temp_outlet"":52,""temp_source"":-7,""temp_test"":-7,""test_letter"":""A""},{""capacity"":6.645,""cop"":3.17,""design_flow_temp"":55,""temp_outlet"":42,""temp_source"":3,""temp_test"":2,""test_letter"":""B""},{""capacity"":5.265,""cop"":4.2,""design_flow_temp"":55,""temp_outlet"":36,""temp_source"":7,""temp_test"":7,""test_letter"":""C""},{""capacity"":4.92,""cop"":5.82,""design_flow_temp"":55,""temp_outlet"":30,""temp_source"":12,""temp_test"":12,""test_letter"":""D""},{""capacity"":6.93,""cop"":1.74,""design_flow_temp"":55,""temp_outlet"":55,""temp_source"":-10,""temp_test"":-10,""test_letter"":""F""}],""time_constant_onoff_operation"":140,""power_max_backup"":5,""type"":""HeatPump"",""var_flow_temp_ctrl_during_test"":true}},""_system_source"":""presets""}"
+Storage Tank,Zone 1,System,HotWaterSource,heat_pump_cylinder,"-2.000,0.500,0.000","{""HotWaterSource"":{""hw cylinder"":{""type"":""StorageTank"",""location"":""internal"",""volume"":200,""daily_losses"":1.6,""init_temp"":55,""ColdWaterSource"":""mains water"",""HeatSource"":{""hp"":{""type"":""HeatSourceWet"",""name"":""hp"",""temp_flow_limit_upper"":65,""heater_position"":0.1,""thermostat_position"":0.33,""primary_flow_rate"":10,""heat_transfer_rate_W_per_K"":300}},""primary_pipework"":[{""location"":""internal"",""internal_diameter_mm"":31,""external_diameter_mm"":33,""length"":3,""insulation_thermal_conductivity"":0.033,""insulation_thickness_mm"":36,""surface_reflectivity"":false,""pipe_contents"":""water""},{""location"":""external"",""internal_diameter_mm"":25,""external_diameter_mm"":28,""length"":4,""insulation_thermal_conductivity"":0.034,""insulation_thickness_mm"":40,""surface_reflectivity"":false,""pipe_contents"":""water""}]}},""_system_source"":""presets""}"
+Heating circuit,Zone 1,System,SpaceHeatSystem,,,"{""SpaceHeatSystem"":{""Heating circuit"":{""type"":""WetDistribution"",""Zone"":""Zone 1"",""HeatSource"":{""name"":""hp"",""temp_flow_limit_upper"":65},""design_flow_temp"":55,""temp_diff_emit_dsgn"":10,""variable_flow"":true,""min_flow_rate"":3,""max_flow_rate"":18,""ecodesign_controller"":{""ecodesign_control_class"":2,""weather_compensation_curve_id"":5}}}}"

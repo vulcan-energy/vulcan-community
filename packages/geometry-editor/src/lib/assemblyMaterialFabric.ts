@@ -216,6 +216,16 @@ const PARTY_WALL_CAVITY_OPTIONS = [
 
 /** The cavity types whose party wall takes a lining (the schema's conditional requirement). */
 export const PARTY_WALL_LINING_CAVITY_TYPES: ReadonlySet<string> = new Set(['unfilled_unsealed', 'unfilled_sealed', 'filled_unsealed']);
+/**
+ * Whether a party wall with this cavity type takes a lining. On an existing building a blank cavity
+ * comes from the age band, so it may take one; any other cavity takes none, and HEM:EPC refuses a
+ * lining on it (`epc_mappings.rs` E_EPC_PARTY_WALL_LINING).
+ */
+export function partyWallTakesLining(cavity: unknown, constructionBands: boolean): boolean {
+  return typeof cavity === 'string' && cavity !== '' ? PARTY_WALL_LINING_CAVITY_TYPES.has(cavity) : constructionBands;
+}
+/** Why the lining cannot be set on every selected party wall. */
+export const PARTY_WALL_LINING_NOT_TAKEN = 'Select only party walls whose cavity takes a lining: unfilled, or filled and unsealed.';
 export const PARTY_WALL_LINING_OPTIONS = [
   { value: 'wet_plaster', label: 'Wet plaster' },
   { value: 'dry_lined', label: 'Dry lined' },

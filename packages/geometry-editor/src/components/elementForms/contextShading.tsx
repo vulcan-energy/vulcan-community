@@ -24,7 +24,7 @@ import { useGeometryStore, useGeometryStoreApi, type GeometryState, type Geometr
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
-import { decimalInputProps, type NumericDraftInputBinding } from './formPrimitives';
+import { numericInputProps, type NumericDraftInputBinding } from './formPrimitives';
 import { CONTEXT_SHADING_DEFAULT_CENTRE, isFloorPlate } from '../../lib/contextShadingGeometry';
 import { contextShadingSplitRefusal, isContextGeneratedElement } from '../../lib/developmentContextShading';
 import { ContextShadingDirections, type DirectionIssue, type DirectionRow } from './ContextShadingDirections';
@@ -227,7 +227,7 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
         {renderFieldLabel('Height (m):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs('height')}>
           <StandardInput
-            {...decimalInputProps(heightInput)}
+            {...numericInputProps(heightInput)}
             unit={fieldUnit('height')}
             step="0.01"
             min="0"

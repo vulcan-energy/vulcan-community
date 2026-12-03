@@ -315,6 +315,27 @@ it('leaves storeys in dwelling to an existing building\'s conversion, which coun
   expect(storeysRow(canonicalGeometrySchemaPort, undefined, true)).toMatch(/^General_storeys_in_dwelling,1,/);
 });
 
+it('keeps a typed storeys in dwelling through an existing building save, so it is there when the model goes back to FHS', () => {
+  const epc = { ...canonicalGeometrySchemaPort, targetRules: (settings: Record<string, unknown>) => ({ constructionBands: settings.IsExistingBuilding === true }) };
+  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: epc });
+  store.getState().addZone({ name: 'Zone 1', floorArea: 20, height: 2.5, volume: 50 });
+  store.getState().addElements([{
+    type: 'BuildingElementGround', name: 'Floor', zoneId: store.getState().zones[0]!.id, floor_type: 'Slab_no_edge_insulation',
+    coordinates: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }, { x: 5, y: 4, z: 0 }, { x: 0, y: 4, z: 0 }],
+  }] as never);
+  // Typed on FHS (the drawing gives 1), then the model becomes an existing building.
+  store.getState().setComplianceSettings({ storeys_in_dwelling: 3 });
+  store.getState().setComplianceSettings({ IsExistingBuilding: true });
+  const saved = store.getState().generateCSV({ allowUnresolvedMigration: true });
+  expect(saved).toMatch(/^General_storeys_in_dwelling,3,/m);
+
+  const reopened = createGeometryStore({ defaultDefaultsPath: null, schemaPort: epc });
+  reopened.getState().loadFromCSV(saved);
+  expect(reopened.getState().complianceSettings.storeys_in_dwelling).toBe(3);
+  reopened.getState().setComplianceSettings({ IsExistingBuilding: false });
+  expect(reopened.getState().generateCSV({ allowUnresolvedMigration: true })).toMatch(/^General_storeys_in_dwelling,3,/m);
+});
+
 it("gives a saved existing building's blank loft insulation location 'unknown' on open, and keeps a stated one", () => {
   const epc = { ...canonicalGeometrySchemaPort, targetRules: (settings: Record<string, unknown>) => ({ constructionBands: settings.IsExistingBuilding === true }) };
   const open = (row: string, own = '') => {
@@ -393,6 +414,49 @@ Loft,Living,BuildingElementOpaque,14,45,5,2.8,180,2.4,TRUE,FALSE,,"0,0,2.4|5,0,2
     setFabricPresetRules(fakeFabricPresetRules);
     expect(corrected(early)).toEqual(expected);
     expect(String(early.getState().lateLoadNotice)).toMatch(/Loft insulation location changed from Above joists to At rafters/);
+  } finally {
+    setFabricPresetRules(null);
+  }
+});
+
+// A floor zone lies over a wall only under a storey's floor; a roof is not a floor. The roof here
+// sits on level 2, over the top storey, as the Roof tool draws it.
+it("opens a saved existing building's 2.4 m walls unchanged, and says once that the ceiling height under a roof is now the wall height", () => {
+  const epc = { ...canonicalGeometrySchemaPort, targetRules: (settings: Record<string, unknown>) => ({ constructionBands: settings.IsExistingBuilding === true }) };
+  const wall = (name: string, z: number, a: string, b: string) =>
+    `${name},Living,BuildingElementOpaque,9.6,90,4,2.4,180,${z * 2.4},FALSE,FALSE,,"${a},${z}|${b},${z}",`;
+  const saved = (version: number) => `Metadata,,
+VulcanCsvVersion,${version}
+IsExistingBuilding,TRUE
+
+Zone,,
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Living,Zone,77,32,4.8,FALSE
+
+Exposed Elements,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+${wall('W0', 0, '0,0', '4,0')}
+${wall('W1', 1, '0,0', '4,0')}
+Roof,Living,BuildingElementOpaque,19.5,35,,,180,4.8,FALSE,FALSE,,"0,0,2|4,0,2|4,4,2|0,4,2",
+`;
+  setFabricPresetRules(fakeFabricPresetRules);
+  try {
+    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: epc });
+    const result = store.getState().loadFromCSV(saved(5));
+    // The walls keep their heights.
+    const walls = Object.values(store.getState().elementsById).filter((element) => element.name.startsWith('W'));
+    expect(walls.map((element) => (element as { height?: number }).height)).toEqual([2.4, 2.4]);
+    const line = 'Vulcan now uses the wall height as the ceiling height of a storey with no storey above it, because the floor zone sits only between storeys. The HEM:EPC and overheating results change.';
+    expect(result.notices.join('\n').split(line)).toHaveLength(2);
+    // Its own lead sentence, not one of the values open updated.
+    expect(result.notices.find((notice) => notice.includes(line))!.startsWith(line)).toBe(true);
+    expect(result.notices.join('\n')).not.toMatch(/updated 1 value\b/);
+    // A file saved after the change says nothing.
+    const again = createGeometryStore({ defaultDefaultsPath: null, schemaPort: epc }).getState().loadFromCSV(saved(6));
+    expect(again.notices.join('\n')).not.toMatch(/ceiling height/);
+    // A new build says nothing.
+    const fhs = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort }).getState().loadFromCSV(saved(5));
+    expect(fhs.notices.join('\n')).not.toMatch(/ceiling height/);
   } finally {
     setFabricPresetRules(null);
   }

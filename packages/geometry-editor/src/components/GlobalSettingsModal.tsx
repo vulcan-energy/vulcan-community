@@ -266,8 +266,10 @@ const yesNoWords = (flag: boolean) => (flag ? "Yes" : "No");
  * while unset (`given`: the drawing's, or the default) shows chosen with its source, and once the
  * user picks the other one a note offers it back.
  */
-function YesNoField({ label, shownLabel, fieldKey, value, given, source, useLabel, onChange, error }: {
+function YesNoField({ label, shownLabel, fieldKey, value, given, source, useLabel, onChange, error, noRefused }: {
   error?: string;
+  /** Why No cannot be chosen (the plan has the appliance): No is disabled with this as its tooltip. */
+  noRefused?: string;
   label: string;
   /** The label as shown, where it carries a tooltip or an evidence pill; `label` still names the control. */
   shownLabel?: React.ReactNode;
@@ -292,7 +294,7 @@ function YesNoField({ label, shownLabel, fieldKey, value, given, source, useLabe
       <CompactSegmentedControl
         ariaLabel={label}
         value={shown === undefined ? "" : shown ? "yes" : "no"}
-        options={YES_NO_OPTIONS}
+        options={noRefused ? YES_NO_OPTIONS.map((option) => (option.value === "no" ? { ...option, disabled: true, title: noRefused } : option)) : YES_NO_OPTIONS}
         // Picking the value already given keeps it following its source.
         onChange={(next) => { if (value !== undefined || (next === "yes") !== given) onChange(next === "yes"); }}
       />
@@ -1556,6 +1558,7 @@ export function GlobalSettingsModal({
                             >
                               <StandardInput
                                 type="number"
+                                integer
                                 unit={complianceFieldUnit("General_storey_of_dwelling", "Storey of dwelling")}
                                 label={
                                   <div
@@ -1586,7 +1589,7 @@ export function GlobalSettingsModal({
                                     });
                                     return;
                                   }
-                                  const val = Math.floor(parseFloat(raw) || 0);
+                                  const val = Number(raw);
                                   setComplianceSettings({
                                     storey_of_dwelling:
                                       val ===
@@ -1610,6 +1613,7 @@ export function GlobalSettingsModal({
                             {showStoreysInBuilding && (
                             <StandardInput
                               type="number"
+                              integer
                               unit={complianceFieldUnit("General_storeys_in_building", "Storeys in building")}
                               label={complianceFieldLabel(
                                 "Storeys in building",
@@ -1624,10 +1628,7 @@ export function GlobalSettingsModal({
                                 const val =
                                   raw === ""
                                     ? undefined
-                                    : Math.max(
-                                        1,
-                                        Math.floor(parseFloat(raw) || 1)
-                                      );
+                                    : Number(raw);
                                 setComplianceSettings({
                                   storeys_in_building: val,
                                 });
@@ -2114,10 +2115,11 @@ export function GlobalSettingsModal({
                 key={row.field}
                 error={fieldIssues[row.field]}
                 type="number"
+                integer
                 label={epcLabel(ROOM_COUNT_SHORT_LABELS[row.field] ?? row.label, row.field)}
                 value={complianceSettings[row.field]?.toString() ?? ""}
                 onChange={(e) => setComplianceSettings({
-                  [row.field]: e.target.value === "" ? undefined : Math.floor(parseFloat(e.target.value) || 0),
+                  [row.field]: e.target.value === "" ? undefined : Number(e.target.value),
                 })}
                 // Unset, the save writes the space-label count: show it.
                 placeholder={dwellingRoomCounts ? String(Math.max(0, Math.round(dwellingRoomCounts[row.field]))) : "—"}
@@ -2184,6 +2186,8 @@ export function GlobalSettingsModal({
             <YesNoField key={key} label={APPLIANCE_LABELS[key]} fieldKey={key} error={fieldIssues[key]}
               value={complianceSettings[key]}
               given={derivedApplianceValue(appliances, key, targetRoot)}
+              // HEM:EPC refuses No while the plan has the appliance (`epc_mappings.rs` E_EPC_APPLIANCE_PRESENCE).
+              noRefused={derivedApplianceValue(appliances, key, targetRoot) ? "Remove this appliance from the plan to answer No." : undefined}
               source="from the drawing"
               useLabel="Use the drawing"
               onChange={(value) => setComplianceSettings({ [key]: value })} />
@@ -2817,6 +2821,7 @@ export function GlobalSettingsModal({
                         >
                           <StandardInput
                             type="number"
+                            integer
                             unit={complianceFieldUnit("General_storeys_in_dwelling", "Storeys in dwelling")}
                             label={
                               <div
@@ -2845,10 +2850,7 @@ export function GlobalSettingsModal({
                                 });
                                 return;
                               }
-                              const val = Math.max(
-                                1,
-                                Math.floor(parseFloat(raw) || 1)
-                              );
+                              const val = Number(raw);
                               setComplianceSettings({
                                 storeys_in_dwelling:
                                   val ===
@@ -2921,6 +2923,7 @@ export function GlobalSettingsModal({
                               <StandardInput
                                 error={fieldIssues[row.field]}
                                 type="number"
+                                integer
                                 unit={complianceFieldUnit(row.field, row.label)}
                                 label={
                                   <div
@@ -2954,12 +2957,7 @@ export function GlobalSettingsModal({
                                   const val =
                                     e.target.value === ""
                                       ? undefined
-                                      : Math.max(
-                                          0,
-                                          Math.floor(
-                                            parseFloat(e.target.value) || 0
-                                          )
-                                        );
+                                      : Number(e.target.value);
                                   setComplianceSettings({ [row.field]: val });
                                 }}
                                 min="0"
@@ -3247,14 +3245,8 @@ export function GlobalSettingsModal({
                         ""
                       }
                       onChange={(e) => {
-                        const val =
-                          e.target.value === ""
-                            ? undefined
-                            : parseFloat(e.target.value);
                         setComplianceSettings({
-                          AirPermeability_test_result: isNaN(val || 0)
-                            ? undefined
-                            : val,
+                          AirPermeability_test_result: e.target.value === "" ? undefined : Number(e.target.value),
                         });
                       }}
                       min="0"

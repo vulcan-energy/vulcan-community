@@ -250,22 +250,22 @@ function assertRowKeys(section: CsvSection, d: CsvRow['data'], zoneNames: Readon
   const name = V(d, 'Name');
   const row = name ? `${section.name} row '${name}'` : `${/^[AEIOU]/.test(section.name) ? 'An' : 'A'} ${section.name} row`;
   for (const key of ['Name', ...(REQUIRED_ROW_KEYS[section.name] ?? [])]) {
-    if (!V(d, key)) throw plainMessageError(`${row} has no ${key}. Enter the ${key} in the file and open it again.`);
+    if (!V(d, key)) throw plainMessageError(`${row} has no ${key}. Enter the ${key} in the file and open it again.`, { messageId: 'csv_row_missing_value' });
   }
   const types = ROW_TYPES[section.name];
   const type = section.name === 'Systems' ? systemsRowType(d) : V(d, 'Type');
   const unkept = UNKEPT_TYPES[BUILDING_SECTIONS.has(section.name) ? 'Building' : section.name]?.[type];
-  if (unkept) throw plainMessageError(`${row} has Type '${type}', ${unkept} in the file and open it again.`);
+  if (unkept) throw plainMessageError(`${row} has Type '${type}', ${unkept} in the file and open it again.`, { messageId: 'csv_row_type_unkept' });
   // Only with its system in extra_json does the converter read a SpaceHeatSystem row as a System row.
   if (section.name === 'Systems' && type === 'SpaceHeatSystem' && !extraJsonHasSpaceHeatSystem(V(d, 'extra_json'))) {
-    throw plainMessageError(`${row} is a space heating system with no system details. The editor cannot show it. Add the system details to the file and open it again.`);
+    throw plainMessageError(`${row} is a space heating system with no system details. The editor cannot show it. Add the system details to the file and open it again.`, { messageId: 'csv_heating_no_details' });
   }
   if (types && !types.includes(type)) {
-    throw plainMessageError(`${row} ${type ? `has Type '${type}', which is not a ${section.name} type` : 'has no Type'}. Enter one of ${types.join(', ')} in the file and open it again.`);
+    throw plainMessageError(`${row} ${type ? `has Type '${type}', which is not a ${section.name} type` : 'has no Type'}. Enter one of ${types.join(', ')} in the file and open it again.`, { messageId: 'csv_row_type_unknown' });
   }
   const zone = V(d, 'Zone');
   if (zone && section.columnHeaders.includes('Zone') && !(zone in zoneNames)) {
-    throw plainMessageError(`${row} names zone '${zone}', which is not in the Zone section. Correct the zone in the file and open it again.`);
+    throw plainMessageError(`${row} names zone '${zone}', which is not in the Zone section. Correct the zone in the file and open it again.`, { messageId: 'csv_row_zone_unknown' });
   }
 }
 

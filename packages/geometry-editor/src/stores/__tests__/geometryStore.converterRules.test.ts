@@ -169,7 +169,7 @@ const CASES: Case[] = [
   // An absent Metadata row takes the converter's value: a Systems InfiltrationVentilation row
   // first, then the defaults template (which a load always reads after the file).
   // A current-format file: an older one writes in the template's values it ran with instead.
-  { name: 'absent rows take the defaults', edit: (csv) => replace('VulcanCsvVersion,1,', 'VulcanCsvVersion,5,')(withoutShieldAndAltitude(csv)), defaults: true, notice: 'Shield class is now Normal, because the defaults file gives it',
+  { name: 'absent rows take the defaults', edit: (csv) => replace('VulcanCsvVersion,1,', 'VulcanCsvVersion,6,')(withoutShieldAndAltitude(csv)), defaults: true, notice: 'Shield class is now Normal, because the defaults file gives it',
     saves: { 'Metadata|Ventilation_shield_class': 'Normal', 'Metadata|Ventilation_altitude': '30' } },
   // With no Systems row and no defaults value, the converter has nothing: the row stays absent and
   // blocks where the target requires it, with what the labels or geometry show as a hint.

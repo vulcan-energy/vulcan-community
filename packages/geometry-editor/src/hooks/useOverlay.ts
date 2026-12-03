@@ -12,6 +12,7 @@ import {
   type OverlayPdfDocumentHandle,
 } from '../lib/overlayPdfImport';
 import { canvasToWorld } from '../lib/shapeUtils';
+import { DEFAULT_OVERLAY_PDF_PAGE } from '../lib/overlayPdfPage';
 import type { GuideOverlay, GuideOverlaySource } from '../geometry/guideOverlay';
 import {
   allOverlayPaths,
@@ -313,7 +314,7 @@ export function useOverlay(deps: UseOverlayDeps) {
     if (!overlayPdfImport) return;
     const nextPage = Math.max(
       1,
-      Math.min(overlayPdfImport.document.numPages, Math.floor(page || 1)),
+      Math.min(overlayPdfImport.document.numPages, Math.floor(page || DEFAULT_OVERLAY_PDF_PAGE)),
     );
     if (nextPage === overlayPdfImport.page) return;
     setOverlayPdfPreviewLoading(true);

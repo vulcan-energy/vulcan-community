@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ReactDOM from 'react-dom';
 import { DeleteConfirmModal } from '../DeleteConfirmModal';
 import { DraftSafeNumberInput } from '../DraftSafeNumberInput';
+import { readNumberText } from '../numericDraftInput';
 import { ValidationIndicator } from '../ValidationIndicator';
 import { getElementCanvasFloorZValue } from '../../lib/elementCanvasFloor';
 import { deletionSet } from '../../lib/deletionSet';
@@ -15,12 +16,16 @@ import {
   FLOOR_STACK_WARNING_MESSAGE,
 } from '../../geometry/validation/validateElement';
 import {
+  floorsWithEffectiveZones,
   getCumulativeBaseHeightsByFloorId,
-  getStoreyHeight,
   getStrictStoreyHeight,
+  storeyCeilingHeight,
+  storeyFloorZone,
+  storeyUnderFloorAbove,
 } from '../../lib/zoneDerivation';
+import { useFabricPresetRulesVersion } from '../../hooks/useFabricPresetRulesVersion';
 import { isStoreyCopyElement, isUnderRoof, storeyCopyTakesDoors } from '../../lib/storeyCopy';
-import { DEFAULT_WALL_HEIGHT } from '../../geometry/constants';
+import { DEFAULT_CEILING_HEIGHT } from '../../geometry/constants';
 import {
   canvasFloorToFhsStorey,
   fhsFloorCodeForCanvasFloor,
@@ -42,8 +47,8 @@ interface FloorPickerDropdownProps {
   onCopyFloor?: (fromZ: number, toZ: number) => void;
   onDeleteFloor: (id: string) => void;
   /**
-   * Apply a floor patch when the user edits a floor's base (`baseHeight` + `baseHeightUserOverride`)
-   * or height (`height` + `heightUserOverride`).
+   * Apply a floor patch when the user edits a floor's base (`baseHeight` + `baseHeightUserOverride`),
+   * ceiling height (`height` + `heightUserOverride`) or floor zone (`floorZone`).
    */
   onUpdateFloor?: (floorId: string, updates: Partial<Floor>) => void;
   /** Create the internal floor record when the picker is used before any element exists. */
@@ -51,6 +56,8 @@ interface FloorPickerDropdownProps {
   /** Reuse element validation to flag real floor-stack overlap/separation warnings. */
   getElementValidation?: (element: Element) => ValidationResult;
   addDisabled?: boolean;
+  /** An existing building on HEM:EPC (construction bands): it takes the converter's floor zone, shown as fixed. */
+  existingBuilding?: boolean;
 }
 
 type FloorRow = {
@@ -74,8 +81,12 @@ function floorCountLabel(count: number): string {
   return `${count} element${count === 1 ? '' : 's'}`;
 }
 
+function roundMetres(m: number): number {
+  return Math.round(m * 100) / 100;
+}
+
 function formatMetres(m: number): string {
-  return (Math.round(m * 100) / 100).toString();
+  return roundMetres(m).toString();
 }
 
 export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
@@ -91,24 +102,30 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
   onEnsureFloorForZ,
   getElementValidation,
   addDisabled = false,
+  existingBuilding = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [newFloorZInput, setNewFloorZInput] = useState('');
+  // The floor number's text is not a whole number: nothing is added and nothing is previewed.
+  const [addUnreadable, setAddUnreadable] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [position, setPosition] = useState({ x: 0, bottom: 0, width: 0 });
   const [pendingDeleteFloor, setPendingDeleteFloor] = useState<FloorRow | null>(null);
-  // Per-row drafts (keyed `base:<id>` / `height:<id>`) so users can type freely; commit to store on blur/Enter.
+  // Per-row drafts (keyed `base:<id>` / `height:<id>` / `zone:<id>`) so users can type freely; commit to store on blur/Enter.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const addInputRef = useRef<HTMLInputElement>(null);
 
   const sortedFloors = useMemo(() => [...floors].sort((a, b) => a.zIndex - b.zIndex), [floors]);
+  // The floor zone comes with the converter's rules: the picker renders again when they arrive.
+  useFabricPresetRulesVersion();
+  const zoneFloors = useMemo(() => floorsWithEffectiveZones(floors, existingBuilding), [floors, existingBuilding]);
   const suggestedNextFloorZ = sortedFloors.length > 0 ? Math.max(...sortedFloors.map((floor) => floor.zIndex)) + 1 : 1;
   const suggestedNextStorey = canvasFloorToFhsStorey(suggestedNextFloorZ);
   const pendingAddTargetZ = useMemo(() => {
-    const parsed = Number.parseInt(newFloorZInput, 10);
-    return Number.isFinite(parsed) ? fhsStoreyToCanvasFloor(parsed) : suggestedNextFloorZ;
+    const parsed = readNumberText(newFloorZInput, { integer: true });
+    return typeof parsed === 'number' ? fhsStoreyToCanvasFloor(parsed) : suggestedNextFloorZ;
   }, [newFloorZInput, suggestedNextFloorZ]);
   const pendingAddLabel = floorLabel(pendingAddTargetZ);
   const pendingAddExists = sortedFloors.some((floor) => floor.zIndex === pendingAddTargetZ);
@@ -191,11 +208,13 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
   }, [elementsById, floorRows, getElementValidation]);
 
   /**
-   * Commit a typed base or height to the edited floor. A number is the floor's own; an emptied
-   * field goes back to the derived value (the placeholder).
+   * Commit a typed base, ceiling height or floor zone to the edited floor. A number is the floor's
+   * own; an emptied field goes back to the derived value (the placeholder). A typed height is the
+   * ceiling height; the walls under a storey or a room in the roof take the floor zone on top of it
+   * (`updateFloor`), and a new floor zone keeps it.
    */
   const commitFloorValue = useCallback(
-    (rowFloor: Floor, field: 'base' | 'height') => {
+    (rowFloor: Floor, field: 'base' | 'height' | 'zone') => {
       const key = `${field}:${rowFloor.id}`;
       const draft = drafts[key];
       setDrafts((prev) => {
@@ -207,22 +226,26 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
       const existing = sortedFloors.find((floor) => floor.zIndex === rowFloor.zIndex);
       if (draft.trim() === '') {
         if (!existing) return;
-        onUpdateFloor?.(existing.id, field === 'base' ? { baseHeightUserOverride: false } : { heightUserOverride: false });
+        if (field === 'base') onUpdateFloor?.(existing.id, { baseHeightUserOverride: false });
+        else if (field === 'height') onUpdateFloor?.(existing.id, { heightUserOverride: false });
+        else if (existing.floorZone !== undefined) onUpdateFloor?.(existing.id, { floorZone: undefined });
         return;
       }
       const parsed = Number.parseFloat(draft);
-      if (!Number.isFinite(parsed) || (field === 'height' && parsed <= 0)) return;
-      const rounded = Math.round(parsed * 100) / 100;
+      if (!Number.isFinite(parsed) || (field === 'height' && parsed <= 0) || (field === 'zone' && parsed < 0)) return;
+      const rounded = roundMetres(parsed);
       const targetFloorId = existing?.id ?? onEnsureFloorForZ?.(rowFloor.zIndex);
       if (!targetFloorId) {
-        setToastMessage(`${field === 'base' ? 'Base' : 'Height'} cannot be saved until this floor exists`);
+        setToastMessage(`${field === 'base' ? 'Base' : field === 'height' ? 'Ceiling height' : 'Floor zone'} cannot be saved until this floor exists`);
         return;
       }
       onUpdateFloor?.(
         targetFloorId,
         field === 'base'
           ? { baseHeight: rounded, baseHeightUserOverride: true }
-          : { height: rounded, heightUserOverride: true },
+          : field === 'height'
+            ? { height: rounded, heightUserOverride: true }
+            : { floorZone: rounded },
       );
     },
     [drafts, sortedFloors, onEnsureFloorForZ, onUpdateFloor],
@@ -332,7 +355,7 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
       style={{
         left: position.x,
         bottom: position.bottom,
-        width: Math.max(position.width, 440),
+        width: Math.max(position.width, 600),
       }}
     >
       <div className="floor-picker-list" role="listbox" aria-label="Floors">
@@ -344,23 +367,34 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
             const baseTyped = row.floor.baseHeightUserOverride === true && Number.isFinite(row.floor.baseHeight)
               ? formatMetres(row.floor.baseHeight!)
               : row.floor.zIndex === 0 && baseElevation === 0 ? '0' : '';
-            const storeyHeight = getStoreyHeight(row.floor.zIndex, floors, allElements);
+            // The floor zone lies only under a storey or a room in the roof: a roof is not a floor.
+            const ceiling = storeyCeilingHeight(row.floor.zIndex, zoneFloors, allElements);
+            const realFloor = isPlaceholderFloor ? undefined : row.floor;
+            const hasZone = storeyUnderFloorAbove(row.floor.zIndex, allElements);
+            // Undefined until the host has the converter's rules: the fields show none.
+            const zone = hasZone ? storeyFloorZone(row.floor.zIndex, zoneFloors) : 0;
             const heightTyped = row.floor.heightUserOverride === true && row.floor.height > 0 ? formatMetres(row.floor.height) : '';
+            const zoneTyped = !existingBuilding && typeof realFloor?.floorZone === 'number' ? formatMetres(realFloor.floorZone) : '';
             const hasFloorStackWarning = floorStackWarningsByFloorId.has(row.floor.id);
-            const metric = (field: 'base' | 'height', typed: string, derived: number | null) => {
-              const name = field === 'base' ? 'Base' : 'Height';
+            const METRIC = {
+              base: { name: 'Base', aria: 'Base height', title: 'Base' },
+              height: { name: 'Ceiling height', aria: 'Ceiling height', title: 'Ceiling height (floor to ceiling)' },
+              zone: { name: 'Floor zone', aria: 'Floor zone', title: 'Floor zone (ceiling to the floor above)' },
+            } as const;
+            const metric = (field: 'base' | 'height' | 'zone', typed: string, derived: number | null) => {
+              const { name, aria, title } = METRIC[field];
               const key = `${field}:${row.floor.id}`;
               return (
                 <label
                   className="floor-picker-height-shell"
-                  title={`${name} of ${floorLabel(row.floor.zIndex)}, in metres${field === 'height' && storeyHeight <= 0 ? ' (default until typed or drawn)' : ''}`}
+                  title={`${title} of ${floorLabel(row.floor.zIndex)}, in metres${field === 'height' && ceiling === 0 ? ' (default until typed or drawn)' : ''}`}
                   onClick={(event) => event.stopPropagation()}
                 >
                   <span className="floor-picker-metric-label">{name}</span>
                   <DraftSafeNumberInput
                     step="0.05"
                     className="floor-picker-height-input"
-                    aria-label={`${field === 'base' ? 'Base height' : 'Storey height'} for ${floorLabel(row.floor.zIndex)} in metres`}
+                    aria-label={`${aria} for ${floorLabel(row.floor.zIndex)} in metres`}
                     value={drafts[key] ?? typed}
                     placeholder={derived === null || (field === 'height' && derived <= 0) ? '—' : formatMetres(derived)}
                     onChange={(event) => setDrafts((prev) => ({ ...prev, [key]: event.target.value }))}
@@ -376,6 +410,18 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
                 </label>
               );
             };
+            // HEM:EPC fixes an existing building's floor zone: it reads as text.
+            const fixedZone = (
+              <span
+                className="floor-picker-height-shell floor-picker-height-shell-fixed"
+                title={`Floor zone of ${floorLabel(row.floor.zIndex)}: HEM:EPC fixes it for an existing building`}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <span className="floor-picker-metric-label">Floor zone</span>
+                <output className="floor-picker-metric-value" aria-label={`Floor zone for ${floorLabel(row.floor.zIndex)} in metres`}>{zone === undefined ? '—' : formatMetres(zone)}</output>
+                <span className="floor-picker-height-unit">m</span>
+              </span>
+            );
 
             return (
               <div key={row.floor.id} className="floor-picker-row-shell">
@@ -408,8 +454,9 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
                 {onUpdateFloor ? (
                   <>
                     {metric('base', baseTyped, baseElevation)}
-                    {/* Before anything gives one, a storey's height is the default its first walls take. */}
-                    {metric('height', heightTyped, storeyHeight > 0 ? storeyHeight : DEFAULT_WALL_HEIGHT)}
+                    {/* Before anything gives one, a storey's ceiling height is the default its first walls take. */}
+                    {metric('height', heightTyped, ceiling === undefined ? null : ceiling > 0 ? ceiling : DEFAULT_CEILING_HEIGHT)}
+                    {!hasZone ? null : existingBuilding ? fixedZone : metric('zone', zoneTyped, zone ?? null)}
                   </>
                 ) : null}
                 {!isPlaceholderFloor && <button
@@ -448,7 +495,8 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
             Add F
             <DraftSafeNumberInput
               ref={addInputRef}
-              inputMode="numeric"
+              integer
+              onUnreadableChange={setAddUnreadable}
               className="floor-picker-input"
               value={newFloorZInput}
               onChange={(event) => setNewFloorZInput(event.target.value)}
@@ -465,13 +513,13 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
             />
           </label>
           <span className="floor-picker-add-preview floor-picker-add-preview-existing">
-            {pendingAddExists ? `${pendingAddLabel} exists` : null}
+            {pendingAddExists && !addUnreadable ? `${pendingAddLabel} exists` : null}
           </span>
           <button
             type="button"
             className="btn btn-secondary btn-sm floor-picker-add-button"
             onClick={() => handleAddFloor(false)}
-            disabled={addDisabled}
+            disabled={addDisabled || addUnreadable}
             title={addDisabled ? 'Add floor is unavailable in 3D view' : `Add ${pendingAddLabel}, empty`}
           >
             Empty
@@ -481,7 +529,7 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
               type="button"
               className="btn btn-primary btn-sm floor-picker-add-button"
               onClick={() => handleAddFloor(true)}
-              disabled={addDisabled}
+              disabled={addDisabled || addUnreadable}
               title={addDisabled ? 'Add floor is unavailable in 3D view' : `Add ${pendingAddLabel} as a copy of ${fhsFloorCodeForCanvasFloor(copySourceZ)}`}
             >
               {`Copy of ${fhsFloorCodeForCanvasFloor(copySourceZ)}`}

@@ -10,6 +10,7 @@ import {
   getPartyWallCavityFields,
   readPartyWallFabricValue,
   partyWallFabricPatch,
+  partyWallTakesLining,
   adjustConstructionResistanceForHeatedAdjacentElement,
   applyHeatedAdjacentHalfToArealJPerM2K,
   buildAssemblyMaterialPickerSections,
@@ -253,4 +254,13 @@ it('filters party-wall cavity choices and resistance using the selected schema',
   };
   expect(getPartyWallCavityFields(port, 'fhs')).toEqual({ options: [{ value: 'solid', label: 'Solid' }, { value: 'defined_resistance', label: 'Defined resistance' }], supportsResistance: true });
   expect(getPartyWallCavityFields({ ...port, getElementSubschema: () => ({ properties: { party_wall_cavity_type: { enum: ['solid'] }, thermal_resistance_cavity: false } }) }, 'fhs')).toEqual({ options: [{ value: 'solid', label: 'Solid' }], supportsResistance: false });
+});
+
+describe('partyWallTakesLining', () => {
+  it('takes a lining only on an unfilled or filled unsealed cavity, or on an existing building\'s blank cavity', () => {
+    for (const cavity of ['unfilled_unsealed', 'unfilled_sealed', 'filled_unsealed']) expect(partyWallTakesLining(cavity, false)).toBe(true);
+    for (const cavity of ['solid', 'filled_sealed', 'defined_resistance']) expect(partyWallTakesLining(cavity, true)).toBe(false);
+    expect(partyWallTakesLining(undefined, true)).toBe(true);
+    expect(partyWallTakesLining('', false)).toBe(false);
+  });
 });

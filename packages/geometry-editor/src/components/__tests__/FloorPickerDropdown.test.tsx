@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Element } from '../../geometry/types';
 import type { ValidationResult } from '../../geometry/validation/types';
 import { FloorPickerDropdown } from '../canvas/FloorPickerDropdown';
+import { fakeFabricPresetRules, registerFakeFabricPresets } from '../../lib/__tests__/fakeFabricPresets';
+import { setFabricPresetRules } from '../../lib/fabricPreset';
+
+registerFakeFabricPresets();
 
 describe('FloorPickerDropdown', () => {
   // Two floors with 2.4 m vertical walls. Storey heights are derived from those walls.
@@ -39,6 +43,22 @@ describe('FloorPickerDropdown', () => {
       pitch: 90,
       floorId: 'floor-1',
       coordinates: [{ x: 0, y: 0, z: 1 }, { x: 2, y: 0, z: 1 }],
+      zoneId: 'zone-1',
+      parent_element: null,
+    },
+    // F2's other walls: with the first, they close its outline, so F2 is a storey over F1's wall.
+    ...Object.fromEntries(([['wall1e', [2, 0], [2, 2]], ['wall1n', [2, 2], [0, 2]], ['wall1w', [0, 2], [0, 0]]] as const).map(([id, a, b]) => [id, {
+      id, name: `First wall ${id.slice(-1)}`, type: 'BuildingElementOpaque', width: 2, height: 2.4, area: 4.8, pitch: 90, floorId: 'floor-1',
+      coordinates: [{ x: a[0], y: a[1], z: 1 }, { x: b[0], y: b[1], z: 1 }], zoneId: 'zone-1', parent_element: null,
+    }])),
+    // F2's floor, drawn over the ground-floor wall: F1's walls run to it.
+    floor1: {
+      id: 'floor1',
+      name: 'First floor',
+      type: 'BuildingElementAdjacentConditionedSpace',
+      pitch: 180,
+      floorId: 'floor-1',
+      coordinates: [{ x: 0, y: 0, z: 1 }, { x: 2, y: 0, z: 1 }, { x: 2, y: 2, z: 1 }, { x: 0, y: 2, z: 1 }],
       zoneId: 'zone-1',
       parent_element: null,
     },
@@ -111,7 +131,29 @@ describe('FloorPickerDropdown', () => {
     expect(onAddFloor).toHaveBeenCalledWith(-1);
   });
 
-  it('shows each floor\'s derived base and height as placeholders, ground\'s base as 0', () => {
+  it('adds nothing while the floor number is not a whole number, and adds once it is', () => {
+    const onAddFloor = vi.fn();
+    render(
+      <FloorPickerDropdown currentFloorZ={0} floors={floors} elementsById={elementsById}
+        onSelectFloor={vi.fn()} onAddFloor={onAddFloor} onDeleteFloor={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByTitle('Current floor'));
+    const addInput = screen.getByLabelText('FHS floor number to add');
+    const empty = screen.getByRole('button', { name: 'Empty' });
+    fireEvent.focus(addInput);
+    fireEvent.change(addInput, { target: { value: '3' } });
+    fireEvent.change(addInput, { target: { value: '3.' } });
+    expect(empty).toBeDisabled();
+    fireEvent.keyDown(addInput, { key: 'Enter' });
+    expect(onAddFloor).not.toHaveBeenCalled();
+    fireEvent.change(addInput, { target: { value: '3' } });
+    expect(empty).toBeEnabled();
+    fireEvent.click(empty);
+    expect(onAddFloor).toHaveBeenCalledWith(2);
+  });
+
+  // A saved model's 2.4 m walls on two storeys: F1 runs to the floor above, F2 to its ceiling.
+  it('shows each floor\'s base and ceiling height, and a floor zone only under a storey', () => {
     render(
       <FloorPickerDropdown
         currentFloorZ={0}
@@ -132,12 +174,17 @@ describe('FloorPickerDropdown', () => {
     expect(groundInput).toHaveValue('0');
     expect(upperInput).toHaveValue('');
     expect(upperInput).toHaveAttribute('placeholder', '2.4');
-    const groundHeight = screen.getByLabelText('Storey height for F1: Ground in metres');
-    expect(groundHeight).toHaveValue('');
-    expect(groundHeight).toHaveAttribute('placeholder', '2.4');
+    // The walls are unchanged: F1's ceiling is its 2.4 m walls less the 0.25 m floor zone.
+    const groundCeiling = screen.getByLabelText('Ceiling height for F1: Ground in metres');
+    expect(groundCeiling).toHaveValue('');
+    expect(groundCeiling).toHaveAttribute('placeholder', '2.15');
+    expect(screen.getByLabelText('Floor zone for F1: Ground in metres')).toHaveAttribute('placeholder', '0.25');
+    // The top storey runs to its ceiling: no floor zone.
+    expect(screen.getByLabelText('Ceiling height for F2 in metres')).toHaveAttribute('placeholder', '2.4');
+    expect(screen.queryByLabelText('Floor zone for F2 in metres')).not.toBeInTheDocument();
   });
 
-  it('types a storey height, and an emptied height goes back to the walls', () => {
+  it('types a ceiling height, under a storey or not; an emptied one goes back to the walls', () => {
     const onUpdateFloor = vi.fn();
     const typedFloors = [{ ...floors[0]!, height: 2.5, heightUserOverride: true }, floors[1]!];
     render(
@@ -152,15 +199,106 @@ describe('FloorPickerDropdown', () => {
       />,
     );
     fireEvent.click(screen.getByTitle('Current floor'));
-    const ground = screen.getByLabelText('Storey height for F1: Ground in metres');
+    const ground = screen.getByLabelText('Ceiling height for F1: Ground in metres');
     expect(ground).toHaveValue('2.5');
     fireEvent.change(ground, { target: { value: '' } });
     fireEvent.blur(ground);
     expect(onUpdateFloor).toHaveBeenLastCalledWith('floor-0', { heightUserOverride: false });
-    const upper = screen.getByLabelText('Storey height for F2 in metres');
-    fireEvent.change(upper, { target: { value: '2.65' } });
+    // A DESNZ archetype's 2.0 m ceiling: the store gives the walls under a storey the floor zone on top.
+    fireEvent.change(ground, { target: { value: '2' } });
+    fireEvent.blur(ground);
+    expect(onUpdateFloor).toHaveBeenLastCalledWith('floor-0', { height: 2, heightUserOverride: true });
+    const upper = screen.getByLabelText('Ceiling height for F2 in metres');
+    fireEvent.change(upper, { target: { value: '2' } });
     fireEvent.blur(upper);
-    expect(onUpdateFloor).toHaveBeenLastCalledWith('floor-1', { height: 2.65, heightUserOverride: true });
+    expect(onUpdateFloor).toHaveBeenLastCalledWith('floor-1', { height: 2, heightUserOverride: true });
+  });
+
+  it('types a floor zone that keeps the ceiling height, and an emptied one goes back to the default', () => {
+    const onUpdateFloor = vi.fn();
+    const zoned = [{ ...floors[0]!, floorZone: 0.35 }, floors[1]!];
+    render(
+      <FloorPickerDropdown
+        currentFloorZ={0}
+        floors={floors}
+        elementsById={elementsById}
+        onSelectFloor={vi.fn()}
+        onAddFloor={vi.fn()}
+        onDeleteFloor={vi.fn()}
+        onUpdateFloor={onUpdateFloor}
+      />,
+    );
+    fireEvent.click(screen.getByTitle('Current floor'));
+    const zone = screen.getByLabelText('Floor zone for F1: Ground in metres');
+    fireEvent.change(zone, { target: { value: '0.35' } });
+    fireEvent.blur(zone);
+    // The store keeps the 2.15 m ceiling: the walls under the floor take the new zone.
+    expect(onUpdateFloor).toHaveBeenLastCalledWith('floor-0', { floorZone: 0.35 });
+    cleanup();
+    const zonedWalls = { ...elementsById, wall0: { ...elementsById.wall0, height: 2.5 } };
+    render(
+      <FloorPickerDropdown
+        currentFloorZ={0}
+        floors={zoned}
+        elementsById={zonedWalls}
+        onSelectFloor={vi.fn()}
+        onAddFloor={vi.fn()}
+        onDeleteFloor={vi.fn()}
+        onUpdateFloor={onUpdateFloor}
+      />,
+    );
+    fireEvent.click(screen.getByTitle('Current floor'));
+    expect(screen.getByLabelText('Ceiling height for F1: Ground in metres')).toHaveAttribute('placeholder', '2.15');
+    const typed = screen.getByLabelText('Floor zone for F1: Ground in metres');
+    expect(typed).toHaveValue('0.35');
+    fireEvent.change(typed, { target: { value: '' } });
+    fireEvent.blur(typed);
+    expect(onUpdateFloor).toHaveBeenLastCalledWith('floor-0', { floorZone: undefined });
+  });
+
+  it('shows an existing building\'s floor zone as fixed', () => {
+    render(
+        <FloorPickerDropdown
+          existingBuilding
+          currentFloorZ={0}
+          floors={[{ ...floors[0]!, floorZone: 0.35 }, floors[1]!]}
+          elementsById={elementsById}
+          onSelectFloor={vi.fn()}
+          onAddFloor={vi.fn()}
+          onDeleteFloor={vi.fn()}
+          onUpdateFloor={vi.fn()}
+        />,
+    );
+    fireEvent.click(screen.getByTitle('Current floor'));
+    // HEM:EPC takes the converter's floor zone; a typed one is not read.
+    expect(screen.getByRole('status', { name: 'Floor zone for F1: Ground in metres' })).toHaveTextContent('0.25');
+    expect(screen.getByLabelText('Ceiling height for F1: Ground in metres')).toHaveAttribute('placeholder', '2.15');
+  });
+
+  it('shows no floor zone under a roof, and no number before the floor zone is known', () => {
+    // A bungalow: the ground wall, and a roof on level 1 in place of F2.
+    const roofed = { wall0: elementsById.wall0, floor1: { ...elementsById.floor1, name: 'Roof', type: 'BuildingElementOpaque', pitch: 35 } };
+    render(
+      <FloorPickerDropdown currentFloorZ={0} floors={floors} elementsById={roofed} onSelectFloor={vi.fn()}
+        onAddFloor={vi.fn()} onDeleteFloor={vi.fn()} onUpdateFloor={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByTitle('Current floor'));
+    // A roof on level 1 is not a floor: F1's walls run to its ceiling.
+    expect(screen.getByLabelText('Ceiling height for F1: Ground in metres')).toHaveAttribute('placeholder', '2.4');
+    expect(screen.queryByLabelText('Floor zone for F1: Ground in metres')).not.toBeInTheDocument();
+    cleanup();
+    setFabricPresetRules(null);
+    try {
+      render(
+        <FloorPickerDropdown currentFloorZ={0} floors={floors} elementsById={elementsById} onSelectFloor={vi.fn()}
+          onAddFloor={vi.fn()} onDeleteFloor={vi.fn()} onUpdateFloor={vi.fn()} />,
+      );
+      fireEvent.click(screen.getByTitle('Current floor'));
+      expect(screen.getByLabelText('Floor zone for F1: Ground in metres')).not.toHaveAttribute('placeholder', '0.25');
+      expect(screen.getByLabelText('Ceiling height for F1: Ground in metres')).not.toHaveAttribute('placeholder', '2.15');
+    } finally {
+      setFabricPresetRules(fakeFabricPresetRules);
+    }
   });
 
   it('offers "Copy of F2" for the storey above, and only Empty under a roof', () => {
@@ -418,7 +556,7 @@ describe('FloorPickerDropdown', () => {
 
     fireEvent.click(screen.getByTitle('Current floor'));
     fireEvent.click(screen.getByLabelText('Delete F2'));
-    expect(screen.getByText(/This will also delete 2 elements on this floor/)).toBeTruthy();
+    expect(screen.getByText(/This will also delete 6 elements on this floor/)).toBeTruthy();
     expect(screen.getByText('Ground window')).toBeTruthy();
   });
 });

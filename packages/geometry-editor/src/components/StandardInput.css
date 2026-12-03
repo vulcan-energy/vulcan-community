@@ -146,3 +146,24 @@
     box-shadow: 0 0 0 2px var(--accent-primary);
   }
 }
+
+/*
+ * A plain number input holding text that is not a number (DraftSafeNumberInput): outlined in the error colour
+ * (UI_Conventions §5). `!important` beats the inline border its callers set. StandardInput has its own error style.
+ */
+input[aria-invalid='true']:not(.standard-input) {
+  border-color: var(--validation-error) !important;
+}
+
+/* The message of a compact number input with no room under it: read out, not shown. */
+.number-input-message-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

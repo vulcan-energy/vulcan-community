@@ -12,7 +12,6 @@ import polygonClipping, { type Polygon } from 'polygon-clipping';
 import type { Element, ElementDraft } from '../geometry/types';
 import { roundToTwoDecimals, isVerticalPitch, pitchFacing } from '../geometry/constants';
 import { clean, clip, fitRoof, roofPlaneOf, roofProfileAlong, roofWindowInPlane, type P3, type RoofEdgeType, type RoofFit, type RoofFitFace } from './fitRoof';
-import { extractInteriorFaces } from './spaceInference/polygonizeInteriorFaces';
 import { isInferenceWallElement } from './spaceInference/types';
 import { normalizeStoreyIndex } from './elementCanvasFloor';
 import { orientation360SlopedFromFirstEdge } from './openingSegmentOutward';
@@ -20,7 +19,7 @@ import { deriveSlopedElementDimensions } from './slopedElementDimensions';
 import { SLOPE_PITCH_AXIS_EXTRA_JSON_KEY } from './slopePitchAxis';
 import { isPointInPolygon2D } from './pointInPolygon';
 import { pointInsidePolygon } from './roofPartSpace';
-import { calculateDerivedWindowMidHeight } from './zoneDerivation';
+import { calculateDerivedWindowMidHeight, wallOutlineRings } from './zoneDerivation';
 import { windowOpeningFreeHeight, windowOpeningPart, type WindowOpeningSource } from './windowOpenings';
 import {
   authoredFields,
@@ -33,7 +32,6 @@ import {
   formatRoofRole,
   getHemieBundle,
   getHemieBundleMembers,
-  getHostSplit,
   hemieBundleHost,
   hemieBundleParameters,
   isRectangularFootprint,
@@ -169,20 +167,8 @@ const isWall = (e: Element) => isInferenceWallElement(e) && e.coordinates?.lengt
 
 /** The outline rings of a storey: its walls' rooms, joined. A wall split for a part counts as its whole line. */
 function storeyRings(elements: Element[], z: number): P[][] {
-  const split = new Set<string>();
-  const segments = elements.flatMap((e) => {
-    if (!isWall(e) || level(e) !== z || normalizeStoreyIndex(e.coordinates[1].z) !== z) return [];
-    const tag = getHostSplit(e);
-    if (tag && split.has(tag.bundle_id)) return [];
-    if (tag) split.add(tag.bundle_id);
-    const [a, b] = tag ? tag.line : e.coordinates;
-    return [{ a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y }, wallZIndex: z }];
-  });
-  const faces = extractInteriorFaces(segments, 0.5, { keepWallCoordinates: true });
-  if (!faces.length) return [];
-  const polys = faces.map((f) => [f.exteriorRing.map((p) => [p.x, p.y])] as Polygon);
-  const joined = polygonClipping.union(polys[0], ...polys.slice(1));
-  return joined.map((poly) => poly[0].slice(0, -1).map(([x, y]) => ({ x, y })));
+  const walls = elements.filter((e) => isWall(e) && level(e) === z && normalizeStoreyIndex(e.coordinates[1].z) === z);
+  return wallOutlineRings(walls, z).map((ring) => ring.map(([x, y]) => ({ x, y })));
 }
 
 /** Short jogs merged into the edge beside them; points within 2 cm of a straight line dropped. */
@@ -265,7 +251,11 @@ export function storeyOutline(elements: Element[], z: number, at: P): StoreyOutl
     const fixed: OutlineEdge['fixed'] = wallAlong(a, b, upper) ? 'abuts' : wall?.type === 'BuildingElementPartyWall' ? 'party' : null;
     return { a, b, wall: wall?.name ?? '', fixed };
   });
-  const named = new Set(edges.map((e) => e.wall));
+  // The eaves sit on the part's own walls: a wall it abuts (the house wall a wing meets) runs on
+  // up to the storey above. Where every edge abuts (a part walled in on all sides), there are no
+  // walls of its own, so the abutting walls set them.
+  const own = edges.filter((e) => e.fixed !== 'abuts');
+  const named = new Set((own.length ? own : edges).map((e) => e.wall));
   const tops = walls.flatMap((w) => (named.has(w.name) ? [((w as { base_height?: number }).base_height ?? 0) + ((w as { height?: number }).height ?? 0)] : []));
   return { edges, eaves: roundToTwoDecimals(Math.max(0, ...tops)) };
 }

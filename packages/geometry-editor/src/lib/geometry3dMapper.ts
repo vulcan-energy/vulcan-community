@@ -33,7 +33,7 @@ import {
   readUnheatedBasementWallHeightAboveGroundM,
 } from './basementGeometry';
 import { isOrientationPitchAxis, slopedPolygonPlaneBasis } from './slopePitchAxis';
-import { calculateDerivedBaseHeight, withEffectiveStoreyHeights } from './zoneDerivation';
+import { calculateDerivedBaseHeight, storeyFloorZone, storeyUnderFloorAbove, withEffectiveStoreyHeights } from './zoneDerivation';
 import { getMechanicalVentilationDuctworkRoleStyle } from './mvhrRoles';
 import { readRootCssVar } from './cssVars';
 import type {
@@ -48,7 +48,7 @@ import type {
 } from './geometry3dPrimitivesTypes';
 import { classifyWindowOpenings, type WindowOpeningSource } from './windowOpenings';
 
-import { pitchFacing } from '../geometry/constants';
+import { DEFAULT_CEILING_HEIGHT, pitchFacing } from '../geometry/constants';
 export type {
   Geometry3DPrimitive,
   PlanarFacePrimitive,
@@ -69,7 +69,6 @@ interface BuildGeometry3DPrimitivesOptions {
   globalOrientationOffset?: number;
 }
 
-const WALL_DEFAULT_HEIGHT_M = 2.4;
 const WINDOW_DEFAULT_HEIGHT_M = 1.2;
 /** Opaque wall segments — thin in 3D preview so openings (and TB cylinders) read clearly without CSG */
 const WALL_DEFAULT_THICKNESS_M = 0.05;
@@ -278,7 +277,7 @@ function getElementHeight(element: Element): number {
   if (isFiniteNumber(typedHeight) && typedHeight > 0) return typedHeight;
   if (element.type === 'BuildingElementTransparent') return WINDOW_DEFAULT_HEIGHT_M;
   if (element.type === 'BuildingElementGround') return GROUND_DEFAULT_THICKNESS_M;
-  return WALL_DEFAULT_HEIGHT_M;
+  return DEFAULT_CEILING_HEIGHT;
 }
 
 function isWallLikeElementType(element: Element): boolean {
@@ -707,6 +706,7 @@ function mapPolygonElementToPrism(
   floors: StackFloor[],
   floorZLookup: FloorZLookup,
   globalOrientationOffset: number | undefined,
+  allElements: Element[],
   currentFloorZ?: number,
 ): PolygonPrismPrimitive | PolygonSlopedPrimitive | null {
   if (!element.coordinates || element.coordinates.length < 3) return null;
@@ -722,8 +722,15 @@ function mapPolygonElementToPrism(
   if (sloped) return sloped;
 
   let heightM = getElementHeight(element);
+  let baseElevationM = getPolygonBaseElevationFor3D(element, floorElevations, floors, planarByZ, floorZLookup);
+  const zone = planarByZ ? floorZoneUnder(element, floors, floorZLookup, allElements) : undefined;
   if (element.type === 'BuildingElementGround') {
     heightM = GROUND_DEFAULT_THICKNESS_M;
+  } else if (zone !== undefined) {
+    // A floor between storeys is the floor zone thick: its top is the floor, its bottom the
+    // ceiling of the storey below, so the room below stands at its ceiling height.
+    heightM = zone;
+    baseElevationM -= zone;
   } else if (planarByZ && isPlanarPolygonElementType(element)) {
     // Roof/floor-like polygons should render as slabs, not tall volumetric blocks.
     heightM = PLANAR_ELEMENT_THICKNESS_M;
@@ -732,8 +739,6 @@ function mapPolygonElementToPrism(
 
   const color = getColorForElement3D(element);
   const opening = isOpeningElement(element);
-
-  const baseElevationM = getPolygonBaseElevationFor3D(element, floorElevations, floors, planarByZ, floorZLookup);
 
   return {
     kind: 'polygon-prism',
@@ -749,6 +754,22 @@ function mapPolygonElementToPrism(
     usesFallbackHeight: !opening && usesFallbackWallHeight(element),
     windowVentilation: pickWindowVentilation3D(element),
   };
+}
+
+/**
+ * The floor zone a floor between storeys stands in: a floor (pitch 180) to heated or unheated
+ * space over a storey that has a storey or a room in the roof over it (`storeyUnderFloorAbove`).
+ * Undefined for any other element (a ground floor, a roof, an exposed floor, a floor with no
+ * storey below it) and until the host has the converter's rules. `floors` are
+ * `floorsWithEffectiveZones`.
+ */
+function floorZoneUnder(element: Element, floors: readonly Floor[], floorZLookup: FloorZLookup, elements: Element[]): number | undefined {
+  if (element.type !== 'BuildingElementAdjacentConditionedSpace' && element.type !== 'BuildingElementAdjacentUnconditionedSpace_Simple') return undefined;
+  if ((element as { pitch?: unknown }).pitch !== 180) return undefined;
+  const below = getElementFloorZ(element, floorZLookup) - 1;
+  if (!floors.some((floor) => floor.zIndex === below) || !storeyUnderFloorAbove(below, elements)) return undefined;
+  const zone = storeyFloorZone(below, floors);
+  return zone !== undefined && zone > 0 ? zone : undefined;
 }
 
 function isPlanarPolygonElementType(element: Element): boolean {
@@ -1098,7 +1119,7 @@ function mapElementTo3DPrimitives(
       return p ? [p] : [];
     }
     if (coordsLength >= 3) {
-      const p = mapPolygonElementToPrism(element, floorElevations, floors, floorZLookup, globalOrientationOffset, currentFloorZ);
+      const p = mapPolygonElementToPrism(element, floorElevations, floors, floorZLookup, globalOrientationOffset, allElements, currentFloorZ);
       if (!p) return [];
       if (t === 'BuildingElementGround') {
         return [
@@ -1136,7 +1157,7 @@ function mapElementTo3DPrimitives(
       return p ? [p] : [];
     }
     if (coordsLength >= 3) {
-      const p = mapPolygonElementToPrism(element, floorElevations, floors, floorZLookup, globalOrientationOffset, currentFloorZ);
+      const p = mapPolygonElementToPrism(element, floorElevations, floors, floorZLookup, globalOrientationOffset, allElements, currentFloorZ);
       return p ? [p] : [];
     }
     return [];

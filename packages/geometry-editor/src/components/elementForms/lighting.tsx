@@ -18,8 +18,7 @@ import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
 import { CompactSegmentedControl } from '../WindowDetailControls';
 import {
-  decimalInputProps,
-  integerInputProps,
+  numericInputProps,
   readExtraJsonRecord,
   useDecimalInput,
   useIntegerInput,
@@ -333,7 +332,7 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
         {renderFieldLabel(fieldLabel('count'), elementType, 'count')}
         <div className="element-input" ref={registerBaseFieldRefs('count')}>
           <StandardInput
-            {...integerInputProps(countInput)}
+            {...numericInputProps(countInput)}
             unit={fieldUnit('count')}
             step="1"
             min="1"
@@ -390,7 +389,7 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
             {renderFieldLabel('Efficacy (lm/W):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('efficacy')}>
               <StandardInput
-                {...decimalInputProps(efficacyInput)}
+                {...numericInputProps(efficacyInput)}
                 unit={fieldUnit('efficacy')}
                 step="0.01"
                 min="0"
@@ -402,7 +401,7 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
             {renderFieldLabel('Power (W):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('power')}>
               <StandardInput
-                {...decimalInputProps(powerInput)}
+                {...numericInputProps(powerInput)}
                 unit={fieldUnit('power')}
                 step="0.1"
                 min="0"

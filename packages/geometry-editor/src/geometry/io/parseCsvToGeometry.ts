@@ -69,13 +69,23 @@ import { WALL_DRAWN_HEIGHT_EXTRA_JSON_KEY, WALL_EXPORTED_HEIGHT_EXTRA_JSON_KEY }
 
 export const VULCAN_CSV_VERSION_METADATA_KEY = 'VulcanCsvVersion';
 export const LEGACY_VULCAN_CSV_VERSION = 1;
-export const CURRENT_VULCAN_CSV_VERSION = 5;
+export const CURRENT_VULCAN_CSV_VERSION = 6;
+/** A file of this version was saved after HEM:EPC took the wall height as the ceiling height under a
+ * roof (the floor zone sits only between storeys). The converter reads every version that way;
+ * opening an older existing-building file says so (`ceilingUnderRoofOnOpen`). */
+export const CEILING_UNDER_ROOF_CSV_VERSION = 6;
 /** From this version a file states its design facts; an older one ran with the defaults template's
  * (the open write-ins: templateFabricOnOpen, templateRowsOnOpen). */
 export const STATED_DESIGN_FACTS_CSV_VERSION = 5;
 /** Metadata row (TRUE) of an older file the editor opened and saved: open wrote in the values it ran
  * with, so a blank design fact is now asked, never filled again (a wall drawn since, a value cleared). */
 export const DESIGN_FACTS_STATED_METADATA_KEY = 'DesignFactsStated';
+/**
+ * An older-version file this editor wrote after it took a typed storey height as the ceiling
+ * height (`typedCeilingHeightsOnOpen`): its `FloorHeightOverride` rows are ceiling heights.
+ * Version 6 on, every file's are.
+ */
+export const TYPED_HEIGHT_IS_CEILING_METADATA_KEY = 'TypedHeightIsCeiling';
 
 type WindowPart = { mid_height_air_flow_path?: unknown } & Record<string, unknown>;
 
@@ -260,12 +270,17 @@ function parseAirPermeabilityTestPressure(
  */
 export type FloorHeightOverrideRow = Readonly<{ zIndex: number; height: number }>;
 export type FloorBaseHeightOverrideRow = Readonly<{ zIndex: number; baseHeight: number }>;
+/** The Metadata row of a floor zone typed in the floor picker (`Floor.floorZone`): `FloorZone,<zIndex>,<m>`. */
+export const FLOOR_ZONE_METADATA_KEY = 'FloorZone';
+export type FloorZoneRow = Readonly<{ zIndex: number; floorZone: number }>;
 
 export type ParsedCsvMetadata = {
   globalOrientationOffset: number;
   vulcanCsvVersion: number;
   /** The file states its design facts: version 5 on, or an older file the editor opened (DESIGN_FACTS_STATED_METADATA_KEY). */
   designFactsStated: boolean;
+  /** The file's typed storey heights are ceiling heights: version 6 on, or an older file the editor wrote (TYPED_HEIGHT_IS_CEILING_METADATA_KEY). */
+  typedHeightIsCeiling: boolean;
   targetBundleId?: string;
   /** Opaque shared-model identity (a uuid), stamped by the host on first save. */
   modelId?: string;
@@ -290,6 +305,7 @@ export type ParsedCsvMetadata = {
   /** Editor-only Metadata values the editor cannot read: dropped, one open-notice line each (openNoticeLeftOut). */
   droppedValues: readonly string[];
   floorBaseHeightOverrides: readonly FloorBaseHeightOverrideRow[];
+  floorZones: readonly FloorZoneRow[];
   complianceSettings: ComplianceSettings;
   creationDefaultAssemblyIds?: Partial<Record<'wall' | 'roof' | 'ground_floor', string>>;
   /** The Fabric tab's preset, as saved JSON (Metadata row FabricPreset). */
@@ -450,6 +466,7 @@ export const parseCsvToGeometry = (
   const droppedValues: string[] = [];
   let detectedVulcanCsvVersion: string | undefined;
   let detectedDesignFactsStated = false;
+  let detectedTypedHeightIsCeiling = false;
   let detectedDefaultsPath: string | undefined;
   const targetBundleId = csvMetadataValue(csvContent, 'TargetBundleId') || undefined;
   let detectedModelId: string | undefined;
@@ -463,6 +480,7 @@ export const parseCsvToGeometry = (
   const detectedGuideOverlaySourceByFloor: GuideOverlaySourceByFloor = {};
   const detectedFloorHeightOverrides: FloorHeightOverrideRow[] = [];
   const detectedFloorBaseHeightOverrides: FloorBaseHeightOverrideRow[] = [];
+  const detectedFloorZones: FloorZoneRow[] = [];
   const detectedZoneOverrideMarkers: Record<string, Record<string, unknown>> = {};
   const zoneOverrideDescriptorsByKey = new Map<string, OverrideDescriptor>(
     OVERRIDE_PROVENANCE_REGISTRY.zone.map((descriptor) => [descriptor.key, descriptor]),
@@ -563,6 +581,10 @@ export const parseCsvToGeometry = (
     }
     if (hostMetadataKey === DESIGN_FACTS_STATED_METADATA_KEY) {
       detectedDesignFactsStated = /^true$/i.test(metadataFields[1]?.trim() ?? '');
+      continue;
+    }
+    if (hostMetadataKey === TYPED_HEIGHT_IS_CEILING_METADATA_KEY) {
+      detectedTypedHeightIsCeiling = /^true$/i.test(metadataFields[1]?.trim() ?? '');
       continue;
     }
     const zoneOverrideDescriptor = hostMetadataKey
@@ -668,21 +690,26 @@ export const parseCsvToGeometry = (
       }
       continue;
     }
-    if (hostMetadataKey === FLOOR_HEIGHT_OVERRIDE_DESCRIPTOR.key || hostMetadataKey === FLOOR_BASE_HEIGHT_OVERRIDE_DESCRIPTOR.key) {
+    if (hostMetadataKey === FLOOR_HEIGHT_OVERRIDE_DESCRIPTOR.key || hostMetadataKey === FLOOR_BASE_HEIGHT_OVERRIDE_DESCRIPTOR.key
+      || hostMetadataKey === FLOOR_ZONE_METADATA_KEY) {
       // Format: `FloorHeightOverride,<zIndex>,<height>,...` — same `Type,<floorIndex>,<value>`
       // shape as the GuideOverlay rows above. loadFromCSV ignores a row whose zIndex has no floor.
       const base = hostMetadataKey === FLOOR_BASE_HEIGHT_OVERRIDE_DESCRIPTOR.key;
-      const what = base ? 'storey base height' : 'storey height';
+      const zone = hostMetadataKey === FLOOR_ZONE_METADATA_KEY;
+      const what = base ? 'storey base height' : zone ? 'floor zone' : 'storey height';
       const zIndexStr = (metadataFields[1] ?? '').trim();
       if (!/^-?\d+$/.test(zIndexStr)) {
-        dropUnread(`${base ? 'Storey base height' : 'Storey height'} row`, zIndexStr && `floor ${zIndexStr}`, 'Vulcan cannot read the floor number');
+        dropUnread(`${base ? 'Storey base height' : zone ? 'Floor zone' : 'Storey height'} row`, zIndexStr && `floor ${zIndexStr}`, 'Vulcan cannot read the floor number');
         continue;
       }
       const zIndex = Number.parseInt(zIndexStr, 10);
       const value = readNumber(metadataFields[2]);
-      if (isNaN(value)) {
-        dropUnread(`${fhsFloorCodeForCanvasFloor(zIndex)} ${what}`, metadataFields[2], `Vulcan cannot read it as a number, so the drawing gives the ${base ? 'base' : 'height'}`);
+      if (isNaN(value) || (zone && value < 0)) {
+        dropUnread(`${fhsFloorCodeForCanvasFloor(zIndex)} ${what}`, metadataFields[2], zone
+          ? 'Vulcan cannot read it as a floor zone, so the storey takes the default floor zone'
+          : `Vulcan cannot read it as a number, so the drawing gives the ${base ? 'base' : 'height'}`);
       } else if (base) detectedFloorBaseHeightOverrides.push({ zIndex, baseHeight: value });
+      else if (zone) detectedFloorZones.push({ zIndex, floorZone: value });
       else detectedFloorHeightOverrides.push({ zIndex, height: value });
       continue;
     }
@@ -1015,6 +1042,7 @@ export const parseCsvToGeometry = (
       globalOrientationOffset: globalOffset,
       vulcanCsvVersion: csvVersion,
       designFactsStated: csvVersion >= STATED_DESIGN_FACTS_CSV_VERSION || detectedDesignFactsStated,
+      typedHeightIsCeiling: csvVersion >= CEILING_UNDER_ROOF_CSV_VERSION || detectedTypedHeightIsCeiling,
       targetBundleId,
       modelId: detectedModelId,
       modelVersion: detectedModelVersion,
@@ -1033,6 +1061,7 @@ export const parseCsvToGeometry = (
       floorHeightOverrides: detectedFloorHeightOverrides,
       droppedValues,
       floorBaseHeightOverrides: detectedFloorBaseHeightOverrides,
+      floorZones: detectedFloorZones,
       complianceSettings,
       ...(Object.keys(creationDefaultAssemblyIds).length > 0 ? { creationDefaultAssemblyIds } : {}),
       ...(detectedFabricPreset ? { fabricPreset: detectedFabricPreset } : {}),

@@ -17,7 +17,7 @@ import { elementSchemaTakesField } from '../../lib/schemaCache';
 import { hemieFieldLabel } from '../../lib/hemieFabric';
 import { rowDerivedDefaults } from '../../lib/systemSchemaFlatten';
 import { encodePointerToken } from '../../lib/schemaRefResolver';
-import { decimalInputProps, readExtraJsonRecord, useDecimalInput } from './formPrimitives';
+import { numericInputProps, readExtraJsonRecord, useDecimalInput } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
 
 /**
@@ -136,7 +136,7 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
         {renderFieldLabelWithComparisonIndicator('Capacity (kWh):', elementType, globalComparisonFieldIndicators.capacity)}
         <div className="element-input" ref={registerBaseFieldRefs('capacity')}>
           <StandardInput
-            {...decimalInputProps(batteryCapacityInput)}
+            {...numericInputProps(batteryCapacityInput)}
             unit={fieldUnit('capacity')}
             step="0.1"
             min="0"
@@ -150,7 +150,7 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
         {renderFieldLabel('Round-trip efficiency:', elementType, 'charge_discharge_efficiency_round_trip')}
         <div className="element-input" ref={registerBaseFieldRefs('charge_discharge_efficiency_round_trip')}>
           <StandardInput
-            {...decimalInputProps(batteryEfficiencyInput)}
+            {...numericInputProps(batteryEfficiencyInput)}
             unit={fieldUnit('charge_discharge_efficiency_round_trip')}
             step="0.01"
             min="0"

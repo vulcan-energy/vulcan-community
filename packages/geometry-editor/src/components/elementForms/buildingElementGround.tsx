@@ -57,7 +57,7 @@
 //   access via the renderPanel ctx was needed; kept as the full binding for
 //   symmetry with heightInput/areaInput on ElementFormSharedCtx.
 //
-// readFiniteNumber, parseLiveDecimalInput, formatToTwoDecimals,
+// readFiniteNumber, formatToTwoDecimals,
 // INLINE_FIELD_NOTE_STYLE (now the field-source-note class): RESOLVED in slice-6 STAGE 6 — these tiny pure
 // helpers/constants used to be duplicated locally (not exported from
 // ElementCreator.tsx; importing them would have created an
@@ -125,11 +125,10 @@ import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
 import {
-  decimalInputProps,
+  numericInputProps,
   formatConditionalDecimals,
   readExtraJsonRecord,
   useDecimalInput,
-  parseLiveDecimalInput,
   formatToTwoDecimals,
   type NumericDraftInputBinding,
 } from './formPrimitives';
@@ -145,7 +144,7 @@ type GroundFloorType =
   | 'Suspended_floor'
   | 'Unheated_basement';
 
-// readFiniteNumber/parseLiveDecimalInput/formatToTwoDecimals/
+// readFiniteNumber/formatToTwoDecimals/
 // INLINE_FIELD_NOTE_STYLE (now the field-source-note class): RESOLVED in slice-6 STAGE 6 — all four are now
 // imported from formPrimitives.ts (imported above) instead of duplicated
 // locally; see that file's own comment for the full writeup.
@@ -525,12 +524,7 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (see ElementCreator.tsx's elementFormStateCtx); depending on the whole object would defeat memoization for no benefit (same idiom as system.tsx/thermalBridgeLinear.tsx's ctx.* dep arrays).
   }, [ctx.selection, ctx.getElementById, ctx.elementsById, ctx.floors]);
 
-  const liveThicknessWallsValue = (() => {
-    const raw = thicknessWallsInput.inputValue.trim();
-    if (raw === '') return null;
-    const parsed = parseLiveDecimalInput(raw);
-    return Number.isFinite(parsed) ? parsed : null;
-  })();
+  const liveThicknessWallsValue = thicknessWallsInput.value === '' ? null : thicknessWallsInput.value;
 
   const getPersistedFloorType = (): string | undefined => {
     if (ctx.selection?.type !== 'element' && ctx.selection?.type !== 'global') return undefined;
@@ -684,7 +678,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         {renderFieldLabel('Basement floor depth (m):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['depthBasementFloor', 'depth_basement_floor'])}>
           <StandardInput
-            {...decimalInputProps(depthBasementFloorInput)}
+            {...numericInputProps(depthBasementFloorInput)}
             unit={fieldUnit('depth_basement_floor')}
             step="0.01"
             min="0"
@@ -726,7 +720,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         )}
         <div className="element-input" ref={registerBaseFieldRefs(['totalArea', 'total_area'])}>
           <StandardInput
-            {...decimalInputProps(totalAreaInput)}
+            {...numericInputProps(totalAreaInput)}
             unit={fieldUnit('total_area')}
             step="0.01"
             min="0"
@@ -756,7 +750,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         )}
         <div className="element-input" ref={registerBaseFieldRefs('perimeter')}>
           <StandardInput
-            {...decimalInputProps(perimeterInput)}
+            {...numericInputProps(perimeterInput)}
             unit={fieldUnit('perimeter')}
             step="0.01"
             min="0"
@@ -777,7 +771,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
             {renderFieldLabel('Ground Wall Height (m):', elementType)}
             <div className="element-input">
               <StandardInput
-                {...decimalInputProps(groundLineHeightInput)}
+                {...numericInputProps(groundLineHeightInput)}
                 unit={fieldUnit('height')}
                 step="0.01"
                 min="0"
@@ -825,7 +819,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
           }}
         >
           <StandardInput
-            {...decimalInputProps(thicknessWallsInput)}
+            {...numericInputProps(thicknessWallsInput)}
             unit={fieldUnit('thickness_walls')}
             step="0.01"
             min="0"

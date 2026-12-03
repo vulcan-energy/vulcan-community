@@ -130,8 +130,11 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { roundToTwoDecimals, pitchFacing } from '../geometry/constants';
 import type { Element, ElementType, Floor } from '../geometry/types';
 import type { GeometryStoreApi } from '../stores/geometryStore';
+import { collectDeletedWithHosts } from '../lib/hostedDescendantCascade';
+import { changeWithUndo } from '../lib/undoToast';
 import {
   buildDormerBundleDraft,
+  getDormerWindowMembers,
   getDormerBundleInfo,
   getDormerBundleMetadata,
   getDormerBundleName,
@@ -143,7 +146,7 @@ import {
 } from '../lib/dormerGeometry';
 import {
   useDecimalInput,
-  decimalInputProps,
+  numericInputProps,
   numericDraftValueOrDefault,
 } from './elementForms/formPrimitives';
 import type { ElementFormSelection } from './elementForms/types';
@@ -205,6 +208,15 @@ function field(label: string, tip: string, control: ReactNode) {
   return <Labelled label={label} tip={tip} kind="Dormer">{control}</Labelled>;
 }
 
+const FRONT_WINDOW_ROLES = ['window'] as const;
+const SIDE_WINDOW_ROLES = ['left-side-window', 'right-side-window'] as const;
+
+/** The windows a rebuild keeps: those whose members exist. Nothing stores the answer. */
+function dormerWindowsNow(elementsById: Record<string, Element>, bundleId: string) {
+  const has = (role: (typeof FRONT_WINDOW_ROLES)[number] | (typeof SIDE_WINDOW_ROLES)[number]) => getDormerWindowMembers(elementsById, bundleId, [role]).length > 0;
+  return { frontWindow: has('window'), sideWindows: { left: has('left-side-window'), right: has('right-side-window') } };
+}
+
 export function useDormerBundleEditor(args: {
   selection: ElementFormSelection;
   elementsById: Record<string, Element>;
@@ -250,7 +262,11 @@ export function useDormerBundleEditor(args: {
   const [selectedDormerType, setSelectedDormerType] = useState<DormerType>('mono-pitch');
   const [dormerDepth, setDormerDepth] = useState<number>(1.5);
   const [dormerRoofIsUnheatedPitchedRoof, setDormerRoofIsUnheatedPitchedRoof] = useState<boolean>(false);
-  const [dormerSideWindows, setDormerSideWindows] = useState<boolean>(false);
+  // The window answers are whether their members exist: nothing stores them, so a rebuild never
+  // brings back a window the assessor removed.
+  const selectedDormerBundleId = selectedIsDormerAnchor ? getDormerBundleMetadata(selectedElement)?.bundle_id : undefined;
+  const dormerFrontWindow = !!selectedDormerBundleId && getDormerWindowMembers(elementsById, selectedDormerBundleId, FRONT_WINDOW_ROLES).length > 0;
+  const dormerSideWindows = !!selectedDormerBundleId && getDormerWindowMembers(elementsById, selectedDormerBundleId, SIDE_WINDOW_ROLES).length > 0;
   const [dormerError, setDormerError] = useState<string | null>(null);
   // The roof's own fields, open under its row: closed for each dormer opened.
   const [roofOpen, setRoofOpen] = useState(false);
@@ -330,7 +346,7 @@ export function useDormerBundleEditor(args: {
       dormerRoofPitch: dormerDraftValuesRef.current.dormerRoofPitch,
       gableRoofPitch: dormerDraftValuesRef.current.gableRoofPitch,
       isUnheatedPitchedRoof: dormerRoofIsUnheatedPitchedRoof,
-      sideWindows: dormerSideWindows,
+      ...dormerWindowsNow(geometryStore.getState().elementsById, metadata.bundle_id),
       windowWidth: dormerDraftValuesRef.current.windowWidth,
       windowHeight: dormerDraftValuesRef.current.windowHeight,
       windowSillHeight: dormerDraftValuesRef.current.windowSillHeight,
@@ -378,6 +394,7 @@ export function useDormerBundleEditor(args: {
         windowSillHeight: nextParameters.windowSillHeight,
         frameAreaFraction: nextParameters.frameAreaFraction,
         sideWindows: nextParameters.sideWindows,
+        frontWindow: nextParameters.frontWindow,
       },
       names,
       bundleName,
@@ -495,7 +512,7 @@ export function useDormerBundleEditor(args: {
       dormerRoofPitch: metadata.dormerRoofPitch,
       gableRoofPitch: metadata.gableRoofPitch,
       isUnheatedPitchedRoof: metadata.isUnheatedPitchedRoof,
-      sideWindows: metadata.sideWindows,
+      ...dormerWindowsNow(elementsById, metadata.bundle_id),
       windowWidth: metadata.windowWidth,
       windowHeight: metadata.windowHeight,
       windowSillHeight: metadata.windowSillHeight,
@@ -571,12 +588,43 @@ export function useDormerBundleEditor(args: {
     } catch (error) {
       // The dormer stays as it was, and the panel says why. A choice it could not take goes back to
       // the dormer's own; a typed size stays in its field with the reason, until the dormer fits.
-      if (overrides.parameters?.sideWindows) setDormerSideWindows(false);
       const stored = getDormerBundleMetadata(getElementById(selection.id) ?? null);
       if (overrides.parameters?.dormerType && stored) setSelectedDormerType(stored.dormerType);
       if (overrides.parameters?.isUnheatedPitchedRoof !== undefined && stored) setDormerRoofIsUnheatedPitchedRoof(!!stored.isUnheatedPitchedRoof);
       console.error(error);
       setDormerError(shownErrorText(error, 'Vulcan could not change the dormer. Try again.'));
+    }
+  };
+
+  /**
+   * Yes adds the front or side windows fresh; No removes them in one undo step, with what they host
+   * (their shading and vents), so nothing is left without its window. Undo is offered when they hold
+   * the assessor's own values or host anything.
+   */
+  const setDormerWindows = (which: 'front' | 'side', on: boolean) => {
+    if (!selection.id || !selectedIsDormerAnchor) return;
+    const parameters = which === 'front' ? { frontWindow: on } : { sideWindows: on };
+    const metadata = getDormerBundleMetadata(selectedElement);
+    if (on || !metadata) {
+      commitDormerAnchorChanges({ parameters });
+      return;
+    }
+    const state = geometryStore.getState();
+    const windows = getDormerWindowMembers(state.elementsById, metadata.bundle_id, which === 'front' ? FRONT_WINDOW_ROLES : SIDE_WINDOW_ROLES);
+    const hosted = collectDeletedWithHosts(state.elementsById, windows.map((window) => window.id));
+    const shared = metadata.thermal_overrides.window ?? {};
+    const ownValues = windows.some((window) => Object.keys(window.extra_json ?? {}).some((key) => key !== 'dormer_bundle' && !(key in shared)));
+    const change = () => {
+      commitDormerAnchorChanges({ parameters });
+      // Only once the windows are gone: a dormer that could not change keeps them and what they host.
+      if (getDormerWindowMembers(geometryStore.getState().elementsById, metadata.bundle_id, which === 'front' ? FRONT_WINDOW_ROLES : SIDE_WINDOW_ROLES).length === 0 && hosted.length) {
+        geometryStore.getState().removeElements(hosted);
+      }
+    };
+    if (ownValues || hosted.length) {
+      changeWithUndo(geometryStore, which === 'front' ? `Removed the front window of '${metadata.bundle_name}'.` : `Removed the side windows of '${metadata.bundle_name}'.`, change);
+    } else {
+      change();
     }
   };
 
@@ -677,7 +725,6 @@ export function useDormerBundleEditor(args: {
     dormerRoofPitchInput.setValue(roundToTwoDecimals(dormerMetadata.dormerRoofPitch));
     gableRoofPitchInput.setValue(roundToTwoDecimals(dormerMetadata.gableRoofPitch));
     setDormerRoofIsUnheatedPitchedRoof(!!dormerMetadata.isUnheatedPitchedRoof);
-    setDormerSideWindows(!!dormerMetadata.sideWindows);
     dormerWindowWidthInput.setValue(roundToTwoDecimals(dormerMetadata.windowWidth));
     dormerWindowHeightInput.setValue(roundToTwoDecimals(dormerMetadata.windowHeight));
     dormerWindowSillHeightInput.setValue(roundToTwoDecimals(dormerMetadata.windowSillHeight));
@@ -716,8 +763,8 @@ export function useDormerBundleEditor(args: {
         />
       ))}
       <div className="part-editor__two">
-        {field('Width', 'width', <StandardInput {...decimalInputProps(dormerWidthInput)} unit={fieldUnit('width')} step="0.1" min="0" variant="ghost" size="md" />)}
-        {field('Front height', 'frontHeight', <StandardInput {...decimalInputProps(dormerFrontWallHeightInput)} unit={fieldUnit('height')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Width', 'width', <StandardInput {...numericInputProps(dormerWidthInput)} unit={fieldUnit('width')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Front height', 'frontHeight', <StandardInput {...numericInputProps(dormerFrontWallHeightInput)} unit={fieldUnit('height')} step="0.1" min="0" variant="ghost" size="md" />)}
       </div>
       {/* The roof in one row, as a part's roof row: its shape, pitch and the space below, with Edit to change them. */}
       {field('Roof', 'roof', (
@@ -743,7 +790,7 @@ export function useDormerBundleEditor(args: {
           ))}
           {selectedDormerType === 'flat' ? null : (
             <div className="part-editor__two">
-              {field('Roof pitch', 'roofPitch', <StandardInput {...decimalInputProps(pitchInput)} unit="°" step="1" min="0" max="89" variant="ghost" size="md" />)}
+              {field('Roof pitch', 'roofPitch', <StandardInput {...numericInputProps(pitchInput)} unit="°" step="1" min="0" max="89" variant="ghost" size="md" />)}
             </div>
           )}
           {field('Space below', 'roofSpace', (
@@ -762,25 +809,36 @@ export function useDormerBundleEditor(args: {
       {/* A shape or size the slope cannot take says why here. */}
       {dormerError ? <div className="field-source-note part-editor__notice" role="alert">{dormerError}</div> : null}
       <div className="part-editor__divider" />
+      {field('Front window', 'frontWindow', (
+        <CompactSegmentedControl
+          ariaLabel="Front window"
+          value={dormerFrontWindow ? 'yes' : 'no'}
+          // The existing-building EPC needs a front window in each dormer (`hemie.rs` `dormer`).
+          options={[{ value: 'yes', label: 'Yes' }, constructionBands
+            ? { value: 'no', label: 'No', disabled: !!dormerFrontWindow, title: 'The existing-building EPC needs a front window in each dormer.' }
+            : { value: 'no', label: 'No' }]}
+          onChange={(value) => setDormerWindows('front', value === 'yes')}
+        />
+      ))}
+      {/* The side windows take the front window's size, so its size shows while either is there. */}
+      {dormerFrontWindow || dormerSideWindows ? <>
       <div className="part-editor__two">
-        {field('Window width', 'windowWidth', <StandardInput {...decimalInputProps(dormerWindowWidthInput)} unit={fieldUnit('width', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
-        {field('Window height', 'windowHeight', <StandardInput {...decimalInputProps(dormerWindowHeightInput)} unit={fieldUnit('height', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Window width', 'windowWidth', <StandardInput {...numericInputProps(dormerWindowWidthInput)} unit={fieldUnit('width', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Window height', 'windowHeight', <StandardInput {...numericInputProps(dormerWindowHeightInput)} unit={fieldUnit('height', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
       </div>
       <div className="part-editor__two">
-        {field('Sill height', 'sillHeight', <StandardInput {...decimalInputProps(dormerWindowSillHeightInput)} unit={fieldUnit('base_height', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Sill height', 'sillHeight', <StandardInput {...numericInputProps(dormerWindowSillHeightInput)} unit={fieldUnit('base_height', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
         {!constructionBands
-          ? field('Frame fraction', 'frameFraction', <StandardInput {...decimalInputProps(dormerFrameAreaFractionInput)} unit={fieldUnit('frame_area_fraction', 'BuildingElementTransparent')} step="0.01" min="0" max="1" variant="ghost" size="md" />)
+          ? field('Frame fraction', 'frameFraction', <StandardInput {...numericInputProps(dormerFrameAreaFractionInput)} unit={fieldUnit('frame_area_fraction', 'BuildingElementTransparent')} step="0.01" min="0" max="1" variant="ghost" size="md" />)
           : null}
       </div>
+      </> : null}
       {constructionBands ? field('Side windows', 'sideWindows', (
         <CompactSegmentedControl
           ariaLabel="Side windows"
           value={dormerSideWindows ? 'yes' : 'no'}
           options={[{ value: 'no', label: 'No side windows' }, { value: 'yes', label: 'Both sides' }]}
-          onChange={(value) => {
-            setDormerSideWindows(value === 'yes');
-            commitDormerAnchorChanges({ parameters: { sideWindows: value === 'yes' } });
-          }}
+          onChange={(value) => setDormerWindows('side', value === 'yes')}
         />
       )) : null}
     </div>

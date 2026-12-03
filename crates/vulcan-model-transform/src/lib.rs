@@ -82,7 +82,8 @@ impl ModelProfile {
 
     /// A ventilation scenario's MVHR unit must be a HEM Product Database product (it states a
     /// `product_id`). EPC: the Orchestrator schema takes MVHR only as `MVHRProduct` (full input)
-    /// or `MVHRSystemProduct` (HEMIE Geometry). FHS and Core take a generic unit.
+    /// or `MVHRSystemProduct` (HEMIE Geometry, where a scenario installs no MVHR: it is modelled
+    /// in the editor). FHS and Core take a generic unit.
     pub fn requires_mvhr_product(self) -> bool {
         match self {
             Self::Core | Self::Fhs => false,

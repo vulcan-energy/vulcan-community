@@ -12,6 +12,7 @@ import {
 } from '../../geometry/guideOverlayByFloor';
 import { fhsFloorLabelForCanvasFloor } from '../../lib/storeySemantics';
 import { DraftSafeNumberInput } from '../DraftSafeNumberInput';
+import { typedNumber } from '../numericDraftInput';
 
 const PER_FLOOR_HINT_DISMISSED_KEY = 'vulcan.overlay.perFloorHintDismissed.v1';
 
@@ -145,6 +146,8 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
   // toolbar (which has overflow:hidden). We re-measure on resize/scroll to keep it glued
   // to the Move button.
   const moveButtonAnchorRef = useRef<HTMLSpanElement | null>(null);
+  // The real length's text is not a number: Apply waits for one.
+  const [calUnreadable, setCalUnreadable] = useState(false);
   const [hintAnchor, setHintAnchor] = useState<{ left: number; top: number } | null>(null);
   const showHint = !perFloorHintDismissed && !!guideOverlay?.path && showOverlayPanel;
   useLayoutEffect(() => {
@@ -375,6 +378,7 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
                 min="0"
                 value={overlayCalRealM}
                 onChange={(e) => setOverlayCalRealM(e.target.value)}
+                onUnreadableChange={setCalUnreadable}
                 onKeyDown={(e) => {
                   if (e.key !== 'Enter') return;
                   e.preventDefault();
@@ -386,13 +390,14 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
               <button
                 className="draw-button"
                 data-cal-apply="true"
+                disabled={calUnreadable}
                 onClick={() => {
                   const first = overlayCalFirstRef.current;
                   const second = overlayCalSecondRef.current;
                   const distPx = overlayCalDistPxRef.current;
                   if (!guideOverlay || !first || !second || !distPx) return;
 
-                  const realM = parseFloat(String(overlayCalRealM || '').trim());
+                  const realM = typedNumber(overlayCalRealM ?? '');
                   if (!Number.isFinite(realM) || realM <= 0) {
                     alert('Please enter a valid real length in metres.');
                     return;

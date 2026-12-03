@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { GroundUValueCalculatorModal } from '../GroundUValueCalculatorModal';
+import { setGroundUValueCalculator } from '../../lib/groundFloor';
 
 // HEM:EPC targets require IsExistingBuilding; other targets do not.
 const rules = vi.hoisted(() => ({ requiredMetadataRows: ['IsExistingBuilding'] as string[] }));
@@ -35,4 +36,20 @@ it('lists the basement wall resistance as needed for a heated basement on HEM:EP
   show({ floor_type: 'Heated_basement', depth_basement_floor: 2 }, {});
   expect(screen.queryByText(/Still needed:/)).not.toBeInTheDocument();
   expect(screen.getByText(/The basement walls are entered as walls/)).toBeInTheDocument();
+});
+
+it('shows and applies no U-value while the wind speed is not a number', () => {
+  rules.requiredMetadataRows = [];
+  setGroundUValueCalculator(() => 0.5);
+  show({ floor_type: 'Suspended_floor' }, { height_upper_surface: 0.3, thermal_transm_walls: 1.5, area_per_perimeter_vent: 0.003, thermal_resist_insul: 0, shield_fact_location: 'Sheltered' });
+  const apply = screen.getByRole('button', { name: 'Calculate and apply' });
+  expect(apply).toBeEnabled();
+  const wind = screen.getByLabelText(/Wind speed v/);
+  fireEvent.focus(wind);
+  fireEvent.change(wind, { target: { value: '5' } });
+  fireEvent.change(wind, { target: { value: '5 m/s' } });
+  expect(apply).toBeDisabled();
+  fireEvent.change(wind, { target: { value: '5' } });
+  expect(apply).toBeEnabled();
+  setGroundUValueCalculator(null);
 });

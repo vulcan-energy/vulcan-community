@@ -108,7 +108,10 @@ function editSingleElementU(store: GeometryStoreApi, value: string) {
 
 function editMultiSelectU(store: GeometryStoreApi, value: string) {
   render(providers(store, <MultiSelectPanel selectedElementIds={['wall']} onDelete={vi.fn()} />));
-  fireEvent.change(screen.getByLabelText('U-value'), { target: { value } });
+  const field = screen.getByLabelText('U-value');
+  fireEvent.focus(field);
+  fireEvent.change(field, { target: { value } });
+  fireEvent.blur(field);
 }
 
 describe('assembly versus U-value edits', () => {
