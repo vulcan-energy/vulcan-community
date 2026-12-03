@@ -12,13 +12,15 @@ import {
 } from '../suspendedFloorThermalTransmWallsAutofill';
 import type { BuildingElementOpaque, Element } from '../../geometry/types';
 
+/** A wall whose drawing gives `area`: its line's length (or its width) × its height. */
 function wall(partial: Partial<BuildingElementOpaque> & Pick<BuildingElementOpaque, 'id' | 'name' | 'area'>): BuildingElementOpaque {
+  const [a, b] = partial.coordinates ?? [];
+  const length = a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
   return {
     type: 'BuildingElementOpaque',
     parent_element: null,
     coordinates: [],
-    width: 1,
-    height: 1,
+    ...(length > 0 ? { height: partial.area / length } : { width: partial.area, height: 1 }),
     ...partial,
   } as BuildingElementOpaque;
 }
@@ -44,8 +46,8 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
         pitch: 90,
       }),
     };
-    expect(hasSuspendedFloorThermalTransmWallsAutofillSources(elements, undefined)).toBe(false);
-    expect(hasSuspendedFloorThermalTransmWallsAutofillSources(elements, 'z1')).toBe(false);
+    expect(hasSuspendedFloorThermalTransmWallsAutofillSources(elements, [], undefined)).toBe(false);
+    expect(hasSuspendedFloorThermalTransmWallsAutofillSources(elements, [], 'z1')).toBe(false);
   });
 
   it('hasSuspendedFloorThermalTransmWallsAutofillSources is true with vertical wall, area, and u_value', () => {
@@ -59,8 +61,8 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
         u_value: 0.2,
       } as BuildingElementOpaque),
     };
-    expect(hasSuspendedFloorThermalTransmWallsAutofillSources(elements, 'z1')).toBe(true);
-    expect(computeWeightedThermalTransmWallsFromZoneExternalWalls(elements, 'z1')).toBe(0.2);
+    expect(hasSuspendedFloorThermalTransmWallsAutofillSources(elements, [], 'z1')).toBe(true);
+    expect(computeWeightedThermalTransmWallsFromZoneExternalWalls(elements, [], 'z1')).toBe(0.2);
   });
 
   it('returns source details for the area-weighted autofill result', () => {
@@ -83,7 +85,7 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
       } as BuildingElementOpaque),
     };
 
-    const result = computeSuspendedThermalTransmWallsAutofillResult(elements, 'z1');
+    const result = computeSuspendedThermalTransmWallsAutofillResult(elements, [], 'z1');
     expect(result.value_W_m2K).toBeCloseTo(0.3, 2);
     expect(result.sources).toHaveLength(2);
     expect(result.sources[0]).toMatchObject({
@@ -142,10 +144,10 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
       ],
     } as Element;
 
-    expect(computeWeightedThermalTransmWallsFromZoneExternalWalls(elements, 'z1')).toBeCloseTo(0.84, 2);
-    expect(computeWeightedThermalTransmWallsFromGroundAdjacentWalls(elements, ground)).toBe(0.2);
+    expect(computeWeightedThermalTransmWallsFromZoneExternalWalls(elements, [], 'z1')).toBeCloseTo(0.84, 2);
+    expect(computeWeightedThermalTransmWallsFromGroundAdjacentWalls(elements, [], ground)).toBe(0.2);
 
-    const result = computeSuspendedThermalTransmWallsAutofillResultForGroundElement(elements, ground);
+    const result = computeSuspendedThermalTransmWallsAutofillResultForGroundElement(elements, [], ground);
     expect(result.sources.map((source) => source.elementId)).toEqual(['w0']);
   });
 
@@ -204,7 +206,7 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
       } as BuildingElementOpaque),
     };
 
-    const result = computeSuspendedThermalTransmWallsAutofillResultForGroundElement(elements, ground);
+    const result = computeSuspendedThermalTransmWallsAutofillResultForGroundElement(elements, [], ground);
     expect(result.value_W_m2K).toBe(0.2);
     expect(result.sources.map((source) => source.elementId)).toEqual(['south']);
   });

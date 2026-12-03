@@ -6,7 +6,7 @@ import React, { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { WallShapeRows, type WallShapeCommit } from '../WallShapeRows';
-import type { ProfileLineFace, ProfilePoint } from '../../lib/profileLineFace';
+import { openingInHost, type ProfileLineFace, type ProfilePoint } from '../../lib/profileLineFace';
 import type { WallRoofEdge } from '../../lib/wallEdgeFromRoofs';
 
 // Stands in for the store: commits become the next props, as they do in ElementCreator.
@@ -109,6 +109,60 @@ describe('WallShapeRows', () => {
     fireEvent.click(edge('bottom').getByRole('button', { name: 'Custom' }));
     fireEvent.change(screen.getByLabelText('Bottom point 2 height above base (m)'), { target: { value: '1' } });
     expect(lastFace(onCommit).bottom_profile).toEqual([{ t: 0, h: 0 }, { t: 1, h: 1 }]);
+  });
+
+  it('draws a window as a window in its wall: legend Window, Wall and Sill, never Base', () => {
+    const host = { widthM: 4, offsetM: 1, baseM: 1, top: [{ t: 0, h: 2.5 }, { t: 1, h: 2.5 }], bottom: [{ t: 0, h: 0 }, { t: 1, h: 0 }] };
+    render(
+      <WallShapeRows widthM={1.2} face={null} height={1.3} roofModes={false} fitRoof={() => null} onCommit={vi.fn()}
+        opening={{ label: 'Window', baseLabel: 'Sill', host }}>
+        {null}
+      </WallShapeRows>,
+    );
+    const legend = document.querySelector('.wall-shape-legend')!;
+    expect([...legend.querySelectorAll('span')].map((s) => s.textContent)).toEqual(['Window', 'Wall', 'Sill']);
+    expect(screen.getByRole('img', { name: 'Window in its wall, seen face-on' })).toBeTruthy();
+    // The wall is drawn faint behind the window, and the sill line sits at the window's base.
+    expect(document.querySelector('.wall-shape-sketch-host')).not.toBeNull();
+    const sill = document.querySelector('.wall-shape-sketch-sill')!;
+    const window = document.querySelector('.wall-shape-sketch-wall')!;
+    const ys = window.getAttribute('points')!.split(' ').map((p) => Number(p.split(',')[1]));
+    expect(Number(sill.getAttribute('y1'))).toBeCloseTo(Math.max(...ys), 5);
+  });
+
+  it('places an opening drawn against its wall the right way round, and inside the wall', () => {
+    const wall = { coordinates: [{ x: 0, y: 0 }, { x: 4, y: 0 }], height: 2.5, base_height: 0 };
+    // Drawn right to left, 1 m to 2.2 m along the wall.
+    const against = openingInHost({ coordinates: [{ x: 2.2, y: 0 }, { x: 1, y: 0 }], base_height: 1 }, wall)!;
+    expect(against).toMatchObject({ widthM: 4, reversed: true, baseM: 1 });
+    expect(against.offsetM).toBeCloseTo(1, 6);
+    expect(openingInHost({ coordinates: [{ x: 1, y: 0 }, { x: 2.2, y: 0 }] }, wall)!.reversed).toBe(false);
+    // Overhanging the wall's end: drawn ending at the end.
+    expect(openingInHost({ coordinates: [{ x: 3.5, y: 0 }, { x: 4.7, y: 0 }] }, wall)!.offsetM).toBeCloseTo(2.8, 6);
+
+    render(
+      <WallShapeRows widthM={1.2} face={null} height={1.3} roofModes={false} fitRoof={() => null} onCommit={vi.fn()}
+        opening={{ label: 'Window', baseLabel: 'Sill', host: against }}>
+        {null}
+      </WallShapeRows>,
+    );
+    // Its first end (0 m) is the wall's far one.
+    const x = (text: string) => Number(screen.getByText(text).getAttribute('x'));
+    expect(x('0 m')).toBeGreaterThan(x('1.20 m'));
+  });
+
+  it('names a door with no wall a door, on its base line, with no wall drawn', () => {
+    render(
+      <WallShapeRows widthM={1} face={null} height={2} roofModes={false} fitRoof={() => null} onCommit={vi.fn()}
+        opening={{ label: 'Door', baseLabel: 'Base', host: null }}>
+        {null}
+      </WallShapeRows>,
+    );
+    const legend = document.querySelector('.wall-shape-legend')!;
+    expect([...legend.querySelectorAll('span')].map((s) => s.textContent)).toEqual(['Door', 'Base']);
+    expect(document.querySelector('.wall-shape-sketch-host')).toBeNull();
+    // The flat top's height is the size row's Height: the Top row adds no second input.
+    expect(edge('top').queryByRole('textbox')).toBeNull();
   });
 
   it('shows an invalid edit and does not commit it', () => {

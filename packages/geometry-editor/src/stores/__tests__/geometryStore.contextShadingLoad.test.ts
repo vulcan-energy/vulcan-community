@@ -10,7 +10,7 @@ import type { ContextShading } from '../../geometry/types';
 // 17 m from the north wall.
 const csvWithShading = (startAngle: string, endAngle: string, distance: string) => `Metadata,,
 GlobalOrientationOffset,0,
-VulcanCsvVersion,3
+VulcanCsvVersion,5
 
 Zone,,
 Name,Type,volume,floor_area,height,simplified thermal bridging
@@ -40,9 +40,10 @@ it('re-derives stale context shading angles and distance from the drawing on loa
 it('names the External shading objects whose values the drawing changed on open', () => {
   const store = createGeometryStore({ defaultDefaultsPath: null });
   const result = store.getState().loadFromCSV(csvWithShading('350', '355', '21.5'));
-  expect(result.notices).toContain(
-    'Opening the model updated 1 External shading object from its drawing. Save to keep it.\nTree: directions 350°–355° → 357.14°–2.86°, distance 21.5 m → 17 m.',
-  );
+  // One notice with the values the load updated (the floor's 0 width and height saved blank).
+  expect(result.notices).toEqual([
+    'Opening the model updated 2 values and 1 External shading object from its drawing. Save to keep them.\nFloor width changed from 0 to blank, because the drawing gives the size\nFloor height changed from 0 to blank, because the drawing gives the size\nTree directions changed from 350°–355° to 357.14°–2.86°, because its drawing gives it; Tree distance changed from 21.5 m to 17 m, because its drawing gives it',
+  ]);
   const clean = createGeometryStore({ defaultDefaultsPath: null }).getState().loadFromCSV(csvWithShading('357.14', '2.86', '17'));
   expect(clean.notices.filter((notice) => notice.includes('External shading'))).toEqual([]);
 });
@@ -58,7 +59,7 @@ it('leaves a model whose stored values already match its drawing clean', () => {
 // An 8 x 6 house with 0.3 m walls and a U-shaped block round its north side, 4 m off.
 const csvWithU = (row: string, partsColumn = true) => `Metadata,,
 GlobalOrientationOffset,0,
-VulcanCsvVersion,3
+VulcanCsvVersion,5
 
 Zone,,
 Name,Type,volume,floor_area,height,simplified thermal bridging
@@ -133,7 +134,7 @@ it('writes back an unreadable parts cell as typed', () => {
 
 it('keeps the ContextShadingJoinParts row a file states', () => {
   const store = createGeometryStore({ defaultDefaultsPath: null });
-  store.getState().loadFromCSV(csvWithShading('357.14', '2.86', '17').replace('VulcanCsvVersion,3', 'VulcanCsvVersion,3\nContextShadingJoinParts,true'));
+  store.getState().loadFromCSV(csvWithShading('357.14', '2.86', '17').replace('VulcanCsvVersion,5', 'VulcanCsvVersion,5\nContextShadingJoinParts,true'));
   expect(store.getState().complianceSettings.ContextShadingJoinParts).toBe(true);
   expect(store.getState().getDocumentCsv()).toMatch(/^ContextShadingJoinParts,TRUE,/m);
 });
@@ -143,7 +144,7 @@ it('keeps the ContextShadingJoinParts row a file states', () => {
 // x = 6 is 2 m off.
 const neighbourHouse = `Metadata,,
 GlobalOrientationOffset,0,
-VulcanCsvVersion,3
+VulcanCsvVersion,5
 
 Zone,,
 Name,Type,volume,floor_area,height,simplified thermal bridging
@@ -254,7 +255,7 @@ it('opens a file with 4 dp coordinates, then opens its saved copy with no notice
   // the first open derives must be the ones the saved copy re-derives.
   const fourDp = `Metadata,,
 GlobalOrientationOffset,0,
-VulcanCsvVersion,3
+VulcanCsvVersion,5
 
 Zone,,
 Name,Type,volume,floor_area,height,simplified thermal bridging
@@ -282,5 +283,24 @@ L block,ContextShading,obstacle,0,0,0,8,DefaultCentre,"2.1923,-1.8077,0|11.5385,
 it('names several updated objects as updated from their drawings', () => {
   const two = csvWithU(`A,ContextShading,obstacle,0,0,0,,6,DefaultCentre,${U_COORDS},\nB,ContextShading,obstacle,0,0,0,,6,DefaultCentre,"1,11,0|7,11,0",`);
   const notices = shadingNotices(createGeometryStore({ defaultDefaultsPath: null }).getState().loadFromCSV(two).notices);
-  expect(notices[0]).toMatch(/^Opening the model updated 2 External shading objects from their drawings\. Save to keep them\./);
+  expect(notices[0]).toMatch(/^Opening the model updated (\d+ values? and )?2 External shading objects from their drawings\. Save to keep them\./);
+});
+
+it('says once what opening the model updated: its values and its External shading objects, in one notice', () => {
+  // The floor's stated area is not its drawing's (a value update) and the tree's directions are stale.
+  const csv = csvWithShading('350', '355', '21.5').replace('Floor,Zone 1,BuildingElementGround,60,', 'Floor,Zone 1,BuildingElementGround,55,');
+  const { notices } = createGeometryStore({ defaultDefaultsPath: null }).getState().loadFromCSV(csv);
+  const opened = notices.filter((notice) => notice.startsWith('Opening the model updated'));
+  expect(opened).toHaveLength(1);
+  expect(opened[0]).toMatch(/^Opening the model updated 3 values and 1 External shading object from its drawing\. Save to keep them\.\n/);
+  expect(opened[0]).toContain('Floor area changed from 55 to 60');
+  expect(opened[0]).toContain('Tree directions changed from 350°–355° to 357.14°–2.86°, because its drawing gives it; Tree distance changed from 21.5 m to 17 m');
+});
+
+// External shading was named "Context" by default; names are labels, so opening a model moves the old auto-name on.
+it('opens a shading named by the old default as External shading', () => {
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  store.getState().loadFromCSV(csvWithShading('350', '355', '21.5').replace('Tree,ContextShading', 'Context,ContextShading'));
+  const names = Object.values(store.getState().elementsById).filter((el) => el.type === 'ContextShading').map((el) => el.name);
+  expect(names).toEqual(['External shading']);
 });

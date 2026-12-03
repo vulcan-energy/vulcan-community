@@ -26,8 +26,9 @@ export type ProvenanceProbe = {
 export type ProvenanceSource = 'user' | `preset:${string}`;
 
 /**
- * Recorded sources by element id, then field (top-level or `extra_json` key). It holds only entries
- * its value cannot tell (`keepsEntry`), so it is exactly what the `Provenance` Metadata row saves.
+ * Recorded sources by element id, then field: a top-level or `extra_json` key, or the
+ * `nestedField` path of a value inside an `extra_json` object. It holds only entries its value
+ * cannot tell (`keepsEntry`), so it is exactly what the `Provenance` Metadata row saves.
  */
 export type ProvenanceTable = Readonly<Record<string, Readonly<Record<string, ProvenanceSource>>>>;
 
@@ -75,7 +76,23 @@ const isScalar = (value: unknown): value is Scalar =>
   typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 const isBlank = (value: unknown): boolean => value === undefined || value === null || value === '';
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * The field name of a value inside an `extra_json` object, such as a radiator circuit's thermal
+ * mass (`nestedField('SpaceHeatSystem', circuit, 'thermal_mass')`): a JSON Pointer (RFC 6901), so
+ * it starts with `/`, which no top-level field does.
+ */
+export const nestedField = (...keys: string[]): string =>
+  keys.map((key) => `/${key.replace(/~/g, '~0').replace(/\//g, '~1')}`).join('');
+const isNested = (field: string) => field.startsWith('/');
+
 function fieldValue(element: Element, field: string): unknown {
+  if (isNested(field)) {
+    return field.slice(1).split('/').map((key) => key.replace(/~1/g, '/').replace(/~0/g, '~'))
+      .reduce<unknown>((value, key) => (isObject(value) ? value[key] : undefined), element.extra_json);
+  }
   const own = element as unknown as Record<string, unknown>;
   return field in own ? own[field] : element.extra_json?.[field];
 }
@@ -83,28 +100,36 @@ function fieldValue(element: Element, field: string): unknown {
 /**
  * Whether the value alone cannot tell this entry, so it must be kept: a preset always; a user entry
  * only on a value equal to its source (default or assembly), which would otherwise read as that
- * source. Without loaded defaults nothing can be told, so every entry is kept.
+ * source. Without loaded defaults nothing can be told, so every entry is kept. A nested field is
+ * always kept: it has no source to compare with.
  */
 function keepsEntry(source: ProvenanceSource, element: Element, field: string, sourceOf: FieldSourceOf): boolean {
   const value = fieldValue(element, field);
   if (isBlank(value)) return false;
-  if (source !== 'user' || !sourceOf) return true;
+  if (source !== 'user' || !sourceOf || isNested(field)) return true;
   const fallback = sourceOf(element, field);
   if (isBlank(fallback)) return false;
   if (typeof value === 'number' && typeof fallback === 'number') return Math.abs(value - fallback) <= DEFAULT_TOLERANCE;
   return String(value) === String(fallback);
 }
 
+/**
+ * The scalar fields an edit changed. Inside `extra_json` it follows objects that exist on both
+ * sides (`nestedField`); a whole object added or removed is a creation or removal, as an element's
+ * is, and records nothing. Arrays record nothing.
+ */
 function changedFields(before: Element, after: Element): string[] {
   const fields: string[] = [];
-  const scan = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+  const scan = (a: Record<string, unknown>, b: Record<string, unknown>, path: string[] | null) => {
     for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
-      if (key.startsWith('_') || UNRECORDED_FIELDS.has(key) || a[key] === b[key]) continue;
-      if ((isScalar(b[key]) || isBlank(b[key])) && (isScalar(a[key]) || isBlank(a[key]))) fields.push(key);
+      if (key.startsWith('_') || (!path?.length && UNRECORDED_FIELDS.has(key)) || a[key] === b[key]) continue;
+      if ((isScalar(b[key]) || isBlank(b[key])) && (isScalar(a[key]) || isBlank(a[key]))) {
+        fields.push(path?.length ? nestedField(...path, key) : key);
+      } else if (path && isObject(a[key]) && isObject(b[key])) scan(a[key], b[key], [...path, key]);
     }
   };
-  scan(before as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>);
-  if (before.extra_json !== after.extra_json) scan(before.extra_json ?? {}, after.extra_json ?? {});
+  scan(before as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>, null);
+  if (before.extra_json !== after.extra_json) scan(before.extra_json ?? {}, after.extra_json ?? {}, []);
   return fields;
 }
 
@@ -179,11 +204,9 @@ export function provenanceMetadataValue(
 /** Reads a `Provenance` row value. Throws when it is not an object of `{ field: source }` objects. */
 export function parseProvenanceMetadataValue(raw: string): Record<string, Record<string, ProvenanceSource>> {
   const parsed: unknown = JSON.parse(raw);
-  const isRecord = (value: unknown): value is Record<string, unknown> =>
-    typeof value === 'object' && value !== null && !Array.isArray(value);
-  if (!isRecord(parsed)) throw new Error('not a JSON object');
+  if (!isObject(parsed)) throw new Error('not a JSON object');
   for (const [key, entries] of Object.entries(parsed)) {
-    if (!isRecord(entries)) throw new Error(`${key} is not an object`);
+    if (!isObject(entries)) throw new Error(`${key} is not an object`);
     for (const [field, source] of Object.entries(entries)) {
       if (typeof source !== 'string' || !(source === 'user' || /^preset:./.test(source))) {
         throw new Error(`${key} ${field} has unknown source ${JSON.stringify(source)}`);

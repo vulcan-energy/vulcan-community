@@ -12,7 +12,7 @@ declare const __VULCAN_COMMUNITY_REVISION__: string | undefined;
 const SOURCE_REPOSITORY = 'https://github.com/vulcan-energy/vulcan-community';
 
 // Read from the model WASM by the caller; null when the WASM is not built.
-export type EngineVersions = Readonly<{ hemCoreVersion: string; fhsWrapperVersion: string }> | null;
+type EngineVersions = Readonly<{ hemCoreVersion: string; fhsWrapperVersion: string }> | null;
 
 export function versionInfo(engines: EngineVersions = null) {
   const revision =

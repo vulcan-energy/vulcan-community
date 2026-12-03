@@ -19,7 +19,8 @@
   white-space: nowrap;
 }
 
-.fabric-table td:first-child {
+.fabric-table td:first-child,
+.fabric-table td:nth-child(2) {
   white-space: nowrap;
 }
 
@@ -29,6 +30,19 @@
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: middle;
 }
+
+/* The fabric preset table has fixed layout: the columns share the modal's width, so no value, count
+   or build-up name can widen the tab. The build-up column keeps room for its picker. */
+.fabric-table--preset { table-layout: fixed; }
+.fabric-table--preset th,
+.fabric-table--preset td:first-child,
+.fabric-table--preset td:nth-child(2) { white-space: normal; }
+.fabric-table--preset td { overflow-wrap: anywhere; }
+/* A value box grows with its text up to "0.26 / 0.18" (two values in one cell), then scrolls inside. */
+.fabric-table--preset td .fabric-table__value { max-width: 11ch; }
+.fabric-table--preset th:nth-child(1) { width: 22%; }
+.fabric-table--preset th:nth-child(2) { width: 18%; }
+.fabric-table--preset th:nth-child(4) { width: 34%; }
 
 .fabric-table__note {
   color: var(--text-muted);
@@ -61,15 +75,20 @@
   color: var(--text-primary);
 }
 
-/* The build-up picker keeps a fixed width; a long name ends in an ellipsis. */
+/* The build-up picker fills its cell up to 190 px; a long name ends in an ellipsis. */
 .fabric-table__dropdown {
   display: block;
-  width: 190px;
+  width: 100%;
   max-width: 190px;
+  min-width: 0;
 }
 
 .fabric-table__dropdown .standard-dropdown {
   overflow: hidden;
+}
+
+.fabric-table__dropdown--missing .standard-dropdown {
+  color: var(--validation-error-text);
 }
 
 /* A row that opens in place: its name reads as text, with a disclosure arrow. */
@@ -91,54 +110,12 @@
   font-size: 10px;
 }
 
-.fabric-table__label {
-  margin-bottom: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-subtle);
-}
-
-/* "Fabric values from": one choice per row, the picked one highlighted. */
-.fabric-sources {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  margin: 0 0 12px;
-  padding: 0;
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  background: var(--bg-secondary);
-  overflow: hidden;
-}
-
-.fabric-source {
+/* Rename and ✕ on the user's own fabric preset, in Add from library…. */
+.fabric-source__actions {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border: none;
-  border-bottom: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-primary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.fabric-source:last-child {
-  border-bottom: none;
-}
-
-.fabric-source[aria-pressed="true"] {
-  background: var(--row-highlight-bg);
-  box-shadow: inset 3px 0 0 var(--row-highlight-border);
-  cursor: default;
-}
-
-.fabric-source__name {
-  flex: 1 1 0;
-  min-width: 0;
-  font-weight: 500;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 /* A count that selects its elements on the drawing. */
@@ -146,7 +123,7 @@
   padding: 0;
   border: none;
   background: none;
-  color: var(--accent-primary);
+  color: var(--accent-text);
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
@@ -154,9 +131,10 @@
 
 /* A value cell edited in place: reads as text until hovered or focused. */
 .fabric-table__values {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 2px 10px;
 }
 
 .fabric-table__value-field {
@@ -185,3 +163,199 @@
   background: var(--bg-primary);
   outline: none;
 }
+
+span.fabric-table__dropdown--missing {
+  color: var(--color-danger, #b91c1c);
+}
+
+/* + Add preset and Add from library…, above the table on the right. */
+.fabric-table__toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.fabric-menu {
+  position: relative;
+}
+
+.fabric-menu__panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  max-width: 340px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 4px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 30%);
+}
+
+.fabric-menu__heading {
+  padding: 6px 12px 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.fabric-menu__heading:not(:first-child) {
+  margin-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+}
+
+.fabric-menu__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 8px;
+}
+
+.fabric-menu__item {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 12px;
+  border: none;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fabric-menu__item:hover,
+.fabric-menu__item:focus-visible {
+  background: var(--row-highlight-bg);
+  outline: none;
+}
+
+.fabric-menu__badge {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.fabric-menu__problem {
+  margin: 4px 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* A kind heading: External walls, Party walls, … */
+.fabric-table .fabric-table__kind th {
+  padding-top: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+/* A preset's name opens its row. */
+.fabric-table__name {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* "Holds U-value, colour, heat capacity" under the name. */
+.fabric-table__held {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.fabric-table__entry--open,
+.fabric-table__editor-row {
+  background: var(--row-highlight-bg);
+}
+
+.fabric-table__editor-row > td {
+  padding: 4px 8px 10px;
+}
+
+.fabric-table__value-text {
+  padding: 2px 4px;
+}
+
+/* An open preset: a label and a control per field, as in the element editor. */
+.fabric-preset-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fabric-preset-editor__subhead {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.fabric-preset-editor__note {
+  margin: -4px 0 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.fabric-preset-field {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.fabric-preset-field__label {
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.fabric-preset-field__control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fabric-preset-field__control .standard-input,
+.fabric-preset-field__control .standard-dropdown-container {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.fabric-preset-field__unit {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.fabric-preset-editor__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+/* The HEM:EPC table: Used by can say why a row is not used, so it wraps rather than widen the tab. */
+.fabric-table--hemie td:nth-child(2) { white-space: normal; min-width: 8ch; }
+.fabric-table--hemie .fabric-table__count { text-align: left; white-space: nowrap; }
+/* A row's editor spans the table: its notes wrap to the tab's width. */
+.fabric-table--hemie td[colspan] { white-space: normal; }
+/* An HEM:EPC row no element takes, and its summary's marks: a value the run needs, a roof with no insulation. */
+.fabric-table__row--unused td { color: var(--text-muted); }
+.fabric-table__part--error { color: var(--error-text); }
+.fabric-table__part--warning { color: var(--validation-warning-text); }

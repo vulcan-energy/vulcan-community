@@ -3,7 +3,9 @@
 
 use serde_json::Value;
 use vulcan_model_wasm::{
-    convert_geometry_csv_request, fhs_wrapper_version, hem_core_version, validate_fhs_preflight,
+    convert_geometry_csv_request, fabric_preset_check, fabric_preset_element, fabric_preset_family,
+    fabric_presets, fhs_wrapper_version, ground_floor_u_value, hem_core_version,
+    validate_fhs_preflight,
 };
 
 const MIN_WORKING_CSV: &str = include_str!("fixtures/min_working.csv");
@@ -66,4 +68,50 @@ fn caller_supplied_fhs_model_converts_and_passes_upstream_preflight() {
     ))
     .expect("preflight response must be JSON");
     assert_eq!(preflight["is_valid"], true, "{preflight:#}");
+}
+
+/// The fabric preset exports the Community editor registers (`lib/fabricPreset.ts`).
+#[test]
+fn fabric_preset_exports_return_what_the_editor_reads() {
+    let presets: Value = serde_json::from_str(&fabric_presets()).unwrap();
+    assert_eq!(presets["built_in"][0]["name"], "AD L 2026 limiting values");
+    assert_eq!(presets["keys"]["wall"], serde_json::json!(["u_value"]));
+    assert_eq!(presets["labels"]["u_value"], "U-value");
+    assert_eq!(
+        presets["hemie_band_defaults"]["roof_insulation_mm"]["flat"][10],
+        175
+    );
+    assert_eq!(
+        presets["hemie_band_defaults"]["roof_insulation_column"]["heated_pitched"],
+        "flat"
+    );
+    assert_eq!(fabric_preset_check(&presets["built_in"][0].to_string()), "");
+    assert_eq!(
+        serde_json::from_str::<Value>(&fabric_preset_check("{")).unwrap(),
+        serde_json::json!({"message": "Not a fabric preset: the text is not JSON.", "reason": "the text is not JSON"})
+    );
+    assert_eq!(fabric_preset_family("fhs", false).unwrap(), "fhs");
+    assert_eq!(fabric_preset_family("core", true).unwrap(), "");
+    let element = r#"{"type":"BuildingElementOpaque","pitch":90,"extra_json":{}}"#;
+    let preset = presets["built_in"][0].to_string();
+    let out: Value = serde_json::from_str(
+        &fabric_preset_element(Some(preset), "BuildingElementOpaque", element).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out["row"], "wall");
+    assert_eq!(out["takes"], serde_json::json!({"u_value": 0.26}));
+    assert_eq!(fabric_preset_element(None, "System", "{}").unwrap(), "null");
+}
+
+#[test]
+fn ground_floor_u_value_is_the_converters_floor_calculation() {
+    let floor = serde_json::json!({"floor_type": "Slab_no_edge_insulation", "total_area": 80, "perimeter": 36,
+        "thickness_walls": 0.25, "thermal_resistance_floor_construction": 0.2});
+    let expected =
+        vulcan_model_transform::ground_floor_u_value(floor.as_object().unwrap(), None, false);
+    assert!(expected.is_some());
+    assert_eq!(
+        ground_floor_u_value(&floor.to_string(), None, false).unwrap(),
+        expected
+    );
 }

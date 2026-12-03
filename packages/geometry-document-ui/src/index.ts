@@ -8,7 +8,9 @@ export {
   type GeometryPortableDownloadSource,
 } from './files/GeometryPortableDownloadDialog';
 export type {
+  GeometryFilesMenuAction,
   GeometryFilesMenuDirtyDialog,
+  GeometryFilesMenuEntry,
   GeometryFilesMenuDocument,
   GeometryFilesMenuDocumentSummary,
   GeometryFilesMenuProject,

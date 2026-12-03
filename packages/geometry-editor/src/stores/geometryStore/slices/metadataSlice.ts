@@ -11,11 +11,15 @@ import {
 } from '../../../geometry/guideOverlayByFloor';
 import type { GeometryState } from '../../geometryStore';
 import type { BundledAssemblyLibrary } from '../../../lib/assemblyLibrary';
+import { fillLayerMaterialProperties } from '../../../lib/assemblyUserLibrary';
+import { refitDerivedFabricValues } from '../../../lib/assemblyFabric';
+import { openedNotice } from './ioSlice';
 import type { CreationDefaultAssemblyIds } from '../../../lib/multiSelectAssemblyApply';
-import type { FabricPreset } from '../../../lib/fabricPreset';
+import type { FabricPreset, UnusableFabricPreset } from '../../../lib/fabricPreset';
 import type { ExternalDetailProfileLink } from '../../../lib/assemblyTypes';
-import { parseJunctionPsiDefaultsCsv } from '../../../lib/junctionPsiDefaultsCsv';
+import { checkJunctionPsiDefaultsCsv, junctionPsiFileLabel, JUNCTION_PSI_TABLE_37_EVERYWHERE, type JunctionPsiFileProblem } from '../../../lib/junctionPsiDefaultsCsv';
 import type { GeometryWorkspaceResourcePort } from '../../../../../geometry-editor-host/src/workspaceResourcePort';
+import { targetRules, type GeometrySchemaPort } from '../../../../../geometry-editor-host/src/schemaPort';
 
 export interface MetadataSlice {
   defaultsPath?: string;
@@ -59,7 +63,12 @@ export interface MetadataSlice {
   setJunctionPsiDefaultsPath: (path: string | undefined) => void;
   junctionPsiDefaultsMap: Record<string, number>;
   junctionPsiDefaultsLoading: boolean;
+  /** Read failure only. */
   junctionPsiDefaultsError: string | null;
+  /** Lines of a loaded file that leave a value out or override one, each with what Vulcan does. */
+  junctionPsiDefaultsProblems: JunctionPsiFileProblem[];
+  /** Codes in a loaded file that are not Table 3.7 junction types. */
+  junctionPsiDefaultsUnused: string[];
   /** Optional external detail profile used as the preferred psi source for detailed linear thermal bridges. */
   detailedBridgePsiProfile: ExternalDetailProfileLink | null;
   setDetailedBridgePsiProfile: (profile: ExternalDetailProfileLink | null | undefined) => void;
@@ -69,6 +78,8 @@ export interface MetadataSlice {
   ) => void;
   /** The fabric preset the Fabric tab picked (Metadata row FabricPreset); null for the defaults file's own fabric. */
   fabricPreset: FabricPreset | null;
+  /** A FabricPreset row that is not a valid preset: saved as written, not used (the converter refuses it, E068). */
+  fabricPresetUnusable: UnusableFabricPreset | null;
   bundledAssemblyLibrary: BundledAssemblyLibrary | null;
   setBundledAssemblyLibrary: (lib: BundledAssemblyLibrary | null) => void;
   bundledAssemblyLibraryLoading: boolean;
@@ -82,6 +93,8 @@ export type GeometryStoreSlice = StateCreator<GeometryState, [], [], MetadataSli
 export type MetadataSliceOptions = Readonly<{
   defaultDefaultsPath: string | undefined;
   workspaceResourcePort: GeometryWorkspaceResourcePort;
+  /** The target, whose scale a build-up's areal heat capacity takes. */
+  schemaPort: GeometrySchemaPort;
 }>;
 
 /** Recompute the active-floor denormalized fields from the by-floor maps + currentFloorZ. */
@@ -105,14 +118,29 @@ export const createMetadataSlice = (
   defaultsLoading: false,
   creationDefaultAssemblyIds: {} as CreationDefaultAssemblyIds,
   fabricPreset: null,
+  fabricPresetUnusable: null,
   bundledAssemblyLibrary: null as BundledAssemblyLibrary | null,
   bundledAssemblyLibraryLoading: false,
   bundledAssemblyLibraryError: null as string | null,
-  setBundledAssemblyLibrary: (lib: BundledAssemblyLibrary | null) =>
+  setBundledAssemblyLibrary: (lib: BundledAssemblyLibrary | null) => {
     set({
       bundledAssemblyLibrary: lib,
       ...(lib != null ? { bundledAssemblyLibraryError: null } : {}),
-    }),
+    });
+    if (!lib) return;
+    // Build-ups saved before they stored their materials' properties take them now (a load with
+    // the library already here fills them itself, in its open notice).
+    const fill = fillLayerMaterialProperties(Object.values(get().elementsById), lib.materialsById);
+    if (fill.lines.length > 0) set({ elementsById: { ...get().elementsById, ...fill.changed } });
+    // With their materials' values, layers give their U-value and heat capacity: stored copies follow (as on open).
+    const derived = refitDerivedFabricValues(
+      Object.values(get().elementsById),
+      targetRules(options.schemaPort, get().complianceSettings).arealHeatCapacity,
+    );
+    if (Object.keys(derived.changed).length > 0) set({ elementsById: { ...get().elementsById, ...derived.changed } });
+    const lines = [...fill.lines, ...derived.lines];
+    if (lines.length > 0) set({ lateLoadNotice: openedNotice(lines, [])[0] });
+  },
   setBundledAssemblyLibraryLoading: (loading: boolean) => set({ bundledAssemblyLibraryLoading: loading }),
   setBundledAssemblyLibraryError: (message: string | null) => set({ bundledAssemblyLibraryError: message }),
   setCreationDefaultAssemblyIds: (patch: Partial<Record<'wall' | 'roof' | 'ground_floor', string | undefined>>) => {
@@ -232,6 +260,8 @@ export const createMetadataSlice = (
   junctionPsiDefaultsMap: {} as Record<string, number>,
   junctionPsiDefaultsLoading: false,
   junctionPsiDefaultsError: null as string | null,
+  junctionPsiDefaultsProblems: [] as JunctionPsiFileProblem[],
+  junctionPsiDefaultsUnused: [] as string[],
   detailedBridgePsiProfile: null,
   setDetailedBridgePsiProfile: (profile) => {
     if (!profile?.source?.trim() || !profile.profileId?.trim()) {
@@ -255,6 +285,8 @@ export const createMetadataSlice = (
         junctionPsiDefaultsMap: {},
         junctionPsiDefaultsLoading: false,
         junctionPsiDefaultsError: null,
+        junctionPsiDefaultsProblems: [],
+        junctionPsiDefaultsUnused: [],
       });
       return;
     }
@@ -265,27 +297,37 @@ export const createMetadataSlice = (
       junctionPsiDefaultsMap: {},
       junctionPsiDefaultsLoading: true,
       junctionPsiDefaultsError: null,
+      junctionPsiDefaultsProblems: [],
+      junctionPsiDefaultsUnused: [],
     });
     options.workspaceResourcePort
       .readText(trimmed)
       .then((text) => {
         if (loadVersion !== junctionPsiDefaultsLoadVersion) return;
-        const map = parseJunctionPsiDefaultsCsv(text);
+        // A hand-edited file keeps the values of its good lines; each line it leaves out is named.
+        const { values, problems, unused } = checkJunctionPsiDefaultsCsv(text);
         set({
-          junctionPsiDefaultsMap: map,
+          junctionPsiDefaultsMap: values,
           junctionPsiDefaultsLoading: false,
           junctionPsiDefaultsError: null,
+          junctionPsiDefaultsProblems: problems,
+          junctionPsiDefaultsUnused: unused,
         });
       })
-      .catch((e: unknown) => {
+      // A file not in the folder and a file Vulcan cannot read need different actions.
+      .catch(() => options.workspaceResourcePort.exists(trimmed).catch(() => true).then((present) => {
         if (loadVersion !== junctionPsiDefaultsLoadVersion) return;
-        const msg = e instanceof Error ? e.message : String(e);
+        const label = junctionPsiFileLabel(trimmed);
         set({
           junctionPsiDefaultsMap: {},
           junctionPsiDefaultsLoading: false,
-          junctionPsiDefaultsError: msg,
+          junctionPsiDefaultsError: present
+            ? `Vulcan cannot read the ψ file "${label}". ${JUNCTION_PSI_TABLE_37_EVERYWHERE}`
+            : `The ψ file "${label}" is not in your workspace folder. ${JUNCTION_PSI_TABLE_37_EVERYWHERE}`,
+          junctionPsiDefaultsProblems: [],
+          junctionPsiDefaultsUnused: [],
         });
-      });
+      }));
   },
   };
 };

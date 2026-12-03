@@ -21,7 +21,7 @@ import {
 } from './communityIfcConverter';
 import './CommunityIfcImportDialog.css';
 
-export type CommunityIfcImportDialogProps = Readonly<{
+type CommunityIfcImportDialogProps = Readonly<{
   isOpen: boolean;
   adapter?: LocalIfcImportAdapter;
   onImport(document: PortableGeometryDocument): void | Promise<void>;

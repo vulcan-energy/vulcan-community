@@ -1,0 +1,66 @@
+/* SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+/* The empty status region, and the canvas's always, stays in the accessibility tree but takes no space. */
+.undo-toast-region:empty,
+.undo-toast-announcer {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.undo-toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* Message on the left, its action on the right; a long notice wraps and scrolls. */
+.undo-toast {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--font-size-xs);
+  color: var(--text-overlay-primary);
+  white-space: pre-line;
+  overflow-y: auto;
+}
+
+.undo-toast-message {
+  min-width: 0;
+  padding-top: 4px;
+}
+
+/* On its own, where the editor goes: a canvas panel like the editor, over the Elements panel and
+   under the File bar's menus (2200). Its height is the room left below it (noticeRect). */
+.canvas-notice-panel {
+  position: absolute;
+  z-index: 2150;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 10px 12px;
+}
+
+/* In an open editor: its first row, ruled off like the panel's title bar, clear of the move handle. */
+.undo-toast--in-editor {
+  flex-shrink: 0;
+  max-height: 35%;
+  margin: 0 0 10px;
+  padding: 0 24px 8px 0;
+  border-bottom: 1px solid var(--surface-control-active);
+}
+
+/* A failed file write: the message in the error colour, with Try again. */
+.undo-toast-message--error {
+  color: var(--error-text);
+}
+
+/* "Show them": a link in the message, as a source note's. */
+.undo-toast-link {
+  font-size: inherit;
+}

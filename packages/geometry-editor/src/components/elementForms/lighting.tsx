@@ -16,6 +16,7 @@ import { useState } from 'react';
 import type { Element } from '../../geometry/types';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
+import { CompactSegmentedControl } from '../WindowDetailControls';
 import {
   decimalInputProps,
   integerInputProps,
@@ -24,7 +25,7 @@ import {
   useIntegerInput,
 } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
-import { Readout, SourceNote } from '../FieldSource';
+import { fieldLabel, valueLabel } from '../../lib/fieldPresentation';
 
 const LIGHTING_ENTRY_MODE_KEY = '_lighting_entry_mode';
 const LIGHTING_GRADE_KEY = '_lighting_grade';
@@ -254,7 +255,7 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
       lightingLampType, setLightingLampType,
       efficacyInput, countInput, powerInput,
     } = state;
-    const { elementType, fieldUnit, renderFieldLabel, selection, getElementById, commitExistingElementDraft } = ctx;
+    const { elementType, fieldUnit, renderFieldLabel, registerBaseFieldRefs, selection, getElementById, commitExistingElementDraft } = ctx;
 
     const applyGuidedLightingSelection = (
       grade: LightingGrade,
@@ -322,25 +323,15 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
       <>
         <div className="element-editor-segment">
           <div className="element-editor-segment__label">Entry mode</div>
-          <div className="element-editor-segment__control">
-            <button
-              type="button"
-              className={`element-editor-segment__button ${lightingEntryMode === 'guided' ? 'element-editor-segment__button--active' : ''}`}
-              onClick={() => commitLightingModeChange('guided')}
-            >
-              Guided
-            </button>
-            <button
-              type="button"
-              className={`element-editor-segment__button ${lightingEntryMode === 'detailed' ? 'element-editor-segment__button--active' : ''}`}
-              onClick={() => commitLightingModeChange('detailed')}
-            >
-              Detailed
-            </button>
-          </div>
+          <CompactSegmentedControl
+            ariaLabel="Entry mode"
+            value={lightingEntryMode}
+            onChange={commitLightingModeChange}
+            options={[{ value: 'guided', label: 'Guided' }, { value: 'detailed', label: 'Detailed' }]}
+          />
         </div>
-        {renderFieldLabel('Count:', elementType)}
-        <div className="element-input">
+        {renderFieldLabel(fieldLabel('count'), elementType, 'count')}
+        <div className="element-input" ref={registerBaseFieldRefs('count')}>
           <StandardInput
             {...integerInputProps(countInput)}
             unit={fieldUnit('count')}
@@ -354,7 +345,7 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
         {lightingEntryMode === 'guided' && (
           <>
             {renderFieldLabel('Efficiency Grade:', elementType)}
-            <div className="element-input">
+            <div className="element-input" ref={registerBaseFieldRefs('efficacy')}>
               <StandardDropdown
                 value={lightingGrade}
                 onChange={(value) => applyGuidedLightingSelection(value as LightingGrade, lightingLampType)}
@@ -366,7 +357,7 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
                   { value: 'E', label: 'E (110 lm/W)' },
                   { value: 'F', label: 'F (85 lm/W)' },
                   { value: 'G', label: 'G (0 lm/W)' },
-                  { value: 'unknown', label: 'Unknown' },
+                  { value: 'unknown', label: valueLabel('unknown') },
                 ]}
                 variant="ghost"
                 size="md"
@@ -392,21 +383,12 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
                 size="md"
               />
             </div>
-            {/* Guided entry: grade sets efficacy and lamp type sets power, so both read as text. */}
-            {renderFieldLabel('Efficacy (lm/W):', elementType, undefined, <SourceNote>from the grade</SourceNote>)}
-            <div className="element-input">
-              <Readout value={LIGHTING_GRADE_TO_EFFICACY[lightingGrade] ?? ''} unit={fieldUnit('efficacy')} label="Efficacy" />
-            </div>
-            {renderFieldLabel('Power (W):', elementType, undefined, <SourceNote>from the lamp type</SourceNote>)}
-            <div className="element-input">
-              <Readout value={LIGHTING_LAMP_TYPE_DEFAULT_POWER[lightingLampType]} unit={fieldUnit('power')} label="Power" />
-            </div>
           </>
         )}
         {lightingEntryMode === 'detailed' && (
           <>
             {renderFieldLabel('Efficacy (lm/W):', elementType)}
-            <div className="element-input">
+            <div className="element-input" ref={registerBaseFieldRefs('efficacy')}>
               <StandardInput
                 {...decimalInputProps(efficacyInput)}
                 unit={fieldUnit('efficacy')}
@@ -418,7 +400,7 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
               />
             </div>
             {renderFieldLabel('Power (W):', elementType)}
-            <div className="element-input">
+            <div className="element-input" ref={registerBaseFieldRefs('power')}>
               <StandardInput
                 {...decimalInputProps(powerInput)}
                 unit={fieldUnit('power')}

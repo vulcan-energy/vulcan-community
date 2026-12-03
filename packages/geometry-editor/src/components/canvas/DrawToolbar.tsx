@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { usePlacementChoices, usePlacementWait, useTargetChoicesRetry } from '../../lib/useUnsupportedChoices';
 import React, { memo, useCallback, useEffect, useMemo } from 'react';
 import type { DrawMode } from '../../hooks/useDrawingMode';
 import type { Element, ElementType, Floor } from '../../geometry/types';
@@ -14,6 +15,7 @@ import { CANVAS_CONSTANTS } from '../../lib/canvasConstants';
 import { StandardDropdown } from '../StandardDropdown';
 import { ElementTypePicker, type ElementTypePickerExtra } from '../ElementTypePicker';
 import { FloorPickerDropdown } from './FloorPickerDropdown';
+import { PresetChooser, type ChooserEntry } from '../PresetChooser';
 import { isServiceLineDrawMode, isServiceLineElementType } from '../../lib/serviceLineDrawModes';
 import {
   MVHR_DUCT_ROLES,
@@ -38,7 +40,7 @@ function getDefaultDrawModeForElementType(type: ElementType): DrawMode {
   return 'none';
 }
 
-function getDrawModeOptionsForElementType(type: ElementType, hemieBundles: boolean): { value: string; label: string }[] {
+function getDrawModeOptionsForElementType(type: ElementType): { value: string; label: string }[] {
   const options: { value: string; label: string }[] = [];
   if (drawingTypeIncludes(CANVAS_CONSTANTS.DRAWING_ELEMENT_TYPES.ROOM, type)) {
     options.push({ value: 'room', label: 'Room [K]' });
@@ -63,11 +65,10 @@ function getDrawModeOptionsForElementType(type: ElementType, hemieBundles: boole
     options.push({ value: 'dormer', label: '⌂ Dormer' });
     // A roof part: one click inside a storey outline fits its roof.
     options.push({ value: 'roof', label: '⌂ Roof' });
-    // A bay is ordinary walls, windows, floor and roof: every target takes it. HEM:EPC alone has
-    // a conservatory form.
+    // A bay and a conservatory are ordinary walls, windows, floor and roof: every target takes them.
     options.push({ value: 'door', label: '▯ Door' });
     options.push({ value: 'bay', label: '⌓ Bay window' });
-    if (hemieBundles) options.push({ value: 'conservatory', label: '▤ Conservatory' });
+    options.push({ value: 'conservatory', label: '▤ Conservatory' });
   }
   if (drawingTypeIncludes(CANVAS_CONSTANTS.DRAWING_ELEMENT_TYPES.POINT, type)) {
     options.push({ value: 'point', label: '• Point [O]' });
@@ -104,7 +105,13 @@ export interface DrawToolbarProps {
   /** Why the picked preset could not be loaded. */
   drawPresetError?: string;
   setDrawPreset: (preset: string) => void;
-  presetOptions: Array<{ value: string; label: string; source?: 'system' | 'user' }>;
+  presetOptions: Array<{ value: string; label: string; source?: 'system' | 'user'; disabled?: boolean }>;
+  /**
+   * The dwelling's presets of the kind the tool draws, the one chosen (the first unless another is),
+   * and Edit presets…: in place of the preset files (`presetOptions`), which only PV, plant and
+   * ventilation still copy. Null where drawn elements take no preset.
+   */
+  dwellingPresets?: { entries: readonly ChooserEntry[]; currentId: string | null; onChoose: (id: string | null) => void; onEdit: () => void } | null;
   /** What the next window takes from the last one drawn ("Next window: …"), with Clear; null when nothing carries. */
   carry?: { label: string; summary: string; onClear: () => void } | null;
   drawMvhrDuctRole: MvhrDuctRole;
@@ -151,6 +158,7 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
   drawPresetError,
   setDrawPreset,
   presetOptions,
+  dwellingPresets,
   carry,
   drawMvhrDuctRole,
   setDrawMvhrDuctRole,
@@ -168,18 +176,24 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
 }) {
   const in3D = viewMode === '3d';
   const schemaPort = useGeometrySchemaPort();
-  const modelSettings = useGeometryStore((s) => s.complianceSettings);
+  // Until the target's element type refusals are read, nothing is drawn and no other type is chosen (`placementWait`):
+  // the current type may be one the target refuses. They need no product data, so they are read at once.
+  const placementChoices = usePlacementChoices();
+  const placementWait = usePlacementWait();
+  const retryTargetChoices = useTargetChoicesRetry();
+  const spaceLabelsById = useGeometryStore((s) => s.spaceLabelsById);
   // Until the target schema loads only the current type is listed; the host reports a failed load.
   const drawElementTypeOptions = useMemo(
     () => ELEMENT_TYPE_ORDER.filter((type) =>
-      type === drawElementType || elementTypeAvailability(schemaPort, type, modelSettings).available),
-    [drawElementType, schemaPort, modelSettings]
+      type === drawElementType || elementTypeAvailability(schemaPort, type, placementChoices).available),
+    [drawElementType, schemaPort, placementChoices]
   );
-  const drawElementTypeExcluded = 'reason' in elementTypeAvailability(schemaPort, drawElementType, modelSettings);
-  const { hemieBundles } = useTargetRules();
+  const drawElementTypeExcluded = 'reason' in elementTypeAvailability(schemaPort, drawElementType, placementChoices);
+  const { constructionBands: hemieBundles } = useTargetRules();
   const drawModeOptions = useMemo(
-    () => getDrawModeOptionsForElementType(drawElementType, hemieBundles),
-    [drawElementType, hemieBundles],
+    () => getDrawModeOptionsForElementType(drawElementType)
+      .map((option) => (placementWait ? { ...option, disabled: true, title: placementWait.reason } : option)),
+    [drawElementType, placementWait],
   );
 
   const resetDraftForMode = useCallback((mode: DrawMode) => {
@@ -224,9 +238,8 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
       { key: 'roof', label: 'Roof', subtitle: 'Click inside a storey outline to fit it', after: 'BuildingElementOpaque', selected: drawMode === 'roof', onSelect: pick('roof') },
       { key: 'door', label: 'Door', subtitle: hemieBundles ? 'Front or back door on an outside, party or sheltered wall' : 'Front or back door on an outside wall', after: 'BuildingElementOpaque', selected: drawMode === 'door', onSelect: pick('door') },
       { key: 'bay', label: 'Bay window', subtitle: 'Opening on a wall, then its projection', after: 'BuildingElementOpaque', selected: drawMode === 'bay', onSelect: pick('bay') },
-      ...(hemieBundles
-        ? [{ key: 'conservatory', label: 'Conservatory', subtitle: 'On a ground-floor wall', after: 'BuildingElementOpaque' as const, selected: drawMode === 'conservatory', onSelect: pick('conservatory') }]
-        : []),
+      { key: 'split-wall', label: 'Split wall', subtitle: 'Click a wall where it divides in two', after: 'BuildingElementOpaque', selected: drawMode === 'split-wall', onSelect: pick('split-wall') },
+      { key: 'conservatory', label: 'Conservatory', subtitle: 'Heated and open to the dwelling only', after: 'BuildingElementOpaque', selected: drawMode === 'conservatory', onSelect: pick('conservatory') },
     ];
   }, [drawMode, hemieBundles, in3D, resetDraftForMode, setDrawElementType, setDrawMode]);
   const partLabel = partOptions.find((option) => option.selected)?.label;
@@ -239,14 +252,16 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
     resetDraftForMode(in3D ? 'none' : nextMode);
   }, [in3D, resetDraftForMode, setDrawElementType, setDrawMode]);
 
+  const waiting = !!placementWait;
+  // A type the target refuses gives way to walls; while the element type refusals are unknown, nothing is drawn.
   useEffect(() => {
-    if (drawElementTypeExcluded) {
-      const nextMode = getDefaultDrawModeForElementType('BuildingElementOpaque');
-      setDrawElementType('BuildingElementOpaque');
-      setDrawMode(nextMode);
-      resetDraftForMode(nextMode);
-    }
-  }, [drawElementTypeExcluded, resetDraftForMode, setDrawElementType, setDrawMode]);
+    const nextMode = waiting ? (drawMode === 'none' ? null : 'none')
+      : drawElementTypeExcluded ? getDefaultDrawModeForElementType('BuildingElementOpaque') : null;
+    if (nextMode === null) return;
+    if (!waiting) setDrawElementType('BuildingElementOpaque');
+    setDrawMode(nextMode);
+    resetDraftForMode(nextMode);
+  }, [waiting, drawMode, drawElementTypeExcluded, resetDraftForMode, setDrawElementType, setDrawMode]);
 
   useEffect(() => {
     if (!isServiceLineElementType(drawElementType)) {
@@ -315,6 +330,8 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
           value={drawElementType}
           onChange={handleDrawElementTypeChange}
           options={drawElementTypeOptions}
+          waiting={placementWait}
+          onOpen={retryTargetChoices}
           extraOptions={partOptions}
           valueLabel={partLabel}
           ariaLabel="Element type for new drawings"
@@ -343,14 +360,26 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
           />
         )}
 
-        {/* Element preset selector - only shown when presets exist for the element type. A door
-            takes no wall preset (lineDrawPresetProps), so the Door tool hides it. */}
-        {presetOptions.length > 0 && drawMode !== 'door' && (
+        {/* The dwelling's presets of the kind drawn (a door tool lists door presets); else the preset
+            files a PV array, plant or ventilation unit copies, when there are any. */}
+        {dwellingPresets ? (
+          <span className="preset-dropdown draw-preset-chooser">
+            <PresetChooser
+              entries={dwellingPresets.entries}
+              currentId={dwellingPresets.currentId}
+              kindWord=""
+              onChoose={dwellingPresets.onChoose}
+              onEdit={dwellingPresets.onEdit}
+              editLabel="Edit presets…"
+              size="sm"
+            />
+          </span>
+        ) : presetOptions.length > 0 && (
           <StandardDropdown
             value={drawPreset}
             onChange={(value: string) => setDrawPreset(value)}
             options={presetOptions}
-            placeholder="Preset..."
+            placeholder="Preset"
             error={drawPresetError}
             size="sm"
             variant="ghost"
@@ -362,6 +391,7 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
           currentFloorZ={currentFloorZ}
           floors={floors}
           elementsById={elementsById}
+          spaceLabelsById={spaceLabelsById}
           onSelectFloor={(z) => {
             ensureFloorForZ(z);
             setCurrentFloorZ(z);
@@ -390,7 +420,7 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
           value={drawModeOptions.some((option) => option.value === drawMode) ? drawMode : ''}
           onChange={handleDrawModeChange}
           options={drawModeOptions}
-          placeholder="Select shape..."
+          placeholder="Shape"
           size="sm"
           variant="ghost"
           className="shape-dropdown"

@@ -114,20 +114,20 @@ it('collapses large test tables and edits, removes and resets only test data', (
 });
 
 
-it('shares dwelling controls and explains missing, ambiguous and insufficient ventilation', () => {
+it('asks heating controls only in Global Settings, and explains missing, ambiguous and insufficient ventilation', () => {
   const store = createGeometryStore();
   const pump = { HeatSourceWet: { HP: { type: 'HeatPump', source_type: 'ExhaustAirMVHR', test_data_EN14825: [{ air_flow_rate: 100 }] } } };
   const ventilation: Element = { id: 'mvhr', name: 'MVHR', type: 'MechanicalVentilation', vent_type: 'MVHR', parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }], extra_json: { design_outdoor_air_flow_rate: 80 } };
-  const view = (subtype: string, elementsById: Record<string, Element> = {}) => <GeometryStoreProvider store={store}><SystemModelContext extraJson={pump} subtype={subtype} useFHSSchema elementsById={elementsById} /></GeometryStoreProvider>;
-  const { rerender } = render(view('SpaceHeatSystem'));
-  fireEvent.change(screen.getByRole('combobox', { name: 'Heating control type (whole dwelling)' }), { target: { value: 'SeparateTimeAndTempControl' } });
-  expect(store.getState().complianceSettings.HeatingControlType).toBe('SeparateTimeAndTempControl');
+  const view = (elementsById: Record<string, Element> = {}) => <GeometryStoreProvider store={store}><SystemModelContext extraJson={pump} elementsById={elementsById} /></GeometryStoreProvider>;
+  const { rerender } = render(view());
+  // One input, one place: the whole-dwelling heating controls are a Global Settings row.
+  expect(screen.queryByRole('combobox', { name: 'Heating control type (whole dwelling)' })).toBeNull();
   expect(screen.getByText('Add compatible mechanical ventilation.')).toBeInTheDocument();
-  rerender(view('HeatSourceWet', { mvhr: ventilation }));
+  rerender(view({ mvhr: ventilation }));
   expect(screen.getByText(/below the lowest test airflow/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Inspect MVHR' }));
   expect(store.getState().selection).toEqual({ type: 'element', id: 'mvhr' });
-  rerender(view('HeatSourceWet', { mvhr: ventilation, second: { ...ventilation, id: 'second' } }));
+  rerender(view({ mvhr: ventilation, second: { ...ventilation, id: 'second' } }));
   expect(screen.getByText(/Multiple ventilation units/)).toBeInTheDocument();
 });
 

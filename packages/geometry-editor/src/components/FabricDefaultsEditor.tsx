@@ -26,6 +26,7 @@ import { formatSchemaInfoForTooltip } from '../utils/schemaTooltipHelpers';
 import { StandardDropdown } from './StandardDropdown';
 import { StandardInput } from './StandardInput';
 import { Tooltip } from './Tooltip';
+import { shownErrorText } from '../lib/jsonTypes';
 
 function defaultsContentSig(root: unknown): string {
   try {
@@ -222,7 +223,8 @@ export function FabricDefaultsEditorPanel({
       if (current) { setSchemaInitialized(true); setSaveError(null); }
     }).catch((error: unknown) => {
       if (!current) return;
-      setSaveError(error instanceof Error ? error.message : String(error));
+      console.error('[Defaults] The input schema did not load:', error);
+      setSaveError('Vulcan could not load the input schema. Reload the page, then try again.');
     });
     return () => { current = false; };
   }, [schemaPort, setSaveError, setSchemaInitialized]);
@@ -298,8 +300,8 @@ export function FabricDefaultsEditorPanel({
       setBaselineDraft(JSON.parse(JSON.stringify(nextDraft)) as typeof nextDraft);
       setDraftByRole(nextDraft);
     } catch (e: unknown) {
-      const msg = e && typeof e === 'object' && 'message' in e ? String((e as Error).message) : String(e);
-      setSaveError(msg);
+      console.error('[FabricDefaultsEditor] Save failed:', e);
+      setSaveError(shownErrorText(e, 'The defaults were not saved. Try again.'));
     } finally {
       setSaving(false);
     }

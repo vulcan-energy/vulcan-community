@@ -102,6 +102,7 @@ const NON_EDITABLE_THEME_TOKENS = [
   '--semantic-explain',
   '--semantic-human',
   '--brand-logo-filter',
+  '--accent-text',
   ...LEGACY_THEME_TOKENS,
 ] as const;
 
@@ -943,7 +944,37 @@ function applyThemeProperties(style: CSSStyleDeclaration, theme: VulcanCustomThe
   }
 }
 
+const contrastRatio = (a: string, b: string) => {
+  const [light, dark] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+};
+const mixHex = (from: string, to: string, share: number) => `#${[16, 8, 0].map((shift) => {
+  const channel = (hex: string) => (Number.parseInt(hex.slice(1), 16) >> shift) & 255;
+  return Math.round(channel(from) + (channel(to) - channel(from)) * share).toString(16).padStart(2, '0');
+}).join('')}`;
+
+/**
+ * Accent-coloured text (links, link-style buttons, accent labels) that reads on the page, panel and hover backgrounds,
+ * plain or tinted with the accent:
+ * the accent itself where it reaches 4.5:1 (WCAG AA), else the accent moved toward the primary text colour until it
+ * does. A pale accent on a light theme reads as a darker shade of the same hue.
+ */
+export function readableAccentText(theme: VulcanCustomTheme): string {
+  const accent = theme['--accent-primary'];
+  const surfaces = [theme['--bg-primary'], theme['--bg-secondary'], theme['--bg-hover'], theme['--surface-overlay-solid']];
+  // Accent tints under accent text: 15% (--selected-bg, selected rows, hovered secondary buttons) and 18%
+  // (--accent-primary-alpha, the chat draft chip).
+  const backgrounds = [...surfaces, ...[0.15, 0.18].flatMap((share) => surfaces.map((surface) => mixHex(surface, accent, share)))];
+  const reads = (colour: string) => backgrounds.every((background) => contrastRatio(colour, background) >= 4.5);
+  for (let step = 0; step <= 20; step += 1) {
+    const colour = mixHex(accent, theme['--text-primary'], step / 20);
+    if (reads(colour)) return colour;
+  }
+  return theme['--text-primary'];
+}
+
 function applyDerivedThemeProperties(style: CSSStyleDeclaration, theme: VulcanCustomTheme) {
+  style.setProperty('--accent-text', readableAccentText(theme));
   const isLightBackground = relativeLuminance(theme['--bg-primary']) > 0.55;
   style.setProperty(
     '--brand-logo-filter',

@@ -12,6 +12,7 @@ import {
   resolveContextShadingCentre,
   CONTEXT_SHADING_PARENT_NOT_FLOOR,
   CONTEXT_SHADING_DEFAULT_CENTRE,
+  CONTEXT_SHADING_NO_AREA,
 } from '../contextShadingGeometry';
 
 // 10 x 6 m floor drawn on the internal wall faces.
@@ -292,6 +293,9 @@ describe('context shading parts: one per face the centre sees', () => {
   it('refuses an object over the centre, a crossing outline, and one narrower than 1 degree', () => {
     expect(issue(rect(2, 2, 6, 4))).toBe("The object covers the shading centre. Draw it outside the dwelling.");
     expect(issue([{ x: 10, y: 0 }, { x: 14, y: 4 }, { x: 14, y: 0 }, { x: 10, y: 4 }])).toMatch(/crosses itself/);
+    // Three or more points on one straight line have no area.
+    expect(issue([{ x: 0, y: -6 }, { x: 5, y: -6 }, { x: 10, y: -6 }])).toBe(CONTEXT_SHADING_NO_AREA);
+    expect(issue([{ x: 0, y: -6 }, { x: 10, y: -6 }, { x: 5, y: -6 }])).toBe(CONTEXT_SHADING_NO_AREA);
     // A line, or an outline's edge, through the centre covers it too.
     expect(issue([{ x: 0, y: 1 }, { x: 8, y: 5 }])).toBe("The object covers the shading centre. Draw it outside the dwelling.");
     expect(issue([{ x: 4, y: 3 }, { x: 4, y: 20 }, { x: 6, y: 20 }])).toBe("The object covers the shading centre. Draw it outside the dwelling.");

@@ -7,6 +7,8 @@
  *
  * Canvas coordinates and Floor.zIndex remain zero-based internal storey bands.
  */
+import type { Element } from '../geometry/types';
+
 export function canvasFloorToFhsStorey(zIndex: number): number {
   return Math.floor(zIndex) + 1;
 }
@@ -35,4 +37,32 @@ export function fhsFloorLabelForCanvasFloor(zIndex: number): string {
   const code = fhsFloorCodeForCanvasFloor(zIndex);
   const descriptor = fhsFloorDescriptorForCanvasFloor(zIndex);
   return descriptor ? `${code}: ${descriptor}` : code;
+}
+
+/**
+ * A space label's storey: the canvas floor band (Floor.zIndex) its outline is drawn on, the z of its
+ * points. Never a position in the floor list, which shifts when a floor is added below or the
+ * lower floors were never drawn (a flat on F3). Floored, as an element's canvas floor is. `fallback` is for a label
+ * with no outline.
+ */
+export function spaceLabelStorey(coordinates: ReadonlyArray<{ z: number }>, fallback = 0): number {
+  const z = coordinates[0]?.z;
+  return typeof z === 'number' && Number.isFinite(z) ? Math.floor(z) : fallback;
+}
+
+type StoreyKeyed = Pick<Element, 'floorId' | 'coordinates'>;
+
+function elementStoreyKey(element: StoreyKeyed): string | null {
+  if (typeof element.floorId === 'string' && element.floorId.trim() !== '') {
+    return element.floorId.trim();
+  }
+  const z = element.coordinates?.[0]?.z;
+  return typeof z === 'number' && Number.isFinite(z) ? String(Math.floor(z)) : null;
+}
+
+/** True when two elements are on one storey (by floorId, else the floored z of the first point), or when either storey is unknown. */
+export function onSameStoreyOrUnknown(a: StoreyKeyed, b: StoreyKeyed): boolean {
+  const aKey = elementStoreyKey(a);
+  const bKey = elementStoreyKey(b);
+  return !aKey || !bKey || aKey === bKey;
 }

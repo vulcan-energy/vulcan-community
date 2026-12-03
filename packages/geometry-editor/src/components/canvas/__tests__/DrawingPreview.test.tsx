@@ -133,6 +133,25 @@ describe('tooltip copy', () => {
     expect(text('tb-slope-line', 1, false, 'WaterPipework')).toBe('Place second point (Alt/Option+Click to keep drawing)');
   });
 
+  it('shows the conservatory keys for the next segment: C for a curve, then 2–9 for its facets', () => {
+    const conservatory = (n: number, draft: { arc: boolean; arcEnd: unknown; facets: number } | null) =>
+      getDrawModeTooltipText('conservatory', Array(n).fill({ x: 0, y: 0 }), [], null, null, null, { current: null }, 'BuildingElementOpaque', false, false, draft);
+    const straight = { arc: false, arcEnd: null, facets: 5 };
+    expect(conservatory(0, straight)).toBe('Click where it meets the wall');
+    expect(conservatory(1, straight)).toBe('Click the next corner · C: curve');
+    expect(conservatory(3, straight)).toBe('Click the next corner, or back on the wall to close · C: curve');
+    expect(conservatory(2, { ...straight, arc: true })).toBe('Click the end of the curve · C: straight · 2–9: facets (5)');
+    expect(conservatory(2, { arc: true, arcEnd: { x: 1, y: 1 }, facets: 7 })).toBe('Click a point on the curve · C: straight · 2–9: facets (7)');
+  });
+
+  it('shows the bay keys in the cursor hint: C names the shape it gives next, and a bow\'s facets are 3, 5, 7 or 9', () => {
+    const bay = (n: number, draft: { shape: 'box' | 'canted' | 'bow'; facets: number }) =>
+      getDrawModeTooltipText('bay', Array(n).fill({ x: 0, y: 0 }), [], null, null, null, { current: null }, 'BuildingElementOpaque', false, false, null, draft);
+    expect(bay(0, { shape: 'box', facets: 5 })).toBe('Click where the opening starts · C: canted');
+    expect(bay(1, { shape: 'canted', facets: 5 })).toBe('Click where the opening ends · C: bow');
+    expect(bay(2, { shape: 'bow', facets: 7 })).toBe('Drag out, click to set the projection · C: box · 3, 5, 7, 9: facets (7)');
+  });
+
   it('hover hints', () => {
     expect(getHoverHintText({ kind: 'rotate-grip', dragging: false })).toBe('Drag to rotate');
     expect(getHoverHintText({ kind: 'rotate-grip', dragging: true })).toBeNull();
@@ -144,5 +163,9 @@ describe('tooltip copy', () => {
     expect(getHoverHintText({ kind: 'body', dragging: true, connected: true, altHeld: false })).toBeNull();
     expect(getHoverHintText({ kind: 'label-vertex', dragging: false })).toBe('Drag to reshape');
     expect(getHoverHintText({ kind: 'label-vertex', dragging: true })).toBeNull();
+    // Near the selected shape's edge, the body's hint adds what S does; never mid-drag, never on a vertex.
+    expect(getHoverHintText({ kind: 'body', dragging: false }, true)).toBe('Drag to move · S: add a point');
+    expect(getHoverHintText({ kind: 'body', dragging: true, connected: true, altHeld: true }, true)).toBe('Alt: move connected');
+    expect(getHoverHintText({ kind: 'vertex', dragging: false }, true)).toBe('Drag to reshape · Shift: no snap');
   });
 });

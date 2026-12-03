@@ -7,18 +7,25 @@ import { useShallow } from 'zustand/react/shallow';
 import { Stage, Layer, Rect, Text, Group, Line, Circle } from 'react-konva';
 import type Konva from 'konva';
 import { Rnd } from 'react-rnd';
-import { OrthogonalRoomEditModal } from './OrthogonalRoomEditModal';
+import {
+  MIN_RECTANGLE_ROOM_SIDE_M,
+  rectangleRoomBounds,
+  rectangleRoomSideLength,
+  resizeRectangleRoom,
+  type RectangleRoomSide,
+} from '../lib/rectangleRoomSize';
 import { ElementCreator } from './ElementCreator';
+import { UndoToast } from './UndoToast';
 import { MultiSelectPanel } from './MultiSelectPanel';
 import { getElementShape, getElementColor, worldToCanvas, canvasToWorld, computePlanViewBoundsCenter } from '../lib/shapeUtils';
 import { findOverlappingElements, getOverlapCenter } from '../lib/overlapDetection';
 import { readRootCssVar } from '../lib/cssVars';
 import { targetValidationIssues, withTargetIssues } from '../lib/buildErrorDisplay';
-import { getSmartLabelDisplayName, getSmartLabelPillTexts, SMART_LABEL_METRICS, ANNOTATION_PRIORITY, calculateElementBounds, createAnnotationLayoutState, getSmartLabelCandidates, layoutCanvasAnnotations, placedAnnotationRect, resolveAnnotationPaint, type CanvasAnnotation, type RectBounds } from '../lib/labelUtils';
+import { getSmartLabelDisplayName, getSmartLabelPillsEnd, getSmartLabelPillTexts, getSmartLabelWidth, SMART_LABEL_METRICS, ANNOTATION_PRIORITY, calculateElementBounds, createAnnotationLayoutState, getSmartLabelCandidates, layoutCanvasAnnotations, placedAnnotationRect, resolveAnnotationPaint, type CanvasAnnotation, type RectBounds } from '../lib/labelUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
-import { ConservatoryQuestion, HemieBundleEditor } from './HemieBundleEditor';
+import { HemieBundleEditor } from './HemieBundleEditor';
 import { RoofPartChips } from './canvas/RoofPartChips';
-import { drawRoofPart, dormersOn, handDrawnRoofOver, agreedFabric, roofParameters, storeyOutline, type RoofParameters } from '../lib/roofPart';
+import { drawRoofPart, selectPlacedRoof, dormersOn, handDrawnRoofOver, agreedFabric, partOutline, partRoofParameters, roofParameters, storeyOutline, type RoofParameters } from '../lib/roofPart';
 import { fhsFloorCodeForCanvasFloor } from '../lib/storeySemantics';
 import { FilenameBar, type FilenameBarActionContext, type FilenameBarProps } from './FilenameBar';
 import type {
@@ -54,7 +61,8 @@ import {
   shouldSnapToParent,
 } from '../stores/geometryStore';
 import { useThemeStore } from '../stores/themeStore';
-import { listElementPresetOptions } from '../geometry/parameterLibraryCatalog';
+import { listElementPresetOptions, presetFailureReason } from '../geometry/parameterLibraryCatalog';
+import { errorMessageFromUnknown, shownErrorText } from '../lib/jsonTypes';
 import {
   calculateDerivedBaseHeight,
   withEffectiveStoreyHeights,
@@ -64,9 +72,9 @@ import { selectionForDrawnElement, selectionForElement } from '../lib/drawnEleme
 import { isPointInPolygon2D } from '../lib/pointInPolygon';
 import { compareElementPaintOrder } from '../lib/canvasPaintOrder';
 import { CompassRose } from './CompassRose';
-import { useDrawingMode, useLiveDrawReport, type DrawMode, type PendingHostElementCreation } from '../hooks/useDrawingMode';
+import { HIDDEN_DRAWING_TIP, useDrawingMode, useLiveDrawReport, type DrawMode, type PendingHostElementCreation } from '../hooks/useDrawingMode';
 import { roomFloorElementTypeForCanvasFloor, useMarqueeSelection } from '../hooks/useMarqueeSelection';
-import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import { sKeyAddsPoint, useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { useAutoDuctPreview, useAutoPipePreview, useAutoThermalBridgePreview, type CanvasPreview } from '../hooks/useAutoThermalBridgePreview';
 import { ThermalBridgePreview2D } from './canvas/ThermalBridgePreview2D';
 import { ThermalBridgePreviewControls, ThermalBridgePreviewStatus } from './canvas/ThermalBridgePreviewControls';
@@ -74,7 +82,6 @@ import { useDocumentSaveShortcut } from '../hooks/useDocumentSaveShortcut';
 import {
   usePanelLayout,
   getGeometryCanvasOverlaySafeTopPx,
-  type InitialElementsPanelPlacement,
   DETAILS_PANEL_MIN_W,
   DETAILS_PANEL_MIN_H,
   DETAILS_PANEL_DEFAULT_W,
@@ -99,7 +106,6 @@ import {
   resolveOpeningSegmentParentFromCache as utilResolveOpeningSegmentParentFromCache,
   doorHostTypes,
   doorOffWallMessage,
-  lineDrawPresetProps,
   resolveDrawSnapPoint as utilResolveDrawSnapPoint,
   ORTHOGONAL_BEND_SHAPES,
   type OrthogonalBendShape,
@@ -115,6 +121,7 @@ import {
   type SnapWallSegmentTarget,
 } from '../lib/snapUtils';
 import { CANVAS_CONSTANTS } from '../lib/canvasConstants';
+import { fitViewport } from '../lib/geometryTransform';
 import { resolveThermalBridgeLineMode } from '../lib/thermalBridgeLinearGeometry';
 import { writeTbLineMode, type TbLineMode } from '../lib/thermalBridgeLineMode';
 import { loadBundledAssemblyLibrary } from '../lib/assemblyLibrary';
@@ -136,14 +143,15 @@ import {
   serviceLineModeFromDrawMode,
 } from '../lib/serviceLineDrawModes';
 import { roundToTwoDecimals } from '../geometry/constants';
-import { defaultMvhrTerminalZ, isMvhrTerminalHost } from '../lib/mvhrDuctwork';
+import { baseForHeightOnWall, heightOnWall } from '../lib/parentOrientation';
+import { defaultMvhrTerminalZ, drawnPipeDefaults, nearestMvhrTerminalHost } from '../lib/mvhrDuctwork';
 import { getMechanicalVentilationDuctworkRoleStyle, type MvhrDuctRole, type MvhrTerminalRole } from '../lib/mvhrRoles';
 import {
   buildPvPanelRectangleCoords,
   getPvFootprintDimensionsFromPreset,
 } from '../lib/pvPanelFootprint';
-import { findHostRoofId, isPanelFullyOnRoof } from '../lib/pvHostDerivation';
-import { computePvRoofClearanceGuidance } from '../lib/pvRoofClearance';
+import { drawnPvPatch, findHostRoofId, isPanelFullyOnRoof, pvDrawPitchDegrees } from '../lib/pvHostDerivation';
+import { computePvRoofClearanceGuidance, pvClearanceItemsToShow } from '../lib/pvRoofClearance';
 import {
   computeRoofHostedOpeningPlacement,
   moveRoofHostedOpeningToSurfaceDistance,
@@ -222,6 +230,7 @@ import {
 } from './canvas/RemotePresenceLayer';
 import { OverlayPanel } from './canvas/OverlayPanel';
 import { OverlayPdfImportModal } from './canvas/OverlayPdfImportModal';
+import { showsEmptyCanvasGuidance } from '../lib/emptyCanvas';
 import { DrawToolbar, type CanvasViewMode } from './canvas/DrawToolbar';
 import { LazyInlineFallback, LazyModalFallback } from './LazyModuleFallback';
 import type { HidePanelKey, HidePanelOption } from './canvas/HidePanelsDropdown';
@@ -240,12 +249,23 @@ import {
 } from '../../../geometry-editor-host/src';
 import type { GeometryCanvas3DProps } from './canvas/GeometryCanvas3D';
 import { useElementCategoryGhost } from '../hooks/useElementCategoryGhost';
+import { usesEpcGlobalValues } from '../lib/globalSettingsValidation';
 import { useTargetRules } from '../hooks/useTargetRules';
-import { FABRIC_PRESET_TYPES } from '../lib/hemieFabric';
+import { useDrawPresets } from '../hooks/useModelPresetChooser';
+import { listPlacedPresetOptions, placedSystemPreset, resolveHeatSourceWetReferenceName, systemPresetPatch, ventilationPresetPatch } from './systemEditorUtils';
+import { drawnBuildUpId, drawnPresetKind, drawnPresetPatch } from '../lib/modelPresets';
+import { TYPE_OF_ROW } from '../lib/elementPresetFiles';
+import { fabricRowField } from '../lib/fabricPreset';
+import { openFabricTab } from '../lib/fieldSource';
+import { applyCreationDefaultAssemblyToElement } from '../lib/multiSelectAssemblyApply';
+import type { ChooserEntry } from './PresetChooser';
 import { useHiddenElementIds } from '../hooks/useHiddenElementIds';
 import { useKeyedState } from '../hooks/useKeyedState';
-import { openingCarry, openingCarrySummary, type OpeningKind } from '../lib/windowCarry';
-import { isExistingBuilding } from '../lib/windowOpenings';
+import { carryFor, carryResetKey, openingCarrySummary, type CarryKind } from '../lib/windowCarry';
+import { quickAddChips, type QuickAddChip, type QuickAddKind } from '../lib/wallQuickAdd';
+import { quickAddActive, useWallQuickAdd, type OpeningQuickAddSource } from '../hooks/useWallQuickAdd';
+import { WallQuickAddChips, WallQuickAddLayer } from './canvas/WallQuickAdd';
+import { THERMAL_BRIDGE_ELEMENT_TYPES } from '../lib/elementTypeMetadata';
 import { elementIsHiddenFromView } from '../lib/elementCategoryVisibility';
 import type { BuildErrorItem } from '../types/buildErrors';
 import { getElementCanvasFloorZValue, isElementOnActiveCanvasFloor, mergeServiceLineExtraJsonFloorId, networkPoint3 } from '../lib/elementCanvasFloor';
@@ -275,28 +295,40 @@ import {
   drawHemieBundle,
   getHemieBundle,
   getHemieBundleMembers,
-  hemieBundleDeletion,
   hemieBundleParameters,
   hemieBundleHost,
   isHemieBundleAnchor,
   isHemieBundleHost,
   onHost,
-  type HemieBundleKind,
+  bayDrawKey,
+  bayShapeParameters,
+  bayWindowsAtPlacement,
+  EMPTY_BAY_DRAFT,
+  type BayDraft,
+  conservatoryClick,
+  conservatoryDrawKey,
+  EMPTY_CONSERVATORY_DRAFT,
+  partRoofMembers,
+  splitWallAt,
   type BayParameters,
   type ConservatoryParameters,
+  type ConservatoryDraft,
+  type FootprintPoint,
 } from '../lib/hemieBundles';
 import {
   cascadeHostedDescendantGeometry,
   cascadeHostedDescendantTranslation,
   collectHostedDescendantElementIds,
 } from '../lib/hostedDescendantCascade';
+import { deleteWithUndo, deletionSet } from '../lib/deletionSet';
+import { undoStep } from '../lib/undoToast';
 import {
   isLivingRoomSpaceLabel,
   isSpaceLabelOpenToLivingRoom,
   spaceLabelPlanAreaM2,
 } from '../lib/spaceLabelDerivation';
 import { getSpaceLabelBaseNameForRoomType } from '../lib/spaceLabelNaming';
-import type { BuildingElementOpaque, ContextShading, SpaceLabel, Element, ElementDraft, ElementType, Floor } from '../geometry/types';
+import type { BuildingElementOpaque, ContextShading, SpaceLabel, Element, ElementDraft, ElementType, Floor, WaterPipework } from '../geometry/types';
 import { geometryPerf } from '../lib/geometryPerf';
 import {
   getDevelopmentContextStems,
@@ -318,8 +350,10 @@ import {
   type DevelopmentContextVerticalRelation,
 } from '../lib/developmentContextShading';
 import { deriveContextShadingCached, labelSource } from '../lib/contextShadingDerivedCache';
+import { partLabelElement, partLabelOwner, partOf, partsOnPlan, wholeSelectedPartKeys } from '../lib/partCanvas';
 import type { Vec3 } from '../geometry/thermalBridge/linearTbSegmentOverlap';
 import { getOverlapBadgeMenuLayerStyle, type OverlapBadgeMenuAnchor } from '../lib/overlapBadgeMenu';
+import { presetValuesFor } from '../lib/elementPresetFields';
 
 /** A host's pitch, for a window moved onto it; nothing when the host states none. */
 const hostPitchPatch = (host: Element | undefined): { pitch?: number } => {
@@ -327,7 +361,7 @@ const hostPitchPatch = (host: Element | undefined): { pitch?: number } => {
   return typeof pitch === 'number' && Number.isFinite(pitch) ? { pitch } : {};
 };
 /** No window drawn yet this session, for the carry. */
-const NO_CARRY_SOURCES: Partial<Record<OpeningKind, string>> = {};
+const NO_CARRY_SOURCES: Partial<Record<CarryKind, string>> = {};
 const SPACE_LABEL_CANVAS_FILL = 'rgba(14, 165, 233, 0.22)';
 const SPACE_LABEL_CANVAS_STROKE = 'rgba(125, 211, 252, 0.9)';
 const SPACE_LABEL_CANVAS_LIVING_FILL = 'rgba(20, 184, 166, 0.26)';
@@ -520,6 +554,51 @@ export type GeometryCanvasPanelContext = Readonly<{
   resetPosition: () => void;
 }>;
 
+// Module scope on purpose. A closure made in a render holds that render's whole scope, even a closure that reads
+// nothing. When a memoized value with such closures and a useCallback (leaveToOrigin, for example) change on different
+// renders, each kept scope holds an older one, so every render stays alive: about 0.5 MB an edit.
+function unavailableCanvasPanelDrag(): never {
+  throw new Error('Canvas panel drag is unavailable during contribution resolution');
+}
+function unavailableCanvasPanelReset(): never {
+  throw new Error('Canvas panel reset is unavailable during contribution resolution');
+}
+
+type BeginOverlayDrag = (
+  event: React.MouseEvent<HTMLDivElement>,
+  overlayEl: HTMLElement | null,
+  setPosition: (position: CanvasPanelPosition) => void,
+  minY: number,
+) => void;
+
+// Module scope for the same reason: the closures hold only these arguments, not the render.
+function makeCanvasPanelContext(
+  panelId: string,
+  documentName: string | null,
+  defaultPosition: CanvasPanelPosition,
+  position: CanvasPanelPosition,
+  beginOverlayDrag: BeginOverlayDrag,
+  setPositions: React.Dispatch<React.SetStateAction<CanvasPanelPositions>>,
+  minY: number,
+): GeometryCanvasPanelContext {
+  return {
+    documentName,
+    defaultPosition,
+    position,
+    beginDrag: (event, panelElement) => {
+      beginOverlayDrag(
+        event,
+        panelElement,
+        (next) => setPositions((current) => setCanvasPanelPosition(current, panelId, next)),
+        minY,
+      );
+    },
+    resetPosition: () => {
+      setPositions((current) => resetCanvasPanelPosition(current, panelId));
+    },
+  };
+}
+
 export type GeometryCanvasContributions = GeometryEditorContributions<
   GeometryCanvasPanelContext,
   React.ReactNode,
@@ -548,6 +627,7 @@ export type { GeometryCanvasLiveEdit, GeometryCanvasLivePoint } from './canvas/c
 export type { GeometryCanvasPeople, GeometryCanvasPerson } from './canvas/ElementsZonesPanel';
 
 const NO_REMOTE_SELECTIONS: readonly GeometryCanvasRemoteSelection[] = [];
+export type { OpeningQuickAddSource };
 
 /** The viewport a scale and pan offset show: the model point at the stage centre (independent of stage size). */
 function viewportFromPan(scale: number, panOffset: Readonly<{ x: number; y: number }>): GeometryCanvasViewport {
@@ -558,12 +638,21 @@ const NO_REMOTE_CURSORS: readonly GeometryCanvasRemoteCursor[] = [];
 const NO_REMOTE_GHOSTS: readonly GeometryCanvasRemoteGhost[] = [];
 const NO_DRAW_POINTS: ReadonlyArray<{ x: number; y: number }> = [];
 
+/** What a host's start guidance can do on an empty canvas: the editor's own actions. */
+export type EmptyCanvasActions = Readonly<{
+  /** Opens the Draw toolbar's Overlay panel and its file chooser (a floor plan image or PDF). */
+  addFloorPlan: () => void;
+  /** The Elements panel's "+ Draw the walls": External surface with the Line tool. */
+  drawWalls: () => void;
+}>;
+
 export interface GeometryCanvasProps {
   selection: GeometryCanvasSelection;
   setSelection: (selection: GeometryCanvasSelection) => void;
   viewportInsets?: GeometryCanvasViewportInsets;
-  initialElementsPanelPlacement?: InitialElementsPanelPlacement;
   editorContributions?: GeometryCanvasContributions;
+  /** The host's start guidance, shown only when `showsEmptyCanvasGuidance` (lib/emptyCanvas.ts) says so. */
+  renderEmptyCanvas?: (actions: EmptyCanvasActions) => React.ReactNode;
   projectContextPort?: GeometryProjectContextPort;
   workspaceResourcePort?: GeometryWorkspaceResourcePort;
   canvasEvidenceContribution?: GeometryCanvasEvidenceContribution;
@@ -579,6 +668,8 @@ export interface GeometryCanvasProps {
   onLiveEdit?: (edit: GeometryCanvasLiveEdit) => void;
   /** The pointer over the 2D stage in model coordinates (null when it leaves) and the current viewport. */
   onPointerWorldMove?: (point: Readonly<{ x: number; y: number }> | null, view: GeometryCanvasViewport) => void;
+  /** An opening dropped from a wall's "+ Window" or "+ Door" chip, or its W or D key (for the host's telemetry). */
+  onOpeningQuickAdd?: (event: { kind: QuickAddKind; source: OpeningQuickAddSource }) => void;
   /** The user panned or zoomed (wheel, pinch, drag, keyboard) or pressed the stage; never for `followViewport`. */
   onViewportChange?: (view: GeometryCanvasViewport) => void;
   /** Given this user's own viewport on mount and whenever it changes (opening, a reset, the user); null on unmount. */
@@ -671,10 +762,6 @@ function shouldRenderDevelopmentContextElement(element: Element): boolean {
   if (!DEVELOPMENT_CONTEXT_ELEMENT_TYPES.has(element.type)) return false;
   const shape = getElementShape(element);
   return shape === 'line' || shape === 'polygon' || shape === 'sloped-polygon';
-}
-
-function formatDevelopmentContextError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function buildDevelopmentContextElementId(modelStem: string, elementId: string): string {
@@ -771,6 +858,43 @@ const getMouseWorld = (
 };
 
 const formatSegmentLength = (length: number) => length.toFixed(3);
+
+/** The nearest point on a shape's edge, where S adds a point; `near`: within reach of the pointer (snap distance). */
+function nearestEdgePoint(
+  pointer: { x: number; y: number },
+  coordinates: Array<{ x: number; y: number; z: number }>,
+  snapTol: number,
+): { x: number; y: number; insertIndex: number; near: boolean } | null {
+  const closest = utilFindClosestPointOnPolygon(pointer, coordinates);
+  if (!closest) return null;
+  const reach = Math.max(0.25, snapTol * 1.5);
+  return { ...closest, near: Math.hypot(pointer.x - closest.x, pointer.y - closest.y) <= reach };
+}
+
+/**
+ * The part tools' mid-draw keys, one rule for the canvas and the length box: the bay's C (box,
+ * canted, bow) and 3, 5, 7, 9 (a bow's facets); the conservatory's C (straight or curve) and 2–9
+ * (a curve's facets). In the length box, digits and '.' stay the box's. Null when no tool takes it.
+ */
+function partDrawKey(
+  event: { key: string; repeat?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean },
+  inLengthBox: boolean,
+  drawMode: DrawMode,
+  drawnPoints: number,
+  bayDraft: BayDraft,
+  conservatoryDraft: ConservatoryDraft,
+): { bay?: BayDraft; conservatory?: ConservatoryDraft } | null {
+  if (inLengthBox && /^[0-9.]$/.test(event.key)) return null;
+  if (drawMode === 'conservatory' && drawnPoints > 0) {
+    const conservatory = conservatoryDrawKey(conservatoryDraft, event);
+    return conservatory ? { conservatory } : null;
+  }
+  if (drawMode === 'bay') {
+    const bay = bayDrawKey(bayDraft, event);
+    return bay ? { bay } : null;
+  }
+  return null;
+}
 const DRAW_SEGMENT_EDITOR_INPUT_MIN_CH = 3;
 const DRAW_SEGMENT_EDITOR_INPUT_MAX_CH = 12;
 
@@ -1191,44 +1315,12 @@ function renderTbSlopeZPill(rect: RectBounds, text: string) {
   );
 }
 
-function projectPlanPointToSegment(
-  point: { x: number; y: number },
-  start: { x: number; y: number },
-  end: { x: number; y: number },
-): { x: number; y: number; distance: number } {
-  const vx = end.x - start.x;
-  const vy = end.y - start.y;
-  const v2 = vx * vx + vy * vy || 1;
-  const t = Math.max(0, Math.min(1, ((point.x - start.x) * vx + (point.y - start.y) * vy) / v2));
-  const x = start.x + t * vx;
-  const y = start.y + t * vy;
-  return { x, y, distance: Math.hypot(point.x - x, point.y - y) };
-}
-
-function findMvhrTerminalHostForDrawPoint(
-  point: { x: number; y: number },
-  elementsById: Record<string, Element>,
-  tolerance: number,
-): { host: Element; point: { x: number; y: number } } | null {
-  let best: { host: Element; point: { x: number; y: number }; distance: number } | null = null;
-  for (const host of Object.values(elementsById)) {
-    if (!host || !isMvhrTerminalHost(host)) continue;
-    const coords = host.coordinates;
-    if (!coords || coords.length < 2 || !coords[0] || !coords[1]) continue;
-    const projected = projectPlanPointToSegment(point, coords[0], coords[1]);
-    if (projected.distance > tolerance) continue;
-    if (!best || projected.distance < best.distance) {
-      best = { host, point: { x: projected.x, y: projected.y }, distance: projected.distance };
-    }
-  }
-  return best ? { host: best.host, point: best.point } : null;
-}
-
 const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   selection,
   setSelection,
   fileControls,
   editorContributions = EMPTY_GEOMETRY_EDITOR_CONTRIBUTIONS,
+  renderEmptyCanvas,
   projectContextPort = unavailableGeometryProjectContextPort,
   workspaceResourcePort = unavailableGeometryWorkspaceResourcePort,
   canvasEvidenceContribution = unavailableGeometryCanvasEvidenceContribution,
@@ -1240,12 +1332,12 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   remoteGhosts = NO_REMOTE_GHOSTS,
   onLiveEdit,
   onPointerWorldMove,
+  onOpeningQuickAdd,
   onViewportChange,
   viewRef,
   followViewport = null,
   people,
   viewportInsets = NEUTRAL_GEOMETRY_CANVAS_VIEWPORT_INSETS,
-  initialElementsPanelPlacement = 'right',
 }) => {
   const geometryStore = useGeometryStoreApi();
   // Subscribed for its revision: a new schema snapshot re-renders the canvas, and the store's
@@ -1265,7 +1357,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   const documentFileName = fileControls?.documentHost.getSnapshot().document.fileName ?? '';
   const { uploadOverlayEvidence } = canvasEvidenceContribution.useEvidence(documentFileName);
 
-  const { drawMode, setDrawMode, drawElementType, setDrawElementType: setDrawElementTypeState, drawPoints, setDrawPoints, drawCursor, setDrawCursor, setDrawAngleSnapped, drawSnapTargetRef, roomWalls, setRoomWalls, roomWallElements, setRoomWallElements, orthogonalRoomStart, setOrthogonalRoomStart, orthogonalRoomEnd, setOrthogonalRoomEnd, orthogonalRoomEditing, setOrthogonalRoomEditing, pendingHostElementCreationRef, drawPreset, setDrawPreset, drawPresetData, setDrawPresetData, resetDrawing } = useDrawingMode();
+  const { drawMode, setDrawMode, drawElementType, setDrawElementType: setDrawElementTypeState, drawPoints, setDrawPoints, drawCursor, setDrawCursor, setDrawAngleSnapped, drawSnapTargetRef, roomWalls, setRoomWalls, roomWallElements, setRoomWallElements, orthogonalRoomStart, setOrthogonalRoomStart, orthogonalRoomEnd, setOrthogonalRoomEnd, drawnRectangleRoom, setDrawnRectangleRoom, pendingHostElementCreationRef, drawPreset, setDrawPreset, drawPresetData, setDrawPresetData, resetDrawing, drawingTooltip, setDrawingTooltip } = useDrawingMode();
   const [drawMvhrDuctRole, setDrawMvhrDuctRole] = useState<MvhrDuctRole>('supply');
   const [drawMvhrTerminalRole, setDrawMvhrTerminalRole] = useState<MvhrTerminalRole>('intake');
   // The MVHR manager sets the unit in the same batch that starts the draw, so it clears when the
@@ -1394,13 +1486,24 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     const shown = shownViewportRef.current;
     applyUserViewport(shown.scale, update(shown.panOffset));
   }, [applyUserViewport]);
+  // 0: frames every drawn element on every storey.
+  const fitToView = useCallback(() => {
+    const points = Object.values(geometryStore.getState().elementsById)
+      .flatMap((element) => (element.isPlaceholder ? [] : element.coordinates ?? []));
+    const view = fitViewport(points, stageSize, { minScale: CANVAS_CONSTANTS.VIEW.MIN_SCALE, maxScale: CANVAS_CONSTANTS.VIEW.MAX_SCALE });
+    if (view) applyUserViewport(view.scale, view.panOffset);
+  }, [applyUserViewport, geometryStore, stageSize]);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [zenMode, setZenMode] = useState(false);
   const [hiddenPanels, setHiddenPanels] = useState<Partial<Record<HidePanelKey, boolean>>>(DEFAULT_HIDDEN_PANELS);
   const [viewMode, setViewMode] = useState<CanvasViewMode>('2d');
   const [hasMountedGeometry3D, setHasMountedGeometry3D] = useState(() => viewMode === '3d');
   const [showAutoTbPreview, setShowAutoTbPreview] = useState(false);
-  const [hoverPoint, setHoverPoint] = useState<{x: number, y: number, insertIndex: number} | null>(null);
+  // The point S adds on the selected shape's nearest edge. It belongs to that selection and goes with it.
+  const [hoverPoint, setHoverPoint] = useKeyedState<{x: number, y: number, insertIndex: number, near: boolean} | null>(
+    selection?.type === 'element' || selection?.type === 'global' ? selection.id : 'none',
+    null,
+  );
   const [spaceLabelHoverPoint, setSpaceLabelHoverPoint] = useState<{x: number, y: number, insertIndex: number} | null>(null);
   const spaceLabelHoverPointRef = useRef<{x: number, y: number, insertIndex: number} | null>(null);
   // This canvas's annotation layout memory (last pass, sticky slots); mutated by layoutCanvasAnnotations.
@@ -1420,7 +1523,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   const hoveredContextShadingPart = useGeometryStore((s) => s.hoveredContextShadingPart);
   const setElementHover = useGeometryStore((s) => s.setHoveredElementId);
   const setCanvasElementHover = useCallback((next: string | null) => {
-    if (!canCanvasInteractionUpdateElementHover(getActiveCanvasInteraction()?.kind)) return;
+    // An interaction (a pan, a drag) holds off a new hover, never a clear: the pointer has left.
+    if (next !== null && !canCanvasInteractionUpdateElementHover(getActiveCanvasInteraction()?.kind)) return;
     if (hoveredElementId === next) return;
     markNextGeometryCanvasRender('GeometryCanvas.elementHoverState');
     setElementHover(next);
@@ -1479,12 +1583,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     };
   }, []);
 
-  // Drawing tooltip state
-  const [drawingTooltip, setDrawingTooltip] = useState<{
-    visible: boolean;
-    text: string;
-    position: {x: number, y: number};
-  }>({ visible: false, text: '', position: {x: 0, y: 0} });
   const [drawingPreviewSignal] = useState(createDrawingPreviewSignal);
   const [snapFeedbackSignal] = useState(createSnapFeedbackSignal);
   // The Context Shading object whose vertex is dragged: LiveContextShadingPills draws its pills meanwhile.
@@ -1564,11 +1662,13 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   const [roofReplace, setRoofReplace] = useState<{ level: number; at: { x: number; y: number }; ids: string[] } | null>(null);
   /** The wall a bay or conservatory being placed opens from. */
   const [bundleHostId, setBundleHostId] = useState<string | null>(null);
-  /** The conservatory tool's first question, answered before placing: null until answered. */
-  const [conservatoryHeatedOpen, setConservatoryHeatedOpen] = useKeyedState<boolean | null>(
-    drawMode === 'conservatory' ? 'asking' : 'idle',
-    null,
-  );
+  /**
+   * The conservatory tool's draft: the next segment drawn as an arc of `facets` walls (its end
+   * clicked, then a point it passes through).
+   */
+  const [conservatoryDraft, setConservatoryDraft] = useKeyedState<ConservatoryDraft>(drawMode === 'conservatory' ? 'drawing' : 'idle', EMPTY_CONSERVATORY_DRAFT);
+  /** The bay tool's shape, changed by keys while placing (`bayDrawKey`): box, canted (45° sides) or bow. */
+  const [bayDraft, setBayDraft] = useKeyedState<BayDraft>(drawMode === 'bay' ? 'placing' : 'idle', EMPTY_BAY_DRAFT);
   /** The projection of the part just placed, typed where it was drawn (as the room tool's lengths). */
   const [bundleProjectionEditor, setBundleProjectionEditor] = useState<{ anchorId: string; value: string } | null>(null);
   const [activeSegmentEditor, setActiveSegmentEditor] = useKeyedState<ActiveDrawSegmentEditorState>(
@@ -1736,9 +1836,11 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     };
   }, [clearViewportPreviewCommitTimeout, setStageLayerViewportPreview]);
 
-  // ── Element presets (loaded from batch_parameters/element_presets/) ──
+  // ── Preset files a placed element copies: PV (batch_parameters/element_presets/), plant systems
+  // and ventilation units (their own folders). Walls, roofs, floors, doors and windows follow the
+  // dwelling's presets (`useDrawPresets`). ──
   const PRESET_DRAW_TYPES = useMemo(
-    () => new Set(['BuildingElementOpaque', 'BuildingElementTransparent', 'OnSiteGeneration']),
+    () => new Set(['OnSiteGeneration', 'System', 'MechanicalVentilation']),
     [],
   );
 
@@ -1766,6 +1868,13 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      const part = isTextEditingEventTarget(event.target) ? null : partDrawKey(event, false, drawMode, drawPoints.length, bayDraft, conservatoryDraft);
+      if (part) {
+        event.preventDefault();
+        if (part.bay) setBayDraft(part.bay);
+        if (part.conservatory) setConservatoryDraft(part.conservatory);
+        return;
+      }
       if (
         !isTextEditingEventTarget(event.target) &&
         isDuctOrPipeElementType(drawElementType) &&
@@ -1835,7 +1944,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('blur', clearHeldModifiers);
     };
-  }, [canvasCenter, drawElementType, drawMode, drawPoints, drawingPreviewSignal, geometryStore, panOffset, scale]);
+  }, [bayDraft, canvasCenter, conservatoryDraft, drawElementType, drawMode, drawPoints, drawingPreviewSignal, geometryStore, panOffset, scale, setBayDraft, setConservatoryDraft]);
 
   const endCanvasPanGesture = useCallback(() => {
     const session = activePanGestureRef.current?.session ?? null;
@@ -1856,12 +1965,30 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       window.removeEventListener('blur', handleMouseUp);
     };
   }, [endCanvasPanGesture]);
-  // hemieBundles: the existing-building converter, which also takes a door on a party or sheltered wall.
-  const { constructionBands, hemieBundles: partyOrShelteredDoors } = useTargetRules();
-  const presetsOffered = PRESET_DRAW_TYPES.has(drawElementType) && !(constructionBands && FABRIC_PRESET_TYPES.has(drawElementType));
+  // An existing building on HEM:EPC (constructionBands): the HEMIE converter, which also takes a door on a party or
+  // sheltered wall, and takes a bay above the ground floor only on a bay below it.
+  const { constructionBands, arealHeatCapacity, hemDatabaseProducts } = useTargetRules();
+  const epcBundles = constructionBands;
+  // A products target (HEM:EPC) takes products for plant and ventilation, not the library's sample presets.
+  const presetsOffered = PRESET_DRAW_TYPES.has(drawElementType)
+    && !(hemDatabaseProducts && (drawElementType === 'System' || drawElementType === 'MechanicalVentilation'));
+  // The dwelling's presets of the kind the tool draws: the first unless another is chosen.
+  const drawPresetKind = drawnPresetKind(drawElementType, drawMode);
+  const [drawPresetId, setDrawPresetId] = useKeyedState<string | null>(drawPresetKind ?? '', null);
+  const drawPresets = useDrawPresets(drawPresetKind, drawPresetId);
+  const drawPresetChosen = drawPresets && drawPresets.chosen.id !== null ? drawPresets.chosen : null;
+  const drawPresetEntry = drawPresets?.chosen ?? null;
+  // Keyed by what the list shows, so the toolbar renders again only when that changes.
+  const drawPresetListKey = drawPresets ? JSON.stringify([drawPresets.entries, drawPresets.chosen.id]) : '';
+  const drawToolbarPresets = useMemo(() => {
+    if (!drawPresetListKey || !drawPresetKind) return null;
+    const [entries, currentId] = JSON.parse(drawPresetListKey) as [ChooserEntry[], string | null];
+    // Edit presets… opens the Fabric tab at the kind.
+    return { entries, currentId, onChoose: setDrawPresetId, onEdit: () => openFabricTab(fabricRowField(drawPresetKind)) };
+  }, [drawPresetListKey, drawPresetKind, setDrawPresetId]);
   const presetOptionsResetKey = presetsOffered ? drawElementType : 'unsupported';
   const emptyElementPresetOptions = useMemo<
-    Array<{ value: string; label: string; source: 'system' | 'user' }>
+    Array<{ value: string; label: string; source?: 'system' | 'user'; disabled?: boolean }>
   >(() => [], []);
   const [elementPresetOptions, setElementPresetOptions] = useKeyedState(
     presetOptionsResetKey,
@@ -1879,11 +2006,16 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
     let cancelled = false;
     (async () => {
-      const options = (await listElementPresetOptions(workspaceResourcePort, drawElementType)).map((option) => ({
-        value: option.id,
-        label: option.label,
-        source: option.source === 'library' ? 'system' as const : 'user' as const,
-      }));
+      const catalog = drawElementType === 'OnSiteGeneration' ? await listElementPresetOptions(workspaceResourcePort, drawElementType) : null;
+      const options = !catalog ? await listPlacedPresetOptions(workspaceResourcePort, drawElementType) : [
+        ...catalog.options.map((option) => ({
+          value: option.id,
+          label: option.label,
+          source: option.source === 'library' ? 'system' as const : 'user' as const,
+        })),
+        // A preset file left out (one that could not be read) shows with its reason, not as a choice.
+        ...catalog.problems.map((problem, index) => ({ value: `\0left-out-${index}`, label: problem, disabled: true })),
+      ];
       if (!cancelled) {
         setElementPresetOptions(options);
         setDrawPreset('');
@@ -1913,33 +2045,43 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     let cancelled = false;
     (async () => {
       try {
-        const raw = await workspaceResourcePort.readText(`input/batch_parameters/element_presets/${drawPreset}.json`);
+        // A PV preset is in element_presets; a plant or ventilation option names its folder.
+        const raw = await workspaceResourcePort.readText(`input/batch_parameters/${drawElementType === 'OnSiteGeneration' ? `element_presets/${drawPreset}` : drawPreset}.json`);
+        const data = JSON.parse(raw) as Record<string, unknown>;
+        if (drawElementType === 'MechanicalVentilation' && !ventilationPresetPatch(data)) throw new SyntaxError('no ventilation unit');
         if (!cancelled) {
-          setDrawPresetData(JSON.parse(raw));
+          setDrawPresetData(data);
         }
       } catch (e) {
         if (!cancelled) {
           setDrawPresetData(null);
-          setDrawPresetFailure({ preset: drawPreset, message: `Could not load this preset: ${e instanceof Error ? e.message : String(e)}` });
+          setDrawPresetFailure({ preset: drawPreset, message: `Could not load this preset: ${presetFailureReason(e, 'Vulcan could not read the file. Try again')}.` });
         }
       }
     })();
     return () => { cancelled = true; };
-  }, [drawPreset, setDrawPresetData, workspaceResourcePort]);
+  }, [drawElementType, drawPreset, setDrawPresetData, workspaceResourcePort]);
 
   // The next window starts from the last one drawn this session (lib/windowCarry.ts): a window
-  // from the last window, a rooflight from the last rooflight. A target or pathway change starts
-  // blank; "Clear" in the toolbar starts the next one blank.
-  const drawOpeningKind: OpeningKind | null = drawElementType !== 'BuildingElementTransparent'
+  // from the last window, a rooflight from the last rooflight, a door from the last door. New, an
+  // opened file, or a target or pathway change starts blank (carryResetKey); "Clear" in the
+  // toolbar starts the next one blank.
+  const drawOpeningKind: CarryKind | null = drawMode === 'door' ? 'door' : drawElementType !== 'BuildingElementTransparent'
     ? null
     : drawMode === 'line' ? 'window' : drawMode === 'polygon' || drawMode === 'sloped-polygon' ? 'rooflight' : null;
-  const carryKey = useGeometryStore((s) => `${s.targetBundleId ?? ''}|${isExistingBuilding(s)}`);
-  const [carrySources, setCarrySources] = useKeyedState<Partial<Record<OpeningKind, string>>>(carryKey, NO_CARRY_SOURCES);
+  const carryKey = useGeometryStore((s) => carryResetKey(s, constructionBands));
+  const [carrySources, setCarrySources] = useKeyedState<Partial<Record<CarryKind, string>>>(carryKey, NO_CARRY_SOURCES);
   const carrySourceId = drawOpeningKind ? carrySources[drawOpeningKind] : undefined;
   const carrySourceElement = useGeometryStore((s) => (carrySourceId ? s.elementsById[carrySourceId] : undefined));
   const carryHostKeys = inspectorContributions.openingFields?.carryKeys;
-  const drawCarry = useMemo(() => (drawPreset ? null : openingCarry(carrySourceElement, carryHostKeys)),
-    [carryHostKeys, carrySourceElement, drawPreset]);
+  // A window, rooflight or door drawn with another preset than the first takes that preset, not the carry.
+  // A window carries its sill (heightOnWall), which the drawn window takes above its own wall's foot.
+  const drawCarry = useMemo(() => {
+    if (!drawOpeningKind || drawPresetChosen) return null;
+    const carry = carryFor(drawOpeningKind, carrySourceElement, carryHostKeys);
+    if (drawOpeningKind !== 'window' || !carry || !carrySourceElement || !('base_height' in carry)) return carry;
+    return { ...carry, base_height: heightOnWall(carrySourceElement, geometryStore.getState()) } as Partial<Element>;
+  }, [carryHostKeys, carrySourceElement, drawOpeningKind, drawPresetChosen, geometryStore]);
   const rememberDrawnOpening = useCallback((elementId: string) => {
     if (drawOpeningKind) setCarrySources((sources) => ({ ...sources, [drawOpeningKind]: elementId }));
   }, [drawOpeningKind, setCarrySources]);
@@ -1947,14 +2089,31 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     if (drawOpeningKind) setCarrySources((sources) => ({ ...sources, [drawOpeningKind]: undefined }));
   }, [drawOpeningKind, setCarrySources]);
   const drawCarryChip = useMemo(() => (drawOpeningKind && drawCarry ? {
-    label: drawOpeningKind === 'window' ? 'Next window' : 'Next rooflight',
+    label: drawOpeningKind === 'window' ? 'Next window' : drawOpeningKind === 'door' ? 'Next door' : 'Next rooflight',
     summary: openingCarrySummary(drawCarry),
     onClear: clearDrawCarry,
   } : null), [clearDrawCarry, drawCarry, drawOpeningKind]);
 
-  // Derive preset properties (strip metadata fields) for merging into new elements.
-  // Persist the preset key in extra_json so the ElementCreator dropdown can restore it.
-  // With no preset picked, a new window takes the carried values instead.
+  // The build-up a drawn element takes (`drawnBuildUpId`): another preset's own, or none (its U-value
+  // is the preset's); the first preset's is the type's. Worked out at the pitch the tool draws.
+  const bundledAssemblyLibrary = useGeometryStore((s) => s.bundledAssemblyLibrary);
+  const typeBuildUps = useGeometryStore((s) => s.creationDefaultAssemblyIds);
+  const drawPresetBuildUp = useMemo((): Record<string, unknown> => {
+    const buildUpId = drawPresetEntry ? drawnBuildUpId(drawPresetEntry, typeBuildUps) : undefined;
+    const libraryType = drawPresetEntry?.row === 'wall' || drawPresetEntry?.row === 'roof' || drawPresetEntry?.row === 'ground_floor' ? drawPresetEntry.row : null;
+    if (!buildUpId || !libraryType) return {};
+    const at = { x: 0, y: 0, z: 0 };
+    const drawn = {
+      type: TYPE_OF_ROW[libraryType], pitch: libraryType === 'wall' ? 90 : libraryType === 'ground_floor' ? 180 : drawMode === 'sloped-polygon' ? 30 : 0,
+      coordinates: libraryType === 'wall' ? [at, { x: 1, y: 0, z: 0 }] : [at, { x: 1, y: 0, z: 0 }, { x: 1, y: 1, z: 0 }], extra_json: {},
+    } as unknown as Element;
+    const ids = { [libraryType]: buildUpId };
+    return (applyCreationDefaultAssemblyToElement(drawn, { library: bundledAssemblyLibrary, ids, arealHeatCapacity }).extra_json ?? {}) as Record<string, unknown>;
+  }, [arealHeatCapacity, bundledAssemblyLibrary, drawMode, drawPresetEntry, typeBuildUps]);
+
+  // What a new element takes from the preset chosen in the Draw toolbar: the dwelling's preset
+  // (`drawnPresetPatch`), or a PV preset file it copies. With the first preset, or no preset file
+  // picked, a new window, rooflight or door takes the carried values instead.
   const drawPresetProps = useMemo(() => {
     if (
       drawElementType === 'MechanicalVentilationDuctwork' ||
@@ -1962,21 +2121,42 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     ) {
       return {};
     }
+    if (drawPresetEntry) {
+      const patch = drawnPresetPatch(drawPresetEntry, drawOpeningKind === 'window' || drawOpeningKind === 'rooflight' ? drawOpeningKind : null, drawPresetBuildUp);
+      if (drawPresetChosen || !drawCarry) return patch;
+      // The first preset: the carry ("Next door"), with the kind's build-up in place of the wall's.
+      const carry = drawCarry as Record<string, unknown>;
+      return patch.extra_json ? { ...carry, extra_json: { ...(carry.extra_json as Record<string, unknown> | undefined), ...(patch.extra_json as Record<string, unknown>) } } : carry;
+    }
     if (!drawPresetData || !drawPreset) return (drawCarry ?? {}) as Record<string, unknown>;
-    const topProps = { ...(drawPresetData as Record<string, unknown>) };
-    const presetExtraJson = topProps.extra_json;
-    delete topProps.type;
-    delete topProps.label;
-    delete topProps.source;
-    delete topProps.extra_json;
+    const file = drawPresetData as Record<string, unknown>;
+    // A ventilation unit copies its file; a plant system copies its file when it is placed (`placedSystemPresetProps`).
+    if (drawElementType === 'MechanicalVentilation') return (ventilationPresetPatch(file) ?? {}) as Record<string, unknown>;
+    if (drawElementType === 'System') return {};
+    // The file's kind gives its fields (PRESET_FIELDS): the element is not drawn yet.
+    const { fields, extra } = presetValuesFor(file, null);
     return {
-      ...topProps,
+      ...fields,
       extra_json: {
-        ...(presetExtraJson && typeof presetExtraJson === 'object' ? presetExtraJson : {}),
+        ...extra,
         _element_preset: drawPreset,
       },
     };
-  }, [drawElementType, drawPresetData, drawPreset, drawCarry]);
+  }, [drawElementType, drawPresetEntry, drawPresetChosen, drawOpeningKind, drawPresetBuildUp, drawPresetData, drawPreset, drawCarry]);
+
+  // A plant system placed with a preset file copies it, as Source: Sample > Preset does: space
+  // heating takes its zone and the model's only wet heat source (with several, the assessor picks one).
+  const placedSystemPresetProps = (elementId: string, zoneId: string): Record<string, unknown> => {
+    const option = drawElementType === 'System' && drawPresetData && drawPreset ? placedSystemPreset(drawPreset) : null;
+    if (!option) return {};
+    const state = geometryStore.getState();
+    const heatSources = [...new Set(Object.values(state.elementsById).flatMap((element) => resolveHeatSourceWetReferenceName(element) ?? []))];
+    return systemPresetPatch(option.subcategory, option.id, drawPresetData as Record<string, unknown>, {
+      systemName: state.elementsById[elementId]?.name ?? '',
+      zoneName: state.zones.find((zone) => zone.id === zoneId)?.name?.trim() || null,
+      heatSourceName: heatSources.length === 1 ? heatSources[0]! : null,
+    }) as Record<string, unknown>;
+  };
 
   const drawMvhrRoleProps = useMemo((): Record<string, unknown> => {
     if (drawElementType === 'MechanicalVentilationDuctwork') {
@@ -2028,6 +2208,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     setDrawMode(mode);
   }, [pendingHostElementCreationRef, handleDrawElementTypeFromToolbar, setDrawPoints, setRoomWalls, setRoomWallElements, setOrthogonalRoomStart, setOrthogonalRoomEnd, setDrawMode]);
 
+  // The File bar's Run blockers row for a model with no rooms draws the walls, as the Elements panel's does.
+  const drawWalls = useCallback(() => drawMissingElement('BuildingElementOpaque', 'line', {}), [drawMissingElement]);
+
   const handleStartMvhrDuctDraw = useCallback(({ role, parentName }: { role: MvhrDuctRole; parentName: string }) => {
     resetMvhrDrawDraft();
     drawMvhrRolePropsRef.current = { duct_type: role, parent_element: parentName };
@@ -2046,15 +2229,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     setDrawMode('point');
   }, [resetMvhrDrawDraft, setDrawElementType, setDrawMode, setDrawMvhrParentName]);
 
-  const pvDrawFootprintDims = useMemo(() => {
-    if (drawElementType !== 'OnSiteGeneration') return null;
-    const dimensions = getPvFootprintDimensionsFromPreset(drawPresetData);
-    const presetPitch = drawPresetData?.pitch;
-    const pitchDegrees =
-      typeof presetPitch === 'number' && Number.isFinite(presetPitch) ? presetPitch : 35;
-    return { ...dimensions, pitchDegrees };
-  }, [drawElementType, drawPresetData]);
-
   // Modal state for delete confirmations
   const [zoneDeleteModal, setZoneDeleteModal] = useState<{
     isOpen: boolean;
@@ -2068,17 +2242,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     childElements: []
   });
 
-  const [elementDeleteModal, setElementDeleteModal] = useState<{
-    isOpen: boolean;
-    elementId: string | null;
-    elementName: string | null;
-    isMultiDelete?: boolean;
-  }>({
-    isOpen: false,
-    elementId: null,
-    elementName: null,
-    isMultiDelete: false
-  });
   const [selectedCanvasDecoration, setSelectedCanvasDecoration] = useState<{
     contributionId: string;
     id: string;
@@ -2128,6 +2291,27 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       targetValidation: s.targetValidation,
     }))
   );
+
+  // A To add element from the File bar's Run blockers list goes at the view's centre on the active storey.
+  const toAddNear = useCallback(() => ({ ...canvasToWorld(canvasCenter, scale, panOffset, canvasCenter), z: currentFloorZ }),
+    [canvasCenter, scale, panOffset, currentFloorZ]);
+
+  // A drawn panel's plan depth is the module on its slope: the host roof's pitch where it lands on
+  // one, else the preset's. The preview and the drawn panel share this.
+  const pvDrawPitch = useCallback((A: { x: number; y: number }, B: { x: number; y: number }) => {
+    const { longM, shortM } = getPvFootprintDimensionsFromPreset(drawPresetData);
+    const presetPitch = drawPresetData?.pitch;
+    const fallback = typeof presetPitch === 'number' && Number.isFinite(presetPitch) ? presetPitch : 35;
+    const footprint = buildPvPanelRectangleCoords({
+      A, B_dir: B, z: 0, longM, shortM, flipUpslope: false, bottomIsLong: true, pitchDegrees: fallback,
+    });
+    return pvDrawPitchDegrees({ coordinates: footprint }, elementsById as Record<string, Element>, fallback);
+  }, [drawPresetData, elementsById]);
+
+  const pvDrawFootprintDims = useMemo(() => {
+    if (drawElementType !== 'OnSiteGeneration' || drawPoints.length !== 1 || !drawCursor) return null;
+    return { ...getPvFootprintDimensionsFromPreset(drawPresetData), pitchDegrees: pvDrawPitch(drawPoints[0], drawCursor) };
+  }, [drawCursor, drawElementType, drawPoints, drawPresetData, pvDrawPitch]);
 
   const selectedElementIdsKey = selectedElementIds.join('|');
   const transientDragPreviewResetKey = `${selection?.type ?? 'none'}:${selection?.id ?? 'none'}:${selectedElementIdsKey}`;
@@ -2372,11 +2556,13 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   );
   const removeElement = useGeometryStore((s) => s.removeElement);
   const commitVertexPositionUpdates = useGeometryStore((s) => s.commitVertexPositionUpdates);
+  const finalizeRoom = useGeometryStore((s) => s.finalizeRoom);
   const commitConnectedPointDrag = useGeometryStore((s) => s.commitConnectedPointDrag);
   const removeFloor = useGeometryStore((s) => s.removeFloor);
   const copyStorey = useGeometryStore((s) => s.copyStorey);
   const updateFloor = useGeometryStore((s) => s.updateFloor);
-  const undo = useGeometryStore((s) => s.undo);
+  // Cmd/Ctrl+Z undoes as the toast's Undo does when its offer is the latest step.
+  const undo = useCallback(() => undoStep(geometryStore), [geometryStore]);
   const redo = useGeometryStore((s) => s.redo);
   const createPlaceholderZone = useGeometryStore((s) => s.createPlaceholderZone);
   const createPlaceholderElement = useGeometryStore((s) => s.createPlaceholderElement);
@@ -2396,6 +2582,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   const updateGuideOverlay = useGeometryStore((s) => s.updateGuideOverlay);
   const clearGuideOverlay = useGeometryStore((s) => s.clearGuideOverlay);
   const resetGuideOverlayForActiveFloor = useGeometryStore((s) => s.resetGuideOverlayForActiveFloor);
+
   const setVertexSnapMode = useGeometryStore((s) => s.setVertexSnapMode);
   const setDefaultsJson = useGeometryStore((s) => s.setDefaultsJson);
   const setDefaultsLoading = useGeometryStore((s) => s.setDefaultsLoading);
@@ -2526,7 +2713,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             model: null,
             error: {
               stem,
-              message: formatDevelopmentContextError(error),
+              message: errorMessageFromUnknown(error),
             },
           };
         }
@@ -2609,7 +2796,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       .catch((e) => {
         if (!cancelled) {
           setBundledAssemblyLibrary(null);
-          setBundledAssemblyLibraryError(e instanceof Error ? e.message : String(e));
+          setBundledAssemblyLibraryError(presetFailureReason(e, 'Vulcan could not read it. Try again'));
         }
       })
       .finally(() => {
@@ -2748,9 +2935,10 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
   // Deduplicate element validation calls within a geometry state snapshot while reusing
   // model-wide validation inputs that are identical for every element row.
+  const epcForm = usesEpcGlobalValues(useTargetRules().requiredMetadataRows);
   const targetIssues = useMemo(
-    () => targetValidationIssues(targetValidation, { zones, elements: elementIds.map((id) => elementsById[id]) }),
-    [elementIds, elementsById, targetValidation, zones],
+    () => targetValidationIssues(targetValidation, { zones, elements: elementIds.map((id) => elementsById[id]) }, { epcForm }),
+    [elementIds, elementsById, epcForm, targetValidation, zones],
   );
   const validationById = useMemo(
     () => {
@@ -2856,6 +3044,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
   const {
     setDetailsMode,
+    noticeRect,
     detailsRect,
     setDetailsRect,
     elementsRect,
@@ -2866,7 +3055,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     getElementsDefaultRect,
     clampRectToCanvas,
     getDetailsDefaultRect,
-  } = usePanelLayout(stageSize, containerRef, initialElementsPanelPlacement);
+  } = usePanelLayout(stageSize, containerRef);
 
   const openSpaceLabellerStore = useGeometryStore((s) => s.openSpaceLabeller);
   const closeSpaceLabellerStore = useGeometryStore((s) => s.closeSpaceLabeller);
@@ -3223,7 +3412,10 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     const zone = geometryStore.getState().zones.find(z => z.id === selection.id);
     if (!zone) return;
 
-    const childElements = Object.values(geometryStore.getState().elementsById).filter(e => e.zoneId === selection.id);
+    // Counted from the set the delete removes (deletionSet, as removeZone takes it).
+    const elementsById = geometryStore.getState().elementsById;
+    const inZone = Object.keys(elementsById).filter((id) => elementsById[id].zoneId === selection.id);
+    const childElements = deletionSet(elementsById, inZone).ids.map((id) => elementsById[id]);
 
     setZoneDeleteModal({
       isOpen: true,
@@ -3246,84 +3438,42 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     setZoneDeleteModal({ isOpen: false, zoneId: null, zoneName: null, childElements: [] });
   }, []);
 
-  const handleElementDelete = useCallback(() => {
-    if (!selection || !selection.id) return;
-
-    if (selection.type === 'dormer') {
-      const bundleName =
-        getDormerBundleName(getDormerBundleAnchorElement(elementsById, selection.id)) ?? 'Dormer';
-      setElementDeleteModal({
-        isOpen: true,
-        elementId: selection.id,
-        elementName: bundleName,
-        isMultiDelete: true,
-      });
-      return;
-    }
-
-    if (selection.type !== 'element' && selection.type !== 'global') return;
-
-    const element = elementsById[selection.id];
-    if (!element) return;
-    if (getHemieBundle(element) && selectedElementIds.length > 1) {
-      setElementDeleteModal({ isOpen: true, elementId: null, elementName: null, isMultiDelete: true });
-      return;
-    }
-
-    setElementDeleteModal({
-      isOpen: true,
-      elementId: selection.id,
-      elementName: element.name
-    });
-  }, [elementsById, selectedElementIds.length, selection, setElementDeleteModal]);
-
-  const handleConfirmElementDelete = useCallback(() => {
-    if (elementDeleteModal.isMultiDelete) {
-      const idsToDelete =
-        selection?.type === 'dormer' && elementDeleteModal.elementId
-          ? getDormerBundleElementIds(elementsById, elementDeleteModal.elementId)
-          : selectedElementIds;
-      // A bay or conservatory goes whole, with any member or its host wall.
-      hemieBundleDeletion(elementsById, idsToDelete).ids.forEach(id => geometryStore.getState().removeElement(id));
+  /**
+   * Deletes the selection at once, with what goes with it (`deletionSet`): Undo (Cmd/Ctrl+Z, or the
+   * toast in the editor's place) brings it all back. A dormer or a part goes whole and is named.
+   */
+  const deleteSelection = useCallback(() => {
+    const state = geometryStore.getState();
+    const all = state.elementsById;
+    const after = () => {
       clearElementSelection();
       setSelection(null);
-      setElementDeleteModal({ isOpen: false, elementId: null, elementName: null, isMultiDelete: false });
-    } else if (elementDeleteModal.elementId) {
-      // Handle single delete (a host wall takes its bays and conservatories with it)
-      hemieBundleDeletion(elementsById, [elementDeleteModal.elementId]).ids.forEach(id => geometryStore.getState().removeElement(id));
-      setSelection(null);
-      setElementDeleteModal({ isOpen: false, elementId: null, elementName: null, isMultiDelete: false });
+    };
+    if (selection?.type === 'dormer') {
+      const part = getDormerBundleName(getDormerBundleAnchorElement(all, selection.id)) ?? 'Dormer';
+      deleteWithUndo(geometryStore, getDormerBundleElementIds(all, selection.id), { part, after });
+      return;
     }
-  }, [
-    clearElementSelection,
-    elementDeleteModal.elementId,
-    elementDeleteModal.isMultiDelete,
-    elementsById,
-    geometryStore,
-    selectedElementIds,
-    selection,
-    setElementDeleteModal,
-    setSelection,
-  ]);
+    const selected = state.selectedElementIds.filter((id) => all[id]);
+    const id = (selection?.type === 'element' || selection?.type === 'global') && all[selection.id] ? selection.id : undefined;
+    const requested = selected.length > 1 ? selected : id ? [id] : [];
+    if (!requested.length) return;
+    // A part selected whole (its editor's Delete), or a member of one, names the part.
+    const first = id ?? requested[0]!;
+    const { ids, names } = deletionSet(all, [first]);
+    const part = getHemieBundle(all[first]) && names.length === 1 && requested.every((one) => ids.includes(one)) ? names[0] : undefined;
+    deleteWithUndo(geometryStore, requested, { part, after });
+  }, [clearElementSelection, geometryStore, selection, setSelection]);
 
-  // Bays and conservatories go whole, and with their host wall: the message names them.
-  const elementDeleteMessage = useMemo(() => {
-    if (!elementDeleteModal.isOpen) return '';
-    const ids = elementDeleteModal.isMultiDelete
-      ? (selection?.type === 'dormer' ? [] : selectedElementIds)
-      : elementDeleteModal.elementId ? [elementDeleteModal.elementId] : [];
-    const { names } = hemieBundleDeletion(elementsById, ids);
-    const others = ids.filter((id) => !getHemieBundle(elementsById[id]));
-    const elements = elementDeleteModal.isMultiDelete && selection?.type === 'dormer'
-      ? `${selectedElementIds.length} elements`
-      : others.length === 1 ? `element '${elementsById[others[0]]?.name ?? elementDeleteModal.elementName}'`
-        : others.length > 1 ? `${others.length} elements` : '';
-    return `This will delete ${[elements, ...names].filter(Boolean).join(' and ')}.`;
-  }, [elementDeleteModal, elementsById, selectedElementIds, selection?.type]);
-
-  const handleCancelElementDelete = useCallback(() => {
-    setElementDeleteModal({ isOpen: false, elementId: null, elementName: null, isMultiDelete: false });
-  }, [setElementDeleteModal]);
+  // One element, whatever else is selected: Delete on a point the element needs (useKeyboardShortcuts).
+  const deleteElementWithUndo = useCallback((id: string) => {
+    const all = geometryStore.getState().elementsById;
+    if (!all[id]) return;
+    // A member of a part goes with its part, which the notice names, as deleteSelection names it.
+    const { names } = deletionSet(all, [id]);
+    const part = getHemieBundle(all[id]) && names.length === 1 ? names[0] : undefined;
+    deleteWithUndo(geometryStore, [id], { part, after: () => { clearElementSelection(); setSelection(null); } });
+  }, [clearElementSelection, geometryStore, setSelection]);
 
   // Close overlap badge menu when clicking outside
   useEffect(() => {
@@ -3399,8 +3549,17 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     uploadOverlayEvidence,
     onBeforeEnterCalibrateMode: resetDrawing,
   });
-  const canvasPreviewBlocked = showAutoTbPreview || showShortcuts || zoneDeleteModal.isOpen || elementDeleteModal.isOpen ||
-    overlayPdfImportState.isOpen || !!orthogonalRoomEditing?.isOpen || overlayMoveMode || overlayCalibrateMode;
+  // A host's start guidance shows only on an empty canvas: no element, no zone, no floor plan on any floor.
+  const canvasEmpty = showsEmptyCanvasGuidance({
+    elementIds, zones, guideOverlayByFloor,
+    // A draw tool in use, or the Overlay panel open (on a narrow screen the card would cover it).
+    drawing: drawMode !== 'none' || showOverlayPanel,
+    // Its links open controls in the File bar and the Draw toolbar.
+    controlsHidden: zenMode || !!hiddenPanels.file || !!hiddenPanels.drawToolbar,
+    viewMode,
+  });
+  const canvasPreviewBlocked = showAutoTbPreview || showShortcuts || zoneDeleteModal.isOpen ||
+    overlayPdfImportState.isOpen || overlayMoveMode || overlayCalibrateMode;
   const tbPreview = useAutoThermalBridgePreview({
     enabled: drawElementType === 'ThermalBridgeLinear',
     blocked: canvasPreviewBlocked,
@@ -3424,6 +3583,12 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   const runPreview = drawElementType === 'MechanicalVentilationDuctwork' ? ductPreview
     : drawElementType === 'WaterPipework' ? pipePreview : null;
   const thermalBridgePreview: CanvasPreview = runPreview ?? tbPreview;
+  // "+ Window" and "+ Door" on a selected wall's label, or W and D (hooks/useWallQuickAdd.ts).
+  const { quickAddWall, quickAddWallKinds, quickAdd, quickAddPlan, startQuickAdd, cancelQuickAdd, dropQuickAdd } = useWallQuickAdd({
+    store: geometryStore,
+    active: quickAddActive({ drawMode, viewMode, thermalBridgePreview: thermalBridgePreview.active, spaceLabellerOpen }),
+    selection, selectedElementIds, elementsById: elementsById as Record<string, Element>, currentFloorZ, partyOrShelteredDoors: epcBundles, carrySources, setCarrySources, carryHostKeys, setSelection, onOpeningQuickAdd,
+  });
   const dismissThermalBridgePreview = tbPreview.dismiss;
   const inspectPreviewBridge = useCallback((id: string) => {
     dismissThermalBridgePreview();
@@ -3505,12 +3670,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       documentName: documentFileName || null,
       defaultPosition: contributedPanelDefaultPosition,
       position: contributedPanelDefaultPosition,
-      beginDrag: () => {
-        throw new Error('Canvas panel drag is unavailable during contribution resolution');
-      },
-      resetPosition: () => {
-        throw new Error('Canvas panel reset is unavailable during contribution resolution');
-      },
+      beginDrag: unavailableCanvasPanelDrag,
+      resetPosition: unavailableCanvasPanelReset,
     }),
     [
       contributedPanelDefaultPosition,
@@ -3549,7 +3710,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     && !showAutoTbPreview
     && !showShortcuts
     && !zoneDeleteModal.isOpen
-    && !elementDeleteModal.isOpen
     && !thermalBridgePreview.active;
   const selectedCanvasDecorationContribution = selectedCanvasDecoration
     ? canvasDecorationContributions.find(item => item.id === selectedCanvasDecoration.contributionId)
@@ -3675,32 +3835,15 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     const contexts = new Map<string, GeometryCanvasPanelContext>();
 
     for (const panel of availableContributedCanvasPanels) {
-      contexts.set(panel.id, {
-        documentName: documentFileName || null,
-        defaultPosition: contributedPanelDefaultPosition,
-        position: readCanvasPanelPosition(
-          availableContributedPanelPositions,
-          panel.id,
-          contributedPanelDefaultPosition,
-        ),
-        beginDrag: (event, panelElement) => {
-          beginOverlayDrag(
-            event,
-            panelElement,
-            (position) => {
-              setContributedPanelPositions((current) =>
-                setCanvasPanelPosition(current, panel.id, position),
-              );
-            },
-            compassMinY,
-          );
-        },
-        resetPosition: () => {
-          setContributedPanelPositions((current) =>
-            resetCanvasPanelPosition(current, panel.id),
-          );
-        },
-      });
+      contexts.set(panel.id, makeCanvasPanelContext(
+        panel.id,
+        documentFileName || null,
+        contributedPanelDefaultPosition,
+        readCanvasPanelPosition(availableContributedPanelPositions, panel.id, contributedPanelDefaultPosition),
+        beginOverlayDrag,
+        setContributedPanelPositions,
+        compassMinY,
+      ));
     }
 
     return contexts;
@@ -3815,7 +3958,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     orthogonalRoomEnd,
     setOrthogonalRoomStart,
     setOrthogonalRoomEnd,
-    setOrthogonalRoomEditing,
+    setDrawnRectangleRoom,
+    finalizeRoom,
     createPlaceholderZone,
     createPlaceholderElement,
     drawElementType,
@@ -3918,7 +4062,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     setScale: setScaleByKey,
     setPanOffset: setPanOffsetByKey,
     setZenMode: setZenModeWithPanelCleanup,
-    setElementDeleteModal,
+    fitToView,
+    deleteSelection,
+    deleteElementWithUndo,
     tryPopLastDrawPoint,
     tryDeleteVirtualSelection: requestSelectedCanvasDecorationDelete,
     fabricDrawShortcutsDisabled: spaceLabellerOpen,
@@ -4316,8 +4462,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     if (selection?.type === 'element' || selection?.type === 'global') {
       const element = elementsById[selection.id];
       if (element && getElementShape(element) === 'polygon' && element.coordinates && element.coordinates.length >= 3) {
-        const closestPoint = utilFindClosestPointOnPolygon(mouseWorld, element.coordinates);
-        setHoverPoint(closestPoint);
+        setHoverPoint(nearestEdgePoint(mouseWorld, element.coordinates, getProjectDefaults(geometryStore).snapTol));
       } else {
         setHoverPoint(null);
       }
@@ -4337,20 +4482,15 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     ) {
       const label = spaceLabelsById[spaceLabellerSelectedLabelId];
       if (label?.coordinates?.length >= 3) {
-        const closest = utilFindClosestPointOnPolygon(mouseWorld, label.coordinates);
-        const maxDistance = Math.max(0.25, getProjectDefaults(geometryStore).snapTol * 1.5);
-        const nearEdge =
-          closest && Math.hypot(mouseWorld.x - closest.x, mouseWorld.y - closest.y) <= maxDistance
-            ? closest
-            : null;
-        setSpaceLabelHoverPointIfChanged(nearEdge);
+        const closest = nearestEdgePoint(mouseWorld, label.coordinates, getProjectDefaults(geometryStore).snapTol);
+        setSpaceLabelHoverPointIfChanged(closest?.near ? { x: closest.x, y: closest.y, insertIndex: closest.insertIndex } : null);
       } else {
         setSpaceLabelHoverPointIfChanged(null);
       }
     } else {
       setSpaceLabelHoverPointIfChanged(null);
     }
-  }, [drawMode, drawPoints, roomWalls, elementsById, geometryStore, selection, scale, panOffset, canvasCenter, spaceLabellerOpen, spaceLabellerSelectedLabelId, spaceLabelsById, setSpaceLabelHoverPointIfChanged, getStageViewportPointer, drawSnapTargetRef, setDrawAngleSnapped, setDrawCursor, setDrawingTooltip, drawingPreviewSignal, beginDrawingPreviewInteraction, endDrawingPreviewInteraction, serviceLineDraftEndZ, serviceLineDraftStartZ, serviceLineDrawBaseZ, resolveDrawSnap]);
+  }, [drawMode, drawPoints, setHoverPoint, roomWalls, elementsById, geometryStore, selection, scale, panOffset, canvasCenter, spaceLabellerOpen, spaceLabellerSelectedLabelId, spaceLabelsById, setSpaceLabelHoverPointIfChanged, getStageViewportPointer, drawSnapTargetRef, setDrawAngleSnapped, setDrawCursor, setDrawingTooltip, drawingPreviewSignal, beginDrawingPreviewInteraction, endDrawingPreviewInteraction, serviceLineDraftEndZ, serviceLineDraftStartZ, serviceLineDrawBaseZ, resolveDrawSnap]);
 
   // Memoize centerOnElement function to avoid recreating on every render
   const centerOnElement = useCallback((el: Element) => {
@@ -4386,17 +4526,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       const sl = st.spaceLabelsById[labelId];
       if (!sl) return;
 
-      const floorByStorey = st.floors[sl.storey];
-      if (floorByStorey) {
-        setCurrentFloor(floorByStorey.id);
-      } else {
-        const z = sl.coordinates[0]?.z;
-        const zi = typeof z === 'number' && Number.isFinite(z) ? Math.floor(z) : undefined;
-        if (zi !== undefined) {
-          const match = st.floors.find((f) => f.zIndex === zi);
-          if (match) setCurrentFloor(match.id);
-        }
-      }
+      const floor = st.floors.find((f) => f.zIndex === sl.storey);
+      if (floor) setCurrentFloor(floor.id);
 
       centerOnSpaceLabelFootprint(sl);
     },
@@ -4435,11 +4566,23 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
 
   // Elements to render (include placeholders so users can see imported data)
+  // An existing building takes its thermal bridging from the age band: its junction rows are
+  // neither listed nor drawn (they stay in the file).
+  const { constructionBands: bridgingFromAgeBand } = useTargetRules();
+  const canvasElementIds = useMemo(
+    () => (bridgingFromAgeBand
+      ? elementIds.filter((id) => !THERMAL_BRIDGE_ELEMENT_TYPES.has(elementsById[id]?.type ?? ''))
+      : elementIds),
+    [bridgingFromAgeBand, elementIds, elementsById],
+  );
+  const canvasElementsById = useMemo(() => (canvasElementIds === elementIds
+    ? elementsById
+    : Object.fromEntries(canvasElementIds.map((id) => [id, elementsById[id]!]))), [canvasElementIds, elementIds, elementsById]);
   const renderableElements = useMemo(() => {
-    return elementIds
+    return canvasElementIds
       .map(id => elementsById[id])
       .filter(el => !!el);
-  }, [elementIds, elementsById]);
+  }, [canvasElementIds, elementsById]);
 
   // Memoize canvas coordinate calculations with viewport culling for performance
   const elementCanvasData = useMemo(() => {
@@ -4648,6 +4791,14 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     setDevelopmentContextHoveredStem(null);
   }
 
+  // Bays, conservatories and dormers: one label each, on the part (`partLabelOwner`), and
+  // selected whole they paint in their own order, so their glazing shows over their walls.
+  const partsOnCanvas = useMemo(() => partsOnPlan(Object.values(elementsById)), [elementsById]);
+  const wholeSelectedParts = useMemo(
+    () => wholeSelectedPartKeys(partsOnCanvas, selection, selectedElementIds),
+    [partsOnCanvas, selection, selectedElementIds],
+  );
+
   // Memoize sorted elements to avoid sorting on every render (must be after elementCanvasData)
   const sortedElementCanvasData = useMemo(() => {
     return geometryPerf.measure('GeometryCanvas.sortedElementCanvasData', () => {
@@ -4668,6 +4819,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       if (dormerAnchorId) activeSelectionIds.add(dormerAnchorId);
     }
 
+    const primary = primarySelectionId ? elementsById[primarySelectionId] : undefined;
+    const primaryPart = primary ? partOf(primary, partsOnCanvas) : undefined;
+    const primaryIsWholePart = !!primaryPart && wholeSelectedParts.has(primaryPart.key);
     return [...elementCanvasData].sort((a, b) => {
       const aRaise = activeSelectionIds.has(a.element.id);
       const bRaise = activeSelectionIds.has(b.element.id);
@@ -4676,7 +4830,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       if (aRaise && !bRaise) return 1;
       if (!aRaise && bRaise) return -1;
       // Among multiple raised, keep primary selection on top for predictable hit-testing.
-      if (aRaise && bRaise && primarySelectionId) {
+      if (aRaise && bRaise && primarySelectionId && !primaryIsWholePart) {
         if (primarySelectionId === a.element.id && primarySelectionId !== b.element.id) return 1;
         if (primarySelectionId === b.element.id && primarySelectionId !== a.element.id) return -1;
       }
@@ -4684,7 +4838,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       return compareElementPaintOrder(a.element, b.element);
     });
     });
-  }, [elementCanvasData, elementsById, selection, selectedElementIds]);
+  }, [elementCanvasData, elementsById, selection, selectedElementIds, partsOnCanvas, wholeSelectedParts]);
 
   const {
     currentFloor: currentFloorElementCanvasData,
@@ -4875,13 +5029,56 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       setDrawingTooltip({ visible: true, text: placed.problem, position: { x: 40, y: 40 } });
       return;
     }
-    const tag = getHemieBundle(geometryStore.getState().elementsById[placed.anchorId]);
-    const ids = tag ? getHemieBundleMembers(Object.values(geometryStore.getState().elementsById), tag.bundle_id).map((m) => m.id) : [];
     setSelection({ type: 'element', id: placed.anchorId });
-    setSelectedElementIds([placed.anchorId, ...ids.filter((id) => id !== placed.anchorId)]);
+    // The roof is selected; the storey the user was on stays active.
+    selectPlacedRoof(geometryStore, placed.anchorId);
     setDrawingTooltip({ visible: false, text: '', position: { x: 0, y: 0 } });
     if (!keepDrawing) setDrawMode('none');
-  }, [geometryStore, setDrawMode, setDrawingTooltip, setSelectedElementIds, setSelection]);
+  }, [geometryStore, setDrawMode, setDrawingTooltip, setSelection]);
+
+  /** A bay or conservatory just placed: its part opens, on its first blank required field. */
+  const openPlacedBundle = useCallback((anchorId: string, depth?: number) => {
+    const placedState = geometryStore.getState();
+    const anchor = placedState.elementsById[anchorId];
+    const memberIds = getHemieBundleMembers(Object.values(placedState.elementsById), getHemieBundle(anchor)!.bundle_id).map((member) => member.id);
+    setDrawPoints([]);
+    setSegmentLengthPreview(EMPTY_SEGMENT_LENGTH_PREVIEW);
+    setActiveSegmentEditor(null);
+    setSelection({ type: 'element', id: anchorId });
+    setSelectedElementIds([anchorId, ...memberIds.filter((id) => id !== anchorId)]);
+    // A bay's projection can be typed where it was drawn.
+    if (depth !== undefined) setBundleProjectionEditor({ anchorId, value: formatSegmentLength(depth) });
+    setDrawingTooltip({ visible: false, text: '', position: { x: 0, y: 0 } });
+    if (!multiDrawModifierHeldRef.current) {
+      setDrawMode('none');
+      requestAnimationFrame(() => {
+        const body = document.querySelector<HTMLElement>('.part-editor__body[data-first-blank]');
+        const field = body?.querySelector<HTMLElement>(`[aria-label="${body.dataset.firstBlank}"]`);
+        (field?.getAttribute('role') === 'group' ? field.querySelector('button') : field)?.focus();
+      });
+    }
+  }, [geometryStore, setActiveSegmentEditor, setBundleProjectionEditor, setDrawMode, setDrawPoints, setDrawingTooltip, setSegmentLengthPreview, setSelectedElementIds, setSelection]);
+
+  /** A conservatory closed on its wall is placed with no roof (the Roof tool or its Add roof draws one). */
+  const placeConservatory = useCallback((footprint: FootprintPoint[]) => {
+    const state = geometryStore.getState();
+    const host = state.elementsById[bundleHostId ?? ''];
+    if (!isHemieBundleHost(host)) return;
+    const placed = drawHemieBundle(state, 'conservatory', host, { footprint, conservatoryType: 'non-separated' });
+    if ('problem' in placed) {
+      setDrawingTooltip({ visible: true, text: placed.problem, position: { x: 24, y: 24 } });
+      return;
+    }
+    setConservatoryDraft({ ...conservatoryDraft, arcEnd: null, arcCorners: [] });
+    openPlacedBundle(placed.anchorId);
+  }, [bundleHostId, conservatoryDraft, geometryStore, openPlacedBundle, setConservatoryDraft, setDrawingTooltip]);
+
+  // A footprint cleared (Esc) clears the arc with it.
+  useEffect(() => {
+    if (drawPoints.length === 0 && (conservatoryDraft.arcEnd || conservatoryDraft.arcCorners.length)) {
+      setConservatoryDraft({ ...conservatoryDraft, arcEnd: null, arcCorners: [] });
+    }
+  }, [conservatoryDraft, drawPoints.length, setConservatoryDraft]);
 
   // Bay and conservatory placement: the wall the opening is on (the preview follows the live cursor).
   const bundleDrawHost = (drawMode === 'bay' || drawMode === 'conservatory') && drawPoints.length > 0
@@ -4892,13 +5089,19 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     if (drawMode !== 'dormer' || !drawCursor) return null;
     const host = findDormerHostAtPoint(drawCursor);
     if (!host) return null;
-    return getDormerDrawPreviewCutoutPolygon(
-      host,
-      { x: drawCursor.x, y: drawCursor.y },
-      floors,
-      globalOrientationOffset,
-    );
-  }, [drawMode, drawCursor, findDormerHostAtPoint, floors, globalOrientationOffset]);
+    try {
+      return getDormerDrawPreviewCutoutPolygon(
+        host,
+        { x: drawCursor.x, y: drawCursor.y },
+        floors,
+        globalOrientationOffset,
+        Object.values(elementsById),
+      );
+    } catch {
+      // The click names the problem (a room's roof pieces that do not meet); the preview shows none.
+      return null;
+    }
+  }, [drawMode, drawCursor, elementsById, findDormerHostAtPoint, floors, globalOrientationOffset]);
 
   const selectedPointDragTarget = useMemo(() => {
     if (drawMode !== 'none') return null;
@@ -5076,8 +5279,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       (element) => element.type === 'BuildingElementOpaque',
     );
     if (!host || host.type !== 'BuildingElementOpaque') return null;
-    return computeRoofHostedOpeningPlacement(opening as any, host as any, floors, globalOrientationOffset);
-  }, [selection, elementsById, findElementByName, currentFloorZ, floors, globalOrientationOffset]);
+    return computeRoofHostedOpeningPlacement(opening as any, host as any, effectiveFloors, globalOrientationOffset);
+  }, [selection, elementsById, findElementByName, currentFloorZ, floors, effectiveFloors, globalOrientationOffset]);
   const roofWindowDistanceEditor = roofWindowDistanceEditorState
     && selection?.type === 'element'
     && selection.id === roofWindowDistanceEditorState.elementId
@@ -5121,7 +5324,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     const coordinates = moveRoofHostedOpeningToSurfaceDistance(
       opening as any,
       host as any,
-      floors,
+      effectiveFloors,
       requestedDistanceM,
       globalOrientationOffset,
     );
@@ -5132,7 +5335,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
     updateElement(opening.id, { coordinates });
     setRoofWindowDistanceEditor(null);
-  }, [roofWindowDistanceEditor, elementsById, findElementByName, floors, globalOrientationOffset, setRoofWindowDistanceEditor, updateElement]);
+  }, [roofWindowDistanceEditor, elementsById, findElementByName, effectiveFloors, globalOrientationOffset, setRoofWindowDistanceEditor, updateElement]);
 
   const roofWindowDistanceEditorGeometry = useMemo(() => {
     if (
@@ -5347,6 +5550,62 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     beginLineOpeningDistanceEditor,
     canvasInteractionPalette,
   ]);
+
+  /** The rectangle room just drawn, while it alone stays selected and is still a rectangle. */
+  const selectedRectangleRoom = useMemo(() => {
+    if (viewMode !== '2d' || drawMode !== 'none' || !drawnRectangleRoom) return null;
+    const ids = drawnRectangleRoom.roomElementIds;
+    if (ids.length !== selectedElementIdSet.size || !ids.every((id) => selectedElementIdSet.has(id))) return null;
+    const members = ids.map((id) => elementsById[id]);
+    if (!members.every((member) => member && isElementOnActiveCanvasFloor(member, currentFloorZ, floors))) return null;
+    const bounds = rectangleRoomBounds(members);
+    return bounds ? { bounds, members: members as Element[] } : null;
+  }, [viewMode, drawMode, drawnRectangleRoom, selectedElementIdSet, elementsById, currentFloorZ, floors]);
+  const rectangleRoomEditor = selectedRectangleRoom ? drawnRectangleRoom?.editor ?? null : null;
+  // The just-drawn room ends when its selection does; an open box closes when its badges go (3D, another storey).
+  if (drawnRectangleRoom) {
+    const ids = drawnRectangleRoom.roomElementIds;
+    if (ids.length !== selectedElementIdSet.size || !ids.every((id) => selectedElementIdSet.has(id))) {
+      setDrawnRectangleRoom(null);
+    } else if (drawnRectangleRoom.editor && !selectedRectangleRoom) {
+      setDrawnRectangleRoom({ ...drawnRectangleRoom, editor: null });
+    }
+  }
+  const rectangleRoomEditorRef = useRef(rectangleRoomEditor);
+  useEffect(() => {
+    rectangleRoomEditorRef.current = rectangleRoomEditor;
+  });
+  const cancelRectangleRoomEditorRef = useRef(false);
+  // The box takes the keys as it opens: after the draw (the width) and on Tab or a click.
+  const focusRectangleRoomEditor = useCallback((input: HTMLInputElement | null) => input?.focus(), []);
+
+  const openRectangleRoomEditor = useCallback((side: RectangleRoomSide) => {
+    const room = selectedRectangleRoom;
+    if (!room) return;
+    const value = rectangleRoomSideLength(room.bounds, side).toFixed(2);
+    setDrawnRectangleRoom((previous) => (previous ? { ...previous, editor: { side, value, typed: false, error: false } } : previous));
+  }, [selectedRectangleRoom, setDrawnRectangleRoom]);
+
+  /** Applies a typed width or length: the opposite side moves, in one undo step. False when refused. */
+  const applyRectangleRoomSize = useCallback((side: RectangleRoomSide, raw: string, typed: boolean): boolean => {
+    const ids = drawnRectangleRoom?.roomElementIds ?? [];
+    const members = ids.map((id) => geometryStore.getState().elementsById[id]);
+    const bounds = rectangleRoomBounds(members);
+    if (!bounds) return false;
+    // Nothing typed keeps the drawn size, not its rounding.
+    if (!typed) return true;
+    const value = raw.trim() === '' ? Number.NaN : Number(raw.trim());
+    if (!Number.isFinite(value)) return false;
+    if (!(value >= MIN_RECTANGLE_ROOM_SIDE_M)) return false;
+    commitVertexPositionUpdates(resizeRectangleRoom(members as Element[], bounds, side, value));
+    return true;
+  }, [drawnRectangleRoom, geometryStore, commitVertexPositionUpdates]);
+
+  const closeRectangleRoomEditor = useCallback((side: RectangleRoomSide) => {
+    setDrawnRectangleRoom((previous) => (
+      previous?.editor?.side === side ? { ...previous, editor: null } : previous
+    ));
+  }, [setDrawnRectangleRoom]);
 
   // Memoized snap indicators calculation for performance
   // Only show snap indicators for elements on the current floor
@@ -5686,6 +5945,11 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     [createPlaceholderElement, pendingHostElementCreationRef],
   );
 
+  // A pipe drawn with the pipework tool starts as the auto-pipe's do (`drawnPipeDefaults`); a preset or carry overrides it.
+  const pipeDefaultsFor = (coordinates: ReadonlyArray<{ x: number; y: number; z: number }>): Partial<WaterPipework> => (drawElementType === 'WaterPipework'
+    ? drawnPipeDefaults(coordinates, Object.values(elementsById as Record<string, Element>))
+    : {});
+
   // Handle stage click
   const handleStageClick = (e: any) => {
     const stage = e.target.getStage();
@@ -5722,6 +5986,20 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             if (pointerPosition) setDrawingTooltip({ visible: true, text, position: { x: pointerPosition.x + 10, y: pointerPosition.y - 10 } });
           };
           const all = Object.values(geometryStore.getState().elementsById);
+          // Inside a bay's or conservatory's footprint: its roof. Of a stack of bays, the one on this
+          // storey or the one below (the roof storey), else the top one.
+          const storey = Math.floor(currentFloorZ);
+          const parts = all.flatMap((e) => {
+            const tag = getHemieBundle(e);
+            const ring = tag && tag.kind !== 'roof' && tag.role === 'front-wall' ? partOutline(all, tag.bundle_id)?.edges.map((q) => q.a) : undefined;
+            return ring && isPointInPolygon2D(mouseWorldRaw, ring) ? [{ id: tag!.bundle_id, kind: tag!.kind, level: Math.floor(e.coordinates[0]?.z ?? 0) }] : [];
+          }).sort((a, b) => Number(b.level === storey || b.level === storey - 1) - Number(a.level === storey || a.level === storey - 1) || b.level - a.level);
+          const part = parts[0];
+          if (part) {
+            if (partRoofMembers(all, part.id).length) showTip(`This ${part.kind} already has a roof: select it to change it.`);
+            else placeRoof(partRoofParameters(all, part.id)!, [], multiDrawModifierHeldRef.current);
+            return;
+          }
           // On the floor the roofs sit on (no walls there), the storey below is the one roofed.
           let level = Math.floor(currentFloorZ);
           let outline = storeyOutline(all, level, mouseWorldRaw);
@@ -5757,7 +6035,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             if (pointerPosition) {
               setDrawingTooltip({
                 visible: true,
-                text: 'Dormers must be placed on a sloped roof polygon',
+                text: 'Place a dormer on a heated sloped roof: a room in the roof or a vaulted ceiling, not a loft',
                 position: { x: pointerPosition.x + 10, y: pointerPosition.y - 10 },
               });
             }
@@ -5768,16 +6046,30 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
           const existingBundleNames = Object.values(elementsById)
             .map((element) => getDormerBundleName(element))
             .filter((name): name is string => !!name);
-          const draft = buildDormerBundleDraft({
-            host: hostRoof,
-            dormerType: 'mono-pitch',
-            windowCenterPlanPoint: { x: mouseWorld.x, y: mouseWorld.y },
-            existingNames: Object.values(elementsById).map((element) => element.name),
-            existingBundleNames,
-            floors,
-            globalOrientationOffset: geometryStore.getState().globalOrientationOffset,
-            omitFrameAreaFraction: constructionBands,
-          });
+          let draft: ReturnType<typeof buildDormerBundleDraft>;
+          try {
+            draft = buildDormerBundleDraft({
+              host: hostRoof,
+              dormerType: 'mono-pitch',
+              windowCenterPlanPoint: { x: mouseWorld.x, y: mouseWorld.y },
+              existingNames: Object.values(elementsById).map((element) => element.name),
+              existingBundleNames,
+              floors,
+              globalOrientationOffset: geometryStore.getState().globalOrientationOffset,
+              omitFrameAreaFraction: constructionBands,
+              elements: Object.values(elementsById),
+            });
+          } catch (error) {
+            // A room in the roof whose pieces do not meet: say so where the click was.
+            if (pointerPosition) {
+              setDrawingTooltip({
+                visible: true,
+                text: shownErrorText(error, 'Vulcan could not place the dormer here.'),
+                position: { x: pointerPosition.x + 10, y: pointerPosition.y - 10 },
+              });
+            }
+            return;
+          }
 
           if (!draft) {
             return;
@@ -5828,6 +6120,20 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             setDrawMode('none');
           }
           return;
+        } else if (drawMode === 'split-wall') {
+          // One click on a wall splits it there: an unheated conservatory's span, drawn as its own Sheltered wall.
+          const pointerPosition = getStageViewportPointer(stage);
+          const wall = findHemieBundleHostAtPoint(mouseWorld);
+          const split = wall ? splitWallAt(geometryStore.getState(), wall, mouseWorld) : { problem: 'Click on a straight wall to split it.' };
+          if ('problem' in split) {
+            if (pointerPosition) setDrawingTooltip({ visible: true, text: split.problem, position: { x: pointerPosition.x + 10, y: pointerPosition.y - 10 } });
+            return;
+          }
+          setDrawingTooltip({ visible: false, text: '', position: { x: 0, y: 0 } });
+          setSelection({ type: 'element', id: split.id });
+          setSelectedElementIds([split.id]);
+          if (!multiDrawModifierHeldRef.current) setDrawMode('none');
+          return;
         } else if (drawMode === 'bay' || drawMode === 'conservatory') {
           // Click the opening start, then its end, on a wall; then drag out and click the
           // projection. Each length can be typed in the segment editor after its click.
@@ -5837,11 +6143,28 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               setDrawingTooltip({ visible: true, text, position: { x: pointerPosition.x + 10, y: pointerPosition.y - 10 } });
             }
           };
-          if (drawMode === 'conservatory' && conservatoryHeatedOpen === null) {
-            showTip('First answer: heated and open to the dwelling?');
+          const state = geometryStore.getState();
+          if (drawMode === 'conservatory' && drawPoints.length > 0) {
+            // A conservatory's footprint: corners clicked out from the wall, back to it.
+            const host = state.elementsById[bundleHostId ?? ''];
+            if (!isHemieBundleHost(host)) {
+              setDrawPoints([]);
+              return;
+            }
+            const next = conservatoryClick(host, drawPoints, conservatoryDraft, mouseWorld);
+            if ('tip' in next) {
+              showTip(next.tip);
+              return;
+            }
+            if (next.footprint) {
+              placeConservatory(next.footprint);
+              return;
+            }
+            setDrawPoints(next.points);
+            setConservatoryDraft(next.draft);
+            setDrawingTooltip({ visible: false, text: '', position: { x: 0, y: 0 } });
             return;
           }
-          const state = geometryStore.getState();
           if (drawPoints.length === 0) {
             const host = findHemieBundleHostAtPoint(mouseWorld);
             if (!host) {
@@ -5885,34 +6208,20 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
           }
           const width = roundToTwoDecimals(Math.abs(end.along - start.along));
           const centre = Math.round(((start.along + end.along) / 2) * 1000) / 1000;
-          const kind: HemieBundleKind = drawMode;
-          const placed = drawHemieBundle(state, kind, host, kind === 'bay'
-            ? { centre, openingWidth: width, depth }
-            : { centre, width, depth, ...(conservatoryHeatedOpen ? { conservatoryType: 'non-separated' as const } : {}) });
+          // Placed with no roof (the Roof tool or its Add roof draws one), and a window in each facet
+          // at its default size, which follows the facet.
+          const placed = drawHemieBundle(state, 'bay', host, {
+            centre,
+            openingWidth: width,
+            depth,
+            ...bayShapeParameters(bayDraft, width, depth),
+            ...bayWindowsAtPlacement(bayDraft.shape),
+          }, undefined, epcBundles);
           if ('problem' in placed) {
             showTip(placed.problem);
             return;
           }
-          const placedState = geometryStore.getState();
-          const anchor = placedState.elementsById[placed.anchorId];
-          const memberIds = getHemieBundleMembers(Object.values(placedState.elementsById), getHemieBundle(anchor)!.bundle_id).map((member) => member.id);
-          setDrawPoints([]);
-          setSegmentLengthPreview(EMPTY_SEGMENT_LENGTH_PREVIEW);
-          setActiveSegmentEditor(null);
-          // The part opens on its front, and the projection can be typed where it was drawn.
-          setSelection({ type: 'element', id: placed.anchorId });
-          setSelectedElementIds([placed.anchorId, ...memberIds.filter((id) => id !== placed.anchorId)]);
-          setBundleProjectionEditor({ anchorId: placed.anchorId, value: formatSegmentLength(depth) });
-          setDrawingTooltip({ visible: false, text: '', position: { x: 0, y: 0 } });
-          if (!multiDrawModifierHeldRef.current) {
-            setDrawMode('none');
-            // Its editor opens on the next frame, on the first blank required field (a choice: its first option).
-            requestAnimationFrame(() => {
-              const body = document.querySelector<HTMLElement>('.part-editor__body[data-first-blank]');
-              const field = body?.querySelector<HTMLElement>(`[aria-label="${body.dataset.firstBlank}"]`);
-              (field?.getAttribute('role') === 'group' ? field.querySelector('button') : field)?.focus();
-            });
-          }
+          openPlacedBundle(placed.anchorId, depth);
           return;
         } else if (drawMode === 'point') {
           // Create point element
@@ -5961,10 +6270,10 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
           if (drawElementType === 'MechanicalVentilationTerminal') {
             const { elementId, hostPrefill } = beginDrawnElement(targetZoneId, drawElementType);
-            const hostPlacement = findMvhrTerminalHostForDrawPoint(
+            // A terminal is on the envelope: it goes on the nearest outside wall or window of this storey.
+            const hostPlacement = nearestMvhrTerminalHost(
               mouseWorld,
-              elementsById as Record<string, Element>,
-              getProjectDefaults(geometryStore).snapTol * 2,
+              Object.values(elementsById as Record<string, Element>).filter((el) => isElementOnActiveCanvasFloor(el, currentFloorZ, floors)),
             );
             const terminalPlanPoint = hostPlacement?.point ?? placedPoint;
             updateElement(elementId, {
@@ -5974,7 +6283,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               coordinates: [{
                 x: terminalPlanPoint.x,
                 y: terminalPlanPoint.y,
-                // The host may sit on another storey: the terminal takes the host's.
+                // At the default terminal height on its host's storey (the one drawn on).
                 z: defaultMvhrTerminalZ(calculateDerivedBaseHeight(
                   hostPlacement ? getElementCanvasFloorZValue(hostPlacement.host, effectiveFloors) ?? currentFloorZ : currentFloorZ,
                   effectiveFloors,
@@ -6000,6 +6309,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
           const pointFloorId = isThermalBridgePoint ? ensureFloorForZ(currentFloorZ) : undefined;
           updateElement(elementId, {
             ...drawPresetProps,
+            ...placedSystemPresetProps(elementId, targetZoneId),
             ...drawMvhrRolePropsRef.current,
             ...(isThermalBridgePoint ? { floorId: pointFloorId } : {}),
             coordinates: [{ x: placedPoint.x, y: placedPoint.y, z: elementZ }],
@@ -6057,6 +6367,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             updateElement(
               elementId,
               {
+                ...pipeDefaultsFor(verticalCoordinates),
                 ...drawPresetProps,
                 ...drawMvhrRolePropsRef.current,
                 ...(drawFloorId ? { floorId: drawFloorId } : {}),
@@ -6155,12 +6466,12 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             // on HEM:EPC a party or sheltered wall too. Off such a wall (an internal wall) it is not placed.
             const doorParent = drawMode === 'door'
               ? utilResolveOpeningSegmentParentFromCache(lineCoordinates, activeGeometrySnapCache,
-                  elementsById as Record<string, Element>, '', getProjectDefaults(geometryStore).snapTol, doorHostTypes(partyOrShelteredDoors))
+                  elementsById as Record<string, Element>, '', getProjectDefaults(geometryStore).snapTol, doorHostTypes(epcBundles))
               : null;
             if (drawMode === 'door' && !doorParent) {
               const pointerPosition = getStageViewportPointer(stage);
               if (pointerPosition) {
-                setDrawingTooltip({ visible: true, text: doorOffWallMessage(partyOrShelteredDoors), position: { x: pointerPosition.x + 10, y: pointerPosition.y - 10 } });
+                setDrawingTooltip({ visible: true, text: doorOffWallMessage(epcBundles), position: { x: pointerPosition.x + 10, y: pointerPosition.y - 10 } });
               }
               setDrawPoints([]);
               return;
@@ -6185,9 +6496,17 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                   )
                 : null);
 
-            const linePresetProps = lineDrawPresetProps(drawMode, drawPresetProps);
+            const linePresetProps = drawPresetProps;
+            // A window preset's or carry's base_height is a sill: the window takes it above its wall's foot.
+            const presetSill = drawElementType === 'BuildingElementTransparent' ? linePresetProps.base_height : undefined;
+            const sillPatch = typeof presetSill === 'number' ? { base_height: baseForHeightOnWall({
+              type: drawElementType, zoneId: targetZoneId, coordinates: openingParentPatch?.coordinates ?? placedCoordinates,
+              parent_element: openingParentPatch?.parentName ?? null,
+            } as Element, presetSill, { elementsById: elementsById as Record<string, Element>, floors }) } : {};
             const linePatch: Partial<Element> = {
+              ...pipeDefaultsFor(placedCoordinates),
               ...linePresetProps,
+              ...sillPatch,
               ...drawMvhrRolePropsRef.current,
               ...(getDefaultLinePitchPatch(drawElementType, linePresetProps) ?? {}),
               ...(drawFloorId ? { floorId: drawFloorId } : {}),
@@ -6202,10 +6521,12 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               ...(drawElementType === 'WetEmitter' ? { subcategory: 'radiator' as any } : {})
             };
             updateElement(elementId, linePatch, true);
-            if (drawElementType === 'BuildingElementTransparent') rememberDrawnOpening(elementId);
+            if (drawElementType === 'BuildingElementTransparent' || drawMode === 'door') rememberDrawnOpening(elementId);
             earlierLegs.forEach((leg, i) => {
               updateElement(leg.elementId, {
                 ...linePatch,
+                // Each leg is inside or outside by its own midpoint.
+                ...(drawElementType === 'WaterPipework' && linePresetProps.location === undefined ? { location: pipeDefaultsFor(drawnLegs[i]!).location } : {}),
                 coordinates: drawnLegs[i],
                 length: getServiceLineLengthFromCoordinates(drawnLegs[i]),
               } as Partial<Element>, true);
@@ -6279,8 +6600,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                 const g = geometryStore.getState();
                 const zid = g.spaceLabellerZoneId;
                 if (zid) {
-                  const storey = Math.max(0, g.floors.findIndex(f => f.zIndex === g.currentFloorZ));
-                  const newLabelId = g.addSpaceLabel({ zoneId: zid, coordinates, storey });
+                  const newLabelId = g.addSpaceLabel({ zoneId: zid, coordinates });
                   if (newLabelId) {
                     setSpaceLabellerExpandLabelId(newLabelId);
                     setSpaceLabellerSelectedLabelId(newLabelId);
@@ -6355,36 +6675,21 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               const B_dir = { x: snappedPoint.x, y: snappedPoint.y };
               const { longM, shortM } = getPvFootprintDimensionsFromPreset(drawPresetData);
               const presetForPv = drawPresetProps as {
-                pitch?: number;
                 extra_json?: unknown;
               };
-              const presetPitch = presetForPv.pitch;
-              const pitch =
-                typeof presetPitch === 'number' && Number.isFinite(presetPitch) ? presetPitch : 35;
-              const coordinates = buildPvPanelRectangleCoords({
+              const pvPatch = drawnPvPatch({
                 A,
                 B_dir,
                 z: elementZ,
+                pitch: pvDrawPitch(A, B_dir),
                 longM,
                 shortM,
-                flipUpslope: false,
-                bottomIsLong: true,
-                pitchDegrees: pitch,
+                globalOrientationOffset: geometryStore.getState().globalOrientationOffset,
+                presetExtraJson:
+                  presetForPv.extra_json && typeof presetForPv.extra_json === 'object'
+                    ? (presetForPv.extra_json as Record<string, unknown>)
+                    : undefined,
               });
-              const globalOrientationOffset = geometryStore.getState().globalOrientationOffset;
-              const orientation360 = orientation360SlopedFromFirstEdge(
-                A.x,
-                A.y,
-                B_dir.x,
-                B_dir.y,
-                globalOrientationOffset,
-              );
-              const baseExtra: Record<string, unknown> =
-                presetForPv.extra_json && typeof presetForPv.extra_json === 'object'
-                  ? { ...(presetForPv.extra_json as Record<string, unknown>) }
-                  : {};
-              baseExtra._pv_footprint_flip = false;
-              baseExtra._pv_bottom_is_long = true;
               const pvFloorPatch = getEnvelopeDrawFloorPatch(
                 drawElementType,
                 elementZ,
@@ -6395,12 +6700,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
               updateElement(elementId, {
                 ...drawPresetProps,
-                coordinates,
                 ...(hostPrefill || {}),
                 ...(pvFloorPatch ?? {}),
-                orientation360: Math.round((orientation360 ?? 0) * 100) / 100,
-                pitch,
-                extra_json: baseExtra,
+                ...pvPatch,
               });
 
               setCurrentFloorZ(elementZ);
@@ -6469,7 +6771,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                 ...(drawElementType === 'BuildingElementTransparent'
                   ? getTransparentRoofHostPatch(coordinates)
                   : {}),
-                orientation360: Math.round((orientation360 ?? 0) * 100) / 100, // Round to 2 decimal places for data quality
+                // A first edge with no direction gives no bearing: the element shows it is required.
+                ...(orientation360 === null ? {} : { orientation360: Math.round(orientation360 * 100) / 100 }),
                 pitch: 30 // Default pitch for sloped polygon (user can adjust)
               });
               if (drawElementType === 'BuildingElementTransparent') rememberDrawnOpening(elementId);
@@ -6514,13 +6817,11 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             if (dist < 0.1 && roomWalls.length >= 3) {
               // Complete room - create final wall segment and floor polygon
               const roomWallSegments = buildOutwardRoomWallSegments(roomWalls, currentFloorZ);
-              roomWallElements.forEach((wallId, index) => {
+              // One change, so each wall is named after every wall has turned to face out.
+              geometryStore.getState().updateElementsBulk(Object.fromEntries(roomWallElements.flatMap((wallId, index) => {
                 const segment = roomWallSegments[index];
-                if (!segment) return;
-                updateElement(wallId, {
-                  coordinates: segment,
-                });
-              });
+                return segment ? [[wallId, { coordinates: segment } as Partial<Element>]] : [];
+              })));
 
               // Create final wall segment (from last point to first point)
               const targetZoneId = resolveDrawTargetZoneId();
@@ -6728,6 +7029,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
           updateElement={updateElementFromElementRenderer}
           handleElementClick={handleElementClick}
           elementsById={elementsById}
+          wholeSelectedPartKeys={wholeSelectedParts}
           elementIds={elementIds}
           nameToId={nameToId}
           categoryGhostOnCanvas={isElementHiddenOnView(element)}
@@ -6771,6 +7073,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     globalOrientationOffset,
     handleElementClick,
     elementsById,
+    wholeSelectedParts,
     elementIds,
     nameToId,
     isElementHiddenOnView,
@@ -6816,8 +7119,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   );
 
   const liveGeometryCanvas3DProps = useMemo<GeometryCanvas3DProps>(() => ({
-    elementsById,
-    elementIds,
+    elementsById: canvasElementsById,
+    elementIds: canvasElementIds,
     floors,
     globalOrientationOffset,
     currentFloorZ,
@@ -6831,8 +7134,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     thermalBridgePreview: tbPreview,
     onInspectThermalBridge: inspectPreviewBridge,
   }), [
-    elementsById,
-    elementIds,
+    canvasElementsById,
+    canvasElementIds,
     floors,
     globalOrientationOffset,
     currentFloorZ,
@@ -6857,6 +7160,18 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     }
     setViewMode(nextViewMode);
   }, [liveGeometryCanvas3DProps, setHiddenGeometryCanvas3DProps, setViewMode]);
+  // The overlay file input is the canvas's own, so the click opens the chooser at once; the Overlay panel (a 2D
+  // control) opens with it, as a new plan starts its calibration there.
+  const addFloorPlan = useCallback(() => {
+    // The card shows only in 2D; another caller may not be there.
+    handleViewModeChange('2d');
+    setShowOverlayPanel(true);
+    overlayFileInputRef.current?.click();
+  }, [handleViewModeChange, setShowOverlayPanel]);
+  const emptyCanvasActions = useMemo<EmptyCanvasActions>(
+    () => ({ addFloorPlan, drawWalls }),
+    [addFloorPlan, drawWalls],
+  );
   const geometryCanvas3DProps = viewMode === '3d'
     ? liveGeometryCanvas3DProps
     : hiddenGeometryCanvas3DProps;
@@ -6900,6 +7215,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   })();
 
   // Canvas annotations: every chip, badge, pill and label, painted in one group above all geometry.
+  // The selected wall's quick-add chips: the label widens for them, and they render over it.
+  const quickAddLabel: { current: { chips: QuickAddChip[]; pillsEnd: number } | null } = { current: null };
   const canvasAnnotations = ((): CanvasAnnotation[] => {
     const items: CanvasAnnotation[] = [];
     const project = (point: { x: number; y: number }) => worldToCanvas(point, scale, panOffset, canvasCenter);
@@ -7006,8 +7323,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
     // Selected PV clearance guidance: advisory measurements, no compliance checklist.
     if (selectedPvClearanceGuidance?.primary) {
-      const belowGuidanceItems = selectedPvClearanceGuidance.items.filter((item) => item.status === 'below-guidance');
-      const itemsToRender = belowGuidanceItems.length > 0 ? belowGuidanceItems : [selectedPvClearanceGuidance.primary];
+      const itemsToRender = pvClearanceItemsToShow(selectedPvClearanceGuidance);
       itemsToRender.forEach((item, index) => {
         const panelPoint = project(item.panelPoint);
         const featurePoint = project(item.featurePoint);
@@ -7147,6 +7463,51 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       ));
     }
 
+    // The rectangle room just drawn: its width on one side and its length on the next, through the
+    // corner that stays when a size is typed. A click on a badge types that size.
+    if (selectedRectangleRoom) {
+      const { minX, minY, maxX, maxY } = selectedRectangleRoom.bounds;
+      (['width', 'length'] as const).forEach((side) => {
+        const [a, b] = side === 'width'
+          ? [project({ x: minX, y: minY }), project({ x: maxX, y: minY })]
+          : [project({ x: minX, y: minY }), project({ x: minX, y: maxY })];
+        const text = `${rectangleRoomSideLength(selectedRectangleRoom.bounds, side).toFixed(2)}m`;
+        const width = getDrawModeTooltipPillWidth(text);
+        const isEditing = rectangleRoomEditor?.side === side;
+        const open = (event: { cancelBubble: boolean }) => {
+          event.cancelBubble = true;
+          openRectangleRoomEditor(side);
+        };
+        items.push({
+          key: `rectangle-room-size-${side}`,
+          rect: {
+            x: (a.x + b.x) / 2 - width / 2,
+            y: (a.y + b.y) / 2 - DRAW_MODE_TOOLTIP_PILL_HEIGHT / 2,
+            width,
+            height: DRAW_MODE_TOOLTIP_PILL_HEIGHT,
+          },
+          priority: ANNOTATION_PRIORITY.selected,
+          movable: true,
+          render: (pill) => (isEditing ? null : (
+            <Group>
+              {renderCanvasMeasurementPill(text, pill, snapColor)}
+              <Rect
+                name={`rectangle-room-size-${side}`}
+                x={pill.x}
+                y={pill.y}
+                width={pill.width}
+                height={pill.height}
+                fill={snapColor}
+                opacity={0}
+                onClick={open}
+                onTap={open}
+              />
+            </Group>
+          )),
+        });
+      });
+    }
+
     if (spaceLabellerOpen) return items;
 
     // Overlap count badges: one per overlap group; click lists the overlapping elements.
@@ -7183,6 +7544,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               onMouseEnter={() => {
                 if (overlapBadgeListening) setCanvasElementHover(elementId);
               }}
+              onMouseLeave={() => {
+                if (overlapBadgeListening) setCanvasElementHover(null);
+              }}
             />
             <Text
               x={-10}
@@ -7203,18 +7567,36 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     }
 
     // Element-name labels; visual-only so the geometry underneath stays interactive.
-    for (const { element, canvasCoords } of sortedForLabels) {
+    for (const row of sortedForLabels) {
+      const { element } = row;
+      let { canvasCoords } = row;
       if (canvasCoords.length === 0 || !isElementOnActiveCanvasFloor(element, currentFloorZ, floors)) continue;
       // The selected roof part's chips stand in for its slopes' labels, which would sit under them.
       if (selectedRoofPart?.memberIds.has(element.id)) continue;
       // Its label would read the stored values while a vertex is dragged; it returns on the drop.
       if (element.id === draggedContextShadingId) continue;
-      const isHighlighted = selectedElementIdSet.has(element.id) ||
-        ((selection?.type === 'element' || selection?.type === 'global') && selection.id === element.id);
-      const isHovered = elementHover === element.id && !isElementHiddenOnView(element);
+      const labelOwner = partLabelOwner(element, partsOnCanvas, selection, selectedElementIds,
+        (member) => isElementOnActiveCanvasFloor(member, currentFloorZ, floors));
+      if (labelOwner === 'none') continue;
+      // A part's one label: named for the part, placed over its members on this storey, lit while any is.
+      const part = labelOwner === 'part' ? partOf(element, partsOnCanvas) : undefined;
+      const labelMembers = part?.members.filter((member) => isElementOnActiveCanvasFloor(member, currentFloorZ, floors)) ?? [element];
+      const isHighlighted = part
+        ? wholeSelectedParts.has(part.key)
+        : selectedElementIdSet.has(element.id) ||
+          ((selection?.type === 'element' || selection?.type === 'global') && selection.id === element.id);
+      const isHovered = labelMembers.some((member) => elementHover === member.id) && !isElementHiddenOnView(element);
       if (labelVisibility === 'selected' && !isHighlighted && !isHovered) continue;
-      const labelElement = labelSource(element, elementsById, floors, globalOrientationOffset);
-      const candidates = getSmartLabelCandidates(labelElement, canvasCoords, isHighlighted, showLineDimensions);
+      const labelElement = part ? partLabelElement(part) : labelSource(element, elementsById, floors, globalOrientationOffset);
+      if (part) canvasCoords = labelMembers.flatMap((member) => (member.coordinates ?? []).map(project));
+      const chips = element.id === quickAddWall?.id && quickAddWallKinds.length && !quickAdd && canvasCoords.length === 2
+        ? quickAddChips(quickAddWallKinds, getSmartLabelWidth(labelElement, isHighlighted, showLineDimensions),
+          Math.hypot(canvasCoords[1]!.x - canvasCoords[0]!.x, canvasCoords[1]!.y - canvasCoords[0]!.y))
+        : null;
+      const lastChip = chips?.[chips.length - 1];
+      if (chips) quickAddLabel.current = { chips, pillsEnd: getSmartLabelPillsEnd(labelElement, isHighlighted, showLineDimensions) };
+      const candidates = getSmartLabelCandidates(labelElement, canvasCoords, isHighlighted, showLineDimensions,
+        lastChip ? lastChip.offset + lastChip.width : 0);
       const bounds = calculateElementBounds(canvasCoords);
       items.push({
         key: `label-${element.id}`,
@@ -7290,6 +7672,18 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   };
   const roofWindowDistanceEditorStyle = roofWindowDistanceEditorGeometry && editorAtPill(roofWindowDistanceEditorGeometry);
   const lineOpeningDistanceEditorStyle = lineOpeningDistanceEditorGeometry && editorAtPill(lineOpeningDistanceEditorGeometry);
+  // Where S adds a point, near the pointer, for the canvas hint (the S key's own rule decides).
+  const addPointHintAt = !sKeyAddsPoint(drawElementType, drawMode)
+    ? null
+    : hoverPoint?.near
+      ? worldToCanvas(hoverPoint, scale, panOffset, canvasCenter)
+      : spaceLabellerOpen && spaceLabellerSelectedLabelId && spaceLabelHoverPoint
+        ? worldToCanvas(spaceLabelHoverPoint, scale, panOffset, canvasCenter)
+        : null;
+  const rectangleRoomEditorStyle = rectangleRoomEditor && editorAtPill({
+    pillKey: `rectangle-room-size-${rectangleRoomEditor.side}`,
+    width: Math.max(getDrawModeTooltipPillWidth('0.00 m'), getDrawModeTooltipPillWidth(`${rectangleRoomEditor.value} m`)),
+  });
 
   // Render canvas content - always portal for full-screen
   const canvasViewportInsetStyle = {
@@ -7353,7 +7747,14 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
           onClick={stableHandleStageClick}
           onTap={stableHandleStageClick}
           onMouseMove={onStageMouseMove}
-          onMouseLeave={onPointerWorldMove ? () => onPointerWorldMove(null, viewportFromPan(scale, panOffset)) : undefined}
+          onMouseLeave={() => {
+            // The pointer is off the canvas: no add-point marker, so S over a panel adds nothing. A move
+            // still queued for the next frame would set it again, so it goes too.
+            latestMouseEventRef.current = null;
+            setHoverPoint(null);
+            setSpaceLabelHoverPointIfChanged(null);
+            onPointerWorldMove?.(null, viewportFromPan(scale, panOffset));
+          }}
           onMouseDown={handleStageMouseDown}
           onMouseUp={handleStageMouseUp}
           onWheel={handleStageWheel}
@@ -7746,30 +8147,40 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               ).map(({ item, rect }) => <React.Fragment key={item.key}>{item.render?.(rect)}</React.Fragment>)}
             </Group>
             {/* Render hover point for ground element splitting */}
-            {hoverPoint && (
-              <Circle
-                x={worldToCanvas({x: hoverPoint.x, y: hoverPoint.y}, scale, panOffset, canvasCenter).x}
-                y={worldToCanvas({x: hoverPoint.x, y: hoverPoint.y}, scale, panOffset, canvasCenter).y}
-                radius={4}
-                fill="transparent"
-                stroke="var(--validation-info)"
-                strokeWidth={2}
-                dash={[4, 4]}
-                listening={false}
-              />
-            )}
-            {spaceLabellerOpen && spaceLabelHoverPoint && spaceLabellerSelectedLabelId && drawMode === 'none' && (
-              <Circle
-                x={worldToCanvas({x: spaceLabelHoverPoint.x, y: spaceLabelHoverPoint.y}, scale, panOffset, canvasCenter).x}
-                y={worldToCanvas({x: spaceLabelHoverPoint.x, y: spaceLabelHoverPoint.y}, scale, panOffset, canvasCenter).y}
-                radius={4}
-                fill="transparent"
-                stroke="#38bdf8"
-                strokeWidth={2}
-                dash={[4, 4]}
-                listening={false}
-              />
-            )}
+            {hoverPoint && drawMode === 'none' && (() => {
+              const at = worldToCanvas({ x: hoverPoint.x, y: hoverPoint.y }, scale, panOffset, canvasCenter);
+              return (
+                <Group name="add-point-marker" listening={false}>
+                  <Circle
+                    x={at.x}
+                    y={at.y}
+                    radius={4}
+                    fill="transparent"
+                    stroke="var(--validation-info)"
+                    strokeWidth={2}
+                    dash={[4, 4]}
+                    listening={false}
+                  />
+                </Group>
+              );
+            })()}
+            {spaceLabellerOpen && spaceLabelHoverPoint && spaceLabellerSelectedLabelId && drawMode === 'none' && (() => {
+              const at = worldToCanvas({ x: spaceLabelHoverPoint.x, y: spaceLabelHoverPoint.y }, scale, panOffset, canvasCenter);
+              return (
+                <Group listening={false}>
+                  <Circle
+                    x={at.x}
+                    y={at.y}
+                    radius={4}
+                    fill="transparent"
+                    stroke="#38bdf8"
+                    strokeWidth={2}
+                    dash={[4, 4]}
+                    listening={false}
+                  />
+                </Group>
+              );
+            })()}
             {/* Render group center handle for multi-select.
                 Hidden when selected-shape drag overlay is active to avoid duplicate centroid handles. */}
             {selectedElementIds.length > 1 && !selectedShapeDragTarget && !spaceLabellerOpen && (() => {
@@ -8504,6 +8915,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                 pvFootprintPreview={pvDrawFootprintDims}
                 dormerDrawPreviewCutout={dormerDrawPreviewCutout}
                 bundleDrawHost={isHemieBundleHost(bundleDrawHost) ? bundleDrawHost : null}
+                conservatoryDraft={drawMode === 'conservatory' ? conservatoryDraft : null}
+                bayDraft={drawMode === 'bay' ? bayDraft : null}
                 bundleHostAt={findHemieBundleHostAtPoint}
                 drawingTooltip={drawingTooltip}
                 canvasPalette={drawingCanvasPalette}
@@ -8524,6 +8937,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               enabled={drawMode === 'none' && !isCanvasPanning}
               palette={drawingCanvasPalette}
               selectedHasConnections={selectedHasConnections}
+              addPointAt={addPointHintAt}
             />
           </CanvasLivePreviewLayer>
 
@@ -8533,6 +8947,23 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               canvasCenter={canvasCenter} width={stageSize.width} height={stageSize.height}
               palette={drawingCanvasPalette} onInspect={inspectPreviewBridge}
               canActivate={() => !suppressStageClickRef.current && !panModifierHeldRef.current} />
+          )}
+          {quickAddPlan && viewMode === '2d' && (
+            <WallQuickAddLayer
+              key={`${quickAddPlan.wall.id}-${quickAddPlan.kind}`}
+              wall={quickAddPlan.wall}
+              size={quickAddPlan.size}
+              spans={quickAddPlan.spans}
+              scale={scale}
+              panOffset={panOffset}
+              canvasCenter={canvasCenter}
+              stageSize={stageSize}
+              palette={drawingCanvasPalette}
+              ghostColor={drawingCanvasPalette.guide}
+              refusalColor={canvasInteractionPalette.warningGuide}
+              onDrop={dropQuickAdd}
+              onCancel={cancelQuickAdd}
+            />
           )}
 
 
@@ -8988,6 +9419,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               defaultsInvalid={fileControls.defaultsInvalid}
               globalSettingsIndicator={fileControls.globalSettingsIndicator}
               hostModelName={fileControls.hostModelName}
+              onDrawWalls={drawWalls}
+              toAddNear={toAddNear}
               filenameActionContributions={editorContributions}
             />
           ) : (
@@ -9110,6 +9543,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             currentFloorZ={currentFloorZ}
             getValidation={getValidation}
             zoneTargetIssues={targetIssues.zones}
+            reportedBuildErrorItems={fileControls?.buildErrorItems}
+            overheatingIssues={fileControls?.hostIssues}
             elementsRect={elementsRect}
             setElementsRect={setElementsRect}
             activePanel={activePanel}
@@ -9121,12 +9556,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             scale={scale}
             panOffset={panOffset}
             setPanOffset={setPanOffsetAsUser}
-            createPlaceholderZone={createPlaceholderZone}
-            createPlaceholderElement={createPlaceholderElement}
             onDrawMissingElement={drawMissingElement}
-            updateElement={updateElement}
             setCurrentFloorZ={setCurrentFloorZ}
-            complianceSettings={complianceSettings}
             sourceComparisonPort={sourceComparisonPort}
             viewMode={viewMode}
             panelHideOptions={panelHideOptions}
@@ -9149,6 +9580,21 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
       <ThermalBridgePreviewControls preview={thermalBridgePreview} width={stageSize.width}
         height={stageSize.height} viewMode={viewMode} showStatus={zenMode || hiddenPanels.drawToolbar} />
+
+      {/* eslint-disable-next-line react-hooks/refs -- the actions read the file input ref only when a link is clicked */}
+      {canvasEmpty && renderEmptyCanvas?.(emptyCanvasActions)}
+      <input
+        ref={overlayFileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,application/pdf,.pdf"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.currentTarget.value = '';
+          if (!f) return;
+          handleOverlayFileChosen(f);
+        }}
+      />
 
       {/* Overlay: Draw toolbar (bottom center) */}
       {!zenMode && !hiddenPanels.drawToolbar && (
@@ -9181,6 +9627,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             drawPresetError={drawPresetError}
             setDrawPreset={setDrawPreset}
             presetOptions={elementPresetOptions}
+            dwellingPresets={drawToolbarPresets}
             carry={drawCarryChip}
             drawMvhrDuctRole={drawMvhrDuctRole}
             setDrawMvhrDuctRole={setDrawMvhrDuctRole}
@@ -9428,6 +9875,13 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                     event.stopPropagation();
                     event.currentTarget.blur();
                   } else {
+                    // The box takes the number; the tool's other keys still work.
+                    const part = partDrawKey(event, true, drawMode, drawPoints.length, bayDraft, conservatoryDraft);
+                    if (part) {
+                      event.preventDefault();
+                      if (part.bay) setBayDraft(part.bay);
+                      if (part.conservatory) setConservatoryDraft(part.conservatory);
+                    }
                     event.stopPropagation();
                   }
                 }}
@@ -9444,6 +9898,15 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
           );
         })()
       )}
+
+      {quickAddLabel.current && quickAddWall && viewMode === '2d' && (() => {
+        const { chips, pillsEnd } = quickAddLabel.current;
+        const item = canvasAnnotations.find((annotation) => annotation.key === `label-${quickAddWall.id}`);
+        const rect = item && placedAnnotationRect(item, annotationPlacements);
+        if (!rect) return null;
+        const top = rect.y + Math.floor((SMART_LABEL_METRICS.labelHeight - SMART_LABEL_METRICS.pillHeight) / 2);
+        return <WallQuickAddChips chips={chips} at={{ x: rect.x + pillsEnd, y: top }} onStart={(kind) => startQuickAdd(kind, 'chip')} />;
+      })()}
 
       {selectedRoofPart && (() => {
         // A selected roof part: its edge chips, Turn and junction on the plan.
@@ -9524,7 +9987,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
       {viewMode === '2d' && roofWindowDistanceEditorStyle && (
         <div
-          className={`draw-segment-editor roof-window-distance-editor${roofWindowDistanceEditor?.error ? ' roof-window-distance-editor--error' : ''}`}
+          className={`draw-segment-editor roof-window-distance-editor${roofWindowDistanceEditor?.error ? ' draw-segment-editor--error' : ''}`}
           style={roofWindowDistanceEditorStyle}
           onMouseDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
@@ -9565,9 +10028,86 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
         </div>
       )}
 
+      {rectangleRoomEditorStyle && rectangleRoomEditor && (
+        <div
+          key={rectangleRoomEditor.side}
+          className={`draw-segment-editor${rectangleRoomEditor.error ? ' draw-segment-editor--error' : ''}`}
+          style={rectangleRoomEditorStyle}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <input
+            className="draw-segment-editor-input"
+            type="text"
+            value={rectangleRoomEditor.value}
+            onChange={(event) => {
+              const value = event.target.value;
+              setDrawnRectangleRoom((previous) => (
+                previous?.editor ? { ...previous, editor: { ...previous.editor, value, typed: true, error: false } } : previous
+              ));
+              if (rectangleRoomEditor.error) setDrawingTooltip(HIDDEN_DRAWING_TIP);
+            }}
+            onFocus={(event) => event.currentTarget.select()}
+            onBlur={(event) => {
+              const { side } = rectangleRoomEditor;
+              // Only the open box: a box Tab or Enter has already closed does nothing.
+              if (rectangleRoomEditorRef.current?.side !== side) return;
+              if (!cancelRectangleRoomEditorRef.current) applyRectangleRoomSize(side, event.currentTarget.value, rectangleRoomEditor.typed);
+              cancelRectangleRoomEditorRef.current = false;
+              closeRectangleRoomEditor(side);
+              if (rectangleRoomEditor.error) setDrawingTooltip(HIDDEN_DRAWING_TIP);
+            }}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              const { side } = rectangleRoomEditor;
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                cancelRectangleRoomEditorRef.current = true;
+                event.currentTarget.blur();
+                closeRectangleRoomEditor(side);
+                return;
+              }
+              if (event.key !== 'Enter' && event.key !== 'Tab') return;
+              event.preventDefault();
+              if (!applyRectangleRoomSize(side, event.currentTarget.value, rectangleRoomEditor.typed)) {
+                setDrawnRectangleRoom((previous) => (
+                  previous?.editor ? { ...previous, editor: { ...previous.editor, error: true } } : previous
+                ));
+                setDrawingTooltip({
+                  visible: true,
+                  text: `Enter a number, ${MIN_RECTANGLE_ROOM_SIDE_M} m or more.`,
+                  position: { x: rectangleRoomEditorStyle.left + 10, y: rectangleRoomEditorStyle.top + 14 },
+                });
+                return;
+              }
+              if (event.key === 'Tab') {
+                // Tab and Shift+Tab go to the other size, as between the fields of a form.
+                const next: RectangleRoomSide = side === 'width' ? 'length' : 'width';
+                const members = (drawnRectangleRoom?.roomElementIds ?? []).map((id) => geometryStore.getState().elementsById[id]);
+                const bounds = rectangleRoomBounds(members);
+                rectangleRoomEditorRef.current = null;
+                setDrawnRectangleRoom((previous) => (previous && bounds
+                  ? { ...previous, editor: { side: next, value: rectangleRoomSideLength(bounds, next).toFixed(2), typed: false, error: false } }
+                  : previous));
+                return;
+              }
+              rectangleRoomEditorRef.current = null;
+              closeRectangleRoomEditor(side);
+            }}
+            inputMode="decimal"
+            ref={focusRectangleRoomEditor}
+            aria-label={rectangleRoomEditor.side === 'width' ? 'Room width' : 'Room length'}
+            aria-invalid={rectangleRoomEditor.error || undefined}
+            spellCheck={false}
+            style={{ width: `${Math.max(1, rectangleRoomEditor.value.length)}ch` }}
+          />
+          <span className="draw-segment-editor-note">m</span>
+        </div>
+      )}
+
       {viewMode === '2d' && lineOpeningDistanceEditorStyle && (
         <div
-          className={`draw-segment-editor line-opening-distance-editor${lineOpeningDistanceEditor?.error ? ' line-opening-distance-editor--error' : ''}`}
+          className={`draw-segment-editor line-opening-distance-editor${lineOpeningDistanceEditor?.error ? ' draw-segment-editor--error' : ''}`}
           style={lineOpeningDistanceEditorStyle}
           onMouseDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
@@ -9637,7 +10177,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             clearGuideOverlay={clearOverlayFiles}
             resetGuideOverlayForActiveFloor={resetGuideOverlayForActiveFloor}
             overlayFileInputRef={overlayFileInputRef}
-            handleOverlayFileChosen={handleOverlayFileChosen}
             onResetDrawingState={resetDrawing}
             scale={scale}
             canvasCenter={canvasCenter}
@@ -9699,6 +10238,18 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               <div className="shortcut-item">
                 <kbd>Space</kbd> <span>Hold to pan while drawing</span>
       </div>
+              <div className="shortcut-item">
+                <kbd>C</kbd> <span>Conservatory: switch the next wall between straight and curved</span>
+              </div>
+              <div className="shortcut-item">
+                <kbd>2</kbd>–<kbd>9</kbd> <span>Conservatory: set the facets of a curved wall</span>
+              </div>
+              <div className="shortcut-item">
+                <kbd>C</kbd> <span>Bay: switch between box, canted and bow</span>
+              </div>
+              <div className="shortcut-item">
+                <kbd>3</kbd> <kbd>5</kbd> <kbd>7</kbd> <kbd>9</kbd> <span>Bay: set the facets of a bow</span>
+              </div>
             </div>
             <div className="shortcuts-section">
               <h4>Navigation</h4>
@@ -9707,6 +10258,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               </div>
               <div className="shortcut-item">
                 <kbd>-</kbd> <span>Zoom out</span>
+              </div>
+              <div className="shortcut-item">
+                <kbd>0</kbd> <span>Fit the model in view</span>
               </div>
               <div className="shortcut-item">
                 <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> <span>Move element</span>
@@ -9734,6 +10288,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               </div>
               <div className="shortcut-item">
                 <kbd>Z</kbd> <span>Toggle zen mode</span>
+              </div>
+              <div className="shortcut-item">
+                <kbd>W</kbd> <kbd>D</kbd> <span>Add a window or door to the selected wall</span>
               </div>
             </div>
             <div className="shortcuts-section">
@@ -9783,6 +10340,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               <h4>Label Visibility</h4>
               <div className="shortcut-item">
                 <label style={{ display: 'flex', gap: 8, width: '100%', flexDirection: 'column', alignItems: 'flex-start' }}>
+                  {/* eslint-disable-next-line vulcan/design-system-controls -- the canvas toolbar's label setting */}
                   <select
                     value={labelVisibility}
                     onChange={(e) => setLabelVisibility(e.target.value as 'always' | 'selected')}
@@ -9828,6 +10386,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
           </div>
         </div>
       )}
+
+      {/* The canvas's notices and Undo offers, in the editor's place; an open editor shows them at its top. */}
+      <UndoToast style={{ left: noticeRect.x, top: noticeRect.y, width: noticeRect.width, maxHeight: `min(40vh, ${noticeRect.height}px)` }} />
 
       {/* Details panel (single edit + multi edit) */}
       {!zenMode && (() => {
@@ -9879,9 +10440,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             </button>
           </div>
         ) : null;
-        // The conservatory tool asks its first question here, before the first click.
-        const askConservatory = drawMode === 'conservatory' && drawPoints.length === 0;
-        const show = askConservatory || showSingle || showMulti || showCanvasDecoration || (!!spaceLabellerOpen && !!spaceLabellerZoneId);
+        const show = showSingle || showMulti || showCanvasDecoration || (!!spaceLabellerOpen && !!spaceLabellerZoneId);
         if (!show) return null;
 
         const editorSelection =
@@ -9951,9 +10510,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               </div>
 
               <div className="details-panel-body">
-                {askConservatory ? (
-                  <ConservatoryQuestion answer={conservatoryHeatedOpen} onAnswer={setConservatoryHeatedOpen} />
-                ) : spaceLabellerOpen && spaceLabellerZoneId ? (
+                <UndoToast inEditor />
+                {spaceLabellerOpen && spaceLabellerZoneId ? (
                   profileGeometryCanvasNode(
                     'GeometryCanvas.details.spaceLabeller',
                     <SpaceLabellerPanel
@@ -9985,10 +10543,11 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                   )
                 ) : showSingle && selectionIsPart && partAnchor && selection?.type === 'element' ? (
                   <HemieBundleEditor
-                    key={partAnchor.id}
+                    // The part, not its anchor: a redraw can make another member the anchor, and a
+                    // remount then would drop the focus and the value being typed.
+                    key={getHemieBundle(partAnchor)!.bundle_id}
                     anchor={partAnchor}
                     markedId={selection.id}
-                    onMark={(id) => setSelection({ type: 'element', id })}
                     onEditMembers={(ids) => {
                       setOwnEditorId(ids[0]);
                       setSelection({ type: 'element', id: ids[0] });
@@ -10006,7 +10565,13 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                       clearElementSelection();
                       setSelection(null);
                     }}
-                    onDelete={handleElementDelete}
+                    onDelete={deleteSelection}
+                    onOpenPart={(id) => {
+                      setOwnEditorId(null);
+                      setSelection({ type: 'element', id });
+                      // Selects the part whole; the storey the user is on stays active.
+                      selectPlacedRoof(geometryStore, id);
+                    }}
                   />
                 ) : showSingle ? (
                   <>{backToPart}{profileGeometryCanvasNode(
@@ -10019,13 +10584,10 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                       advancedFlat={true}
                       documentFileName={documentFileName}
                       zoneDeleteModal={zoneDeleteModal}
-                      elementDeleteModal={elementDeleteModal}
                       onZoneDelete={handleZoneDelete}
                       onConfirmZoneDelete={handleConfirmZoneDelete}
                       onCancelZoneDelete={handleCancelZoneDelete}
-                      onElementDelete={handleElementDelete}
-                      onConfirmElementDelete={handleConfirmElementDelete}
-                      onCancelElementDelete={handleCancelElementDelete}
+                      onElementDelete={deleteSelection}
                       onOpenSpaceLabeller={handleOpenSpaceLabeller}
                       onStartMvhrDuctDraw={handleStartMvhrDuctDraw}
                       onStartMvhrTerminalDraw={handleStartMvhrTerminalDraw}
@@ -10042,14 +10604,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                       selectedElementIds={selectedElementIds}
                       inspectorContributions={inspectorContributions}
                       workspaceResourcePort={workspaceResourcePort}
-                      onDelete={() => {
-                        setElementDeleteModal({
-                          isOpen: true,
-                          elementId: null,
-                          elementName: `${selectedElementIds.length} elements`,
-                          isMultiDelete: true
-                        });
-                      }}
+                      onDelete={deleteSelection}
                     />,
                   )}</>
       )}
@@ -10138,6 +10693,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                   onClick={() => {
                     handleElementClick(id, { cancelBubble: true } as any);
                     setOverlapBadgeMenu(null);
+                    // The row goes with the menu, so no mouse leave clears the hover it set.
+                    setElementHover?.(null);
                   }}
                   style={{
                     display: 'block',
@@ -10149,7 +10706,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                       ? '1px solid var(--accent-primary)'
                       : '1px solid var(--border-overlay)',
                     borderRadius: '4px',
-                    color: isHovered ? 'var(--accent-primary)' : 'var(--text-overlay-primary)',
+                    color: isHovered ? 'var(--accent-text)' : 'var(--text-overlay-primary)',
                     fontSize: '12px',
                     textAlign: 'left',
                     cursor: 'pointer',
@@ -10159,7 +10716,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                     setElementHover?.(id);
                     e.currentTarget.style.background = 'var(--selected-bg)';
                     e.currentTarget.style.border = '1px solid var(--accent-primary)';
-                    e.currentTarget.style.color = 'var(--accent-primary)';
+                    e.currentTarget.style.color = 'var(--accent-text)';
                   }}
                   onMouseLeave={(e) => {
                     setElementHover?.(null);
@@ -10167,7 +10724,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                     e.currentTarget.style.border = isHovered
                       ? '1px solid var(--accent-primary)'
                       : '1px solid var(--border-overlay)';
-                    e.currentTarget.style.color = isHovered ? 'var(--accent-primary)' : 'var(--text-overlay-primary)';
+                    e.currentTarget.style.color = isHovered ? 'var(--accent-text)' : 'var(--text-overlay-primary)';
                   }}
                 >
                   {displayName}
@@ -10184,7 +10741,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
         onClose={handleCancelZoneDelete}
         onConfirm={handleConfirmZoneDelete}
         title="Delete Zone"
-        message={`This will delete zone '${zoneDeleteModal.zoneName}' and ${zoneDeleteModal.childElements.length} elements. This action cannot be undone.`}
+        message={`This will delete zone '${zoneDeleteModal.zoneName}' and ${zoneDeleteModal.childElements.length} elements.`}
+        hideIrreversibleWarning
         itemName={zoneDeleteModal.zoneName || undefined}
         itemType="zone"
         childElements={zoneDeleteModal.childElements}
@@ -10214,17 +10772,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
         );
       })() : null}
 
-      <DeleteConfirmModal
-        isOpen={elementDeleteModal.isOpen}
-        onClose={handleCancelElementDelete}
-        onConfirm={handleConfirmElementDelete}
-        title={elementDeleteModal.isMultiDelete ? "Delete Elements" : "Delete Element"}
-        message={elementDeleteMessage}
-        itemName={elementDeleteModal.isMultiDelete ? undefined : (elementDeleteModal.elementName || undefined)}
-        itemType="element"
-        childElements={[]}
-      />
-
       {showAutoTbPreview ? (
         <Suspense fallback={<LazyModalFallback label="Opening thermal bridge suggestions..." />}>
           <AutoThermalBridgePreviewModal
@@ -10234,37 +10781,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
           />
         </Suspense>
       ) : null}
-
-      {/* Orthogonal Room Edit Modal */}
-      {orthogonalRoomEditing && (
-        <OrthogonalRoomEditModal
-          isOpen={orthogonalRoomEditing.isOpen}
-          roomElementIds={orthogonalRoomEditing.roomElementIds}
-          initialWidth={orthogonalRoomEditing.width}
-          initialHeight={orthogonalRoomEditing.height}
-          initialX={orthogonalRoomEditing.x}
-          initialY={orthogonalRoomEditing.y}
-          cursorX={orthogonalRoomEditing.cursorX}
-          cursorY={orthogonalRoomEditing.cursorY}
-          onFinalize={() => {
-            // Select all room elements
-            if (orthogonalRoomEditing) {
-              // Ensure we're on the correct floor (elements should already be on this floor from creation)
-              const firstElement = elementsById[orthogonalRoomEditing.roomElementIds[0]];
-              if (firstElement?.coordinates?.[0]?.z !== undefined) {
-                const elementZ = firstElement.coordinates[0].z;
-                setCurrentFloorZ(elementZ);
-              }
-              setSelectedElementIds(orthogonalRoomEditing.roomElementIds);
-              setSelection(null); // Clear single selection to show multi-select panel
-            }
-            setOrthogonalRoomEditing(null);
-          }}
-          onCancel={() => {
-            setOrthogonalRoomEditing(null);
-          }}
-        />
-      )}
 
       {/* Deprecated legacy controls removed after migration */}
     </div>

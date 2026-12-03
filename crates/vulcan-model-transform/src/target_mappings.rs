@@ -10,13 +10,18 @@ use std::collections::BTreeMap;
 
 /// Keep the flat-sky sum pinned Python a8/a9 take acos of at most 1, for the converter's sky
 /// and a scenario's alike. See `map_contract_unobstructed_shading`.
+/// HEM:EPC's Python core raises on that sum; Rust a9 drops the NaN, so there it changes nothing.
+/// method-note: epc-open-sky-sectors
 pub fn map_target_unobstructed_shading(model: &mut Value, profile: crate::ConversionProfile) {
     map_contract_unobstructed_shading(model, profile.input_contract());
 }
 
-/// Pinned Python a8/a9 read an extract fan's exhaust position only from `mid_height_air_flow_path`,
-/// `orientation360` and `pitch`, and fail with a KeyError on a fan that has only the schema's
-/// `position_exhaust` object. Give such a fan the same position as flat fields.
+/// HEM:EPC's Python core (as the retired Python a8/a9 did) reads the position of an extract fan or
+/// a positive input ventilation unit only from `mid_height_air_flow_path`, `orientation360` and
+/// `pitch` (`ventilation.py`), and fails with a KeyError on a fan that has only the
+/// `position_exhaust` object its input rules also accept; Rust a9 reads either. Move such a fan's
+/// position into the flat fields.
+/// method-note: epc-fan-exhaust-position
 pub(crate) fn map_flat_exhaust_position(model: &mut Value, contract: crate::InputContract) {
     if !contract.fan_reads_flat_exhaust_position {
         return;
@@ -31,7 +36,10 @@ pub(crate) fn map_flat_exhaust_position(model: &mut Value, contract: crate::Inpu
         let flat_vent_type = matches!(
             fan.get("vent_type").and_then(Value::as_str),
             Some(
-                "Intermittent MEV" | "Centralised continuous MEV" | "Decentralised continuous MEV"
+                "Intermittent MEV"
+                    | "Centralised continuous MEV"
+                    | "Decentralised continuous MEV"
+                    | "Positive input ventilation"
             )
         );
         if !flat_vent_type || fan.contains_key("orientation360") {
@@ -48,6 +56,7 @@ pub(crate) fn map_flat_exhaust_position(model: &mut Value, contract: crate::Inpu
 /// Fridge-Freezer, so it rejects one; its wrapper gives every appliance the input does not name
 /// its FHS default, exactly as for "Default". Naming both "Default" is the same wrapper input
 /// and passes the schema. A model that names either keeps exactly what it authored.
+/// method-note: fhs-a7-cold-appliances
 pub(crate) fn map_named_cold_appliances(model: &mut Value, contract: crate::InputContract) {
     if !contract.schema_needs_named_cold_appliance {
         return;
@@ -267,6 +276,18 @@ type Row = BTreeMap<String, Value>;
 
 /// Non-blocking mapping diagnostic: the builder reports it beside schema omissions.
 pub(crate) const TARGET_INPUT_WARNING: &str = "W_TARGET_INPUT";
+/// An element the conversion leaves out by rule, where that is right: info, as a field the target
+/// schema does not take is (`TARGET_FIELD_OMITTED`), not a warning on every correct run (the editor
+/// lists only `W_` codes).
+pub(crate) const TARGET_ELEMENT_OMITTED: &str = "TARGET_ELEMENT_OMITTED";
+/// A stated field the target drops because its wrapper sets the value by method (a cylinder's
+/// starting temperature): info, as `TARGET_ELEMENT_OMITTED` is. Neither the editor nor the batch
+/// run note names it, so neither asks the user to remove a value the method sets anyway.
+pub(crate) const TARGET_METHOD_FIELD_OMITTED: &str = "TARGET_METHOD_FIELD_OMITTED";
+/// A blank input that takes its default, which the editor's field already shows (its grey value and
+/// source tag): info, as `TARGET_ELEMENT_OMITTED` is, so the editor does not list it again as a
+/// notice. The report and the run note list it with the run's `W_TARGET_INPUT` notices.
+pub(crate) const TARGET_DEFAULT_SHOWN: &str = "TARGET_DEFAULT_SHOWN";
 /// A value the model states in place of a default, which is entered only if documented (an
 /// existing building's EPC): non-blocking, on the field that states it.
 pub(crate) const TARGET_EVIDENCE: &str = "W_TARGET_EVIDENCE";
@@ -287,6 +308,8 @@ fn error(errors: &mut Vec<ValidationError>, path: &str, field: &str, message: &s
         message: message.into(),
         schema_path: None,
         keyword: None,
+        setting: None,
+        alternatives: Vec::new(),
     });
 }
 
@@ -416,7 +439,7 @@ pub(crate) fn map_divided_opening_half_partition_element(
             element.insert("thermal_resistance_construction".into(), r.clone());
         } else {
             element.remove("thermal_resistance_construction");
-            error(&mut errors,path,"thermal_resistance_construction","Whole-wall U-value cannot stand in for construction-to-midpoint resistance. Supply that independent value for the selected input contract.");
+            error(&mut errors,path,"thermal_resistance_construction","Enter the construction resistance to midpoint: the whole-wall U-value does not give it.");
         }
     }
     if field(row, "construction_basis").and_then(Value::as_str) == Some("full") {
@@ -557,14 +580,9 @@ fn map_window(
         // above ground. The editor and v1 migration round heights to 0.01 m, so
         // the window midpoint is compared at that resolution.
         let used = midpoint.unwrap();
-        let geometric = match (
-            field(row, "base_height").and_then(Value::as_f64),
-            field(row, "height").and_then(Value::as_f64),
-        ) {
-            (Some(base), Some(height)) => {
-                Some(((base + height / 2.0 - ventilation_base_height) * 100.0).round() / 100.0)
-            }
-            _ => field(row, "mid_height").and_then(Value::as_f64),
+        let geometric = match sill_and_head(row, ventilation_base_height) {
+            Some((sill, head)) => Some(((sill + head) / 2.0 * 100.0).round() / 100.0),
+            None => field(row, "mid_height").and_then(Value::as_f64),
         };
         let opens = field(row, "max_window_open_area").and_then(Value::as_f64) != Some(0.0);
         // A height outside the glazed element is a blocking error in `check_opening_limits`.
@@ -579,6 +597,8 @@ fn map_window(
                 message: format!("The opening height used for ventilation ({used} m) differs from the window's mid-height ({window_mid} m), both above the ventilation-zone base. Check the opening height."),
                 schema_path: None,
                 keyword: None,
+                setting: None,
+                alternatives: Vec::new(),
             });
         }
         make_single_opening(
@@ -609,6 +629,7 @@ fn metres(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
 }
 
+/// method-note: fhs-openable-windows
 fn make_single_opening(
     row: &Row,
     element: &mut Map<String, Value>,
@@ -633,8 +654,9 @@ fn make_single_opening(
 
 /// Pinned a8/a9 reject an empty list: FHS sets Control_WindowOpenable on every window and core
 /// refuses a control on a window with no openings. One zero-area opening passes those checks and
-/// admits no air. Upstream defect; "Windows with no openings" in
-/// docs/development/HEM_Python_A9_Qualification.md gives the removal condition.
+/// admits no air. Upstream defect; remove this once the pinned HEM accepts a window with no
+/// openings.
+/// method-note: fhs-closed-window-opening
 fn insert_closed_opening(
     row: &Row,
     element: &mut Map<String, Value>,
@@ -666,10 +688,28 @@ fn strictly_above(value: f64, limit: f64) -> bool {
     value > limit && (value - limit).abs() > (1e-9 * value.abs().max(limit.abs())).max(1e-10)
 }
 
-/// The window's sill and head, relative to the ventilation-zone base.
+/// The window's sill and head, relative to the ventilation-zone base. A roof window's height
+/// runs up the slope, so its head is `height x sin(pitch)` above its sill (`windowRise` in
+/// the editor's zoneDerivation.ts gives the same rise).
 fn sill_and_head(row: &Row, ventilation_base_height: f64) -> Option<(f64, f64)> {
     let sill = field(row, "base_height").and_then(Value::as_f64)? - ventilation_base_height;
-    Some((sill, sill + field(row, "height").and_then(Value::as_f64)?))
+    let height = field(row, "height").and_then(Value::as_f64)?;
+    Some((
+        sill,
+        sill + height * window_rise(field(row, "pitch").and_then(Value::as_f64)),
+    ))
+}
+
+/// How far a window rises per metre of its height: 1 upright, sin(pitch) on a slope.
+fn window_rise(pitch: Option<f64>) -> f64 {
+    match pitch {
+        Some(p)
+            if p >= 0.0 && crate::builder::pitch_facing(p) == crate::builder::PitchFacing::Up =>
+        {
+            p.to_radians().sin()
+        }
+        _ => 1.0,
+    }
 }
 
 fn outside_window(row: &Row, mid: f64, ventilation_base_height: f64) -> bool {
@@ -803,39 +843,20 @@ fn map_partition(
 // Use persisted geometry to distinguish old single-face rows from doubled
 // editor exports. CSV width/height can be rounded or equivalent dimensions.
 fn physical_face_area(row: &Row) -> Option<f64> {
-    if let Some(coords) = field(row, "coords").and_then(Value::as_str) {
-        let points: Option<Vec<Vec<f64>>> = coords
-            .split('|')
-            .map(|point| {
-                point
-                    .split(',')
-                    .map(|v| v.trim().parse::<f64>().ok())
-                    .collect::<Option<Vec<_>>>()
-            })
-            .collect();
-        if let Some(points) = points.filter(|p| {
-            p.iter()
-                .all(|p| p.len() == 3 && p.iter().all(|v| v.is_finite()))
-        }) {
-            if points.len() == 2 {
-                let length = ((points[1][0] - points[0][0]).powi(2)
-                    + (points[1][1] - points[0][1]).powi(2))
-                .sqrt();
-                if let Some(height) = field(row, "height").and_then(Value::as_f64) {
-                    return Some(length * height);
-                }
-            } else if points.len() >= 3 {
-                let mut normal = [0.0; 3];
-                for i in 0..points.len() {
-                    let a = &points[i];
-                    let b = &points[(i + 1) % points.len()];
-                    normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
-                    normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
-                    normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
-                }
-                return Some(normal.iter().map(|v| v * v).sum::<f64>().sqrt() / 2.0);
-            }
+    let points = crate::builder::coords_of(row);
+    if let [a, b] = points[..] {
+        if let Some(height) = field(row, "height").and_then(Value::as_f64) {
+            return Some((b.x - a.x).hypot(b.y - a.y) * height);
         }
+    } else if points.len() >= 3 {
+        let mut normal = [0.0; 3];
+        for (i, a) in points.iter().enumerate() {
+            let b = points[(i + 1) % points.len()];
+            normal[0] += (a.y - b.y) * (a.z + b.z);
+            normal[1] += (a.z - b.z) * (a.x + b.x);
+            normal[2] += (a.x - b.x) * (a.y + b.y);
+        }
+        return Some(normal.iter().map(|v| v * v).sum::<f64>().sqrt() / 2.0);
     }
     field(row, "width")
         .and_then(Value::as_f64)
@@ -856,14 +877,25 @@ fn map_party_wall(
         error(errors,path,"u_value","Resolve the legacy party-wall U-value meaning explicitly: whole_wall or half_construction. Keeping the number unchanged does not resolve its meaning.");
     }
     if whole_wall_u_required {
-        if let Some(whole) = field(row, "u_value_whole_wall").or_else(|| {
-            (meaning == Some("whole_wall"))
-                .then(|| field(row, "u_value"))
-                .flatten()
-        }) {
-            element.insert("u_value_whole_wall".into(), whole.clone());
+        // The row's own value, else the one the builder gave the element: the fabric preset's, or a
+        // defaults file's (no shipped defaults file states one).
+        if let Some(whole) = field(row, "u_value_whole_wall")
+            .or_else(|| {
+                (meaning == Some("whole_wall"))
+                    .then(|| field(row, "u_value"))
+                    .flatten()
+            })
+            .cloned()
+            .or_else(|| element.get("u_value_whole_wall").cloned())
+        {
+            element.insert("u_value_whole_wall".into(), whole);
         } else {
-            error(errors,path,"u_value_whole_wall","Supply whole-wall U-value independently of construction-to-midpoint resistance; manual values are supported.");
+            error(
+                errors,
+                path,
+                "u_value_whole_wall",
+                "Enter the whole-wall U-value.",
+            );
         }
     } else {
         element.remove("u_value_whole_wall");
@@ -885,7 +917,12 @@ fn map_party_wall(
     }
     element.remove("u_value");
     if !element.contains_key("thermal_resistance_construction") {
-        error(errors,path,"thermal_resistance_construction","Supply the party-wall construction-to-midpoint resistance. Whole-wall U-value alone cannot determine it.");
+        error(
+            errors,
+            path,
+            "thermal_resistance_construction",
+            "Enter the construction resistance to midpoint.",
+        );
     }
 }
 
@@ -956,7 +993,6 @@ mod tests {
         ]);
         for (legacy, canonical) in [
             (CurrentRustFhs, DividedOpeningHalfPartitionV1),
-            (PythonFhsA8, PhysicalOpeningFullPartitionV1),
             (PythonFhsA9, PhysicalOpeningFullPartitionPartyWallUV1),
         ] {
             for element_type in [
@@ -999,15 +1035,21 @@ mod tests {
         let source = json!({"InfiltrationVentilation":{"MechanicalVentilation":{
             "Wrapped":{"vent_type":"Intermittent MEV","position_exhaust":{"mid_height_air_flow_path":2.2,"orientation360":90,"pitch":90}},
             "Flat":{"vent_type":"Intermittent MEV","mid_height_air_flow_path":1.5,"orientation360":180,"pitch":90},
+            "Loft unit":{"vent_type":"Positive input ventilation","position_exhaust":{"mid_height_air_flow_path":2.4,"orientation360":0,"pitch":0}},
             "Heat recovery":{"vent_type":"MVHR","position_exhaust":{"mid_height_air_flow_path":2.2,"orientation360":90,"pitch":90}}
         }}});
-        for profile in [PythonFhsA8, PythonFhsA9] {
+        {
+            let profile = PythonFhsA9;
             let mut model = source.clone();
             map_flat_exhaust_position(&mut model, profile.input_contract());
             let fans = &model["InfiltrationVentilation"]["MechanicalVentilation"];
             assert_eq!(
                 fans["Wrapped"],
                 json!({"vent_type":"Intermittent MEV","mid_height_air_flow_path":2.2,"orientation360":90,"pitch":90})
+            );
+            assert_eq!(
+                fans["Loft unit"],
+                json!({"vent_type":"Positive input ventilation","mid_height_air_flow_path":2.4,"orientation360":0,"pitch":0})
             );
             assert_eq!(
                 fans["Flat"],
@@ -1043,7 +1085,8 @@ mod tests {
             let mut model = json!({"Appliances": appliances.clone()});
             map_named_cold_appliances(&mut model, CurrentRustFhs.input_contract());
             assert_eq!(model["Appliances"], expected);
-            for profile in [PythonFhsA8, PythonFhsA9] {
+            {
+                let profile = PythonFhsA9;
                 let mut model = json!({"Appliances": appliances.clone()});
                 map_named_cold_appliances(&mut model, profile.input_contract());
                 assert_eq!(model["Appliances"], appliances);
@@ -1055,10 +1098,8 @@ mod tests {
     fn python_empty_sky_mapping_is_exact_bounded_and_idempotent() {
         use crate::ConversionProfile;
         let source = json!({"ExternalConditions":{"shading_segments":(0..36).map(|i| json!({"start360":i*10,"end360":(i+1)*10})).collect::<Vec<_>>()}});
-        for profile in [
-            ConversionProfile::PythonFhsA8,
-            ConversionProfile::PythonFhsA9,
-        ] {
+        {
+            let profile = ConversionProfile::PythonFhsA9;
             let mut model = source.clone();
             map_target_unobstructed_shading(&mut model, profile);
             let sectors = model["ExternalConditions"]["shading_segments"]
@@ -1357,7 +1398,10 @@ mod tests {
         );
         // The user changed the class, or the profile has no checked table: unchanged.
         assert_eq!(derive(json!("Light"), PythonFhsA9, wall), None);
-        assert_eq!(derive(json!("Very heavy"), PythonFhsA8, wall), None);
+        assert_eq!(
+            derive(json!("Very heavy"), PhysicalOpeningFullPartitionV1, wall),
+            None
+        );
         let user: Row =
             serde_json::from_value(json!({"extra_json":{"areal_heat_capacity":"Very heavy"}}))
                 .unwrap();
@@ -1536,7 +1580,7 @@ mod tests {
         let model = json!({"Zone":{"Z":{"ThermalBridging":12.3}}});
         let errors = crate::validate_target_input(
             &model,
-            crate::ConversionProfile::PythonFhsA8,
+            crate::ConversionProfile::PhysicalOpeningFullPartitionV1,
             &a8_version(),
         );
         assert_eq!(errors.len(), 1);
@@ -1544,8 +1588,8 @@ mod tests {
         assert!(errors[0].message.starts_with("HEM 1.0.0a8 requires"));
         assert_eq!(model["Zone"]["Z"]["ThermalBridging"], 12.3);
         assert!(crate::validate_target_input(
-            &json!({"Zone":{"Z":{"ThermalBridging":{}}}}),
-            crate::ConversionProfile::PythonFhsA8,
+            &json!({"Zone":{"Z":{"ThermalBridging":{"E2":{"type":"ThermalBridgeLinear"}}}}}),
+            crate::ConversionProfile::PhysicalOpeningFullPartitionV1,
             &a8_version(),
         )
         .is_empty());
@@ -1637,10 +1681,8 @@ mod tests {
     }
     #[test]
     fn python_fhs_requires_main_hot_water_name_without_rejecting_point_of_use() {
-        for profile in [
-            crate::ConversionProfile::PythonFhsA8,
-            crate::ConversionProfile::PythonFhsA9,
-        ] {
+        {
+            let profile = crate::ConversionProfile::PythonFhsA9;
             let model = json!({"HotWaterSource":{}});
             let errors = crate::validate_target_input(&model, profile, &a8_version());
             assert_eq!(errors.len(), 1);

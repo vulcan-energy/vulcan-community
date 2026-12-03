@@ -4,7 +4,6 @@
 import { useEffect } from 'react';
 import type { SpaceLabel, Element, ElementType } from '../geometry/types';
 import { CANVAS_CONSTANTS } from '../lib/canvasConstants';
-import { getDormerBundleAnchorElement, getDormerBundleName } from '../lib/dormerGeometry';
 import type { DrawMode } from './useDrawingMode';
 import { isServiceLineElementType } from '../lib/serviceLineDrawModes';
 import {
@@ -116,6 +115,14 @@ function resolveDrawModeShortcut(
   return null;
 }
 
+/**
+ * S adds a point to the selected shape's edge when no tool is drawing and the draw type is not a
+ * pipe or duct (then S is the slope line). The S key and the canvas hint both ask this.
+ */
+export function sKeyAddsPoint(drawElementType: ElementType, drawMode: DrawMode): boolean {
+  return drawMode === 'none' && !isServiceLineElementType(drawElementType);
+}
+
 export function isDrawModeShapeShortcutKey(e: KeyboardEvent, drawElementType: ElementType): boolean {
   if (e.ctrlKey || e.metaKey || e.altKey) return false;
   if (e.key.length !== 1) return false;
@@ -123,13 +130,6 @@ export function isDrawModeShapeShortcutKey(e: KeyboardEvent, drawElementType: El
 }
 
 export type Selection = { type: 'zone' | 'element' | 'global' | 'dormer'; id: string; isPlaceholder?: boolean } | null;
-
-export interface ElementDeleteModalState {
-  isOpen: boolean;
-  elementId: string | null;
-  elementName: string | null;
-  isMultiDelete?: boolean;
-}
 
 export interface UseKeyboardShortcutsDeps {
   // Selection & multi-select
@@ -166,7 +166,8 @@ export interface UseKeyboardShortcutsDeps {
 
   // Vertex / hover
   hoverPoint: { x: number; y: number; insertIndex: number } | null;
-  setHoverPoint: (v: { x: number; y: number; insertIndex: number } | null) => void;
+  /** Clears the add-point marker once S has used it. */
+  setHoverPoint: (v: null) => void;
   selectedVertex: { elementId: string; vertexIndex: number } | null;
   setSelectedVertex: (v: { elementId: string; vertexIndex: number } | null) => void;
   selectedSpaceLabelId?: string | null;
@@ -181,9 +182,13 @@ export interface UseKeyboardShortcutsDeps {
   setScale: (updater: (prev: number) => number) => void;
   setPanOffset: (updater: (prev: { x: number; y: number }) => { x: number; y: number }) => void;
   setZenMode: (value: boolean | ((prev: boolean) => boolean)) => void;
+  /** Frames the whole model (0). */
+  fitToView: () => void;
 
-  // Modals
-  setElementDeleteModal: (state: ElementDeleteModalState) => void;
+  /** Deletes the selected elements or dormer at once (Undo brings them back); nothing when none is selected. */
+  deleteSelection: () => void;
+  /** Deletes one element, with Undo (a point the element needs was selected). */
+  deleteElementWithUndo: (id: string) => void;
 
   /** Pops the last point while drawing (e.g. polygon path or room wall). Return true if handled. */
   tryPopLastDrawPoint?: () => boolean;
@@ -201,7 +206,7 @@ export interface UseKeyboardShortcutsDeps {
  * - Ctrl/Cmd+A: select all on current floor
  * - Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y: undo/redo (also from numeric and select fields; text
  *   fields keep native text undo; see `canvasGeometryKeyboardPolicy` and `data-*` opt-outs)
- * - +/-: zoom
+ * - +/-: zoom; 0: fit the model in view
  * - Arrows: move selected elements or pan view
  * - S: split polygon at hover point
  * - Backspace/Delete: pop last point while drawing; with a selected polygon vertex, remove it;
@@ -284,7 +289,9 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
     setScale,
     setPanOffset,
     setZenMode,
-    setElementDeleteModal,
+    fitToView,
+    deleteSelection,
+    deleteElementWithUndo,
     setHoverPoint,
     setSelectedVertex,
     updateSpaceLabel,
@@ -310,7 +317,7 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
         return;
       }
 
-      if (geometryEditingSuspended && !e.ctrlKey && !e.metaKey && !['+', '=', '-', 'z', 'Z'].includes(e.key)) return;
+      if (geometryEditingSuspended && !e.ctrlKey && !e.metaKey && !['+', '=', '-', '0', 'z', 'Z'].includes(e.key)) return;
 
       if (e.ctrlKey || e.metaKey) {
         switch (e.key) {
@@ -341,6 +348,10 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
           case '-':
             e.preventDefault();
             setScale((prev) => Math.max(prev / 1.2, CANVAS_CONSTANTS.VIEW.MIN_SCALE));
+            break;
+          case '0':
+            e.preventDefault();
+            fitToView();
             break;
           case 'ArrowUp':
           case 'ArrowDown':
@@ -381,6 +392,9 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
               if (drawMode === 'tb-slope-line' && drawDraftInProgress) break;
               setDrawMode(drawMode === 'tb-slope-line' ? 'none' : 'tb-slope-line');
               setDrawPoints([]);
+            } else if (!sKeyAddsPoint(drawElementType, drawMode)) {
+              // A tool is drawing: its marker is hidden, so S adds nothing.
+              break;
             } else if ((selection?.type === 'element' || selection?.type === 'global') && hoverPoint) {
               const element = elementsById[selection.id];
               if (element && getElementShape(element) === 'polygon' && element.coordinates && element.coordinates.length >= 3) {
@@ -413,7 +427,9 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
             if (tryPopLastDrawPoint?.()) {
               break;
             }
+            // A tool with nothing left to take back is left, as Escape leaves it; a draft it cannot shorten stays.
             if (drawMode !== 'none') {
+              if (!drawDraftInProgress) resetDrawing();
               break;
             }
             if (tryDeleteVirtualSelection?.()) {
@@ -425,8 +441,12 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
                 const newCoordinates = [...(element.coordinates as Array<{ x: number; y: number; z: number }>)];
                 newCoordinates.splice(selectedVertex.vertexIndex, 1);
                 updateElement(element.id, { coordinates: newCoordinates });
-                setSelectedVertex(null);
+              } else if (element) {
+                // The element needs every point it has (a line's two, a polygon's three): the key deletes that
+                // element only, not the rest of a selection, and Undo brings it back.
+                deleteElementWithUndo(element.id);
               }
+              setSelectedVertex(null);
             } else if (selectedSpaceLabelVertex && spaceLabelsById && updateSpaceLabel) {
               const label = spaceLabelsById[selectedSpaceLabelVertex.labelId];
               if (label?.coordinates?.length > 3) {
@@ -436,29 +456,7 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
                 setSelectedSpaceLabelVertex?.(null);
               }
             } else {
-              if (selection?.type === 'dormer') {
-                const bundleName =
-                  getDormerBundleName(getDormerBundleAnchorElement(elementsById, selection.id)) ?? 'Dormer';
-                setElementDeleteModal({
-                  isOpen: true,
-                  elementId: selection.id,
-                  elementName: bundleName,
-                  isMultiDelete: true,
-                });
-              } else if (selectedElementIds && selectedElementIds.length > 1) {
-                setElementDeleteModal({
-                  isOpen: true,
-                  elementId: null,
-                  elementName: null,
-                  isMultiDelete: true,
-                });
-              } else if (selection?.type === 'element' || selection?.type === 'global') {
-                setElementDeleteModal({
-                  isOpen: true,
-                  elementId: selection.id,
-                  elementName: elementsById[selection.id]?.name || 'Unknown',
-                });
-              }
+              deleteSelection();
             }
             break;
           case 'z':
@@ -517,10 +515,13 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
     setRoomWallElements,
     setOrthogonalRoomStart,
     setOrthogonalRoomEnd,
+    resetDrawing,
     setScale,
     setPanOffset,
     setZenMode,
-    setElementDeleteModal,
+    fitToView,
+    deleteSelection,
+    deleteElementWithUndo,
     setHoverPoint,
     setSelectedVertex,
     setSelectedSpaceLabelVertex,

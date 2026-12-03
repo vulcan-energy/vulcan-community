@@ -2,23 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { Element } from './types';
+import { readCoordsCell } from './io/geometryCsvLayouts';
 
-// Coordinate management utilities
-export const parseCoords = (coords?: string): Array<{ x: number; y: number; z: number }> => {
-  if (!coords) return [{ x: 0, y: 0, z: 0 }];
-
-  // Remove quotes and split by pipe
-  const cleanCoords = coords.replace(/"/g, '');
-  const points = cleanCoords.split('|');
-
-  return points.map(point => {
-    const [x, y, z] = point.split(',').map(Number);
-    return {
-      x: isNaN(x) ? 0 : x,
-      y: isNaN(y) ? 0 : y,
-      z: isNaN(z) ? 0 : z
-    };
-  });
+/** A coords string (quoted as formatCoords writes it, or not) read as the converter reads a coords cell; a point that is not three numbers throws. */
+export const parseCoords = (coords = ''): Array<{ x: number; y: number; z: number }> => {
+  const { points, unreadable } = readCoordsCell(coords.replace(/"/g, ''));
+  if (unreadable !== undefined) throw new Error(`The point '${unreadable}' in the coordinates is not three numbers x,y,z.`);
+  return points;
 };
 
 export const formatCoords = (coordinates: Array<{ x: number; y: number; z: number }>): string => {

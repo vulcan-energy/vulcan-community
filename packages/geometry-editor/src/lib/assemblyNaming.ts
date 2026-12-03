@@ -200,9 +200,9 @@ export function libraryElementTypeLabel(elementType: string): string {
   }
 }
 
-export function assemblyProvenanceLabel(ex: AssemblyExample): 'Sample library' | 'User created' {
-  if (ex.sourceType === 'user' || ex.id.startsWith('user:asm:')) return 'User created';
-  return 'Sample library';
+export function assemblyProvenanceLabel(ex: AssemblyExample): 'Library' | 'Yours' {
+  if (ex.sourceType === 'user' || ex.id.startsWith('user:asm:')) return 'Yours';
+  return 'Library';
 }
 
 export function assemblyPickerDescription(ex: AssemblyExample): string {

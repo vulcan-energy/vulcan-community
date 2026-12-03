@@ -5,6 +5,7 @@
 import type { Element, ElementType } from '../geometry/types';
 import { modelToCanvas2D, canvasToModel2D } from './geometryTransform';
 import { getMechanicalVentilationDuctworkRoleStyle } from './mvhrRoles';
+import { isVerticalPitch, pitchFacing } from '../geometry/constants';
 
 export type CanvasShape = 'line' | 'polygon' | 'sloped-polygon' | 'point';
 
@@ -61,7 +62,7 @@ export function getElementShape(element: Element | undefined | null): CanvasShap
 
   // Check for sloped polygon: pitch > 0 && pitch < 90
   const pitch = (element as any).pitch;
-  if (pitch !== undefined && pitch > 0 && pitch < 90) {
+  if (pitch !== undefined && pitch > 0 && pitchFacing(pitch) === 'up') {
     return 'sloped-polygon';
   }
 
@@ -156,7 +157,7 @@ export function getElementColor(
     (element as { is_external_door?: unknown }).is_external_door === true &&
     Array.isArray((element as { coordinates?: unknown }).coordinates) &&
     ((element as { coordinates?: unknown[] }).coordinates?.length ?? 0) === 2 &&
-    (typeof externalDoorPitch !== 'number' || !Number.isFinite(externalDoorPitch) || Math.round(externalDoorPitch) === 90);
+    (typeof externalDoorPitch !== 'number' || !Number.isFinite(externalDoorPitch) || isVerticalPitch(externalDoorPitch));
   if (isVerticalExternalDoor) {
     return {
       stroke: highlight || palette.doorStroke || '#FF8C00',

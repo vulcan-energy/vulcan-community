@@ -247,7 +247,8 @@ describe('dropdowns', () => {
   it('exposes eaves and gable code pairs', () => {
     expect(junctionOptionsForFacadeEdgeRole('sloped_roof_eaves')).toEqual(['E10', 'E11']);
     expect(junctionOptionsForFacadeEdgeRole('sloped_roof_gable')).toEqual(['E12', 'E13']);
-    expect(junctionOptionsForFacadeEdgeRole('sloped_roof_ridge')).toEqual(['R4', 'R5']);
+    expect(junctionOptionsForFacadeEdgeRole('sloped_roof_ridge')).toEqual(['R4', 'R5', 'R6']);
+    expect(junctionOptionsForFacadeEdgeRole('sloped_roof_hip')).toEqual(['R10', 'R4']);
     expect(defaultJunctionCodeForEdge('sloped_roof_eaves')).toBe('E10');
     expect(defaultJunctionCodeForEdge('sloped_roof_gable')).toBe('E12');
     expect(defaultJunctionCodeForEdge('sloped_roof_ridge')).toBe('R4');

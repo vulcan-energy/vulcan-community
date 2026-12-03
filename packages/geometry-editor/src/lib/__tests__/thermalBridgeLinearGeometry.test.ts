@@ -120,6 +120,25 @@ describe('normalizeThermalBridgeLineCoordinatesForMode', () => {
       { x: 0, y: 0, z: 7.1 },
     ]);
   });
+
+  it('keeps a short line its drawn length when converting it to vertical mode, and gives a line with no length the default rise', () => {
+    expect(normalizeThermalBridgeLineCoordinatesForMode([{ x: 1, y: 1, z: 0 }, { x: 1.3, y: 1, z: 0 }], 'vertical')).toEqual([
+      { x: 1, y: 1, z: 0 },
+      { x: 1, y: 1, z: 0.3 },
+    ]);
+    expect(normalizeThermalBridgeLineCoordinatesForMode([{ x: 1, y: 1, z: 2 }, { x: 1, y: 1, z: 2.3 }], 'vertical')).toEqual([
+      { x: 1, y: 1, z: 2 },
+      { x: 1, y: 1, z: 2.3 },
+    ]);
+    expect(normalizeThermalBridgeLineCoordinatesForMode([{ x: 1, y: 1, z: 2 }, { x: 1.003, y: 1, z: 2 }], 'vertical')).toEqual([
+      { x: 1, y: 1, z: 2 },
+      { x: 1, y: 1, z: 3 },
+    ]);
+    expect(normalizeThermalBridgeLineCoordinatesForMode([{ x: 1, y: 1, z: 2 }, { x: 1, y: 1, z: 2 }], 'vertical')).toEqual([
+      { x: 1, y: 1, z: 2 },
+      { x: 1, y: 1, z: 3 },
+    ]);
+  });
 });
 
 describe('resolveThermalBridgeLineMode', () => {

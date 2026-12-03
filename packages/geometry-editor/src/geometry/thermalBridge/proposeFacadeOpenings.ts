@@ -20,7 +20,9 @@
  * Without `floors`, only **ground** wall–floor (E5) is inferred from coarse Z (no intermediate foot).
  */
 
-import { roundToTwoDecimals } from '../constants';
+import { dist2XY } from './proposeAdjacentWallJunction';
+import type { StackFloor } from '../../lib/elementCanvasFloor';
+import { roundToTwoDecimals, isVerticalPitch } from '../constants';
 import { normalizeProfilePoints, readProfiledLineFace, type ProfilePoint } from '../../lib/profileLineFace';
 import {
   elementBaseElevationMForTb,
@@ -39,7 +41,6 @@ import type {
 } from '../types';
 import { isVulcanUiPartyFloorElement } from '../../lib/assemblyMaterialFabric';
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
-import { dist3, midpoint3 } from './tbLinkage';
 import {
   findLinkedAdjacentConditionedFloorForLineElement,
   findLinkedGroundSlabForLineElement,
@@ -47,7 +48,8 @@ import {
 } from '../../lib/suspendedFloorGeometry';
 import { findLinkedBasementGroundForLineElement, isBasementGroundElement } from '../../lib/basementGeometry';
 
-import { DEFAULT_TB_DEDUPE_TOLERANCE_M } from './thermalBridgeTolerances';
+import { DEFAULT_TB_DEDUPE_TOLERANCE_M, lengthMismatch } from './thermalBridgeTolerances';
+import { overlapStretchParallelSegments3D } from './linearTbSegmentOverlap';
 
 const last = <T,>(list: T[]): T => list[list.length - 1]!;
 
@@ -153,8 +155,10 @@ export type FacadeOpeningEdgeRole =
   | 'sloped_roof_eaves'
   /** Sloped roof: gable end in plan, perpendicular to first edge (E12 / E13). */
   | 'sloped_roof_gable'
-  /** Sloped roof: edge nearly parallel to eaves in plan (R4 / R5 ridge). */
+  /** Sloped roof: edge nearly parallel to eaves in plan (R4 / R5 ridge; R6 where a heated slope meets a flat ceiling). */
   | 'sloped_roof_ridge'
+  /** Hip or valley between two heated roof planes (R10, or R4 via the dropdown). */
+  | 'sloped_roof_hip'
   /** External wall meets horizontal party-**floor** run (E7), pitch 0 with party flag. */
   | 'e7_party_floor_external'
   /** `BuildingElementGround` basement type edge in plan (E22). */
@@ -195,10 +199,6 @@ export interface FacadeOpeningTbProposal {
   roofAdjacentPairIds?: readonly [string, string];
   /** Optional canvas storey membership override; coordinates keep physical metre elevations. */
   floorStoreyIndexForTb?: number;
-}
-
-function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
 /** Default junction code per edge (Table 3.7 codes: E1/E2 lintel, E3 sill, E4 jamb, E5/E6 wall–floor, E16/E17 corners, R1–R3 roof windows, P adjacent). */
@@ -264,7 +264,7 @@ export function defaultJunctionCodeForEdge(
   if (role === 'e7_party_floor_external') return 'E7';
   if (role === 'basement_floor_edge') return 'E22';
   if (role === 'sloped_roof_to_adjacent_wall_r8_r9') return 'R8';
-  if (role === 'dormer_roof_to_host_roof_r10') return 'R10';
+  if (role === 'dormer_roof_to_host_roof_r10' || role === 'sloped_roof_hip') return 'R10';
   return 'E4';
 }
 
@@ -279,17 +279,18 @@ export function junctionOptionsForFacadeEdgeRole(role: FacadeOpeningEdgeRole): r
   if (role === 'wall_ground_foot' || role === 'wall_ground_continuous') return ['E5', 'E19'];
   if (role === 'wall_intermediate_floor_foot' || role === 'wall_intermediate_continuous') return ['E6'];
   if (role === 'external_corner_convex' || role === 'external_corner_reentrant') return ['E16', 'E17'];
-  if (role === 'flat_roof_edge') return ['E14', 'E15'];
+  if (role === 'flat_roof_edge') return ['E14', 'E15', 'E24'];
   if (role === 'party_to_external_e18') return ['E18'];
   if (role === 'sloped_roof_eaves') return ['E10', 'E11'];
   if (role === 'sloped_roof_gable') return ['E12', 'E13'];
-  if (role === 'sloped_roof_ridge') return ['R4', 'R5'];
+  if (role === 'sloped_roof_ridge') return ['R4', 'R5', 'R6'];
+  if (role === 'sloped_roof_hip') return ['R10', 'R4'];
   if (role === 'e7_party_floor_external') return ['E7'];
   if (role === 'basement_floor_edge') return ['E22'];
   if (role === 'party_wall_to_sloped_roof') return ['P4', 'P5'];
   if (role === 'party_wall_to_flat_roof') return ['P4'];
   if (role === 'rooflight_kerb') return ['R11'];
-  if (role === 'sloped_roof_to_adjacent_wall_r8_r9') return ['R8', 'R9'];
+  if (role === 'sloped_roof_to_adjacent_wall_r8_r9') return ['R8', 'R9', 'E24'];
   if (role === 'dormer_roof_to_host_roof_r10') return ['R10'];
   return ['E1', 'E2', 'E3', 'E4'];
 }
@@ -314,7 +315,7 @@ export function isWallFacadeOpening(el: BuildingElementTransparent): boolean {
   if (!coords || coords.length !== 2) return false;
 
   const pitch = el.pitch;
-  if (typeof pitch === 'number' && Number.isFinite(pitch) && pitch !== 90) {
+  if (typeof pitch === 'number' && Number.isFinite(pitch) && !isVerticalPitch(pitch)) {
     return false;
   }
 
@@ -336,7 +337,7 @@ export function isExternalDoorFacadeOpening(el: BuildingElementOpaque): boolean 
   if (!coords || coords.length !== 2) return false;
 
   const pitch = el.pitch;
-  if (typeof pitch === 'number' && Number.isFinite(pitch) && pitch !== 90) {
+  if (typeof pitch === 'number' && Number.isFinite(pitch) && !isVerticalPitch(pitch)) {
     return false;
   }
 
@@ -426,7 +427,7 @@ function linkedBasementGroundForFacadeOpening(
 function appendFacadeOpeningThermalBridgeProposalsForHost(
   t: VerticalFacadeOpeningHost,
   elements: Element[],
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
   useFloors: boolean,
   out: FacadeOpeningTbProposal[],
 ): void {
@@ -660,8 +661,8 @@ function appendFacadeOpeningThermalBridgeProposalsForHost(
  *   elevation. Unheated basement wall/floor feet use `height_basement_walls` and E6. When omitted, normal
  *   intermediate-storey E6 is not inferred, but linked unheated-basement E6 can still be inferred.
  */
-export function proposeFacadeOpeningThermalBridges(elements: Element[], floors?: Floor[]): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
+export function proposeFacadeOpeningThermalBridges(elements: Element[], rawFloors?: Floor[]): FacadeOpeningTbProposal[] {
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const out: FacadeOpeningTbProposal[] = [];
   const useFloors = Boolean(floors && floors.length > 0);
 
@@ -688,39 +689,130 @@ export interface AnnotatedFacadeProposal extends FacadeOpeningTbProposal {
   matchedExistingId?: string;
 }
 
+/** Junction types that stand for the same junction as this proposal (a lintel saved as E2 is the E1 proposal). */
+export function junctionTypesForProposal(p: Pick<FacadeOpeningTbProposal, 'edgeRole' | 'junctionCode'>): Set<string> {
+  const options = new Set(junctionOptionsForFacadeEdgeRole(p.edgeRole));
+  options.add(p.junctionCode);
+  if (p.edgeRole === 'roof_window_sill') options.add('R11');
+  return options;
+}
+
 /**
- * Tag proposals as duplicate when an existing ThermalBridgeLinear sits at the same midpoint (within tolerance)
- * with any junction_type offered for the proposal's edge role — a lintel saved as E2 is the same junction as
- * the E1 proposal, and suggesting it again would double-count ψ·L.
+ * A flat-roof deck at base height 0/blank used to sit at 0 m and now sits at the top of its storey,
+ * so rows saved before then carry the old z: match these edges on plan position only.
+ */
+export function proposalMatchesOnPlanOnly(p: Pick<FacadeOpeningTbProposal, 'edgeRole'>): boolean {
+  return p.edgeRole === 'flat_roof_edge' || p.edgeRole === 'party_wall_to_flat_roof';
+}
+
+/** The `parent_element` a row added from this proposal saves: its host, else the opening. */
+export function savedParentForProposal(p: Pick<FacadeOpeningTbProposal, 'parentElementForTb' | 'openingName'>): string {
+  const host = p.parentElementForTb !== undefined && p.parentElementForTb !== null ? String(p.parentElementForTb).trim() : '';
+  return host !== '' ? host : p.openingName;
+}
+
+/** The zone a row added from this proposal saves: its own, else its opening's. */
+export function savedZoneForProposal(
+  p: Pick<FacadeOpeningTbProposal, 'zoneId' | 'openingId'>,
+  elementsById: Readonly<Record<string, Element>>,
+): string | undefined {
+  return p.zoneId?.trim() || (elementsById[p.openingId] as { zoneId?: string } | undefined)?.zoneId?.trim() || undefined;
+}
+
+/** A row and a proposer line agree within this distance (coordinates are saved at 0.01 m). */
+export const PROPOSED_LINE_TOL_M = 0.02;
+
+export type TbPoint = { x: number; y: number; z: number };
+
+/** Distance from `q` to segment a–b, in plan or in 3D. */
+function distanceToSegment(q: TbPoint, a: TbPoint, b: TbPoint, planOnly: boolean): number {
+  const dz = planOnly ? 0 : b.z - a.z;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy + dz * dz;
+  const t = len2 < 1e-12 ? 0 : Math.max(0, Math.min(1, ((q.x - a.x) * dx + (q.y - a.y) * dy + (planOnly ? 0 : (q.z - a.z) * dz)) / len2));
+  return Math.hypot(q.x - (a.x + t * dx), q.y - (a.y + t * dy), planOnly ? 0 : q.z - (a.z + t * dz));
+}
+
+/** True when `covered` falls short of `want` beyond the length tolerance. */
+function lengthMismatchOrShort(covered: number, want: number): boolean {
+  return covered < want && lengthMismatch(covered, want);
+}
+
+export function lineInsideProposal(c: ThermalBridgeLinear['coordinates'], p: FacadeOpeningTbProposal): boolean {
+  if (!c || c.length < 2) return false;
+  const [a, b] = p.coordinates;
+  const planOnly = proposalMatchesOnPlanOnly(p);
+  return distanceToSegment(c[0]!, a, b, planOnly) <= PROPOSED_LINE_TOL_M && distanceToSegment(c[1]!, a, b, planOnly) <= PROPOSED_LINE_TOL_M;
+}
+
+/**
+ * The rows of the proposal's junction family that the overlap check finds on its line
+ * ({@link overlapStretchParallelSegments3D}, the rule behind the double-count issue), each with the
+ * part of the proposal it covers (0 at one end, 1 at the other). Position decides, whatever the zone
+ * or host a row names: a row that overlaps the proposal is reported as a double count if both stay.
+ * A row longer than the proposal covers it all; a row beside its line covers none of it.
+ */
+function rowSpansOnProposal(
+  p: FacadeOpeningTbProposal,
+  rows: readonly ThermalBridgeLinear[],
+): { tb: ThermalBridgeLinear; s0: number; s1: number }[] {
+  const types = junctionTypesForProposal(p);
+  const [a, b] = p.coordinates;
+  const length = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+  if (length < 1e-9) return [];
+  const planOnly = proposalMatchesOnPlanOnly(p);
+  return rows.flatMap((tb) => {
+    const jt = tb.extra_json?.junction_type;
+    const c = tb.coordinates;
+    if (tb.isPlaceholder || typeof jt !== 'string' || !types.has(jt) || !c || c.length < 2) return [];
+    // A flat-roof edge row may carry an old height: compare it at the proposal's height.
+    const [c0, c1] = planOnly ? [{ ...c[0]!, z: a.z }, { ...c[1]!, z: b.z }] : [c[0]!, c[1]!];
+    const stretch = overlapStretchParallelSegments3D(a, b, c0, c1);
+    if (!stretch) return [];
+    const at = (q: TbPoint) => Math.hypot(q.x - a.x, q.y - a.y, q.z - a.z) / length;
+    return [{ tb, s0: at(stretch.start), s1: at(stretch.end) }];
+  });
+}
+
+/**
+ * Length of the proposal that the rows of its junction family on its line cover between them
+ * ({@link rowSpansOnProposal}). One rule for "already added" and for the Inventory length check.
+ */
+export function coveredLengthOnProposal(p: FacadeOpeningTbProposal, rows: readonly ThermalBridgeLinear[]): number {
+  return coveredFraction(rowSpansOnProposal(p, rows)) * p.suggestedLengthM;
+}
+
+/** The union of the spans: rows that overlap count once, so an overlap cannot hide a gap. */
+function coveredFraction(spans: readonly { s0: number; s1: number }[]): number {
+  let covered = 0;
+  let end = -Infinity;
+  for (const { s0, s1 } of [...spans].sort((x, y) => x.s0 - y.s0)) {
+    const start = Math.max(s0, end);
+    if (s1 > start) covered += s1 - start;
+    end = Math.max(end, s1);
+  }
+  return covered;
+}
+
+/**
+ * Tag a proposal as duplicate when the saved rows of its junction family on its line cover its length ({@link coveredLengthOnProposal}). Any option offered for the edge role counts: a lintel
+ * saved as E2 is the E1 proposal, and suggesting it again would double-count ψ·L. Rows saved per
+ * storey cover a full-height corner together; one full-length row covers the door foot and the runs
+ * either side. A row's midpoint alone never decides it.
  */
 export function annotateProposalsWithDedupe(
   proposals: FacadeOpeningTbProposal[],
   elements: Element[],
-  toleranceM: number = DEFAULT_TB_DEDUPE_TOLERANCE_M,
 ): AnnotatedFacadeProposal[] {
   const existing = elements.filter((e): e is ThermalBridgeLinear => e.type === 'ThermalBridgeLinear' && !e.isPlaceholder);
 
   return proposals.map((p) => {
-    const jt = p.junctionCode;
-    const roleOptions = new Set(junctionOptionsForFacadeEdgeRole(p.edgeRole));
-    if (p.edgeRole === 'roof_window_sill') roleOptions.add('R11');
-    const mid = midpoint3(p.coordinates[0], p.coordinates[1]);
-    // A flat-roof deck at base height 0/blank used to sit at 0 m and now sits at the top of its
-    // storey, so rows saved before then carry the old z: match these edges on plan position only.
-    const planOnly = p.edgeRole === 'flat_roof_edge' || p.edgeRole === 'party_wall_to_flat_roof';
-
-    let matched: ThermalBridgeLinear | undefined;
-    for (const tb of existing) {
-      const exJt = tb.extra_json?.junction_type as string | undefined;
-      if (!exJt || (exJt !== jt && !roleOptions.has(exJt))) continue;
-      const c = tb.coordinates;
-      if (!c || c.length < 2) continue;
-      const exMid = midpoint3(c[0], c[1]);
-      if (dist3(mid, planOnly ? { ...exMid, z: mid.z } : exMid) <= toleranceM) {
-        matched = tb;
-        break;
-      }
-    }
+    const spans = rowSpansOnProposal(p, existing);
+    // The row that covers most of the proposal stands for it.
+    const matched = lengthMismatchOrShort(coveredFraction(spans) * p.suggestedLengthM, p.suggestedLengthM)
+      ? undefined
+      : spans.reduce<(typeof spans)[number] | undefined>((best, r) => (!best || r.s1 - r.s0 > best.s1 - best.s0 ? r : best), undefined)?.tb;
 
     if (matched) {
       return {

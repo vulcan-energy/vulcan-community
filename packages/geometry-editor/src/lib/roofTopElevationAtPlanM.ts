@@ -4,12 +4,15 @@
 /**
  * Roof **top** plane elevation at a plan point — shared by R8/R9 and sloped-roof gable (E12/E13) proposals.
  */
+import type { StackFloor } from './elementCanvasFloor';
+import type { RoofPlane } from './fitRoof';
 import { elementBaseElevationMForTb } from './geometry3dMapper';
 import { elevationAtSlopedVertexM } from './geometry3dSloped';
 import { isOrientationPitchAxis, slopedPolygonPlaneBasis } from './slopePitchAxis';
-import type { BuildingElementOpaque, Floor } from '../geometry/types';
+import type { BuildingElementOpaque } from '../geometry/types';
 
-function roofBaseElevationM(roof: BuildingElementOpaque, floors: Floor[] | undefined): number {
+import { pitchFacing } from '../geometry/constants';
+function roofBaseElevationM(roof: BuildingElementOpaque, floors: StackFloor[] | undefined): number {
   if (floors && floors.length > 0) {
     return elementBaseElevationMForTb(roof, floors);
   }
@@ -61,19 +64,18 @@ export function inwardNormal2DForSlopedRoof(
 }
 
 /**
- * Z (m) on the **roof top** sloped plane at plan (x,y), matching sloped polygon / strip mapping.
+ * The **roof top**'s plane as the 3D view draws it: its foot line through `foot`, rising toward
+ * `up` from `base` at the roof's pitch. Null unless the roof is sloped.
  */
-export function roofTopElevationAtPlanM(
+export function roofTopPlane(
   roof: BuildingElementOpaque,
-  x: number,
-  y: number,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
   globalOrientationOffset?: number,
-): number | null {
+): RoofPlane | null {
   const c = roof.coordinates;
   if (!c || c.length < 2) return null;
   const pitch = roof.pitch;
-  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || pitch <= 0 || pitch >= 90) return null;
+  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || pitch <= 0 || pitchFacing(pitch) !== 'up') return null;
   const orientationAxis = isOrientationPitchAxis(roof);
   if (orientationAxis && !Number.isFinite(globalOrientationOffset)) return null;
   const points = c.map((point) => [point.x, point.y] as [number, number]);
@@ -87,7 +89,21 @@ export function roofTopElevationAtPlanM(
     : null;
   const inward = basis?.upslope2D ?? inwardNormal2DForSlopedRoof(roof, globalOrientationOffset);
   if (!inward) return null;
-  const baseEl = roofBaseElevationM(roof, floors);
   const anchor: [number, number] = basis?.anchorXY ?? [c[0]!.x, c[0]!.y];
-  return elevationAtSlopedVertexM([x, y], anchor, inward, baseEl, pitch);
+  return { foot: { x: anchor[0], y: anchor[1] }, up: { x: inward[0], y: inward[1] }, base: roofBaseElevationM(roof, floors), pitch };
+}
+
+/**
+ * Z (m) on the **roof top** sloped plane at plan (x,y), matching sloped polygon / strip mapping.
+ */
+export function roofTopElevationAtPlanM(
+  roof: BuildingElementOpaque,
+  x: number,
+  y: number,
+  floors: StackFloor[] | undefined,
+  globalOrientationOffset?: number,
+): number | null {
+  const plane = roofTopPlane(roof, floors, globalOrientationOffset);
+  if (!plane) return null;
+  return elevationAtSlopedVertexM([x, y], [plane.foot.x, plane.foot.y], [plane.up.x, plane.up.y], plane.base, plane.pitch);
 }

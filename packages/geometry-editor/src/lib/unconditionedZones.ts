@@ -67,7 +67,8 @@ export const shadingDef = (kind: string) => (kind === OBSTACLE ? 'WindowShadingO
 /** The zone's problems, each with its fix. Calculated needs an envelope; each part states what its form requires. */
 export function unconditionedZoneIssues(zone: unknown, root: unknown): string[] {
   const z = readRecord(zone);
-  if (z.method === 'Direct') return ['HEM:EPC rejects the Direct method at present. Choose Calculated and add the zone\'s envelope.'];
+  // A Direct zone has no envelope; where the target cannot run it, the converter says so (`unsupported.rs`).
+  if (z.method === 'Direct') return [];
   if (z.method !== 'Calculated') return ['Choose a method.'];
   const envelope = Object.entries(readRecord(z.building_element));
   if (envelope.length === 0) return ['Add the zone\'s outside walls, roof and windows.'];

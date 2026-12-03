@@ -15,6 +15,7 @@ import type { OrientedBoxPrimitive, PolygonPrismPrimitive } from './geometry3dPr
 import { segmentTangentAndOpeningOutwardModelXY } from './openingSegmentOutward';
 import { createParentElementLookup } from './elementNameRemap';
 import { getPlanCenter, resolveContextShadingCentre } from './contextShadingGeometry';
+import { sanitizeClosedPolygonRing } from './polygonWinding';
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -46,26 +47,6 @@ function findTransparentByNameOrId(
     if (el.name === nameOrId && (!zoneId || el.zoneId === zoneId)) return el;
   }
   return null;
-}
-
-/** Same rules as geometry3dMapper — closed ring without duplicate closing vertex. */
-function sanitizeClosedPolygonRing(points: Array<[number, number]>): Array<[number, number]> {
-  if (points.length < 3) return [];
-  const deduped: Array<[number, number]> = [];
-  for (const point of points) {
-    const prev = deduped[deduped.length - 1];
-    if (!prev || prev[0] !== point[0] || prev[1] !== point[1]) {
-      deduped.push(point);
-    }
-  }
-  if (deduped.length >= 2) {
-    const first = deduped[0];
-    const last = deduped[deduped.length - 1];
-    if (first[0] === last[0] && first[1] === last[1]) {
-      deduped.pop();
-    }
-  }
-  return deduped.length >= 3 ? deduped : [];
 }
 
 /**
@@ -151,6 +132,8 @@ const WINDOW_SHADING_COLOR = '#38bdf8';
 const CONTEXT_SHADING_COLOR = '#64748b';
 const DEFAULT_OVERHANG_DEPTH_M = 0.35;
 const DEFAULT_SLAB_THICKNESS_M = 0.08;
+/** A drawn Context Shading line (fence, wall, terrace front) stands this thick in 3D. */
+const CONTEXT_SHADING_LINE_THICKNESS_M = 0.2;
 const FIN_THICKNESS_M = 0.06;
 const OBJECT_SCREEN_THICKNESS_M = 0.04;
 const SPLIT_REVEAL_MATCH_EPSILON_M = 1e-6;
@@ -302,7 +285,8 @@ export function buildWindowShadingOrientedBoxes(
       const hasRightFin = hasMatchingWindowShadingSibling(shading, elementsById, 'sidefinright', depth, distance);
       const leftExtension = hasLeftFin ? gap + FIN_THICKNESS_M : 0;
       const rightExtension = hasRightFin ? gap + FIN_THICKNESS_M : 0;
-      const tangentShift = (rightExtension - leftExtension) / 2;
+      // The left fin is on the +tangent side (left looking out), so the slab widens that way.
+      const tangentShift = (leftExtension - rightExtension) / 2;
       const centerPlanX = midX + tangent[0] * tangentShift + outward[0] * (depth / 2);
       const centerPlanY = midY + tangent[1] * tangentShift + outward[1] * (depth / 2);
       const centerY = glass.head + Math.max(0, distance) + t / 2;
@@ -313,8 +297,10 @@ export function buildWindowShadingOrientedBoxes(
       const finD = depth;
       const hasOverhang = hasMatchingWindowShadingSibling(shading, elementsById, 'overhang', depth, distance);
       const lateralOffset = glass.width / 2 + Math.max(0, distance) + FIN_THICKNESS_M / 2;
-      const leftMidX = midX - tangent[0] * lateralOffset;
-      const leftMidY = midY - tangent[1] * lateralOffset;
+      // HEM's left fin shades the sun from the left of the window's normal, looking out from
+      // inside: with outward = (ty, -tx), that is the +tangent side.
+      const leftMidX = midX + tangent[0] * lateralOffset;
+      const leftMidY = midY + tangent[1] * lateralOffset;
       const cx = leftMidX + outward[0] * (finD / 2);
       const cy = leftMidY + outward[1] * (finD / 2);
       const finHeight = hasOverhang
@@ -328,8 +314,8 @@ export function buildWindowShadingOrientedBoxes(
       const finD = depth;
       const hasOverhang = hasMatchingWindowShadingSibling(shading, elementsById, 'overhang', depth, distance);
       const lateralOffset = glass.width / 2 + Math.max(0, distance) + FIN_THICKNESS_M / 2;
-      const rightMidX = midX + tangent[0] * lateralOffset;
-      const rightMidY = midY + tangent[1] * lateralOffset;
+      const rightMidX = midX - tangent[0] * lateralOffset;
+      const rightMidY = midY - tangent[1] * lateralOffset;
       const cx = rightMidX + outward[0] * (finD / 2);
       const cy = rightMidY + outward[1] * (finD / 2);
       const finHeight = hasOverhang
@@ -400,8 +386,12 @@ export function buildWindowShadingOrientedBoxes(
  * Context shading 3D:
  * - **Polygon mode (matches 2D):** when `coordinates` has a closed ring (≥3 vertices), extrude
  *   that footprint by `height`. This is what the canvas draws as the red shaded area.
- * - **Fallback:** if there is no usable polygon (e.g. CSV-only / placeholder), build a horizontal
- *   sector from start/end angle and `distance` relative to the parent or shading centroid.
+ * - **Line mode:** a two-point object (a drawn line, or a Split into lines result) stands as a thin
+ *   wall on its own points.
+ * - **Fallback:** if there are no usable points (a typed row), build a horizontal sector from
+ *   start/end angle and `distance` around the shading centre. Stored angles are bearings less the
+ *   north offset, so the plan bearing adds it back; an arc runs clockwise from start to end,
+ *   across north when end is below start.
  *
  * Important: `distance` in the model is often “center-to-center” vs the parent for labels — it must
  * **not** be used as a sector radius when the user has already drawn an explicit polygon.
@@ -409,15 +399,40 @@ export function buildWindowShadingOrientedBoxes(
 export function buildContextShadingSectorPrism(
   shading: Element & { type: 'ContextShading' },
   elementsById: Record<string, Element>,
-  floorElevations: Map<number, number>,
-  getElementBaseElevation: (el: Element, fe: Map<number, number>) => number,
   getElementFloorZ: (el: Element) => number,
   isElementOnCurrentFloor: (el: Element, cf?: number) => boolean,
   currentFloorZ?: number,
   color = CONTEXT_SHADING_COLOR,
+  globalOrientationOffset = 0,
 ): PolygonPrismPrimitive | null {
-  const heightM = isFiniteNumber(shading.height) && shading.height > 0 ? shading.height : 2;
+  // The stored height, from the ground, as HEM takes it, on whichever floor the object is drawn.
+  // An object with no height yet stands 2 m high until the assessor enters one.
+  const heightM = isFiniteNumber(shading.height) && shading.height >= 0 ? shading.height : 2;
+  const baseElevationM = 0;
   const floorZ = getElementFloorZ(shading);
+
+  const line = (shading.coordinates ?? []).filter((c) => isFiniteNumber(c.x) && isFiniteNumber(c.y));
+  if (line.length === 2) {
+    const [a, b] = [line[0]!, line[1]!];
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (length > 1e-6) {
+      const half = CONTEXT_SHADING_LINE_THICKNESS_M / 2;
+      const nx = (-(b.y - a.y) / length) * half;
+      const ny = ((b.x - a.x) / length) * half;
+      return {
+        kind: 'polygon-prism',
+        elementId: shading.id,
+        elementType: 'ContextShading',
+        floorZ,
+        points: [[a.x - nx, a.y - ny], [b.x - nx, b.y - ny], [b.x + nx, b.y + ny], [a.x + nx, a.y + ny]],
+        baseElevationM,
+        heightM,
+        color,
+        isOpening: false,
+        isCurrentFloor: isElementOnCurrentFloor(shading, currentFloorZ),
+      };
+    }
+  }
 
   if (shading.coordinates && shading.coordinates.length >= 3) {
     const raw = shading.coordinates
@@ -425,7 +440,6 @@ export function buildContextShadingSectorPrism(
       .map((c) => [c.x, c.y] as [number, number]);
     const points = sanitizeClosedPolygonRing(raw);
     if (points.length >= 3) {
-      const baseElevationM = getElementBaseElevation(shading, floorElevations);
       return {
         kind: 'polygon-prism',
         elementId: shading.id,
@@ -455,11 +469,11 @@ export function buildContextShadingSectorPrism(
     return null;
   }
 
-  const startDeg = isFiniteNumber(shading.start_angle) ? shading.start_angle : 0;
-  const endDeg = isFiniteNumber(shading.end_angle) ? shading.end_angle : 45;
-  let a0 = (startDeg * Math.PI) / 180;
-  let a1 = (endDeg * Math.PI) / 180;
-  if (a1 < a0) [a0, a1] = [a1, a0];
+  const startDeg = (isFiniteNumber(shading.start_angle) ? shading.start_angle : 0) + globalOrientationOffset;
+  const endDeg = (isFiniteNumber(shading.end_angle) ? shading.end_angle : 45) + globalOrientationOffset;
+  const a0 = (startDeg * Math.PI) / 180;
+  const sweepDeg = ((endDeg - startDeg) % 360 + 360) % 360;
+  const a1 = a0 + (sweepDeg * Math.PI) / 180;
 
   const segments = Math.max(8, Math.ceil((a1 - a0) / ((15 * Math.PI) / 180)));
   const points: Array<[number, number]> = [[ox, oy]];
@@ -470,8 +484,6 @@ export function buildContextShadingSectorPrism(
     const y = oy + dist * Math.cos(a);
     points.push([x, y]);
   }
-
-  const baseElevationM = getElementBaseElevation(shading, floorElevations);
 
   return {
     kind: 'polygon-prism',

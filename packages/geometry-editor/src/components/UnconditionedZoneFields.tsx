@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { useUnsupportedChoices } from '../lib/useUnsupportedChoices';
+import { unsupportedReason } from '../lib/unsupportedChoices';
 import { useMemo } from 'react';
 import type { Element } from '../geometry/types';
 import { useGeometrySchemaPort } from '../../../geometry-editor-host/src/editorServicePorts';
 import { targetSchemaMode } from '../../../geometry-editor-host/src/schemaPort';
 import { readRecord } from '../lib/jsonTypes';
 import { generateUniqueElementName } from '../lib/elementAutoNaming';
-import { isExistingBuilding } from '../lib/windowOpenings';
+import { useTargetRules } from '../hooks/useTargetRules';
 import {
   adjacentUnconditionedZone,
   areaIsWidthByHeight,
@@ -20,6 +22,7 @@ import {
 } from '../lib/unconditionedZones';
 import { RU_CALCULATOR_STATE_KEY } from '../lib/unheatedSpaceRu';
 import { useGeometryStore } from '../stores/geometryStore';
+import { clearOfPoints } from '../lib/roofPart';
 import { CompactSegmentedControl } from './WindowDetailControls';
 import { DirectAdvancedFields } from './DirectAdvancedFields';
 import { StandardDropdown } from './StandardDropdown';
@@ -29,15 +32,12 @@ import { WINDOW_SHADING_TYPE_LABELS } from '../lib/windowOpenings';
 const NEW_ZONE = '\u0000new-zone';
 const OPAQUE = 'BuildingElementZoneUnconditionedOpaque';
 const TRANSPARENT = 'BuildingElementZoneUnconditionedTransparent';
-// The orchestrator sends coeff_ventilation_unconditioned_zone with every zone, and the wrapper
-// rejects it on a Direct zone (reported to DESNZ). Drop with the converter's matching stop.
-const DIRECT_UNAVAILABLE = 'Direct is not available: HEM:EPC rejects it at present.';
 // HEM's own values for a blank coefficient (BS EN ISO 52016-1 Tables B.5 and B.16, as the schema states).
 const ZONE_DEFAULTS = { coeff_ventilation_unconditioned_zone: 0.5, coeff_temp_limit_unconditioned_zone: 1 };
 
 function useZoneTarget() {
   const schemaPort = useGeometrySchemaPort();
-  const existing = useGeometryStore(isExistingBuilding);
+  const existing = useTargetRules().constructionBands;
   const root = schemaPort.availability === 'available' ? schemaPort.getRootSchema(targetSchemaMode(schemaPort)) : undefined;
   return { schemaPort, root, takes: takesUnconditionedZones(root, existing) };
 }
@@ -72,7 +72,7 @@ export function UnheatedSpaceFrom({ element, commit, editElement }: {
     const anchor = element.coordinates?.[0] ?? { x: 0, y: 0, z: 0 };
     addElement({
       name, type: 'System', subcategory: ZONE_UNCONDITIONED, zoneId: element.zoneId, parent_element: null,
-      coordinates: [{ x: anchor.x + 0.75, y: anchor.y + 0.75, z: anchor.z ?? 0 }],
+      coordinates: [clearOfPoints(Object.values(elementsById), '', { x: anchor.x + 0.75, y: anchor.y + 0.75, z: anchor.z ?? 0 }, null)],
       extra_json: { [ZONE_UNCONDITIONED]: { [name]: { method: 'Calculated' } } },
     } as unknown as Omit<Element, 'id'>);
     link(name);
@@ -117,7 +117,7 @@ export function UnheatedSpaceFrom({ element, commit, editElement }: {
                 options={[
                   ...(zones.includes(zone) ? [] : [{ value: zone, label: `${zone} (missing)`, disabled: true }]),
                   ...zones.map((name) => ({ value: name, label: name })),
-                  ...(takes ? [{ value: NEW_ZONE, label: 'New zone…' }] : []),
+                  ...(takes ? [{ value: NEW_ZONE, label: 'New zone' }] : []),
                 ]}
                 variant="ghost"
                 size="md"
@@ -246,6 +246,8 @@ export function UnconditionedZoneFields({ row, commit }: {
   commit: (extraJson: Record<string, unknown>) => void;
 }) {
   const { schemaPort, root } = useZoneTarget();
+  // The target's reason it cannot run the Direct method, where it cannot (`unsupported.rs`).
+  const directRefused = unsupportedReason(useUnsupportedChoices(), 'ZoneUnconditioned', 'method', 'Direct');
   const extra = readRecord(row.extra_json);
   const zones = readRecord(extra[ZONE_UNCONDITIONED]);
   const [name, value] = Object.entries(zones)[0] ?? [row.name, {}];
@@ -287,18 +289,15 @@ export function UnconditionedZoneFields({ row, commit }: {
           value={method}
           options={[
             { value: 'Calculated', label: 'Calculated' },
-            { value: 'Direct', label: 'Direct', disabled: method !== 'Direct', title: DIRECT_UNAVAILABLE },
+            { value: 'Direct', label: 'Direct', disabled: !!directRefused && method !== 'Direct', title: directRefused },
           ]}
           onChange={chooseMethod}
         />
-        <div className="field-source-note">
-          {method === 'Direct' ? 'HEM:EPC rejects the Direct method at present. Choose Calculated.' : DIRECT_UNAVAILABLE}
-        </div>
       </div>
       {method === 'Calculated' && (
         <div style={{ gridColumn: '1 / -1', display: 'grid', gap: 8 }}>
           <div className="element-label">Envelope</div>
-          {envelope.length === 0 && <div className="field-source-note">Add the zone’s outside walls, roof and windows.</div>}
+          {envelope.length === 0 && <div className="field-source-note">Add the zone’s outside walls, roof, windows.</div>}
           {envelope.map(([part, partValue]) => {
             const p = readRecord(partValue);
             const transparent = p.type === TRANSPARENT;

@@ -4,7 +4,14 @@
 /**
  * Continuous intermediate-slab E6 along external walls; complements ground E5 and opening `wall_intermediate_floor_foot`.
  */
+import type { StackFloor } from '../../lib/elementCanvasFloor';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parseCsvToGeometry } from '../io/parseCsvToGeometry';
+import { editorFloorsAndElementsForParsedCsv } from '../../lib/floorDerivation';
+import { proposeAutoThermalBridges } from './autoThermalBridgePipeline';
+import { getEffectiveLinearPsiForFacadeProposal } from './linearTbPsi';
 import type {
   BuildingElementAdjacentConditionedSpace,
   BuildingElementGround,
@@ -21,9 +28,9 @@ import {
 } from './proposeWallIntermediateContinuous';
 
 /** Ground (2.4 m) + first slab at 2.4 m; second storey slab at 4.8 m. */
-const testFloors: Floor[] = [
-  { id: 'f0', name: 'Ground', zIndex: 0, height: 2.4, isRoofSpace: false },
-  { id: 'f1', name: 'First', zIndex: 1, height: 2.4, isRoofSpace: false },
+const testFloors: StackFloor[] = [
+  { id: 'f0', name: 'Ground', zIndex: 0, height: 2.4, isRoofSpace: false, wallBase: undefined },
+  { id: 'f1', name: 'First', zIndex: 1, height: 2.4, isRoofSpace: false, wallBase: undefined },
 ];
 
 /** Conditioned floor polygon sharing the north wall edge y=0 from x=0..10 with typical tests. */
@@ -676,5 +683,78 @@ describe('proposeWallIntermediateContinuous', () => {
     const p = proposeWallIntermediateContinuous([slab, wall], [], testFloors);
     expect(p).toHaveLength(1);
     expect(p[0].junctionCode).toBe('E6');
+  });
+});
+
+describe('E6 above a door that reaches the floor above', () => {
+  // An 8 × 6 m two-storey semi, party wall on the east, 2.7 m storeys. The front door in Wall (S)
+  // is 1.0 m wide and 2.7 m tall, so its head is at the first-floor slab.
+  const csv = readFileSync(resolve(import.meta.dirname, '../__fixtures__/two_storey_storey_height_door.csv'), 'utf8');
+  const { floors, elements } = editorFloorsAndElementsForParsedCsv(parseCsvToGeometry(csv));
+  const proposals = proposeAutoThermalBridges(elements, floors);
+  const total = (code: string) => proposals
+    .filter((p) => p.junctionCode === code)
+    .reduce((sum, p) => sum + p.suggestedLengthM, 0);
+
+  it('is interrupted over the door width only: S 8 + N 8 + W 6 less the 1.0 m door', () => {
+    expect(total('E6')).toBeCloseTo(21, 6);
+  });
+
+  it('keeps the lintel over the door', () => {
+    const lintel = proposals.filter((p) => p.edgeRole === 'lintel' && p.openingName === 'Front Door');
+    expect(lintel.map((p) => p.suggestedLengthM)).toEqual([1]);
+  });
+
+  it('runs along Wall (S) 1 either side of the door', () => {
+    const upperSouth = proposals
+      .filter((p) => p.junctionCode === 'E6' && p.parentElementForTb === 'Wall (S) 1')
+      .map((p) => p.suggestedLengthM);
+    expect(upperSouth).toEqual([4, 3]);
+  });
+});
+
+describe('junctions on walls to an unheated space', () => {
+  // The audit's 8 × 6 m two-storey semi with its west wall, both storeys, next to a garage
+  // (BuildingElementAdjacentUnconditionedSpace_Simple, 2.7 m storeys). Those junctions are heat-loss
+  // envelope and count at the full Table 3.7 ψ, as on an external wall.
+  const csv = readFileSync(resolve(import.meta.dirname, '../__fixtures__/two_storey_sheltered_west.csv'), 'utf8');
+  const { floors, elements } = editorFloorsAndElementsForParsedCsv(parseCsvToGeometry(csv));
+  const proposals = proposeAutoThermalBridges(elements, floors);
+  const total = (code: string) => proposals
+    .filter((p) => p.junctionCode === code)
+    .reduce((sum, p) => sum + p.suggestedLengthM, 0);
+
+  it('counts E5 and E6 along the sheltered wall: S 8 + N 8 + W 6', () => {
+    expect(total('E5')).toBeCloseTo(22, 6);
+    expect(total('E6')).toBeCloseTo(22, 6);
+  });
+
+  it('counts both corners on the sheltered side, the full 5.4 m height', () => {
+    expect(total('E16')).toBeCloseTo(10.8, 6);
+  });
+
+  it('adds 6 × 0.32 + 6 × 0.14 + 10.8 × 0.18 = 4.704 W/K over dropping them', () => {
+    // E5, E6 and E16 at Table 3.7 ψ (0.32, 0.14, 0.18): 22 × 0.32 + 22 × 0.14 + 10.8 × 0.18 = 12.064 W/K,
+    // against 16 × 0.32 + 16 × 0.14 = 7.36 W/K with the sheltered side dropped.
+    const psiL = proposals
+      .filter((p) => ['E5', 'E6', 'E16'].includes(p.junctionCode))
+      .reduce((sum, p) => sum + p.suggestedLengthM * p.linearThermalTransmittance, 0);
+    expect(psiL).toBeCloseTo(7.36 + 4.704, 6);
+  });
+});
+
+describe('E18 where a party wall meets a wall to an unheated space', () => {
+  // The same semi with its north wall, both storeys, next to an unheated space instead of the west:
+  // the party wall (east) meets it at the north-east corner. E18 there counts at the full ψ, as
+  // at the south-east corner with the external wall.
+  const csv = readFileSync(resolve(import.meta.dirname, '../__fixtures__/two_storey_sheltered_north.csv'), 'utf8');
+  const { floors, elements } = editorFloorsAndElementsForParsedCsv(parseCsvToGeometry(csv));
+  const e18 = proposeAutoThermalBridges(elements, floors).filter((p) => p.junctionCode === 'E18');
+
+  it('runs the full 5.4 m height at both party-wall corners: 2 × 5.4 = 10.8 m, 10.8 × 0.12 = 1.296 W/K', () => {
+    expect(e18.reduce((sum, p) => sum + p.suggestedLengthM, 0)).toBeCloseTo(10.8, 6);
+    // ψ as the junction rows take it (the CLI's "ψ used"), the same at both corners.
+    const byId = Object.fromEntries(elements.map((e) => [e.id, e]));
+    expect(e18.reduce((sum, p) => sum + p.suggestedLengthM * getEffectiveLinearPsiForFacadeProposal(p, null, byId), 0)).toBeCloseTo(1.296, 6);
   });
 });

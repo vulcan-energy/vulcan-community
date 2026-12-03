@@ -7,6 +7,7 @@ import type {
 } from './contracts';
 import { captureGeometryDocumentContents } from './documentContents';
 import {
+  containsControlCharacter,
   geometryDocumentNameKey,
   geometryProjectGroupNameKey,
   nextDuplicateGeometryDocumentName,
@@ -78,19 +79,6 @@ type StoredProjectGroupState = Readonly<{
 const PATH_SEPARATOR = /[\\/]/u;
 const OPAQUE_ID_MAX_LENGTH = 128;
 const DESCRIPTION_MAX_LENGTH = 2_000;
-
-function containsControlCharacter(value: string): boolean {
-  for (const character of value) {
-    const codePoint = character.codePointAt(0);
-    if (
-      codePoint !== undefined &&
-      (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f))
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function providerError(
   code: ConstructorParameters<typeof GeometryWorkspaceProviderError>[0],

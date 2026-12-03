@@ -63,7 +63,7 @@ import { useState } from 'react';
 import { roundToTwoDecimals } from '../../geometry/constants';
 import type { Element } from '../../geometry/types';
 import { useGeometryStore } from '../../stores/geometryStore';
-import { isExistingBuilding } from '../../lib/windowOpenings';
+import { useTargetRules } from '../../hooks/useTargetRules';
 import { resolveVentilationZoneBaseDrawingZ } from '../../lib/effectiveDwellingDetails';
 import { getParentByName } from '../../lib/parentOrientation';
 import { deriveMechanicalVentilationTerminalPosition, isMvhrTerminalHost } from '../../lib/mvhrDuctwork';
@@ -72,6 +72,7 @@ import { ParentElementDropdown } from '../ParentElementDropdown';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
+import { SourceNote } from '../FieldSource';
 import {
   decimalInputProps,
   formatConditionalDecimals,
@@ -80,6 +81,7 @@ import {
   useIntegerInput,
 } from './formPrimitives';
 import type { ElementFormModule, ElementFormSelection, ElementFormStateCtx } from './types';
+import { valueLabel } from '../../lib/fieldPresentation';
 
 /** Mirrors ElementCreator's own local ElementOfType<T> alias (not exported
  * there), used the same way here for the terminal-type dropdown's value cast. */
@@ -113,7 +115,7 @@ export interface MechanicalVentilationTerminalFormState {
 function useFormState(ctx: ElementFormStateCtx): MechanicalVentilationTerminalFormState {
   const [terminalType, setTerminalType] = useState<'' | 'intake' | 'exhaust'>('');
   const [hostElement, setHostElement] = useState<string>('');
-  const existingBuilding = useGeometryStore(isExistingBuilding);
+  const existingBuilding = useTargetRules().constructionBands;
   const ventilationZoneBaseHeightM = useGeometryStore((state) =>
     resolveVentilationZoneBaseDrawingZ({
       zones: state.zones,
@@ -264,7 +266,7 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
     const usesManualExternalPosition = !mountedHost;
     const derivedPosition =
       currentTerminal?.type === 'MechanicalVentilationTerminal'
-        ? deriveMechanicalVentilationTerminalPosition(currentTerminal, mountedHost)
+        ? deriveMechanicalVentilationTerminalPosition(currentTerminal, mountedHost, elementsById, ctx.getGlobalOrientationOffset())
         : null;
 
     return (
@@ -281,7 +283,7 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
             }}
             elementType={elementType}
             zoneId={elementZoneId}
-            placeholder="Select MVHR unit"
+            placeholder="Choose"
             selfId={selection?.type === 'element' ? selection.id : undefined}
           />
         </div>
@@ -294,7 +296,7 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
               setTerminalType(nextValue);
               commitExistingElementDraft({ terminal_type: nextValue } as Partial<Element>);
             }}
-            options={MVHR_TERMINAL_ROLES.map((role) => ({ value: role, label: role }))}
+            options={MVHR_TERMINAL_ROLES.map((role) => ({ value: role, label: valueLabel(role) }))}
             variant="ghost"
             size="md"
           />
@@ -337,16 +339,19 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
         </div>
         {existingBuilding && selection && (() => {
           const current = getElementById(selection.id) as { extra_json?: Record<string, unknown> } | undefined;
+          // Blank is the middle, so a stated "middle" shows as the blank choice.
+          const stated = String(current?.extra_json?.vent_position ?? '');
+          const shown = stated === 'middle' ? '' : stated;
           return (
             <>
-              {renderFieldLabel('Position in host:', elementType, 'vent_position')}
+              {renderFieldLabel('Position in host:', elementType, 'vent_position', shown ? undefined : <SourceNote>default</SourceNote>)}
               <div className="element-input" ref={registerBaseFieldRefs('vent_position')}>
                 <StandardDropdown
-                  value={String(current?.extra_json?.vent_position ?? '')}
+                  value={shown}
                   onChange={(value) => updateElement(selection.id, {
                     extra_json: { ...current?.extra_json, vent_position: value || undefined },
                   } as Partial<Element>)}
-                  options={[{ value: '', label: 'Middle (default)' }, { value: 'bottom', label: 'Bottom' }, { value: 'middle', label: 'Middle' }, { value: 'top', label: 'Top' }]}
+                  options={[{ value: 'bottom', label: 'Bottom' }, { value: '', label: 'Middle' }, { value: 'top', label: 'Top' }]}
                   variant="ghost"
                   size="md"
                 />
@@ -409,18 +414,13 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
           />
         </div>
         {derivedPosition ? (
-          <div className="element-editor-note">
-            Export position: mid_height_air_flow_path {formatConditionalDecimals(roundToTwoDecimals(derivedPosition.mid_height_air_flow_path - ventilationZoneBaseHeightM))} m above the ventilation zone base,
-            orientation {Math.round(derivedPosition.orientation360)}°, pitch {Math.round(derivedPosition.pitch)}°.
+          <div className="element-editor-note" title="Its height above the zone base, the way it faces and its pitch, as the run takes them.">
+            Position: {formatConditionalDecimals(roundToTwoDecimals(derivedPosition.mid_height_air_flow_path - ventilationZoneBaseHeightM))} m up, facing {Math.round(derivedPosition.orientation360)}°, pitch {Math.round(derivedPosition.pitch)}°
           </div>
         ) : mountedHost ? (
-          <div className="element-editor-note">
-            Position will export after the mounted host and terminal point are valid.
-          </div>
+          <div className="element-editor-note">Place it on its host to set its position</div>
         ) : (
-          <div className="element-editor-note">
-            Manual position will export after height, external orientation, and pitch are valid.
-          </div>
+          <div className="element-editor-note">Enter height, orientation and pitch</div>
         )}
       </>
     );

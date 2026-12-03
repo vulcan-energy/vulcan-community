@@ -34,6 +34,13 @@ export type DerivedNumberFieldProps = {
   sourceNote?: string;
   /** Reset wording once overridden, before the value. Default "Use the drawing". */
   useLabel?: string;
+  /**
+   * The source is known but its value is not yet (the model has not converted): the tag still
+   * names the source and the placeholder reads "—" (the UI conventions §1).
+   */
+  sourceBeforeValue?: boolean;
+  /** A validation message shown at the field. */
+  error?: string;
 };
 
 /**
@@ -70,6 +77,8 @@ export function DerivedNumberField({
   matchTolerance = 1e-4,
   sourceNote,
   useLabel = 'Use the drawing',
+  sourceBeforeValue = false,
+  error,
   'aria-describedby': ariaDescribedBy,
 }: DerivedNumberFieldProps) {
   const hasDerived = derivedValue > 0;
@@ -114,18 +123,19 @@ export function DerivedNumberField({
             ariaLabel={resetAriaLabel}
             onUse={() => onChange(undefined)}
           />
-        ) : null
+        ) : sourceBeforeValue && !isManual ? <SourceNote>{sourceNote ?? 'from the drawing'}</SourceNote> : null
       }
       value={isManual ? String(manualValue) : hasDerived ? String(derivedValue) : ''}
       unit={unit}
       onChange={(e) => handleChange(e.target.value)}
-      placeholder={hasDerived ? String(derivedValue) : placeholderWhenUnavailable}
+      placeholder={hasDerived ? String(derivedValue) : sourceBeforeValue ? '—' : placeholderWhenUnavailable}
       min="0"
       step={step}
       variant="ghost"
       size="md"
       className={!isManual && hasDerived ? 'field-value--source' : ''}
       helperText={hasDerived ? helperTextWhenDerived : helperTextWhenUnavailable}
+      error={error}
     />
   );
 }

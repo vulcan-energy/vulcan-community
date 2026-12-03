@@ -15,9 +15,7 @@ export type InferredPlanarFace = {
 
 /** One candidate footprint for SpaceLabel mapping. */
 export type InferredSpaceFootprint = {
-  /** Index into `floors` (`SpaceLabel.storey` convention). */
-  storeyIndex: number;
-  /** Wall coordinate band / `Floor.zIndex` used for filtering. */
+  /** Wall coordinate band / `Floor.zIndex`: the `SpaceLabel.storey` of a label on this face. */
   wallZIndex: number;
   /** Exterior boundary (closed ring without repeating the first vertex at the end). */
   ring: PlanarPoint2[];

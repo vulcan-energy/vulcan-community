@@ -27,6 +27,7 @@
 import { useEffect, useRef } from 'react';
 import type { Element } from '../../geometry/types';
 import { useGeometryStore } from '../../stores/geometryStore';
+import { junctionPsiSource } from '../../lib/junctionPsiDefaultsCsv';
 import { isServiceLineElementType } from '../../lib/serviceLineDrawModes';
 import { baseLinearPsiForJunction, getPApportionedLinearPsiForEditor } from '../../geometry/thermalBridge/linearTbPsi';
 import { StandardInput } from '../StandardInput';
@@ -56,6 +57,8 @@ export interface ThermalBridgeLinearFormState {
   junctionPsiDefaultsPath: string | undefined;
   junctionPsiDefaultsMap: Record<string, number>;
   junctionPsiDefaultsLoading: boolean;
+  /** The fallback ψ source by the name Global Settings gives it. */
+  junctionPsiSourceLabel: string;
 }
 
 function useFormState(ctx: ElementFormStateCtx): ThermalBridgeLinearFormState {
@@ -72,6 +75,7 @@ function useFormState(ctx: ElementFormStateCtx): ThermalBridgeLinearFormState {
   const junctionPsiDefaultsPath = useGeometryStore((s) => s.junctionPsiDefaultsPath);
   const junctionPsiDefaultsMap = useGeometryStore((s) => s.junctionPsiDefaultsMap);
   const junctionPsiDefaultsLoading = useGeometryStore((s) => s.junctionPsiDefaultsLoading);
+  const junctionPsiSourceLabel = useGeometryStore((s) => junctionPsiSource(s).label);
 
   // TBL's transmittance-sync share of the old combined canvas-sync effect. The
   // length/Z0/Z1 lines moved verbatim into useServiceLineFormState
@@ -96,6 +100,7 @@ function useFormState(ctx: ElementFormStateCtx): ThermalBridgeLinearFormState {
     junctionPsiDefaultsPath,
     junctionPsiDefaultsMap,
     junctionPsiDefaultsLoading,
+    junctionPsiSourceLabel,
   };
 }
 
@@ -123,6 +128,7 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
       junctionPsiDefaultsPath,
       junctionPsiDefaultsMap,
       junctionPsiDefaultsLoading,
+      junctionPsiSourceLabel,
     } = state;
     const {
       elementType,
@@ -144,8 +150,79 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
       return {};
     };
 
+    const element = getCurrentElementData() as Element;
+    const rawJunctionType = element?.extra_json?.junction_type;
+    const junctionType = typeof rawJunctionType === 'string' ? rawJunctionType : undefined;
+    const currentPsi = linearThermalTransmittanceInput.value;
+    const currentPsiNumber = typeof currentPsi === 'number' ? currentPsi : Number(currentPsi);
+
+    const defaultTablePsi =
+      junctionType &&
+      currentPsi !== '' &&
+      currentPsi !== undefined &&
+      currentPsi !== null
+        ? baseLinearPsiForJunction(junctionType, null)
+        : undefined;
+    const workspacePsi =
+      junctionType &&
+      currentPsi !== '' &&
+      currentPsi !== undefined &&
+      currentPsi !== null &&
+      (junctionPsiDefaultsPath || '').trim() !== '' &&
+      !junctionPsiDefaultsLoading
+        ? baseLinearPsiForJunction(junctionType, junctionPsiDefaultsMap)
+        : undefined;
+    const pApportionedPsi =
+      element.type === 'ThermalBridgeLinear' &&
+      junctionType &&
+      currentPsi !== '' &&
+      currentPsi !== undefined &&
+      currentPsi !== null &&
+      !junctionPsiDefaultsLoading
+        ? getPApportionedLinearPsiForEditor(
+            junctionType,
+            junctionPsiDefaultsMap,
+            elementsById,
+            (element as { extra_json?: unknown }).extra_json,
+          )
+        : undefined;
+
+    const applyPsi = (psi: number) => {
+      linearThermalTransmittanceInput.setValue(psi);
+      /**
+       * Re-read the element **at apply time**, not as this render captured it. `element`
+       * above is a render snapshot, and spreading it re-sends that whole snapshot —
+       * including `extra_json` — so any write landed since the render is silently
+       * reverted. The detailed-junction solver adopts ψ and writes its
+       * `thermal_bridge_solver` provenance while this panel is on screen, and a ψ
+       * shortcut clicked afterwards would have thrown that provenance away. Same
+       * apply-time-read rule as `applyThermalBridgeUpdate` in the junction contribution.
+       */
+      const current = selection ? getElementById(selection.id) : undefined;
+      if (current && current.type === 'ThermalBridgeLinear' && selection) {
+        updateElement(selection.id, {
+          ...current,
+          linear_thermal_transmittance: psi,
+        } as Partial<Element>);
+      }
+    };
+
+    // The Table 3.7 value is the field's source, in its label row; the file's and the half-party values stay as chips under it.
+    const psiTag = defaultTablePsi === undefined ? undefined : currentPsiNumber === defaultTablePsi ? (
+      <SourceNote>default · Table 3.7</SourceNote>
+    ) : (
+      <ResetFieldButton
+        align="note"
+        onClick={() => applyPsi(defaultTablePsi)}
+        title={`Table 3.7 default for ${junctionType}`}
+        ariaLabel={`Linear thermal transmittance: use default, ${formatPsiButtonLabel(defaultTablePsi)}`}
+        label={`Use default: ${formatPsiButtonLabel(defaultTablePsi)}`}
+      />
+    );
+
     return (
       <>
+        {ctx.junctionType}
         {renderServiceLineCoreFields(serviceLine, ctx, {
           lengthLabel: (mode) =>
             mode === 'vertical'
@@ -157,8 +234,8 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
           zRefKeys: ['tb_z0', 'tb_z1'],
           showActualLengthWhenSlope: false,
         })}
-        {renderFieldLabel('Linear Thermal Transmittance (W/m·K):', elementType)}
-        <div className="element-input" style={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
+        {renderFieldLabel('Linear Thermal Transmittance (W/m·K):', elementType, undefined, psiTag)}
+        <div className="element-input" ref={ctx.registerBaseFieldRefs('linear_thermal_transmittance')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
             <StandardInput
               {...decimalInputProps(linearThermalTransmittanceInput)}
@@ -170,93 +247,25 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
             />
           </div>
           {(() => {
-                const element = getCurrentElementData() as Element;
-                const rawJunctionType = element?.extra_json?.junction_type;
-                const junctionType = typeof rawJunctionType === 'string' ? rawJunctionType : undefined;
-                const currentPsi = linearThermalTransmittanceInput.value;
-                const currentPsiNumber = typeof currentPsi === 'number' ? currentPsi : Number(currentPsi);
-
-                const defaultTablePsi =
-                  junctionType &&
-                  currentPsi !== '' &&
-                  currentPsi !== undefined &&
-                  currentPsi !== null
-                    ? baseLinearPsiForJunction(junctionType, null)
-                    : undefined;
-                const workspacePsi =
-                  junctionType &&
-                  currentPsi !== '' &&
-                  currentPsi !== undefined &&
-                  currentPsi !== null &&
-                  (junctionPsiDefaultsPath || '').trim() !== '' &&
-                  !junctionPsiDefaultsLoading
-                    ? baseLinearPsiForJunction(junctionType, junctionPsiDefaultsMap)
-                    : undefined;
-                const pApportionedPsi =
-                  element.type === 'ThermalBridgeLinear' &&
-                  junctionType &&
-                  currentPsi !== '' &&
-                  currentPsi !== undefined &&
-                  currentPsi !== null &&
-                  !junctionPsiDefaultsLoading
-                    ? getPApportionedLinearPsiForEditor(
-                        junctionType,
-                        junctionPsiDefaultsMap,
-                        elementsById,
-                        (element as { extra_json?: unknown }).extra_json,
-                      )
-                    : undefined;
-
-                const applyPsi = (psi: number) => {
-                  linearThermalTransmittanceInput.setValue(psi);
-                  /**
-                   * Re-read the element **at apply time**, not as this render captured it. `element`
-                   * above is a render snapshot, and spreading it re-sends that whole snapshot —
-                   * including `extra_json` — so any write landed since the render is silently
-                   * reverted. The detailed-junction solver adopts ψ and writes its
-                   * `thermal_bridge_solver` provenance while this panel is on screen, and a ψ
-                   * shortcut clicked afterwards would have thrown that provenance away. Same
-                   * apply-time-read rule as `applyThermalBridgeUpdate` in the junction contribution.
-                   */
-                  const current = selection ? getElementById(selection.id) : undefined;
-                  if (current && current.type === 'ThermalBridgeLinear' && selection) {
-                    updateElement(selection.id, {
-                      ...current,
-                      linear_thermal_transmittance: psi,
-                    } as Partial<Element>);
-                  }
-                };
-
                 const tableShortcuts =
                   junctionType &&
                   currentPsi !== '' &&
                   currentPsi !== undefined &&
                   currentPsi !== null &&
-                  (defaultTablePsi !== undefined ||
-                    workspacePsi !== undefined ||
-                    pApportionedPsi !== undefined) ? (
+                  (workspacePsi !== undefined || pApportionedPsi !== undefined) ? (
                     <>
-                      {defaultTablePsi !== undefined && (currentPsiNumber === defaultTablePsi ? (
-                        <SourceNote>Table 3.7 default</SourceNote>
-                      ) : (
-                        <ResetFieldButton
-                          align="note"
-                          onClick={() => applyPsi(defaultTablePsi)}
-                          title={`Table 3.7 default for ${junctionType}`}
-                          ariaLabel={`Linear thermal transmittance: use default, ${formatPsiButtonLabel(defaultTablePsi)}`}
-                          label={`Use default: ${formatPsiButtonLabel(defaultTablePsi)}`}
-                        />
-                      ))}
                       {workspacePsi !== undefined &&
                         (junctionPsiDefaultsPath || '').trim() !== '' &&
                         !junctionPsiDefaultsLoading &&
-                        Math.abs(currentPsiNumber - workspacePsi) > 1e-9 && (
+                        Math.abs(currentPsiNumber - workspacePsi) > 1e-9 &&
+                        // The file's value for this junction is Table 3.7's: the default button gives it.
+                        (defaultTablePsi === undefined || Math.abs(workspacePsi - defaultTablePsi) > 1e-9) && (
                           <ResetFieldButton
                             align="note"
                             onClick={() => applyPsi(workspacePsi)}
-                            title={`Workspace table for ${junctionType}`}
-                            ariaLabel={`Linear thermal transmittance: use workspace, ${formatPsiButtonLabel(workspacePsi)}`}
-                            label={`Use workspace: ${formatPsiButtonLabel(workspacePsi)}`}
+                            title={`${junctionPsiSourceLabel} value for ${junctionType}`}
+                            ariaLabel={`Linear thermal transmittance: use ${junctionPsiSourceLabel}, ${formatPsiButtonLabel(workspacePsi)}`}
+                            label={`Use ${junctionPsiSourceLabel}: ${formatPsiButtonLabel(workspacePsi)}`}
                           />
                         )}
                       {pApportionedPsi !== undefined &&
@@ -264,9 +273,9 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
                           <ResetFieldButton
                             align="note"
                             onClick={() => applyPsi(pApportionedPsi)}
-                            title="P1–P3: half the tabulated ψ for party wall or adjacent conditioned (party UI), using the linked line from the suggest tool"
+                            title="P1–P3: half the tabulated ψ for a party wall or an adjacent conditioned space, from the linked line"
                             ariaLabel={`Linear thermal transmittance: use half the party value, ${formatPsiButtonLabel(pApportionedPsi)}`}
-                            label={`Use ½ party: ${formatPsiButtonLabel(pApportionedPsi)}`}
+                            label={`Use half the party value: ${formatPsiButtonLabel(pApportionedPsi)}`}
                           />
                         )}
                     </>

@@ -10,7 +10,7 @@ const rules = vi.hoisted(() => ({ requiredMetadataRows: ['IsExistingBuilding'] a
 vi.mock('../../hooks/useTargetRules', () => ({ useTargetRules: () => rules }));
 
 const show = (currentData: Record<string, unknown>, advancedFieldsData: Record<string, unknown>) =>
-  render(<GroundUValueCalculatorModal isOpen onClose={() => {}} onApply={() => {}}
+  render(<GroundUValueCalculatorModal isOpen onClose={() => {}} onApply={() => {}} basis={{ totalArea: 100, perimeter: 40 }}
     currentData={{ total_area: 100, perimeter: 40, thickness_walls: 0.3, ...currentData }}
     advancedFieldsData={{ thermal_resistance_floor_construction: 0.05, ...advancedFieldsData }} />);
 

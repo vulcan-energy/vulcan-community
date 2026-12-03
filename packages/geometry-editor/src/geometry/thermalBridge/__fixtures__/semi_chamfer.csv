@@ -1,0 +1,34 @@
+Zone,,,,,,,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Zone 1,Zone,259.20,96.00,2.7,TRUE,30,66.00
+
+Exposed Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Wall (S),Zone 1,BuildingElementOpaque,18.06,90,8.0,2.7,180,0.0,FALSE,FALSE,,"0.000,0.000,0.000|8.000,0.000,0.000","{""u_value"":0.3,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6}"
+Wall (N),Zone 1,BuildingElementOpaque,17.46,90,7.0,2.7,0,0.0,FALSE,FALSE,,"8.000,6.000,0.000|1.000,6.000,0.000","{""u_value"":0.3,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6}"
+Wall (NW),Zone 1,BuildingElementOpaque,2.63,90,1.41,2.7,315,0.0,FALSE,FALSE,,"1.000,6.000,0.000|0.000,5.000,0.000","{""u_value"":0.3,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6}"
+Wall (W),Zone 1,BuildingElementOpaque,13.50,90,5.0,2.7,270,0.0,FALSE,FALSE,,"0.000,5.000,0.000|0.000,0.000,0.000","{""u_value"":0.3,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6}"
+Wall (S) 1,Zone 1,BuildingElementOpaque,20.16,90,8.0,2.7,180,2.7,FALSE,FALSE,,"0.000,0.000,1.000|8.000,0.000,1.000","{""u_value"":0.3,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6}"
+Wall (N) 1,Zone 1,BuildingElementOpaque,17.46,90,7.0,2.7,0,2.7,FALSE,FALSE,,"8.000,6.000,1.000|1.000,6.000,1.000","{""u_value"":0.3,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6}"
+Wall (NW) 1,Zone 1,BuildingElementOpaque,3.82,90,1.41,2.7,315,2.7,FALSE,FALSE,,"1.000,6.000,1.000|0.000,5.000,1.000","{""u_value"":0.3,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6}"
+Wall (W) 1,Zone 1,BuildingElementOpaque,13.50,90,5.0,2.7,270,2.7,FALSE,FALSE,,"0.000,5.000,1.000|0.000,0.000,1.000","{""u_value"":0.3,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6}"
+Front Door,Zone 1,BuildingElementOpaque,2.10,90,1.0,2.1,180,0,FALSE,TRUE,Wall (S),"4.000,0.000,0.000|5.000,0.000,0.000","{""u_value"":1.4,""areal_heat_capacity"":50000,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6,""is_front_door"":true}"
+Flat Roof,Zone 1,BuildingElementOpaque,47.50,0,8.0,6.0,0,5.4,FALSE,FALSE,,"0.000,0.000,2.000|8.000,0.000,2.000|8.000,6.000,2.000|1.000,6.000,2.000|0.000,5.000,2.000","{""u_value"":0.3,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6}"
+
+Window Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json
+Win GF S,Zone 1,BuildingElementTransparent,1.44,90,1.2,1.2,180,0.9,Wall (S),0.25,1.00,1.50,0.8,"1.000,0.000,0.000|2.200,0.000,0.000","{""window_sections"":[{""window_type"":""full opening""}],""g_value"":0.6,""security_risk"":false,""u_value"":1.4}"
+Win GF N,Zone 1,BuildingElementTransparent,1.44,90,1.2,1.2,0,0.9,Wall (N),0.25,1.00,1.50,0.8,"6.000,6.000,0.000|4.800,6.000,0.000","{""window_sections"":[{""window_type"":""full opening""}],""g_value"":0.6,""security_risk"":false,""u_value"":1.4}"
+Win FF S,Zone 1,BuildingElementTransparent,1.44,90,1.2,1.2,180,3.6,Wall (S) 1,0.25,1.00,4.20,0.8,"1.000,0.000,1.000|2.200,0.000,1.000","{""window_sections"":[{""window_type"":""full opening""}],""g_value"":0.6,""security_risk"":false,""u_value"":1.4}"
+Win FF N,Zone 1,BuildingElementTransparent,1.44,90,1.2,1.2,0,3.6,Wall (N) 1,0.25,1.00,4.20,0.8,"6.000,6.000,1.000|4.800,6.000,1.000","{""window_sections"":[{""window_type"":""full opening""}],""g_value"":0.6,""security_risk"":false,""u_value"":1.4}"
+Win NW,Zone 1,BuildingElementTransparent,1.19,90,0.99,1.2,315,0.9,Wall (NW),0.25,1.00,1.50,0.8,"0.850,5.850,0.000|0.150,5.150,0.000","{""window_sections"":[{""window_type"":""full opening""}],""g_value"":0.6,""security_risk"":false,""u_value"":1.4}"
+
+Ground Elements,,,,,,,,,,,,,
+Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,parent_element,coords,extra_json
+Floor,Zone 1,BuildingElementGround,47.50,0,0,27.41,Slab_no_edge_insulation,,0.3,,"0.000,0.000,0.000|8.000,0.000,0.000|8.000,6.000,0.000|1.000,6.000,0.000|0.000,5.000,0.000","{""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""D: Mass equally distributed"",""u_value"":0.2,""thermal_resistance_floor_construction"":4,""psi_wall_floor_junc"":0.16}"
+
+Non-Exposed Elements,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
+Wall (E),Zone 1,BuildingElementPartyWall,16.20,90,6.0,2.7,0.0,,"8.000,0.000,0.000|8.000,6.000,0.000","{""party_wall_cavity_type"":""solid"",""party_wall_lining_type"":""wet_plaster""}"
+Wall (E) 1,Zone 1,BuildingElementPartyWall,16.20,90,6.0,2.7,2.7,,"8.000,0.000,1.000|8.000,6.000,1.000","{""party_wall_cavity_type"":""solid"",""party_wall_lining_type"":""wet_plaster""}"
+Internal Ceiling,Zone 1,BuildingElementAdjacentConditionedSpace,47.50,0,,,,,"0.000,0.000,1.000|8.000,0.000,1.000|8.000,6.000,1.000|1.000,6.000,1.000|0.000,5.000,1.000","{""internal_partition_area_basis"":""single_face""}"

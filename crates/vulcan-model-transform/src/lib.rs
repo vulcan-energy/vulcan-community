@@ -14,6 +14,7 @@ pub mod error {
 pub mod parser {
     pub use vulcan_csv_codec::parser::*;
 }
+mod assembly_u_value;
 mod epc_mappings;
 pub mod epc_products;
 mod fabric_preset;
@@ -21,11 +22,25 @@ pub mod finalization;
 mod ground_u_value;
 mod hemie;
 pub mod preflight_diagnostics;
+mod radiator_types;
 mod schema_validation;
+mod shared_walls;
 mod target_mappings;
+mod template_classes;
+pub mod unsupported;
+pub use assembly_u_value::{
+    assembly_fabric, AssemblyElement, AssemblyFabric, AssemblyFabricDetail,
+};
 pub use builder::add_builtin_energy_supplies;
+pub use fabric_preset::{
+    fabric_preset_check, fabric_preset_element, fabric_preset_element_json, fabric_preset_family,
+    fabric_preset_family_name, fabric_preset_problem, fabric_presets, FabricPresetProblem,
+    BUILT_IN_FABRIC_PRESETS, RENAMED_FABRIC_PRESETS,
+};
 pub use ground_u_value::ground_floor_u_value;
-pub use hemie::{BuildingPartElements, HemieQuadrant, HemieShading};
+pub use hemie::{
+    name_sources as name_hemie_sources, BuildingPartElements, HemieQuadrant, HemieShading,
+};
 pub use target_mappings::map_target_unobstructed_shading;
 
 use serde::{Deserialize, Serialize};
@@ -52,6 +67,26 @@ impl ModelProfile {
         match self {
             Self::Core => false,
             Self::Fhs | Self::Epc => true,
+        }
+    }
+
+    /// A ventilation scenario that removes every fan is refused: FHS Part F needs at least one
+    /// mechanical vent. FHS only (HEM_EPC Integration Plan Q6): the EPC wrapper runs no Part F
+    /// checks, and Core has no wrapper.
+    pub fn refuses_scenario_removing_every_fan(self) -> bool {
+        match self {
+            Self::Core | Self::Epc => false,
+            Self::Fhs => true,
+        }
+    }
+
+    /// A ventilation scenario's MVHR unit must be a HEM Product Database product (it states a
+    /// `product_id`). EPC: the Orchestrator schema takes MVHR only as `MVHRProduct` (full input)
+    /// or `MVHRSystemProduct` (HEMIE Geometry). FHS and Core take a generic unit.
+    pub fn requires_mvhr_product(self) -> bool {
+        match self {
+            Self::Core | Self::Fhs => false,
+            Self::Epc => true,
         }
     }
 
@@ -125,11 +160,11 @@ impl ModelProfile {
     /// never from defaults-template entries. This also repoints a hot-water source's
     /// missing wet heat source reference to the first wet heat source. EPC: every
     /// system needs a HEM Database product, which a template entry cannot carry.
-    /// The model's zones come only from the drawing, never from the defaults template.
+    /// The model's zones come only from the drawing, never from the defaults template's demo zone.
     pub(crate) fn requires_authored_zones(self) -> bool {
         match self {
-            Self::Core | Self::Fhs => false,
-            Self::Epc => true,
+            Self::Core => false,
+            Self::Fhs | Self::Epc => true,
         }
     }
 
@@ -170,7 +205,8 @@ impl ModelProfile {
         }
     }
 
-    /// Every wet heat source states `is_heat_network` (false unless authored).
+    /// Every wet heat source states `is_heat_network`: true for a heat interface unit (it takes its
+    /// heat from the network), and false unless authored otherwise.
     /// EPC differs: only its HIU and DirectFeed definitions declare it, and require it, so it
     /// is authored on those systems and never inserted.
     pub(crate) fn wet_heat_sources_state_is_heat_network(self) -> bool {
@@ -251,6 +287,18 @@ impl ModelProfile {
         }
     }
 
+    /// A heat network supply is the object of the factors the network declares, which the
+    /// converter builds (`build_heat_network_supplies`): the FHS wrapper reads it
+    /// (`create_custom_energy_supply_factors`, future_homes_standard.rs). EPC differs: the
+    /// assessor identifies the network's HEM Database product, which gives its factors. Core
+    /// differs: its `EnergySupply_heat_network` names a model supply.
+    pub(crate) fn takes_heat_network_factors(self) -> bool {
+        match self {
+            Self::Core | Self::Epc => false,
+            Self::Fhs => true,
+        }
+    }
+
     /// Systems reference HEM Database products (`product_id`), resolved from
     /// `TransformRequest::product_data` (`epc_products`). EPC differs: 46 schema definitions require
     /// `product_id`; the Orchestrator substitutes each product record before the wrapper runs.
@@ -262,10 +310,24 @@ impl ModelProfile {
     }
 
     /// Metadata rows the model must state: an absent row is an error, never the template's
-    /// value. EPC differs: DESNZ marks these inputs required.
+    /// value, which is the HEM demo dwelling's (principle 3; `template_classes.json`). FHS asks for
+    /// every design fact its template holds. EPC differs: DESNZ marks more inputs required.
     pub(crate) fn required_metadata_rows(self) -> &'static [&'static str] {
         match self {
-            Self::Core | Self::Fhs => &[],
+            Self::Core => &["AirPermeability_test_result"],
+            Self::Fhs => &[
+                "PartGcompliance",
+                "NumberOfBedrooms",
+                "NumberOfWetRooms",
+                "HeatingControlType",
+                "General_build_type",
+                "General_storeys_in_dwelling",
+                "Ventilation_altitude",
+                "Ventilation_shield_class",
+                "Ventilation_noise_nuisance",
+                "AirPermeability_test_pressure",
+                "AirPermeability_test_result",
+            ],
             Self::Epc => &[
                 "PartGcompliance",
                 "HasElectricitySmartMeter",
@@ -273,6 +335,7 @@ impl ModelProfile {
                 "NumberOfWetRooms",
                 "HeatingControlType",
                 "IsExistingBuilding",
+                "General_storeys_in_dwelling",
                 "ColdWaterSource",
                 "Ventilation_cross_vent_possible",
                 "Ventilation_altitude",
@@ -302,6 +365,7 @@ impl ModelProfile {
     /// required (`required_metadata_rows`).
     // ponytail: the pinned FHS template's OpenField is dead for FHS (this replaces it); drop it
     // from defaults_template.json at the next FHS bundle rebuild, which re-pins the bytes.
+    // method-note: fhs-terrain-class
     pub(crate) fn default_terrain_class(self) -> Option<&'static str> {
         match self {
             Self::Core | Self::Fhs => Some("Suburban"),
@@ -309,13 +373,14 @@ impl ModelProfile {
         }
     }
 
-    /// Required rows an existing building may leave out, DESNZ-defined: with no air test HEMIE
-    /// estimates the leakage and shield class follows the terrain class. An absent row removes
+    /// Required rows an existing building may leave out, DESNZ-defined: HEMIE counts the storeys,
+    /// with no air test it estimates the leakage, and shield class follows the terrain class. An absent row removes
     /// the template's value, so only a stated value reaches HEMIE.
     pub(crate) fn existing_building_optional_rows(self) -> &'static [&'static str] {
         match self {
             Self::Core | Self::Fhs => &[],
             Self::Epc => &[
+                "General_storeys_in_dwelling",
                 "Ventilation_shield_class",
                 "AirPermeability_test_pressure",
                 "AirPermeability_test_result",
@@ -376,16 +441,6 @@ impl ModelProfile {
         }
     }
 
-    /// A model stating `IsExistingBuilding` converts its zone to HEMIE Geometry and its
-    /// ventilation to the HEMIE input Geometry needs. EPC differs: existing-building EPCs use
-    /// HEMIE Geometry, which forces HEMIE InfiltrationVentilation (`hemie.rs`).
-    pub(crate) fn converts_existing_buildings_to_hemie(self) -> bool {
-        match self {
-            Self::Core | Self::Fhs => false,
-            Self::Epc => true,
-        }
-    }
-
     /// The family of fabric presets the profile takes (`FabricPreset` Metadata row). EPC: a
     /// preset for HEM:EPC new build; an existing building takes none (`fabric_preset::read`).
     pub(crate) fn fabric_preset_family(self) -> &'static str {
@@ -403,7 +458,6 @@ pub enum ConversionProfile {
     #[default]
     CurrentRustFhs,
     PythonFhsA9,
-    PythonFhsA8,
     DividedOpeningHalfPartitionV1,
     PhysicalOpeningFullPartitionV1,
     #[serde(rename = "physical_opening_full_partition_party_wall_u_v1")]
@@ -428,6 +482,10 @@ pub(crate) struct InputContract {
     /// run, so a single source the user named otherwise takes that name in the model.
     pub names_main_hot_water_source: bool,
     pub requires_detailed_thermal_bridges: bool,
+    /// The zone's `ThermalBridging` takes a number (the simplified total) as well as bridge rows:
+    /// the a7 FHS schema (`type: ["object","number"]`) and HEM:EPC (`anyOf` number); not a9 (object
+    /// only) or a8 (its wrapper needs rows, `E_A8_THERMAL_BRIDGING`).
+    pub takes_thermal_bridging_total: bool,
     pub uses_exact_empty_shading_sectors: bool,
     /// Pinned Python core meters fan-coil power through the wet system's own `EnergySupply` and
     /// crashes when it is absent.
@@ -436,6 +494,9 @@ pub(crate) struct InputContract {
     pub fan_reads_flat_exhaust_position: bool,
     /// Rust a7's schema rejects Appliances that name neither Fridge nor Fridge-Freezer.
     pub schema_needs_named_cold_appliance: bool,
+    /// The a7 FHS schema requires a radiator circuit's own `thermal_mass` even when every
+    /// radiator states its own; a9 and HEM:EPC require it only for a radiator that states none.
+    pub radiator_circuit_needs_thermal_mass: bool,
     /// What the wrapper reads an areal heat capacity class as, and where it takes a number;
     /// `None` where no pinned wrapper source was checked.
     pub areal_heat_capacity: Option<ArealHeatCapacityInput>,
@@ -495,8 +556,8 @@ impl ArealHeatCapacityInput {
 }
 
 impl ConversionProfile {
-    /// The pinned wrapper's areal heat capacity input. Python a8 has no checked source; its pins
-    /// are retired and run on Rust a9.
+    /// The pinned wrapper's areal heat capacity input; `None` where no pinned wrapper source was
+    /// checked.
     pub fn areal_heat_capacity_input(self) -> Option<ArealHeatCapacityInput> {
         use ArealHeatCapacityNumbers::*;
         let (classes, numbers) = match self {
@@ -507,7 +568,7 @@ impl ConversionProfile {
                 (&FULL_DEPTH_AREAL_HEAT_CAPACITY, Partitions)
             }
             Self::EpcFullInputV1 => (&FULL_DEPTH_AREAL_HEAT_CAPACITY, AllElements),
-            Self::PythonFhsA8 | Self::PhysicalOpeningFullPartitionV1 => return None,
+            Self::PhysicalOpeningFullPartitionV1 => return None,
         };
         Some(ArealHeatCapacityInput { classes, numbers })
     }
@@ -517,7 +578,7 @@ impl ConversionProfile {
     pub(crate) fn input_contract(self) -> InputContract {
         let (physical_openings, whole_u, detailed_bridges) = match self {
             Self::CurrentRustFhs | Self::DividedOpeningHalfPartitionV1 => (false, false, false),
-            Self::PythonFhsA8 | Self::PhysicalOpeningFullPartitionV1 => (true, false, true),
+            Self::PhysicalOpeningFullPartitionV1 => (true, false, true),
             Self::PythonFhsA9 | Self::PhysicalOpeningFullPartitionPartyWallUV1 => {
                 (true, true, false)
             }
@@ -539,10 +600,15 @@ impl ConversionProfile {
                 && !matches!(self, Self::EpcFullInputV1),
             names_main_hot_water_source: matches!(self, Self::EpcFullInputV1),
             requires_detailed_thermal_bridges: detailed_bridges,
+            takes_thermal_bridging_total: matches!(
+                self,
+                Self::CurrentRustFhs | Self::DividedOpeningHalfPartitionV1 | Self::EpcFullInputV1
+            ),
             uses_exact_empty_shading_sectors: physical_openings,
             fan_coil_needs_energy_supply: physical_openings,
             fan_reads_flat_exhaust_position: physical_openings,
             schema_needs_named_cold_appliance: !physical_openings,
+            radiator_circuit_needs_thermal_mass: !physical_openings,
             areal_heat_capacity: self.areal_heat_capacity_input(),
         }
     }
@@ -605,6 +671,10 @@ pub struct ProductCandidate {
     pub radiator_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<String>,
+    /// Why the target cannot run this product, where it cannot (`unsupported`): the picker
+    /// lists it disabled, with this reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<String>,
 }
 
 /// A system that needs a HEM Database product, as the converted model holds it.
@@ -687,16 +757,44 @@ pub struct TransformOutput {
     /// run failure. Never part of the model.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub provenance: std::collections::BTreeMap<String, String>,
+    /// Each element the converter joins into another (a bay's ground floor into the floor it
+    /// extends), as `/Zone/{zone}/BuildingElement/{name}` of the element as drawn, to the same of
+    /// the element it is part of, for the editor to read its values there. Never part of the model.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub joined_elements: std::collections::BTreeMap<String, String>,
+    /// Each opaque element the converter leaves out because its openings cover it (a fully glazed
+    /// conservatory roof slope, a curtain wall), as `/Zone/{zone}/BuildingElement/{name}` of the
+    /// element as drawn: it is all openings, with no opaque fabric; and each bay roof piece over a
+    /// cold loft (`builder::loft_run_on_notice`). Never part of the model.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub omitted_elements: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived_defaults: Vec<DerivedDefault>,
     /// The pinned HEM Database's weather compensation curves, on a target that references products.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weather_curves: Vec<WeatherCurve>,
-    /// HEM:EPC dwelling inputs the pinned Orchestrator accepts but its schema hides, for the host
-    /// to add after validation where the job input lacks them (`hemie::hidden_dwelling_inputs`,
-    /// assumption pending DESNZ).
+    /// HEM:EPC dwelling inputs the pinned Orchestrator accepts but its schema hides, which the
+    /// host adds to the job input after validation (`hemie::hidden_dwelling_inputs`,
+    /// method-note: epc-dwelling-dimensions). Only those the model does not state
+    /// (`unstated_hidden_inputs`), so the host adds them as they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden_inputs: Option<Value>,
+}
+
+impl TransformOutput {
+    /// The job input the app runs: the model with its hidden dwelling inputs added, a section's
+    /// fields merged into the model's section (`withHiddenEpcInputs` in the host does the same).
+    pub fn job_input(&self) -> Value {
+        let mut model = self.model.clone();
+        let hidden = self.hidden_inputs.as_ref().and_then(Value::as_object);
+        for (key, value) in hidden.into_iter().flatten() {
+            match (model.get_mut(key), value) {
+                (Some(Value::Object(own)), Value::Object(fields)) => own.extend(fields.clone()),
+                _ => model[key] = value.clone(),
+            }
+        }
+        model
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -708,6 +806,15 @@ pub struct ValidationError {
     pub schema_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keyword: Option<String>,
+    /// The model setting (a Metadata row) that resolves the error, where one does: a space
+    /// heating's `E_PRODUCT_REQUIRED` names `Product_radiator` or `Product_ufh`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setting: Option<String>,
+    /// The fields of which the model must state exactly one, where the error is about such a
+    /// choice: HEM:EPC's error on an element with neither its U-value nor its thermal
+    /// resistance names both. A converter error never carries a schema `keyword`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -721,6 +828,10 @@ pub enum TransformError {
     // Each message is a full sentence for the user, so it carries no outer frame.
     #[error("{0}")]
     InvalidRequest(String),
+    /// A refusal of the input (a scenario file the model cannot take) in Vulcan's own words, for the person to act on:
+    /// a host shows it as it is (`plain` on the wire). Library or parser text never goes here.
+    #[error("{0}")]
+    Refusal(String),
     #[error("CSV parsing failed: {0}")]
     Csv(String),
     #[error("JSON building failed: {0}")]
@@ -778,11 +889,20 @@ pub fn transform_geometry_csv(
     if request.profile.references_products() {
         epc_mappings::drop_mvhr_vent_type(&mut model);
         hidden_inputs = hemie::hidden_dwelling_inputs(&model, &csv_data, &mut schema_omissions);
+        epc_mappings::derive_primary_pipework(
+            &mut model,
+            &csv_data,
+            hidden_inputs
+                .as_ref()
+                .and_then(|inputs| inputs["building_width"].as_f64()),
+            &mut schema_omissions,
+        );
     }
     let schema: Value = serde_json::from_str(&request.schema_json)
         .map_err(|error| TransformError::Schema(error.to_string()))?;
-    let finalized =
-        finalization::finalize_model(&model, &schema).map_err(TransformError::Schema)?;
+    let mut errors = builder.take_non_fatal_errors();
+    let finalized = finalize_explained(&model, &schema, request.profile, &errors)
+        .map_err(TransformError::Schema)?;
     schema_omissions.extend(finalized.omissions);
     for notice in &mut schema_omissions {
         name_authored_element_omission(
@@ -795,33 +915,10 @@ pub fn transform_geometry_csv(
         notice.message = without_float_noise(&notice.message);
     }
     let model = finalized.model;
-    let mut errors = builder.take_non_fatal_errors();
     let validation_model = clone_for_hem_validation(&model);
     let mut schema_errors = finalized.validation.errors;
     builder.name_csv_rows(&mut schema_errors);
-    // An EPC mapping error (`E_EPC_*`) explains a value it left out on purpose; the schema's
-    // "required" error for the same field, or the `anyOf` failure around it, would only repeat it. Other converter errors keep
-    // their schema errors, so FHS and Core validation is unchanged.
-    schema_errors.retain(|schema_error| {
-        if is_unused_full_input(&model, request.profile, &schema_error.path) {
-            return false;
-        }
-        let missing = (schema_error.keyword.as_deref() == Some("required"))
-            .then(|| schema_error.message.split('"').nth(1))
-            .flatten()
-            .map(|field| json_pointer_child(&schema_error.path, field));
-        // An `anyOf` over an optional section fails as a whole; an EPC error inside it already
-        // names the field.
-        let inside = |path: &str| {
-            schema_error.keyword.as_deref() == Some("anyOf")
-                && path.starts_with(&format!("{}/", schema_error.path))
-        };
-        // An unpicked product (`E_PRODUCT_REQUIRED`) is left out on purpose too.
-        !errors.iter().any(|error| {
-            (error.code.starts_with("E_EPC_") || error.code == "E_PRODUCT_REQUIRED")
-                && (Some(&error.path) == missing.as_ref() || inside(&error.path))
-        })
-    });
+    hemie::name_sources(&builder.provenance(), &mut schema_errors);
     errors.extend(schema_errors);
     errors.extend(validate_target_input(
         &model,
@@ -848,7 +945,7 @@ pub fn transform_geometry_csv(
         );
     }
 
-    Ok(TransformOutput {
+    let mut output = TransformOutput {
         model,
         validation,
         schema_omissions,
@@ -858,10 +955,42 @@ pub fn transform_geometry_csv(
         hemie_shading: builder.take_hemie_shading(),
         building_parts: builder.take_building_parts(),
         provenance,
+        joined_elements: builder.take_joined_elements(),
+        omitted_elements: builder.take_omitted_elements(),
         derived_defaults: builder.take_derived_defaults(),
         weather_curves: builder.weather_curves(),
         hidden_inputs,
-    })
+    };
+    output.hidden_inputs = unstated_hidden_inputs(&output.model, output.hidden_inputs.take());
+    Ok(output)
+}
+
+/// Drops each hidden input the model states (inside an object such as General, field by field),
+/// so a value the model or DESNZ supplies wins. Run again after anything that changes the model,
+/// such as a scenario's snippets.
+pub fn unstated_hidden_inputs(model: &Value, hidden: Option<Value>) -> Option<Value> {
+    let Some(Value::Object(hidden)) = hidden else {
+        return None;
+    };
+    let mut kept = serde_json::Map::new();
+    for (key, value) in hidden {
+        match (model.get(&key), value) {
+            (None, value) => {
+                kept.insert(key, value);
+            }
+            (Some(Value::Object(own)), Value::Object(fields)) => {
+                let fields: serde_json::Map<_, _> = fields
+                    .into_iter()
+                    .filter(|(field, _)| !own.contains_key(field))
+                    .collect();
+                if !fields.is_empty() {
+                    kept.insert(key, Value::Object(fields));
+                }
+            }
+            _ => {}
+        }
+    }
+    (!kept.is_empty()).then_some(Value::Object(kept))
 }
 
 /// The editor's floor type labels (`GROUND_FLOOR_TYPE_LABELS` in geometry-editor `groundFloor.ts`).
@@ -926,21 +1055,20 @@ fn name_authored_element_omission(
         .skip(1)
         .map(|s| s.replace("~1", "/").replace("~0", "~"))
         .collect();
+    if notice.code != "TARGET_FIELD_OMITTED" {
+        return;
+    }
+    if segments.first().map(String::as_str) != Some("Zone") {
+        name_authored_system_omission(notice, csv, &segments);
+        return;
+    }
     let [root, zone, building_element, element, field] = segments.as_slice() else {
         return;
     };
-    if notice.code != "TARGET_FIELD_OMITTED"
-        || root != "Zone"
-        || building_element != "BuildingElement"
-    {
+    if root != "Zone" || building_element != "BuildingElement" {
         return;
     }
-    let cell = |row: &BTreeMap<String, Value>, key: &str| {
-        row.get(key)
-            .filter(|v| !v.is_null() && *v != "")
-            .or_else(|| row.get("extra_json")?.get(key))
-            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
-    };
+    let cell = stated_cell;
     let Some(row) = [
         "Exposed Elements",
         "Window Elements",
@@ -980,6 +1108,148 @@ fn name_authored_element_omission(
     notice.message = format!("Element '{element}': {message}");
 }
 
+fn row_name(row: &BTreeMap<String, Value>) -> Option<&str> {
+    row.get("Name").and_then(Value::as_str)
+}
+
+/// The value a row states for `key`: a filled cell, else its `extra_json` key.
+fn stated_cell(row: &BTreeMap<String, Value>, key: &str) -> Option<String> {
+    row.get(key)
+        .filter(|v| !v.is_null() && *v != "")
+        .or_else(|| row.get("extra_json")?.get(key))
+        .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+}
+
+/// A projection omission of a value a Systems row or an On-Site Generation row states becomes a
+/// target warning on that system or PV array. The builder strips editor-only keys from these
+/// rows, so any stated key the target drops is one this HEM version does not use. A value the
+/// converter adds itself (a template field, a drawn pipe's `floor_id`) is not stated by the row
+/// and stays a plain omission.
+fn name_authored_system_omission(
+    notice: &mut finalization::SchemaOmission,
+    csv: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+    segments: &[String],
+) {
+    let Some(field) = segments.last() else {
+        return;
+    };
+    if is_wrapper_set_cylinder_temperature(segments) {
+        notice.code = target_mappings::TARGET_METHOD_FIELD_OMITTED.into();
+        return;
+    }
+    let subject = match segments {
+        // `merge_onsite_generation`: the row's `extra_json` keys (its columns are the drawing's),
+        // under its Name, or under "Default PV" for a row named after the template entry.
+        [root, entry, field] if root == "OnSiteGeneration" => csv
+            .get("On-Site Generation")
+            .into_iter()
+            .flatten()
+            .find(|row| {
+                row_name(row).is_some_and(|name| {
+                    name == entry || (entry == "Default PV" && name == "OnSiteGeneration")
+                }) && row
+                    .get("extra_json")
+                    .and_then(|extra| extra.get(field.as_str()))
+                    .is_some()
+            })
+            .and_then(row_name)
+            .map(|name| format!("PV array '{name}'")),
+        _ => csv
+            .get("Systems")
+            .into_iter()
+            .flatten()
+            .find(|row| systems_row_states(row, &notice.path, segments))
+            .and_then(row_name)
+            .map(|name| format!("System '{name}'")),
+    };
+    let Some(subject) = subject else {
+        return;
+    };
+    notice.code = target_mappings::TARGET_INPUT_WARNING.into();
+    notice.message = format!(
+        "{subject}: this HEM version does not use {}, so the run leaves it out. Remove it in Advanced Fields.",
+        field.replace('_', " ")
+    );
+}
+
+/// A hot water cylinder's `init_temp`, which only a target whose schema has no cylinder `init_temp`
+/// drops (HEM:FHS a9, HEM:EPC; the core profile and a7 take it, so it reaches their engines): their
+/// wrappers set every cylinder's starting temperature themselves (hem_fhs_upstream
+/// future_homes_standard.rs `HW_SETPOINT_MAX`), so the dropped value is a method convention, not a
+/// choice. The one owner of that rule: the omission takes `TARGET_METHOD_FIELD_OMITTED`, which the
+/// editor and the batch run note (targetPreparation.ts `authoredOmissionWarning`) do not name.
+fn is_wrapper_set_cylinder_temperature(segments: &[String]) -> bool {
+    matches!(segments, [root, _, field] if root == "HotWaterSource" && field == "init_temp")
+}
+
+/// Whether a Systems row's `extra_json` states the model value at `path`, routed as
+/// `merge_systems` routes the row. A wrapped cell (`{"HeatSourceWet": {"hp": {...}}}`) holds the
+/// model's own path under the sections its route builds; a flat cell holds one entry's fields,
+/// built under the row's Name (a battery: under its energy supply).
+fn systems_row_states(row: &BTreeMap<String, Value>, path: &str, segments: &[String]) -> bool {
+    let (Some(cell), Some(name)) = (
+        row.get("extra_json").filter(|cell| cell.is_object()),
+        row.get("Name").and_then(Value::as_str),
+    ) else {
+        return false;
+    };
+    let route = ["Type", "system_type", "subcategory"]
+        .into_iter()
+        .find_map(|key| row.get(key)?.as_str());
+    let subcategory = row.get("subcategory").and_then(Value::as_str);
+    // The sections a wrapped cell builds, and the entry a flat cell builds.
+    let (sections, flat): (Vec<&str>, Option<Vec<&str>>) = match (route, subcategory) {
+        (Some("ElectricBattery"), _) => (
+            vec![],
+            Some(vec![
+                "EnergySupply",
+                builder::battery_energy_supply(Some(cell)),
+                "ElectricBattery",
+            ]),
+        ),
+        (Some("SpaceHeatSystem"), _) => {
+            (vec!["SpaceHeatSystem"], Some(vec!["SpaceHeatSystem", name]))
+        }
+        (Some("WetDistribution"), _) => (vec![], Some(vec!["SpaceHeatSystem", name])),
+        (Some("System"), Some("HeatSourceWet")) => (
+            vec!["HeatSourceWet", "HotWaterSource"],
+            Some(vec!["HeatSourceWet", name]),
+        ),
+        (Some("System"), Some(section @ ("HotWaterSource" | "SpaceCoolSystem"))) => {
+            (vec![section], Some(vec![section, name]))
+        }
+        (
+            Some("System"),
+            Some(
+                section @ ("InfiltrationVentilation"
+                | "HotWaterDemand"
+                | "SpaceHeatSystem"
+                | "WWHRS"
+                | "HeatSourceWarmAir"
+                | "ZoneUnconditioned"),
+            ),
+        ) => (vec![section], None),
+        _ => return false,
+    };
+    if sections
+        .first()
+        .is_some_and(|section| cell[*section].is_object())
+    {
+        return sections.contains(&segments[0].as_str()) && cell.pointer(path).is_some();
+    }
+    let Some(entry) = flat else {
+        return false;
+    };
+    let rest: Vec<&str> = segments
+        .iter()
+        .skip(entry.len())
+        .map(String::as_str)
+        .collect();
+    !rest.is_empty()
+        && segments.iter().zip(&entry).all(|(a, b)| a == b)
+        && cell.pointer(&json_pointer(&rest)).is_some()
+}
+
 /// A note's numbers as a person reads them: a sum of drawn areas prints as 226.51, not
 /// 226.51000000000005. Only a number with more than six decimals changes (to six, without
 /// trailing zeros); no note states one on purpose.
@@ -997,8 +1267,8 @@ fn without_float_noise(text: &str) -> String {
             .map(|f| f.find(|c: char| !c.is_ascii_digit()).unwrap_or(f.len()))
             .unwrap_or(0);
         let token = &rest[..int + if frac > 0 { frac + 1 } else { 0 }];
-        match token.parse::<f64>() {
-            Ok(value) if frac > 6 => {
+        match builder::parse_finite(token) {
+            Some(value) if frac > 6 => {
                 let fixed = format!("{value:.6}");
                 out.push_str(fixed.trim_end_matches('0').trim_end_matches('.'));
             }
@@ -1034,7 +1304,7 @@ pub fn validate_target_input(
             code: "E_FHS_HOT_WATER_SOURCE".into(),
             path: "/HotWaterSource/hw cylinder".into(),
             message: "This HEM version reads only the main hot water source, and this model has none. Add a hot water system in Systems. Vulcan does not rename a hot water source given in other model data.".into(),
-            schema_path: None, keyword: None,
+            schema_path: None, keyword: None, setting: None, alternatives: Vec::new(),
         });
     }
     if contract.names_main_hot_water_source {
@@ -1051,7 +1321,7 @@ pub fn validate_target_input(
                     code: "E_EPC_HOT_WATER_SOURCES".into(),
                     path: json_pointer(&["HotWaterSource", name]),
                     message: format!("HEM:EPC takes one hot water system, and this model has {}: {names}. Keep one and remove the others.", sources.len()),
-                    schema_path: None, keyword: None,
+                    schema_path: None, keyword: None, setting: None, alternatives: Vec::new(),
                 });
             }
         }
@@ -1067,8 +1337,41 @@ pub fn validate_target_input(
             code: "E_SKY_SUM".into(),
             path: "/ExternalConditions/shading_segments".into(),
             message: "The context shading segments add up to more than the whole sky for a flat roof or roof window, so the calculation fails. Move one Context Shading angle by 1 degree.".into(),
-            schema_path: None, keyword: None,
+            schema_path: None, keyword: None, setting: None, alternatives: Vec::new(),
         });
+    }
+    // A zone with an empty `ThermalBridging` gets no junction heat loss, and no wrapper says so:
+    // both FHS schemas take `{}` (no `minProperties`), and nothing in the EPC wrapper 0.13.2
+    // (`models/zone.py`) fills an empty map. Wrapper input only (a Core model states no wrapper
+    // version). An EPC existing building's HEMIE zone takes its age-band y-value instead. A bridge
+    // with a ψ or length of 0 counts as stated: an assessed ψ of 0 is possible.
+    let hemie_zone =
+        profile == ConversionProfile::EpcFullInputV1 && model["IsExistingBuilding"] == true;
+    if version.wrapper_version.is_some() && !hemie_zone {
+        let fix = if contract.takes_thermal_bridging_total {
+            "Click Add thermal bridges on the plan to add them, or tick Simplified thermal bridging on the zone for early design."
+        } else {
+            "Click Add thermal bridges on the plan to add them."
+        };
+        for (name, zone) in model
+            .get("Zone")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if zone
+                .get("ThermalBridging")
+                .and_then(Value::as_object)
+                .is_some_and(serde_json::Map::is_empty)
+            {
+                errors.push(ValidationError {
+                    code: "E_ZONE_THERMAL_BRIDGING".into(),
+                    path: json_pointer(&["Zone", name, "ThermalBridging"]),
+                    message: format!("Zone '{name}' has no thermal bridges, so the calculation adds no heat loss at the junctions. {fix}"),
+                    schema_path: None, keyword: None, setting: None, alternatives: Vec::new(),
+                });
+            }
+        }
     }
     if contract.requires_detailed_thermal_bridges {
         if let Some(zones) = model.get("Zone").and_then(Value::as_object) {
@@ -1078,7 +1381,7 @@ pub fn validate_target_input(
                         code: "E_A8_THERMAL_BRIDGING".into(),
                         path: json_pointer(&["Zone", name, "ThermalBridging"]),
                         message: format!("{hem} requires detailed thermal-bridge records during wrapper preprocessing, even though its schema accepts a single total. Supply the actual bridge records; a total cannot be expanded without evidence."),
-                        schema_path: None, keyword: None,
+                        schema_path: None, keyword: None, setting: None, alternatives: Vec::new(),
                     });
                 }
             }
@@ -1087,12 +1390,187 @@ pub fn validate_target_input(
     errors
 }
 
+/// The one owner of which form a model's sections take (DESNZ-defined): on HEM:EPC an existing
+/// building (`existing_building`, its `IsExistingBuilding` fact) gives Geometry, Shading and
+/// InfiltrationVentilation in their HEMIE form, HEMIE Geometry forcing HEMIE
+/// InfiltrationVentilation (`hemie.rs`), and each system in its HEMIE form where the schema has
+/// one (`hemie_systems.rs`). Every other model takes the full forms.
+pub(crate) fn takes_hemie_form(profile: ModelProfile, existing_building: bool) -> bool {
+    match profile {
+        ModelProfile::Core | ModelProfile::Fhs => false,
+        ModelProfile::Epc => existing_building,
+    }
+}
+
+/// The converter error's place in the model: a required Metadata row is about the model input it
+/// sets (`builder::metadata_row_pointer`).
+fn explained_at(error: &ValidationError) -> String {
+    match error.path.strip_prefix("/Metadata/") {
+        Some(row) if error.code == "E_EPC_REQUIRED_INPUT" => builder::metadata_row_pointer(row),
+        _ => error.path.clone(),
+    }
+}
+
+/// The model checked against its target schema, with the schema errors a converter error already
+/// names left out: one message per fault. A converter error at or inside a value keeps the
+/// schema's set of forms there as one error, which it stands for, rather than the field errors
+/// of one form. Every caller that finalizes a converted model (the conversion, a scenario's
+/// merge) goes through it.
+pub fn finalize_explained(
+    candidate: &Value,
+    schema: &Value,
+    profile: ModelProfile,
+    converter: &[ValidationError],
+) -> Result<finalization::FinalizedModel, String> {
+    let explaining: Vec<String> = converter
+        .iter()
+        .filter(|error| explains_schema_errors(&error.code))
+        .map(explained_at)
+        .collect();
+    let explained = |path: &str| {
+        explaining
+            .iter()
+            .any(|at| at == path || at.starts_with(&format!("{path}/")))
+    };
+    let mut finalized = finalization::finalize_model_explained(candidate, schema, &explained)?;
+    let model = &finalized.model;
+    finalized
+        .validation
+        .errors
+        .retain(|schema_error| !repeats_converter_error(schema_error, converter, model, profile));
+    finalized.validation.is_valid = finalized.validation.errors.is_empty();
+    Ok(finalized)
+}
+
+// An EPC mapping error (`E_EPC_*`) explains a value it left out on purpose; the schema's
+// "required" error for the same field, or the `anyOf` failure around it, would only repeat it. Other converter errors keep
+// their schema errors, so FHS and Core validation is unchanged.
+fn repeats_converter_error(
+    schema_error: &ValidationError,
+    converter: &[ValidationError],
+    model: &Value,
+    profile: ModelProfile,
+) -> bool {
+    if is_unused_full_input(model, profile, &schema_error.path) {
+        return true;
+    }
+    let missing = (schema_error.keyword.as_deref() == Some("required"))
+        .then(|| schema_error.message.split('"').nth(1))
+        .flatten()
+        .map(|field| json_pointer_child(&schema_error.path, field));
+    // A value matching none of its forms fails as a whole; an EPC error on it or inside it
+    // already names the field.
+    let alternatives = matches!(schema_error.keyword.as_deref(), Some("anyOf" | "oneOf"));
+    let inside = |error: &ValidationError| {
+        let path = explained_at(error);
+        alternatives
+            && (path == schema_error.path || path.starts_with(&format!("{}/", schema_error.path)))
+    };
+    // An unpicked product leaves its object's `product_id` out on purpose; its message may sit
+    // on the field to choose first (a boiler's energy supply).
+    let unpicked_product = |error: &ValidationError| {
+        error.code == "E_PRODUCT_REQUIRED"
+            && (error.path == schema_error.path
+                || error.path.starts_with(&format!("{}/", schema_error.path)))
+            && missing.as_deref()
+                == Some(json_pointer_child(&schema_error.path, "product_id").as_str())
+    };
+    // A converter error that names the fault (`explains_schema_errors`).
+    converter.iter().any(|error| {
+        explains_schema_errors(&error.code)
+            && (Some(explained_at(error)) == missing
+                // A missing object (General) whose field the converter names.
+                || missing.as_ref().is_some_and(|object| explained_at(error).starts_with(&format!("{object}/")))
+                || inside(error)
+                || unpicked_product(error))
+            // A fan with no exhaust position is named once, on the fan: the schema's missing
+            // position field, or the fan matching none of its forms, repeats it. Its other
+            // faults (an SFP below 0) still show.
+            || (error.code == "E_FAN_EXHAUST_POSITION"
+                && schema_error.path == error.path
+                && (alternatives
+                    || missing.as_deref().is_some_and(|field| {
+                        ["orientation360", "pitch", "mid_height_air_flow_path"]
+                            .iter()
+                            .any(|key| field == json_pointer_child(&error.path, key))
+                    })))
+            // A fan coil's test table HEM cannot read is named once, on its table.
+            || (error.code == "E062"
+                && (Some(&error.path) == missing.as_ref()
+                    || schema_error.path == error.path
+                    || schema_error.path.starts_with(&format!("{}/", error.path))))
+            // A blank heat network factor is named once, at its field: the schema's errors on
+            // the supply (`EnergySupply_heat_network`, or `EnergySupply`) only repeat it.
+            || (error.code == crate::builder::HEAT_NETWORK_FACTOR
+                && error.path.rsplit_once("/factor/").is_some_and(|(supply, _)| {
+                    missing.as_ref().is_some_and(|field| field == supply)
+                        || schema_error.path == supply
+                        || schema_error.path.starts_with(&format!("{supply}/"))
+                }))
+            // A ground floor with neither its U-value nor its construction resistance is named
+            // once, at its U-value (`name_missing_fabric`): a schema that requires the resistance
+            // repeats it.
+            || (error.code == "E_EPC_REQUIRED_INPUT"
+                && error.path.strip_suffix("/u_value").is_some_and(|element| {
+                    missing.as_deref()
+                        == Some(json_pointer_child(element, "thermal_resistance_floor_construction").as_str())
+                }))
+            // A drawn primary pipe's or MVHR duct's size and insulation are named once, on its
+            // row (`builder.rs` `insulation_facts`, `duct_facts`): the schema's "required" error for
+            // the same field on a pipe or duct repeats it. An unknown thickness also stands for the
+            // conductivity and the reflective surface, which follow from it.
+            || (error.code == "E_EPC_REQUIRED_INPUT"
+                && service_line_rows(&schema_error.path).is_some_and(|rows| error.path.starts_with(rows))
+                && missing.as_deref().and_then(|m| m.rsplit('/').next()).is_some_and(|field| {
+                    let asked = error.path.rsplit('/').next().unwrap_or_default();
+                    field == asked
+                        || (asked == "insulation_thickness_mm"
+                            && ["insulation_thermal_conductivity", "surface_reflectivity", "reflective"].contains(&field))
+                }))
+            // A zone without a floor area is named once, with its fix.
+            || (error.code == "E_ZONE_FLOOR_AREA"
+                && (Some(&error.path) == missing.as_ref()
+                    || (error.path == schema_error.path
+                        && schema_error.keyword.as_deref() == Some("exclusiveMinimum"))))
+    })
+}
+
+/// The CSV section whose rows ask for a model pipe's or duct's size and insulation, when `path` is
+/// one primary pipe (`/HotWaterSource/<cylinder>/primary_pipework/<i>`) or one MVHR duct
+/// (`/InfiltrationVentilation/MechanicalVentilation/<unit>/ductwork/<i>`).
+fn service_line_rows(path: &str) -> Option<&'static str> {
+    let is_index = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let parts: Vec<&str> = path.split('/').skip(1).collect();
+    match parts.as_slice() {
+        ["HotWaterSource", _, "primary_pipework", i] if is_index(i) => Some("/Water Pipework/"),
+        ["InfiltrationVentilation", "MechanicalVentilation", _, "ductwork", i] if is_index(i) => {
+            Some("/Ventilation Systems/")
+        }
+        _ => None,
+    }
+}
+
+/// Converter errors that say why the schema check fails at or inside their path, so the schema's
+/// own error there would only repeat them: an EPC mapping error (`E_EPC_*`), an unpicked
+/// product, a blank outlet input, a fan's terminal or field (E040), the heat source wet emitters
+/// lack (E044) and an unusable cell (E055).
+fn explains_schema_errors(code: &str) -> bool {
+    code.starts_with("E_EPC_")
+        || [
+            "E_PRODUCT_REQUIRED",
+            "E_HOT_WATER_OUTLET_INPUT",
+            "E040",
+            "E044",
+            "E055",
+        ]
+        .contains(&code)
+}
+
 /// A failed existing-building conversion leaves the full-input zone and ventilation in place;
 /// their schema errors are about inputs that are not used, so the conversion errors stand
 /// alone. A converted zone keeps its schema errors.
 fn is_unused_full_input(model: &Value, profile: ModelProfile, path: &str) -> bool {
-    profile.converts_existing_buildings_to_hemie()
-        && model["IsExistingBuilding"] == true
+    takes_hemie_form(profile, model["IsExistingBuilding"] == true)
         && model["Zone"]["model_type"] != "hemie"
         && ["/Zone", "/InfiltrationVentilation"]
             .iter()
@@ -1103,6 +1581,18 @@ fn is_unused_full_input(model: &Value, profile: ModelProfile, path: &str) -> boo
 mod unused_full_input_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_hidden_input_the_model_states_is_not_given() {
+        let hidden = json!({"building_length": 9.2, "building_width": 6.1, "General": {"storeys_in_dwelling": 2}});
+        let model = json!({"building_length": 12, "General": {"build_type": "flat"}});
+        assert_eq!(
+            unstated_hidden_inputs(&model, Some(hidden.clone())),
+            Some(json!({"building_width": 6.1, "General": {"storeys_in_dwelling": 2}}))
+        );
+        let stated = json!({"building_length": 12, "building_width": 5, "General": {"storeys_in_dwelling": 1}});
+        assert_eq!(unstated_hidden_inputs(&stated, Some(hidden)), None);
+    }
 
     #[test]
     fn a_note_prints_numbers_without_float_noise() {
@@ -1136,6 +1626,14 @@ mod unused_full_input_tests {
         assert!(!is_unused_full_input(&unconverted, epc, "/ZoneX"));
         assert!(!is_unused_full_input(&converted, epc, "/Zone/storeys"));
         assert!(!is_unused_full_input(&new_build, epc, "/Zone/Zone 1/area"));
+        // `takes_hemie_form`: only HEM:EPC converts an existing building.
+        for profile in [ModelProfile::Core, ModelProfile::Fhs] {
+            assert!(!is_unused_full_input(
+                &unconverted,
+                profile,
+                "/Zone/Zone 1/area"
+            ));
+        }
     }
 }
 
@@ -1170,7 +1668,6 @@ fn validate_request(request: &TransformRequest) -> Result<(), TransformError> {
         ));
     }
     let required_python_version = match request.conversion_profile {
-        ConversionProfile::PythonFhsA8 => Some("1.0.0a8"),
         ConversionProfile::PythonFhsA9 => Some("1.0.0a9"),
         ConversionProfile::CurrentRustFhs
         | ConversionProfile::DividedOpeningHalfPartitionV1

@@ -5,7 +5,7 @@ import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 
 import { checkExitCode, checkGeometryCsv, printCheckSummary, type FailOn } from './check';
-import { convertCsv, printValidationErrors } from './convert';
+import { cliModelProfile, convertCsv, printValidationErrors } from './convert';
 import { preflightModel, preflightPassed } from './preflight';
 import { sizeModel, sizingExitCode, sizingText } from './sizing';
 import {
@@ -21,7 +21,7 @@ import { loadModelWasm, modelWasmAvailable } from './wasm';
 const HELP = `Usage: vulcan-community <command> [options]
 
 Commands:
-  check <csv> [--summary|--json] [--fail-on=none|critical|warning]
+  check <csv> [--profile <p>] [--summary|--json] [--fail-on=none|critical|warning]
       Validate a geometry CSV. Exits 1 when issues reach --fail-on (default critical).
   thermal-bridges <csv> [--summary|--json|--csv-section]
       Propose automatic thermal bridges for a geometry CSV.
@@ -36,10 +36,9 @@ Commands:
       With --profile epc, convert the CSV and check it against the HEM:EPC schema.
       Exits 1 on any issue.
   sizing <model.json> --design-heat-loss <file> [--json]
-      Size the heat sources and space heating systems of a preprocessed HEM core model
-      against its static design heat loss ({ coldestHourC, setpointC, weatherName, zones }). The Vulcan
-      repository's scripts/hem-targets/design-heat-loss.mjs writes both files from a Rust
-      HEM:FHS target. A "Too small" verdict is a result: exit 0. Exits 3 when
+      Size the heat sources and space heating of a preprocessed HEM core model
+      against its static design heat loss ({ coldestHourC, setpointC, weatherName, zones }). A Rust
+      HEM:FHS target gives both files. A "Too small" verdict is a result: exit 0. Exits 3 when
       --design-heat-loss is not given, or its file is missing, cannot be read as JSON, or
       lacks coldestHourC, setpointC, weatherName or a zones object. Exits 1 when a zone is
       not an object or has a missing or non-finite number, and on any other failure.
@@ -67,7 +66,7 @@ function singleCsv(positionals: string[], usage: string): string {
 }
 
 function runCheck(args: string[]): number {
-  const usage = 'vulcan-community check <csv> [--summary|--json] [--fail-on=none|critical|warning]';
+  const usage = 'vulcan-community check <csv> [--profile <p>] [--summary|--json] [--fail-on=none|critical|warning]';
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -75,11 +74,13 @@ function runCheck(args: string[]): number {
       json: { type: 'boolean' },
       summary: { type: 'boolean' },
       'fail-on': { type: 'string', default: 'critical' },
+      profile: { type: 'string' },
     },
   });
+  const profile = cliModelProfile(values.profile);
   const failOn = values['fail-on'] as FailOn;
   if (!FAIL_ON.includes(failOn)) throw new Error(`Unknown --fail-on value: ${failOn}`);
-  const result = checkGeometryCsv(singleCsv(positionals, usage));
+  const result = checkGeometryCsv(singleCsv(positionals, usage), profile);
   if (values.json) console.log(JSON.stringify(result, null, 2));
   else printCheckSummary(result);
   return checkExitCode(result, failOn);
@@ -139,6 +140,7 @@ async function runConvert(args: string[]): Promise<number> {
   if (values.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {
+    if (result.notice) console.error(result.notice);
     if (result.ok && values.output === undefined) console.log(JSON.stringify(result.json, null, 2));
     if (!result.ok) console.error(`Conversion failed: ${result.error}`);
     else if (!result.validation.is_valid) console.error('Schema validation failed:');
@@ -156,6 +158,7 @@ async function runPreflight(args: string[]): Promise<number> {
     console.log(JSON.stringify(result, null, 2));
     return passed ? 0 : 1;
   }
+  if (result.notice) console.error(result.notice);
   if (result.conversionError !== undefined) console.error(`Conversion failed: ${result.conversionError}`);
   if (result.validation?.is_valid === false) console.error('Schema validation failed:');
   printValidationErrors(result.validation);

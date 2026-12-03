@@ -74,6 +74,7 @@
 
 import type { ReactNode } from 'react';
 import { isInternalFloorElement } from '../../lib/zoneDerivation';
+import { hostFacing } from '../../lib/parentOrientation';
 import { ParentSourceNote, Readout } from '../FieldSource';
 import { StandardDropdown } from '../StandardDropdown';
 import { StandardInput } from '../StandardInput';
@@ -81,6 +82,7 @@ import {
   ADJACENT_SURFACE_PITCH_OPTIONS,
   EXPOSED_SURFACE_PITCH_OPTIONS,
   SURFACE_PITCH_PLACEHOLDER,
+  formatConditionalDecimals,
   horizontalPolygonSurfaceSelectValue,
   type NumericDraftInputBinding,
 } from './formPrimitives';
@@ -131,6 +133,7 @@ export function renderWallPitchField(
   } = ctx;
   // A hosted opaque element takes its host's pitch: HEM does not let it differ, so it reads as text.
   const inherited = opts.disabledWhenParented && !!parentElement;
+  const inheritedPitch = selectedElement ? hostFacing(selectedElement, elementsById, ctx.getGlobalOrientationOffset()).pitch : pitch;
 
   return (
     <>
@@ -173,7 +176,7 @@ export function renderWallPitchField(
             disabled={opts.disabledWhenParented ? !!parentElement : undefined}
           />
         ) : inherited ? (
-          <Readout value={pitchDraftInput.inputValue} unit={fieldUnit('pitch')} label="Pitch" />
+          <Readout value={inheritedPitch === undefined ? '' : formatConditionalDecimals(inheritedPitch)} unit={fieldUnit('pitch')} label="Pitch" />
         ) : (
           <StandardInput
             type="text"
@@ -186,15 +189,10 @@ export function renderWallPitchField(
             size="md"
           />
         )}
-        {selectedShape !== 'polygon' && (
+        {/* Only where the number does not say it: 0 and 180 face up and down. */}
+        {selectedShape !== 'polygon' && (pitch === 0 || pitch === 180) && (
           <div className="field-source-note">
-            {pitch === 0
-              ? 'Facing up (horizontal)'
-              : pitch === 90
-                ? 'Vertical'
-                : pitch === 180
-                  ? 'Facing down (horizontal)'
-                  : 'Angled surface'}
+            {pitch === 0 ? 'Facing up' : 'Facing down'}
           </div>
         )}
       </div>

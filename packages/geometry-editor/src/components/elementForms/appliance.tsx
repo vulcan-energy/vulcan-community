@@ -19,6 +19,7 @@ import { useGeometryStore } from '../../stores/geometryStore';
 import { StandardDropdown } from '../StandardDropdown';
 import { readExtraJsonRecord } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
+import { valueLabel } from '../../lib/fieldPresentation';
 
 type ApplianceElement = Extract<Element, { type: 'Appliance' }>;
 
@@ -73,7 +74,7 @@ export const applianceFormModule: ElementFormModule<ApplianceFormState> = {
     const supplyLabel = state.requiresEnergySupply(applianceKey) ? renderFieldLabel('Energy supply:', elementType, 'EnergySupply') : null;
     return (
       <>
-        {renderFieldLabel('Appliance Key:', elementType)}
+        {renderFieldLabel('Appliance:', elementType, 'appliancekey')}
         <div className="element-input" ref={registerBaseFieldRefs(['applianceKey', 'appliancekey', 'appliance_key'])}>
           <StandardDropdown
             value={applianceKey}
@@ -83,10 +84,10 @@ export const applianceFormModule: ElementFormModule<ApplianceFormState> = {
               commitExistingElementDraft({ appliancekey: nextValue || undefined });
             }}
             options={[
-              { value: '', label: 'Select appliance' },
+              { value: '', label: 'Choose' },
               ...(applianceKey && !applianceKeyOptions.includes(applianceKey)
-                ? [{ value: applianceKey, label: `${applianceKey} (unavailable in this version)`, disabled: true }] : []),
-              ...applianceKeyOptions.map(key => ({ value: key, label: key.replace(/_/g, ' ') })),
+                ? [{ value: applianceKey, label: `${valueLabel(applianceKey)} (unavailable in this version)`, disabled: true }] : []),
+              ...applianceKeyOptions.map(key => ({ value: key, label: valueLabel(key) })),
             ]}
             variant="ghost"
             size="md"
@@ -109,7 +110,7 @@ export const applianceFormModule: ElementFormModule<ApplianceFormState> = {
                   ...(energySupply && !energySupplyNames.includes(energySupply) ? [{ value: energySupply, label: energySupplyLabel(energySupply) }] : []),
                   ...energySupplyNames.map((name) => ({ value: name, label: energySupplyLabel(name) })),
                 ]}
-                placeholder="Select energy supply"
+                placeholder="Choose"
                 variant="ghost"
                 size="md"
               />

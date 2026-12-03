@@ -139,6 +139,8 @@ export const SpaceLabellerPanel: React.FC<SpaceLabellerPanelProps> = ({
     return byId;
   }, [labels]);
 
+  const HostHeader = spaceLabelFields?.header;
+
   return (
     <div className="space-labeller-panel">
       <span className="controls-label" style={{ marginBottom: 6 }}>
@@ -178,6 +180,8 @@ export const SpaceLabellerPanel: React.FC<SpaceLabellerPanelProps> = ({
           {isDrawingFootprint ? 'Cancel draw' : 'Draw room'}
         </button>
       </div>
+
+      {HostHeader ? <div className="space-labeller-panel__header-host"><HostHeader /></div> : null}
 
       {unlabeledFootprintCount > 0 ? (
         <div style={{ marginBottom: 8 }}>
@@ -343,19 +347,12 @@ function SpaceLabelCompactRow({
         />
       </div>
       {canMarkOpenToLiving ? (
-        <label
-          className={`space-labeller-panel__living-toggle${isOpenToLiving ? ' space-labeller-panel__living-toggle--on' : ''}`}
-          title="Include this space in the living room area"
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <input
-            type="checkbox"
-            checked={isOpenToLiving}
-            onChange={(e) => setOpenToLivingRoom(e.target.checked)}
-          />
-          <span>Open to living</span>
-        </label>
+        <SpaceRowToggle
+          checked={isOpenToLiving}
+          onChange={setOpenToLivingRoom}
+          label={<span>Open to living</span>}
+          title="Tick when no door separates this space from the living room. Its area then counts as living area."
+        />
       ) : null}
       <button
         type="button"
@@ -390,5 +387,38 @@ function SpaceLabelCompactRow({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * A tick on a space's row that marks a fact about the room (Open to living, and the host's room facts such as Ceiling
+ * fan), with any field the fact opens beside it. A click on it never reaches the row.
+ */
+export function SpaceRowToggle({ checked, onChange, label, title, ariaLabel, fieldKey, children }: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  /** The words beside the tick. */
+  label: React.ReactNode;
+  title?: string;
+  ariaLabel?: string;
+  /** Names the toggle for a validation row that focuses it (data-host-field-key). */
+  fieldKey?: string;
+  children?: React.ReactNode;
+}) {
+  // The fields it opens sit outside the <label>, so a click on their unit or gap never unticks it.
+  return (
+    <span
+      data-host-field-key={fieldKey}
+      className={`space-labeller-panel__living-toggle${checked ? ' space-labeller-panel__living-toggle--on' : ''}`}
+      title={title}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <label className="space-labeller-panel__toggle-label">
+        <input type="checkbox" aria-label={ariaLabel} checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        {label}
+      </label>
+      {children}
+    </span>
   );
 }

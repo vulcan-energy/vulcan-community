@@ -50,6 +50,7 @@
 
 .heating-sizing-bar--error { --bar-fill: var(--validation-error); }
 .heating-sizing-bar--warning { --bar-fill: var(--validation-warning); }
+.heating-sizing-bar--info { --bar-fill: var(--accent-blue); }
 
 .heating-sizing-bar__track {
   position: absolute;

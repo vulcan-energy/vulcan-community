@@ -97,3 +97,47 @@ describe('bottom-edge pitch-axis zero drift', () => {
     )));
   });
 });
+
+describe('roof planes carry the edge flag', () => {
+  const slope = (id: string, over: Record<string, unknown>) => ({
+    id,
+    name: id,
+    type: 'BuildingElementOpaque',
+    parent_element: null,
+    coordinates: [[0, 0], [4, 0], [4, 3], [0, 3]].map(([x, y]) => ({ x, y, z: 0 })),
+    pitch: 35,
+    orientation360: 0,
+    base_height: 2.4,
+    width: 4,
+    height: 3,
+    area: 12,
+    ...over,
+  }) as unknown as Element;
+  const flagOf = (element: Element) => {
+    const [primitive] = buildGeometry3DPrimitives({
+      elementsById: { [element.id]: element },
+      elementIds: [element.id],
+      floors: [],
+      globalOrientationOffset: 0,
+    });
+    return primitive && 'isRoofPlane' in primitive ? primitive.isRoofPlane : undefined;
+  };
+
+  it('is set on a roof slope and a roof part slope', () => {
+    expect(flagOf(slope('Main roof', {}))).toBe(true);
+    expect(flagOf(slope('Bay slope', { name: 'Slope', extra_json: { hemie_bundle: { kind: 'roof', bundle_id: 'b', role: 'hip:wall' } } }))).toBe(true);
+  });
+
+  it('is set on a conservatory roof glazing, on a slope or in its plane, but not on a window in a house roof', () => {
+    const glazing = { hemie_bundle: { kind: 'roof', bundle_id: 'b', role: 'glazing:hip:wall' } };
+    expect(flagOf(slope('Glazing', { type: 'BuildingElementTransparent', extra_json: glazing }))).toBe(true);
+    const inPlane = { ...glazing, geometry_face: { kind: 'planar-face-3d', points: [{ x: 0, y: 0, z: 2 }, { x: 4, y: 0, z: 2 }, { x: 4, y: 3, z: 4 }] } };
+    expect(flagOf(slope('Glazing in plane', { type: 'BuildingElementTransparent', extra_json: inPlane }))).toBe(true);
+    expect(flagOf(slope('House roof window', { type: 'BuildingElementTransparent', extra_json: { geometry_face: inPlane.geometry_face } }))).toBeFalsy();
+  });
+
+  it('is not set on a roof window, a sloped wall, or a thick wall face', () => {
+    expect(flagOf(slope('Rooflight', { type: 'BuildingElementTransparent' }))).toBeFalsy();
+    expect(flagOf(slope('Cheek', { pitch: 60 }))).toBeFalsy();
+  });
+});

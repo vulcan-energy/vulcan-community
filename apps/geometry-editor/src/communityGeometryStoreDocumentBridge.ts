@@ -15,7 +15,7 @@ import type { GeometryStoreApi } from '../../../packages/geometry-editor/src/sto
 import { GEOMETRY_DIRTY_RECHECK_DEBOUNCE_MS } from '../../../packages/geometry-editor/src/lib/useGeometryDirty';
 import { CURRENT_VULCAN_CSV_VERSION } from '../../../packages/geometry-editor/src/geometry/io/parseCsvToGeometry';
 
-export type CommunityGeometryStoreDocumentBridgeOperation =
+type CommunityGeometryStoreDocumentBridgeOperation =
   | 'load'
   | 'serialize';
 
@@ -35,14 +35,14 @@ export class CommunityGeometryStoreDocumentBridgeError extends Error {
   }
 }
 
-export type CommunityGeometryStoreDocumentBridgeSnapshot =
+type CommunityGeometryStoreDocumentBridgeSnapshot =
   | Readonly<{ status: 'ready'; error: null }>
   | Readonly<{
       status: 'error';
       error: CommunityGeometryStoreDocumentBridgeError;
     }>;
 
-export type CommunityGeometryStoreDocumentBridgeOptions = Readonly<{
+type CommunityGeometryStoreDocumentBridgeOptions = Readonly<{
   session: GeometryDocumentSession;
   store: GeometryStoreApi;
   documentHost: GeometryDocumentHostPort;

@@ -22,6 +22,7 @@ import type { Floor } from '../../geometry/types';
 import type { BuildingElementAdjacentConditionedSpace, BuildingElementPartyWall, Element } from '../types';
 import { roundToTwoDecimals } from '../constants';
 import {
+  dist2XY,
   adjacentEnvelopeVerticalExtentM,
   horizontalConditionedFloorSlabPlanEdgesForPartyWallTb,
   planOverlapAdjacentOnWall,
@@ -35,10 +36,6 @@ import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
 const MIN_PLAN_OVERLAP_M = 0.05;
 const MIN_VERTICAL_OVERLAP_M = 0.05;
 const Z_BAND_EPS_M = 0.04;
-
-function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
 
 function pointOnSegmentAtT(
   Wa: { x: number; y: number },
@@ -56,10 +53,10 @@ function pointOnSegmentAtT(
 
 export function proposePartyWallIntermediateFloorP2P3ThermalBridges(
   elements: Element[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
 ): FacadeOpeningTbProposal[] {
-  if (!floors || floors.length === 0) return [];
-  floors = withEffectiveStoreyHeights(floors, elements);
+  if (!rawFloors || rawFloors.length === 0) return [];
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
 
   const partyWalls = elements.filter((e): e is BuildingElementPartyWall => isPartyWallVerticalEnvelopeLine(e));
   const conditionedFloors = elements.filter((e): e is BuildingElementAdjacentConditionedSpace => {

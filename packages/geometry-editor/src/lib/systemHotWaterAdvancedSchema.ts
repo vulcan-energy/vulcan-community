@@ -128,11 +128,31 @@ export function inlineHotWaterSourceHeatSourceWetEnumOnHotWaterSubschema(
 
     cyl.properties.HeatSourceWet = {
       ...hswField,
-      oneOf: enumList.map((name) => ({
-        const: name,
-        title: labels[name] ?? (name === cur && !currentIsDefined ? `${name} (current, unresolved)` : name),
-      })),
+      ...nameChoices(enumList, (name) => labels[name] ?? (name === cur && !currentIsDefined ? `${name} (current, unresolved)` : name)),
       description,
     };
+  }
+}
+
+/**
+ * A field that picks one of the model's names: `oneOf` the names, or nothing while there are
+ * none (an empty `oneOf` is not a valid schema, so the field could not be checked at all).
+ */
+export function nameChoices(names: readonly string[], title: (name: string) => string = (name) => name): { oneOf?: { const: string; title: string }[] } {
+  return names.length ? { oneOf: names.map((name) => ({ const: name, title: title(name) })) } : {};
+}
+
+/** A cylinder's heaters (`HotWaterSource.<tank>.HeatSource.<heater>.name`) pick one of the model's heat sources. */
+export function inlineCylinderHeaterNameChoices(subschema: Record<string, unknown>, names: readonly string[], labels: Record<string, string>): void {
+  const hw = isRecord(subschema.properties) ? subschema.properties.HotWaterSource : undefined;
+  if (!isRecord(hw) || !isRecord(hw.properties)) return;
+  for (const tank of Object.values(hw.properties)) {
+    const heaters = isRecord(tank) && isRecord(tank.properties) ? tank.properties.HeatSource : undefined;
+    if (!isRecord(heaters) || !isRecord(heaters.properties)) continue;
+    for (const heater of Object.values(heaters.properties)) {
+      const fields = isRecord(heater) ? heater.properties : undefined;
+      if (!isRecord(fields) || !isRecord(fields.name)) continue;
+      fields.name = { ...fields.name, ...nameChoices(names, (name) => labels[name] ?? name) };
+    }
   }
 }

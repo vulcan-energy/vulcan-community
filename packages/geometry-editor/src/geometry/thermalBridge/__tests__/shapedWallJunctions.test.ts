@@ -5,8 +5,9 @@
  * Junctions of walls with a profiled face (`extra_json.geometry_face`): a wall standing on a roof
  * and a gable wall. Flat walls are covered by each proposer's own tests.
  */
+import type { StackFloor } from '../../../lib/elementCanvasFloor';
 import { describe, expect, it } from 'vitest';
-import type { BuildingElementGround, BuildingElementOpaque, BuildingElementTransparent, Element, Floor } from '../../types';
+import type { BuildingElementGround, BuildingElementOpaque, BuildingElementTransparent, Element } from '../../types';
 import { deriveWallEdgeFromRoofs } from '../../../lib/wallEdgeFromRoofs';
 import { proposeWallGroundContinuous } from '../proposeWallGroundContinuous';
 import { proposeDormerWallToHostRoofR8R9ThermalBridges } from '../proposeDormerWallToHostRoofR8R9';
@@ -14,7 +15,7 @@ import { proposeExternalCornerThermalBridges } from '../proposeExternalCorners';
 import { proposeFacadeOpeningThermalBridges } from '../proposeFacadeOpenings';
 import { syncThermalBridgeLinearLengthFromCoordinates } from '../../../lib/thermalBridgeLinearGeometry';
 
-const floors: Floor[] = [{ id: 'f0', name: 'Ground', zIndex: 0, height: 5, isRoofSpace: false } as Floor];
+const floors: StackFloor[] = [{ id: 'f0', name: 'Ground', zIndex: 0, height: 5, isRoofSpace: false, wallBase: undefined }];
 
 function wall(id: string, from: [number, number], to: [number, number], extra?: Record<string, unknown>): BuildingElementOpaque {
   return {

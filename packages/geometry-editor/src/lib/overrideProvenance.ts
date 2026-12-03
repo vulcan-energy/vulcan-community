@@ -270,3 +270,13 @@ export function promoteOverrideMarkersOnImport(
     }
   }
 }
+
+/**
+ * The coords the editor gave an element it added for the user (`_default_coords` in extra_json):
+ * while the element keeps them, the converter (`at_default_coords`) reads its length and position
+ * as not drawn. A move or resize changes the coords, and the drawing then states them.
+ */
+export const DEFAULT_COORDS_KEY = '_default_coords';
+export const defaultCoordsMarker = (coordinates: ReadonlyArray<{ x: number; y: number; z?: number }>) => ({
+  [DEFAULT_COORDS_KEY]: coordinates.map(({ x, y, z }) => [x, y, z ?? 0].map((v) => Number(v.toFixed(3)))),
+});

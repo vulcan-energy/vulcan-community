@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 /**
- * An element's layers sit in its panel: each row edit applies at once with undo, and the U-value
- * field shows the layers' U as its source, which a typed U-value overrides and its reset restores.
+ * An element's layers sit in its panel: each row edit applies at once, with undo, and the U-value
+ * shows read-only as the layers' result (a typed U-value is the U-value method's).
  */
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import coreSchema from '../../../../../data/schemas/core-input.schema.json';
@@ -33,12 +33,17 @@ import { emptyGeometryInspectorContributions } from '../../../../geometry-editor
 import { createGeometryStore, GeometryStoreProvider, type GeometryStoreApi } from '../../stores/geometryStore';
 import type { Element } from '../../geometry/types';
 import { ElementCreator } from '../ElementCreator';
-import { ASSEMBLY_SET_ASIDE_KEY } from '../../lib/assemblyAppliedUi';
 import { computePatchFromSavedAssembly } from '../../lib/multiSelectAssemblyApply';
+import { registerFakeAssemblyFabric } from '../../lib/__tests__/fakeAssemblyFabric';
 
 beforeAll(async () => {
+  // The first render of the element panel takes 1-3 s on a loaded machine; the default wait is 1 s.
+  configure({ asyncUtilTimeout: 10_000 });
   configureGeometrySchemaAssetSource({ loadText: async (mode) => JSON.stringify(mode === 'fhs' ? fhsSchema : coreSchema) });
   await Promise.all([canonicalGeometrySchemaPort.preload('core'), canonicalGeometrySchemaPort.preload('fhs')]);
+  // ElementCreator lazy-loads these two. Loading them here keeps the cold import out of the
+  // first findBy's 1 s wait, which a loaded machine can exceed.
+  await Promise.all([import('../AdvancedFieldsEditor'), import('../AssemblyLayers')]);
 });
 afterAll(() => resetGeometrySchemaAssetsForTests());
 afterEach(() => cleanup());
@@ -48,7 +53,7 @@ const buildUp = (insulationM: number): AssemblyExample => ({
   id: 'calculator:layered', name: '', elementType: 'wall',
   layers: [{ kind: 'solid', materialId: 'insulation', thickness_m: insulationM }, { kind: 'solid', materialId: 'brick', thickness_m: 0.1 }],
 });
-const applied = (insulationM: number) => computePatchFromSavedAssembly(buildUp(insulationM), lib, 'BuildingElementOpaque', 90)!;
+const applied = (insulationM: number) => computePatchFromSavedAssembly(buildUp(insulationM), lib, 'BuildingElementOpaque', 90);
 
 function openWall(): GeometryStoreApi {
   const wall = {
@@ -76,6 +81,10 @@ const extra = (store: GeometryStoreApi) => store.getState().elementsById.w!.extr
 const uField = () => document.querySelector<HTMLElement>('[data-field-key="u_value"]')!;
 
 describe('element panel layers', () => {
+  registerFakeAssemblyFabric();
+  const thickness = (store: GeometryStoreApi) =>
+    (extra(store).vulcan_assembly_v1 as { assemblySnapshot: { layers: { thickness_m: number }[] } }).assemblySnapshot.layers[0]!.thickness_m;
+
   it('shows the rows in the panel and the U-value from the layers, with no applied card or Update element', async () => {
     openWall();
     expect(await screen.findByRole('button', { name: 'Insulation' })).toBeInTheDocument();
@@ -86,7 +95,9 @@ describe('element panel layers', () => {
     expect(screen.queryByText('Opaque element')).not.toBeInTheDocument();
     await waitFor(() => expect(uField()).toBeTruthy());
     expect(within(uField()).getByText('from the layers')).toBeInTheDocument();
-    expect(within(uField()).getByRole('textbox')).toHaveValue(String(applied(0.15).patch.u_value));
+    // Derived, not stored: the field reads the layers' U-value and takes no typing.
+    expect(within(uField()).queryByRole('textbox')).not.toBeInTheDocument();
+    expect(uField().querySelector('output')).toHaveTextContent(String(applied(0.15).preview.u));
   });
 
   it('a row edit applies at once, and undo brings the old layers back', async () => {
@@ -94,31 +105,135 @@ describe('element panel layers', () => {
     await screen.findByRole('button', { name: 'Insulation' });
     act(() => store.getState().saveToHistory('opened'));
     fireEvent.change(screen.getByLabelText('Layer 1 thickness (mm)'), { target: { value: '250' } });
-    await waitFor(() => expect(extra(store).u_value).toBe(applied(0.25).patch.u_value));
-    expect(extra(store).thermal_resistance_construction).toBe(applied(0.25).patch.thermal_resistance_construction);
+    await waitFor(() => expect(thickness(store)).toBe(0.25));
+    expect(extra(store).u_value).toBeUndefined();
     act(() => store.getState().saveToHistory('edit'));
     act(() => store.getState().undo());
-    expect(extra(store).u_value).toBe(applied(0.15).patch.u_value);
+    expect(thickness(store)).toBe(0.15);
     await waitFor(() => expect(screen.getByLabelText('Layer 1 thickness (mm)')).toHaveValue('150'));
   });
 
-  it('a typed U-value overrides the layers, which stay; its reset brings them back', async () => {
+  it('the element\'s More holds the fasteners', async () => {
     const store = openWall();
     await screen.findByRole('button', { name: 'Insulation' });
-    await waitFor(() => expect(uField()).toBeTruthy());
-    fireEvent.change(within(uField()).getByRole('textbox'), { target: { value: '0.3' } });
-    await waitFor(() => expect(extra(store).u_value).toBe(0.3));
-    expect(extra(store).vulcan_assembly_v1).toBeUndefined();
-    expect(extra(store).thermal_resistance_construction).toBeUndefined();
-    expect(extra(store)[ASSEMBLY_SET_ASIDE_KEY]).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Insulation' })).toBeInTheDocument();
+    const more = moreSummary();
+    expect(more).toHaveTextContent('fasteners');
+    fireEvent.click(more);
+    const nf = await screen.findByLabelText('How many per square metre of face?');
+    fireEvent.change(nf, { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText(/Heat loss per fastener/), { target: { value: '0.05' } });
+    await waitFor(() => expect((extra(store).vulcan_assembly_v1 as { annexF_v1?: unknown }).annexF_v1)
+      .toMatchObject({ fastenerNf_per_m2: 4, fastenerChi_W_per_m2K: 0.05 }));
+  });
+});
 
-    fireEvent.click(within(uField()).getByRole('button', { name: /use the layers/ }));
-    await waitFor(() => expect(extra(store).vulcan_assembly_v1).toBeTruthy());
-    expect(extra(store)).toMatchObject({
-      u_value: applied(0.15).patch.u_value,
-      thermal_resistance_construction: applied(0.15).patch.thermal_resistance_construction,
-    });
-    expect(extra(store)[ASSEMBLY_SET_ASIDE_KEY]).toBeUndefined();
+const moreSummary = () => [...document.querySelectorAll('summary')].find((summary) => summary.textContent?.includes('More')) as HTMLElement;
+/**
+ * Files saved before cavities were materials and the corrections moved to More: a layer's
+ * Solid/Cavity kind, a legacy cavity preset, the fastener and inverted-roof include checkboxes
+ * (stored as their values) and the main cavity of two. Opening them, their rows and More, writes
+ * nothing: the file saves (and so converts) exactly as it loaded.
+ */
+const OLD_ENVELOPE = {
+  schemaVersion: 1, assemblyId: 'calculator:layered', appliedAt: '2026-10-01T10:00:00.000Z', calculationEngineVersion: 'old',
+  uncorrectedU_W_m2K: 0.2, correctedU_W_m2K: 0.2, combinedMethodU_W_m2K: 0.2, thermalResistanceConstruction_m2K_W: 4.8,
+  rConstructionLowerLimit_m2K_W: 4.7, rConstructionUpperLimit_m2K_W: 4.9, massDistributionClass: 'D: Mass equally distributed',
+  arealHeatCapacity_J_m2K: 150000, uValueWrittenToElement_W_m2K: 0.2,
+};
+const OLD_ELEMENTS: Array<[name: string, pitch: number, extra: Record<string, unknown>, check: () => Promise<void>]> = [
+  ['Cavity wall', 90, {
+    u_value: 0.29, thermal_resistance_construction: 3.27, construction_basis: 'full', mass_distribution_class: 'IE: Mass divided over internal and external side',
+    vulcan_assembly_v1: {
+      ...OLD_ENVELOPE,
+      assemblySnapshot: { pitchDegrees: 90, elementMode: 'BuildingElementOpaque', layers: [
+        { kind: 'solid', materialId: 'insulation', thickness_m: 0.12 },
+        { kind: 'cavity', cavityType: 'unventilated_wall_cavity_high_emissivity', fixedResistance_m2K_W: 0.18 },
+        { kind: 'solid', materialId: 'brick', thickness_m: 0.1 },
+      ] },
+      annexF_v1: { airVoidLevel: 0, airVoidLayerIndex: 1, fastenerNf_per_m2: 4, fastenerChi_W_per_m2K: 0.05, invertedRoof: false,
+        p_mm_per_day: 2, f_times_x: 0.04, deltaU_g_W_m2K: 0, deltaU_f_W_m2K: 0.004, deltaU_r_W_m2K: 0,
+        uBeforeAnnexF_W_m2K: 0.283, uAfterAnnexF_beforeRounding_W_m2K: 0.287 },
+    },
+  }, async () => {
+    expect(await screen.findByRole('button', { name: 'Air gap, unventilated' })).toBeInTheDocument();
+    expect((moreSummary().parentElement as HTMLDetailsElement).open).toBe(true);
+    expect(await screen.findByLabelText('How many per square metre of face?')).toHaveValue('4');
+    expect(screen.getByLabelText(/Heat loss per fastener/)).toHaveValue('0.05');
+  }],
+  ['Two cavity wall', 90, {
+    u_value: 0.2, thermal_resistance_construction: 4.8, construction_basis: 'full', mass_distribution_class: 'D: Mass equally distributed',
+    vulcan_assembly_v1: {
+      ...OLD_ENVELOPE,
+      assemblySnapshot: { pitchDegrees: 90, elementMode: 'BuildingElementOpaque', annexFPrimaryCavityLayerIndex: 3, layers: [
+        { kind: 'solid', materialId: 'brick', thickness_m: 0.1 },
+        { kind: 'cavity', ventilation: 'unventilated', gap_thickness_m: 0.05, surface_emissivity: 'high' },
+        { kind: 'solid', materialId: 'insulation', thickness_m: 0.15 },
+        { kind: 'cavity', ventilation: 'unventilated', gap_thickness_m: 0.025, surface_emissivity: 'low', annexFAirVoidLevelOverride: 2 },
+        { kind: 'solid', materialId: 'brick', thickness_m: 0.1 },
+      ] },
+      annexF_v1: { airVoidLevel: 2, airVoidLayerIndex: 3, fastenerNf_per_m2: 0, fastenerChi_W_per_m2K: 0, invertedRoof: false,
+        p_mm_per_day: 2, f_times_x: 0.04, deltaU_g_W_m2K: 0.01, deltaU_f_W_m2K: 0, deltaU_r_W_m2K: 0,
+        uBeforeAnnexF_W_m2K: 0.19, uAfterAnnexF_beforeRounding_W_m2K: 0.2 },
+    },
+  }, async () => {
+    const gaps = await screen.findAllByRole('button', { name: 'Air gap, unventilated' });
+    fireEvent.click(gaps[1]!);
+    expect(screen.getByLabelText('Optional extra air-gap effect')).toHaveValue('2');
+    expect(screen.getByLabelText('Cavity emissivity')).toHaveValue('low');
+    fireEvent.click(gaps[0]!);
+    expect(screen.getByLabelText('Optional extra air-gap effect')).toHaveValue('none');
+  }],
+  ['Inverted roof', 5, {
+    u_value: 0.18, thermal_resistance_construction: 5.2, construction_basis: 'full', mass_distribution_class: 'E: Mass concentrated at external side',
+    vulcan_assembly_v1: {
+      ...OLD_ENVELOPE,
+      assemblySnapshot: { pitchDegrees: 5, elementMode: 'BuildingElementOpaque', layers: [
+        { kind: 'solid', materialId: 'brick', thickness_m: 0.15 },
+        { kind: 'solid', materialId: 'insulation', thickness_m: 0.2 },
+      ] },
+      annexF_v1: { airVoidLevel: 0, airVoidLayerIndex: 0, fastenerNf_per_m2: 0, fastenerChi_W_per_m2K: 0, invertedRoof: true,
+        p_mm_per_day: 2.5, f_times_x: 0.04, deltaU_g_W_m2K: 0, deltaU_f_W_m2K: 0, deltaU_r_W_m2K: 0.02,
+        uBeforeAnnexF_W_m2K: 0.16, uAfterAnnexF_beforeRounding_W_m2K: 0.18 },
+    },
+  }, async () => {
+    await screen.findByRole('button', { name: 'Insulation' });
+    expect((moreSummary().parentElement as HTMLDetailsElement).open).toBe(true);
+    expect(await screen.findByLabelText(/Drainage \/ system factor/)).toHaveValue('0.04');
+    expect(screen.getByLabelText(/Heating-season rainfall/)).toHaveValue('2.5');
+    expect(screen.queryByLabelText('How many per square metre of face?')).toHaveValue('');
+  }],
+];
+
+const csvCell = (value: unknown) => `"${JSON.stringify(value).replace(/"/g, '""')}"`;
+const OLD_CSV = `Metadata,,
+VulcanCsvVersion,5
+
+Zone,,
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Living,Zone,60,25,2.4,FALSE
+
+Exposed Elements,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+${OLD_ELEMENTS.map(([name, pitch, extra], i) => `${name},Living,BuildingElementOpaque,10,${pitch},4,2.5,180,0,FALSE,FALSE,,"${i * 5},0,0|${i * 5 + 4},0,0",${csvCell(extra)}`).join('\n')}
+`;
+
+describe('files saved before cavities were materials', () => {
+  it.each(OLD_ELEMENTS)('%s opens, rows and More open, and saves as it loaded', async (name, _pitch, extraJson, check) => {
+    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+    store.getState().loadFromCSV(OLD_CSV);
+    const saved = store.getState().generateCSV({ allowUnresolvedMigration: true });
+    const element = Object.values(store.getState().elementsById).find((candidate) => candidate.name === name)!;
+    expect(element.extra_json).toEqual(extraJson);
+    render(
+      <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <GeometryStoreProvider store={store}>
+          <ElementCreator selection={{ type: 'element', id: element.id } as never} setSelection={vi.fn()} useCard={false}
+            inspectorContributions={emptyGeometryInspectorContributions} />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>,
+    );
+    await check();
+    expect(store.getState().elementsById[element.id]!.extra_json).toEqual(extraJson);
+    expect(store.getState().generateCSV({ allowUnresolvedMigration: true })).toBe(saved);
   });
 });

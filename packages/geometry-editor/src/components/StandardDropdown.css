@@ -20,7 +20,23 @@
   margin-bottom: var(--spacing-xs);
 }
 
+/* A label beside the list (inlineLabel) takes the row's text style. */
+.standard-dropdown-container--inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.standard-dropdown-container--inline .standard-dropdown-label {
+  font: inherit;
+  color: inherit;
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+
 .standard-dropdown {
+  /* The native menu it opens, and its scrollbar, follow the dark theme. */
+  color-scheme: dark;
   font-family: var(--font-family);
   font-size: var(--font-size-base);
   font-weight: var(--font-weight-normal);
@@ -120,21 +136,34 @@
 
 /* Error state */
 .standard-dropdown-error {
-  border-color: var(--error-text);
+  border-color: var(--validation-error-text);
 }
 
 .standard-dropdown-error:hover:not(:focus):not(:disabled) {
-  border-color: var(--error-text);
+  border-color: var(--validation-error-text);
 }
 
 .standard-dropdown-error:focus {
-  border-color: var(--error-text);
+  border-color: var(--validation-error-text);
   box-shadow: 0 0 0 var(--focus-ring-width) var(--error-bg);
 }
 
 .standard-dropdown-error-text {
   font-size: var(--font-size-sm);
-  color: var(--error-text);
+  color: var(--validation-error-text);
+  font-weight: var(--font-weight-medium);
+  margin-top: var(--spacing-xs);
+}
+
+.standard-dropdown-warning,
+.standard-dropdown-warning:hover:not(:focus):not(:disabled),
+.standard-dropdown-warning:focus {
+  border-color: var(--validation-warning-text);
+}
+
+.standard-dropdown-warning-text {
+  font-size: var(--font-size-sm);
+  color: var(--validation-warning-text);
   font-weight: var(--font-weight-medium);
   margin-top: var(--spacing-xs);
 }

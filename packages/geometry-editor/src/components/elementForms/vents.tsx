@@ -5,52 +5,30 @@
 // The legacy element and global hydrate branches were byte-identical, so one
 // hydrate covers both. Legacy resetFormFields' Vents lines move into reset().
 //
-// Vents is the bridging-rule family: parentElement, pitch, and orientation360 are
-// shared with the not-yet-extracted wall family (see elementForms/types.ts's
-// ElementFormSharedCtx doc comment) and are read/written only through
-// ctx.shared, captured into this module's own returned state during
-// useFormState (same precedent as OnSiteGeneration's getCurrentOrientation) so
-// hydrate/reset/renderPanel — which the module contract doesn't
-// hand ctx.shared directly — can still reach them. Choosing a parent wall/window
-// makes an *optimistic display write* of that parent's pitch/orientation360 into
-// the shared inputs (ctx.shared.applyParentPitchOrientationForDisplay) so the
-// panel shows the inherited values immediately.
+// parentElement is shared with the not-yet-extracted wall family (see
+// elementForms/types.ts's ElementFormSharedCtx doc comment) and is read/written
+// only through ctx.shared. A vent with a parent faces its host: its host line
+// ("On Wall 1 · faces S") shows hostFacing, and nothing is copied onto the vent.
+//
+// An unhosted vent's orientation and pitch are its own inputs (as a fan's and a
+// terminal's). The wall family's shared pitch and orientation start at 90 and 0
+// and commit only for a zone element, so a vent (a global object) showed values
+// it did not hold, and an edit stored nothing.
 //
 // Note: Vents is special-cased out of the generic zoneId sync in the
 // orchestrator's hydrate effect (`element.type !== 'Vents'`) — that stays in the
 // orchestrator, untouched.
-//
-// The pitch/orientation editing UI below is the same block the not-yet-extracted
-// wall family renders for itself (BuildingElementOpaque/Transparent/Ground/
-// Adjacent all have their own literal copy in ElementCreator.tsx) — Vents shares
-// the exact legacy behaviour, including the shape-mismatch confirm() prompts.
-// getElementShape/convertShapeCoordinates are pure lib functions (no orchestrator
-// closure), so this module imports them directly; the formatting/options helpers
-// (formatConditionalDecimals, HORIZONTAL_POLYGON_*) were moved to formPrimitives
-// for the same reason. horizontalPolygonControlPitch (the orchestrator's pitch
-// override for adjacent-like polygon elements) always equals plain `pitch` for
-// Vents, since Vents is never adjacent-like — so this module uses the shared
-// pitch value directly instead of threading that memo through ctx.
 
-import { getElementShape, convertShapeCoordinates } from '../../lib/shapeUtils';
-import { changeWithUndo } from '../../lib/undoToast';
-import { useGeometryStoreApi } from '../../stores/geometryStore';
-import { roundToTwoDecimals } from '../../geometry/constants';
+import { hostFacing } from '../../lib/parentOrientation';
 import type { Element } from '../../geometry/types';
-import { ParentElementDropdown } from '../ParentElementDropdown';
+import { WindowWallLink } from '../WindowWallLink';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
-import { ParentSourceNote, Readout } from '../FieldSource';
-import { StandardDropdown } from '../StandardDropdown';
-// Not formPrimitives' useDecimalInput: see ElementCreator.tsx's identical note on its own
-// pitchDraftInput — that wrapper doesn't forward `syncExternal`, needed here too.
-import { useNumericDraftInput } from '../numericDraftInput';
 import {
   decimalInputProps,
-  HORIZONTAL_POLYGON_PITCH_OPTIONS,
-  HORIZONTAL_POLYGON_SURFACE_PLACEHOLDER,
-  horizontalPolygonSurfaceSelectValue,
+  integerInputProps,
   useDecimalInput,
+  useIntegerInput,
 } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
 
@@ -60,73 +38,29 @@ export interface VentsFormState {
   /** Shared with the wall family — see module header comment. */
   parentElement: string;
   setParentElement: (value: string) => void;
-  pitch: number;
-  setPitch: (value: number) => void;
-  /** Draft-string commit for the typed pitch input — Vents' own copy of
-   * ElementCreator's `pitchDraftInput` (see its identical doc comment). Not threaded
-   * through `ctx.shared`: only one of Vents' or the wall family's pitch field ever
-   * renders at a time (elementType-gated), so an independent instance here is
-   * simpler than widening `ElementFormSharedCtx`, and both instances stay in sync
-   * with the same underlying `ctx.shared.pitch` via `syncExternal`. */
-  pitchDraftInput: ReturnType<typeof useNumericDraftInput>;
-  orientation360: number;
-  setOrientation360: (value: number) => void;
-  applyOrientationToGeometry: (desiredOrientationDeg: number) => void;
-  applyParentPitchOrientationForDisplay: (pitch: number | undefined, orientation: number | undefined) => void;
-  /** Passed through from ElementFormStateCtx so the render's orientation display
-   * matches the wall family's shared getCurrentOrientation exactly. */
-  getCurrentOrientation: (element: Element) => number;
+  /** An unhosted vent's own orientation and pitch: blank until stored. */
+  orientationInput: ReturnType<typeof useIntegerInput>;
+  pitchInput: ReturnType<typeof useDecimalInput>;
 }
 
 function useFormState(ctx: ElementFormStateCtx): VentsFormState {
-  const geometryStore = useGeometryStoreApi();
   const midHeightAirFlowPathInput = useDecimalInput('', ctx.commitElementNumericField('mid_height_air_flow_path'), { commitOnChange: true });
   const areaCm2Input = useDecimalInput('', ctx.commitElementNumericField('area_cm2'), { commitOnChange: true });
 
-  // See ElementCreator.tsx's identical pitchDraftInput for the full rationale (decimal-entry
-  // precision + 2dp commit to match the CSV writer/importer).
-  const commitTypedPitch = (parsed: number | ''): void => {
-    if (parsed === '') return;
-    const newPitch = roundToTwoDecimals(parsed);
-
-    if (ctx.selection?.type === 'element') {
-      const currentElement = ctx.getElementById(ctx.selection.id);
-      if (currentElement) {
-        const currentShape = getElementShape(currentElement);
-
-        if (currentShape === 'line' && (newPitch === 0 || newPitch === 180)) {
-          ctx.updateElement(currentElement.id, { pitch: newPitch });
-          changeWithUndo(geometryStore, `Changed to a flat surface to take a ${newPitch}° pitch.`, () => {
-            ctx.updateElement(currentElement.id, { coordinates: convertShapeCoordinates(currentElement as any, 'polygon') });
-          });
-        }
-      }
-    }
-
-    ctx.shared.setPitch(newPitch);
-    if (ctx.selection?.type === 'element') {
-      ctx.updateElement(ctx.selection.id, { pitch: newPitch });
-    }
-  };
-  const pitchDraftInput = useNumericDraftInput(ctx.shared.pitch, commitTypedPitch, {
-    commitOnChange: true,
-    formatOnBlur: 'fixed2',
-    syncExternal: true,
-  });
+  // A vent is a global object: its own field commits through the draft, which takes a global
+  // selection (the shared wall pitch and orientation commit only for a zone element).
+  const commitOwnField = (field: 'orientation360' | 'pitch') => (value: number | '') =>
+    ctx.commitExistingElementDraft({ [field]: value === '' ? undefined : value } as Partial<Element>);
+  const orientationInput = useIntegerInput('', commitOwnField('orientation360'), { commitOnChange: true });
+  const pitchInput = useDecimalInput('', commitOwnField('pitch'), { commitOnChange: true });
 
   return {
     midHeightAirFlowPathInput,
     areaCm2Input,
     parentElement: ctx.shared.parentElement,
     setParentElement: ctx.shared.setParentElement,
-    pitch: ctx.shared.pitch,
-    setPitch: ctx.shared.setPitch,
-    pitchDraftInput,
-    orientation360: ctx.shared.orientation360,
-    setOrientation360: ctx.shared.setOrientation360,
-    applyOrientationToGeometry: ctx.shared.applyOrientationToGeometry,
-    applyParentPitchOrientationForDisplay: ctx.shared.applyParentPitchOrientationForDisplay,
-    getCurrentOrientation: ctx.getCurrentOrientation,
+    orientationInput,
+    pitchInput,
   };
 }
 
@@ -139,11 +73,15 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
     state.midHeightAirFlowPathInput.setValue('mid_height_air_flow_path' in element ? element.mid_height_air_flow_path ?? '' : '');
     state.areaCm2Input.setValue('area_cm2' in element ? element.area_cm2 ?? '' : '');
     state.setParentElement('parent_element' in element ? element.parent_element ?? '' : '');
+    state.orientationInput.setValue(typeof element.orientation360 === 'number' ? Math.round(element.orientation360) : '');
+    state.pitchInput.setValue(typeof element.pitch === 'number' ? element.pitch : '');
   },
 
   reset(state) {
     state.midHeightAirFlowPathInput.setValue('');
     state.areaCm2Input.setValue('');
+    state.orientationInput.setValue('');
+    state.pitchInput.setValue('');
     // parentElement is shared (wall family/ContextShading) and is reset directly
     // by the orchestrator's resetFormFields.
   },
@@ -154,18 +92,11 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
       areaCm2Input,
       parentElement,
       setParentElement,
-      pitch,
-      setPitch,
-      pitchDraftInput,
-      orientation360,
-      setOrientation360,
-      applyOrientationToGeometry,
-      applyParentPitchOrientationForDisplay,
-      getCurrentOrientation,
+      orientationInput,
+      pitchInput,
     } = state;
     const {
       elementType,
-      elementIds,
       elementsById,
       fieldUnit,
       renderFieldLabel,
@@ -174,50 +105,34 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
       selection,
       getElementById,
       updateElement,
+      hidden,
     } = ctx;
 
-    const getCurrentElementData = (): Element | Record<string, never> => {
-      const currentSelection = selection;
-      if (currentSelection && (currentSelection.type === 'element' || currentSelection.type === 'global')) {
-        const element = getElementById(currentSelection.id);
-        return element || {};
-      }
-      return {};
-    };
-
     const selectedElementForShape = selection?.id ? getElementById(selection.id) : undefined;
-    const selectedShape = selectedElementForShape ? getElementShape(selectedElementForShape) : null;
+    const hosted = selectedElementForShape ? hostFacing(selectedElementForShape, elementsById, ctx.getGlobalOrientationOffset()) : {};
 
     return (
       <>
-        {renderFieldLabel('Parent Element:', elementType, 'parent_element')}
-        <div className="element-input" ref={registerBaseFieldRefs(['parentElement', 'parent_element'])}>
-          <ParentElementDropdown
-            value={parentElement}
+        {/* "On Wall 1 · faces S", as a window names its wall; a hosted vent faces its host, so its own facing shows only without one. */}
+        {selection && (selection.type === 'element' || selection.type === 'global') && (
+          <WindowWallLink
+            parentName={parentElement}
+            {...hosted}
+            zoneId=""
+            selfId={selection.id}
+            elementType={elementType}
+            hosts="wall or window"
             onChange={(value) => {
               setParentElement(value);
-              // Auto-inherit pitch and orientation from parent element
-              if (value) {
-                const parent = elementIds
-                  .map(id => elementsById[id])
-                  .find(e => e && e.name === value);
-                if (parent && ('pitch' in parent || 'orientation360' in parent)) {
-                  const nextPitch = 'pitch' in parent && parent.pitch !== undefined ? parent.pitch : undefined;
-                  const nextOrientation = 'orientation360' in parent && parent.orientation360 !== undefined ? parent.orientation360 : undefined;
-                  applyParentPitchOrientationForDisplay(nextPitch, nextOrientation);
-                }
-              }
-              // Update the element in the store with the new parent_element (both placeholder and non-placeholder)
-              if (selection && (selection.type === 'element' || selection.type === 'global')) {
-                updateElement(selection.id, { parent_element: value });
-              }
+              updateElement(selection.id, { parent_element: value });
             }}
-            elementType={elementType}
-            zoneId="" // Global object - can select from any zone
-            placeholder="Select a parent wall/window element (required)"
-            selfId={selection?.type === 'element' ? selection.id : undefined}
+            onSelectWall={() => {
+              const host = Object.values(elementsById).find((el) => el.name === parentElement && (el.type === 'BuildingElementOpaque' || el.type === 'BuildingElementTransparent'));
+              if (host) ctx.setSelection({ type: 'element', id: host.id });
+            }}
           />
-        </div>
+        )}
+        {!hidden('mid_height_air_flow_path') && <>
         {renderFieldLabel('Mid height air flow path (m):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['midHeightAirFlowPath', 'mid_height_air_flow_path'])}>
           <StandardInput
@@ -232,6 +147,7 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
           />
               <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('midHeightAirFlowPath', midHeightAirFlowPathInput.value)} issue={getFieldValidationIssue('midHeightAirFlowPath', midHeightAirFlowPathInput.value) || undefined} />
         </div>
+        </>}
         {renderFieldLabel('Area (cm²):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['areaCm2', 'area_cm2'])}>
           <StandardInput
@@ -246,79 +162,39 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
           />
               <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('areaCm2', areaCm2Input.value)} issue={getFieldValidationIssue('areaCm2', areaCm2Input.value) || undefined} />
         </div>
-        {renderFieldLabel('Orientation (degrees):', elementType, 'orientation360', parentElement ? <ParentSourceNote parentName={parentElement} zoneId={selectedElementForShape?.zoneId} ctx={ctx} /> : undefined)}
-        <div className="element-input" style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }} ref={registerBaseFieldRefs('orientation360')}>
-          {parentElement ? (
-            <Readout value={getCurrentOrientation(getCurrentElementData() as Element)} unit={fieldUnit('orientation360')} label="Orientation" />
-          ) : (
+        {!parentElement && !hidden('orientation360') && <>
+        {renderFieldLabel('Orientation (degrees):', elementType, 'orientation360')}
+        <div className="element-input" ref={registerBaseFieldRefs('orientation360')}>
           <StandardInput
-            type="text"
-            inputMode="numeric"
-            value={getCurrentOrientation(getCurrentElementData() as Element)}
+            {...integerInputProps(orientationInput)}
             unit={fieldUnit('orientation360')}
-            onChange={(e) => setOrientation360(Math.round(parseFloat(e.target.value) || 0))}
-            onBlur={() => {
-              if (!Number.isFinite(orientation360)) return;
-              applyOrientationToGeometry(orientation360);
-            }}
             step="1"
             min="0"
             max="360"
             variant="ghost"
             size="md"
           />
-          )}
         </div>
-        {renderFieldLabel(selectedShape === 'polygon' ? 'Surface facing:' : 'Pitch (degrees):', elementType, 'pitch', parentElement ? <ParentSourceNote parentName={parentElement} zoneId={selectedElementForShape?.zoneId} ctx={ctx} /> : undefined)}
+        </>}
+        {!parentElement && !hidden('pitch') && <>
+        {renderFieldLabel('Pitch (degrees):', elementType, 'pitch')}
         <div className="element-input" style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }} ref={registerBaseFieldRefs('pitch')}>
-          {selectedShape === 'polygon' ? (
-            <StandardDropdown
-              value={horizontalPolygonSurfaceSelectValue(pitch)}
-              unit={fieldUnit('pitch')}
-              onChange={(value) => {
-                if (value !== '0' && value !== '180') return;
-                const next = value === '180' ? 180 : 0;
-                setPitch(next);
-                if (selection?.type === 'element') {
-                  updateElement(selection.id, { pitch: next });
-                }
-              }}
-              options={HORIZONTAL_POLYGON_PITCH_OPTIONS}
-              placeholder={HORIZONTAL_POLYGON_SURFACE_PLACEHOLDER}
-              variant="ghost"
-              size="md"
-              disabled={!!parentElement}
-            />
-          ) : (
-            parentElement ? (
-              <Readout value={pitchDraftInput.inputValue} unit={fieldUnit('pitch')} label="Pitch" />
-            ) : (
-            <StandardInput
-              type="text"
-              inputMode="decimal"
-              value={pitchDraftInput.inputValue}
-              unit={fieldUnit('pitch')}
-              onChange={pitchDraftInput.handleInputChange}
-              onBlur={pitchDraftInput.handleBlur}
-              min="0"
-              max="180"
-              variant="ghost"
-              style={{ fontFamily: 'Clash Grotesk, sans-serif', fontWeight: 400 }}
-            />
-            )
-          )}
-          {selectedShape !== 'polygon' && (
+          <StandardInput
+            {...decimalInputProps(pitchInput)}
+            unit={fieldUnit('pitch')}
+            min="0"
+            max="180"
+            variant="ghost"
+            size="md"
+          />
+          {/* Only where the number does not say it: 0 and 180 face up and down. */}
+          {(pitchInput.value === 0 || pitchInput.value === 180) && (
             <div className="field-source-note">
-              {pitch === 0
-                ? 'Facing up (horizontal)'
-                : pitch === 90
-                  ? 'Vertical'
-                  : pitch === 180
-                    ? 'Facing down (horizontal)'
-                    : 'Angled surface'}
+              {pitchInput.value === 0 ? 'Facing up' : 'Facing down'}
             </div>
           )}
         </div>
+        </>}
       </>
     );
   },

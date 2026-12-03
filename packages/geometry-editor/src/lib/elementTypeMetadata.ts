@@ -233,10 +233,6 @@ export function getElementTypeMenuOption(type: ElementType): ElementTypeMenuOpti
   };
 }
 
-export function getElementTypeSectionId(type: ElementType): ElementTypeSectionId {
-  return ELEMENT_TYPE_DETAILS[type].section;
-}
-
 export function getElementTypeMenuSections(options: readonly ElementType[]): ElementTypeMenuSection[] {
   const allowed = new Set(options);
   return ELEMENT_TYPE_SECTIONS
@@ -246,3 +242,6 @@ export function getElementTypeMenuSections(options: readonly ElementType[]): Ele
     }))
     .filter((section) => section.types.length > 0);
 }
+
+/** Junction rows: an existing building takes its thermal bridging from the age band and lists or draws none. */
+export const THERMAL_BRIDGE_ELEMENT_TYPES: ReadonlySet<string> = new Set(['ThermalBridgeLinear', 'ThermalBridgePoint']);

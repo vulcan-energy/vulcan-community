@@ -489,6 +489,18 @@ describe('serialized geometry document host port', () => {
     port.dispose();
   });
 
+  it('captures a new document\'s start values as a frozen copy, and refuses one that is not text', () => {
+    const harness = createDriverHarness();
+    const port = createPort(harness.driver);
+    const startValues = { postcode: 'MK40 1AA' };
+    void port.newDocument({ start: 'epc-existing', startValues });
+    startValues.postcode = 'changed';
+    const captured = harness.prepared.at(-1)!.request as { start: string; startValues: Record<string, string> };
+    expect(captured).toEqual({ start: 'epc-existing', startValues: { postcode: 'MK40 1AA' } });
+    expect(Object.isFrozen(captured.startValues)).toBe(true);
+    expect(() => port.newDocument({ start: 'a', startValues: { postcode: 1 as unknown as string } })).toThrow(TypeError);
+  });
+
   it('continues the FIFO tail after a rejected operation', async () => {
     const saveGate = deferred<GeometryDocumentHostResult>();
     const openGate = deferred<GeometryDocumentHostResult>();

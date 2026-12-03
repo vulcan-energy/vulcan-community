@@ -71,6 +71,27 @@ describe('heating sizing slice', () => {
     expect(provider.compute).toHaveBeenCalledTimes(1);
   });
 
+  it('keys the cache on the run input when given: hidden inputs change the run, not the model', async () => {
+    const { provider, calls } = deferredProvider();
+    const store = createGeometryStore({ heatingSizingProvider: provider });
+    store.getState().requestHeatingSizing({ ...request(heated(24)), input: '{"hidden_inputs":{"a":1}}', job: 'j1' });
+    calls[0].resolve({ status: 'ready', model: heated(24), designHeatLoss: loss });
+    await flush();
+    store.getState().requestHeatingSizing({ ...request(heated(24)), input: '{"hidden_inputs":{"a":2}}', job: 'j2' });
+    expect(provider.compute).toHaveBeenCalledTimes(2);
+    store.getState().requestHeatingSizing({ ...request(heated(24)), input: '{"hidden_inputs":{"a":1}}', job: 'j3' });
+    expect(provider.compute).toHaveBeenCalledTimes(2); // cached
+  });
+
+  it('asks again for the same model when a new engine run replaces the one it waits for', () => {
+    const { provider, calls } = deferredProvider();
+    const store = createGeometryStore({ heatingSizingProvider: provider });
+    store.getState().requestHeatingSizing({ ...request(heated(24)), job: 'j1' });
+    store.getState().requestHeatingSizing({ ...request(heated(24)), job: 'j2' });
+    expect(provider.compute).toHaveBeenCalledTimes(2);
+    expect(calls[0].signal.aborted).toBe(true);
+  });
+
   it('is idle when the model has no space heating system', () => {
     const { provider } = deferredProvider();
     const store = createGeometryStore({ heatingSizingProvider: provider });
@@ -92,6 +113,16 @@ describe('heating sizing slice', () => {
     calls[0].resolve({ status: 'unavailable', reason: NO_EXPORT });
     await flush();
     expect(selectHeatingSizing(hosted.getState())).toMatchObject({ status: 'unavailable', reason: NO_EXPORT });
+  });
+
+  it('keeps the HEM version that sizes, on a target that never sized', async () => {
+    const { provider, calls } = deferredProvider();
+    const store = createGeometryStore({ heatingSizingProvider: provider });
+    store.setState({ targetBundleId: 'rust-fhs-a7' });
+    store.getState().requestHeatingSizing(request(heated(24)));
+    calls[0].resolve({ status: 'unavailable', reason: 'No export.', sizingTarget: 'HEM:FHS 1.0.0a9' });
+    await flush();
+    expect(selectHeatingSizing(store.getState())).toMatchObject({ status: 'unavailable', reason: 'No export.', sizingTarget: 'HEM:FHS 1.0.0a9' });
 
   });
 
@@ -111,7 +142,7 @@ describe('heating sizing slice', () => {
       const store = createGeometryStore({ heatingSizingProvider: provider });
       store.setState({ targetBundleId: 'rust-fhs-a9' });
       store.getState().requestHeatingSizing(request(heated(24)));
-      calls[0].reject(new Error('EPC preprocessing failed'));
+      calls[0].reject(Object.assign(new Error('EPC preprocessing failed'), { plain: true }));
       await flush();
       expect(selectHeatingSizing(store.getState())).toMatchObject({ status: 'unavailable', reason: `${NO_TARGET_SIZING_REASON_PREFIX} EPC preprocessing failed` });
       store.getState().requestHeatingSizing(request(heated(24)));
@@ -139,7 +170,7 @@ describe('heating sizing slice', () => {
     it('shows a provider error', async () => {
       const { store, calls } = await sizedStore();
       store.getState().requestHeatingSizing(request(heated(2)));
-      calls[1].reject(new Error('EPC preprocessing failed'));
+      calls[1].reject(Object.assign(new Error('EPC preprocessing failed'), { plain: true }));
       await flush();
       expect(selectHeatingSizing(store.getState())).toMatchObject({ status: 'error', reason: 'EPC preprocessing failed' });
     });

@@ -55,7 +55,7 @@ export function StandardControlShell({
       ].filter(Boolean).join(' ')}
     >
       {children(controlDescribedBy)}
-      <span className="standard-control-unit" aria-hidden="true">
+      <span className={`standard-control-unit${normalizedUnit === '°' ? ' standard-control-unit--degree' : ''}`} aria-hidden="true">
         {normalizedUnit}
       </span>
       <span id={unitDescriptionId} className="standard-control-unit-description">

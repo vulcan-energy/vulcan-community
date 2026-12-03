@@ -39,11 +39,11 @@ export type CommunityGeometryDownloadHandler = (
   download: CommunityGeometryDownload,
 ) => void;
 
-export type CommunityGeometryPortableDocumentPreparer = (
+type CommunityGeometryPortableDocumentPreparer = (
   contents: GeometryDocumentContents,
 ) => Promise<GeometryDocumentContents>;
 
-export type CommunityGeometryFilesActionProps = Readonly<{
+type CommunityGeometryFilesActionProps = Readonly<{
   controller: CommunityGeometryFilesController;
   documentHost: GeometryDocumentHostPort;
   flushDocument: () => GeometryDocumentSnapshot;

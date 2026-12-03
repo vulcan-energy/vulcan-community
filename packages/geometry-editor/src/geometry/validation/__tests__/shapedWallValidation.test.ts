@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { StackFloor } from '../../../lib/elementCanvasFloor';
 import { describe, expect, it } from 'vitest';
 import { unavailableGeometrySchemaPort } from '../../../../../geometry-editor-host/src/schemaPort';
-import type { BuildingElementOpaque, BuildingElementTransparent, Element, Floor } from '../../types';
+import type { BuildingElementOpaque, BuildingElementTransparent, Element } from '../../types';
 import { validateElementCore } from '../validateElement';
 import { deriveWallEdgeFromRoofs } from '../../../lib/wallEdgeFromRoofs';
 
-const floors: Floor[] = [{ id: 'f0', name: 'Ground', zIndex: 0, height: 5, isRoofSpace: false }];
+const floors: StackFloor[] = [{ id: 'f0', name: 'Ground', zIndex: 0, height: 5, isRoofSpace: false, wallBase: undefined }];
 
 const validate = (element: Element, elements: Element[]) => validateElementCore(element, {
   schemaPort: unavailableGeometrySchemaPort,

@@ -10,9 +10,9 @@ import type { AssemblyExample } from '../lib/assemblyTypes';
 export type LibraryElementType = 'wall' | 'roof' | 'ground_floor';
 
 const SAMPLE_TITLE: Record<LibraryElementType, string> = {
-  wall: 'Sample library · Walls',
-  roof: 'Sample library · Roofs',
-  ground_floor: 'Sample library · Floors',
+  wall: 'Library · Walls',
+  roof: 'Library · Roofs',
+  ground_floor: 'Library · Floors',
 };
 
 interface AssemblyLibraryPickerProps {
@@ -29,7 +29,7 @@ interface AssemblyLibraryPickerProps {
   placeholder?: string;
   /** Offers "None" first (the Fabric tab's build-up). */
   none?: boolean;
-  /** "Save these layers to your library" in the menu. */
+  /** "Save these layers as a build-up" in the menu. */
   onSave?: () => void;
   saveDisabled?: boolean;
   disabled?: boolean;
@@ -64,13 +64,13 @@ export const AssemblyLibraryPicker: React.FC<AssemblyLibraryPickerProps> = ({
     return {
       value: row.id,
       label: row.name,
-      ...(aside ? { aside, asideLabel: aside.startsWith('R_f') ? aside : `U ${aside}` } : {}),
+      ...(aside ? { aside, asideUnit: aside.startsWith('R_f') ? 'm²·K/W' : 'W/m²·K', asideLabel: aside.startsWith('R_f') ? aside : `U ${aside}` } : {}),
       searchText: library ? assemblySearchHaystack(row, library.materialsById) : '',
     };
   };
   const rows = library?.examples.filter((row) => row.elementType === elementType) ?? [];
   const options = (user: boolean) => rows
-    .filter((row) => (assemblyProvenanceLabel(row) === 'User created') === user)
+    .filter((row) => (assemblyProvenanceLabel(row) === 'Yours') === user)
     .flatMap((row) => option(row) ?? []);
   // A stored id the library no longer holds still shows, named as missing.
   const missing = library && value && !library.examples.some((row) => row.id === value)
@@ -79,7 +79,7 @@ export const AssemblyLibraryPicker: React.FC<AssemblyLibraryPickerProps> = ({
   const sections = [
     ...(none ? [{ options: [{ value: '', label: 'None' }] }] : []),
     ...missing,
-    { title: 'Your library', options: options(true) },
+    { title: 'Yours', options: options(true) },
     { title: SAMPLE_TITLE[elementType], options: options(false) },
   ].filter((section) => section.options.length > 0);
 
@@ -116,7 +116,7 @@ export const AssemblyLibraryPicker: React.FC<AssemblyLibraryPickerProps> = ({
             setCloseSignal((n) => n + 1);
           }}
         >
-          Save these layers to your library
+          Save these layers as a build-up
         </button>
       ) : undefined}
     />

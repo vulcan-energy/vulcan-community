@@ -106,7 +106,7 @@ describe('StandardDropdown persistent unit adornment', () => {
     expect(select.selectedOptions[0]).toHaveTextContent('NOT_A_CLASS (not in list)');
     expect(select.selectedOptions[0]).toBeDisabled();
     // The placeholder is for the EMPTY state and must not coexist with a value.
-    expect(screen.queryByText('Select...')).not.toBeInTheDocument();
+    expect(screen.queryByText('Choose')).not.toBeInTheDocument();
   });
 
   it('injects nothing for a matched value, or for the empty value (which keeps the placeholder)', () => {
@@ -119,7 +119,7 @@ describe('StandardDropdown persistent unit adornment', () => {
       <StandardDropdown aria-label="Mode" value="" options={OPTIONS} onChange={() => undefined} />,
     );
     expect(screen.queryByText(/\(not in list\)/)).not.toBeInTheDocument();
-    expect(screen.getByText('Select...')).toBeInTheDocument();
+    expect(screen.getByText('Choose')).toBeInTheDocument();
   });
 
   it('lets a real option replace the unmatched value, after which the sentinel entry is gone', () => {
@@ -167,7 +167,7 @@ describe('StandardDropdown persistent unit adornment', () => {
     );
 
     expect(screen.queryByText(/\(not in list\)/)).not.toBeInTheDocument();
-    expect(screen.getByText('Select...')).toBeInTheDocument();
+    expect(screen.getByText('Choose')).toBeInTheDocument();
   });
 
   it('preserves direct select markup when no unit is supplied', () => {
@@ -182,5 +182,28 @@ describe('StandardDropdown persistent unit adornment', () => {
 
     expect(container.querySelector('.standard-control-shell')).toBeNull();
     expect(screen.getByLabelText('Mode').parentElement).toHaveClass('standard-dropdown-container');
+  });
+});
+
+describe('StandardDropdown option groups', () => {
+  it('puts adjacent options with the same group under one optgroup and leaves ungrouped ones bare', () => {
+    render(
+      <StandardDropdown
+        aria-label="Target"
+        value="a"
+        onChange={() => {}}
+        options={[
+          { value: 'none', label: 'None' },
+          { value: 'a', label: 'A', group: 'Walls' },
+          { value: 'b', label: 'B', group: 'Walls' },
+          { value: 'c', label: 'C', group: 'Roofs' },
+        ]}
+      />,
+    );
+    const select = screen.getByRole('combobox', { name: 'Target' });
+    const groups = select.querySelectorAll('optgroup');
+    expect([...groups].map((group) => [group.label, group.querySelectorAll('option').length])).toEqual([['Walls', 2], ['Roofs', 1]]);
+    expect(select.querySelector(':scope > option[value="none"]')).not.toBeNull();
+    expect(select).toHaveValue('a');
   });
 });

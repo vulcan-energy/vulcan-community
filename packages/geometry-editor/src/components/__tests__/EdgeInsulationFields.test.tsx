@@ -13,7 +13,7 @@ const root = { $defs: { WallInsulationMaterial: { enum: ['mineral wool', 'EPS', 
 
 function renderExisting(value: unknown, elementKey = 'floor', existing = true) {
   const onChange = vi.fn();
-  const port = { ...canonicalGeometrySchemaPort, getRootSchema: () => root as never };
+  const port = { ...canonicalGeometrySchemaPort, getRootSchema: () => root as never, targetRules: () => ({ constructionBands: existing }) };
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
   store.setState({ complianceSettings: { IsExistingBuilding: existing } } as never);
   const ui = (next: unknown, key: string) => (
@@ -34,13 +34,17 @@ it('takes thickness and material on an existing building by default, with the de
   const onChange = renderExisting(null);
   const method = screen.getByRole('group', { name: 'Edge insulation from' });
   expect(within(method).getByRole('button', { name: 'Thickness and material' })).toHaveAttribute('aria-pressed', 'true');
-  expect(screen.getAllByPlaceholderText('0.025 m (default)')).toHaveLength(2);
-  expect(screen.getByPlaceholderText('0.26 m (default)')).toBeInTheDocument();
+  expect(screen.getAllByPlaceholderText('0.025')).toHaveLength(2);
+  expect(screen.getByPlaceholderText('0.26')).toBeInTheDocument();
   expect(screen.queryByLabelText(/Edge thermal resistance/)).not.toBeInTheDocument();
   // The material list is the schema's.
-  const material = screen.getAllByText('Mineral wool (default)')[1]!.closest('select')!;
-  expect([...material.options].map((option) => option.textContent)).toEqual(['Mineral wool (default)', 'Mineral wool', 'EPS', 'XPS']);
-  fireEvent.change(screen.getAllByPlaceholderText('0.025 m (default)')[1]!, { target: { value: '0.05' } });
+  const material = screen.getAllByLabelText('Material')[1]! as HTMLSelectElement;
+  expect([...material.options].map((option) => option.textContent)).toEqual(['Mineral wool', 'Mineral wool', 'EPS', 'XPS']);
+  // Each blank that takes a default says so once, as the tag; no note repeats it.
+  expect(screen.queryByText(/\(default\)|Leave blank for the default/)).toBeNull();
+  // Thickness (×2), depth and material on the vertical segment; thickness and material on the horizontal.
+  expect(screen.getAllByText('default')).toHaveLength(5);
+  fireEvent.change(screen.getAllByPlaceholderText('0.025')[1]!, { target: { value: '0.05' } });
   fireEvent.change(material, { target: { value: 'EPS' } });
   expect(onChange).toHaveBeenLastCalledWith([{ type: 'vertical', thickness: 0.05, material: 'EPS' }]);
   // Conductivity is detail, under More.
@@ -53,7 +57,7 @@ it('shows the conductivity XPS takes by default', () => {
   const more = screen.getAllByText('More')[1]!.closest('details')!;
   more.open = true;
   fireEvent(more, new Event('toggle'));
-  expect(screen.getByPlaceholderText('0.036 (default)')).toBeInTheDocument();
+  expect(screen.getByPlaceholderText('0.036')).toBeInTheDocument();
 });
 
 it('shows the stated method, and switching clears the other method in one change', () => {
@@ -61,7 +65,7 @@ it('shows the stated method, and switching clears the other method in one change
   fireEvent.click(screen.getByRole('button', { name: 'Resistance' }));
   expect(onChange).toHaveBeenLastCalledWith([{ type: 'vertical', depth: 0.3 }]);
   expect(screen.getAllByLabelText(/Edge thermal resistance/)).toHaveLength(2);
-  expect(screen.queryByPlaceholderText('0.025 m (default)')).not.toBeInTheDocument();
+  expect(screen.queryByPlaceholderText('0.025')).not.toBeInTheDocument();
 });
 
 it('stays on Resistance while the resistance is cleared to retype it, and holds the method per floor', () => {

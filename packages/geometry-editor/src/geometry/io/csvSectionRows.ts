@@ -6,6 +6,7 @@
  * Mirrors the CSV pipeline parser: section title row,
  * then a header row, then rectangular data rows.
  */
+import { plainMessageError } from '../../lib/jsonTypes';
 import {
   findTabularGeometryCsvStart,
   isGeometryCsvSectionHeaderLine,
@@ -37,7 +38,7 @@ export function csvMetadataValue(csv: string, key: string): string | undefined {
   const values = new Set(rows.slice(0, end === -1 ? undefined : end)
     .filter((fields) => fields[0]?.replace(/^#\s*/, '').trim() === key)
     .map((fields) => fields[1]?.trim() ?? ''));
-  if (values.size > 1) throw new Error(`CSV contains conflicting ${key} metadata`);
+  if (values.size > 1) throw plainMessageError(`The file has different ${key} values. Keep one ${key} row and open the file again.`);
   return values.values().next().value;
 }
 

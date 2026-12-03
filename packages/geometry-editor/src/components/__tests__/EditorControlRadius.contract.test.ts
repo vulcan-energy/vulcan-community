@@ -113,17 +113,17 @@ describe('geometry editor authoring-control radius contract', () => {
       new Set(['select']),
     );
 
-    expect(selects).toHaveLength(6);
-    for (const select of selects) {
-      expect(select.text).toContain("borderRadius: 'var(--form-input-radius)'");
-      expect(select.text).toContain("height: 'var(--form-input-height)'");
-    }
+    // A cavity row's emissivity and air-gap effect are the app's dropdown, at its one height.
+    expect(selects).toHaveLength(0);
+    const { openings: dropdowns } = jsxOpenings(assemblyPath, new Set(['StandardDropdown']));
+    expect(dropdowns).toHaveLength(2);
+    for (const dropdown of dropdowns) expect(dropdown.text).toContain('variant="ghost"');
 
     // The layer rows' number style (LayerRow.tsx), which the calculator's other inputs share.
     const styleText = readFileSync(join(componentDirectory, 'layerRowStyle.ts'), 'utf8');
     expect(styleText).toMatch(/const layerNumberInputStyle:[\s\S]*?borderRadius:\s*'var\(--form-input-radius\)'/);
     expect(styleText).toMatch(/const layerNumberInputStyle:[\s\S]*?height:\s*'var\(--form-input-height\)'/);
-    expect(assemblyText).toContain('const assemblyStackNumberInputStyle = layerNumberInputStyle;');
+    expect(assemblyText).toContain('const fullWidthNumberStyle: React.CSSProperties = { ...layerNumberInputStyle,');
     const { openings: rowInputs } = jsxOpenings(join(componentDirectory, 'LayerRow.tsx'), new Set(['DraftSafeNumberInput']));
     expect(rowInputs).toHaveLength(1);
     expect(rowInputs[0]!.text).toContain('layerNumberInputStyle');
@@ -134,7 +134,7 @@ describe('geometry editor authoring-control radius contract', () => {
     );
     expect(numberInputs).toHaveLength(7);
     for (const input of numberInputs) {
-      const usesSharedStyle = input.text.includes('assemblyStackNumberInputStyle');
+      const usesSharedStyle = input.text.includes('fullWidthNumberStyle');
       const usesSharedTokens =
         input.text.includes("borderRadius: 'var(--form-input-radius)'") &&
         input.text.includes("height: 'var(--form-input-height)'");
@@ -157,14 +157,11 @@ describe('geometry editor authoring-control radius contract', () => {
   it('matches field-adjacent actions to the authoring-field radius and height', () => {
     const assemblyPath = join(componentDirectory, 'AssemblyLayers.tsx');
     const { openings: assemblyButtons } = jsxOpenings(assemblyPath, new Set(['button']));
-    const fieldActions = assemblyButtons.filter(
-      (opening) =>
-        opening.text.includes('title="Repeating bridges in this thickness') ||
-        opening.text.includes('aria-label="Remove bridge"'),
-    );
-    expect(fieldActions).toHaveLength(2);
+    // Remove layer, in an open row.
+    const fieldActions = assemblyButtons.filter((opening) => opening.text.includes('className="btn btn-ghost btn-ghost--danger btn-small"') && opening.text.includes('assemblyFieldActionStyle'));
+    expect(fieldActions).toHaveLength(1);
     for (const action of fieldActions) {
-      expect(action.text).toContain('style={assemblyFieldActionStyle}');
+      expect(action.text).toContain('assemblyFieldActionStyle');
     }
 
     const presetCss = readFileSync(join(componentDirectory, 'PresetDropdown.css'), 'utf8');

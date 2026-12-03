@@ -49,8 +49,8 @@ export interface OverlayPanelProps {
   clearGuideOverlay: () => void;
   /** Drop only the active floor's record so it falls back to inheritance. */
   resetGuideOverlayForActiveFloor?: () => void;
+  /** The overlay file input, which the canvas keeps mounted (its empty canvas slot opens it too). */
   overlayFileInputRef: React.RefObject<HTMLInputElement | null>;
-  handleOverlayFileChosen: (file: File) => void;
   /** Called when entering Move or Calibrate mode so parent can reset drawing state */
   onResetDrawingState: () => void;
   /** Viewport centering after calibration */
@@ -83,7 +83,6 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
   clearGuideOverlay,
   resetGuideOverlayForActiveFloor,
   overlayFileInputRef,
-  handleOverlayFileChosen,
   onResetDrawingState,
   scale,
   canvasCenter,
@@ -173,19 +172,6 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
   return (
     <div ref={panelRef} className="glass-panel overlay-guidepanel">
       <span className="controls-label">Overlay</span>
-
-      <input
-        ref={overlayFileInputRef}
-        type="file"
-        accept="image/png,image/jpeg,application/pdf,.pdf"
-        style={{ display: 'none' }}
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.currentTarget.value = '';
-          if (!f) return;
-          handleOverlayFileChosen(f);
-        }}
-      />
 
       {!guideOverlay?.path ? (
         <button

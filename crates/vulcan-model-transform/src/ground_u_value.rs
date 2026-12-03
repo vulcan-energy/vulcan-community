@@ -47,9 +47,7 @@ fn non_negative(value: f64) -> bool {
 fn number(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Number(n) => n.as_f64().filter(|n| n.is_finite()),
-        Value::String(s) if !s.trim().is_empty() => {
-            s.trim().parse::<f64>().ok().filter(|n| n.is_finite())
-        }
+        Value::String(s) if !s.trim().is_empty() => crate::builder::parse_finite(s),
         _ => None,
     }
 }
@@ -127,6 +125,15 @@ fn shield_factor(location: Option<&Value>) -> f64 {
     }
 }
 
+/// The floor types the floor calculation takes: HEM's.
+pub(crate) const FLOOR_TYPES: [&str; 5] = [
+    "Slab_no_edge_insulation",
+    "Slab_edge_insulation",
+    "Suspended_floor",
+    "Heated_basement",
+    "Unheated_basement",
+];
+
 /// The inputs the floor calculation needs for this floor type, in words, for the error that says
 /// it could not run.
 pub(crate) fn required_inputs(floor_type: &str, whole_basement: bool) -> &'static str {
@@ -152,10 +159,8 @@ fn unrounded(
     let perimeter = field("perimeter").filter(|v| positive(*v))?;
     let w = field("thickness_walls").filter(|v| positive(*v))?;
     let r_f = field("thermal_resistance_floor_construction").filter(|v| non_negative(*v))?;
-    let floor_type = element
-        .get("floor_type")
-        .and_then(Value::as_str)
-        .unwrap_or("Slab_no_edge_insulation");
+    // No floor type gives no U: the schema names a missing or unknown one.
+    let floor_type = element.get("floor_type").and_then(Value::as_str)?;
     let b = characteristic_dimension(area, perimeter);
     let d_t = floor_equivalent_thickness(w, r_f);
 
@@ -206,23 +211,12 @@ fn unrounded(
         // `d_eq` uses the same R_f, and so does U_bf here.
         "Unheated_basement" => {
             let z = field("depth_basement_floor").filter(|v| positive(*v))?;
-            let u_f = field("thermal_transm_envi_base").filter(|v| positive(*v))?;
-            let u_w = field("thermal_transm_walls").filter(|v| positive(*v))?;
-            let h = field("height_basement_walls").filter(|v| positive(*v))?;
-            let r_w = field("thermal_resist_walls_base").filter(|v| non_negative(*v))?;
-            let u_bf = floor_on_ground_u(b, d_t + 0.5 * z);
-            let u_bw = basement_wall_u(z, r_w, d_t);
-            let volume = area * (z + h);
-            let transfer = area * u_bf
-                + z * perimeter * u_bw
-                + h * perimeter * u_w
-                + AIR_HEAT_CAPACITY_WH_PER_M3K * BASEMENT_VENTILATION_RATE_ACH * volume;
-            1.0 / (1.0 / u_f + area / transfer)
+            unheated_basement(element, floor_on_ground_u(b, d_t + 0.5 * z))?
         }
         // §7.1, then Annex D for edge insulation: U = U_0 + 2·Ψ_ge/B'. Where horizontal and
         // vertical edge insulation are both given, only the one with the greater effect counts
         // (Annex D; BR 443 §9.1).
-        _ => {
+        "Slab_no_edge_insulation" | "Slab_edge_insulation" => {
             let u_0 = floor_on_ground_u(b, d_t);
             let psi = if floor_type == "Slab_edge_insulation" {
                 element
@@ -239,8 +233,112 @@ fn unrounded(
             };
             u_0 + 2.0 * psi / b
         }
+        _ => return None,
     };
     positive(u).then_some(u)
+}
+
+/// §7.4: 1/U = 1/U_f + A/(A·U_bf + z·P·U_bw + h·P·U_w + 0.33·n·V), U_f the floor over the
+/// basement (`thermal_transm_envi_base`) and U_bf the basement floor's own U. V = A·(z + h), the
+/// basement air volume HEM uses for the same element (`init_unheated_basement`). R_f is the
+/// element's own construction, the deck over the basement (HEM's r_vi split takes it so); HEM's
+/// basement-floor term `d_eq` uses the same R_f, and so does U_bw here.
+fn unheated_basement(element: &Map<String, Value>, u_bf: f64) -> Option<f64> {
+    let field = |key: &str| number(element.get(key));
+    let area = field("total_area").filter(|v| positive(*v))?;
+    let perimeter = field("perimeter").filter(|v| positive(*v))?;
+    let w = field("thickness_walls").filter(|v| positive(*v))?;
+    let r_f = field("thermal_resistance_floor_construction").filter(|v| non_negative(*v))?;
+    let z = field("depth_basement_floor").filter(|v| positive(*v))?;
+    let u_f = field("thermal_transm_envi_base").filter(|v| positive(*v))?;
+    let u_w = field("thermal_transm_walls").filter(|v| positive(*v))?;
+    let h = field("height_basement_walls").filter(|v| positive(*v))?;
+    let r_w = field("thermal_resist_walls_base").filter(|v| non_negative(*v))?;
+    let u_bw = basement_wall_u(z, r_w, floor_equivalent_thickness(w, r_f));
+    let volume = area * (z + h);
+    let transfer = area * u_bf
+        + z * perimeter * u_bw
+        + h * perimeter * u_w
+        + AIR_HEAT_CAPACITY_WH_PER_M3K * BASEMENT_VENTILATION_RATE_ACH * volume;
+    let u = 1.0 / (1.0 / u_f + area / transfer);
+    positive(u).then_some(u)
+}
+
+/// The inputs a basement's U-value lacks, in words, for an error naming them.
+pub(crate) fn basement_missing(element: &Map<String, Value>, heated: bool) -> Vec<&'static str> {
+    let field = |key: &str| number(element.get(key)).filter(|v| *v > 0.0);
+    let unheated_only = [
+        (
+            "thermal_transm_envi_base",
+            "U-value of the floor over the basement",
+        ),
+        ("thermal_transm_walls", "U-value of the basement walls"),
+        (
+            "height_basement_walls",
+            "height of the basement walls above ground",
+        ),
+    ];
+    [
+        ("total_area", "total area"),
+        ("perimeter", "perimeter"),
+        ("thickness_walls", "wall thickness"),
+        ("depth_basement_floor", "basement floor depth"),
+        (
+            "thermal_resist_walls_base",
+            "basement wall thermal resistance",
+        ),
+    ]
+    .into_iter()
+    .chain(unheated_only.into_iter().filter(|_| !heated))
+    .filter(|(key, _)| field(key).is_none())
+    .map(|(_, words)| words)
+    .chain(
+        number(element.get("thermal_resistance_floor_construction"))
+            .is_none()
+            .then_some("construction resistance"),
+    )
+    .collect()
+}
+
+/// The basement floor's own U, W/(m²K): §7.3.2, d = d_t + z/2, for a heated or an unheated
+/// basement (HEM's `d_eq` uses the same R_f for both). None when an input it needs is missing.
+pub(crate) fn basement_floor_u(element: &Map<String, Value>) -> Option<f64> {
+    let field = |key: &str| number(element.get(key));
+    let area = field("total_area").filter(|v| positive(*v))?;
+    let perimeter = field("perimeter").filter(|v| positive(*v))?;
+    let w = field("thickness_walls").filter(|v| positive(*v))?;
+    let r_f = field("thermal_resistance_floor_construction").filter(|v| non_negative(*v))?;
+    let z = field("depth_basement_floor").filter(|v| positive(*v))?;
+    let d_t = floor_equivalent_thickness(w, r_f);
+    let u = floor_on_ground_u(characteristic_dimension(area, perimeter), d_t + 0.5 * z);
+    positive(u).then_some(u)
+}
+
+/// A heated basement's walls below ground: their area z·P, m², and U_bw by §7.3.3, W/(m²K).
+/// None when an input it needs is missing or out of range.
+pub(crate) fn heated_basement_walls(element: &Map<String, Value>) -> Option<(f64, f64)> {
+    let field = |key: &str| number(element.get(key));
+    let perimeter = field("perimeter").filter(|v| positive(*v))?;
+    let w = field("thickness_walls").filter(|v| positive(*v))?;
+    let r_f = field("thermal_resistance_floor_construction").filter(|v| non_negative(*v))?;
+    let z = field("depth_basement_floor").filter(|v| positive(*v))?;
+    let r_w = field("thermal_resist_walls_base").filter(|v| non_negative(*v))?;
+    Some((
+        z * perimeter,
+        basement_wall_u(z, r_w, floor_equivalent_thickness(w, r_f)),
+    ))
+}
+
+/// HEM's virtual ground layer, m²K/W: 1/U − R_si − R_f − R_gr (BS EN ISO 13370 F.1, as
+/// `hem_engine_upstream/src/core/units.rs` `calculate_thermal_resistance_of_virtual_layer`,
+/// R_gr = 0.5 m / λ). HEM stops the run when it is not more than 0.
+pub(crate) fn virtual_layer_resistance(u: f64, r_f: f64) -> f64 {
+    1.0 / u - R_SI_FLOOR - r_f - 0.5 / LAMBDA_G
+}
+
+/// A wall's construction resistance (no surface resistances) from its U-value, m²K/W.
+pub(crate) fn wall_resistance_from_u(u: f64) -> f64 {
+    1.0 / u - R_SI_WALL - R_SE
 }
 
 /// The element's U-value from the floor calculation, rounded to four decimals; None when an
@@ -285,7 +383,13 @@ mod tests {
         // A 80 m², P 36 m, w 0.25 m, no insulation.
         let floor = json!({"total_area": 80, "perimeter": 36, "thickness_walls": 0.25,
             "thermal_resistance_floor_construction": 0});
-        assert!((exact(floor).unwrap() - 0.6705115590422333).abs() < 1e-12);
+        // A floor with no type, or one HEM does not know, has no U (never a slab's).
+        assert_eq!(exact(floor.clone()), None);
+        let mut typed = floor.clone();
+        typed["floor_type"] = json!("Slab_on_stilts");
+        assert_eq!(exact(typed.clone()), None);
+        typed["floor_type"] = json!("Slab_no_edge_insulation");
+        assert!((exact(typed).unwrap() - 0.6705115590422333).abs() < 1e-12);
     }
 
     #[test]

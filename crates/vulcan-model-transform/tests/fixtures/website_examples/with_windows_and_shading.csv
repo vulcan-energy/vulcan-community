@@ -1,0 +1,47 @@
+Metadata
+TargetBundleId,rust-fhs-a9-9e41af89-f2c2425f-v2
+DefaultsPath,input/defaults/defaults_template.json
+SchemaProfile,input_fhs
+PartO_active_cooling_required,FALSE
+NumberOfBedrooms,3
+NumberOfWetRooms,1
+NumberOfHotTappedRooms,2
+NumberOfUtilityRooms,0
+NumberOfBathrooms,1
+NumberOfSanitaryAccommodations,1
+NumberOfHabitableRooms,5
+GroundFloorArea,50
+BuildingLength,10
+BuildingWidth,5
+HeatingControlType,SeparateTempControl
+KitchenExtractorHoodExternal,FALSE
+PartGcompliance,TRUE
+
+Zone
+Name,Type,volume,floor_area,livingroom_area,restofdwelling_area,height,simplified thermal bridging
+Living,Zone,100,50,20,30,2.5,FALSE
+
+Exposed Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Wall1,Living,BuildingElementOpaque,20,90,8,2.5,180,0,FALSE,FALSE,,"0,0,0|8,0,0","{""u_value"":2.05,""thermal_resistance_construction"":0.48}"
+
+Window Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json
+Win1,Living,BuildingElementTransparent,2,90,1.2,1.5,180,0.9,Wall1,0.15,0.5,,,"1,0,1.2|1,0,0","{}"
+
+Window Shading
+Name,Zone,Type,linked_window,depth,height,distance,transparency,coords,extra_json
+Shade1,Living,overhang,Win1,0.5,,0.2,,"0,0,3|2,0,3","{}"
+
+Appliances
+Name,Type,appliancekey,coords
+Washer,Appliance,Clothes_washing,"1,1,0"
+Fridge,Appliance,Fridge-Freezer,"1.2,1,0"
+
+Hot Water Outlets
+Name,Type,subcategory,flowrate,size,rated_power,allow_low_flowrate,coords
+Kitchen Tap,HotWaterDemand,OtherWaterUseDetails,6,,,,"1.4,1,1"
+
+Lighting
+Name,Zone,efficacy,count,power,coords,extra_json
+L1,Living,80,1,10,"0,0,2.6","{}"

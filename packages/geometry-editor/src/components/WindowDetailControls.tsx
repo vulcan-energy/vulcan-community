@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import React from 'react';
+import { YES_NO_OPTIONS } from '../lib/yesNoOptions';
 
 export const WINDOW_DETAIL_ROW_MARGIN = (compact: boolean) => (compact ? '6px 0' : '10px 0');
 
@@ -63,18 +64,27 @@ export function CompactSwitch({
   checked,
   onChange,
   label,
+  unsupported,
+  hideLabel,
 }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
   label: string;
+  /** Why the switch cannot be turned on, which it says. One that is on can be turned off. */
+  unsupported?: string;
+  /** The label shows beside the switch elsewhere (a menu row): the switch keeps it as its name only. */
+  hideLabel?: boolean;
 }) {
+  const blocked = !!unsupported && !checked;
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-label={hideLabel ? label : undefined}
+      disabled={blocked}
       onClick={() => onChange(!checked)}
-      title={label}
+      title={unsupported ?? label}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -83,7 +93,8 @@ export function CompactSwitch({
         background: 'transparent',
         color: 'var(--text-secondary)',
         padding: 0,
-        cursor: 'pointer',
+        cursor: blocked ? 'not-allowed' : 'pointer',
+        opacity: blocked ? 0.5 : 1,
         fontSize: '12px',
       }}
     >
@@ -113,7 +124,7 @@ export function CompactSwitch({
           }}
         />
       </span>
-      <span>{label}</span>
+      {!hideLabel && <span>{label}</span>}
     </button>
   );
 }
@@ -140,6 +151,8 @@ export function CompactSegmentedControl<T extends string>({
     <div
       role="group"
       aria-label={ariaLabel}
+      // A field's issue outlines the whole control (fieldControl, lib/fieldKey.ts).
+      data-segmented-control=""
       style={{
         display: fullWidth ? 'flex' : 'inline-flex',
         width: fullWidth ? '100%' : undefined,
@@ -153,8 +166,10 @@ export function CompactSegmentedControl<T extends string>({
         minHeight: fullWidth ? '36px' : '26px',
       }}
     >
-      {options.map((option) => {
+      {options.map((option, index) => {
         const active = option.value === value;
+        // A thin rule between two unchosen options, so a row with nothing chosen still reads as equal halves.
+        const ruled = index > 0 && !active && options[index - 1]!.value !== value;
         return (
           <button
             key={option.value}
@@ -169,7 +184,7 @@ export function CompactSegmentedControl<T extends string>({
               border: 'none',
               borderRadius: 'var(--radius-md)',
               background: active ? 'var(--row-highlight-bg)' : 'transparent',
-              boxShadow: active ? 'inset 0 0 0 1px var(--row-highlight-border)' : 'none',
+              boxShadow: active ? 'inset 0 0 0 1px var(--row-highlight-border)' : ruled ? '-2px 0 0 -1px var(--border-subtle)' : 'none',
               color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
               padding: '8px 6px',
               fontSize: '12px',
@@ -195,6 +210,30 @@ export function CompactSegmentedControl<T extends string>({
         );
       })}
     </div>
+  );
+}
+
+
+/**
+ * A Yes/No answer as two segments; undefined chooses neither. Picking the answer shown does nothing. `yesBlocked` says
+ * why Yes cannot be chosen (No can always be).
+ */
+export function YesNoControl({ value, onChange, ariaLabel, yesBlocked }: {
+  value: boolean | undefined;
+  onChange: (value: boolean) => void;
+  ariaLabel: string;
+  yesBlocked?: string;
+}) {
+  return (
+    <CompactSegmentedControl<'yes' | 'no' | ''>
+      ariaLabel={ariaLabel}
+      value={value === undefined ? '' : value ? 'yes' : 'no'}
+      // Yes says why it cannot run; once on, it can still be turned off.
+      options={yesBlocked
+        ? [{ value: 'yes', label: 'Yes', disabled: value !== true, title: yesBlocked }, YES_NO_OPTIONS[1]!]
+        : YES_NO_OPTIONS}
+      onChange={(next) => { if ((next === 'yes') !== value) onChange(next === 'yes'); }}
+    />
   );
 }
 
@@ -229,7 +268,8 @@ export function WindowDetailCollectionShell({
         style={{
           display: 'flex',
           gap: '4px',
-          overflowX: 'auto',
+          // The cards wrap onto more rows: the inspector is narrow, and a scrolled row hides them.
+          flexWrap: 'wrap',
           minWidth: 0,
           flex: 1,
           padding: 'var(--spacing-xs)',
@@ -302,8 +342,8 @@ export function WindowDetailChip({
         background: 'transparent',
         color: 'var(--text-primary)',
         padding: '4px 8px',
-        minWidth,
-        maxWidth,
+        minWidth: `min(${minWidth}px, 100%)`,
+        maxWidth: `min(${maxWidth}px, 100%)`,
         minHeight: 'calc(var(--form-input-height) - 10px)',
         cursor: onClick ? 'pointer' : 'default',
         boxSizing: 'border-box',

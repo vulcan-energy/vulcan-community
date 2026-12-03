@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { StackFloor } from './elementCanvasFloor';
 import type { ComplianceSettings, ParsedCsvMetadata } from '../geometry/io/parseCsvToGeometry';
 import type { ContextShading, Element, Floor, Zone } from '../geometry/types';
 import { roundToTwoDecimals } from '../geometry/constants';
@@ -214,11 +215,11 @@ export function isDevelopmentContextModelFootprintShading(
 
 const withBounds = (plate: FloorPlate): FootprintCandidate => ({ ...plate, bounds: polygonBounds(plate.element.coordinates)! });
 
-function getFootprintCandidates(elements: Element[], floors: Floor[]): FootprintCandidate[] {
+function getFootprintCandidates(elements: Element[], floors: StackFloor[]): FootprintCandidate[] {
   return floorPlates(elements, floors).map(withBounds);
 }
 
-function selectLowestOccupiedFootprint(elements: Element[], floors: Floor[]): FootprintCandidate | null {
+function selectLowestOccupiedFootprint(elements: Element[], floors: StackFloor[]): FootprintCandidate | null {
   const largest = lowestOccupiedPlates(elements, floors)[0];
   return largest ? withBounds(largest) : null;
 }
@@ -247,7 +248,7 @@ function maxZoneHeight(zones: Zone[] | undefined): number {
   );
 }
 
-function maxEffectiveStoreyHeight(floors: Floor[]): number {
+function maxEffectiveStoreyHeight(floors: StackFloor[]): number {
   return Math.max(0, ...floors.map((floor) => floor.height).filter(isFiniteNumber));
 }
 
@@ -257,7 +258,7 @@ function positiveOrUndefined(value: number): number | undefined {
 
 function metadataBaseHeightM(
   complianceSettings: ComplianceSettings | undefined,
-  floors: Floor[],
+  floors: StackFloor[],
   localModelHeightM: number | undefined,
 ): { baseM: number; source: DevelopmentModelVerticalContext['source'] } {
   const ventilationBase = parseFiniteNumber(complianceSettings?.Ventilation_ventilation_zone_base_height);
@@ -560,6 +561,7 @@ function buildGeneratedContextShadingFromCoordinates(args: {
     parent_element: args.centreParent,
     coordinates,
   };
+  // method-note: fhs-shading-beside-dwelling
   // HEM takes only a distance above 0: a part beside the dwelling is left out, the rest kept. With
   // none left, or a drawing that cannot be split, the distance stays 0 and the object is left out.
   const derived = deriveContextShadingInModel(draft, [...args.activeElements], args.activeFloors, args.globalOrientationOffset);

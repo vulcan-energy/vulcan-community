@@ -4,6 +4,7 @@
 import type { SpaceLabel, Zone } from '../types';
 import { withHostFindings, type HostValidationFindings, type ValidationIssue, type ValidationResult } from './types';
 import {
+  aggregateSpaceLabelsForZone,
   formatTreatedFloorAreaMismatch,
   getTreatedFloorAreaLabelMismatch,
   isLivingRoomSpaceLabel,
@@ -18,6 +19,7 @@ import {
 } from '../../lib/spaceLabelGeometry';
 import type { Element } from '../types';
 import { elementFloorIndex, getTreatedFloorElements, isVerticalLineWall, treatedFloorAreaByLevel } from '../../lib/zoneDerivation';
+import { fhsFloorCodeForCanvasFloor } from '../../lib/storeySemantics';
 
 export type SpaceLabelValidationContext = {
   zones: Zone[];
@@ -27,6 +29,12 @@ export type SpaceLabelValidationContext = {
   /** Issues the host adds for a task the user chose to run. */
   hostFindings?: HostValidationFindings | null;
 };
+
+/** Space labels by name, as the editor lists them: "Kitchen", "Kitchen" and "Hall", or "A", "B" and "C". */
+function labelNames(ids: readonly string[], spaceLabelsById: Readonly<Record<string, SpaceLabel>>): string {
+  const names = ids.flatMap((id) => (spaceLabelsById[id] ? [`"${spaceLabelsById[id].name}"`] : []));
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join('');
+}
 
 const ADJACENCY_EPS_M = 0.03;
 /** Stairs and partition thickness leave a few percent unlabelled; a forgotten room leaves more. */
@@ -141,6 +149,8 @@ export function validateSpaceLabels(
   const geometryAnalysis = primaryZone
     ? analyzeZoneSpaceLabels(primaryZone.id, primaryLabels, elements)
     : analyzeSpaceLabelGeometry(primaryLabels);
+  // The untyped labels the zone's area counts as rest of the dwelling (none while no label has a type).
+  const countedUntyped = new Set(primaryZone ? aggregateSpaceLabelsForZone(primaryLabels, primaryZone.id, undefined, geometryAnalysis).countedUntypedLabelIds : []);
 
   for (const id of spaceLabelIds) {
     const label = spaceLabelsById[id];
@@ -150,7 +160,9 @@ export function validateSpaceLabels(
     if (!rt) {
       warnings.push(
         warn(
-          `Space label "${label.name}": set a room type (Space labels tool) so it counts toward compliance.`,
+          countedUntyped.has(id)
+            ? `Space label "${label.name}" has no room type, so Vulcan counts it as rest of the dwelling. Choose its room type.`
+            : `Space label "${label.name}" has no room type. Choose its room type.`,
           id,
         ),
       );
@@ -208,12 +220,8 @@ export function validateSpaceLabels(
   }
 
   for (const issue of geometryAnalysis.issues) {
-    const names = issue.labelIds
-      .map((id) => spaceLabelsById[id]?.name)
-      .filter(Boolean)
-      .join(' / ');
     warnings.push(warn(
-      `Space labels overlap (${names}): ${issue.areaM2.toFixed(2)} m² is excluded from derived room metrics.`,
+      `Space labels ${labelNames(issue.labelIds, spaceLabelsById)} overlap by ${issue.areaM2.toFixed(2)} m², so Vulcan leaves that area out of the room areas. Move the labels so they do not overlap.`,
       undefined,
       issue.labelIds,
     ));
@@ -221,12 +229,12 @@ export function validateSpaceLabels(
 
   for (const [storey, coverage] of geometryAnalysis.storeyCoverage) {
     if (!isMaterialTreatedAreaDifference(coverage.outsideM2, coverage.labelledM2)) continue;
-    const firstLabelId = coverage.outsideLabelIds.values().next().value;
-    const z = (firstLabelId ? spaceLabelsById[firstLabelId]?.coordinates[0]?.z : undefined) ?? storey;
+    const ids = [...coverage.outsideLabelIds];
+    const one = ids.length === 1;
     issues.push(warn(
-      `Z=${z}: ${coverage.outsideM2.toFixed(1)} m² of space labels are not over a treated floor, so that area is missing from the treated floor area. Add the missing floor element or correct the labels.`,
+      `${one ? 'Space label' : 'Space labels'} ${labelNames(ids, spaceLabelsById)} on ${fhsFloorCodeForCanvasFloor(storey)} ${one ? 'is' : 'are'} ${coverage.outsideM2.toFixed(1)} m² outside the treated floor, so that area is not in the treated floor area. Move ${one ? 'it' : 'them'} onto the floor, or draw the missing floor.`,
       undefined,
-      [...coverage.outsideLabelIds],
+      ids,
     ));
   }
 
@@ -251,7 +259,7 @@ export function validateSpaceLabels(
       const unlabelledM2 = floorM2 - labelledM2;
       if (unlabelledM2 > UNLABELLED_FLOOR_WARNING_MIN_M2 && unlabelledM2 / floorM2 > UNLABELLED_FLOOR_WARNING_RATIO) {
         warnings.push(warn(
-          `Z=${level}: ${unlabelledM2.toFixed(1)} m² of floor has no space label, so it is not in the treated floor area. Label it, or ignore this if it is meant to be left out.`,
+          `${unlabelledM2.toFixed(1)} m² of the floor on ${fhsFloorCodeForCanvasFloor(level)} has no space label, so it is not in the treated floor area. Label it, or leave it if it is not part of the dwelling.`,
         ));
       }
     }

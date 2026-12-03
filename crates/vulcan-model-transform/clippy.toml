@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# A number read on the way to HEM goes through one strict parser, which refuses text, NaN and
+# infinity loudly; `.parse().ok()` and friends drop a bad value without a word.
+disallowed-methods = [
+    { path = "str::parse", reason = "read numbers with the crate's one parser (parse_finite or parse_index), which fails loudly" },
+]

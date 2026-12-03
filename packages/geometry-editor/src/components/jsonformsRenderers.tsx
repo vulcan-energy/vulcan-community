@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { choiceObject, unsupportedReason, type UnsupportedChoice } from '../lib/unsupportedChoices';
+import { groundAdvancedUValueMatchesComputed, isMeaningfulExplicitValue } from '../lib/groundCalculatorLink';
 import React, { useState } from 'react';
-import { MASS_CLASS_LABELS } from '../lib/assemblyAppliedUi';
 import { StandardInput } from './StandardInput';
 import { ResetFieldButton } from './ResetFieldButton';
 import { numericInputAttributesFromSchema, useNumericDraftInput } from './numericDraftInput';
 import { StandardDropdown } from './StandardDropdown';
 import { StandardControlShell } from './StandardControlShell';
-import { DefaultNote, SourceNote } from './FieldSource';
+import { DefaultNote, Readout, SourceNote } from './FieldSource';
 import { formatSourceValue } from '../lib/fieldSource';
 import { ValidationIndicator } from './ValidationIndicator';
 import { generateRobustPlaceholder } from '../lib/schemaPlaceholders';
@@ -17,13 +18,14 @@ import {
   fieldUnitForAdornment,
   resolveFieldPresentation,
   sentenceCaseLabel,
+  valueLabel,
   type ResolvedFieldPresentation,
 } from '../lib/fieldPresentation';
 import { JUNCTION_TYPE_DESCRIPTIONS } from '../lib/simplifiedFabricMap';
 import { useGeometryStore } from '../stores/geometryStore';
 import type { DefaultsLookup, OpaqueFabricVariant } from '../lib/defaultsCache';
 import { usesGroundThermalTransmWallsAutofill } from '../lib/groundFloorSubtype';
-import { errorMessageFromUnknown, isRecord, readRecord, type JsonRecord } from '../lib/jsonTypes';
+import { isRecord, readFiniteNumber, readRecord, type JsonRecord } from '../lib/jsonTypes';
 import { schemaAlternatives, schemaTypeList } from '../lib/schemaShape';
 import type { Element } from '../geometry/types';
 import {
@@ -76,6 +78,11 @@ type RendererConfig = {
   groundUDerivedWithoutNumber?: boolean;
   opaqueFabricVariant?: OpaqueFabricVariant;
   openGroundUCalculator?: () => void;
+  /**
+   * Fields that are a result under the element's method (Layers): read-only text with their source
+   * tag, never an input (UI conventions §1, §4). A null value shows as `—`.
+   */
+  resultFields?: Readonly<Record<string, { value: number | string | null; source: React.ReactNode }>>;
   openRuCalculator?: () => void;
   resyncSuspendedThermalTransmWalls?: () => void;
   schemaPort?: GeometrySchemaPort;
@@ -97,6 +104,19 @@ type RendererConfig = {
   /** Default products the target picks, by the model pointer of the plant's `product_id`. */
   defaultProducts?: Readonly<Record<string, unknown>>;
   useFHSSchemaForValidation?: boolean;
+  /**
+   * The choices the target cannot run (`unsupportedChoices.ts`) and where this form makes them (its
+   * element type, and an existing building's construction type): a refused option is disabled with its reason.
+   */
+  unsupported?: Readonly<{ on: readonly string[]; choices: readonly UnsupportedChoice[]; object?: unknown; /** A System row: a choice reads the plant the field is on. */ systemRow?: boolean }>;
+};
+
+/** Why the target cannot run `value` at this form's field, if it cannot; a choice's condition reads the field's object (`choiceObject`). */
+const refusedHere = (cfg: RendererConfig, field: string, value: unknown): string | undefined => {
+  const unsupported = cfg.unsupported;
+  if (!unsupported) return undefined;
+  const object = choiceObject(unsupported.object, cfg.systemSamplePathSegments, !!unsupported.systemRow);
+  return unsupported.on.map((on) => unsupportedReason(unsupported.choices, on, field, value, object)).find(Boolean);
 };
 
 /**
@@ -365,42 +385,6 @@ function getAdvancedDefaultValue(
   return getDefaultValue(defaults, defaultsLookup, propKey, elementType, subtype, opaqueFabricVariant);
 }
 
-function readFiniteControlNumber(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const t = value.trim();
-    if (t === '') return null;
-    const n = Number(t);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
-}
-
-function groundAdvancedUValueMatchesComputed(
-  data: unknown,
-  groundUComputedWPerM2K: number | null | undefined,
-): boolean {
-  const u = groundUComputedWPerM2K;
-  if (typeof u !== 'number' || !Number.isFinite(u) || u <= 0) return false;
-  const cur = readFiniteControlNumber(data);
-  // Compared at the precision "Use calculation: X" shows (formatSourceValue), so 0.13 matches 0.1296.
-  return cur != null && formatSourceValue(cur) === formatSourceValue(u);
-}
-
-function isMeaningfulExplicitValue(data: unknown, isJsonLike: boolean): boolean {
-  if (data === undefined || data === null || data === '' || data === '{}' || data === '[]') {
-    return false;
-  }
-  if (
-    isJsonLike &&
-    ((Array.isArray(data) && data.length === 0) ||
-      (typeof data === 'object' && data !== null && !Array.isArray(data) && Object.keys(data).length === 0))
-  ) {
-    return false;
-  }
-  return true;
-}
-
 function valuesEquivalent(a: unknown, b: unknown, isJsonLike: boolean): boolean {
   if (a === undefined || a === null || a === '') {
     return b === undefined || b === null || b === '';
@@ -540,7 +524,8 @@ function resolveAdvancedFieldSource(args: {
       quiet={quiet}
       label={shownValue ? `${label}: ${shownValue}` : label}
       title={shownValue ? `${label}: ${shownValue}` : label}
-      ariaLabel={`${fieldLabel}: ${label.toLowerCase()}${shownValue ? `, ${shownValue}` : ''}`}
+      // Only its first word in lower case: a preset's name keeps its own case ("use Timber-clad wall").
+      ariaLabel={`${fieldLabel}: ${label.charAt(0).toLowerCase()}${label.slice(1)}${shownValue ? `, ${shownValue}` : ''}`}
       onClick={(e) => {
         e.preventDefault();
         handleChange(path, value);
@@ -579,18 +564,19 @@ function resolveAdvancedFieldSource(args: {
       ? { source: sourceButton('Use default', undefined), followsSource: false }
       : { source: sourceButton('Clear', undefined, undefined, true), followsSource: false };
   }
-  const blankFollowsSource = fieldSource.kind === 'default';
-  const matches = hasExplicit ? valuesEquivalent(data, sourceValue, isJsonLike) : blankFollowsSource;
+  // A value the layers derive is never stored: blank follows them, and any typed value is an override.
+  const blankFollowsSource = fieldSource.kind === 'default' || !!fieldSource.derived;
+  const matches = hasExplicit ? !fieldSource.derived && valuesEquivalent(data, sourceValue, isJsonLike) : blankFollowsSource;
   if (matches) {
     return {
-      source: isAssembly ? <SourceNote>from the layers</SourceNote> : args.derivedNote ? <SourceNote>{args.derivedNote}</SourceNote> : <DefaultNote field={args.fabricRowField} preset={fieldSource.preset} />,
+      source: isAssembly ? <SourceNote>from the layers</SourceNote> : args.derivedNote ? <SourceNote>{args.derivedNote}</SourceNote> : <DefaultNote field={args.fabricRowField} preset={fieldSource.preset ? { name: fieldSource.preset, row: fieldSource.presetRow, id: fieldSource.presetId } : undefined} />,
       followsSource: hasExplicit,
     };
   }
   const shown = typeof sourceValue === 'number' ? withUnit(sourceValue) : undefined;
   return isAssembly || isSamplePreset
-    ? { source: sourceButton(isAssembly ? 'Use the layers' : 'Use default', sourceValue, shown), followsSource: false }
-    : { source: sourceButton('Use default', undefined, shown), followsSource: false };
+    ? { source: sourceButton(isAssembly ? 'Use the layers' : 'Use default', fieldSource.derived ? undefined : sourceValue, shown), followsSource: false }
+    : { source: sourceButton(fieldSource.preset ? `Use ${fieldSource.preset}` : 'Use default', undefined, shown), followsSource: false };
 }
 
 /**
@@ -645,6 +631,8 @@ type AdvancedControlPreamble = {
   isRuField: boolean;
   isGroundUField: boolean;
   groundUComputedWPerM2K: number | null | undefined;
+  /** The field is a result under the element's method: it renders read-only (`RendererConfig.resultFields`). */
+  result: { value: number | string | null; source: React.ReactNode } | undefined;
 };
 
 /**
@@ -750,7 +738,9 @@ function useAdvancedControlPreamble(
   });
   const fieldSource = state.fieldSource;
   const fieldUnit = fieldUnitForAdornment(fieldPresentation);
-  const { source, followsSource } = cfg.hideSource ? { source: null, followsSource: false } : resolveAdvancedFieldSource({
+  const result = propKey ? cfg.resultFields?.[propKey] : undefined;
+  const { source, followsSource } = result ? { source: result.source, followsSource: false }
+    : cfg.hideSource ? { source: null, followsSource: false } : resolveAdvancedFieldSource({
     data,
     isJsonLike,
     fieldSource,
@@ -783,14 +773,16 @@ function useAdvancedControlPreamble(
     fieldUnit,
     indicatorMessages: fieldIndicatorsFor(cfg, propKey),
     evidenceLine: evidenceLineFor(cfg, propKey),
-    // A fabric preset value is the field's default: the converter gives it a blank field.
-    defaultValue: fieldSource.preset ? fieldSource.value : defaultValue,
+    // A fabric preset value is the field's default: the converter gives it a blank field. The
+    // layers' U-value or resistance shows the same way: the converter derives it for a blank field.
+    defaultValue: fieldSource.preset || fieldSource.derived ? fieldSource.value : defaultValue,
     fieldSource,
     source: adornment ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>{source}{adornment}</span> : source,
     followsSource,
     isRuField: isRuUnheatedSpaceField(propKey),
     isGroundUField,
     groundUComputedWPerM2K,
+    result,
   };
 }
 
@@ -891,17 +883,6 @@ function renderAdvancedFieldRow(
 
 type WindowPartListItem = { mid_height_air_flow_path: number };
 
-function toFiniteNumber(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const t = value.trim();
-    if (t === '') return null;
-    const n = Number(t);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
-}
-
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
@@ -915,7 +896,7 @@ function readWindowPartRows(data: unknown): WindowPartListItem[] {
   return data
     .map((entry) => {
       if (!entry || typeof entry !== 'object') return null;
-      const n = toFiniteNumber((entry as Record<string, unknown>).mid_height_air_flow_path);
+      const n = readFiniteNumber((entry as Record<string, unknown>).mid_height_air_flow_path);
       if (n == null) return null;
       return { mid_height_air_flow_path: n };
     })
@@ -1010,8 +991,8 @@ export const WindowPartListControl: React.FC<AdvancedControlProps> = ({
     selection?.type === 'element' ? getElementById(selection.id) : null;
 
   const currentElementRecord = readRecord(currentElement);
-  const baseHeightM = toFiniteNumber(currentElementRecord.base_height) ?? 0;
-  const windowHeightM = toFiniteNumber(currentElementRecord.height) ?? 0;
+  const baseHeightM = readFiniteNumber(currentElementRecord.base_height) ?? 0;
+  const windowHeightM = readFiniteNumber(currentElementRecord.height) ?? 0;
 
   const physicalParts = Array.isArray(data) ? data.filter(isPhysicalPart) as Record<string, unknown>[] : [];
   const rows = readWindowPartRows(data);
@@ -1133,7 +1114,7 @@ export const WindowPartListControl: React.FC<AdvancedControlProps> = ({
       return next;
     });
 
-    const parsed = toFiniteNumber(raw);
+    const parsed = readFiniteNumber(raw);
     if (parsed === null) return;
 
     const next = [...relRows];
@@ -1145,7 +1126,7 @@ export const WindowPartListControl: React.FC<AdvancedControlProps> = ({
     setEditingRelRowIndex((current) => (current === idx ? null : current));
     setRelRowDrafts((prev) => {
       const next = prev.slice();
-      const parsed = toFiniteNumber(next[idx] ?? '');
+      const parsed = readFiniteNumber(next[idx] ?? '');
       next[idx] = parsed === null ? String(relRows[idx] ?? 0) : String(clampMinZero(parsed));
       return next;
     });
@@ -1335,6 +1316,22 @@ const ADVANCED_CTRL_LABEL_ROW: React.CSSProperties = {
   marginBottom: '4px',
 };
 
+/** A field that is a result under the element's method: its label row, then the value as text. */
+function renderResultFieldRow(preamble: AdvancedControlPreamble, propKey: string | undefined, label: string, shown?: string): React.ReactNode {
+  const { result, isCompact, fieldUnit, fieldPresentation, indicatorMessages, evidenceLine, source, cfg } = preamble;
+  const value = result?.value;
+  const text = shown ?? (value == null ? '' : typeof value === 'number' ? formatSourceValue(value) : value);
+  return renderAdvancedFieldRow(
+    propKey,
+    isCompact,
+    <Readout value={text} unit={typeof value === 'number' ? fieldUnit : undefined} label={fieldPresentation.label ?? label} />,
+    [],
+    'flex-start',
+    0,
+    renderAdvancedFieldLabelRow(indicatorMessages, evidenceLine, source, cfg.useFHSSchemaForValidation, fieldPresentation),
+  );
+}
+
 function renderAdvancedFieldLabelRow(
   indicatorMessages: readonly string[] | undefined,
   evidenceLine: React.ReactNode,
@@ -1482,6 +1479,7 @@ export const TextControl: React.FC<AdvancedControlProps> = ({ data, handleChange
   const [localError, setLocalError] = useState<string | null>(null);
   const defaults = useDefaultValues();
   const defaultsLookup = useDefaultsLookup();
+  const preamble = useAdvancedControlPreamble({ data, handleChange, path, propKey, label, schema, uischema, config }, defaults, defaultsLookup);
   const {
     cfg,
     s,
@@ -1497,7 +1495,7 @@ export const TextControl: React.FC<AdvancedControlProps> = ({ data, handleChange
     followsSource,
     isRuField,
     isGroundUField,
-  } = useAdvancedControlPreamble({ data, handleChange, path, propKey, label, schema, uischema, config }, defaults, defaultsLookup);
+  } = preamble;
   const openRuCalculator = cfg.openRuCalculator;
   const openGroundUCalculator = cfg.openGroundUCalculator;
   // One derivation feeding both the input placeholder and the copy button beside it.
@@ -1522,6 +1520,7 @@ export const TextControl: React.FC<AdvancedControlProps> = ({ data, handleChange
   // TextControl-wins dispatch quirk (deleted with `standardRenderers` itself) — dead
   // on the only render path left. Its inline value-coercion duplicated
   // `coerceDropdownValue` (still used by EnumControl, kept).
+  if (preamble.result) return renderResultFieldRow(preamble, propKey, label);
   return renderAdvancedFieldRow(
     propKey,
     isCompact,
@@ -1602,7 +1601,8 @@ export const TextControl: React.FC<AdvancedControlProps> = ({ data, handleChange
               setLocalError(null);
               handleChange(path, parsed);
             } catch (err) {
-              setLocalError(`Invalid JSON: ${errorMessageFromUnknown(err)}`);
+              console.warn('[jsonforms] JSON parse failed:', err);
+              setLocalError('Invalid JSON: check the commas, brackets and quotes.');
             }
           }}
           error={cfg.validateValue ? (localError ?? cfg.validateValue(data).errors?.[0]) : undefined}
@@ -1644,6 +1644,7 @@ export const NumberControl: React.FC<AdvancedControlProps> = ({ data, handleChan
   const [localError, setLocalError] = useState<string | null>(null);
   const defaults = useDefaultValues();
   const defaultsLookup = useDefaultsLookup();
+  const preamble = useAdvancedControlPreamble({ data, handleChange, path, propKey, label, schema, uischema, config }, defaults, defaultsLookup);
   const {
     cfg,
     s,
@@ -1660,7 +1661,7 @@ export const NumberControl: React.FC<AdvancedControlProps> = ({ data, handleChan
     followsSource,
     isRuField,
     isGroundUField,
-  } = useAdvancedControlPreamble({ data, handleChange, path, propKey, label, schema, uischema, config }, defaults, defaultsLookup);
+  } = preamble;
   const openRuCalculator = cfg.openRuCalculator;
   const openGroundUCalculator = cfg.openGroundUCalculator;
   const resyncSuspendedThermalTransmWalls = cfg.resyncSuspendedThermalTransmWalls;
@@ -1734,7 +1735,7 @@ export const NumberControl: React.FC<AdvancedControlProps> = ({ data, handleChan
             ([uKey, group], groupIndex) => (
               <React.Fragment key={uKey}>
                 {groupIndex > 0 ? ' | ' : null}
-                {uKey} W/m²K:{' '}
+                {uKey} W/m²·K:{' '}
                 {group.map((source, index) => (
                   <React.Fragment key={source.elementId}>
                     {index > 0 ? ', ' : null}
@@ -1766,7 +1767,7 @@ export const NumberControl: React.FC<AdvancedControlProps> = ({ data, handleChan
         </div>
       ) : showSuspendedThermalTransmNoWallUHint ? (
         <div className="field-source-note" style={{ marginTop: 6 }}>
-          No adjacent wall U value available on this storey.
+          No adjacent wall U-value on this storey.
         </div>
       ) : null
     ) : null;
@@ -1798,6 +1799,7 @@ export const NumberControl: React.FC<AdvancedControlProps> = ({ data, handleChan
   // this branch was reachable ONLY through the registry's rank-80 TextControl-wins /
   // rank-90 NumberControl dispatch quirks (deleted with `standardRenderers` itself) —
   // dead on the only render path left.
+  if (preamble.result) return renderResultFieldRow(preamble, propKey, label);
   const fieldError = cfg.validateValue ? cfg.validateValue(numberDraftInput.inputValue.trim() === '' ? '' : Number(numberDraftInput.inputValue)).errors?.[0] : localError;
   return renderAdvancedFieldRow(
     propKey,
@@ -1907,6 +1909,9 @@ export const BooleanControl: React.FC<AdvancedControlProps> = ({ data, handleCha
         aria-label={fieldPresentation.label ?? label}
         checked={data === undefined || data === null || data === '' ? Boolean(defaultValue) : !!data}
         onChange={(e) => handleChange(path, e.currentTarget.checked)}
+        // The target cannot run it on: it cannot be turned on, and one that is on can be turned off.
+        disabled={!data && !!refusedHere(rendererConfig(config), propKey, true)}
+        title={refusedHere(rendererConfig(config), propKey, true)}
       />
     </label>,
     [],
@@ -1932,33 +1937,17 @@ const examplePlaceholderText = (example: string | undefined): string | undefined
   return text === 'example' ? undefined : text;
 };
 
-/** Schema enum values that are engine codes, as an assessor reads them. */
-const ENUM_VALUE_LABELS: Readonly<Record<string, string>> = {
-  OutsideAir: 'Outside air',
-  ExhaustAirMEV: 'Exhaust air (extract ventilation)',
-  ExhaustAirMVHR: 'Exhaust air (MVHR)',
-  ExhaustAirMixed: 'Exhaust air (mixed)',
-  WaterGround: 'Ground water',
-  WaterSurface: 'Surface water',
-  HeatNetwork: 'Heat network',
-  glycol25: 'Glycol, 25%',
-  unknown: 'Not known',
-  ...MASS_CLASS_LABELS,
-};
 /** MVHR and similar units are inside or outside the thermal envelope: say so. */
 const ENVELOPE_LOCATION_KEYS: ReadonlySet<string> = new Set(['mvhr_location', 'location_mvhr']);
 const enumOptionLabel = (propKey: string, value: string, fallback: string): string =>
   ENVELOPE_LOCATION_KEYS.has(propKey) && (value === 'inside' || value === 'outside')
     ? `${value === 'inside' ? 'Inside' : 'Outside'} the thermal envelope`
-    : ENUM_VALUE_LABELS[value] ?? fallback;
-
-/** A lower-case enum value as words with a capital (`other wet rooms`: "Other wet rooms"); any other value as written. */
-const enumValueWords = (value: string): string =>
-  /^[a-z][a-z0-9]*([_ -][a-z0-9]+)*$/.test(value) ? `${value[0].toUpperCase()}${value.slice(1).replace(/_/g, ' ')}` : value;
+    : valueLabel(value, fallback);
 
 export const EnumControl: React.FC<AdvancedControlProps> = ({ data, handleChange, path, propKey, label, errors, schema, uischema, config, enabled }) => {
   const defaults = useDefaultValues();
   const defaultsLookup = useDefaultsLookup();
+  const preamble = useAdvancedControlPreamble({ data, handleChange, path, propKey, label, schema, uischema, config }, defaults, defaultsLookup);
   const {
     cfg,
     s,
@@ -1973,12 +1962,13 @@ export const EnumControl: React.FC<AdvancedControlProps> = ({ data, handleChange
     fieldSource,
     source,
     followsSource,
-  } = useAdvancedControlPreamble({ data, handleChange, path, propKey, label, schema, uischema, config }, defaults, defaultsLookup);
+    result,
+  } = preamble;
   const fromEnum = Array.isArray(s.enum) ? s.enum : null;
   const fromOneOf = schemaAlternatives(s, 'oneOf');
   const fromAnyOf = schemaAlternatives(s, 'anyOf');
 
-  let options: { value: string; label: string }[] = [];
+  let options: { value: string; label: string; disabled?: boolean; title?: string }[] = [];
   const optionDescriptions = new Map<string, string>();
   let coerceType: 'string' | 'number' | 'boolean' | undefined;
 
@@ -2001,7 +1991,7 @@ export const EnumControl: React.FC<AdvancedControlProps> = ({ data, handleChange
     options = fromEnum.map((v) => {
       const value = String(v);
       // Use description for junction types, otherwise the value in words (`optimised_inverter`: "Optimised inverter")
-      let label = enumOptionLabel(propKey, value, enumValueWords(value));
+      let label = enumOptionLabel(propKey, value, valueLabel(value));
       if (isJunctionType) {
         const description = JUNCTION_TYPE_DESCRIPTIONS[value];
         if (description) {
@@ -2036,6 +2026,11 @@ export const EnumControl: React.FC<AdvancedControlProps> = ({ data, handleChange
     options = [...options, { value: valueString, label: valueString }];
   }
 
+  // A value the target cannot run stays listed, disabled with its reason; a saved one keeps showing.
+  options = options.map((o) => {
+    const reason = refusedHere(cfg, propKey, coerceType === 'number' ? Number(o.value) : coerceType === 'boolean' ? o.value === 'true' : o.value);
+    return reason ? { ...o, disabled: o.value !== valueString, title: reason } : o;
+  });
   const isReadOnly = uiOptions(uischema).readOnly === true || enabled === false;
   // Two values that read the same (a null and 'unknown' both "Not known") are one choice.
   options = options.filter((o, i) => options.findIndex((x) => x.label === o.label) === i || o.value === valueString);
@@ -2061,6 +2056,7 @@ export const EnumControl: React.FC<AdvancedControlProps> = ({ data, handleChange
   const helperText = shouldShowOptionDescription ? selectedOptionDescription : undefined;
   const fieldUnit = coerceType === 'number' ? resolvedFieldUnit : undefined;
 
+  if (result) return renderResultFieldRow(preamble, propKey, label, result.value == null ? '' : options.find((o) => o.value === String(result.value))?.label ?? String(result.value));
   if (isReadOnly) {
     return renderAdvancedFieldRow(
       propKey,
@@ -2158,10 +2154,12 @@ export const GroupAccordion: React.FC<{
   openInitially?: boolean;
   /** What the group holds, in a few words, shown beside the label. */
   hint?: string;
+  /** No margin above and below, where the caller spaces its blocks. */
+  flush?: boolean;
   /** Each new non-empty value opens the group: a field inside it was asked for or needs a value. */
   reveal?: string;
   children: React.ReactNode;
-}> = ({ label, count, openInitially, hint, reveal = '', children }) => {
+}> = ({ label, count, openInitially, hint, flush, reveal = '', children }) => {
   const [toggledOpen, setToggledOpen] = useState<boolean>(!!openInitially);
   // A reveal opens the group until the user closes it; the next reveal opens it again. Working in
   // the group keeps it open once the reveal ends (a field being filled stays in view).
@@ -2169,7 +2167,7 @@ export const GroupAccordion: React.FC<{
   const open = toggledOpen || (!!reveal && reveal !== dismissedReveal);
   return (
     <details
-      style={{ margin: '0.75rem 0', border: '1px solid var(--border-subtle)', borderRadius: '6px' }}
+      style={{ margin: flush ? 0 : '0.75rem 0', border: '1px solid var(--border-subtle)', borderRadius: '6px' }}
       open={open}
       onFocus={() => { if (!toggledOpen) setToggledOpen(true); }}
       onToggle={(e) => {
@@ -2191,13 +2189,13 @@ export const GroupAccordion: React.FC<{
           display: 'flex',
           alignItems: 'center',
           gap: '0.5rem',
-          borderBottom: '2px solid var(--border-medium)',
+          borderBottom: open ? '2px solid var(--border-medium)' : 'none',
           fontWeight: 700,
         }}
       >
-        <span aria-hidden style={{ width: 14, flexShrink: 0, opacity: 0.85 }}>
-          {open ? '▼' : '▶'}
-        </span>
+        <svg aria-hidden width="16" height="16" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0, opacity: 0.85, transform: open ? 'rotate(180deg)' : undefined, transition: 'transform var(--transition-normal) ease' }}>
+          <path d="M6 9l6 6 6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
         <span style={{ fontWeight: 600 }}>{label}</span>
         {hint ? <span style={{ marginLeft: 'auto', fontWeight: 400, fontSize: 12, color: 'var(--text-secondary)', textAlign: 'right' }}>{hint}</span> : null}
         {count !== undefined && count > 0 ? (

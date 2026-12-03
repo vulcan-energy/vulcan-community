@@ -76,6 +76,32 @@ export type GeometryFilesMenuDirtyDialog = Readonly<{
   onCancel: () => void;
 }>;
 
+/** One entry in a Files action menu (a row's ⋯ menu, Import, or a submenu). */
+export type GeometryFilesMenuAction = Readonly<{
+  kind?: 'action';
+  id: string;
+  label: string;
+  /** The accessible name, when the label alone is unclear outside its group. */
+  ariaLabel?: string;
+  /** `anchor`: the button the menu hangs from, for a dialog that anchors to it. */
+  onSelect?: (anchor: HTMLElement) => void;
+  disabled?: boolean;
+  title?: string;
+  /** Short muted text at the right of the label. */
+  meta?: string;
+  /** Destructive: shown in the error colour. */
+  danger?: boolean;
+  /** Opens these entries in a submenu instead of running `onSelect`. */
+  submenu?: readonly GeometryFilesMenuEntry[];
+  /** The action opens a window over the app: Files closes first. */
+  closesFiles?: boolean;
+}>;
+
+export type GeometryFilesMenuEntry =
+  | GeometryFilesMenuAction
+  | Readonly<{ kind: 'divider'; id: string }>
+  | Readonly<{ kind: 'note'; id: string; text: string }>;
+
 export type GeometryFilesMenuActionOutcome = 'close-menu' | 'keep-menu-open';
 
 export type GeometryFilesMenuProjectPanelState =
@@ -156,13 +182,16 @@ export type GeometryFilesMenuProps = Readonly<{
   projectPresentation?: GeometryFilesMenuProjectPresentation;
   /** Host chips in a saved row's right-hand cell. */
   renderRowBadges?: (document: GeometryFilesMenuDocument) => ReactNode;
-  /** Host actions before Duplicate and Delete in a saved row. */
-  renderRowActions?: (document: GeometryFilesMenuDocument) => ReactNode;
+  /** Host actions in a row's ⋯ menu, after Duplicate (Share…, for example). */
+  rowActions?: (document: GeometryFilesMenuDocument) => readonly GeometryFilesMenuAction[];
   /**
-   * Host actions in Delete's place, by document id, also on a row without
-   * Delete (not in this folder). A row not in the map keeps Delete.
+   * Host actions in Delete's place in a row's ⋯ menu, by document id, also on
+   * a row without Delete (not in this folder). A row not in the map keeps Delete…
+   * An entry with no `onSelect` is Delete under the host's label (Move to Trash…).
    */
-  rowDeleteActions?: ReadonlyMap<string, ReactNode>;
+  rowDeleteActions?: ReadonlyMap<string, GeometryFilesMenuAction>;
+  /** Host entries in the Import menu, after the built-in imports (CSV, Vulcan document, CAD). */
+  importActions?: readonly GeometryFilesMenuEntry[];
   /**
    * The host's Trash: a Trash filter while `count` models are in it, whose
    * view shows `content` (the host's rows, already searched) instead of documents.
@@ -180,4 +209,10 @@ export type GeometryFilesMenuProps = Readonly<{
    * offer (a locked feature), last in the filter menu, which then always shows.
    */
   lockedProjectFilter?: ReactNode;
+  /**
+   * The menu opens each time `id` changes (a host link elsewhere asks for it).
+   * With `importItem`, the Import menu opens too, at that entry: its submenu
+   * opens, or the entry takes focus.
+   */
+  openRequest?: Readonly<{ id: number; importItem?: string }>;
 }>;

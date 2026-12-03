@@ -23,25 +23,41 @@ export function getPvFootprintDimensionsFromPreset(
 }
 
 /**
- * Slope-corrected PV panel dimensions from a polygon footprint and panel pitch (degrees).
+ * Slope-corrected PV panel dimensions from a polygon footprint, panel pitch (degrees) and the
+ * panel's plan bearing (degrees clockwise from plan north: its orientation360 plus the north
+ * offset).
  *
  * Used as a fallback when the CSV doesn't carry explicit `width`/`height` columns
  * (older saves). The polygon is the plan-projection of the panel array; `width` is
- * the first drawn edge (lowest/eaves edge), and `height` is the upslope dimension
+ * the first drawn edge (lowest/eaves edge), or the second when the first runs up the slope
+ * (nearer the slope line than the contour); with no bearing it is the first drawn edge. `height` is the upslope dimension
  * corrected from projected plan depth by pitch. Mirrored in the Rust merger
  * (the CSV pipeline's `derive_pv_dimensions_from_coords`)
  * — keep both in sync.
  *
- * Returns null for degenerate polygons (<3 vertices, zero lowest edge or zero area).
+ * Returns null for degenerate polygons (<3 vertices, zero width or zero area).
  */
 export function derivePvDimensionsFromCoords(
   coordinates: ReadonlyArray<{ x: number; y: number }> | undefined,
   pitchDegrees: number | undefined,
-): { width: number; height: number } | null {
+  planBearingDegrees: number | undefined,
+): { width: number; height: number; widthEdge: 0 | 1 } | null {
   if (!coordinates || coordinates.length < 3) return null;
-  const a = coordinates[0];
-  const b = coordinates[1];
-  const width = Math.hypot(b.x - a.x, b.y - a.y);
+  const hasBearing = typeof planBearingDegrees === 'number' && Number.isFinite(planBearingDegrees);
+  // Facing (sin θ, cos θ) in plan, the contour runs (cos θ, -sin θ).
+  const sin = hasBearing ? Math.sin((planBearingDegrees * Math.PI) / 180) : 0;
+  const cos = hasBearing ? Math.cos((planBearingDegrees * Math.PI) / 180) : 0;
+  const edge = (index: number) => {
+    const dx = coordinates[index + 1].x - coordinates[index].x;
+    const dy = coordinates[index + 1].y - coordinates[index].y;
+    return {
+      length: Math.hypot(dx, dy),
+      upSlope: hasBearing && Math.abs(dx * sin + dy * cos) > Math.abs(dx * cos - dy * sin),
+    };
+  };
+  const first = edge(0);
+  const widthEdge = first.upSlope ? 1 : 0;
+  const width = first.upSlope ? edge(1).length : first.length;
   if (!Number.isFinite(width) || width <= 0) return null;
 
   let twiceArea = 0;
@@ -56,7 +72,30 @@ export function derivePvDimensionsFromCoords(
   const pitch = typeof pitchDegrees === 'number' && Number.isFinite(pitchDegrees) ? pitchDegrees : 0;
   const cosPitch = Math.cos((pitch * Math.PI) / 180);
   const height = pitch > 0 && cosPitch > 1e-9 ? projectedDepth / cosPitch : projectedDepth;
-  return { width, height };
+  return { width, height, widthEdge };
+}
+
+/**
+ * The PV size notes the panel shows when the size is equivalent: the footprint is not a rectangle
+ * whose width edge matches the edge opposite it. Null for a rectangle (its size is as drawn) or
+ * a footprint with no size.
+ */
+export function pvDimensionNotes(
+  coordinates: ReadonlyArray<{ x: number; y: number }> | undefined,
+  pitchDegrees: number | undefined,
+  planBearingDegrees: number | undefined,
+): { width: string; height: string } | null {
+  const size = derivePvDimensionsFromCoords(coordinates, pitchDegrees, planBearingDegrees);
+  if (!coordinates || !size) return null;
+  if (coordinates.length === 4) {
+    const a = coordinates[size.widthEdge + 2]!;
+    const b = coordinates[(size.widthEdge + 3) % 4]!;
+    if (Math.abs(Math.hypot(b.x - a.x, b.y - a.y) - size.width) <= 0.01) return null;
+  }
+  return {
+    width: 'Width is the edge of this PV footprint along the slope.',
+    height: 'Height is equivalent: plan footprint area divided by that width, then pitch-corrected.',
+  };
 }
 
 export function readPvFootprintFlags(extra: Record<string, unknown> | undefined | null): {

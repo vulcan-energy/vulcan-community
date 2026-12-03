@@ -27,6 +27,7 @@ mod shading;
 pub use shading::{HemieQuadrant, HemieShading};
 #[path = "hemie_bundles.rs"]
 mod bundles;
+pub(crate) use bundles::part_entered;
 #[path = "hemie_layers.rs"]
 mod layers;
 
@@ -37,8 +38,12 @@ type P = [f64; 2];
 /// ours: plan tolerance (m) for joining wall ends, matching walls to outline edges and stacking
 /// one floor's outline on the floor below.
 const TOL: f64 = 0.1;
+
+/// ours: the reference building part's name. The editor reserves it (`HemieBundleEditor` rename).
+pub(crate) const MAIN_PART: &str = "Main";
 /// DESNZ-defined: the height between storeys, and between a storey and a roof room, that is in
 /// no storey's ceiling height (m).
+/// method-note: epc-floor-zone
 const STOREY_GAP: f64 = 0.25;
 /// DESNZ-defined (HEMIE code): the floor-to-floor height HEMIE gives each storey below the
 /// dwelling when it estimates the base height from the base storey (2.2 m plus the storey gap).
@@ -61,10 +66,10 @@ const HEATED_PITCHED_ROOF_HEAT_CAPACITY: f64 = 50_000.0;
 /// a party or sheltered wall.
 const DOOR_HEAT_CAPACITY: f64 = 50_000.0;
 const WINDOW_HEAT_CAPACITY: f64 = 20_000.0;
-/// Assumption pending DESNZ (Vulcan's assumption registry lists it): XPS edge insulation with
+/// method-note: epc-xps-conductivity. XPS edge insulation with
 /// no stated conductivity takes the DESNZ-defined conductivity of HEMIE's `Material.XPS` (W/m.K).
 const XPS_CONDUCTIVITY: f64 = 0.036;
-/// Assumption pending DESNZ (Vulcan's assumption registry lists it): a solid or basement
+/// method-note: epc-uninsulated-floor. A solid or basement
 /// floor of age band A to H with no stated insulation has construction resistance 0 in HEMIE (no
 /// insulation by age band, no material resistance), which the EPC wrapper and HEM reject. The
 /// converter output alone gives such a floor this insulation thickness (mm): the smallest the
@@ -72,6 +77,178 @@ const XPS_CONDUCTIVITY: f64 = 0.036;
 /// equivalent thickness. It is never an assessor value. If DESNZ gives these floors a material
 /// resistance instead, results change and this is deleted.
 const UNINSULATED_FLOOR_MM: f64 = 0.001;
+/// The conductivity (W/m.K) of the insulation a floor's construction resistance goes to HEMIE as:
+/// HEMIE's own default (`floor_construction.py` `insulation_thermal_conductivity`). Any value gives the same
+/// resistance; this one keeps the thickness HEMIE shows plausible.
+const FLOOR_INSULATION_CONDUCTIVITY: f64 = 0.035;
+/// method-note: epc-uninsulated-roof. A flat or loft roof that HEMIE models by its joists or
+/// rafters stops the run with a division by zero when its insulation thickness is 0:
+/// HEMIE's insulation between the joists then has no resistance, and it divides by that
+/// (`roof.py` `lower_limit_thermal_resistance`). HEMIE's age-band default (`ROOF_INSULATION_MM`) is 0
+/// in the early bands on a cold flat roof and a warm pitched one, and the schema refuses a stated 0. The converter
+/// output alone gives such a roof this thickness (mm): HEMIE's formula then counts the joists with
+/// nothing between them (a smaller thickness changes R by under 0.0001 m²K/W): up to about 2.5%
+/// less heat loss than HEMIE's no-insulation formula for the same cold or warm roof (band D: cold
+/// flat U 4.89 against 5.01, warm pitched 2.44 against 2.50). Sending no location instead would
+/// make a flat roof warm (U 2.78). It is never an assessor value.
+const UNINSULATED_ROOF_MM: f64 = 0.001;
+/// DESNZ-defined (HEMIE): the values HEMIE takes by age band A to M for a roof or floor that
+/// states none. The roof insulation thickness (mm, `roof_insulation_thickness.csv`): a cold
+/// pitched roof, a warm pitched roof, and a flat roof, whose column a heated pitched roof takes
+/// too. The floor insulation thickness (mm, `floor.py` `insulation_thickness`). The joist or
+/// rafter depth (mm, `beam_thickness.csv`) and the timber share of the joist or rafter layer (%,
+/// `roof_defaults.csv`). The editor shows them as placeholders (`hemie_band_defaults`); a host
+/// test holds them to the pinned HEMIE.
+const ROOF_INSULATION_MM: [(&str, [u16; 13]); 3] = [
+    (
+        "cold_pitched",
+        [
+            100, 100, 100, 100, 100, 100, 100, 150, 170, 270, 270, 270, 300,
+        ],
+    ),
+    (
+        "warm_pitched",
+        [0, 0, 0, 0, 19, 74, 146, 164, 164, 285, 285, 317, 375],
+    ),
+    (
+        "flat",
+        [0, 0, 0, 0, 12, 50, 100, 125, 125, 175, 175, 238, 285],
+    ),
+];
+const FLOOR_INSULATION_MM: [u16; 13] = [0, 0, 0, 0, 0, 0, 0, 0, 25, 75, 100, 100, 140];
+const BEAM_DEPTH_MM: [u16; 13] = [
+    100, 100, 100, 100, 100, 100, 100, 150, 150, 150, 150, 150, 150,
+];
+const TIMBER_AREA_PERCENT: u16 = 13;
+/// DESNZ-defined (HEMIE `roof.py` `roof_model`): the insulation locations a flat roof (a bay's
+/// too) or an unheated pitched roof takes, those that make it cold, then the one that makes it
+/// warm. HEMIE takes any location on either and makes all but the cold ones warm, so these are
+/// the locations that describe the roof: a loft is warm at the rafters (not "above joists"), and
+/// a flat roof, which has no rafters, is warm above the joists. The converter refuses any other.
+const ROOF_LOCATIONS: [(&str, &[&str], &str); 2] = [
+    ("flat", &["at_joists", "unknown"], "above_joists"),
+    (
+        "pitched",
+        &["at_joists", "at_joists_and_rafters", "unknown"],
+        "at_rafters",
+    ),
+];
+/// The column of `ROOF_INSULATION_MM` HEMIE reads by roof model (`_default_insulation_thickness_mm`):
+/// a flat roof, cold or warm, and a heated pitched roof take the flat column.
+const ROOF_INSULATION_COLUMN: [(&str, &str); 5] = [
+    ("cold_flat", "flat"),
+    ("warm_flat", "flat"),
+    ("cold_pitched", "cold_pitched"),
+    ("warm_pitched", "warm_pitched"),
+    ("heated_pitched", "flat"),
+];
+/// DESNZ-defined (HEMIE `models/constructions`): the mass distribution class HEMIE gives a
+/// construction that states none, by construction type. A loft's, a bay's pitched roof's and a
+/// heated pitched roof's follow the roof, so they are not listed; nor are party floors and
+/// ceilings, which take none.
+const DEFAULT_MASS_DISTRIBUTION_CLASS: [(&str, &str); 20] = {
+    const D: &str = "D: Mass equally distributed";
+    const IE: &str = "IE: Mass divided over internal and external side";
+    [
+        ("external_wall", D),
+        ("sheltered_wall", D),
+        ("party_wall", D),
+        ("park_home_wall", D),
+        ("external_door", D),
+        ("party_or_sheltered_door", D),
+        ("window", D),
+        ("heated_basement_floor", IE),
+        ("unheated_basement_floor", IE),
+        ("not_edge_insulated_ground_attached_floor", D),
+        ("edge_insulated_ground_attached_floor", D),
+        ("suspended_floor", D),
+        ("above_internal_unconditioned_area_floor", D),
+        ("above_external_area_floor", D),
+        ("park_home_floor", D),
+        ("flat_roof", D),
+        ("mini_flat_roof", D),
+        ("park_home_flat_roof", D),
+        ("park_home_pitched_roof", IE),
+        ("thatched_roof", "E: Mass concentrated at external side"),
+    ]
+};
+const AGE_BANDS: &str = "ABCDEFGHIJKLM";
+
+/// The index of age band `band` (A is 0) in the tables above; None for any other text.
+fn band_index(band: &str) -> Option<usize> {
+    (band.len() == 1).then(|| AGE_BANDS.find(band)).flatten()
+}
+
+/// HEMIE's default roof insulation thickness (mm) in column `column` for age band `band`.
+fn roof_default_mm(column: &str, band: &str) -> Option<u16> {
+    let (_, mm) = ROOF_INSULATION_MM
+        .iter()
+        .find(|(name, _)| *name == column)?;
+    band_index(band).map(|i| mm[i])
+}
+
+/// HEMIE's roof model for a flat or unheated pitched roof insulated at `location`: "cold_flat",
+/// "warm_flat", "cold_pitched" or "warm_pitched" (`ROOF_LOCATIONS`).
+fn roof_model(flat: bool, location: &str) -> &'static str {
+    let cold = roof_locations(flat).0.contains(&location);
+    match (cold, flat) {
+        (true, true) => "cold_flat",
+        (false, true) => "warm_flat",
+        (true, false) => "cold_pitched",
+        (false, false) => "warm_pitched",
+    }
+}
+
+/// The cold and warm insulation locations of a flat or an unheated pitched roof (`ROOF_LOCATIONS`).
+fn roof_locations(flat: bool) -> (&'static [&'static str], &'static str) {
+    let kind = if flat { "flat" } else { "pitched" };
+    ROOF_LOCATIONS
+        .iter()
+        .find(|(k, ..)| *k == kind)
+        .map(|(_, cold, warm)| (*cold, *warm))
+        .expect("flat and pitched roofs have locations")
+}
+
+/// The `ROOF_INSULATION_MM` column HEMIE reads for roof model `model`.
+fn roof_column(model: &str) -> &'static str {
+    ROOF_INSULATION_COLUMN
+        .iter()
+        .find(|(m, _)| *m == model)
+        .map(|(_, column)| *column)
+        .expect("every roof model has a column")
+}
+
+/// HEMIE's age-band defaults and the rules that pick them, for the editor's placeholders and
+/// detail fields (in `fabric_presets`).
+pub(crate) fn hemie_band_defaults() -> Value {
+    let pairs = |rows: &[(&str, &str)]| -> Map<String, Value> {
+        rows.iter()
+            .map(|(k, v)| ((*k).to_string(), json!(v)))
+            .collect()
+    };
+    let roof: Map<String, Value> = ROOF_INSULATION_MM
+        .iter()
+        .map(|(kind, mm)| ((*kind).to_string(), json!(mm)))
+        .collect();
+    let cold: Map<String, Value> = ROOF_LOCATIONS
+        .iter()
+        .map(|(kind, locations, _)| ((*kind).to_string(), json!(locations)))
+        .collect();
+    let warm: Map<String, Value> = ROOF_LOCATIONS
+        .iter()
+        .map(|(kind, _, location)| ((*kind).to_string(), json!(location)))
+        .collect();
+    json!({
+        "roof_insulation_mm": roof,
+        "floor_insulation_mm": FLOOR_INSULATION_MM,
+        "beam_depth_mm": BEAM_DEPTH_MM,
+        "timber_area_percent": TIMBER_AREA_PERCENT,
+        "cold_roof_locations": cold,
+        "warm_roof_location": warm,
+        "roof_insulation_column": pairs(&ROOF_INSULATION_COLUMN),
+        "default_mass_distribution_class": pairs(&DEFAULT_MASS_DISTRIBUTION_CLASS),
+    })
+}
 const SETTING: &str = "HEMIE_";
 /// Metadata rows older saved files carry that the converter no longer reads, with the fix.
 const RETIRED_SETTINGS: [(&str, &str); 3] = [
@@ -124,7 +301,22 @@ fn wall_layers_text(rows: &[Value]) -> String {
                 row["material"].as_str(),
                 row["thermal_resistance_construction"].as_f64(),
             ) {
-                (Some(material), _) => format!("{material} {thickness} mm"),
+                (Some(material), _) => {
+                    // A custom material's own values, in place of its listed material's.
+                    let own: Vec<String> = [
+                        ("thermal_conductivity", "conductivity", "W/m·K"),
+                        ("specific_heat_capacity", "specific heat capacity", "J/kg·K"),
+                    ]
+                    .into_iter()
+                    .filter_map(|(key, words, unit)| {
+                        row[key].as_f64().map(|v| format!("{words} {v} {unit}"))
+                    })
+                    .collect();
+                    match own.is_empty() {
+                        true => format!("{material} {thickness} mm"),
+                        false => format!("{material} {thickness} mm ({})", own.join(", ")),
+                    }
+                }
                 (None, Some(r)) => format!("{thickness} mm at R {r} m²K/W"),
                 (None, None) => format!("{thickness} mm"),
             }
@@ -151,7 +343,7 @@ fn element_override_keys(construction_type: &str) -> Vec<&'static str> {
         "sheltered_wall" => vec!["wall_construction_type", "retrofit_insulation"],
         "window" => vec!["glazing_type", "frame_material", "glazing_gap"],
         // HEMIE takes "insulated" only with a U-value (`door_construction.py`); the editor offers
-        // it under the U-value method.
+        // it under the U-value method; an insulated door with none is treated as uninsulated below.
         "external_door" => vec![SURFACE[0], SURFACE[1], "is_insulated"],
         "party_or_sheltered_door" => vec!["is_insulated"],
         "park_home_wall" | "park_home_flat_roof" | "park_home_pitched_roof" => SURFACE.to_vec(),
@@ -235,15 +427,27 @@ fn error(topic: &str, path: String, message: String) -> ValidationError {
         message,
         schema_path: None,
         keyword: None,
+        setting: None,
+        alternatives: Vec::new(),
     }
 }
 
 fn notice(path: &str, message: String) -> SchemaOmission {
     SchemaOmission {
+        condition: None,
         label: None,
         code: TARGET_INPUT_WARNING.into(),
         path: path.into(),
         message,
+    }
+}
+
+/// A notice of a blank input that takes the default its field already shows (`TARGET_DEFAULT_SHOWN`):
+/// the report lists it, the editor does not.
+fn default_shown(path: &str, message: String) -> SchemaOmission {
+    SchemaOmission {
+        code: crate::target_mappings::TARGET_DEFAULT_SHOWN.into(),
+        ..notice(path, message)
     }
 }
 
@@ -637,28 +841,55 @@ fn quoted(names: &[&str]) -> String {
         .join(", ")
 }
 
+/// A row's plan points and the floor of its first point (`builder::coords_of`).
 fn parse_coords(row: &Row) -> (Vec<P>, i64) {
-    let mut pts = Vec::new();
-    let mut level = 0;
-    for (i, point) in row
-        .get("coords")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .split('|')
-        .enumerate()
+    let points = crate::builder::coords_of(row);
+    let level = points.first().map_or(0, |p| p.z.round() as i64);
+    (points.iter().map(|p| [p.x, p.y]).collect(), level)
+}
+
+/// Where a Systems row is drawn: the plan point and floor of its first coordinate, or None when
+/// the row has no coordinates or is still where the editor put it
+/// ([`crate::epc_mappings::at_default_coords`]). `section`/`entry` find the row holding that system.
+pub(crate) fn system_position<'a>(
+    csv: &'a Rows,
+    section: &str,
+    entry: &str,
+) -> (Option<&'a str>, Option<(P, i64)>) {
+    let Some(row) = csv.get("Systems").into_iter().flatten().find(|row| {
+        row.get("extra_json")
+            .and_then(|extra| extra.get(section)?.get(entry))
+            .is_some()
+    }) else {
+        return (None, None);
+    };
+    let (pts, level) = parse_coords(row);
+    let placed = !crate::epc_mappings::at_default_coords(row);
+    (
+        row.get("Name").and_then(Value::as_str),
+        pts.first().filter(|_| placed).map(|p| (*p, level)),
+    )
+}
+
+/// A floor's storey height as the existing-building storeys take it: the length-weighted mean
+/// vertical height of its walls (`wall_kind`), leaving out walls no higher than the storey gap.
+/// None with no such wall.
+pub(crate) fn storey_height(csv: &Rows, level: i64) -> Option<f64> {
+    let (mut lengths, mut height_sum) = (0.0, 0.0);
+    for w in elements(csv)
+        .iter()
+        .filter(|e| e.level == level && wall_kind(e).is_some())
     {
-        let v: Vec<f64> = point
-            .split(',')
-            .filter_map(|v| v.trim().parse().ok())
-            .collect();
-        if v.len() >= 2 {
-            pts.push([v[0], v[1]]);
-        }
-        if i == 0 && v.len() >= 3 {
-            level = v[2].round() as i64;
+        if let Some(h) = w
+            .num("height")
+            .map(|h| vertical(w, h))
+            .filter(|h| *h > STOREY_GAP)
+        {
+            lengths += w.length();
+            height_sum += h * w.length();
         }
     }
-    (pts, level)
+    (lengths > 0.0).then(|| height_sum / lengths)
 }
 
 const ELEMENT_SECTIONS: [&str; 4] = [
@@ -717,9 +948,27 @@ pub(crate) fn wall_kind(e: &El) -> Option<Kind> {
     }
 }
 
-/// A wall drawn off vertical: it states a pitch other than 90°.
+/// Internal walls (a conservatory's kept wall among them) are not HEMIE inputs: HEMIE sets the
+/// internal wall mass from the floor area (DESNZ-defined). One notice counts them, for the
+/// existing-building EPC only: the overheating model takes each as a room partition.
+/// method-note: epc-internal-walls
+fn internal_walls_notice(ctx: &mut Ctx, els: &[El]) {
+    let count = els
+        .iter()
+        .filter(|e| e.ty == "BuildingElementAdjacentConditionedSpace" && e.pts.len() == 2)
+        .count();
+    let walls = match count {
+        0 => return,
+        1 => "the internal wall".to_string(),
+        n => format!("the {n} internal walls"),
+    };
+    ctx.notices.push(notice("/Zone", format!("The existing-building EPC does not use {walls}. It sets the internal wall mass from the floor area.")));
+}
+
+/// A wall drawn off vertical: it states a pitch that is not vertical (`is_vertical_pitch`).
 fn leaning(e: &El) -> bool {
-    e.num("pitch").is_some_and(|p| (p - 90.0).abs() > 1e-6)
+    e.num("pitch")
+        .is_some_and(|p| !crate::builder::is_vertical_pitch(p))
 }
 
 /// A wall pitch the EPC wrapper and HEM take: over 60° and up to 120° from horizontal.
@@ -740,7 +989,23 @@ pub(crate) fn is_plane(e: &El) -> bool {
     e.ty == "BuildingElementOpaque"
         && e.pts.len() >= 3
         && e.bundle().is_none()
-        && e.num("pitch").is_some_and(|p| p < 90.0)
+        && e.num("pitch")
+            .is_some_and(|p| crate::builder::pitch_facing(p) == crate::builder::PitchFacing::Up)
+}
+
+/// A wall a roof part drew under its vaulted ceiling: a gable over the storey's walls. Ours
+/// (interim): a vaulted ceiling is entered as a loft roof over the storey, which has no wall above
+/// the storey's, so the gable is left out with a notice, as the volume under the slopes is.
+fn vault_gable(e: &El, els: &[El]) -> bool {
+    let Some(tag) = e.get("hemie_bundle").filter(|t| t["kind"] == "roof") else {
+        return false;
+    };
+    e.pts.len() == 2
+        && els.iter().any(|o| {
+            o.get("hemie_bundle").is_some_and(|t| {
+                t["bundle_id"] == tag["bundle_id"] && t["parameters"]["use"] == "vaulted"
+            })
+        })
 }
 
 /// The top floor with walls when it is a room in the roof, not a storey (`None` when a common
@@ -832,6 +1097,14 @@ impl<'a> Settings<'a> {
     }
 }
 
+/// A roof whose insulation thickness HEMIE would take as 0 (`Ctx::roof_zero_insulation`).
+enum ZeroInsulation {
+    /// HEMIE does not use the thickness: it is left out, which gives the same result.
+    Unused,
+    /// Insulation between joists or rafters: it takes `UNINSULATED_ROOF_MM`.
+    Between,
+}
+
 #[derive(Default)]
 struct Constructions {
     by_name: Map<String, Value>,
@@ -877,6 +1150,8 @@ struct Ctx<'a> {
     model: &'a Value,
     /// Each building part's elements, once the parts are found.
     building_parts: Vec<BuildingPartElements>,
+    /// Values derived for inputs the model leaves blank, for the editor to show as defaults.
+    derived: Vec<crate::DerivedDefault>,
 }
 
 /// A building part the converter finds, and the elements it gives it (element paths), for the
@@ -1103,8 +1378,12 @@ impl Ctx<'_> {
             ));
         }
         // Doors whose U-values differ already stop above: no second error for the same doors.
+        // DESNZ-defined: an insulated door with no documented U-value is treated as uninsulated,
+        // so it takes the age-band U-value (HEMIE rejects "insulated" without a U-value).
+        // method-note: epc-insulated-door
         if one_u && c.get("is_insulated") == Some(&json!(true)) && !c.contains_key("u_value") {
-            self.errors.push(error("CONSTRUCTION", first.path(), format!("'{}' is marked insulated but states no U-value. The existing-building EPC takes \"insulated\" only with a U-value: enter its U-value, or set Insulated to No.", first.name)));
+            c.remove("is_insulated");
+            self.notices.push(notice(&first.path(), format!("'{}' is marked insulated but states no U-value, so it takes the age-band U-value of an uninsulated door. Enter its U-value if it is documented.", first.name)));
         }
         if construction_type == "window" {
             // DESNZ-defined: HEMIE takes the g-value and frame area fraction from the glazing
@@ -1154,8 +1433,23 @@ impl Ctx<'_> {
                         .insert(first.name.to_string());
                 }
             }
-            if let Some(lining) = first.text("party_wall_lining_type") {
-                c.insert("party_wall_lining_type".into(), json!(lining));
+            match first.text("party_wall_lining_type") {
+                // method-note: epc-party-wall-lining-unknown. HEMIE passes an unknown lining on
+                // to HEM, which takes only wet plaster or dry lined, so the run stops; with none
+                // HEMIE takes wet plaster, its own default (`wall.py` `party_wall_lining_type`).
+                // A solid or filled and sealed wall takes no lining, so it runs as it is.
+                Some("unknown") => {
+                    if !matches!(
+                        first.text("party_wall_cavity_type"),
+                        Some("solid" | "filled_sealed")
+                    ) {
+                        self.notices.push(notice(&first.path(), format!("Party wall '{}' has an unknown lining. The calculation uses wet plaster.", first.name)));
+                    }
+                }
+                Some(lining) => {
+                    c.insert("party_wall_lining_type".into(), json!(lining));
+                }
+                None => {}
             }
         }
         if let Some(capacity) = self.heat_capacity(construction_type, elements) {
@@ -1264,10 +1558,64 @@ impl Ctx<'_> {
         {
             // DESNZ-defined (HEMIE): a roof with no insulation location has no insulation, and
             // a stated thickness is then not used; `unknown` takes the age-band thickness.
-            if stated("insulation_thickness") {
+            // New and opened models start a loft at `unknown` (method-note: epc-loft-insulation-unknown).
+            // A stated 0 mm agrees with no location: no insulation.
+            if c.get("insulation_thickness")
+                .is_some_and(|t| !t.is_null() && t.as_f64() != Some(0.0))
+            {
                 self.errors.push(error("CONSTRUCTION", first.path(), format!("{names} {verb} an insulation thickness but no insulation location, so the thickness would not be used. Give the insulation location, or 'unknown' if it is not known.")));
             } else {
                 self.notices.push(notice(&first.path(), format!("{names} {verb} no insulation location, so the existing-building EPC models no roof insulation. If the roof is insulated, give the location, or 'unknown' to take the age-band thickness.")));
+            }
+        }
+        // A location that does not describe the roof (`ROOF_LOCATIONS`): HEMIE makes it warm, as
+        // the roof's warm location, which is the fix. Another value is the schema check's.
+        let flat = match construction_type {
+            "flat_roof" | "mini_flat_roof" => Some(true),
+            "unheated_pitched_roof" | "mini_pitched_roof" => Some(false),
+            _ => None,
+        };
+        if let (Some(flat), Some(location)) =
+            (flat, c.get("insulation_location").and_then(Value::as_str))
+        {
+            let ((cold, warm), (other_cold, other_warm)) =
+                (roof_locations(flat), roof_locations(!flat));
+            if !cold.contains(&location)
+                && location != warm
+                && (other_cold.contains(&location) || location == other_warm)
+            {
+                let words = |value: &str| {
+                    let text = value.replace('_', " ");
+                    text[..1].to_uppercase() + &text[1..]
+                };
+                // As the editor labels them (`hemieValueLabel`).
+                let (roof, choose) = if flat {
+                    ("a flat roof", "Above joists (warm roof)")
+                } else {
+                    ("a pitched roof", "At rafters")
+                };
+                debug_assert_eq!(words(warm), choose.split(" (").next().unwrap());
+                let what = format!(
+                    "the insulation location '{}', which is not a location for {roof}",
+                    words(location)
+                );
+                let fix = format!("Choose '{choose}'. HEM:EPC models both as a warm roof.");
+                let key = "insulation_location";
+                let (path, message) = match elements.iter().find(|e| e.get(key).is_some()) {
+                    Some(e) => (
+                        format!("{}{}", e.path(), json_pointer(&[key])),
+                        format!("{names} {verb} {what}. {fix}"),
+                    ),
+                    None => (
+                        format!("/Metadata/{SETTING}construction_{construction_type}"),
+                        format!(
+                            "The {} fabric default states {what}. In Global Settings > Fabric, {}",
+                            construction_type.replace('_', " "),
+                            fix.replacen("Choose", "choose", 1)
+                        ),
+                    ),
+                };
+                self.errors.push(error("CONSTRUCTION", path, message));
             }
         }
         // HEMIE takes a surface material and its finish together (`_validate_finish_matches_surface_material`).
@@ -1292,6 +1640,53 @@ impl Ctx<'_> {
                 self.errors.push(error("CONSTRUCTION", format!("/Metadata/{SETTING}construction_{construction_type}"), format!("The {} fabric default states only part of the outside surface: {fix}, in Global Settings > Fabric.", construction_type.replace('_', " "))));
             }
         }
+        // A surface material the pinned HEMIE cannot run (`unsupported`), on the element or the
+        // fabric default that states it.
+        let refusals = crate::unsupported::fixed_choices(true);
+        if let Some(refusal) = c.get(SURFACE[0]).and_then(|material| {
+            crate::unsupported::refused(&refusals, construction_type, SURFACE[0], material)
+        }) {
+            let message = format!(
+                "{names} {verb} a surface material that cannot run. {}",
+                refusal.reason
+            );
+            if elements.iter().any(|e| e.get(SURFACE[0]).is_some()) {
+                self.errors
+                    .push(error("CONSTRUCTION", first.path(), message));
+            } else {
+                self.errors.push(error("CONSTRUCTION", format!("/Metadata/{SETTING}construction_{construction_type}"), format!("The {} fabric default states a surface material that cannot run. {} Change it in Global Settings > Fabric.", construction_type.replace('_', " "), refusal.reason)));
+            }
+        }
+        // HEMIE takes the insulation between the joists or rafters up to their depth, so a depth of
+        // 0 divides by zero as 0 mm of insulation does (`roof.py` `beam_insulation_thickness`).
+        for (key, what) in [("joist_depth", "joist"), ("rafter_depth", "rafter")] {
+            if c.get(key).and_then(Value::as_f64) == Some(0.0) && !c.contains_key("u_value") {
+                let fix = format!("a {what} depth of 0 mm, which HEM:EPC cannot calculate. Give the depth of the {what}s, or leave it blank for the default");
+                let (path, message) = match elements.iter().find(|e| e.get(key).is_some()) {
+                    Some(e) => (
+                        format!("{}{}", e.path(), json_pointer(&[key])),
+                        format!("{names} {verb} {fix}."),
+                    ),
+                    None => (
+                        format!("/Metadata/{SETTING}construction_{construction_type}"),
+                        format!(
+                            "The {} fabric default states {fix}, in Global Settings > Fabric.",
+                            construction_type.replace('_', " ")
+                        ),
+                    ),
+                };
+                self.errors.push(error("CONSTRUCTION", path, message));
+            }
+        }
+        match self.roof_zero_insulation(construction_type, elements, &c) {
+            Some(ZeroInsulation::Unused) => {
+                c.remove("insulation_thickness");
+            }
+            Some(ZeroInsulation::Between) => {
+                c.insert("insulation_thickness".into(), json!(UNINSULATED_ROOF_MM));
+            }
+            None => {}
+        }
         self.require(construction_type, &mut c);
         let key = self.constructions.add(c);
         if from_elements {
@@ -1302,6 +1697,65 @@ impl Ctx<'_> {
                 .extend(elements.iter().map(|e| e.path()));
         }
         key
+    }
+
+    /// What to send for roof construction `c` when HEMIE would take its insulation thickness as
+    /// 0, which the schema refuses as a stated value and HEMIE divides by. HEMIE's own rules
+    /// (0.18.1 `roof.py`): a stated U-value replaces the calculation; a thatched roof adds its
+    /// retrofit insulation (`ThatchedRoof.u_value`) and a bay roof with no thickness has none
+    /// (`has_insulation`), so for those 0 mm and no thickness give the same result. Any other roof
+    /// with an insulation location is insulated between its joists or rafters, unless it is a
+    /// warm flat roof (`roof_model`), and the default thickness (`ROOF_INSULATION_MM`) is 0 in the
+    /// early bands for a cold flat roof and a warm pitched one.
+    fn roof_zero_insulation(
+        &self,
+        construction_type: &str,
+        elements: &[&El],
+        c: &Map<String, Value>,
+    ) -> Option<ZeroInsulation> {
+        let stated = |key: &str| c.get(key).filter(|v| !v.is_null());
+        let zero = stated("insulation_thickness").map(|t| t.as_f64() == Some(0.0));
+        let (flat, mini) = match construction_type {
+            "flat_roof" => (true, false),
+            "mini_flat_roof" => (true, true),
+            "unheated_pitched_roof" => (false, false),
+            "mini_pitched_roof" => (false, true),
+            "thatched_roof" => return (zero == Some(true)).then_some(ZeroInsulation::Unused),
+            _ => return None,
+        };
+        // With a U-value, on a bay roof or with no location (no insulation), 0 mm is unused.
+        if zero == Some(true)
+            && (mini || stated("u_value").is_some() || stated("insulation_location").is_none())
+        {
+            return Some(ZeroInsulation::Unused);
+        }
+        let location = stated("insulation_location").and_then(Value::as_str)?;
+        if stated("u_value").is_some() {
+            return None;
+        }
+        if let Some(zero) = zero {
+            return zero.then_some(ZeroInsulation::Between);
+        }
+        let model = roof_model(flat, location);
+        // A warm flat roof has no joists to put insulation between.
+        if model == "warm_flat" {
+            return None;
+        }
+        let band = elements[0]
+            .text("age_band")
+            .map(str::to_string)
+            .or_else(|| {
+                self.settings
+                    .raw(&format!("{SETTING}age_band"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        (!mini
+            && band
+                .as_deref()
+                .and_then(|b| roof_default_mm(roof_column(model), b))
+                == Some(0))
+        .then_some(ZeroInsulation::Between)
     }
 
     /// The insulation location of a registered construction.
@@ -1344,7 +1798,7 @@ impl Ctx<'_> {
         }
         let value = self.agreed(elements, "areal_heat_capacity")?;
         let e = elements[0];
-        let typed = value.as_str().and_then(|s| s.trim().parse::<f64>().ok());
+        let typed = value.as_str().and_then(crate::builder::parse_finite);
         if let Some(n) = typed {
             self.notices.push(notice(&e.path(), format!("'{}' states its areal heat capacity as text, \"{}\". It is read as {n} J/m²·K.", e.name, value.as_str().unwrap_or_default())));
         }
@@ -1443,14 +1897,15 @@ impl Ctx<'_> {
     }
 }
 
-/// DESNZ-defined: a flat or unheated pitched roof is cold or warm by where its insulation is. A
-/// flat roof insulated at the joists is cold, above them warm; a pitched roof insulated at the
-/// joists (alone or with the rafters) is cold, at the rafters warm. Otherwise Unknown.
+/// DESNZ-defined: a flat or unheated pitched roof is cold or warm by where its insulation is, as
+/// HEMIE's roof model (`roof_model`); an unknown or blank location is Unknown.
 fn roof_kind(location: Option<&str>, flat: bool) -> &'static str {
-    match (location, flat) {
-        (Some("at_joists"), _) | (Some("at_joists_and_rafters"), false) => "Cold",
-        (Some("above_joists"), true) | (Some("at_rafters"), false) => "Warm",
-        _ => "Unknown",
+    let (cold, warm) = roof_locations(flat);
+    match location {
+        Some("unknown") | None => "Unknown",
+        Some(location) if cold.contains(&location) => "Cold",
+        Some(location) if location == warm => "Warm",
+        Some(_) => "Unknown",
     }
 }
 
@@ -1531,6 +1986,8 @@ struct Part {
     top: usize,
     storeys: Vec<Vec<P>>,
     ceilings: Vec<f64>,
+    /// The plan cell of storey outlines this part comes from; parts split by their floors share it.
+    column: usize,
 }
 
 /// Snap an upper outline onto the one below: vertices within the tolerance move onto the lower
@@ -1618,6 +2075,39 @@ fn merge_edges<'e>(ring: Vec<P>, walls: &[&'e El<'e>]) -> (Vec<P>, Vec<Option<&'
 /// authored it (an element or a Metadata row). It travels beside the model, never in it.
 pub type Provenance = BTreeMap<String, String>;
 
+/// Fields Vulcan writes on a converted node, never the user: an error on one is Vulcan's, not
+/// the element's or setting's (as in a run failure, `pythonFailureMessage.ts`).
+const SYNTHESISED_FIELDS: [&str; 4] = [
+    "model_type",
+    "reference_building_part",
+    "storey_index",
+    "floorplan_index",
+];
+
+/// Move each schema error on an existing building's converted node, or on one of its fields,
+/// to the element or Global Settings row the node comes from, so the editor names that element
+/// or setting and the field. A deeper path is not that row's, as in a run failure
+/// (`pythonFailureMessage.ts` `authored`). Every caller that finalizes a converted model (the
+/// conversion, a scenario's merge) names its errors here.
+pub fn name_sources(provenance: &Provenance, errors: &mut [ValidationError]) {
+    for error in errors.iter_mut() {
+        let required = (error.keyword.as_deref() == Some("required"))
+            .then(|| error.message.split('"').nth(1))
+            .flatten();
+        let field = required.or_else(|| error.path.rsplit('/').next());
+        if field.is_some_and(|field| SYNTHESISED_FIELDS.contains(&field)) {
+            continue;
+        }
+        let source = provenance.get(&error.path).cloned().or_else(|| {
+            let (node, field) = error.path.rsplit_once('/')?;
+            Some(format!("{}/{field}", provenance.get(node)?))
+        });
+        if let Some(source) = source {
+            error.path = source;
+        }
+    }
+}
+
 /// `building_parts` receives the parts found, even when the conversion then fails.
 pub(crate) fn map_existing_building(
     model: &mut Value,
@@ -1626,37 +2116,29 @@ pub(crate) fn map_existing_building(
     errors: &mut Vec<ValidationError>,
     notices: &mut Vec<SchemaOmission>,
     building_parts: &mut Vec<BuildingPartElements>,
+    derived: &mut Vec<crate::DerivedDefault>,
 ) -> Option<(shading::HemieShading, Provenance)> {
-    let before = errors.len();
-    // HEM:EPC takes a number everywhere: an applied assembly's value is its layer sum.
-    let input = crate::ConversionProfile::EpcFullInputV1.areal_heat_capacity_input();
-    let csv: Rows = csv
-        .iter()
-        .map(|(section, rows)| {
-            let rows = rows
-                .iter()
-                .map(|row| {
-                    crate::target_mappings::derive_assembly_areal_heat_capacity(row, input, "")
-                        .unwrap_or_else(|| row.clone())
-                })
-                .collect();
-            (section.clone(), rows)
-        })
-        .collect();
-    let converted = convert_existing_building(model, &csv, schema, errors, notices, building_parts);
-    report_silent_stop(converted.is_none(), before, errors);
-    converted
+    // An applied build-up's values, its heat capacity as the number HEM:EPC takes, come from
+    // `assembly_u_value::derive_assembly_rows` before the rows reach here.
+    convert_existing_building(model, csv, schema, errors, notices, building_parts, derived)
 }
 
 /// Marks a converted object with the pointer of the element it comes from, until
 /// `take_sources` moves the marks into the provenance table.
 const SOURCE: &str = "__vulcan_source";
 
+/// The source of a shared side window's vent on HEMIE's right side wall (`shared_side_window`),
+/// recorded at `<vent>/right_side`.
+const RIGHT_SOURCE: &str = "__vulcan_source_right_side";
+
 fn take_sources(value: &mut Value, path: &str, out: &mut Provenance) {
     match value {
         Value::Object(map) => {
             if let Some(Value::String(source)) = map.remove(SOURCE) {
                 out.insert(path.to_string(), source);
+            }
+            if let Some(Value::String(source)) = map.remove(RIGHT_SOURCE) {
+                out.insert(format!("{path}/right_side"), source);
             }
             for (key, child) in map.iter_mut() {
                 take_sources(child, &format!("{path}{}", json_pointer(&[key])), out);
@@ -1671,9 +2153,130 @@ fn take_sources(value: &mut Value, path: &str, out: &mut Provenance) {
     }
 }
 
-/// A stop (paths such as no building part found) that recorded no error since `before`.
-fn report_silent_stop(stopped: bool, before: usize, errors: &mut Vec<ValidationError>) {
-    if stopped && errors.len() == before {
+/// `value` without the source marks `take_sources` reads.
+fn without_sources(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(key, _)| *key != SOURCE && *key != RIGHT_SOURCE)
+                .map(|(key, child)| (key.clone(), without_sources(child)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(without_sources).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The one side window both sides of a bay or dormer share (DESNZ-defined), from the window
+/// `left` on HEMIE's left side wall (the front's bearing - 90°) and the window `right` on its right
+/// side wall (+ 90°), each with its windows' names in quotes. HEMIE builds both side walls from it: its
+/// vents trace to `left`'s vent rows, and on the right side wall to `right`'s. Ours (owner
+/// decision, 22 Nov): windows that differ only in size are one window of their mean area at their
+/// mean height, with the notice for `subject` (method-note: epc-bay-approximations); windows that
+/// differ in more give the error for a `part` ("bay", "dormer").
+fn shared_side_window(
+    (left_name, left): (&str, Value),
+    (right_name, right): (&str, &Value),
+    part: &str,
+    subject: &str,
+) -> Result<(Value, Option<String>), String> {
+    let size = |w: &Value| {
+        (
+            w["width"].as_f64().unwrap_or(0.0),
+            w["height"].as_f64().unwrap_or(0.0),
+        )
+    };
+    let ((lw, lh), (rw, rh)) = (size(&left), size(right));
+    let height = (lh + rh) / 2.0;
+    let width = if height > 0.0 {
+        (lw * lh + rw * rh) / 2.0 / height
+    } else {
+        0.0
+    };
+    let resized = |w: &Value| {
+        let mut w = without_sources(w);
+        w["width"] = json!(width);
+        w["height"] = json!(height);
+        w
+    };
+    if resized(&left) != resized(right) {
+        // The editor names the right side wall's window first: it is the editor's left.
+        return Err(side_windows_differ(part, right_name, left_name));
+    }
+    let approximated = (without_sources(&left) != without_sources(right)).then(|| {
+        format!("{subject}: side windows {right_name} ({rw:.2} × {rh:.2} m) and {left_name} ({lw:.2} × {lh:.2} m) entered as one side window of their mean area, {width:.2} × {height:.2} m (approximation).")
+    });
+    let mut shared = left;
+    if approximated.is_some() {
+        shared["width"] = json!(width);
+        shared["height"] = json!(height);
+    }
+    if let (Some(vents), Some(others)) = (
+        shared
+            .get_mut("passive_vents")
+            .and_then(Value::as_array_mut),
+        right.get("passive_vents").and_then(Value::as_array),
+    ) {
+        for (vent, other) in vents.iter_mut().zip(others) {
+            if let Some(source) = other.get(SOURCE) {
+                vent[RIGHT_SOURCE] = source.clone();
+            }
+        }
+    }
+    Ok((shared, approximated))
+}
+
+/// Why two side windows of a `part` ("bay", "dormer"), named in quotes, cannot be one window.
+fn side_windows_differ(part: &str, a: &str, b: &str) -> String {
+    let mut word = part.to_string();
+    word[..1].make_ascii_uppercase();
+    format!("{word} side windows {a} and {b} differ in more than their size. Both sides of a {part} share one window: give them the same fabric, opening type and vents.")
+}
+
+/// The windows of a bow's side facets as one window of their total area at their mean height,
+/// with every window's vents; `Err` names two (by index) that differ in more than their size.
+fn merged_window(windows: Vec<Value>) -> Result<Value, (usize, usize)> {
+    let fabric = |w: &Value| {
+        let mut w = without_sources(w);
+        for key in ["width", "height", "passive_vents"] {
+            w.as_object_mut().map(|m| m.remove(key));
+        }
+        w
+    };
+    if let Some(j) = windows
+        .iter()
+        .position(|w| fabric(w) != fabric(&windows[0]))
+    {
+        return Err((0, j));
+    }
+    let n = windows.len() as f64;
+    let height = windows
+        .iter()
+        .map(|w| w["height"].as_f64().unwrap_or(0.0))
+        .sum::<f64>()
+        / n;
+    let area: f64 = windows
+        .iter()
+        .map(|w| w["width"].as_f64().unwrap_or(0.0) * w["height"].as_f64().unwrap_or(0.0))
+        .sum();
+    let vents: Vec<Value> = windows
+        .iter()
+        .flat_map(|w| w["passive_vents"].as_array().cloned().unwrap_or_default())
+        .collect();
+    let mut out = windows.into_iter().next().expect("one window or more");
+    if n > 1.0 {
+        out["height"] = json!(height);
+        out["width"] = json!(if height > 0.0 { area / height } else { 0.0 });
+        if !vents.is_empty() {
+            out["passive_vents"] = json!(vents);
+        }
+    }
+    Ok(out)
+}
+
+/// A stop (paths such as no building part found) that recorded no error in `errors`.
+fn report_silent_stop(stopped: bool, errors: &mut Vec<ValidationError>) {
+    if stopped && errors.is_empty() {
         errors.push(error("STOREYS", "/Zone".into(), STOPPED_UNSAID.into()));
     }
 }
@@ -1687,6 +2290,7 @@ fn convert_existing_building(
     errors: &mut Vec<ValidationError>,
     notices: &mut Vec<SchemaOmission>,
     building_parts: &mut Vec<BuildingPartElements>,
+    derived: &mut Vec<crate::DerivedDefault>,
 ) -> Option<(shading::HemieShading, Provenance)> {
     let snapshot = model.clone();
     let mut ctx = Ctx {
@@ -1699,10 +2303,12 @@ fn convert_existing_building(
         notices: Vec::new(),
         model: &snapshot,
         building_parts: Vec::new(),
+        derived: Vec::new(),
     };
     systems::check_vents(&mut ctx);
     let converted = convert(&mut ctx, csv);
     *building_parts = std::mem::take(&mut ctx.building_parts);
+    derived.append(&mut ctx.derived);
     for (row, fields) in &ctx.settings.missing {
         ctx.errors.push(error(
             "SETTINGS",
@@ -1718,6 +2324,7 @@ fn convert_existing_building(
     // there. Listed while the model still has errors too.
     for (path, label) in std::mem::take(&mut ctx.constructions.evidence) {
         notices.push(SchemaOmission {
+            condition: None,
             code: TARGET_EVIDENCE.into(),
             path,
             message: format!("{label}. {EVIDENCE_INSTRUCTION}"),
@@ -1725,7 +2332,18 @@ fn convert_existing_building(
         });
     }
     if !ctx.errors.is_empty() || converted.is_none() {
+        // Before the checks below, which would hide a silent stop.
+        report_silent_stop(converted.is_none(), &mut ctx.errors);
         errors.append(&mut ctx.errors);
+        // The systems and the stated distant shading need no geometry: check them too, so that
+        // one pass names everything the model lacks. What needs the geometry (a vent's place in
+        // its host, the drawn shading) waits for it. The systems take their HEMIE form, so the
+        // schema checks that form, not the full input this conversion replaces.
+        systems::mechanical_ventilation(&snapshot, csv, schema, None, errors, notices);
+        systems::map_systems(model, schema, errors, notices);
+        if let Err(e) = shading::stated(&ctx.settings) {
+            errors.push(*e);
+        }
         return None;
     }
     let (mut geometry, ventilation) = converted.expect("checked");
@@ -1759,8 +2377,13 @@ fn convert_existing_building(
     for node in ["/InfiltrationVentilation", "/InfiltrationVentilation/Leaks"] {
         provenance.insert(node.into(), node.into());
     }
-    systems::mechanical_ventilation(&snapshot, csv, schema, &mut geometry, errors, notices);
-    let (segments, shading) = shading::distant(&ctx.settings, &geometry, errors, notices)?;
+    systems::mechanical_ventilation(&snapshot, csv, schema, Some(&mut geometry), errors, notices);
+    let Some((segments, shading)) = shading::distant(&ctx.settings, &geometry, errors, notices)
+    else {
+        // The systems are still mapped, as when the geometry fails.
+        systems::map_systems(model, schema, errors, notices);
+        return None;
+    };
     model["ExternalConditions"]["shading_segments"] = segments;
     let layered: Vec<String> = std::mem::take(&mut ctx.constructions.layered)
         .into_iter()
@@ -1786,13 +2409,14 @@ fn convert_existing_building(
 }
 
 fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
-    let els = elements(csv);
+    let els = bundles::rejoin_bay_spans(elements(csv));
     let left_out = bundles::left_out(ctx, &els);
     let (hosts, pieces, conservatory_floors, internal) = bundles::conservatory_hosts(ctx, &els);
     let els: Vec<El> = els
         .into_iter()
         .filter(|e| !left_out.contains(e.name) && !internal.contains(e.name))
         .collect();
+    internal_walls_notice(ctx, &els);
     let model = ctx.model;
     let zone_name = model["Zone"]
         .as_object()
@@ -1808,6 +2432,25 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
             ));
         }
     }
+    // A roof window in a plain loft slope, in the first pass with the other independent errors:
+    // the loft openings the builder leaves to HEMIE (`builder::loft_roof_openings`).
+    let left_to_hemie: BTreeSet<String> = {
+        let reported: BTreeSet<String> = crate::builder::loft_roof_openings(csv, true)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        crate::builder::loft_roof_openings(csv, false)
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| !reported.contains(path))
+            .collect()
+    };
+    for window in els.iter().filter(|e| left_to_hemie.contains(&e.path())) {
+        let Some(slope) = window.host().and_then(|h| els.iter().find(|e| e.name == h)) else {
+            continue;
+        };
+        loft_window_error(ctx, slope);
+    }
     let age_band = ctx.settings.text("age_band", "A to M");
     let region = region(ctx);
 
@@ -1817,8 +2460,21 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
         .iter()
         .map(|(p, _)| (p, wall_kind(p).expect("host wall")))
         .collect();
+    let mut vault_gables: Vec<&El> = Vec::new();
+    // A bay roof's wall to the loft: not a storey wall; HEM:EPC leaves it out (method-note: epc-bay-approximations).
+    let mut bay_roof_walls: Vec<&El> = Vec::new();
     for e in &els {
         if bundles::is_bay_wall(e) || hosts.contains(e.name) {
+            continue;
+        }
+        if bundles::is_part_roof_wall(e) {
+            bay_roof_walls.push(e);
+            continue;
+        }
+        if vault_gable(e, &els) {
+            let area = (e.num("area").unwrap_or_default() * 10.0).round() / 10.0;
+            ctx.notices.push(notice(&e.path(), format!("'{}' is a gable under a vaulted ceiling ({area} m²). HEM:EPC takes the vaulted ceiling as a loft roof over the storey, so its heat loss is not counted.", e.name)));
+            vault_gables.push(e);
             continue;
         }
         if let Some(kind) = wall_kind(e) {
@@ -1938,7 +2594,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
         }
     };
     let mut parts: Vec<Part> = Vec::new();
-    for poly in cells {
+    for (column, poly) in cells.into_iter().enumerate() {
         let p = interior_point(&poly);
         match parts::column(p, &rings) {
             None => {} // a courtyard: inside no floor
@@ -1948,6 +2604,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
                 top,
                 storeys: Vec::new(),
                 ceilings: Vec::new(),
+                column,
             }),
             Some(Err(gaps)) => {
                 let above = *gaps.last().expect("a gap") as i64 + 1 + first;
@@ -1962,6 +2619,11 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
     if parts.is_empty() {
         return None;
     }
+    let room_at = (!room_walls.is_empty()).then(|| {
+        let ends: Vec<P> = room_walls.iter().flat_map(|w| w.pts.clone()).collect();
+        (centroid(&ends), rings.len() - 1)
+    });
+    let mut parts = parts::split_by_floors(&els, &walls, parts, first, basement.as_ref(), room_at);
     // ours: parts in order of storeys, then footprint. DESNZ-defined: the part with the front
     // door is the reference part, and its ground storey's footprint starts with the front-door
     // wall.
@@ -2000,18 +2662,26 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
         parts.insert(0, reference);
     }
 
-    // ours: part names; the reference part is "Main".
-    let names: Vec<String> = (0..parts.len())
-        .map(|i| {
-            if i == 0 {
-                "Main".to_string()
-            } else {
-                format!("Extension {i}")
-            }
+    // ours: part names; the reference part is "Main", a conservatory its name in the editor, and
+    // another part the next "Extension N" no conservatory is named.
+    let conservatory_names = bundles::conservatories(ctx, &els, &parts);
+    let mut extensions = 0;
+    let names: Vec<String> = conservatory_names
+        .iter()
+        .enumerate()
+        .map(|(i, conservatory)| match (i, conservatory) {
+            (0, _) => MAIN_PART.to_string(),
+            (_, Some(name)) => name.clone(),
+            _ => loop {
+                extensions += 1;
+                let name = format!("Extension {extensions}");
+                if !conservatory_names.contains(&Some(name.clone())) {
+                    break name;
+                }
+            },
         })
         .collect();
-
-    let conservatory = bundles::conservatories(ctx, &els, &parts, &names);
+    let conservatory: Vec<bool> = conservatory_names.iter().map(Option::is_some).collect();
 
     // Storey outlines and their walls.
     let mut hemie_walls: Vec<HemieWall> = Vec::new();
@@ -2044,7 +2714,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
             }
             let mut lengths = 0.0;
             let mut height_sum = 0.0;
-            let mut heights = BTreeSet::new();
+            let mut heights: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
             for (i, ((a, b), wall)) in edges(&ring).zip(&carried).enumerate() {
                 match wall {
                     Some(w) => {
@@ -2064,7 +2734,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
                         }
                         lengths += dist(a, b);
                         height_sum += h * dist(a, b);
-                        heights.insert(format!("{h}"));
+                        heights.entry(format!("{h}")).or_default().insert(w.name);
                         let kind = wall_kind(w).expect("wall");
                         let mut value = Map::new();
                         value.insert("wall_type".into(), json!(kind.wall_type()));
@@ -2106,7 +2776,20 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
             // ours: one ceiling height per storey, the length-weighted mean of its walls.
             let storey_height = height_sum / lengths;
             if heights.len() > 1 {
-                ctx.notices.push(notice("/Zone", format!("The walls of floor {level} have heights {}. The existing-building EPC takes one ceiling height per storey of a building part, so it uses their length-weighted mean, {storey_height:.3} m.", heights.into_iter().collect::<Vec<_>>().join(", "))));
+                let groups: Vec<String> = heights
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (h, walls))| {
+                        let names = quoted(&walls.iter().copied().collect::<Vec<_>>());
+                        let label = if walls.len() == 1 { "wall" } else { "walls" };
+                        if i == 0 {
+                            format!("{label} {names} are {h} m high")
+                        } else {
+                            format!("{label} {names} {h} m")
+                        }
+                    })
+                    .collect();
+                ctx.notices.push(notice("/Zone", format!("{}, floor {level}: {}. The existing-building EPC takes one ceiling height per storey of a building part, so it uses their length-weighted mean, {storey_height:.3} m. If these walls belong to parts of different heights, draw each part's own floor (as the Room tool does) so that each is a building part, and split a wall that runs along both.", names[pi], groups.join(" and "))));
             }
             // DESNZ-defined: HEMIE puts the storey gap above every storey's ceiling, the top one
             // included (the roof sits a gap above it). Derived from the model: a Vulcan wall runs
@@ -2143,21 +2826,26 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
     let dormers: Vec<&El> = els.iter().filter(|e| e.bundle().is_some()).collect();
     let mut roofs: Vec<Vec<&El>> = vec![Vec::new(); parts.len()];
     let party_ceilings: Vec<&El> = els.iter().filter(|e| parts::is_party_ceiling(e)).collect();
+    let conservatory_ids = bundles::conservatory_ids(&els, &parts);
+    let mut missing: Vec<(&str, bool, &El)> = Vec::new();
     for plane in planes.iter().chain(&party_ceilings) {
-        if bundles::over_bay(&bays, plane) {
-            continue;
-        }
         let c = centroid(&plane.pts);
-        let part = (0..parts.len())
-            .find(|&i| inside(c, &parts[i].poly))
-            .or_else(|| {
-                (0..parts.len())
-                    .filter(|&i| boundary_dist(c, &parts[i].poly) <= EAVES)
-                    .min_by(|&i, &j| {
-                        boundary_dist(c, &parts[i].poly)
-                            .total_cmp(&boundary_dist(c, &parts[j].poly))
-                    })
-            });
+        let part = match bundles::roof_owner(&ctx.errors, &els, &bays, &conservatory_ids, plane) {
+            Some(bundles::RoofOwner::Part(i)) => Some(i),
+            Some(bundles::RoofOwner::Bay | bundles::RoofOwner::Gone) => continue,
+            Some(bundles::RoofOwner::Missing { part, drawn }) => {
+                missing.push((part, drawn, plane));
+                continue;
+            }
+            None => (0..parts.len()).find(|&i| inside(c, &parts[i].poly)),
+        };
+        let part = part.or_else(|| {
+            (0..parts.len())
+                .filter(|&i| boundary_dist(c, &parts[i].poly) <= EAVES)
+                .min_by(|&i, &j| {
+                    boundary_dist(c, &parts[i].poly).total_cmp(&boundary_dist(c, &parts[j].poly))
+                })
+        });
         match part {
             Some(i) => roofs[i].push(plane),
             None => ctx.errors.push(error("ROOF",
@@ -2169,6 +2857,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
             )),
         }
     }
+    bundles::missing_part_roofs(ctx, &els, &missing);
     let room_part = roof_room.and_then(|_| {
         let c = centroid(
             &room_walls_refs
@@ -2178,6 +2867,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
         );
         (0..parts.len()).find(|&i| parts[i].top == rings.len() - 1 && inside(c, &parts[i].poly))
     });
+    parts::share_column_roofs(&parts, &mut roofs, room_part);
 
     // Each part's elements, kept on `ctx` from here so that a later error leaves them: its
     // walls, roofs and party ceilings, room in the roof and dormers, bays, and the openings in
@@ -2202,7 +2892,8 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
             ctx.part_member(pi, e.path());
         }
     }
-    for (pi, path) in bundles::bay_members(&bays, &hemie_walls, &planes) {
+    let bay_roof: Vec<&El> = planes.iter().chain(&bay_roof_walls).copied().collect();
+    for (pi, path) in bundles::bay_members(&bays, &hemie_walls, &bay_roof) {
         ctx.part_member(pi, path);
     }
     // An opening is its host's: the wall edge nearest it, else the part listing its host.
@@ -2245,7 +2936,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
             let text = other
                 .as_str()
                 .map_or_else(|| other.to_string(), str::to_string);
-            match text.trim().parse::<f64>().ok().filter(|v| v.is_finite()) {
+            match crate::builder::parse_finite(&text) {
                 Some(value) => value,
                 None => {
                     ctx.errors.push(error("ORIENTATION", "/Metadata/GlobalOrientationOffset".into(), format!("GlobalOrientationOffset is '{text}', which is not a number of degrees. Correct it.")));
@@ -2265,6 +2956,31 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
         .filter(|e| e.ty == "BuildingElementTransparent")
         .collect();
     let mut placed: BTreeSet<String> = BTreeSet::new();
+    // Ours: a window in a vaulted ceiling's gable goes on the storey wall below it, which faces
+    // the same way (the gable is left out: see `vault_gable`).
+    let rehost: BTreeMap<&str, &str> = vault_gables
+        .iter()
+        .filter_map(|g| {
+            let m = g.plan_mid();
+            let below = walls
+                .iter()
+                .find(|(w, _)| w.level == g.level - 1 && seg_dist(m, w.pts[0], w.pts[1]) < 0.05)?;
+            Some((g.name, below.0.name))
+        })
+        .collect();
+    fn host_of<'a>(o: &El<'a>, rehost: &BTreeMap<&str, &'a str>) -> Option<&'a str> {
+        o.host().map(|h| rehost.get(h).copied().unwrap_or(h))
+    }
+    for (gable, wall) in &rehost {
+        let moved: Vec<&str> = windows
+            .iter()
+            .filter(|w| w.host() == Some(*gable))
+            .map(|w| w.name)
+            .collect();
+        if !moved.is_empty() {
+            ctx.notices.push(notice(&windows.iter().find(|w| w.name == moved[0]).expect("window").path(), format!("The windows in the vaulted ceiling's gable '{gable}' ({}) go on the storey wall '{wall}' below it, which faces the same way.", quoted(&moved))));
+        }
+    }
     for wi in 0..hemie_walls.len() {
         if conservatory[hemie_walls[wi].part] {
             continue;
@@ -2308,7 +3024,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
         let (mut win, mut door) = (Vec::new(), Vec::new());
         let mut on_edge: Vec<&El> = Vec::new();
         for opening in windows.iter().chain(&doors) {
-            if opening.host() != Some(source.name) || opening.pts.len() < 2 {
+            if host_of(opening, &rehost) != Some(source.name) || opening.pts.len() < 2 {
                 continue;
             }
             // The edge of its host wall nearest the opening (derived from the model).
@@ -2352,8 +3068,10 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
         // glazing) exceed it; stop here, naming them, instead of failing in the run (a
         // question for DESNZ). ponytail: a bay's opening, also netted from the wall, is not counted.
         let w = &hemie_walls[wi];
-        let ceiling =
-            parts[w.part].ceilings[w.value["storey_index"].as_u64().unwrap_or(0) as usize];
+        let ceiling = parts[w.part].ceilings[w.value["storey_index"]
+            .as_u64()
+            .expect("each wall states its storey_index")
+            as usize];
         let gross = dist(w.a, w.b) * ceiling;
         let openings: f64 = on_edge
             .iter()
@@ -2374,6 +3092,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
     }
     bundles::conservatory_walls(
         ctx,
+        &els,
         &conservatory,
         &mut hemie_walls,
         &windows,
@@ -2449,7 +3168,6 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
             name: &names[pi],
             bottom: part.bottom,
             level: part.bottom as i64 + first,
-            point: interior_point(&part.poly),
             ring: &part.storeys[0],
             basement: basement.as_ref(),
         };
@@ -2481,6 +3199,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
                 .collect();
             bundles::conservatory_roof(
                 ctx,
+                &els,
                 &roofs[pi],
                 &windows,
                 &names[pi],
@@ -2506,9 +3225,33 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
         building_parts.insert(names[pi].clone(), Value::Object(bp));
     }
     parts::unused_floors(ctx, &els, &floors_used);
-    // Only once everything else converted: an earlier failure leaves openings unplaced.
+    // Only once everything else converted: an earlier failure leaves openings unplaced. An
+    // opening the loft roof rule (`builder::loft_roof_openings`, E_LOFT_ROOF_OPENING) refuses is
+    // not given this advice too: a window it names, or a window in a dormer whose anchor it names.
+    let refused: BTreeSet<String> = crate::builder::loft_roof_openings(csv, true)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    let dormer_anchor = |host: &El| {
+        let id = host.bundle()?.get("bundle_id")?;
+        els.iter().find(|a| {
+            a.bundle().is_some_and(|b| {
+                b.get("bundle_id") == Some(id)
+                    && b.get("role").and_then(Value::as_str) == Some("front-wall-anchor")
+            })
+        })
+    };
+    let loft_covered = |o: &El| {
+        refused.contains(&o.path())
+            || o.host()
+                .and_then(|h| els.iter().find(|e| e.name == h))
+                .and_then(dormer_anchor)
+                .is_some_and(|a| refused.contains(&a.path()))
+    };
+    // The loft roof rule refuses windows only: a door there still gets the advice.
     for opening in windows.iter().chain(&doors) {
-        if ctx.errors.is_empty() && !placed.contains(opening.name) {
+        let refused = opening.ty == "BuildingElementTransparent" && loft_covered(opening);
+        if ctx.errors.is_empty() && !placed.contains(opening.name) && !refused {
             ctx.errors.push(error("OPENING", opening.path(), format!("'{}' is not in a storey wall, roof room or roof the converter places. Link it to the wall or roof it sits in.", opening.name)));
         }
     }
@@ -2521,7 +3264,19 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
     geometry.insert("livingroom_area".into(), zone["livingroom_area"].clone());
     geometry.insert(
         "restofdwelling_area".into(),
-        zone["restofdwelling_area"].clone(),
+        parts::rest_of_dwelling_area(
+            ctx,
+            &els,
+            basement.as_ref(),
+            parts
+                .iter()
+                .flat_map(|p| &p.storeys)
+                .map(|ring| signed_area(ring).abs())
+                .sum(),
+            room_part.is_some(),
+            &zone["livingroom_area"],
+            &zone["restofdwelling_area"],
+        ),
     );
     geometry.insert(
         "NumberOfHabitableRooms".into(),
@@ -2535,7 +3290,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
     }
     // DESNZ-defined: the base height, or else HEMIE's estimate from the base storey. The
     // estimate is given as the height because the pinned Orchestrator drops a Geometry's
-    // base_storey_of_dwelling before HEMIE reads it (assumption pending DESNZ: if the
+    // base_storey_of_dwelling before HEMIE reads it (method-note: epc-flat-vent-base-height; if the
     // Orchestrator keeps it, send the base storey instead).
     match (
         full_ventilation
@@ -2603,6 +3358,7 @@ const SCOTLAND_AREAS: [&str; 15] = [
     "AB", "DD", "DG", "EH", "FK", "G", "HS", "IV", "KA", "KW", "KY", "ML", "PA", "PH", "ZE",
 ];
 const WALES_AREAS: [&str; 2] = ["CF", "SA"];
+// method-note: epc-weather
 const BORDER_AREAS: [&str; 8] = ["CA", "CH", "HR", "LD", "LL", "NP", "SY", "TD"];
 const ENGLAND_AREAS: [&str; 95] = [
     "AL", "B", "BA", "BB", "BD", "BH", "BL", "BN", "BR", "BS", "CB", "CM", "CO", "CR", "CT", "CV",
@@ -2756,11 +3512,12 @@ fn front_door<'e>(ctx: &mut Ctx, doors: &[&'e El<'e>]) -> Option<&'e El<'e>> {
 /// A window, and whether it is in an external element (a wall, roof or bay) rather than a party or
 /// sheltered wall.
 fn window(ctx: &mut Ctx, e: &El, in_external_element: bool) -> Option<Value> {
-    let Some(sections) = e.get("window_sections") else {
-        // DESNZ-defined: the opening type has no default, so the window must state it.
-        ctx.errors.push(error("OPENING", e.path(), format!("Window '{}' does not state its opening type. Choose its opening type on the window.", e.name)));
-        return None;
-    };
+    // DESNZ-defined: the opening type has no default, so the window must state it. The rest of
+    // the window is still checked, so that one pass names everything it lacks.
+    let sections = e.get("window_sections");
+    if sections.is_none() {
+        ctx.errors.push(error("OPENING", format!("{}/window_sections", e.path()), format!("Window '{}' does not state its opening type. Choose its opening type on the window.", e.name)));
+    }
     let key = ctx.construction("window", &[e], &[]);
     // HEMIE takes an external window's frame area fraction from its frame material unless it is
     // stated, documented U- and g-values or not (`window.py` `frame_area_fraction`); a window in a
@@ -2783,10 +3540,10 @@ fn window(ctx: &mut Ctx, e: &El, in_external_element: bool) -> Option<Value> {
     // Derived from the model: background vents drawn in this window.
     let mut vents = Vec::new();
     for row in window_vents(ctx.settings.csv, e.name) {
+        let name = row.get("Name").and_then(Value::as_str).unwrap_or_default();
         match row.get("area_cm2").and_then(Value::as_f64) {
-            Some(area) => vents.push(json!({"area": area})),
+            Some(area) => vents.push(json!({"area": area, SOURCE: vent_path(name)})),
             None => {
-                let name = row.get("Name").and_then(Value::as_str).unwrap_or_default();
                 ctx.errors.push(error("VENT", json_pointer(&["InfiltrationVentilation", name]), format!("Vent '{name}' in window '{}' has no area. The existing-building EPC gives each passive vent an area.", e.name)));
             }
         }
@@ -2806,7 +3563,7 @@ fn window(ctx: &mut Ctx, e: &El, in_external_element: bool) -> Option<Value> {
         w["is_security_risk"] = json!(risk);
     }
     shading::close(ctx, e, &mut w);
-    Some(w)
+    sections.is_some().then_some(w)
 }
 
 /// Derived from the model: the Vulcan ground floor type and the element's documented U-value.
@@ -2887,15 +3644,117 @@ fn floor(ctx: &mut Ctx, g: &El, total_area: f64) -> Option<Value> {
             .construction(construction_type)
             .remove("insulation_thickness")
     });
-    let uninsulated = match stated.as_ref().and_then(Value::as_f64) {
+    // method-note: epc-floor-construction-resistance. The floor's construction resistance (its
+    // build-up's) goes to HEMIE as insulation of a stated conductivity on HEMIE's own material
+    // resistance for the floor type, so HEMIE's resistance is the floor's. HEMIE has no field for
+    // the resistance itself, and it pairs a U-value with the resistance it builds: from the age
+    // band, HEM then stops when the two disagree (`r_vi should be greater than zero`).
+    let resistance = g.num("thermal_resistance_floor_construction");
+    // An element's own thickness wins; the fabric default's gives way to the element's resistance.
+    let mut derive_u = false;
+    let from_resistance = match (resistance, g.get("insulation_thickness")) {
+        (Some(r), None) => {
+            let material = if floor_type == "suspended" { 0.2 } else { 0.0 };
+            derive_u = r >= material;
+            if r < material {
+                ctx.notices.push(notice(&g.path(), format!("'{}' states a construction resistance of {r} m²K/W, less than the {material} m²K/W the existing-building EPC gives a suspended floor's deck. The run uses {material} m²K/W.", g.name)));
+            }
+            let mm = ((r - material).max(0.0) * FLOOR_INSULATION_CONDUCTIVITY * 1000.0 * 1e6)
+                .round()
+                / 1e6;
+            extra.push((
+                "insulation_thermal_conductivity",
+                json!(FLOOR_INSULATION_CONDUCTIVITY),
+            ));
+            ctx.constructions.evidence.insert(
+                format!(
+                    "{}{}",
+                    g.path(),
+                    json_pointer(&["thermal_resistance_floor_construction"])
+                ),
+                format!("'{}' states its construction resistance: {r} m²K/W", g.name),
+            );
+            Some(mm)
+        }
+        (Some(_), Some(_)) => {
+            ctx.notices.push(notice(&g.path(), format!("'{}' states an insulation thickness and a construction resistance. The existing-building EPC uses the insulation thickness.", g.name)));
+            None
+        }
+        _ => None,
+    };
+    let uninsulated = match from_resistance.or_else(|| stated.as_ref().and_then(Value::as_f64)) {
         Some(thickness) => thickness == 0.0,
-        // HEMIE's default by age band: none for A to H.
-        None => band.as_deref().is_some_and(|b| ("A"..="H").contains(&b)),
+        // HEMIE's default by age band (`FLOOR_INSULATION_MM`).
+        None => band
+            .as_deref()
+            .and_then(band_index)
+            .is_some_and(|i| FLOOR_INSULATION_MM[i] == 0),
     };
     if floor_type != "suspended" && uninsulated {
         extra.push(("insulation_thickness", json!(UNINSULATED_FLOOR_MM)));
+    } else if let Some(mm) = from_resistance {
+        extra.push(("insulation_thickness", json!(mm)));
+    }
+    // A floor that states its construction resistance (its build-up's) and no U-value takes the
+    // U-value the floor calculation gives from the whole storey's ground floor, as on a new build
+    // (`builder.rs` `derive_ground_u_values`).
+    // Only when HEMIE takes that resistance: else HEMIE works the U-value out itself.
+    if g.get("u_value").is_none() && derive_u {
+        if let Some(u) = ctx.model["Zone"][g.zone]["BuildingElement"][g.name]["u_value"].as_f64() {
+            ctx.constructions.evidence.insert(
+                format!("{}{}", g.path(), json_pointer(&["u_value"])),
+                format!("'{}' takes its U-value {u} from its construction resistance and the whole ground floor", g.name),
+            );
+            extra.push(("u_value", json!(u)));
+        }
     }
     let key = ctx.construction(construction_type, &[g], &extra);
+    // method-note: epc-floor-u-value-limit. HEMIE (0.18.1 `floor.py`) sends a stated
+    // U-value with the resistance it builds, its material's plus the insulation's (by age band,
+    // `insulation_thickness`, when not stated), and HEM stops unless 1/U − 0.17 − R − 0.333 > 0
+    // (`units.py` `calculate_thermal_resistance_of_virtual_layer`). Said on the floor, or on the
+    // value that gives the U-value, rather than when the run stops.
+    let c = &ctx.constructions.by_name[&key];
+    if let Some(u) = c.get("u_value").and_then(Value::as_f64) {
+        let mm = c
+            .get("insulation_thickness")
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                band.as_deref()
+                    .and_then(band_index)
+                    .map(|i| f64::from(FLOOR_INSULATION_MM[i]))
+            });
+        let lambda = c
+            .get("insulation_thermal_conductivity")
+            .and_then(Value::as_f64)
+            .unwrap_or(FLOOR_INSULATION_CONDUCTIVITY);
+        let material = if floor_type == "suspended" { 0.2 } else { 0.0 };
+        if let Some(r) = mm.map(|mm| material + mm / 1000.0 / lambda) {
+            if 1.0 / u - 0.17 - r - 0.5 / 1.5 <= 0.0 {
+                let most = 1.0 / (0.17 + r + 0.5 / 1.5);
+                let on = |field: &str| format!("{}{}", g.path(), json_pointer(&[field]));
+                let stated_r = if from_resistance.is_some() {
+                    Some((
+                        "thermal_resistance_floor_construction",
+                        "a construction resistance",
+                    ))
+                } else if g.get("insulation_thickness").is_some() {
+                    Some(("insulation_thickness", "an insulation thickness"))
+                } else {
+                    None
+                };
+                let (path, message) = match (g.get("u_value").is_some() || derive_u, stated_r) {
+                    (true, Some((field, what))) => (on(field), format!("Ground floor '{}' has U-value {u} and {what} that gives {r:.2} m²K/W, which HEM:EPC cannot take together: that resistance allows a U-value below {most:.2} only. Change one of them.", g.name)),
+                    (true, None) => (on("u_value"), format!("Ground floor '{}' has U-value {u}, but HEM:EPC takes its construction resistance as {r:.2} m²K/W, which allows a U-value below {most:.2} only. Give the floor's construction resistance or insulation thickness, or check the U-value.", g.name)),
+                    (false, stated_r) => {
+                        let fix = if stated_r.is_some() { "" } else { ", or give the floor's construction resistance or insulation thickness" };
+                        (format!("/Metadata/{SETTING}construction_{construction_type}"), format!("The {} fabric default has U-value {u}, but HEM:EPC takes the construction resistance of ground floor '{}' as {r:.2} m²K/W, which allows a U-value below {most:.2} only. Change the U-value in Global Settings > Fabric{fix}.", construction_type.replace('_', " "), g.name))
+                    }
+                };
+                ctx.errors.push(error("FLOOR", path, message));
+            }
+        }
+    }
     Some(ctx.with_age_band(
         &[g],
         json!({"floor_type": floor_type, "construction": key, "total_area": total_area}),
@@ -3023,16 +3882,27 @@ fn roof_windows(
     hosts: &[&El],
     placed: &mut BTreeSet<String>,
 ) -> Vec<Value> {
-    windows
+    // A roof plane two parts share places its windows in the first.
+    let unplaced: Vec<&&El> = windows
         .iter()
-        .filter(|w| hosts.iter().any(|h| w.host() == Some(h.name)))
+        .filter(|w| hosts.iter().any(|h| w.host() == Some(h.name)) && !placed.contains(w.name))
+        .collect();
+    unplaced
+        .into_iter()
         .filter_map(|w| {
             placed.insert(w.name.to_string());
-            let mut value = window(ctx, w, true)?;
-            systems::no_roof_window_vents(ctx, w.name, &mut value);
-            Some(value)
+            window(ctx, w, true)
         })
         .collect()
+}
+
+/// A loft slope with a roof window, once per slope: the first pass reports it, and the roof
+/// conversion stops on it.
+fn loft_window_error(ctx: &mut Ctx, slope: &El) {
+    let err = error("ROOF", slope.path(), format!("Roof '{}' is unheated (a loft) and has a roof window. The existing-building EPC takes roof windows only in flat roofs, heated slopes and rooms in the roof.", slope.name));
+    if !ctx.errors.contains(&err) {
+        ctx.errors.push(err);
+    }
 }
 
 fn roof(
@@ -3115,11 +3985,11 @@ fn roof(
             json!({"roof_type": roof_type, "construction": key, "windows": lights}),
         ))
     } else if !pitched.is_empty() {
-        if windows
+        if let Some(slope) = pitched
             .iter()
-            .any(|w| pitched.iter().any(|p| w.host() == Some(p.name)))
+            .find(|p| windows.iter().any(|w| w.host() == Some(p.name)))
         {
-            ctx.errors.push(error("ROOF", pitched[0].path(), format!("Roof '{}' is unheated (a loft) and has a roof window. The existing-building EPC takes roof windows only in flat roofs, heated slopes and rooms in the roof.", pitched[0].name)));
+            loft_window_error(ctx, slope);
             return None;
         }
         let measured = sloped_measurements(ctx, &pitched)?;
@@ -3166,6 +4036,7 @@ fn roof(
                 "dual"
             }
         };
+        // method-note: epc-roof-dual-pitch
         // ours: HEMIE takes one pitch per roof, so a mansard or gambrel roof (two pitches) is
         // dual at the area-weighted mean pitch, reported.
         if let Some(shape) = two_pitch {
@@ -3205,6 +4076,7 @@ fn roof(
             (false, false) => "unheated_pitched_roof",
         };
         let mut extra = Vec::new();
+        // method-note: epc-vaulted-ceiling
         if let Some((u_slope, name)) = vault_u {
             let plan: f64 = measured
                 .iter()
@@ -3372,7 +4244,7 @@ fn room_in_roof(
             .filter(|g| dot(sub(g.plan_mid(), room_centre), toward) > 0.0)
             .collect()
     };
-    // Assumption pending DESNZ (Vulcan's assumption registry lists it): HEMIE takes no hipped
+    // method-note: epc-hipped-end-gable. HEMIE takes no hipped
     // room in the roof, and needs a gable wall at each end of the ridge. HEMIE's heated slope
     // runs the room's full length, so its area already covers the hip (a hipped roof's area is
     // its footprint's over the cosine of the pitch, as a gabled one's slopes are). An end of the
@@ -3498,7 +4370,7 @@ fn room_in_roof(
     // and the slope from it to the max ceiling height (HEMIE `RoomInRoof._set_wall_dimensions`).
     let gable_area =
         knee_height * width + (max_height - knee_height) * (width + ceiling_width) / 2.0;
-    // Assumption pending DESNZ (the registry lists it): the hip end is the knee wall under the
+    // method-note: epc-hipped-end-gable. The hip end is the knee wall under the
     // hip, entered as the gable at that end. The gable takes that knee wall's construction (its
     // type, age band and heat capacity) with the U-value that makes its heat loss the knee
     // walls': A_gable / (1/U_gable + R) = sum of A_knee / (1/U_knee + R), R the roof void's
@@ -3740,6 +4612,7 @@ fn dormer<'e>(
         Some("mono-pitch") => ("mono", "dormerRoofPitch"),
         // Derived from the model: a gable-fronted dormer has two slopes either side of a ridge.
         Some("gable-front") => ("dual", "gableRoofPitch"),
+        // method-note: epc-roof-dual-pitch
         // ours: HEMIE has no hipped dormer, so a hip dormer is
         // dual pitch, reported.
         Some("hip") => {
@@ -3831,11 +4704,24 @@ fn dormer<'e>(
             placed.insert(x.name.to_string());
             placed.insert(y.name.to_string());
             let (wx, wy) = (window(ctx, x, true)?, window(ctx, y, true)?);
-            if wx != wy {
-                ctx.errors.push(error("DORMER", x.path(), format!("Dormer side windows '{}' and '{}' differ. Both sides of a dormer share one window: make them the same.", x.name, y.name)));
-                return None;
+            // The left cheek is HEMIE's right side wall (the front's bearing + 90°).
+            match shared_side_window(
+                (&quoted(&[y.name]), wy),
+                (&quoted(&[x.name]), &wx),
+                "dormer",
+                &format!("Dormer '{}'", anchor.name),
+            ) {
+                Ok((shared, approximated)) => {
+                    if let Some(message) = approximated {
+                        ctx.notices.push(notice(&x.path(), message));
+                    }
+                    Some(shared)
+                }
+                Err(message) => {
+                    ctx.errors.push(error("DORMER", x.path(), message));
+                    return None;
+                }
             }
-            Some(wx)
         }
         _ => {
             ctx.errors.push(error("DORMER", anchor.path(), format!("The side walls of dormer '{}' do not each have one window. Give both sides the same window, or neither a window.", anchor.name)));
@@ -3864,6 +4750,11 @@ fn window_vents<'r>(csv: &'r Rows, window: &'r str) -> impl Iterator<Item = &'r 
             row.get("Type").and_then(Value::as_str) == Some("Vents")
                 && row.get("parent_element").and_then(Value::as_str) == Some(window)
         })
+}
+
+/// A background vent's place in the HEM model, its provenance (HEMIE renames it by its host).
+fn vent_path(name: &str) -> String {
+    json_pointer(&["InfiltrationVentilation", "Vents", name])
 }
 
 /// Background vents become passive vents in the wall they sit in (derived from the model); a
@@ -3898,7 +4789,9 @@ fn passive_vents(ctx: &mut Ctx, csv: &Rows, walls: &mut [HemieWall]) {
                 match (host, area) {
                     (Some(w), Some(area)) => {
                         let list = w.value.entry("passive_vents").or_insert_with(|| json!([]));
-                        list.as_array_mut().expect("array").push(json!({"area": area}));
+                        list.as_array_mut()
+                            .expect("array")
+                            .push(json!({"area": area, SOURCE: vent_path(name)}));
                     }
                     _ => ctx.errors.push(error("VENT", path, format!("Vent '{name}' is more than {TOL} m from every storey wall or has no area. The existing-building EPC places each passive vent in a wall."))),
                 }
@@ -3961,7 +4854,7 @@ fn infiltration(
             }
             // The noise nuisance field shows "No (default)".
             None if required || key == "noise_nuisance" => {}
-            None => ctx.notices.push(notice(
+            None => ctx.notices.push(default_shown(
                 &format!("/InfiltrationVentilation/{key}"),
                 "No shield class is given, so it uses the default: from the terrain class.".into(),
             )),
@@ -4023,7 +4916,7 @@ fn infiltration(
     Some(Value::Object(iv))
 }
 
-/// Assumption pending DESNZ (Vulcan's assumption registry lists it): a suspended floor's wind
+/// method-note: epc-suspended-floor-shelter. A suspended floor's wind
 /// sheltering level follows the shield class, Shielded to Sheltered, Normal to Average, Open to
 /// Exposed, and the shield class follows the terrain class when not stated. DESNZ's method states
 /// both maps; HEMIE codes only the second and otherwise sends Average. If DESNZ keeps Average,
@@ -4062,7 +4955,7 @@ fn placed_windows<'a>(value: &'a Value, out: &mut Vec<&'a Value>) {
     }
 }
 
-/// Assumption pending DESNZ (Vulcan's assumption registry lists it): the dwelling inputs the
+/// method-note: epc-dwelling-dimensions. The dwelling inputs the
 /// pinned Orchestrator hides from its schema and otherwise sets to 1 (building length and width,
 /// ground floor area, storeys in dwelling), which the EPC wrapper sizes the hot water pipework
 /// from. Length and width are the sides of the footprint's minimum rectangle and the ground floor
@@ -4169,8 +5062,8 @@ fn linear_ring(wkt: &str) -> Option<Vec<P>> {
     let mut ring: Vec<P> = inner
         .split(',')
         .map(|p| {
-            let mut v = p.split_whitespace().map(str::parse::<f64>);
-            Some([v.next()?.ok()?, v.next()?.ok()?])
+            let mut v = p.split_whitespace().map(crate::builder::parse_finite);
+            Some([v.next()??, v.next()??])
         })
         .collect::<Option<_>>()?;
     if ring.len() > 1 && ring.first() == ring.last() {
@@ -4185,7 +5078,7 @@ pub(crate) const OPEN_FIREPLACES: &str = "HEMIE_number_of_open_fireplaces";
 pub(crate) const DOUBLE_GLAZING_PERIOD: &str = "HEMIE_double_glazing_installation_period";
 pub(crate) const HEAT_LOSS_CORRIDOR: &str = "HEMIE_heat_loss_corridor";
 
-/// Assumption pending DESNZ (Vulcan's assumption registry lists it). With no air test the
+/// method-note: epc-no-air-test. With no air test the
 /// assessor gives only the open fireplaces, the double-glazing installation period (when the
 /// windows are double glazed) and, for a flat or maisonette, the heat loss corridor; HEMIE
 /// derives every other infiltration property from the Geometry and estimates a Pulse test. The
@@ -4196,7 +5089,7 @@ fn leakage_estimate_inputs(ctx: &mut Ctx, double_glazed: bool) -> Value {
     let mut properties = Map::new();
     let path = |row: &str| format!("/Metadata/{row}");
     match ctx.settings.raw(OPEN_FIREPLACES).map(|v| match v {
-        Value::String(s) => s.trim().parse::<u64>().ok(),
+        Value::String(s) => crate::builder::parse_number::<u64>(s),
         other => other.as_u64(),
     }) {
         Some(Some(count)) => {
@@ -4234,8 +5127,7 @@ mod tests {
     pub(super) const SETTINGS: &str = r#"IsExistingBuilding,TRUE
 HEMIE_age_band,I
 Postcode,MK40 1AA
-HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}"
-HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
+HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}""#;
 
     pub(super) fn wall(name: &str, level: i64, a: P, b: P, height: f64) -> String {
         format!(
@@ -4355,6 +5247,7 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
             &mut errors,
             &mut notices,
             &mut Vec::new(),
+            &mut Vec::new(),
         )
         .expect("converts");
         assert!(errors.is_empty(), "{errors:#?}");
@@ -4373,6 +5266,34 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
             provenance[&format!("/Zone/constructions/{key}")],
             format!("/Metadata/HEMIE_construction_{kind}")
         );
+    }
+
+    /// The converted model, its errors and its provenance, as `vent row -> model node`.
+    pub(super) fn run_traced(
+        text: &str,
+    ) -> (Value, Vec<ValidationError>, BTreeMap<String, String>) {
+        let rows = crate::parser::CSVParser::new()
+            .parse_csv(text)
+            .expect("csv");
+        let mut model = full_input();
+        let (mut errors, mut notices) = (Vec::new(), Vec::new());
+        let provenance = map_existing_building(
+            &mut model,
+            &rows,
+            &json!({}),
+            &mut errors,
+            &mut notices,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .map(|(_, p)| p)
+        .unwrap_or_default();
+        let vents = provenance
+            .into_iter()
+            .filter(|(_, row)| row.starts_with("/InfiltrationVentilation/Vents/"))
+            .map(|(node, row)| (row, node))
+            .collect();
+        (model, errors, vents)
     }
 
     pub(super) fn run(text: &str) -> (Value, Vec<ValidationError>, Vec<SchemaOmission>) {
@@ -4394,8 +5315,27 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
             &mut errors,
             &mut notices,
             &mut Vec::new(),
+            &mut Vec::new(),
         );
         (model, errors, notices)
+    }
+
+    /// The values the conversion derives for blank inputs, with its errors.
+    pub(super) fn run_derived(text: &str) -> (Vec<crate::DerivedDefault>, Vec<ValidationError>) {
+        let rows = crate::parser::CSVParser::new()
+            .parse_csv(text)
+            .expect("csv");
+        let (mut errors, mut derived) = (Vec::new(), Vec::new());
+        map_existing_building(
+            &mut full_input(),
+            &rows,
+            &json!({}),
+            &mut errors,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut derived,
+        );
+        (derived, errors)
     }
 
     /// The building parts the conversion finds, each with its element names.
@@ -4412,6 +5352,7 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
             &mut errors,
             &mut notices,
             &mut parts,
+            &mut Vec::new(),
         );
         parts
             .into_iter()
@@ -4433,17 +5374,41 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
         csv(SETTINGS, &exposed, &ground(&BOX))
     }
 
+    /// An internal wall is not an existing-building input: one notice says the existing-building
+    /// EPC leaves it out, and nothing else changes.
+    #[test]
+    fn an_internal_wall_is_left_out_of_the_existing_building_epc_with_one_notice() {
+        let partition = "Partition,Z,BuildingElementAdjacentConditionedSpace,16.8,90,6,2.8,0,0,FALSE,FALSE,,\"4,0,0|4,6,0\",";
+        let (without, _, before) = run(&house(gable_roof()));
+        let (model, errors, notices) = run(&house([gable_roof(), vec![partition.into()]].concat()));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert_eq!(model, without);
+        let added: Vec<&str> = notices
+            .iter()
+            .map(|n| n.message.as_str())
+            .filter(|m| !before.iter().any(|b| b.message == *m))
+            .collect();
+        assert_eq!(added, ["The existing-building EPC does not use the internal wall. It sets the internal wall mass from the floor area."]);
+        let second = partition.replace("Partition,", "Partition 2,");
+        let (_, _, two) = run(&house(
+            [gable_roof(), vec![partition.into(), second]].concat(),
+        ));
+        assert!(two.iter().any(|n| n.message == "The existing-building EPC does not use the 2 internal walls. It sets the internal wall mass from the floor area."), "{two:#?}");
+    }
+
     #[test]
     fn a_conversion_that_stops_unsaid_reports_one_error() {
         let mut errors = Vec::new();
-        report_silent_stop(true, 0, &mut errors);
+        report_silent_stop(true, &mut errors);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].code, "E_EPC_HEMIE_STOREYS");
         assert_eq!(errors[0].message, STOPPED_UNSAID);
         // A stop that reported its own error, or a conversion that ran, adds nothing.
-        report_silent_stop(true, 0, &mut errors);
-        report_silent_stop(false, 1, &mut errors);
+        report_silent_stop(true, &mut errors);
         assert_eq!(errors.len(), 1);
+        let mut none = Vec::new();
+        report_silent_stop(false, &mut none);
+        assert!(none.is_empty());
     }
 
     #[test]
@@ -4614,6 +5579,29 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
         let with_resistance = xps.replace(r#""XPS""#, r#""XPS"",""edge_thermal_resistance"":1.2"#);
         let (_, errors, _) = run(&csv(SETTINGS, &exposed, &edge(&with_resistance)));
         assert!(errors.is_empty(), "{errors:#?}");
+    }
+
+    /// HEMIE rejects every finish of a stucco or aggregate paint park home wall
+    /// (`unsupported`, wall_construction.py:231-236): the wall states the refusal, not HEMIE's.
+    #[test]
+    fn a_park_home_wall_of_aggregate_paint_stops_naming_the_wall() {
+        let mut model = full_input();
+        model["General"]["build_type"] = json!("park home");
+        let mut exposed = box_walls(&BOX, &[0]);
+        exposed[0] = exposed[0].replace(
+            "\",",
+            "\",\"{\"\"surface_material\"\":\"\"Stucco / Aggregate paint\"\",\"\"finish\"\":\"\"White\"\"}\"",
+        );
+        exposed.push(plane("Roof", 1, &BOX, 0.0, 0.0, false));
+        let (_, errors, _) = run_on(&csv(SETTINGS, &exposed, &ground(&BOX)), model);
+        assert!(
+            errors.iter().any(|e| e.code == "E_EPC_HEMIE_CONSTRUCTION"
+                && e.path.ends_with("/W00")
+                && e.message.contains(
+                    "rejects every finish of a stucco or aggregate paint park home wall"
+                )),
+            "{errors:#?}"
+        );
     }
 
     #[test]
@@ -5323,8 +6311,18 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
     /// slopes, sheltered knee walls and gables between them, all members of the part. The void
     /// slopes are at `void_pitch` (gentler than the room's when its slope is lowered).
     fn editor_drawn_set_in_room(void_pitch: f64) -> Value {
-        let tag =
-            r#""{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""x""}}""#;
+        let (model, errors, _) = run(&set_in_room_csv(set_in_room_rows(void_pitch)));
+        assert!(errors.is_empty(), "{errors:#?}");
+        model["Zone"]["building_parts"]["Main"]["roof"].clone()
+    }
+
+    /// The rows of `editor_drawn_set_in_room`; each piece's role is `<kind>:<side>`, as drawn.
+    fn set_in_room_rows(void_pitch: f64) -> Vec<String> {
+        let tag = |role: &str| {
+            format!(
+                r#""{{""hemie_bundle"":{{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""{role}""}}}}""#
+            )
+        };
         let mut exposed = Vec::new();
         for (side, (y0, y1, y2, y3), orientation) in [
             ("S", (0.0, 1.0, 2.5, 3.0), 180.0),
@@ -5344,10 +6342,10 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
                     pitch,
                     orientation,
                     unheated,
-                ) + tag
+                ) + tag(&format!("{}:{side}", name.to_lowercase())).as_str()
             };
             exposed.push(piece("Void", y0, y1, true, void_pitch));
-            exposed.push(piece("Room", y1, y2, false, 45.0));
+            exposed.push(piece("Slope", y1, y2, false, 45.0));
             exposed.push(piece("Over", y2, y3, true, 45.0));
             let (a, b) = if side == "S" {
                 ([0.0, 1.0], [8.0, 1.0])
@@ -5362,7 +6360,7 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
                         "BuildingElementOpaque",
                         "BuildingElementAdjacentUnconditionedSpace_Simple",
                     )
-                    + tag,
+                    + tag(&format!("knee:{side}:set-in")).as_str(),
             );
         }
         for (name, a, b) in [
@@ -5374,12 +6372,13 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
                     + r#""{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""x""},""geometry_face"":{""top_profile"":[{""t"":0,""h"":1},{""t"":0.375,""h"":2.5},{""t"":0.625,""h"":2.5},{""t"":1,""h"":1}]}}""#,
             );
         }
+        exposed
+    }
+
+    fn set_in_room_csv(exposed: Vec<String>) -> String {
         let sheltered =
             r#"HEMIE_construction_sheltered_wall,"{""wall_construction_type"":""cavity""}""#;
-        let csv = house(exposed).replacen("Postcode,", &format!("{sheltered}\nPostcode,"), 1);
-        let (model, errors, _) = run(&csv);
-        assert!(errors.is_empty(), "{errors:#?}");
-        model["Zone"]["building_parts"]["Main"]["roof"].clone()
+        house(exposed).replacen("Postcode,", &format!("{sheltered}\nPostcode,"), 1)
     }
 
     #[test]
@@ -5580,12 +6579,22 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
             (&door["u_value"], &door["is_insulated"]),
             (&json!(1.2), &json!(true))
         );
-        // Without a U-value HEMIE rejects it: the conversion names the door.
-        let (_, errors, _) = run(&text.replace(r#"""u_value"":1.2,"#, ""));
-        assert_eq!(errors.len(), 1, "{errors:#?}");
-        assert!(errors[0]
-            .message
-            .contains("'Front' is marked insulated but states no U-value"));
+        // Without a U-value it is treated as uninsulated: the age band gives its U-value.
+        let (model, errors, notices) = run(&text.replace(r#"""u_value"":1.2,"#, ""));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let door = model["Zone"]["constructions"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|c| c["construction_type"] == "external_door")
+            .unwrap();
+        assert!(
+            door.get("u_value").is_none() && door.get("is_insulated").is_none(),
+            "{door}"
+        );
+        assert!(notices.iter().any(|n| n.message.contains(
+            "'Front' is marked insulated but states no U-value, so it takes the age-band U-value"
+        )));
     }
 
     #[test]
@@ -5654,8 +6663,10 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
         assert!(tested["InfiltrationVentilation"]
             .get("shield_class")
             .is_none());
-        // Noise nuisance shows "No (default)" on its field; the shield class is reported.
-        assert!(notices.iter().any(|n| n.path.ends_with("shield_class")));
+        // Noise nuisance shows "No (default)" on its field; the shield class is reported, as a default its
+        // field shows ("from the terrain"), which the editor does not list again.
+        assert!(notices.iter().any(|n| n.path.ends_with("shield_class")
+            && n.code == crate::target_mappings::TARGET_DEFAULT_SHOWN));
         assert!(!notices.iter().any(|n| n.path.ends_with("noise_nuisance")));
         // No air test: HEMIE estimates the leakage from the assessor's open fireplaces;
         // without them, one error names the row.
@@ -5727,6 +6738,7 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
             notices: Vec::new(),
             model: &snapshot,
             building_parts: Vec::new(),
+            derived: Vec::new(),
         };
         leakage_estimate_inputs(&mut ctx, true);
         assert!(ctx
@@ -5912,6 +6924,7 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
                 notices: Vec::new(),
                 model: &model,
                 building_parts: Vec::new(),
+                derived: Vec::new(),
             };
             let keys: Vec<(&str, String)> = order
                 .into_iter()
@@ -5943,6 +6956,220 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
     }
 
     #[test]
+    fn a_roof_with_no_insulation_between_its_joists_takes_the_smallest_thickness() {
+        let flat_roof = || {
+            vec![plane(
+                "Roof",
+                2,
+                &[[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]],
+                0.0,
+                0.0,
+                false,
+            )]
+        };
+        // The roof's construction thickness, for a roof, its band and its fabric default.
+        let thickness = |roof: Vec<String>, band: &str, construction: &str, setting: &str| {
+            let text = house(roof).replace(
+                "HEMIE_age_band,I",
+                &format!("HEMIE_age_band,{band}\nHEMIE_construction_{construction},\"{setting}\""),
+            );
+            let (model, errors, _) = run(&text);
+            assert!(errors.is_empty(), "{errors:#?}");
+            let key = model["Zone"]["building_parts"]["Main"]["roof"]["construction"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            model["Zone"]["constructions"][key]["insulation_thickness"].clone()
+        };
+        let none = Value::Null;
+        let tiny = json!(UNINSULATED_ROOF_MM);
+        let unknown = r#"{""insulation_location"":""unknown""}"#;
+        let rafters = r#"{""insulation_location"":""at_rafters""}"#;
+        let joists = r#"{""insulation_location"":""at_joists""}"#;
+        // HEMIE's default is 0 in bands A to D for a cold flat roof and a warm pitched one.
+        assert_eq!(thickness(flat_roof(), "D", "flat_roof", unknown), tiny);
+        assert_eq!(thickness(flat_roof(), "A", "flat_roof", joists), tiny);
+        assert_eq!(
+            thickness(gable_roof(), "D", "unheated_pitched_roof", rafters),
+            tiny
+        );
+        // A warm flat roof, a cold loft, a later band and no location keep HEMIE's own value.
+        let above = r#"{""insulation_location"":""above_joists""}"#;
+        assert_eq!(thickness(flat_roof(), "D", "flat_roof", above), none);
+        assert_eq!(
+            thickness(gable_roof(), "D", "unheated_pitched_roof", unknown),
+            none
+        );
+        assert_eq!(thickness(flat_roof(), "E", "flat_roof", unknown), none);
+        assert_eq!(thickness(flat_roof(), "D", "flat_roof", "{}"), none);
+        // A stated 0 mm in any band, unless a U-value replaces the calculation.
+        let zero = r#"{""insulation_location"":""at_joists"",""insulation_thickness"":0}"#;
+        assert_eq!(
+            thickness(gable_roof(), "K", "unheated_pitched_roof", zero),
+            tiny
+        );
+        // A U-value replaces the calculation, so the 0 mm HEMIE would refuse is left out.
+        let documented =
+            r#"{""insulation_location"":""at_joists"",""insulation_thickness"":0,""u_value"":2.3}"#;
+        assert_eq!(
+            thickness(gable_roof(), "K", "unheated_pitched_roof", documented),
+            none
+        );
+        // A joist depth of 0 divides by zero too: the fabric default is named.
+        let shallow = house(gable_roof()).replace(
+            "HEMIE_age_band,I",
+            "HEMIE_age_band,I\nHEMIE_construction_unheated_pitched_roof,\"{\"\"insulation_location\"\":\"\"at_joists\"\",\"\"joist_depth\"\":0}\"",
+        );
+        let errors = run(&shallow).1;
+        assert!(
+            errors.iter().any(|e| e.path == "/Metadata/HEMIE_construction_unheated_pitched_roof"
+                && e.message == "The unheated pitched roof fabric default states a joist depth of 0 mm, which HEM:EPC cannot calculate. Give the depth of the joists, or leave it blank for the default, in Global Settings > Fabric."),
+            "{errors:#?}"
+        );
+        // 0 mm and no location agree (no insulation): no error, and the 0 is not sent.
+        let bare = r#"{""insulation_thickness"":0}"#;
+        assert_eq!(thickness(flat_roof(), "K", "flat_roof", bare), none);
+        // A thatched roof's 0 mm of retrofit insulation is none.
+        let thatched: Vec<String> = gable_roof()
+            .into_iter()
+            .map(|p| format!("{p}\"{{\"\"thatched\"\":true}}\""))
+            .collect();
+        let retrofit = |mm: u32| format!("{{\"\"insulation_thickness\"\":{mm}}}");
+        assert_eq!(
+            thickness(thatched.clone(), "K", "thatched_roof", &retrofit(0)),
+            none
+        );
+        assert_eq!(
+            thickness(thatched, "K", "thatched_roof", &retrofit(50)),
+            json!(50)
+        );
+    }
+
+    #[test]
+    fn a_floors_construction_resistance_goes_to_hemie_as_its_insulation() {
+        // The floor's construction, for its band, type and element fields.
+        let floor = |band: &str, floor_type: &str, fields: &str| {
+            let text: String = house(gable_roof())
+                .replace("HEMIE_age_band,I", &format!("HEMIE_age_band,{band}"))
+                .replace("floor_type,coords\n", "floor_type,coords,extra_json\n")
+                .lines()
+                .map(|line| {
+                    match line
+                        .strip_prefix("Floor,Z,BuildingElementGround,48,Slab_no_edge_insulation,")
+                    {
+                        Some(coords) => format!(
+                            "Floor,Z,BuildingElementGround,48,{floor_type},{coords},\"{fields}\"\n"
+                        ),
+                        None => format!("{line}\n"),
+                    }
+                })
+                .collect();
+            let (model, errors, notices) = run(&text);
+            assert!(errors.is_empty(), "{errors:#?}");
+            let key = model["Zone"]["building_parts"]["Main"]["floor"]["construction"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let c = model["Zone"]["constructions"][key].clone();
+            let said: Vec<String> = notices.into_iter().map(|n| n.message).collect();
+            (
+                c["insulation_thickness"].clone(),
+                c["insulation_thermal_conductivity"].clone(),
+                said,
+            )
+        };
+        let r = |value: f64| format!("{{\"\"thermal_resistance_floor_construction\"\":{value}}}");
+        // HEMIE's resistance is the floor's: a slab has no material resistance of its own.
+        let (mm, lambda, _) = floor("K", "Slab_no_edge_insulation", &r(1.0));
+        assert_eq!(
+            (mm, lambda),
+            (json!(35.0), json!(FLOOR_INSULATION_CONDUCTIVITY))
+        );
+        // A suspended floor's deck is 0.2 m²K/W in HEMIE; less than that is said.
+        let (mm, _, _) = floor("K", "Suspended_floor", &r(1.0));
+        assert_eq!(mm, json!(28.0));
+        let (mm, _, said) = floor("K", "Suspended_floor", &r(0.1));
+        assert_eq!(mm, json!(0.0));
+        assert!(
+            said.iter().any(|m| m.contains("less than the 0.2 m²K/W")),
+            "{said:#?}"
+        );
+        // No resistance beyond the material is the uninsulated floor of band A to H.
+        let (mm, _, _) = floor("K", "Slab_no_edge_insulation", &r(0.0));
+        assert_eq!(mm, json!(UNINSULATED_FLOOR_MM));
+        // The element's own thickness wins, and the notice says so.
+        let both =
+            "{\"\"thermal_resistance_floor_construction\"\":1.0,\"\"insulation_thickness\"\":50}";
+        let (mm, _, said) = floor("K", "Slab_no_edge_insulation", both);
+        assert_eq!(mm, json!(50));
+        assert!(
+            said.iter()
+                .any(|m| m.contains("uses the insulation thickness")),
+            "{said:#?}"
+        );
+    }
+
+    #[test]
+    fn a_floor_u_value_its_construction_resistance_cannot_give_fails_naming_the_floor() {
+        let errors = |band: &str, fields: &str| {
+            let text: String = house(gable_roof())
+                .replace("HEMIE_age_band,I", &format!("HEMIE_age_band,{band}"))
+                .replace("floor_type,coords\n", "floor_type,coords,extra_json\n")
+                .lines()
+                .map(
+                    |line| match line.starts_with("Floor,Z,BuildingElementGround") {
+                        true => format!("{line},\"{fields}\"\n"),
+                        false => format!("{line}\n"),
+                    },
+                )
+                .collect();
+            run(&text).1
+        };
+        // Band K: HEMIE's 100 mm at 0.035 W/m·K is 2.86 m²K/W, which allows a U-value below 0.30.
+        let high = errors("K", "{\"\"u_value\"\":0.5}");
+        assert_eq!(high.len(), 1, "{high:#?}");
+        assert_eq!(high[0].path, "/Zone/Z/BuildingElement/Floor/u_value");
+        assert_eq!(high[0].message, "Ground floor 'Floor' has U-value 0.5, but HEM:EPC takes its construction resistance as 2.86 m²K/W, which allows a U-value below 0.30 only. Give the floor's construction resistance or insulation thickness, or check the U-value.");
+        assert!(errors("K", "{\"\"u_value\"\":0.25}").is_empty());
+        // The floor's own resistance is sent with it, and gives the pair HEM takes.
+        assert!(errors(
+            "K",
+            "{\"\"u_value\"\":0.5,\"\"thermal_resistance_floor_construction\"\":1.0}"
+        )
+        .is_empty());
+        // A stated resistance the U-value cannot have: both are the floor's, so either may change.
+        let both = errors(
+            "D",
+            "{\"\"u_value\"\":0.25,\"\"thermal_resistance_floor_construction\"\":6.12}",
+        );
+        assert_eq!(both.len(), 1, "{both:#?}");
+        assert_eq!(
+            both[0].path,
+            "/Zone/Z/BuildingElement/Floor/thermal_resistance_floor_construction"
+        );
+        assert!(
+            both[0].message.ends_with("Change one of them."),
+            "{both:#?}"
+        );
+        // A fabric default U-value is named in Global Settings.
+        let text = house(gable_roof()).replace(
+            "HEMIE_age_band,I",
+            "HEMIE_age_band,K\nHEMIE_construction_not_edge_insulated_ground_attached_floor,\"{\"\"u_value\"\":0.5}\"",
+        );
+        let default = run(&text).1;
+        assert_eq!(default.len(), 1, "{default:#?}");
+        assert_eq!(
+            default[0].path,
+            "/Metadata/HEMIE_construction_not_edge_insulated_ground_attached_floor"
+        );
+        assert!(default[0]
+            .message
+            .contains("Change the U-value in Global Settings > Fabric, or give"));
+        // Band D has no insulation by default.
+        assert!(errors("D", "{\"\"u_value\"\":1.2}").is_empty());
+    }
+
+    #[test]
     fn an_uninsulated_slab_takes_the_smallest_resistance_only_in_the_output() {
         let floor_thickness = |model: &Value| {
             let floor = &model["Zone"]["building_parts"]
@@ -5969,6 +7196,7 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
             &json!({}),
             &mut errors,
             &mut notices,
+            &mut Vec::new(),
             &mut Vec::new(),
         );
         assert!(errors.is_empty(), "{errors:#?}");
@@ -6021,6 +7249,101 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
         ]
     }
 
+    /// A dormer's window on a loft, or a window on a room's slope over its flat ceiling, is
+    /// refused before HEMIE (E_LOFT_ROOF_OPENING): it is not also told to link it to a wall.
+    #[test]
+    fn openings_the_loft_rule_refuses_get_no_opening_advice() {
+        let window = |name: &str, host: &str| {
+            format!(
+                r#"{name},Z,BuildingElementTransparent,1,90,1,1,180,6,FALSE,FALSE,{host},"3,1,2|4,1,2","{{""window_sections"":[{{""window_type"":""full opening""}}],""frame_material"":""wood or PVC"",""glazing_type"":""single""}}""#
+            )
+        };
+        let opening_errors = |errors: &[ValidationError]| {
+            errors
+                .iter()
+                .filter(|e| e.code == "E_EPC_HEMIE_OPENING")
+                .map(|e| e.message.clone())
+                .collect::<Vec<_>>()
+        };
+        // A dormer on the loft slope 'Roof S', with its window.
+        let mut roof = gable_roof();
+        roof.push(r#"Dormer front,Z,BuildingElementOpaque,1.2,90,1,1.2,180,6,FALSE,FALSE,Roof S,"3,1,2|4,1,2","{""dormer_bundle"":{""kind"":""dormer"",""bundle_id"":""d1"",""role"":""front-wall-anchor"",""host_element_name"":""Roof S""}}""#.to_string());
+        roof.push(window("Dormer window", "Dormer front"));
+        let (_, errors, _) = run(&house(roof));
+        assert_eq!(opening_errors(&errors), Vec::<String>::new(), "{errors:#?}");
+        // A window in the dormer's cheek: the loft rule names the dormer by its front-wall
+        // anchor, which covers the cheek's window too.
+        let cheek = r#"Dormer cheek,Z,BuildingElementOpaque,0.5,90,0.5,1.2,90,6,FALSE,FALSE,Dormer front,"4,1,2|4,1.5,2","{""dormer_bundle"":{""kind"":""dormer"",""bundle_id"":""d1"",""role"":""right-cheek"",""host_element_name"":""Roof S""}}""#;
+        let mut roof = gable_roof();
+        roof.push(r#"Dormer front,Z,BuildingElementOpaque,1.2,90,1,1.2,180,6,FALSE,FALSE,Roof S,"3,1,2|4,1,2","{""dormer_bundle"":{""kind"":""dormer"",""bundle_id"":""d1"",""role"":""front-wall-anchor"",""host_element_name"":""Roof S""}}""#.to_string());
+        roof.push(cheek.to_string());
+        roof.push(window("Cheek window", "Dormer cheek"));
+        let (_, errors, _) = run(&house(roof));
+        assert_eq!(opening_errors(&errors), Vec::<String>::new(), "{errors:#?}");
+        // With no front-wall anchor the loft rule names no dormer, so the cheek's window is not
+        // dropped unsaid: it gets the advice. (HEMIE's own copy of the rule skipped it, #1270.)
+        let mut roof = gable_roof();
+        roof.push(cheek.replace("Dormer front", "Roof S"));
+        roof.push(window("Cheek window", "Dormer cheek"));
+        let (_, errors, _) = run(&house(roof));
+        assert_eq!(opening_errors(&errors).len(), 1, "{errors:#?}");
+        // A window on a set-in room's slope over its flat ceiling, or on its void slope.
+        for host in ["Over S", "Void S"] {
+            let mut rows = set_in_room_rows(45.0);
+            rows.push(window("Rooflight", host));
+            let (_, errors, _) = run(&set_in_room_csv(rows));
+            assert_eq!(errors, Vec::<ValidationError>::new(), "{host}");
+        }
+        // The loft roof rule refuses windows only: a door there still gets the advice.
+        let mut rows = set_in_room_rows(45.0);
+        rows.push(r#"Roof door,Z,BuildingElementOpaque,1.8,45,0.9,2,180,6,FALSE,TRUE,Over S,"3,2.6,2|3.9,2.6,2","{}""#.to_string());
+        let front = door("Front", "W00", [3.5, 0.0], [4.5, 0.0]);
+        let csv = set_in_room_csv(rows).replacen(&front, &(front.clone() + FRONT_DOOR), 1);
+        let (_, errors, _) = run(&csv);
+        assert_eq!(opening_errors(&errors).len(), 1, "{errors:#?}");
+        // An opening hosted on nothing the converter places still gets the advice.
+        let mut roof = gable_roof();
+        roof.push(window("Stray", "Nowhere"));
+        let (_, errors, _) = run(&house(roof));
+        assert_eq!(opening_errors(&errors).len(), 1, "{errors:#?}");
+    }
+
+    /// A roof window in a loft's north slope is refused naming the north slope, not the first.
+    #[test]
+    fn a_loft_roof_window_error_names_the_slope_it_is_in() {
+        let mut roof = gable_roof();
+        roof.push(r#"Rooflight,Z,BuildingElementTransparent,1,40,1,1,0,6,FALSE,FALSE,Roof N,"3,4,2|4,4,2","{""window_sections"":[{""window_type"":""full opening""}],""frame_material"":""wood or PVC"",""glazing_type"":""single""}""#.to_string());
+        let (_, errors, _) = run(&house(roof));
+        let roof_errors: Vec<_> = errors
+            .iter()
+            .filter(|e| e.code == "E_EPC_HEMIE_ROOF")
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(roof_errors, ["Roof 'Roof N' is unheated (a loft) and has a roof window. The existing-building EPC takes roof windows only in flat roofs, heated slopes and rooms in the roof."], "{errors:#?}");
+    }
+
+    /// The loft roof window is an independent error: a failure that stops the conversion before
+    /// the roof (a storey gap here) still reports it, in the same pass.
+    #[test]
+    fn a_loft_roof_window_is_reported_beside_an_earlier_failure() {
+        let mut roof = gable_roof();
+        roof.push(r#"Rooflight,Z,BuildingElementTransparent,1,40,1,1,0,6,FALSE,FALSE,Roof N,"3,4,2|4,4,2","{""window_sections"":[{""window_type"":""full opening""}],""frame_material"":""wood or PVC"",""glazing_type"":""single""}""#.to_string());
+        roof.push(wall("Stray", 4, [0.0, 0.0], [1.0, 0.0], 2.5));
+        let (_, errors, _) = run(&house(roof));
+        let codes: Vec<_> = errors.iter().map(|e| e.code.as_str()).collect();
+        assert!(codes.contains(&"E_EPC_HEMIE_STOREYS"), "{errors:#?}");
+        let roof_errors: Vec<_> = errors
+            .iter()
+            .filter(|e| e.code == "E_EPC_HEMIE_ROOF")
+            .map(|e| e.path.as_str())
+            .collect();
+        assert_eq!(
+            roof_errors,
+            ["/Zone/Z/BuildingElement/Roof N"],
+            "{errors:#?}"
+        );
+    }
+
     #[test]
     fn a_vaulted_ceiling_with_no_slope_u_value_fails_naming_the_roof() {
         let (_, errors, _) = run(&house(vault()));
@@ -6049,6 +7372,58 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
             errors[0].message.starts_with("Give roof '"),
             "{}",
             errors[0].message
+        );
+    }
+
+    /// The geometry editor draws a vaulted ceiling's gables as members of its roof part.
+    #[test]
+    fn a_vaulted_ceilings_gables_are_left_out_with_a_notice_not_taken_as_a_room_in_the_roof() {
+        let tag = |role: &str, anchor: bool| {
+            let parameters = if anchor {
+                r#","parameters":{"level":1,"use":"vaulted"}"#
+            } else {
+                ""
+            };
+            let tag = format!(
+                r#"{{"hemie_bundle":{{"kind":"roof","bundle_id":"roof-1","role":"{role}"{parameters}}},"u_value":0.3}}"#
+            );
+            format!("\"{}\"", tag.replace('"', "\"\""))
+        };
+        let mut roof = vault();
+        roof[0].push_str(&tag("slope:S", true));
+        roof[1].push_str(&tag("slope:N", false));
+        // Each gable 6 m wide, 2.52 m high at the ridge (3 tan 40°): 7.55 m².
+        for (name, a, b) in [
+            ("Roof 1 E gable", [8.0, 0.0], [8.0, 6.0]),
+            ("Roof 1 W gable", [0.0, 6.0], [0.0, 0.0]),
+        ] {
+            let row = wall(name, 2, a, b, 2.52).replace(",1,90,1,2.52,", ",7.55,90,6,2.52,");
+            roof.push(row + tag(&format!("gable:{name}"), false).as_str());
+        }
+        // A window in the east gable, 2.8 m up (above the storey's walls).
+        roof.push(r#"Gable window,Z,BuildingElementTransparent,1,90,1,1,90,2.8,FALSE,FALSE,Roof 1 E gable,"8,2,2|8,3,2","{""window_sections"":[{""window_type"":""full opening""}],""frame_material"":""wood or PVC"",""glazing_type"":""single""}""#.to_string());
+        let (model, errors, notices) = run(&house(roof));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let main = &model["Zone"]["building_parts"]["Main"];
+        assert_eq!(main["roof"]["roof_type"], "Unknown Pitched (Unheated)");
+        assert_eq!(main["storeys"].as_array().unwrap().len(), 2);
+        for name in ["Roof 1 E gable", "Roof 1 W gable"] {
+            assert!(
+                notices.iter().any(|n| n.message == format!("'{name}' is a gable under a vaulted ceiling (7.6 m²). HEM:EPC takes the vaulted ceiling as a loft roof over the storey, so its heat loss is not counted.")),
+                "{notices:#?}"
+            );
+        }
+        // The gable's window goes on the east storey wall below it.
+        let walls = main["walls"].as_array().unwrap();
+        let carrying: Vec<f64> = walls
+            .iter()
+            .filter(|w| w["windows"].as_array().is_some_and(|ws| !ws.is_empty()))
+            .map(|w| w["orientation"].as_f64().unwrap_or(f64::NAN))
+            .collect();
+        assert_eq!(carrying.len(), 1, "{walls:#?}");
+        assert!(
+            notices.iter().any(|n| n.message == "The windows in the vaulted ceiling's gable 'Roof 1 E gable' ('Gable window') go on the storey wall 'W11' below it, which faces the same way."),
+            "{notices:#?}"
         );
     }
 
@@ -6305,6 +7680,28 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
         }
     }
 
+    /// The editor's `postcodeRegion` runs the same cases, so a change to one fails until the
+    /// other matches.
+    #[test]
+    fn postcode_areas_match_the_shared_cases() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/postcode_regions.json")).unwrap();
+        for (class, areas) in fixture.as_object().unwrap() {
+            let Some(areas) = areas.as_array() else {
+                continue;
+            };
+            for area in areas.iter().filter_map(Value::as_str) {
+                let got = match postcode_region(&format!("{area}1 1AA")) {
+                    Some((_, PostcodeNation::Derived(region))) => region,
+                    Some((_, PostcodeNation::Border)) => "border",
+                    Some((_, PostcodeNation::Outside)) => "outside",
+                    None => "unknown",
+                };
+                assert_eq!(got, class, "{area}");
+            }
+        }
+    }
+
     #[test]
     fn each_missing_setting_is_one_error_in_plain_words() {
         let text = house(gable_roof())
@@ -6332,9 +7729,8 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
 
     #[test]
     fn doors_and_windows_with_no_heat_capacity_take_the_defaults() {
-        let settings = SETTINGS.replace(
-            "HEMIE_construction_external_door,\"{\"\"areal_heat_capacity\"\":20000}\"",
-            "HEMIE_construction_window,\"{\"\"frame_material\"\":\"\"wood or PVC\"\",\"\"glazing_type\"\":\"\"single\"\"}\"",
+        let settings = format!(
+            "{SETTINGS}\nHEMIE_construction_window,\"{{\"\"frame_material\"\":\"\"wood or PVC\"\",\"\"glazing_type\"\":\"\"single\"\"}}\""
         );
         let window = "G,Z,BuildingElementTransparent,2,90,2,1,90,1,FALSE,FALSE,W01,\"8,2,0|8,4,0\",\"{\"\"window_sections\"\":[{\"\"window_type\"\":\"\"full opening\"\"}]}\"";
         let mut exposed = box_walls(&BOX, &[0, 1]);
@@ -6524,6 +7920,34 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
     }
 
     #[test]
+    fn an_unknown_party_wall_lining_is_left_to_the_method_default_with_a_notice() {
+        let mut exposed = box_walls(&BOX, &[0, 1]);
+        exposed.push(
+            "PW,Z,BuildingElementPartyWall,1,90,1,2.8,0,0,FALSE,FALSE,,\"8,0,0|8,6,0\",\"{\"\"party_wall_cavity_type\"\":\"\"unfilled_unsealed\"\",\"\"party_wall_lining_type\"\":\"\"unknown\"\"}\"".into(),
+        );
+        exposed.retain(|w| !w.starts_with("W01,"));
+        exposed.extend(gable_roof());
+        let (model, errors, notices) = run(&csv(SETTINGS, &exposed, &ground(&BOX)));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert!(model["Zone"]["constructions"]["party_wall"]
+            .get("party_wall_lining_type")
+            .is_none());
+        assert!(
+            notices.iter().any(|n| n.message
+                == "Party wall 'PW' has an unknown lining. The calculation uses wet plaster."),
+            "{notices:#?}"
+        );
+        // A solid wall takes no lining: it runs as it is, with nothing to say.
+        let solid: Vec<String> = exposed
+            .iter()
+            .map(|w| w.replace("unfilled_unsealed", "solid"))
+            .collect();
+        let (_, errors, notices) = run(&csv(SETTINGS, &solid, &ground(&BOX)));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert!(!notices.iter().any(|n| n.message.contains("unknown lining")));
+    }
+
+    #[test]
     fn element_values_overlay_the_construction_setting() {
         let mut exposed = box_walls(&BOX, &[0, 1]);
         exposed[0] = exposed[0].replace("\",", "\",\"{\"\"u_value\"\":0.45,\"\"mass_distribution_class\"\":\"\"IE\"\",\"\"solar_absorption_coeff\"\":0.4,\"\"colour\"\":\"\"Dark\"\"}\"");
@@ -6609,6 +8033,33 @@ HEMIE_construction_external_door,"{""areal_heat_capacity"":20000}""#;
         assert!(evidence(&notices).contains(&(
             "/Zone/Z/BuildingElement/W00/wall_layers".into(),
             "'W00' states its layers: Lath and plaster 25 mm, PIR 100 mm, 50 mm at R 0.18 m²K/W, Brick 102.5 mm. Enter it only if documented: keep the document.".into()
+        )), "{:#?}", evidence(&notices));
+    }
+
+    /// A custom material: the nearest listed material with its own conductivity and specific heat
+    /// capacity. Both go with the layer, and the evidence names them.
+    #[test]
+    fn a_custom_layer_material_sends_its_own_values_and_needs_evidence() {
+        let layers = json!([{"material": "Plasterboard", "thickness_mm": 12.5},
+            {"material": "Mineral wool", "thickness_mm": 100, "thermal_conductivity": 0.032, "specific_heat_capacity": 1030},
+            {"material": "Brick", "thickness_mm": 102.5}]);
+        let mut exposed = box_walls(&BOX, &[0, 1]);
+        let extra = json!({"wall_layers": layers})
+            .to_string()
+            .replace('"', "\"\"");
+        exposed[0] = exposed[0].replace("\",", &format!("\",\"{extra}\""));
+        exposed.extend(gable_roof());
+        let (model, errors, notices) = run(&csv(SETTINGS, &exposed, &ground(&BOX)));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let constructions = model["Zone"]["constructions"].as_object().unwrap();
+        let edited: Vec<_> = constructions
+            .values()
+            .filter_map(|c| c.get("layers"))
+            .collect();
+        assert_eq!(edited, [&layers]);
+        assert!(evidence(&notices).contains(&(
+            "/Zone/Z/BuildingElement/W00/wall_layers".into(),
+            "'W00' states its layers: Plasterboard 12.5 mm, Mineral wool 100 mm (conductivity 0.032 W/m·K, specific heat capacity 1030 J/kg·K), Brick 102.5 mm. Enter it only if documented: keep the document.".into()
         )), "{:#?}", evidence(&notices));
     }
 
@@ -7335,6 +8786,60 @@ Battery 3,Z,ElectricBattery,ElectricBattery,"0,0,0","{""EnergySupply"":""third e
     }
 
     #[test]
+    fn a_roof_location_that_does_not_describe_the_roof_is_refused_with_its_equivalent() {
+        // A loft's own "above joists": the element's field is named.
+        let loft = house(
+            gable_roof()
+                .iter()
+                .map(|r| format!(r#"{r}"{{""insulation_location"":""above_joists""}}""#))
+                .collect(),
+        );
+        let errors = run(&loft).1;
+        assert!(
+            errors.iter().any(|e| e.path.ends_with("/insulation_location")
+                && e.message.contains("'Above joists', which is not a location for a pitched roof. Choose 'At rafters'. HEM:EPC models both as a warm roof.")),
+            "{errors:#?}"
+        );
+        // A flat roof's fabric default at the rafters: the default is named.
+        let flat_roof = vec![plane(
+            "Roof",
+            2,
+            &[[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]],
+            0.0,
+            0.0,
+            false,
+        )];
+        for location in ["at_rafters", "at_joists_and_rafters"] {
+            let flat = house(flat_roof.clone()).replace(
+                "HEMIE_age_band,I",
+                &format!("HEMIE_age_band,I\nHEMIE_construction_flat_roof,\"{{\"\"insulation_location\"\":\"\"{location}\"\"}}\""),
+            );
+            let errors = run(&flat).1;
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.path == "/Metadata/HEMIE_construction_flat_roof"
+                        && e.message.contains(
+                            "which is not a location for a flat roof. In Global Settings > Fabric, choose 'Above joists (warm roof)'"
+                        )),
+                "{location}: {errors:#?}"
+            );
+        }
+        // Every location offered agrees with HEMIE's roof model.
+        for (flat, location, kind) in [
+            (true, "at_joists", "Cold"),
+            (true, "above_joists", "Warm"),
+            (true, "unknown", "Unknown"),
+            (false, "at_joists", "Cold"),
+            (false, "at_joists_and_rafters", "Cold"),
+            (false, "at_rafters", "Warm"),
+            (false, "unknown", "Unknown"),
+        ] {
+            assert_eq!(roof_kind(Some(location), flat), kind, "{location}");
+        }
+    }
+
+    #[test]
     fn a_typed_orientation_offset_is_read_and_text_fails() {
         let with = |offset: &str| {
             let csv = window_house("", "").replacen(
@@ -7399,6 +8904,47 @@ Battery 3,Z,ElectricBattery,ElectricBattery,"0,0,0","{""EnergySupply"":""third e
         assert!(window("").get("has_trickle_vent").is_none());
     }
 
+    /// One pass names every independent error: a window with no opening type still has its
+    /// drawn shading checked, and the failed conversion still checks the vent that needs no
+    /// geometry.
+    #[test]
+    fn a_failed_window_still_reports_its_shading_and_an_unhosted_vent() {
+        let text = window_house("", "Ventilation Systems\nName,Type,parent_element,host_element,area_cm2,vent_type,coords,extra_json\nFan,MechanicalVentilation,,,,Intermittent MEV,,\n\nWindow Shading\nName,Zone,Type,linked_window,depth,height,distance,transparency\nO,Z,overhang,W1,0.5,,0.1,")
+            .replace(r#""{""window_sections"":[{""window_type"":""full opening""}]}""#, "");
+        let mut model = full_input();
+        model["InfiltrationVentilation"]["MechanicalVentilation"] =
+            json!({"Fan": {"vent_type": "Intermittent MEV"}});
+        let (_, errors, _) = run_on(&text, model);
+        for expected in [
+            "Window 'W1' does not state its opening type",
+            "Window 'W1' has a drawn overhang 0.5 m deep",
+            "'Fan' does not name the wall, window or door it sits in",
+        ] {
+            assert!(
+                errors.iter().any(|e| e.message.starts_with(expected)),
+                "{expected}: {errors:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_passive_vent_traces_to_its_vent_row() {
+        let rows = "Ventilation Systems\nName,Type,parent_element,host_element,area_cm2,vent_type,coords,extra_json\nIn window,Vents,W1,,40,,,\nIn wall,Vents,,,30,,\"0.5,0,0\",";
+        let (model, errors, vents) = run_traced(&window_house("", rows));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let node = |row: &str| model.pointer(&vents[row]).cloned();
+        assert_eq!(
+            node("/InfiltrationVentilation/Vents/In window"),
+            Some(json!({"area": 40.0}))
+        );
+        assert_eq!(
+            node("/InfiltrationVentilation/Vents/In wall"),
+            Some(json!({"area": 30.0}))
+        );
+        assert!(vents["/InfiltrationVentilation/Vents/In window"]
+            .ends_with("/windows/0/passive_vents/0"));
+    }
+
     #[test]
     fn a_fan_whose_parent_element_is_a_window_is_a_mechanical_vent_in_it() {
         let rows = "Ventilation Systems\nName,Type,parent_element,host_element,area_cm2,vent_type,coords,extra_json\nFan,MechanicalVentilation,W1,,,Intermittent MEV,,\nTrickle,Vents,W1,,40,,,";
@@ -7414,6 +8960,61 @@ Battery 3,Z,ElectricBattery,ElectricBattery,"0,0,0","{""EnergySupply"":""third e
         assert_eq!(
             window["mechanical_vents"]["Fan"]["vent_system"],
             "Intermittent MEV"
+        );
+    }
+
+    /// A fan on a roof goes in the nearest outside wall of the labelled room under its point,
+    /// else in the nearest outside wall of its storey, with a notice saying which.
+    #[test]
+    fn a_roof_fan_goes_in_an_outside_wall_of_its_room() {
+        let fan = |point: &str, labels: &str| {
+            let rows = format!("Ventilation Systems\nName,Type,parent_element,host_element,area_cm2,vent_type,coords,extra_json\nFan,MechanicalVentilation,Roof N,,,Intermittent MEV,\"{point},2\",{labels}");
+            let mut model = full_input();
+            model["InfiltrationVentilation"]["MechanicalVentilation"] =
+                json!({"Fan": {"vent_type": "Intermittent MEV"}});
+            let (model, errors, notices) = run_on(&window_house("", &rows), model);
+            // The test has no schema for the system itself: only the vent's place is checked.
+            assert!(
+                !errors
+                    .iter()
+                    .any(|e| e.path.starts_with("/Ventilation Systems")),
+                "{errors:#?}"
+            );
+            let hosts = model["Zone"]["building_parts"]["Main"]["walls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|w| w["mechanical_vents"].get("Fan").is_some())
+                .count();
+            assert_eq!(hosts, 1);
+            notices
+                .into_iter()
+                .find(|n| n.path == "/Ventilation Systems/Fan" && n.message.contains("roof"))
+                .expect("a notice on the fan")
+                .message
+        };
+        let labels = |room: &str| {
+            format!(
+                "\n\nSpace Labels\nName,Zone,storey,room_type,coords\nRoom,Z,1,bedroom,\"{room}\""
+            )
+        };
+        // A bedroom on floor 1 in the north-west corner: the north wall is nearest the fan.
+        assert_eq!(
+            fan("1,5.5", &labels("0,3,1|4,3,1|4,6,1|0,6,1")),
+            "'Fan' is in the roof ('Roof N'). The existing-building EPC takes mechanical vents in walls, windows and doors only, so the run takes it at 'W12', an outside wall of its room. Its wind facade and height come from that wall."
+        );
+        // A top-floor room with no outside wall: the nearest outside wall of floor 1, the south.
+        let notice = fan("3,2.5", &labels("2,1.5,1|4,1.5,1|4,3.5,1|2,3.5,1"));
+        assert!(
+            notice
+                .contains("at 'W10', the nearest outside wall of its storey, as its room has none"),
+            "{notice}"
+        );
+        // No room under it: the same, on the top storey under the roof.
+        let notice = fan("1,5.5", "");
+        assert!(
+            notice.contains("at 'W12', the nearest outside wall of its storey"),
+            "{notice}"
         );
     }
 

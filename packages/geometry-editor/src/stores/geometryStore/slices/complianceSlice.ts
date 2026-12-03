@@ -93,13 +93,11 @@ export interface ComplianceSlice {
 export type GeometryStoreSlice = StateCreator<GeometryState, [], [], ComplianceSlice>;
 
 /** Minimum FHS-compliant defaults for required compliance fields, so a new model starts in a
- *  saveable state. Users can still change every value. */
+ *  saveable state. Users can still change every value. Never a design fact the assessor states
+ *  (the room counts, Part G, heating controls): a new model starts those blank, and the space
+ *  labels give the room counts. */
 const FHS_COMPLIANCE_DEFAULTS: Partial<GeometryState['complianceSettings']> = {
-  PartGcompliance: true,
   ColdWaterSource: 'mains water',
-  NumberOfBedrooms: 1,
-  NumberOfWetRooms: 1,
-  HeatingControlType: 'SeparateTempControl',
 };
 
 export const createInitialComplianceSettings = (): GeometryState['complianceSettings'] => ({

@@ -404,7 +404,7 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
               min="0"
               variant="ghost"
               size="md"
-              helperText="Total across the exposed surfaces you are counting."
+              helperText="Total of the exposed surfaces you count."
             />
           ) : (
             <>
@@ -440,7 +440,7 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
                 {formula.exposedAssemblyId.trim() ? (
                   <div style={{ fontSize: '12px', marginTop: '4px', color: 'var(--text-secondary)' }}>
                     {assemblyU != null ? (
-                  <>Derived U-value: <strong>{roundRu(assemblyU)}</strong> W/m²K</>
+                  <>Derived U-value: <strong>{roundRu(assemblyU)}</strong> W/m²·K</>
                 ) : library ? (
                   <span style={{ color: 'var(--text-warning, #b45309)' }}>Could not compute U for this assembly.</span>
                 ) : (
@@ -454,7 +454,7 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
                 label={
                   formula.exposedAssemblyId.trim()
                     ? 'Manual U-value (clear assembly above to edit)'
-                    : 'Exposed wall U-value (W/m²K)'
+                    : 'Exposed wall U-value (W/m²·K)'
                 }
                 value={formula.uManual}
                 onChange={(e) => setFormula((f) => ({ ...f, uManual: e.target.value }))}

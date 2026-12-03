@@ -75,17 +75,17 @@ fn python_conversion_profiles_reject_mismatched_engine_wrapper_metadata() {
         schema_json: MINIMAL_SCHEMA.into(),
         defaults_json: "{}".into(),
         profile: ModelProfile::Fhs,
-        conversion_profile: vulcan_model_transform::ConversionProfile::PythonFhsA8,
+        conversion_profile: vulcan_model_transform::ConversionProfile::PythonFhsA9,
         product_data: Default::default(),
         version_metadata: VersionMetadata {
-            hem_core_version: "1.0.0a9".into(),
-            wrapper_version: Some("1.0.0a8".into()),
+            hem_core_version: "1.0.0a8".into(),
+            wrapper_version: Some("1.0.0a9".into()),
         },
     })
     .unwrap_err();
     assert!(error
         .to_string()
-        .contains("matching core and wrapper 1.0.0a8"));
+        .contains("matching core and wrapper 1.0.0a9"));
 }
 
 #[test]
@@ -93,7 +93,6 @@ fn conversion_profile_wire_compatibility_and_default_are_stable() {
     use vulcan_model_transform::ConversionProfile;
     for wire in [
         "current_rust_fhs",
-        "python_fhs_a8",
         "python_fhs_a9",
         "divided_opening_half_partition_v1",
         "physical_opening_full_partition_v1",
@@ -102,6 +101,10 @@ fn conversion_profile_wire_compatibility_and_default_are_stable() {
         let profile: ConversionProfile = serde_json::from_value(serde_json::json!(wire)).unwrap();
         assert_eq!(serde_json::to_value(profile).unwrap(), wire);
     }
+    // Retired: its pins run on Rust a9. A request that still names it fails, never falls back.
+    assert!(
+        serde_json::from_value::<ConversionProfile>(serde_json::json!("python_fhs_a8")).is_err()
+    );
     assert_eq!(
         serde_json::to_value(ConversionProfile::default()).unwrap(),
         "current_rust_fhs"
@@ -113,7 +116,6 @@ fn canonical_profiles_preserve_legacy_output_and_accept_independent_versions() {
     use vulcan_model_transform::ConversionProfile::*;
     for (legacy, canonical, version) in [
         (CurrentRustFhs, DividedOpeningHalfPartitionV1, "1.0.0a7"),
-        (PythonFhsA8, PhysicalOpeningFullPartitionV1, "1.0.0a8"),
         (
             PythonFhsA9,
             PhysicalOpeningFullPartitionPartyWallUV1,
@@ -150,7 +152,6 @@ fn canonical_profiles_preserve_legacy_output_and_accept_independent_versions() {
 fn physical_opening_contracts_require_fhs_but_divided_contracts_keep_core_support() {
     use vulcan_model_transform::ConversionProfile::*;
     for conversion_profile in [
-        PythonFhsA8,
         PythonFhsA9,
         PhysicalOpeningFullPartitionV1,
         PhysicalOpeningFullPartitionPartyWallUV1,
@@ -191,6 +192,48 @@ fn physical_opening_contracts_require_fhs_but_divided_contracts_keep_core_suppor
     }
 }
 
+/// A roof window's height runs up the slope; its mid-height is its vertical centre
+/// (base + height / 2 x sin(pitch)), so a division at that centre gives no warning.
+#[test]
+fn legacy_roof_window_division_at_its_vertical_centre_gives_no_warning() {
+    let csv = format!(
+        "{MINIMAL_CSV}
+Window Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,frame_area_fraction,free_area_height,mid_height,max_window_open_area,extra_json
+Window,Living,BuildingElementTransparent,0.95,35,0.78,1.22,180,1.2,0.25,0.9,1.55,0.3,\"{{\"\"window_part_list\"\":[{{\"\"mid_height_air_flow_path\"\":1.55}}]}}\"
+"
+    );
+    let output = transform_geometry_csv(TransformRequest {
+        csv,
+        schema_json: MINIMAL_SCHEMA.into(),
+        defaults_json: r#"{"Zone":{},"InfiltrationVentilation":{}}"#.into(),
+        profile: ModelProfile::Fhs,
+        conversion_profile:
+            vulcan_model_transform::ConversionProfile::PhysicalOpeningFullPartitionV1,
+        product_data: Default::default(),
+        version_metadata: VersionMetadata {
+            hem_core_version: "1.0.0a8".into(),
+            wrapper_version: Some("1.0.0a8".into()),
+        },
+    })
+    .unwrap();
+    let path = "/Zone/Living/BuildingElement/Window/window_part_list";
+    assert!(
+        output.schema_omissions.iter().all(|w| w.path != path),
+        "{:?}",
+        output.schema_omissions
+    );
+    assert!(
+        output
+            .validation
+            .errors
+            .iter()
+            .all(|e| !e.path.contains("/Window/")),
+        "{:?}",
+        output.validation.errors
+    );
+}
+
 #[test]
 fn legacy_window_division_height_reaches_a8_with_a_non_blocking_warning() {
     let csv = format!(
@@ -205,7 +248,8 @@ Window,Living,BuildingElementTransparent,1.61,90,1.24,1.3,180,1,0.25,0.95,1.65,0
         schema_json: MINIMAL_SCHEMA.into(),
         defaults_json: r#"{"Zone":{},"InfiltrationVentilation":{}}"#.into(),
         profile: ModelProfile::Fhs,
-        conversion_profile: vulcan_model_transform::ConversionProfile::PythonFhsA8,
+        conversion_profile:
+            vulcan_model_transform::ConversionProfile::PhysicalOpeningFullPartitionV1,
         product_data: Default::default(),
         version_metadata: VersionMetadata {
             hem_core_version: "1.0.0a8".into(),
@@ -259,7 +303,8 @@ Window,Living,BuildingElementTransparent,1.61,90,1.24,1.3,180,1,0.25,0.95,1.65,0
             schema_json: MINIMAL_SCHEMA.into(),
             defaults_json: defaults_json.into(),
             profile: ModelProfile::Fhs,
-            conversion_profile: vulcan_model_transform::ConversionProfile::PythonFhsA8,
+            conversion_profile:
+                vulcan_model_transform::ConversionProfile::PhysicalOpeningFullPartitionV1,
             product_data: Default::default(),
             version_metadata: VersionMetadata {
                 hem_core_version: "1.0.0a8".into(),
@@ -321,7 +366,8 @@ IV,Living,System,InfiltrationVentilation,\"{\"\"InfiltrationVentilation\"\":{\"\
             schema_json: MINIMAL_SCHEMA.into(),
             defaults_json: defaults.into(),
             profile: ModelProfile::Fhs,
-            conversion_profile: vulcan_model_transform::ConversionProfile::PythonFhsA8,
+            conversion_profile:
+                vulcan_model_transform::ConversionProfile::PhysicalOpeningFullPartitionV1,
             product_data: Default::default(),
             version_metadata: VersionMetadata {
                 hem_core_version: "1.0.0a8".into(),
@@ -391,7 +437,10 @@ Wall,Living,BuildingElementOpaque,10,{pitch},180,{u_value},2.5,4,0
             output.validation.errors
         );
         let error = convert("0.2", bad).unwrap_err().to_string();
-        assert!(error.contains("[E055] 'pitch'"), "{bad}: {error}");
+        assert!(
+            error.contains(&format!("[E055] 'Wall' has '{bad}' as its pitch")),
+            "{bad}: {error}"
+        );
     }
 }
 
@@ -428,10 +477,8 @@ fn derived_numbers_that_overflow_fail_with_e055_instead_of_panicking() {
         (false, "Wall area", format!("{zone}{walls}{}", wall("Wall", "Living", "", "1e200,1e200,0,"))),
         (false, "Zone Living ThermalBridging", format!("{}{walls}{}{}", zone.replace("FALSE", "TRUE"), wall("A", "Living", "1e308", "2.5,4,0,"), wall("B", "Living", "1e308", "2.5,4,0,"))),
         (false, "env_area", format!("{zone}{walls}{}{}", wall("A", "Living", "1e308", "2.5,4,0,"), wall("B", "Living", "1e308", "2.5,4,0,"))),
-        (false, "length", format!("{zone}Wet Emitters\nName,Zone,Type,subcategory,unit_number,extra_json\nR,Living,WetEmitter,radiator,10,\"{{\"\"length\"\":1e308,\"\"c_per_m\"\":0.04}}\"\n")),
+        (false, "length", format!("{zone}Wet Emitters\nName,Zone,Type,subcategory,unit_number,extra_json\nR,Living,WetEmitter,radiator,10,\"{{\"\"length\"\":1e308,\"\"c_per_m\"\":0.04,\"\"product_id\"\":650047}}\"\n")),
         (false, "mid_height", format!("Metadata\nVentilation_ventilation_zone_base_height,2.4\n\n{zone}Window Elements\nName,Zone,Type,area,pitch,width,height,orientation360,base_height,mid_height\nwin,Living,BuildingElementTransparent,1.2,90,1,1.2,90,3.2,1e307\n")),
-        (false, "Zone Living area", format!("Zone\nName,Type,volume,floor_area,height\nLiving,Zone,,,2.5\n{walls}Roof,Living,BuildingElementOpaque,10,0,0,0.2,,,0,\"0,0,0|1e200,0,0|1e200,1e200,0|0,1e200,0\"\n")),
-        (false, "Zone Living volume", format!("Zone\nName,Type,volume,floor_area,height\nLiving,Zone,,,1e200\n{walls}Roof,Living,BuildingElementOpaque,1e200,0,0,0.2,,,0,\n")),
         (false, "height (from coords)", format!("{zone}On-Site Generation\nName,Type,generation_type,pitch,orientation360,base_height,peak_power,width,height,coords\nPV,OnSiteGeneration,PhotovoltaicSystem,30,180,1,3.5,0,0,\"0,0,0|1e-300,0,0|1e5,1e5,0|0,1e5,0\"\n")),
         (true, "volume (sum of zones)", "Zone\nName,Type,volume,floor_area\nA,Zone,1e308,40\nB,Zone,1e308,40\n".to_string()),
         (true, "ThermalBridging (sum of zones)", {
@@ -522,11 +569,11 @@ fn version_metadata_rejects_the_retired_fhs_wrapper_version_key() {
 fn authored_element_field_the_target_drops_is_a_target_warning() {
     let csv = "Zone\nName,Type,volume,floor_area\nLiving,Zone,100,40\n\n\
         Exposed Elements\nName,Zone,Type,area,pitch,orientation360,u_value,height,width,base_height,extra_json\n\
-        W1,Living,BuildingElementOpaque,10,90,0,0.3,2.5,4,0,\"{\"\"solar_absorption_coeff\"\":0.7}\"\n\
-        W2,Living,BuildingElementOpaque,10,90,180,0.3,2.5,4,0,\"{\"\"solar_absorption_coeff\"\":0.7,\"\"colour\"\":\"\"Dark\"\"}\"\n\n\
+        W1,Living,BuildingElementOpaque,10,90,0,0.3,2.5,4,0,\"{\"\"areal_heat_capacity\"\":\"\"Medium\"\",\"\"mass_distribution_class\"\":\"\"IE: Mass divided over internal and external side\"\",\"\"solar_absorption_coeff\"\":0.7}\"\n\
+        W2,Living,BuildingElementOpaque,10,90,180,0.3,2.5,4,0,\"{\"\"areal_heat_capacity\"\":\"\"Medium\"\",\"\"mass_distribution_class\"\":\"\"IE: Mass divided over internal and external side\"\",\"\"solar_absorption_coeff\"\":0.7,\"\"colour\"\":\"\"Dark\"\"}\"\n\n\
         Ground Elements\nName,Zone,Type,area,perimeter,floor_type,extra_json\n\
-        F1,Living,BuildingElementGround,40,26,Slab_no_edge_insulation,\"{\"\"thermal_resist_insul\"\":1.5}\"\n\
-        F2,Living,BuildingElementGround,40,26,,\"{\"\"thermal_resist_insul\"\":1.5}\"\n\
+        F1,Living,BuildingElementGround,40,26,Slab_no_edge_insulation,\"{\"\"u_value\"\":0.13,\"\"thermal_resistance_floor_construction\"\":6.12,\"\"psi_wall_floor_junc\"\":0.16,\"\"areal_heat_capacity\"\":\"\"Medium\"\",\"\"mass_distribution_class\"\":\"\"D: Mass equally distributed\"\",\"\"thermal_resist_insul\"\":1.5}\"\n\
+        F2,Living,BuildingElementGround,40,26,,\"{\"\"u_value\"\":0.13,\"\"thermal_resistance_floor_construction\"\":6.12,\"\"psi_wall_floor_junc\"\":0.16,\"\"areal_heat_capacity\"\":\"\"Medium\"\",\"\"mass_distribution_class\"\":\"\"D: Mass equally distributed\"\",\"\"thermal_resist_insul\"\":1.5}\"\n\
         F3,Living,BuildingElementGround,40,26,Slab_no_edge_insulation,\"{\"\"hemie_bundle\"\":{\"\"kind\"\":\"\"bay\"\",\"\"bundle_id\"\":\"\"b\"\",\"\"role\"\":\"\"floor\"\"},\"\"geometry_face\"\":\"\"x\"\",\"\"floor_id\"\":\"\"f0\"\",\"\"thermal_bridge_source\"\":\"\"auto\"\",\"\"dormer_bundle\"\":\"\"d\"\",\"\"foo_typo\"\":1}\"\n";
     let output = transform_geometry_csv(TransformRequest {
         conversion_profile: Default::default(),
@@ -587,4 +634,95 @@ fn authored_element_field_the_target_drops_is_a_target_warning() {
         .filter(|n| n.code == "W_TARGET_INPUT" && n.path.contains("/F3/"))
         .collect();
     assert!(named.is_empty(), "{named:?}");
+}
+
+/// The zone's floor area comes from the CSV (the editor derives it from the drawn floors). A zone
+/// without one (0 or no `floor_area`) is one named error: the converter does not take a roof or a
+/// ceiling as its floor. A negative area keeps the schema's own error.
+#[test]
+fn a_zone_without_floor_area_is_one_named_error_not_its_roof_area() {
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let read = |path: &str| std::fs::read_to_string(format!("{dir}/{path}")).unwrap();
+    let zone_errors = |zone_columns: &str, zone_values: &str| {
+        let csv = format!("Zone\nName,Type,volume{zone_columns}\nLiving,Zone,100{zone_values}\n\nExposed Elements\nName,Zone,Type,area,pitch,orientation360,base_height,coords\nRoof,Living,BuildingElementOpaque,40,0,0,2.5,\"0,0,1|8,0,1|8,5,1|0,5,1\"\n");
+        let output = transform_geometry_csv(TransformRequest {
+            conversion_profile: Default::default(),
+            product_data: Default::default(),
+            csv,
+            schema_json: read("../../data/schemas/core-input.schema.json"),
+            defaults_json: read("../../data/defaults/defaults_template.json"),
+            profile: ModelProfile::Core,
+            version_metadata: VersionMetadata {
+                hem_core_version: "1.0.0a7".into(),
+                wrapper_version: None,
+            },
+        })
+        .expect("transform");
+        output
+            .validation
+            .errors
+            .into_iter()
+            .filter(|e| e.path.starts_with("/Zone/Living") && !e.path.contains("BuildingElement"))
+            .map(|e| (e.code, e.path))
+            .collect::<Vec<_>>()
+    };
+    let named = vec![(
+        "E_ZONE_FLOOR_AREA".to_string(),
+        "/Zone/Living/area".to_string(),
+    )];
+    assert_eq!(zone_errors(",floor_area", ",0"), named);
+    assert_eq!(zone_errors("", ""), named);
+    let negative = zone_errors(",floor_area", ",-5");
+    assert!(
+        negative.iter().all(|(code, _)| code != "E_ZONE_FLOOR_AREA") && !negative.is_empty(),
+        "{negative:?}"
+    );
+}
+
+/// A ground floor with no floor type is asked for its floor type, never for what a floor type
+/// brings: the basement rule's `if` (the floor type is either basement) holds on a floor that
+/// states no type, so its depth and wall resistance would be asked for too.
+#[test]
+fn a_floor_without_a_type_is_asked_for_the_type_not_a_basement_s_inputs() {
+    let csv = "Zone\nName,Type,volume,floor_area\nLiving,Zone,100,40\n\n\
+        Ground Elements\nName,Zone,Type,area,perimeter,floor_type,extra_json\n\
+        F1,Living,BuildingElementGround,40,26,,\n";
+    let output = transform_geometry_csv(TransformRequest {
+        conversion_profile: Default::default(),
+        product_data: Default::default(),
+        csv: csv.into(),
+        schema_json: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/schemas/input_fhs.schema.json"
+        ))
+        .into(),
+        defaults_json: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/defaults/defaults_template.json"
+        ))
+        .into(),
+        profile: ModelProfile::Fhs,
+        version_metadata: VersionMetadata {
+            hem_core_version: "core".into(),
+            wrapper_version: Some("fhs".into()),
+        },
+    })
+    .expect("transform");
+    let on_floor: Vec<_> = output
+        .validation
+        .errors
+        .iter()
+        .filter(|e| e.path.starts_with("/Zone/Living/BuildingElement/F1"))
+        .map(|e| e.message.as_str())
+        .collect();
+    assert!(
+        on_floor.iter().any(|m| m.contains("\"floor_type\"")),
+        "{on_floor:#?}"
+    );
+    for basement in ["depth_basement_floor", "thermal_resist_walls_base"] {
+        assert!(
+            !on_floor.iter().any(|m| m.contains(basement)),
+            "{on_floor:#?}"
+        );
+    }
 }

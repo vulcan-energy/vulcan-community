@@ -84,6 +84,9 @@ describe('computeWeightedExternalWallAssemblyThicknessM', () => {
       zoneId,
       pitch: 90,
       area: 10,
+      width: 10,
+      height: 1,
+      coordinates: [],
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.3 }]),
       },
@@ -92,13 +95,19 @@ describe('computeWeightedExternalWallAssemblyThicknessM', () => {
       id: 'w2',
       type: 'BuildingElementOpaque',
       zoneId,
-      pitch: 88,
+      // Vertical to the nearest degree (`isVerticalPitch`), as the converter counts a wall.
+      pitch: 89.6,
       area: 30,
+      width: 30,
+      height: 1,
+      coordinates: [],
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.5 }]),
       },
     } as any;
-    const t = computeWeightedExternalWallAssemblyThicknessM({ w1: wallA, w2: wallB }, zoneId);
+    // At 88° the converter counts the element a roof, so it is not one of the floor's walls.
+    const roof = { ...wallB, id: 'r1', pitch: 88, extra_json: { vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.9 }]) } } as any;
+    const t = computeWeightedExternalWallAssemblyThicknessM({ w1: wallA, w2: wallB, r1: roof }, [], zoneId);
     expect(t).toBeCloseTo((0.3 * 10 + 0.5 * 30) / 40, 2);
   });
 });
@@ -196,6 +205,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       floorId: '0',
       pitch: 90,
       area: 20,
+      height: 4,
       coordinates: [
         { x: 0, y: 0, z: 0 },
         { x: 5, y: 0, z: 0 },
@@ -217,7 +227,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
     } as any;
     const updateElement = vi.fn();
 
-    syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, updateElement, defaultsLookup);
+    syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, [], updateElement, defaultsLookup);
 
     expect(updateElement).toHaveBeenCalledWith(
       'g1',
@@ -236,6 +246,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       floorId: '0',
       pitch: 90,
       area: 20,
+      height: 4,
       u_value: 0.5,
       coordinates: [
         { x: 0, y: 0, z: 0 },
@@ -258,7 +269,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
     } as any;
     const map = { w1: wall, g1: ground };
     const updateElement = vi.fn();
-    syncSuspendedGroundFabricFromWalls(map, updateElement);
+    syncSuspendedGroundFabricFromWalls(map, [], updateElement);
     expect(updateElement).toHaveBeenCalledWith(
       'g1',
       expect.objectContaining({
@@ -275,6 +286,9 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       zoneId,
       pitch: 90,
       area: 20,
+      width: 20,
+      height: 1,
+      coordinates: [],
       u_value: 0.9,
     } as any;
     const ground: Element = {
@@ -285,7 +299,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       extra_json: { thermal_transm_walls: 0.11, [THERMAL_TRANSM_WALLS_MANUAL_KEY]: true },
     } as any;
     const updateElement = vi.fn();
-    syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, updateElement);
+    syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, [], updateElement);
     expect(updateElement).not.toHaveBeenCalled();
   });
 
@@ -298,6 +312,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       floorId: '0',
       pitch: 90,
       area: 20,
+      height: 4,
       u_value: 0.42,
       coordinates: [
         { x: 0, y: 0, z: 0 },
@@ -319,7 +334,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       ],
     } as any;
     const updateElement = vi.fn();
-    syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, updateElement);
+    syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, [], updateElement);
     expect(updateElement).toHaveBeenCalledWith(
       'g1',
       expect.objectContaining({
@@ -336,6 +351,9 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       zoneId,
       pitch: 90,
       area: 10,
+      width: 10,
+      height: 1,
+      coordinates: [],
       u_value: 0.4,
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.44 }]),
@@ -350,12 +368,12 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       extra_json: { thermal_transm_walls: 0.4 },
     } as any;
     const updateElement = vi.fn();
-    syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, updateElement);
+    syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, [], updateElement);
     expect(updateElement).toHaveBeenCalled();
     const patch = updateElement.mock.calls[0][1] as any;
     expect(patch.thickness_walls).toBeCloseTo(0.44, 2);
     expect(thicknessWallsManualFlag(patch.extra_json)).toBe(false);
-    const u = computeWeightedThermalTransmWallsFromZoneExternalWalls({ w1: wall, g1: ground }, zoneId);
+    const u = computeWeightedThermalTransmWallsFromZoneExternalWalls({ w1: wall, g1: ground }, [], zoneId);
     expect(patch.extra_json.thermal_transm_walls).toBe(u);
   });
 
@@ -367,6 +385,9 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       zoneId,
       pitch: 90,
       area: 10,
+      width: 10,
+      height: 1,
+      coordinates: [],
       u_value: 0.4,
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.33 }]),
@@ -381,7 +402,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       extra_json: {},
     } as any;
     const updateElement = vi.fn();
-    syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, updateElement);
+    syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, [], updateElement);
     expect(updateElement).toHaveBeenCalledTimes(1);
     const patch = updateElement.mock.calls[0][1] as any;
     expect(patch.thickness_walls).toBeCloseTo(0.33, 2);
@@ -397,6 +418,9 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       zoneId,
       pitch: 90,
       area: 10,
+      width: 10,
+      height: 1,
+      coordinates: [],
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.3 }]),
       },
@@ -408,12 +432,15 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       zoneId,
       pitch: 90,
       area: 30,
+      width: 30,
+      height: 1,
+      coordinates: [],
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.5 }]),
       },
     } as any;
 
-    const result = computeWeightedExternalWallAssemblyThicknessDetails({ w1: wallA, w2: wallB }, zoneId);
+    const result = computeWeightedExternalWallAssemblyThicknessDetails({ w1: wallA, w2: wallB }, [], zoneId);
     expect(result.valueM).toBeCloseTo(0.45, 2);
     expect(result.sources).toHaveLength(2);
     expect(result.sources[0]).toMatchObject({ elementId: 'w1', label: 'Wall A' });
@@ -431,6 +458,8 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       coordinates: [{ x: 0, y: 0, z: 0 }],
       pitch: 90,
       area: 10,
+      width: 10,
+      height: 1,
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.3 }]),
       },
@@ -444,6 +473,8 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       coordinates: [{ x: 0, y: 0, z: 1 }],
       pitch: 90,
       area: 30,
+      width: 30,
+      height: 1,
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.5 }]),
       },
@@ -457,12 +488,12 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       floor_type: 'Suspended_floor',
     } as any;
 
-    expect(computeWeightedExternalWallAssemblyThicknessM({ w1: wallA, w2: wallB }, zoneId)).toBeCloseTo(0.45, 2);
-    expect(computeWeightedExternalWallAssemblyThicknessForGroundElement({ w1: wallA, w2: wallB }, ground)).toBe(
+    expect(computeWeightedExternalWallAssemblyThicknessM({ w1: wallA, w2: wallB }, [], zoneId)).toBeCloseTo(0.45, 2);
+    expect(computeWeightedExternalWallAssemblyThicknessForGroundElement({ w1: wallA, w2: wallB }, [], ground)).toBe(
       0.3,
     );
     const result = computeWeightedExternalWallAssemblyThicknessDetailsForGroundElement(
-      { w1: wallA, w2: wallB },
+      { w1: wallA, w2: wallB }, [],
       ground,
     );
     expect(result.candidateCount).toBe(1);

@@ -34,7 +34,8 @@ class IfcElement:
         self.orientation: Optional[float] = None
         self.storey: Optional[str] = None
         self.pitch: Optional[float] = None
-        self.parent_element: Optional[str] = None
+        # A window or door's host: the wall element whose CSV row it sits in
+        self.host_wall: Optional['IfcElement'] = None
         self.base_height: Optional[float] = None
         # Window-specific properties for FHS schema
         self.frame_area_fraction: Optional[float] = None
@@ -3755,6 +3756,9 @@ class IfcParser:
         # Process walls with layer detection
         processed_walls = set()  # Track processed walls to avoid duplicates
         dropped_walls = []  # Track dropped external layers for auditing
+        # IFC wall GlobalId -> the wall element whose row stands for it. A dropped external
+        # layer is represented by its assembly's internal layer, so openings in it land there.
+        wall_rows: Dict[str, IfcElement] = {}
         
         for assembly_key, assembly_walls in overlapping_assemblies.items():
             
@@ -3834,6 +3838,9 @@ class IfcParser:
                 element._audit_logged = False
             
             ifc_model.walls.append(element)
+            wall_rows[internal_id] = element
+            for external_layer in external_layers:
+                wall_rows[getattr(external_layer['wall'], 'GlobalId', 'NO_GLOBAL_ID')] = element
             
             # Audit dropped external layers
             for external_layer in external_layers:
@@ -3977,6 +3984,7 @@ class IfcParser:
                     element._audit_logged = False
                 
                 ifc_model.walls.append(element)
+                wall_rows[wall_id] = element
         
         # Log dropped walls for auditing
         if dropped_walls:
@@ -4130,13 +4138,7 @@ class IfcParser:
             element.orientation = self._calculate_orientation(coords) if coords else None
             element.storey = storey
             element.global_id = getattr(window, 'GlobalId', None)
-            # Prefer wall name for parent linking (canvas compatibility)
-            if host_wall and isinstance(host_wall, IfcElement):
-                element.parent_element = host_wall.name
-            elif host_wall and hasattr(host_wall, 'Name'):
-                element.parent_element = getattr(host_wall, 'Name')
-            else:
-                element.parent_element = None
+            element.host_wall = self._host_wall_row(host_wall, wall_rows)
 
             ifc_model.windows.append(element)
         
@@ -4263,16 +4265,8 @@ class IfcParser:
             # Store door pitch detection for later (after audit handle is stored)
             door_pitch = self._get_property_value(props, 'Pitch', 'Slope', 'Inclination')
             el.pitch = door_pitch  # Will be updated during CSV generation
-            # set parent wall when known; prefer wall name for canvas compatibility
-            if host_wall and isinstance(host_wall, IfcElement):
-                el.properties['linked_wall'] = host_wall.name
-                el.properties['parent_resolution_reason'] = el.properties.get('parent_resolution_reason') or 'fills_element'
-            elif host_wall and hasattr(host_wall, 'Name'):
-                el.properties['linked_wall'] = getattr(host_wall, 'Name')
-                el.properties['parent_resolution_reason'] = el.properties.get('parent_resolution_reason') or 'fills_element'
-            else:
-                el.properties['linked_wall'] = None
-                el.properties['parent_resolution_reason'] = el.properties.get('parent_resolution_reason') or 'unresolved'
+            el.host_wall = self._host_wall_row(host_wall, wall_rows)
+            el.properties['parent_resolution_reason'] = el.properties.get('parent_resolution_reason') or ('fills_element' if el.host_wall else 'unresolved')
             # persist externality flag for CSV classification
             el.properties['is_external'] = door_is_external
             # attach door GlobalId for logging
@@ -5191,6 +5185,15 @@ class IfcParser:
         except Exception:
             return None
         return None
+
+    @staticmethod
+    def _host_wall_row(host_wall, wall_rows: Dict[str, IfcElement]) -> Optional[IfcElement]:
+        """The wall element whose row an opening sits in: a proximity match is already one; a
+        relation host (raw IFC wall) maps through its GlobalId. Every IfcWall gets a row entry,
+        so a miss is a parser defect and raises."""
+        if host_wall is None or isinstance(host_wall, IfcElement):
+            return host_wall
+        return wall_rows[host_wall.GlobalId]
 
     def _get_wall_axis_dir_unit(self, wall) -> Tuple[float, float]:
         """Return unit direction (dx, dy) along wall axis in world space; fallback to (1,0)."""
@@ -6491,6 +6494,8 @@ class IfcParser:
         csv_lines.append("Exposed Elements,,,,,,,,,,,,,,")
         csv_lines.append("Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json")
         
+        # Each written wall's row name; an opening's host is named only through this
+        wall_row_names: Dict[IfcElement, str] = {}
         # Add walls (only external walls)
         for wall in ifc_model.walls:
             is_ext_wall = bool((wall.properties or {}).get('is_external'))
@@ -6588,6 +6593,7 @@ class IfcParser:
             csv_lines.append(
                 f"{wall_name},{zone_name},BuildingElementOpaque,,{pitch},{width},{height},{orientation},{base_height},{is_unheated},{is_ext_door},{parent},{coords},{{}}"
             )
+            wall_row_names[wall] = wall_name
             
             # Audit logging for kept wall
             if self.audit_collector and not getattr(wall, '_audit_logged', False):
@@ -6603,13 +6609,11 @@ class IfcParser:
             # Require non-zero size; host is optional for emission
             width_ok = door.width is not None and door.width > 0
             height_ok = door.height is not None and door.height > 0
-            # determine host from extracted linkage
-            linked_id = door.properties.get('linked_wall') if hasattr(door, 'properties') else None
-            has_host = bool(linked_id)
+            host_row_name = wall_row_names.get(door.host_wall, '')
             if not (width_ok and height_ok):
                 # Audit logging for dropped door (missing size)
                 if self.audit_collector and not getattr(door, '_audit_logged', False):
-                    door_audit = self._create_door_audit_record(door, getattr(door, '_audit_door_handle', None), ifc_model, "dropped", ["missing_size"])
+                    door_audit = self._create_door_audit_record(door, getattr(door, '_audit_door_handle', None), ifc_model, "dropped", ["missing_size"], host_row_name)
                     self.audit_collector.log_element(**door_audit)
                     door._audit_logged = True
                 continue
@@ -6621,7 +6625,7 @@ class IfcParser:
                     # skip handle-like items
                     # Audit logging for dropped door (tiny)
                     if self.audit_collector and not getattr(door, '_audit_logged', False):
-                        door_audit = self._create_door_audit_record(door, getattr(door, '_audit_door_handle', None), ifc_model, "dropped", ["tiny"])
+                        door_audit = self._create_door_audit_record(door, getattr(door, '_audit_door_handle', None), ifc_model, "dropped", ["tiny"], host_row_name)
                         self.audit_collector.log_element(**door_audit)
                         door._audit_logged = True
                     continue
@@ -6631,20 +6635,13 @@ class IfcParser:
             stored_flag = door.properties.get('is_external') if hasattr(door, 'properties') else None
             is_external = 'TRUE' if stored_flag is True else ('FALSE' if stored_flag is False else '')
             # if still unknown, infer from host wall externality when available
-            if is_external == '' and has_host:
-                try:
-                    wall_external_map = {w.global_id: bool(w.properties.get('is_external')) for w in ifc_model.walls}
-                    if linked_id in wall_external_map and wall_external_map[linked_id]:
-                        is_external = 'TRUE'
-                    elif linked_id in wall_external_map:
-                        is_external = 'FALSE'
-                except Exception:
-                    pass
+            if is_external == '' and door.host_wall is not None:
+                is_external = 'TRUE' if host_row_name else 'FALSE'
             # only emit external doors
             if is_external != 'TRUE':
                 # Audit logging for dropped door
                 if self.audit_collector and not getattr(door, '_audit_logged', False):
-                    door_audit = self._create_door_audit_record(door, getattr(door, '_audit_door_handle', None), ifc_model, "dropped", ["not_external"])
+                    door_audit = self._create_door_audit_record(door, getattr(door, '_audit_door_handle', None), ifc_model, "dropped", ["not_external"], host_row_name)
                     self.audit_collector.log_element(**door_audit)
                     door._audit_logged = True
                 continue
@@ -6667,10 +6664,9 @@ class IfcParser:
             # Update door pitch if not set from properties
             if door.pitch is None:
                 # Try to inherit from parent wall first
-                if door.properties and door.properties.get('linked_wall'):
-                    parent_wall_name = door.properties['linked_wall']
-                    parent_wall = next((w for w in ifc_model.walls if w.name == parent_wall_name), None)
-                    if parent_wall and hasattr(parent_wall, 'pitch') and parent_wall.pitch is not None:
+                if door.host_wall is not None:
+                    parent_wall = door.host_wall
+                    if parent_wall.pitch is not None:
                         door.pitch = parent_wall.pitch
                     else:
                         # Default to 90° for doors (vertical)
@@ -6682,14 +6678,14 @@ class IfcParser:
             base_height = ""
             is_unheated = ""
             is_ext_door = is_external
-            parent = linked_id or ""
+            parent = host_row_name
             csv_lines.append(
                 f"{door_name},{zone_name},BuildingElementOpaque,{area},{pitch},{width},{height},{orientation},{base_height},{is_unheated},{is_ext_door},{parent},{coords},{{}}"
             )
             
             # Audit logging for kept door
             if self.audit_collector and not getattr(door, '_audit_logged', False):
-                door_audit = self._create_door_audit_record(door, getattr(door, '_audit_door_handle', None), ifc_model, "kept", ["ok"])
+                door_audit = self._create_door_audit_record(door, getattr(door, '_audit_door_handle', None), ifc_model, "kept", self._host_reasons(door, host_row_name), host_row_name)
                 self.audit_collector.log_element(**door_audit)
                 door._audit_logged = True
         
@@ -6765,12 +6761,6 @@ class IfcParser:
         csv_lines.append("Window Elements,,,,,,,,,,,,,,")
         csv_lines.append("Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json")
         
-        # Create GlobalId to wall name mapping for linked_wall
-        wall_id_to_name = {}
-        for wall in ifc_model.walls:
-            if wall.global_id:
-                wall_id_to_name[wall.global_id] = wall.name
-        
         # Add windows
         for window in ifc_model.windows:
             zone_name = "Living"
@@ -6780,7 +6770,8 @@ class IfcParser:
             width = f"{window.width:.3f}" if window.width is not None else ""
             orientation = f"{window.orientation:.2f}" if window.orientation is not None else ""
             # filter: require host present and valid dimensions
-            has_host = bool(window.parent_element)
+            has_host = window.host_wall is not None
+            host_row_name = wall_row_names.get(window.host_wall, '')
             if not has_host or window.width is None or window.width <= 0 or window.height is None or window.height <= 0:
                 # Audit: dropped window
                 if self.audit_collector and not getattr(window, '_audit_logged', False):
@@ -6801,7 +6792,7 @@ class IfcParser:
                             'area_m2': window.area,
                             'orientation360': window.orientation,
                             'coords_preview': self._format_coords_preview(window.coordinates),
-                            'parent_element': window.parent_element
+                            'parent_element': host_row_name
                         },
                         sources={
                             'width': 'property' if 'OverallWidth' in (window.properties or {}) else 'bbox' if window.width else 'unknown',
@@ -6824,8 +6815,7 @@ class IfcParser:
             # Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json
             pitch = f"{window.pitch:.0f}" if window.pitch is not None else ""
             base_height = f"{window.base_height:.3f}" if window.base_height is not None else ""
-            # Use wall name directly (already stored as parent_element)
-            linked_wall = window.parent_element if window.parent_element else ""
+            linked_wall = host_row_name
             frame_area_fraction = f"{window.frame_area_fraction:.3f}" if window.frame_area_fraction is not None else ""
             free_area_height = f"{window.free_area_height:.3f}" if window.free_area_height is not None else ""
             mid_height = f"{window.mid_height:.3f}" if window.mid_height is not None else ""
@@ -6840,14 +6830,14 @@ class IfcParser:
                     ifc_type='IfcWindow',
                     ifc_name=window.name,
                     final_state='kept',
-                    reasons=['ok'],
+                    reasons=self._host_reasons(window, host_row_name),
                     csv_fields={
                         'width_m': window.width if window.width else None,
                         'height_m': window.height if window.height else None,
                         'area_m2': window.area,
                         'orientation360': window.orientation,
                         'coords_preview': self._format_coords_preview(window.coordinates),
-                        'parent_element': window.parent_element
+                        'parent_element': host_row_name
                     },
                     sources={
                         'width': 'property' if 'OverallWidth' in (window.properties or {}) else 'bbox',
@@ -6959,15 +6949,23 @@ class IfcParser:
             "storey": storey_info
         }
     
+    @staticmethod
+    def _host_reasons(opening: IfcElement, host_row_name: str) -> List[str]:
+        """An opening whose host wall writes no row (an internal wall) keeps a blank host and
+        says so, rather than naming a row that does not exist."""
+        if opening.host_wall is not None and not host_row_name:
+            return ['host_wall_not_written']
+        return ['ok']
+
     def _create_door_audit_record(self, element: IfcElement, raw_door_handle, ifc_model: IfcModel, 
-                                 final_state: str, reasons: List[str]) -> Dict[str, Any]:
+                                 final_state: str, reasons: List[str], host_row_name: str) -> Dict[str, Any]:
         """Create audit record for door processing"""
         # Determine sources
         sources = {
             "width": "property" if element.width else "bbox",
             "height": "property" if element.height else "bbox", 
             "orientation": "axis" if element.orientation else "none",
-            "host": "relation" if element.properties.get('linked_wall') else "proximity" if element.parent_element else "none",
+            "host": "relation" if element.properties.get('parent_resolution_reason') == 'fills_element' else "proximity" if element.host_wall else "none",
             "parent_resolution_reason": element.properties.get('parent_resolution_reason')
         }
         
@@ -6979,7 +6977,7 @@ class IfcParser:
             "area_m2": round(element.area, 3) if element.area is not None else None,
             "orientation360": round(element.orientation, 2) if element.orientation is not None else None,
             "coords_preview": self._format_coords_preview(element.coordinates),
-            "parent_element": element.properties.get('linked_wall') or element.parent_element
+            "parent_element": host_row_name
         }
         
         # Classification

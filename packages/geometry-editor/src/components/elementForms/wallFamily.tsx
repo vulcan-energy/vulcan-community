@@ -18,7 +18,7 @@
 // through an argument.
 
 import React, { useCallback, useEffect, useMemo, type MutableRefObject, type ReactNode } from 'react';
-import { roundToTwoDecimals } from '../../geometry/constants';
+import { DEFAULT_DOOR_HEIGHT, roundToTwoDecimals } from '../../geometry/constants';
 import { normalizeHorizontalAdjacentPlanPitch } from '../../geometry/adjacentPlanPitch';
 import type {
   BuildingElementOpaque,
@@ -48,17 +48,19 @@ import {
   getUnheatedPitchedRoofCeilingElevationM,
   mergeUnheatedPitchedRoofCeilingElevationExtraJson,
 } from '../../lib/unheatedPitchedRoofCeiling';
-import { outlineSummary, readProfiledLineFace, type ProfilePoint } from '../../lib/profileLineFace';
+import { openingInHost, outlineSummary, readProfiledLineFace, type ProfilePoint } from '../../lib/profileLineFace';
+import { getParentByName } from '../../lib/parentOrientation';
 import { deriveWallEdgeFromRoofs, isRoofSnapshotStale, wallLeavesRoofsAtM } from '../../lib/wallEdgeFromRoofs';
 import { getStoreyHeight, isStoreyHeightWall, withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
 import { fhsFloorCodeForCanvasFloor } from '../../lib/storeySemantics';
 import { openFloorPicker } from '../../lib/fieldSource';
 import type { GeometryStoreApi } from '../../stores/geometryStore';
+import { useTargetRules } from '../../hooks/useTargetRules';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { ResetFieldButton } from '../ResetFieldButton';
 import { DerivedSource, Readout, SourceNote } from '../FieldSource';
-import { WallShapeRows, type WallShapeCommit } from '../WallShapeRows';
+import { WallShapeRows, type OpeningSketch, type WallShapeCommit } from '../WallShapeRows';
 import {
   decimalInputProps,
   parseLiveDecimalInput,
@@ -332,27 +334,42 @@ export function useWallFamilyFormState({
 
   const wallShapeAvailable = canUseWallShape && isExistingSelection;
   const wallShapeExpanded = wallShapeAvailable && wallShapeOpen;
-  // "Outline · Rectangle": a disclosure of the shape rows (Top and Bottom), closed until asked.
-  // Closed, it also says when a roof-fitted edge no longer fits its roof (the rows offer Re-fit).
+  // The Shape button's summary says, while the rows are closed, when a roof-fitted edge no longer fits its roof (the
+  // rows offer Re-fit).
   const roofChanged = !wallShapeExpanded && !!selectedWallFace && (['top', 'bottom'] as const).some((edge) =>
     selectedWallFace[`${edge}_mode`] === 'roof' && isRoofSnapshotStale(
       selectedWallFace[`${edge}_profile`],
       fitWallEdgeToRoofs(edge, edge === 'top' ? selectedWallFace.bottom_profile : selectedWallFace.top_profile)?.profile ?? null,
     ));
-  const wallShapeToggle =
-    wallShapeAvailable ? (
-      <div className="field-source-note">
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm outline-disclosure"
-          onClick={() => setWallShapeOpen((open) => !open)}
-          aria-expanded={wallShapeExpanded}
-        >
-          {`Outline · ${outlineSummary(selectedWallFace)}${roofChanged ? ' · roof changed' : ''}`}
-          <span aria-hidden="true" className="outline-disclosure-chevron">{wallShapeExpanded ? '▾' : '▸'}</span>
-        </button>
-      </div>
-    ) : null;
+  // A wall, window or door's size group starts with Shape (a control beside its label, not a source tag at the right).
+  // A window or door in a line then has Width, Height (and a window's Sill) in one row, in that order whether the shape
+  // rows are open or not; the sketch draws it as a window or door in its wall.
+  const openingKind = selectedElement?.type === 'BuildingElementTransparent' ? 'Window'
+    : selectedElement?.type === 'BuildingElementOpaque' && selectedElement.is_external_door === true ? 'Door' : null;
+  const openingSketch = useMemo((): OpeningSketch | undefined => {
+    if (!openingKind || !canUseWallShape || !selectedElement) return undefined;
+    const parentName = typeof selectedElement.parent_element === 'string' ? selectedElement.parent_element : '';
+    const host = parentName
+      ? getParentByName(Object.fromEntries(allElements.map((el) => [el.id, el])), allElements.map((el) => el.id), parentName, selectedElement.zoneId)
+      : undefined;
+    return { label: openingKind, baseLabel: openingKind === 'Window' ? 'Sill' : 'Base', host: host ? openingInHost(selectedElement, host) : null };
+  }, [openingKind, canUseWallShape, selectedElement, allElements]);
+  const shapeSummary = `${outlineSummary(selectedWallFace)}${roofChanged ? ' · roof changed' : ''}`;
+  const shapeHeader = wallShapeAvailable ? (
+    <div className="opening-shape-row">
+      <span className="element-label">Shape</span>
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm outline-disclosure"
+        onClick={() => setWallShapeOpen((open) => !open)}
+        aria-expanded={wallShapeExpanded}
+        aria-label={`Shape: ${shapeSummary}`}
+      >
+        {shapeSummary}
+        <span aria-hidden="true" className="outline-disclosure-chevron">{wallShapeExpanded ? '▾' : '▸'}</span>
+      </button>
+    </div>
+  ) : null;
 
   // With an outline the width is the drawn line's (the outline sets the area), so it reads as text.
   const widthReadout = selectedWallFace ? <Readout value={wallShared.widthInput.value} unit="m" label="Width" /> : null;
@@ -383,7 +400,10 @@ export function useWallFamilyFormState({
       : getStoreyHeight(storeyZ, floors, allElements)),
     [storeyZ, selectedElement, floors, allElements],
   );
-  const followsStorey = storeyHeight > 0 && Math.abs(liveHeightValue - storeyHeight) <= 0.005;
+  // An external door stands at the default door height until typed over.
+  const doorDefaultHeight = !!selectedElement && selectedElement.type === 'BuildingElementOpaque'
+    && selectedElement.is_external_door === true && Math.abs(liveHeightValue - DEFAULT_DOOR_HEIGHT) <= 0.005;
+  const followsStorey = (storeyHeight > 0 && Math.abs(liveHeightValue - storeyHeight) <= 0.005) || doorDefaultHeight;
   const useStoreyHeight = useCallback((height: number) => {
     wallShared.heightInput.setValue(height);
     commitExistingElementDraftRef.current({ height } as Partial<Element>);
@@ -393,12 +413,18 @@ export function useWallFamilyFormState({
       derived={storeyHeight}
       current={liveHeightValue}
       info={<SourceNote link={fhsFloorCodeForCanvasFloor(storeyZ)} onGo={openFloorPicker} title="Open the floor picker">from the storey ·</SourceNote>}
-      useLabel="Use storey"
+      useLabel="Use storey height"
       unit="m"
       fieldLabel="Height"
       onUse={useStoreyHeight}
     />
-  ) : undefined);
+  ) : doorDefaultHeight ? <SourceNote>default</SourceNote> : undefined);
+  // HEM:EPC on an existing building takes each storey's ceiling as its walls' height less the
+  // 0.25 m floor zone, the bungalow's single storey included: say so where the height is typed.
+  const existingBuilding = useTargetRules().constructionBands;
+  const epcCeilingNote = existingBuilding && storeyZ !== null && Number.isFinite(liveHeightValue) && liveHeightValue > 0.25
+    ? `Ceiling height ${roundToTwoDecimals(liveHeightValue - 0.25)} m`
+    : null;
 
   const renderLinearDimensionsFields = (
     fieldRef: (fieldKey: string) => (el: HTMLDivElement | null) => void,
@@ -412,6 +438,52 @@ export function useWallFamilyFormState({
   ) => {
     const widthValidation = getFieldValidationState('width', liveWidthValue);
     const heightValidation = getFieldValidationState('height', liveHeightValue);
+    if (openingSketch && options.includeWallShape) {
+      const cell = (key: string, label: ReactNode, field: ReactNode) => (
+        <div key={key} style={{ display: 'grid', gap: 4, minWidth: 0 }} ref={fieldRef(key)}>
+          {label}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>{field}</div>
+        </div>
+      );
+      return (
+        <>
+          {shapeHeader}
+          <div data-opening-size-row style={{ display: 'grid', gridTemplateColumns: `repeat(${options.sill ? 3 : 2}, minmax(0, 1fr))`, gap: 8 }}>
+            {cell('width', renderFieldLabel('Width (m):', elementType, 'width', selectedWallFace ? <SourceNote>from the drawing</SourceNote> : undefined), <>
+              {widthReadout ?? <StandardInput {...decimalInputProps(wallShared.widthInput)} unit={fieldUnit('width')} step={options.widthStep} min="0"
+                variant="ghost" size="md" className="flex-1" aria-label="Width" />}
+              <FieldValidationIndicator hasIssue={!!widthValidation} issue={widthValidation?.message} variant={widthValidation?.variant} />
+            </>)}
+            {cell('height', renderFieldLabel('Height (m):', elementType, 'height', selectedWallFace ? undefined : heightSource), <>
+              {/* A shaped outline sets the height (its Top row): it reads as text. */}
+              {selectedWallFace ? <Readout value={wallShared.heightInput.value} unit="m" label="Height" />
+                : <StandardInput {...decimalInputProps(wallShared.heightInput)} unit={fieldUnit('height')} step={options.heightStep} min="0"
+                  variant="ghost" size="md" className={followsStorey ? 'flex-1 field-value--source' : 'flex-1'} aria-label="Height" />}
+              <FieldValidationIndicator hasIssue={!!heightValidation} issue={heightValidation?.message} variant={heightValidation?.variant} />
+            </>)}
+            {options.sill ? cell('base_height', options.sill.label, options.sill.field) : null}
+          </div>
+          {wallShapeExpanded && selectedElement ? (
+            <WallShapeRows
+              key={selectedElement.id}
+              widthM={Math.hypot(
+                selectedElement.coordinates[1].x - selectedElement.coordinates[0].x,
+                selectedElement.coordinates[1].y - selectedElement.coordinates[0].y,
+              )}
+              face={selectedWallFace}
+              height={(selectedElement as { height?: number }).height ?? 0}
+              roofModes={selectedElement.type !== 'BuildingElementTransparent'}
+              fitRoof={fitWallEdgeToRoofs}
+              roofEndsAtM={wallLeavesRoofsAtM(selectedElement, allElements)}
+              onCommit={applyWallShape}
+              opening={openingSketch}
+            >
+              {null}
+            </WallShapeRows>
+          ) : null}
+        </>
+      );
+    }
     if (options.sill && !(options.includeWallShape && wallShapeExpanded)) {
       const cell = (key: string, label: ReactNode, field: ReactNode) => (
         <div key={key} style={{ display: 'grid', gap: 4, minWidth: 0 }} ref={fieldRef(key)}>
@@ -421,26 +493,28 @@ export function useWallFamilyFormState({
       );
       return (
         <>
+          {options.includeWallShape ? shapeHeader : null}
           <div data-window-size-row style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
             {cell('width', renderFieldLabel('Width (m):', elementType, 'width', selectedWallFace ? <SourceNote>from the drawing</SourceNote> : slopedSource('width')), <>
               {widthReadout ?? <StandardInput {...decimalInputProps(wallShared.widthInput)} unit={fieldUnit('width')} step={options.widthStep} min="0"
                 variant="ghost" size="md" className="flex-1" aria-label="Width" />}
               <FieldValidationIndicator hasIssue={!!widthValidation} issue={widthValidation?.message} variant={widthValidation?.variant} />
             </>)}
-            {cell('height', renderFieldLabel('Height (m):', elementType, 'height', heightSource), <>
-              <StandardInput {...decimalInputProps(wallShared.heightInput)} unit={fieldUnit('height')} step={options.heightStep} min="0"
-                variant="ghost" size="md" className="flex-1" aria-label="Height" disabled={!!selectedWallFace} title={selectedWallFace ? 'Set by the outline' : undefined} />
+            {cell('height', renderFieldLabel('Height (m):', elementType, 'height', selectedWallFace ? undefined : heightSource), <>
+              {selectedWallFace ? <Readout value={wallShared.heightInput.value} unit="m" label="Height" />
+                : <StandardInput {...decimalInputProps(wallShared.heightInput)} unit={fieldUnit('height')} step={options.heightStep} min="0"
+                  variant="ghost" size="md" className="flex-1" aria-label="Height" />}
               <FieldValidationIndicator hasIssue={!!heightValidation} issue={heightValidation?.message} variant={heightValidation?.variant} />
             </>)}
             {cell('base_height', options.sill.label, options.sill.field)}
           </div>
-          {options.includeWallShape ? wallShapeToggle : null}
         </>
       );
     }
     const heightField = (
       <>
-        <StandardInput
+        {/* A shaped outline sets the height (its Top row): it reads as text. */}
+        {selectedWallFace ? <Readout value={wallShared.heightInput.value} unit="m" label="Height" /> : <StandardInput
           {...decimalInputProps(wallShared.heightInput)}
           unit={fieldUnit('height')}
           step={options.heightStep}
@@ -448,8 +522,7 @@ export function useWallFamilyFormState({
           variant="ghost"
           size="md"
           className={(selectedSlopedDimensions && !showSlopedHeightReset) || followsStorey ? 'flex-1 field-value--source' : 'flex-1'}
-          disabled={!!selectedWallFace} title={selectedWallFace ? 'Set by the outline' : undefined}
-        />
+        />}
         <FieldValidationIndicator
           hasIssue={!!heightValidation}
           issue={heightValidation?.message}
@@ -459,6 +532,7 @@ export function useWallFamilyFormState({
     );
     return (
       <>
+        {options.includeWallShape ? shapeHeader : null}
         {renderFieldLabel('Width (m):', elementType, 'width', selectedWallFace ? <SourceNote>from the drawing</SourceNote> : slopedSource('width'))}
         <div
           className="element-input"
@@ -486,7 +560,6 @@ export function useWallFamilyFormState({
             {selectedSlopedDimensionNotes.width}
           </div>
         ) : null}
-        {options.includeWallShape ? wallShapeToggle : null}
         {options.includeWallShape && wallShapeExpanded && selectedElement ? (
           <WallShapeRows
             key={selectedElement.id}
@@ -506,7 +579,7 @@ export function useWallFamilyFormState({
           </WallShapeRows>
         ) : (
           <>
-            {renderFieldLabel('Height (m):', elementType, 'height', heightSource)}
+            {renderFieldLabel('Height (m):', elementType, 'height', selectedWallFace ? undefined : heightSource)}
             <div
               className="element-input"
               style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
@@ -519,6 +592,12 @@ export function useWallFamilyFormState({
         {selectedSlopedDimensionNotes?.height ? (
           <div className="field-source-note">
             {selectedSlopedDimensionNotes.height}
+          </div>
+        ) : null}
+        {epcCeilingNote ? (
+          <div className="element-editor-note"
+            title="HEM:EPC takes the wall height less the 0.25 m floor zone. Draw the wall from its floor to the floor or roof above.">
+            {epcCeilingNote}
           </div>
         ) : null}
         {options.sill ? <>

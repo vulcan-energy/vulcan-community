@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { BuildingElementOpaque, Element } from '../geometry/types';
+import { isVerticalPitch, pitchFacing } from '../geometry/constants';
 
 /**
  * Identifies opaque envelope pieces treated as **roof** in the app — same signals as
@@ -24,10 +25,10 @@ export function isRoofLikeOpaqueElement(element: Element): boolean {
   if (name === 'roof' || name.includes('roof')) {
     /**
      * CSV often names vertical dormer **walls** "… Dormer … Wall" / "… Cheek" with "roof" in the string.
-     * Those are `pitch === 90°` façade lines, not roof planes — they must stay eligible for wall passes
+     * Those are vertical (`isVerticalPitch`) façade lines, not roof planes — they must stay eligible for wall passes
      * (E16, R8, etc.). True roof opaques use `0 < pitch < 90` or `pitch === 0` (handled above).
      */
-    if (typeof pitch === 'number' && Number.isFinite(pitch) && Math.abs(pitch - 90) < 1e-3) {
+    if (typeof pitch === 'number' && Number.isFinite(pitch) && isVerticalPitch(pitch)) {
       return false;
     }
     return true;
@@ -37,7 +38,7 @@ export function isRoofLikeOpaqueElement(element: Element): boolean {
 
 function isPitchSlopedNotFlat(o: BuildingElementOpaque): boolean {
   const p = o.pitch;
-  return typeof p === 'number' && Number.isFinite(p) && p > 0 && p < 90;
+  return typeof p === 'number' && Number.isFinite(p) && p > 0 && pitchFacing(p) === 'up';
 }
 
 /**
