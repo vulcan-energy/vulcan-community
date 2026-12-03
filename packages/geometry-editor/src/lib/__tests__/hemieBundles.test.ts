@@ -8,6 +8,7 @@ import { currentUndoToast, showNotice, undoOfferedChange } from '../undoToast';
 
 vi.mock('../undoToast', async (importOriginal) => ({ ...await importOriginal<typeof import('../undoToast')>(), showNotice: vi.fn() }));
 import { openAreaOf } from '../windowOpenings';
+import { isPartGeometry, PART_NOT_COPIED, partDuplicateRefusal, partGeometryLocked } from '../partGeometryLock';
 import type { BuildingElementGround, BuildingElementOpaque, Element } from '../../geometry/types';
 import {
   bayCoveredAbove,
@@ -42,6 +43,14 @@ import {
   hemieBundleMissing,
   hemieBundleParts,
   isConservatoryGlazing,
+  isPartDrawnWall,
+  partFixDeletes,
+  partIssueElements,
+  partOpeningRefusal,
+  CONSERVATORY_WALL_DOOR,
+  BAY_WALL_DOOR,
+  BAY_WALL_SECOND_WINDOW,
+  CONSERVATORY_WALL_WINDOW,
   partOfRoof,
   partRoofMembers,
   planBundleRename,
@@ -1614,5 +1623,111 @@ describe("a conservatory's roof part", () => {
     // Nothing drawn: the roof as it was.
     expect(c.roof().map((m) => m.id)).toEqual(before);
     expect(c.roof().every((m) => m.type !== 'BuildingElementOpaque' || m.pitch === 20)).toBe(true);
+  });
+});
+
+describe('openings in a part wall on an existing building', () => {
+  /** A bay (a window in each facet) or a conservatory on the south wall, and a window or door drawn by hand. */
+  const placed = (kind: 'bay' | 'conservatory') => {
+    const { s, wall } = wallStore();
+    const p = kind === 'bay' ? { ...DRAWN_BAY, frontWidth: 0.8, ...bayWindowsAtPlacement('canted') } : FILLED;
+    const done = drawHemieBundle(s.getState(), kind, wall, p);
+    if ('problem' in done) throw new Error(done.problem);
+    const all = () => Object.values(s.getState().elementsById);
+    const members = () => getHemieBundleMembers(all(), getHemieBundle(s.getState().elementsById[done.anchorId])!.bundle_id);
+    const member = (r: string) => members().find((m) => getHemieBundle(m)!.role === r)!;
+    const drawByHand = (name: string, on: Element, door = false) => {
+      s.getState().addElements([{
+        name, type: door ? 'BuildingElementOpaque' : 'BuildingElementTransparent', zoneId: on.zoneId, parent_element: on.name,
+        coordinates: on.coordinates, width: 0.4, height: 1, base_height: 0.5, pitch: 90, ...(door ? { is_external_door: true } : {}),
+      }] as never);
+      return all().find((e) => e.name === name)!;
+    };
+    return { s, wall, all, members, member, drawByHand };
+  };
+
+  it('refuses a window or a door on a conservatory wall, and names the field to set', () => {
+    const { all, member } = placed('conservatory');
+    const front = member('front-wall');
+    expect(partOpeningRefusal(front, 'window', all(), true)).toBe(CONSERVATORY_WALL_WINDOW);
+    expect(partOpeningRefusal(front, 'door', all(), true)).toBe(CONSERVATORY_WALL_DOOR);
+    expect(CONSERVATORY_WALL_WINDOW).toBe('On an existing building, a conservatory wall is glass above its dwarf wall. Set the dwarf wall on the conservatory.');
+    expect(BAY_WALL_SECOND_WINDOW).toMatch(/Window width and Height/);
+  });
+
+  it('takes a window or a door in the internal wall a conservatory leaves of its host', () => {
+    const { s, wall } = wallStore();
+    const done = drawHemieBundle(s.getState(), 'conservatory', wall, FILLED, undefined, true);
+    if ('problem' in done) throw new Error(done.problem);
+    const all = Object.values(s.getState().elementsById);
+    const partition = all.find((e) => getHemieBundle(e)?.role === 'partition');
+    expect(partition).toBeDefined();
+    expect(isPartDrawnWall(partition)).toBe(true);
+    expect(partOpeningRefusal(partition, 'window', all, true)).toBeNull();
+    expect(partOpeningRefusal(partition, 'door', all, true)).toBeNull();
+  });
+
+  it('locks a part wall\'s shape unless the whole part moves, for a bay and a dormer', () => {
+    const { s, all, members, member } = placed('bay');
+    const byId = s.getState().elementsById;
+    expect(isPartGeometry(member('front-wall'))).toBe(true);
+    expect(partGeometryLocked([member('front-wall').id], byId)).toBe(true);
+    expect(partGeometryLocked(members().map((m) => m.id), byId)).toBe(false);
+    const other = all().find((e) => !getHemieBundle(e) && e.type === 'BuildingElementOpaque')!;
+    expect(partGeometryLocked([other.id], byId)).toBe(false);
+    const dormer = (id: string, role: string) => ({
+      id, name: id, type: 'BuildingElementOpaque', coordinates: [],
+      extra_json: { dormer_bundle: { kind: 'dormer', bundle_id: 'd1', host_element_name: 'Roof', role } },
+    }) as unknown as Element;
+    const withDormer = { ...byId, a: dormer('a', 'front-wall-anchor'), b: dormer('b', 'left-cheek-wall') };
+    expect(isPartGeometry(withDormer.b)).toBe(true);
+    expect(partGeometryLocked(['b'], withDormer)).toBe(true);
+    expect(partGeometryLocked(['a', 'b'], withDormer)).toBe(false);
+  });
+
+  it('refuses to duplicate a part member, or an opening its part wall cannot take again', () => {
+    const { s, all, member, drawByHand } = placed('bay');
+    const byId = () => s.getState().elementsById;
+    expect(partDuplicateRefusal([member('front-wall').id], byId(), false)).toBe(PART_NOT_COPIED);
+    expect(partDuplicateRefusal([member('front-window').id], byId(), true)).toBe(PART_NOT_COPIED);
+    s.getState().removeElements([member('left-window').id]);
+    const hand = drawByHand('Hand', member('left-wall'));
+    expect(partDuplicateRefusal([hand.id], byId(), true)).toBe(BAY_WALL_SECOND_WINDOW);
+    expect(partDuplicateRefusal([hand.id], byId(), false)).toBeNull();
+    const other = all().find((e) => !getHemieBundle(e) && e.type === 'BuildingElementOpaque')!;
+    expect(partDuplicateRefusal([other.id], byId(), true)).toBeNull();
+  });
+
+  it('refuses a door on a bay wall, and a second window on a facet that has one', () => {
+    const { s, all, member, drawByHand } = placed('bay');
+    expect(partOpeningRefusal(member('front-wall'), 'door', all(), true)).toBe(BAY_WALL_DOOR);
+    expect(partOpeningRefusal(member('front-wall'), 'window', all(), true)).toBe(BAY_WALL_SECOND_WINDOW);
+    expect(partOpeningRefusal(member('left-wall'), 'window', all(), true)).toBe(BAY_WALL_SECOND_WINDOW);
+    // A side with no window of its own takes one; then it has one.
+    s.getState().removeElements([member('left-window').id]);
+    expect(partOpeningRefusal(member('left-wall'), 'window', all(), true)).toBeNull();
+    drawByHand('Hand', member('left-wall'));
+    expect(partOpeningRefusal(member('left-wall'), 'window', all(), true)).toBe(BAY_WALL_SECOND_WINDOW);
+  });
+
+  it('refuses nothing off the existing building, nor on a wall that is not a part\'s', () => {
+    const { all, member, wall } = placed('bay');
+    expect(partOpeningRefusal(member('front-wall'), 'door', all(), false)).toBeNull();
+    expect(partOpeningRefusal(member('front-wall'), 'window', all(), false)).toBeNull();
+    const pieces = all().filter((e) => e.type === 'BuildingElementOpaque' && !getHemieBundle(e));
+    expect(pieces.length).toBeGreaterThan(0);
+    for (const piece of pieces) expect(partOpeningRefusal(piece, 'door', all(), true)).toBeNull();
+    expect(isPartDrawnWall(wall)).toBe(false);
+  });
+
+  it('lists the windows and doors drawn by hand in its walls with its members, and deletes those a fix names', () => {
+    const { all, members, member, drawByHand } = placed('bay');
+    const hand = drawByHand('Hand', member('front-wall'));
+    const door = drawByHand('Door', member('right-wall'), true);
+    expect(partIssueElements(members(), all()).map((e) => e.name)).toEqual([...members().map((m) => m.name), 'Hand', 'Door']);
+    // On the wall: the window drawn by hand goes, the bay's own window stays.
+    expect(partFixDeletes(member('front-wall'), all())).toEqual([hand]);
+    // On the opening: that opening.
+    expect(partFixDeletes(door, all())).toEqual([door]);
   });
 });

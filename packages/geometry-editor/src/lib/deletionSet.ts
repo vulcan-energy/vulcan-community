@@ -126,11 +126,17 @@ function takenMessage(verb: 'Deleted' | 'Moved', elementsById: Record<string, El
  * `after` runs inside the step (clearing the selection). A model that cannot be saved as it stands
  * records no step (capture:skip-unexportable), so then the delete asks first.
  */
-export function deleteWithUndo(store: GeometryStoreApi, requested: string[], options: { part?: string; after?: () => void } = {}): void {
+export function deleteWithUndo(
+  store: GeometryStoreApi,
+  requested: string[],
+  // `also`: a change made in the same step, said after the delete (plots a Delete leaves out).
+  options: { part?: string; after?: () => void; also?: { message: string; change: () => void } } = {},
+): void {
   const elementsById = store.getState().elementsById;
   const { ids, updates } = deletionSet(elementsById, requested);
-  const message = deletionMessage(elementsById, requested, options.part);
+  const message = [deletionMessage(elementsById, requested, options.part), options.also?.message].filter(Boolean).join(' ');
   const remove = () => {
+    options.also?.change();
     store.getState().updateElementsBulk(updates);
     store.getState().removeElements(ids);
     options.after?.();
@@ -145,4 +151,39 @@ export function deleteWithUndo(store: GeometryStoreApi, requested: string[], opt
     return;
   }
   changeWithUndo(store, message, remove);
+}
+
+/** The change, and what it says, that leaves plots of the Development project out of the model's shading or adds them back. */
+export function plotsLeftOutChange(store: GeometryStoreApi, stems: readonly string[], leftOut: boolean): { message: string; change: () => void } {
+  return {
+    message: leftOut ? `Left out ${stems.join(', ')} from the shading.` : `Added ${stems.join(', ')} back to the shading.`,
+    change: () => { for (const stem of stems) store.getState().setDevelopmentPlotLeftOut(stem, leftOut); },
+  };
+}
+
+/**
+ * The editor's Delete of the chosen elements (`first`: the one its editor shows), one undo step. A
+ * copy from another plot of the project (`plotOf`) is not deleted: its plot is left out. A part
+ * selected whole, or a member of one, names the part.
+ */
+export function deleteChosenWithUndo(
+  store: GeometryStoreApi,
+  chosen: readonly string[],
+  options: { first?: string; plotOf: (element: Element | undefined) => string | null; after: () => void },
+): void {
+  const all = store.getState().elementsById;
+  const plots = [...new Set(chosen.flatMap((one) => options.plotOf(all[one]) ?? []))];
+  const requested = chosen.filter((one) => options.plotOf(all[one]) === null);
+  if (!requested.length) {
+    if (!plots.length) return;
+    const { message, change } = plotsLeftOutChange(store, plots, true);
+    changeWithUndo(store, message, change);
+    options.after();
+    return;
+  }
+  const first = options.first && requested.includes(options.first) ? options.first : requested[0]!;
+  const { ids, names } = deletionSet(all, [first]);
+  const part = getHemieBundle(all[first]) && names.length === 1 && requested.every((one) => ids.includes(one)) ? names[0] : undefined;
+  // A mixed selection is one step: Undo brings back the objects and the plots together.
+  deleteWithUndo(store, requested, { part, after: options.after, ...(plots.length ? { also: plotsLeftOutChange(store, plots, true) } : {}) });
 }

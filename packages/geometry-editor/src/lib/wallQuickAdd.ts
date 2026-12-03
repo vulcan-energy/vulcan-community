@@ -12,6 +12,7 @@ import { computeLineHostedOpeningClearance, isLineHostedOpeningElement } from '.
 import { lineFaceEdgesAt, lineFaceRunsAtHeight, readProfiledLineFace } from './profileLineFace';
 import { SMART_LABEL_METRICS } from './labelUtils';
 import { doorHostTypes } from './snapUtils';
+import { partOpeningRefusal } from './hemieBundles';
 import { carryFor } from './windowCarry';
 
 export type QuickAddKind = 'window' | 'door';
@@ -67,8 +68,11 @@ export function quickAddSize(
   };
 }
 
-/** The openings a wall can take from its label: a window in an external wall, a door where a door is allowed. */
-export function quickAddKinds(wall: Element | undefined, partyOrShelteredDoors: boolean): QuickAddKind[] {
+/**
+ * The openings a wall can take from its label: a window in an external wall, a door where a door is
+ * allowed, less those a part wall refuses on an existing building (`partOpeningRefusal`).
+ */
+export function quickAddKinds(wall: Element | undefined, partyOrShelteredDoors: boolean, elements: readonly Element[], epc: boolean): QuickAddKind[] {
   if (!wall || wall.coordinates?.length !== 2 || lineLength(wall) <= 0) return [];
   if (wall.type === 'BuildingElementOpaque' && (wall.is_external_door === true || wall.is_unheated_pitched_roof === true)) return [];
   const pitch = (wall as { pitch?: unknown }).pitch;
@@ -76,7 +80,7 @@ export function quickAddKinds(wall: Element | undefined, partyOrShelteredDoors: 
   return [
     ...(wall.type === 'BuildingElementOpaque' ? ['window' as const] : []),
     ...(doorHostTypes(partyOrShelteredDoors).has(wall.type) ? ['door' as const] : []),
-  ];
+  ].filter((kind) => !partOpeningRefusal(wall, kind, elements, epc));
 }
 
 /** Where the wall's openings sit: [start, end] in metres along it from its first point, in order. */

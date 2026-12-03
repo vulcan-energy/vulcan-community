@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { Element } from '../../geometry/types';
-import { HEMIE_CONSTRUCTION_FIELDS, hemieRowSummary, hemieElementDefaults, hasDoubleGlazedWindow, hemieConstructionType, hemieFabric, hemieHeatCapacityBands, hemieFieldLabel, hemieLeftoverKeys, hemieDefaultPlaceholder, hemieValueLabel,
+import { HEMIE_CONSTRUCTION_FIELDS, hemieRowSummary, hemieElementDefaults, hasDoubleGlazedWindow, hemieConstructionType, hemieFabric, hemieHeatCapacityBands, hemieFieldLabel, hemieDefaultPlaceholder, hemieValueLabel,
   hemieConstructionKeys, hemieDetailFields, hemieHiddenDetails, hemieFinishEnum, hemieOutsideSurface, statedOutsideSurfaceMethod, postcodeBorderArea, postcodeOutsideArea, postcodeRegion, statedBuildType,
   ROOF_LOCATION_TYPES, withRoofStart, hemieRoofLocations, hemieOfferedValues, roofLocationsOnOpen } from '../hemieFabric';
 import { setFabricPresetRules } from '../fabricPreset';
@@ -99,10 +99,6 @@ it('labels fields and values for people, with units', () => {
   expect(hemieValueLabel('insulation_location', 'above_joists', 'mini_flat_roof')).toBe('Above joists (warm roof)');
   expect(hemieValueLabel('glazing_gap', 16)).toBe('16 mm or more');
   expect(hemieValueLabel('retrofit_insulation', true)).toBe('Yes');
-});
-
-it('lists the existing-building fields an element holds', () => {
-  expect(hemieLeftoverKeys(el({ type: 'BuildingElementOpaque', extra_json: { age_band: 'K', is_front_door: true, u_value: 1 } }))).toEqual(['age_band', 'is_front_door']);
 });
 
 it('knows every UK postcode area and the Crown dependency areas', () => {

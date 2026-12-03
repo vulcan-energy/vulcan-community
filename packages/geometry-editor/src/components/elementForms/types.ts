@@ -306,7 +306,7 @@ export interface ElementFormRenderCtx {
   hemDatabaseProducts: boolean;
   /** An existing-building model (EPC). */
   existingBuilding: boolean;
-  /** A field of the selected element the target does not read (`TargetRules.hiddenFields`): no form shows it. */
+  /** A field of the selected element the target does not read (`TargetRules.hiddenFields`): no form shows it, and the kept-values line lists a stated one. */
   hidden: (field: string) => boolean;
   /** The values the target's converter derived for blank inputs, by model path (`targetValidation.systemDefaults.derived`). */
   derivedDefaults: TargetSystemDefaults['derived'] | undefined;

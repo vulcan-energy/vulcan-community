@@ -10,6 +10,7 @@ import {
   type GuideOverlaySourceByFloor,
 } from '../../../geometry/guideOverlayByFloor';
 import type { GeometryState } from '../../geometryStore';
+import type { OpenedDevelopment } from '../../../lib/developmentContextShading';
 import type { BundledAssemblyLibrary } from '../../../lib/assemblyLibrary';
 import { fillLayerMaterialProperties } from '../../../lib/assemblyUserLibrary';
 import { refitDerivedFabricValues } from '../../../lib/assemblyFabric';
@@ -58,6 +59,14 @@ export interface MetadataSlice {
   clearGuideOverlay: () => void;
   /** Drop the active floor's own overlay record so it falls back to inheritance. */
   resetGuideOverlayForActiveFloor: () => void;
+  /** The plots of the model's Development project it leaves out of its shading (Metadata rows DevelopmentLeftOut). */
+  developmentLeftOutStems: readonly string[];
+  /**
+   * The Development project's other plots as the open (or New model) read them, or null. Not part
+   * of the document: the editor's sync takes them, so the copies change after an open only with
+   * the model's own edits.
+   */
+  openedDevelopment: OpenedDevelopment | null;
   /** Workspace CSV of junction_type to linear psi (W/m.K); geometry CSV metadata row JunctionPsiDefaultsPath. */
   junctionPsiDefaultsPath?: string;
   setJunctionPsiDefaultsPath: (path: string | undefined) => void;
@@ -256,6 +265,8 @@ export const createMetadataSlice = (
     });
   },
 
+  developmentLeftOutStems: [],
+  openedDevelopment: null,
   junctionPsiDefaultsPath: undefined,
   junctionPsiDefaultsMap: {} as Record<string, number>,
   junctionPsiDefaultsLoading: false,

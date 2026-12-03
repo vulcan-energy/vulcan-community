@@ -69,6 +69,20 @@ export function getElementShape(element: Element | undefined | null): CanvasShap
   return 'polygon';
 }
 
+/**
+ * The one rule for a saved Yes on a surface that is not sloped: only a sloped polygon can be an
+ * unheated pitched roof, and only its panel shows the choice. A flat surface or a line holding Yes
+ * takes No (`{ is_unheated_pitched_roof: false }`); any other element gives an empty patch. The
+ * store applies it to every edit, and open applies it to a saved file (`flatRoofFlagsOnOpen`).
+ */
+export function notPitchedRoofPatch(element: Element): { is_unheated_pitched_roof?: false } {
+  if (element.type !== 'BuildingElementOpaque' || element.is_unheated_pitched_roof !== true) return {};
+  // A pitch cleared while it is typed says nothing yet: the editor asks for it, and the Yes stays.
+  const line = element.coordinates?.length === 2;
+  if (!line && !(typeof element.pitch === 'number' && Number.isFinite(element.pitch))) return {};
+  return getElementShape(element) === 'sloped-polygon' ? {} : { is_unheated_pitched_roof: false };
+}
+
 /** True if the user may remove a vertex to leave a valid closed plan polygon (3+ points remain). */
 export function canDeleteVertexFromElement(element: Element | undefined | null): boolean {
   if (!element?.coordinates) return false;

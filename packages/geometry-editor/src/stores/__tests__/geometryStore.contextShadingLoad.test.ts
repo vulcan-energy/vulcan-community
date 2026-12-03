@@ -159,10 +159,11 @@ const syncedNeighbour = () => {
   const neighbour = [{ id: 'ng', name: 'Neighbour Ground', type: 'BuildingElementGround', coordinates: at([[4, 4], [4, 1], [6, 1], [6, -2], [10, -2], [10, 4]]) }] as never[];
   const store = createGeometryStore({ defaultDefaultsPath: null });
   store.getState().loadFromCSV(neighbourHouse);
-  store.getState().syncDevelopmentContextShading({
+  store.getState().setOpenedDevelopment({
     projectId: 'p', activeStem: 'a',
     contextModels: [{ stem: 'b', elements: neighbour, zones: [{ id: 'z', name: 'Living', floorArea: 20, height: 2.4, volume: 48 }] as never }],
   });
+  store.getState().syncDevelopmentContextShading();
   return store;
 };
 const generatedIn = (store: ReturnType<typeof createGeometryStore>) =>

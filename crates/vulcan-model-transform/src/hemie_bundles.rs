@@ -358,11 +358,11 @@ pub(super) fn conservatory_hosts<'a>(
             None
         };
         let Some(host) = host_wall(els, front) else {
-            ctx.errors.push(error("CONSERVATORY", left.path(), format!("The host wall '{host_name}' of conservatory '{name}' is not a wall of the model. Place the conservatory again from a wall.")));
+            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("CONSERVATORY", left.path(), format!("The host wall '{host_name}' of conservatory '{name}' is not a wall of the model. Place the conservatory again from a wall."))));
             continue;
         };
         let (Some((a, _)), Some((b, _))) = (side_ends(left, host), side_ends(right, host)) else {
-            ctx.errors.push(error("CONSERVATORY", left.path(), format!("The side walls '{}' and '{}' of conservatory '{name}' do not each start on its host wall '{host_name}'. Place the conservatory again from that wall.", left.name, right.name)));
+            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("CONSERVATORY", left.path(), format!("The side walls '{}' and '{}' of conservatory '{name}' do not each start on its host wall '{host_name}'. Place the conservatory again from that wall.", left.name, right.name))));
             continue;
         };
         let (p, q) = (host.pts[0], host.pts[1]);
@@ -481,7 +481,7 @@ pub(super) fn bays<'a>(ctx: &mut Ctx, els: &'a [El<'a>]) -> Vec<Bay<'a>> {
                 .filter(|e| is_bay_wall(e) && tag(e).is_some_and(|t| t.id == id))
                 .map(|e| e.name)
                 .collect();
-            ctx.errors.push(error("BAY", path, format!("The bay walls {} are not joined end to end from one end of the opening to the other. Place the bay again from its host wall.", quoted(&walls))));
+            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("BAY", path, format!("The bay walls {} are not joined end to end from one end of the opening to the other. Place the bay again from its host wall.", quoted(&walls)))));
             continue;
         };
         let names = quoted(&chain.iter().map(|f| f.name).collect::<Vec<_>>());
@@ -502,7 +502,7 @@ pub(super) fn bays<'a>(ctx: &mut Ctx, els: &'a [El<'a>]) -> Vec<Bay<'a>> {
                 && on_line(w, a)
                 && on_line(w, b)
         }) else {
-            ctx.errors.push(error("BAY", path, format!("The bay walls {names} do not start and end on their host wall '{host}'. Place the bay again on that wall.")));
+            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("BAY", path, format!("The bay walls {names} do not start and end on their host wall '{host}'. Place the bay again on that wall."))));
             continue;
         };
         if wall_kind(parent) != Some(Kind::External) {
@@ -524,7 +524,7 @@ pub(super) fn bays<'a>(ctx: &mut Ctx, els: &'a [El<'a>]) -> Vec<Bay<'a>> {
         let Some(bases) = bases else { continue };
         let parent_base = bases[bases.len() - 1];
         if bases.iter().any(|b| (b - parent_base).abs() > TOL) {
-            ctx.errors.push(error("BAY", path, format!("The bay walls {names} start above the base of '{}'. A projection that starts above the base of its wall, such as an oriel, cannot be entered: give the bay walls the wall's base height.", parent.name)));
+            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("BAY", path, format!("The bay walls {names} start above the base of '{}'. A projection that starts above the base of its wall, such as an oriel, cannot be entered: give the bay walls the wall's base height.", parent.name))));
             continue;
         }
         // HEMIE's bay is symmetric: a front parallel to the opening, sides tapering equally.
@@ -540,7 +540,7 @@ pub(super) fn bays<'a>(ctx: &mut Ctx, els: &'a [El<'a>]) -> Vec<Bay<'a>> {
             || taper_a < -TOL
         {
             // method-note: epc-shapes-not-taken
-            ctx.errors.push(error("BAY", path, format!("The bay walls {names} are not symmetric. Give the bay two equal sides, with the front parallel to the wall and no wider than the opening (within {TOL} m).")));
+            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("BAY", path, format!("The bay walls {names} are not symmetric. Give the bay two equal sides, with the front parallel to the wall and no wider than the opening (within {TOL} m)."))));
             continue;
         }
         let mut poly = vec![a];
@@ -750,11 +750,15 @@ pub(super) fn attach_bays(
             .iter()
             .find(|d| bay.walls.iter().any(|f| d.host() == Some(f.name)))
         {
-            ctx.errors.push(error("BAY", 
-                d.path(),
-                format!(
-                    "Door '{}' is in a bay wall, which holds windows only. Move the door to another wall.",
-                    d.name
+            ctx.errors.push(with_fix(
+                IssueFix::Delete,
+                error(
+                    "BAY",
+                    d.path(),
+                    format!(
+                        "Door '{}' is in a bay wall, which holds windows only. Move the door to another wall.",
+                        d.name
+                    ),
                 ),
             ));
             continue;
@@ -767,7 +771,7 @@ pub(super) fn attach_bays(
                 .collect()
         };
         let [front_window] = hosted(front)[..] else {
-            ctx.errors.push(error(
+            let e = error(
                 "BAY",
                 front.path(),
                 format!(
@@ -775,6 +779,15 @@ pub(super) fn attach_bays(
                     front.name,
                     hosted(front).len()
                 ),
+            );
+            // Too many: delete those drawn by hand. None: place the bay again, which redraws its window.
+            ctx.errors.push(with_fix(
+                if hosted(front).len() > 1 {
+                    IssueFix::Delete
+                } else {
+                    IssueFix::PlaceAgain
+                },
+                e,
             ));
             continue;
         };
@@ -789,13 +802,16 @@ pub(super) fn attach_bays(
         // sides whose windows differ in size, or a window on one side only, are entered with a
         // notice; a bow's side facets' windows are one window of their total area per side.
         if let Some(f) = side_a.iter().chain(side_b).find(|f| hosted(f).len() > 1) {
-            ctx.errors.push(error(
-                "BAY",
-                f.path(),
-                format!(
-                    "Bay wall '{}' has {} windows. Give each bay side wall one window, or none.",
-                    f.name,
-                    hosted(f).len()
+            ctx.errors.push(with_fix(
+                IssueFix::Delete,
+                error(
+                    "BAY",
+                    f.path(),
+                    format!(
+                        "Bay wall '{}' has {} windows. Give each bay side wall one window, or none.",
+                        f.name,
+                        hosted(f).len()
+                    ),
                 ),
             ));
             continue;
@@ -1042,7 +1058,7 @@ pub(super) fn conservatories(ctx: &mut Ctx, els: &[El], parts: &[Part]) -> Vec<O
             let name = part_name(els, tag(g).expect("conservatory floor").id);
             // DESNZ-defined: a conservatory is one storey on a slab or suspended floor.
             if part.top > 0 {
-                ctx.errors.push(error("CONSERVATORY", g.path(), format!("Conservatory '{name}' has {} storeys. A conservatory is a single storey: draw nothing over it.", part.top + 1)));
+                ctx.errors.push(with_fix(IssueFix::Detach, error("CONSERVATORY", g.path(), format!("Conservatory '{name}' has {} storeys. A conservatory is a single storey: draw nothing over it.", part.top + 1))));
             }
             if !matches!(g.text("floor_type"), Some("Slab_no_edge_insulation" | "Slab_edge_insulation" | "Suspended_floor")) {
                 ctx.errors.push(error("CONSERVATORY", g.path(), format!("Conservatory floor '{}' is not a slab or suspended floor. Give it one of those floor types.", g.name)));
@@ -1263,7 +1279,6 @@ pub(super) fn conservatory_walls(
     doors: &[&El],
     placed: &mut BTreeSet<String>,
 ) {
-    let mut solid_doors = Vec::new();
     for wi in 0..walls.len() {
         if !conservatory[walls[wi].part] {
             continue;
@@ -1287,13 +1302,14 @@ pub(super) fn conservatory_walls(
             .collect();
         // method-note: epc-conservatory-door. DESNZ-defined: solid doors are not entered in a
         // conservatory wall. A Vulcan door row carries no glazing; a glazed door's glass is part of
-        // the wall glazing (a window drawn by hand on the wall is refused below).
+        // the wall glazing. The editor's Door tool refuses one on an existing building; an
+        // imported model with one stops here with its fix.
         for d in doors
             .iter()
             .filter(|d| d.host() == Some(source.name) && nearest(d) == Some(wi))
         {
             placed.insert(d.name.to_string());
-            solid_doors.push(d.name.to_string());
+            ctx.errors.push(with_fix(IssueFix::Delete, error("CONSERVATORY", d.path(), format!("'{}' is a door in conservatory wall '{}'. A conservatory wall takes no door: delete the door. The wall is glass above its dwarf wall, set on the conservatory.", d.name, source.name))));
         }
         for w in &glazed {
             placed.insert(w.name.to_string());
@@ -1304,7 +1320,7 @@ pub(super) fn conservatory_walls(
             .iter()
             .find(|w| !tag(w).is_some_and(|t| t.role.ends_with("-glazing")))
         {
-            ctx.errors.push(error("CONSERVATORY", w.path(), format!("'{}' is a window drawn on conservatory wall '{}'. A conservatory wall is glazed by its glazing fraction, not by windows: delete the window and set the glazing on the conservatory.", w.name, source.name)));
+            ctx.errors.push(with_fix(IssueFix::Delete, error("CONSERVATORY", w.path(), format!("'{}' is a window drawn on conservatory wall '{}'. A conservatory wall is glazed by its glazing fraction, not by windows: delete the window and set the glazing on the conservatory.", w.name, source.name))));
             continue;
         }
         let Some(t) = tag(source) else {
@@ -1317,7 +1333,7 @@ pub(super) fn conservatory_walls(
         };
         if glazed.is_empty() {
             // method-note: epc-shapes-not-taken
-            ctx.errors.push(error("CONSERVATORY", source.path(), format!("Conservatory wall '{}' has no glazing to take the glazing construction from. Choose Place again on the conservatory.", source.name)));
+            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("CONSERVATORY", source.path(), format!("Conservatory wall '{}' has no glazing to take the glazing construction from. Choose Place again on the conservatory.", source.name))));
             continue;
         }
         let Some((window_type, risk)) =
@@ -1376,9 +1392,6 @@ pub(super) fn conservatory_walls(
                 .value
                 .insert("opaque_construction".into(), json!(key));
         }
-    }
-    if !solid_doors.is_empty() {
-        ctx.notices.push(notice("/Zone", format!("The doors {} are in conservatory walls and carry no glazing, so they are not entered. Make the conservatory's Wall glazing larger to include the glass of a glazed door.", quoted(&solid_doors.iter().map(String::as_str).collect::<Vec<_>>()))));
     }
 }
 
@@ -1443,7 +1456,7 @@ pub(super) fn conservatory_roof(
     let fraction = stated_roof_fraction(ctx, els, first, id)?;
     if lights.is_empty() {
         // method-note: epc-shapes-not-taken
-        ctx.errors.push(error("CONSERVATORY", first.path(), format!("The roof of conservatory '{part}' has no glazing to take the glazing construction from. Choose Place again on the conservatory.")));
+        ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("CONSERVATORY", first.path(), format!("The roof of conservatory '{part}' has no glazing to take the glazing construction from. Choose Place again on the conservatory."))));
         return None;
     }
     let (window_type, _) = glazing(ctx, &lights, None, first)?;
@@ -4247,8 +4260,92 @@ mod tests {
         let (_, errors, _) = run(&house);
         assert!(
             errors.iter().any(|e| e.path.ends_with("/Hand")
-                && e.message.contains("glazed by its glazing fraction")),
+                && e.message.contains("glazed by its glazing fraction")
+                && e.fix == Some(IssueFix::Delete)),
             "{errors:#?}"
+        );
+    }
+
+    /// HEM:EPC takes no door in a conservatory wall. An imported model with one stops, and the part
+    /// editor offers to delete it: a glazed door's glass is part of the wall glazing.
+    #[test]
+    fn a_door_in_a_conservatory_wall_stops_and_is_named() {
+        let house = conservatory_house("non-separated", &[0, 1]).replace(
+            "\n\nGround Elements",
+            &format!(
+                "\n{}\n\nGround Elements",
+                door("Garden", "C E", [6.0, 6.2], [6.0, 7.0])
+            ),
+        );
+        let (_, errors, notices) = run(&house);
+        assert!(
+            errors.iter().any(|e| e.path.ends_with("/Garden")
+                && e.message.contains("delete the door")
+                && e.fix == Some(IssueFix::Delete)),
+            "{errors:#?}"
+        );
+        assert!(
+            notices
+                .iter()
+                .all(|n| !n.message.contains("carry no glazing")),
+            "{notices:#?}"
+        );
+    }
+
+    /// The part editor offers each bay refusal's one fix: an asymmetric bay is placed again from
+    /// its parameters; a second window in a facet is deleted.
+    #[test]
+    fn bay_refusals_name_their_fix() {
+        let fix_of = |csv: &str, text: &str| {
+            let (_, errors, _) = run(csv);
+            errors
+                .iter()
+                .find(|e| e.message.contains(text))
+                .unwrap_or_else(|| panic!("{errors:#?}"))
+                .fix
+        };
+        // The front ends 0.25 m further along: the sides taper unequally.
+        let asymmetric = bay_house(&[]).replace("6.7,-0.6", "6.95,-0.6");
+        assert_eq!(
+            fix_of(&asymmetric, "are not symmetric"),
+            Some(IssueFix::PlaceAgain)
+        );
+        let front = [opening(
+            "Hand",
+            "Bay S",
+            0,
+            [5.4, -0.6],
+            [5.9, -0.6],
+            0.5,
+            1.0,
+            SECTIONS,
+        )];
+        assert_eq!(
+            fix_of(&bay_house(&front), "Give the bay front exactly one window"),
+            Some(IssueFix::Delete)
+        );
+        // No front window: the bay's own window is placed again from its parameters.
+        let bare = bay_house(&[])
+            .lines()
+            .filter(|l| !l.starts_with("Bay window,"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(fix_of(&bare, "has 0 windows"), Some(IssueFix::PlaceAgain));
+        let side = ["Side 1", "Side 2"].map(|name| {
+            opening(
+                name,
+                "Bay W",
+                0,
+                [5.1, -0.2],
+                [5.2, -0.4],
+                0.1,
+                1.0,
+                SECTIONS,
+            )
+        });
+        assert_eq!(
+            fix_of(&bay_house(&side), "Give each bay side wall one window"),
+            Some(IssueFix::Delete)
         );
     }
 

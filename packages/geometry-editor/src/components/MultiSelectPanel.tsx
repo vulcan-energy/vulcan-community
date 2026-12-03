@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { ElementKeptValues } from './KeptValuesLine';
+import { isContextGeneratedElement } from '../lib/developmentContextShading';
 import { presetFailureReason } from '../geometry/parameterLibraryCatalog';
 import { useUnsupportedChoices } from '../lib/useUnsupportedChoices';
 import { withUnsupportedOptions } from '../lib/unsupportedChoices';
 import { isInternalFloorElement } from '../lib/zoneDerivation';
 import { baseForHeightOnWall, heightOnWall } from '../lib/parentOrientation';
 import { readProfiledLineFace } from '../lib/profileLineFace';
+import { isPartGeometry, PART_GEOMETRY_LOCKED, PART_WALL_SIZES, partDuplicateRefusal, partGeometryLocked } from '../lib/partGeometryLock';
 import { resolveFieldLabelContent } from '../lib/schemaDescriptionOverrides';
 import { forbiddenFieldKeys, newlyForbiddenFieldKeys } from '../lib/systemSchemaFlatten';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -987,7 +990,7 @@ const validateLiveNumberDraft = (raw: string, bounds: LiveNumberBounds | undefin
 };
 
 export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
-  selectedElementIds,
+  selectedElementIds: selectionIds,
   onDelete,
   workspaceResourcePort = unavailableGeometryWorkspaceResourcePort,
   inspectorContributions,
@@ -1023,6 +1026,12 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   const defaultsLookup = useGeometryStore((s) => s.getDefaultsLookup());
   const partyWallCavityFields = getPartyWallCavityFields(schemaPort, schemaMode);
 
+  // Copies from other plots are read-only: no edit, move or copy here takes them.
+  const selectedElementIds = useMemo(
+    () => selectionIds.filter((id) => elementsById[id] && !isContextGeneratedElement(elementsById[id])),
+    [selectionIds, elementsById],
+  );
+  const readOnlyCopyCount = selectionIds.length - selectedElementIds.length;
   const selectedElements = useMemo(
     () => selectedElementIds.map(id => elementsById[id]).filter(Boolean) as Element[],
     [selectedElementIds, elementsById],
@@ -1485,6 +1494,11 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
       activeWallLikeElements,
       constructionScopeGroups.length,
     ],
+  );
+  // A part's walls take their height and base from the part (`isPartGeometry`).
+  const wallSizeIds = useMemo(
+    () => wallDimensionIds.filter((id) => !isPartGeometry(elementsById[id])),
+    [elementsById, wallDimensionIds],
   );
   const wallDimensionElements = useMemo(
     () => wallDimensionIds.map((id) => elementsById[id]).filter(isWallLike),
@@ -2201,15 +2215,18 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     (id) => (elementsById[id]?.coordinates?.length ?? 0) > 0,
   );
   const canTransform = transformableElementIds.length > 0;
+  // Some of a part's walls move, rotate or mirror only with the whole part; a part's members are not copied.
+  const partLocked = partGeometryLocked(selectedElementIds, elementsById);
+  const duplicateRefusal = partDuplicateRefusal(selectedElementIds, elementsById, constructionBands);
 
   const handleMirror = () => {
-    if (!canTransform) return;
+    if (!canTransform || partLocked) return;
     mirrorSelectedElements(selectedElementIds, mirrorDirection);
   };
 
   const handleRotate = () => {
     const angle = typedNumber(rotateAngle);
-    if (!canTransform || !Number.isFinite(angle) || angle <= 0) return;
+    if (!canTransform || partLocked || !Number.isFinite(angle) || angle <= 0) return;
     rotateSelectedElements(
       selectedElementIds,
       rotateDirection === 'clockwise' ? angle : -angle,
@@ -2717,7 +2734,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   }, [elementsById, setSelectedElementIds, setSelection]);
 
   const handleRemoveTypeFromSelection = useCallback((type: Element['type']) => {
-    const remainingIds = selectedElementIds.filter((id) => elementsById[id]?.type !== type);
+    const remainingIds = selectionIds.filter((id) => elementsById[id]?.type !== type);
     setSelectedElementIds(remainingIds);
     if (remainingIds.length === 0) {
       setSelection(null);
@@ -2734,16 +2751,20 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
       );
       setActiveTypeDraft(remainingTypes[0]?.type ?? null);
     }
-  }, [activeType, elementsById, selectedElementIds, setSelectedElementIds, setSelection]);
+  }, [activeType, elementsById, selectionIds, setSelectedElementIds, setSelection]);
 
+  const readOnlyCopyNote = readOnlyCopyCount > 0
+    ? <p className="element-editor-note">{readOnlyCopyCount === 1 ? 'An object from another plot is read-only.' : `${readOnlyCopyCount} objects from other plots are read-only.`}</p>
+    : null;
   if (selectedElementIds.length === 0) {
-    return null;
+    return readOnlyCopyNote ? <div className="multi-select-panel">{readOnlyCopyNote}</div> : null;
   }
 
   return (
     <div className="multi-select-panel">
       {/* Header – matches ElementCreator style */}
       <span className="controls-label multi-select-panel__title">Edit Multiple Elements</span>
+      {readOnlyCopyNote}
 
       {sharedAgeBand && ElementFieldsRenderer && (
         <div className="multi-select-field-group" data-shared-age-band>
@@ -3006,18 +3027,18 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
             'wallHeight',
             'Height (m)',
             wallHeightSummary,
-            wallDimensionIds.length > 0 && !wallShapeSelected,
+            wallSizeIds.length > 0 && !wallShapeSelected,
             'e.g. 2.40',
             (el, value) => (isWallLike(el) ? { height: value } : null),
-            wallShapeSelected ? SHAPED_HEIGHT_HINT : undefined,
+            wallShapeSelected ? SHAPED_HEIGHT_HINT : wallSizeIds.length === 0 ? PART_WALL_SIZES : undefined,
             undefined,
-            wallDimensionIds,
+            wallSizeIds,
           )}
           {renderNumberRow(
             'wallBaseHeight',
             `${resolveFieldLabelContent('base_height')} (m)`,
             wallBaseHeightSummary,
-            wallDimensionIds.length > 0,
+            wallSizeIds.length > 0,
             wallBaseShowsDoors ? 'e.g. 0 — height above the bottom of its wall' : 'e.g. 0 — bottom edge above ground',
             (el, value) => {
               if (!isWallLike(el)) return null;
@@ -3026,9 +3047,9 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               patch[el.type === 'BuildingElementOpaque' ? 'base_height' : '_base_height'] = value;
               return patch;
             },
+            wallSizeIds.length === 0 ? PART_WALL_SIZES : undefined,
             undefined,
-            undefined,
-            wallDimensionIds,
+            wallSizeIds,
           )}
         </div>
         )}
@@ -3823,6 +3844,8 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
           </div>
         )}
 
+        {/* The values this target does not use that any selected element holds, with Clear for all of them. */}
+        <ElementKeptValues elements={selectedElements} />
       </div>
 
       {/* Sticky footer: geometry operations row + actions row */}
@@ -3920,6 +3943,8 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                       type="button"
                       className="btn editor-action-btn editor-action-btn--secondary multi-select-geometry-action"
                       onClick={handleMirror}
+                      disabled={partLocked}
+                      title={partLocked ? PART_GEOMETRY_LOCKED : undefined}
                     >
                       Mirror
                     </button>
@@ -3939,7 +3964,8 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                       type="button"
                       className="btn editor-action-btn editor-action-btn--secondary multi-select-geometry-action"
                       onClick={handleRotate}
-                      disabled={!(typedNumber(rotateAngle) > 0)}
+                      disabled={partLocked || !(typedNumber(rotateAngle) > 0)}
+                      title={partLocked ? PART_GEOMETRY_LOCKED : undefined}
                     >
                       Rotate
                     </button>
@@ -3981,6 +4007,8 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
             <button
               className="btn editor-action-btn editor-action-btn--secondary"
               onClick={() => duplicateElements(selectedElementIds)}
+              disabled={duplicateRefusal !== null}
+              title={duplicateRefusal ?? undefined}
             >
               Duplicate
             </button>

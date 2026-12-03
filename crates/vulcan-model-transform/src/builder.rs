@@ -911,6 +911,26 @@ fn derive_blank_csv_pitch(
     ))
 }
 
+/// Whether an opaque element is an unheated pitched roof is geometry for a surface that cannot be
+/// one: a horizontal surface (pitch 0) or a drawn line is never a pitched roof, so a blank cell
+/// is `false`. The schema still asks a sloped surface (pitch above 0, at most 60), whose panel
+/// shows the choice (`canMarkUnheatedPitchedRoof`). Ok(None): the row states it, or the drawing
+/// does not decide it.
+fn derive_blank_unheated_pitched_roof(
+    schema_element_type: &str,
+    row: &BTreeMap<String, Value>,
+) -> Result<Option<bool>, BuildError> {
+    if schema_element_type != "BuildingElementOpaque"
+        || row
+            .get("is_unheated_pitched_roof")
+            .is_some_and(csv_cell_is_set)
+    {
+        return Ok(None);
+    }
+    let flat = parse_csv_number_cell(row.get("pitch"), "pitch")? == Some(0.0);
+    Ok((flat || coords_of(row).len() == 2).then_some(false))
+}
+
 /// The crate's one parser of number text: clippy's `disallowed-methods` (`clippy.toml`) sends
 /// every other `str::parse` here, so each caller says what a bad value does. Read an f64 with
 /// [`parse_finite`].
@@ -1185,6 +1205,7 @@ fn check_cells(csv: &BTreeMap<String, Vec<BTreeMap<String, Value>>>) -> Result<(
             keyword: None,
             setting: None,
             alternatives: Vec::new(),
+            fix: None,
         })
         .collect();
     if errors.is_empty() {
@@ -3009,6 +3030,7 @@ impl JSONBuilder {
             keyword: None,
             setting: None,
             alternatives: Vec::new(),
+            fix: None,
         });
     }
 
@@ -4771,6 +4793,7 @@ impl JSONBuilder {
                             keyword: None,
                             setting: None,
                             alternatives: Vec::new(),
+                            fix: None,
                         })
                     }
                 }
@@ -4910,6 +4933,7 @@ impl JSONBuilder {
                 keyword: None,
                 setting: None,
                 alternatives: Vec::new(),
+                fix: None,
             });
         }
         if crate::takes_hemie_form(self.profile, result["IsExistingBuilding"] == true) {
@@ -4950,6 +4974,7 @@ impl JSONBuilder {
                 keyword: None,
                 setting: None,
                 alternatives: Vec::new(),
+                fix: None,
             });
         }
         self.name_csv_rows(&mut errors);
@@ -5302,6 +5327,19 @@ impl JSONBuilder {
                         }
                         None => element_row,
                     };
+                    let row_with_derived_flag;
+                    let element_row = match derive_blank_unheated_pitched_roof(
+                        &schema_element_type,
+                        element_row,
+                    )? {
+                        Some(flag) => {
+                            let mut row = element_row.clone();
+                            row.insert("is_unheated_pitched_roof".to_string(), Value::Bool(flag));
+                            row_with_derived_flag = row;
+                            &row_with_derived_flag
+                        }
+                        None => element_row,
+                    };
 
                     // Start with a default template for this element type
                     // For BuildingElementGround, we need to get the floor_type from CSV first to select the right variant
@@ -5547,7 +5585,7 @@ impl JSONBuilder {
                                     && key != "position_xyz"
                                     && key != "pitch"
                                     && key != "is_external_door"
-                                    && !crate::hemie::ELEMENT_ONLY_KEYS.contains(&key.as_str())
+                                    && !self.profile.consumes_element_key(key)
                                 {
                                     let processed_value = self.coerce_building_element_value(
                                         key,
@@ -13516,6 +13554,7 @@ impl JSONBuilder {
                         keyword,
                         setting: None,
                         alternatives: Vec::new(),
+                        fix: None,
                     });
                 }
                 // The message keeps the schema text for CLI and helper callers; it is not plain (is_plain), so the
@@ -15969,6 +16008,40 @@ FrontWallGround,Living,BuildingElementOpaque,10,90,4,2.5,0,0,FALSE,FALSE,,"0.000
         );
     }
 
+    /// A flat roof or a drawn line is never an unheated pitched roof: a blank flag is `false`, so the
+    /// run never asks for a choice the panel does not show. A sloped roof is still asked.
+    #[test]
+    fn a_blank_unheated_pitched_roof_flag_is_false_where_the_drawing_says_so() {
+        use crate::parser::CSVParser;
+
+        let csv = r#"Zone
+Name,Type,volume,floor_area
+Living,Zone,100,50
+
+Exposed Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Flat roof,Living,BuildingElementOpaque,12,0,4,3,180,3,,,,"0,0,3|4,0,3|4,3,3|0,3,3",
+Tilted line,Living,BuildingElementOpaque,10,45,4,2.5,180,0,,,,"0,0,0|4,0,0",
+Sloped roof,Living,BuildingElementOpaque,14,30,4,3.5,180,3,,,,"0,0,3|4,0,3|4,3,3|0,3,3",
+Warm flat roof,Living,BuildingElementOpaque,12,0,4,3,180,3,TRUE,,,"0,0,3|4,0,3|4,3,3|0,3,3",
+"#;
+        let data = CSVParser::new().parse_csv(csv).expect("CSV should parse");
+        let mut builder =
+            JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+        let mut result = builder.defaults.clone();
+        builder
+            .build_zone_structure(&mut result, &data)
+            .expect("Zone structure should build");
+        let elements = &result["Zone"]["Living"]["BuildingElement"];
+        let flag = |name: &str| elements[name].get("is_unheated_pitched_roof").cloned();
+        assert_eq!(flag("Flat roof"), Some(Value::Bool(false)));
+        assert_eq!(flag("Tilted line"), Some(Value::Bool(false)));
+        // The panel shows the choice on a sloped roof: the schema check asks for it.
+        assert_eq!(flag("Sloped roof"), None);
+        // A stated value is the row's: the editor's own check reports it on a flat roof.
+        assert_eq!(flag("Warm flat roof"), Some(Value::Bool(true)));
+    }
+
     #[test]
     fn existing_building_element_fields_do_not_reach_the_hem_element() {
         use crate::parser::CSVParser;
@@ -16463,6 +16536,7 @@ Radiator 2,Living,WetEmitter,radiator,2.0,"0,2,0|1,2,0","{""product_id"":650047}
             keyword: Some("required".into()),
             setting: None,
             alternatives: Vec::new(),
+            fix: None,
         }];
         builder.name_csv_rows(&mut errors);
         assert_eq!(

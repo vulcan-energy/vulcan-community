@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { ValidationIssue, ValidationResult } from '../geometry/validation/types';
-import { EVIDENCE_CODE, type BuildErrorItem, type TargetValidation } from '../types/buildErrors';
+import { EVIDENCE_CODE, type BuildErrorItem, type IssueFix, type TargetValidation } from '../types/buildErrors';
 import { isContextShadingJoinPartsError } from './contextShadingGeometry';
 import { rangeMessage } from './rangeMessage';
 import { issuePathSegments, resolveIssueTarget, type IssueTarget } from './issueTarget';
@@ -609,7 +609,7 @@ export const targetValidationIssues = (
     // The message says what to fix; no engine-version prefix.
     const message = row.userMessage.replace(/^HEM [^\s:]+: /, '');
     for (const owner of owners) {
-      owner.map.set(owner.id, [...(owner.map.get(owner.id) ?? []), { message, fieldKey, source: 'schema', ...(row.item.severity === 'warning' && { warning: true }) }]);
+      owner.map.set(owner.id, [...(owner.map.get(owner.id) ?? []), { message, fieldKey, source: 'schema', ...(row.item.severity === 'warning' && { warning: true }), ...(row.item.fix && { fix: row.item.fix }) }]);
     }
   }
   return { elements, zones };
@@ -635,8 +635,8 @@ export const targetBlockedFields = (validation: TargetValidation | null | undefi
 export const blocksField = (blocked: ReadonlySet<string>, pointer: string): boolean =>
   blocked.has(pointer) || [...blocked].some((path) => path.startsWith(`${pointer}/`));
 
-/** A target issue; `warning` ones are shown as warnings and never block. */
-export type TargetIssue = ValidationIssue & { warning?: boolean };
+/** A target issue; `warning` ones are shown as warnings and never block. `fix`: the converter's one action that resolves it. */
+export type TargetIssue = ValidationIssue & { warning?: boolean; fix?: IssueFix };
 
 /** Adds target issues to a live validation result without copying when there are none. */
 export const withTargetIssues = (validation: ValidationResult, issues: readonly TargetIssue[] | undefined): ValidationResult => {

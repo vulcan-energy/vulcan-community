@@ -2171,6 +2171,81 @@ export function detachHemieBundle(state: Pick<HemieBundleStore, 'elementsById' |
   }
 }
 
+/**
+ * A bay's or conservatory's wall: its part draws its shape (`drawHemieBundle`), on every target. Its
+ * points, base and height are read-only on the wall and changed on the part.
+ */
+export function isPartDrawnWall(element: Element | null | undefined): boolean {
+  const tag = getHemieBundle(element);
+  return !!tag && tag.kind !== 'roof' && (tag.role.endsWith('-wall') || tag.role === 'partition');
+}
+
+/** The source tag of a part wall's shape fields (`isPartDrawnWall`). */
+export const PART_DRAWN_SOURCE = 'drawn by its part';
+
+export const CONSERVATORY_WALL_WINDOW = 'On an existing building, a conservatory wall is glass above its dwarf wall. Set the dwarf wall on the conservatory.';
+export const CONSERVATORY_WALL_DOOR = 'On an existing building, a conservatory wall takes no door. It is glass above its dwarf wall: set the dwarf wall on the conservatory.';
+export const BAY_WALL_DOOR = 'A bay wall holds windows only.';
+export const BAY_WALL_SECOND_WINDOW = "A bay's windows are set on the bay. Change their Window width and Height on the bay.";
+
+const isOpening = (element: Element) => element.type === 'BuildingElementTransparent'
+  || (element.type === 'BuildingElementOpaque' && element.is_external_door === true);
+
+/** The windows and doors in `wall`. */
+const openingsIn = (wall: Element, elements: Iterable<Element>) => [...elements].filter((element) =>
+  element.id !== wall.id && element.parent_element === wall.name && element.zoneId === wall.zoneId && isOpening(element));
+
+/**
+ * Why an opening cannot go in `host` on an existing building, or null. The existing-building
+ * conversion refuses a window or a door in a conservatory wall (a conservatory wall is glass above
+ * its dwarf wall), a door in a bay wall, and a second window in a bay facet (`hemie_bundles.rs`).
+ * The internal wall a conservatory leaves of its host is the dwelling's, and takes either. Every
+ * writer of an opening's host checks it (`partOpeningWriters.test.ts`).
+ */
+export function partOpeningRefusal(host: Element | null | undefined, kind: 'window' | 'door', elements: Iterable<Element>, epc: boolean): string | null {
+  if (!epc || !host || !isPartDrawnWall(host)) return null;
+  const tag = getHemieBundle(host)!;
+  if (tag.role === 'partition') return null;
+  if (tag.kind === 'conservatory') return kind === 'window' ? CONSERVATORY_WALL_WINDOW : CONSERVATORY_WALL_DOOR;
+  if (kind === 'door') return BAY_WALL_DOOR;
+  return openingsIn(host, elements).some((element) => element.type === 'BuildingElementTransparent') ? BAY_WALL_SECOND_WINDOW : null;
+}
+
+/**
+ * The host test for an opening of `kind` moved onto a wall (`resolveOpeningSegmentParentFromCache`'s
+ * `accepts`): a wall that `partOpeningRefusal` refuses is passed over. The model is read only for a part wall.
+ */
+export function acceptsOpening(kind: 'window' | 'door' | null, elementsById: Record<string, Element>, epc: boolean): ((host: Element) => boolean) | undefined {
+  if (!kind || !epc) return undefined;
+  return (host) => !isPartDrawnWall(host) || !partOpeningRefusal(host, kind, Object.values(elementsById), epc);
+}
+
+/** The kind of opening `element` is, or null. */
+export function wallOpeningKind(element: Element | null | undefined): 'window' | 'door' | null {
+  if (!element || !isOpening(element)) return null;
+  return element.type === 'BuildingElementTransparent' ? 'window' : 'door';
+}
+
+/**
+ * What a part's Delete fix removes for an error on `element` (`IssueFix` `delete`): the window or door
+ * itself, or the windows drawn by hand in the wall. A wall keeps its own window, or with none its first.
+ */
+export function partFixDeletes(element: Element, elements: Iterable<Element>): Element[] {
+  if (isOpening(element)) return [element];
+  // The converter names a wall for its windows only: a door is named on itself.
+  const openings = openingsIn(element, elements).filter((opening) => opening.type === 'BuildingElementTransparent');
+  const byHand = openings.filter((opening) => !getHemieBundle(opening));
+  return byHand.slice(byHand.length === openings.length ? 1 : 0);
+}
+
+/** The elements whose errors a part's panel lists: its members and the windows and doors drawn by hand in its walls. */
+export function partIssueElements(members: Element[], elements: Iterable<Element>): Element[] {
+  const all = [...elements];
+  const byHand = all.filter((element) => !getHemieBundle(element) && isOpening(element)
+    && members.some((wall) => element.parent_element === wall.name && element.zoneId === wall.zoneId && isPartDrawnWall(wall)));
+  return [...members, ...byHand];
+}
+
 /** A bundle is stale when its host wall moved, was renamed or changed height, or a bay above covers a bay with a roof. */
 function bundleStale(anchor: Element, all: Element[], previous: Record<string, Element>): boolean {
   const tag = getHemieBundle(anchor);

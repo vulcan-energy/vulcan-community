@@ -272,6 +272,8 @@ export type FloorHeightOverrideRow = Readonly<{ zIndex: number; height: number }
 export type FloorBaseHeightOverrideRow = Readonly<{ zIndex: number; baseHeight: number }>;
 /** The Metadata row of a floor zone typed in the floor picker (`Floor.floorZone`): `FloorZone,<zIndex>,<m>`. */
 export const FLOOR_ZONE_METADATA_KEY = 'FloorZone';
+/** A plot of the model's Development project whose shading the model leaves out: `DevelopmentLeftOut,<model name>`, one row per plot. */
+export const DEVELOPMENT_LEFT_OUT_METADATA_KEY = 'DevelopmentLeftOut';
 export type FloorZoneRow = Readonly<{ zIndex: number; floorZone: number }>;
 
 export type ParsedCsvMetadata = {
@@ -306,6 +308,8 @@ export type ParsedCsvMetadata = {
   droppedValues: readonly string[];
   floorBaseHeightOverrides: readonly FloorBaseHeightOverrideRow[];
   floorZones: readonly FloorZoneRow[];
+  /** The plots of the Development project the model leaves out of its shading (DEVELOPMENT_LEFT_OUT_METADATA_KEY). */
+  developmentLeftOutStems: readonly string[];
   complianceSettings: ComplianceSettings;
   creationDefaultAssemblyIds?: Partial<Record<'wall' | 'roof' | 'ground_floor', string>>;
   /** The Fabric tab's preset, as saved JSON (Metadata row FabricPreset). */
@@ -481,6 +485,7 @@ export const parseCsvToGeometry = (
   const detectedFloorHeightOverrides: FloorHeightOverrideRow[] = [];
   const detectedFloorBaseHeightOverrides: FloorBaseHeightOverrideRow[] = [];
   const detectedFloorZones: FloorZoneRow[] = [];
+  const detectedDevelopmentLeftOut = new Set<string>();
   const detectedZoneOverrideMarkers: Record<string, Record<string, unknown>> = {};
   const zoneOverrideDescriptorsByKey = new Map<string, OverrideDescriptor>(
     OVERRIDE_PROVENANCE_REGISTRY.zone.map((descriptor) => [descriptor.key, descriptor]),
@@ -581,6 +586,11 @@ export const parseCsvToGeometry = (
     }
     if (hostMetadataKey === DESIGN_FACTS_STATED_METADATA_KEY) {
       detectedDesignFactsStated = /^true$/i.test(metadataFields[1]?.trim() ?? '');
+      continue;
+    }
+    if (hostMetadataKey === DEVELOPMENT_LEFT_OUT_METADATA_KEY) {
+      const stem = metadataFields[1]?.trim();
+      if (stem) detectedDevelopmentLeftOut.add(stem);
       continue;
     }
     if (hostMetadataKey === TYPED_HEIGHT_IS_CEILING_METADATA_KEY) {
@@ -1062,6 +1072,7 @@ export const parseCsvToGeometry = (
       droppedValues,
       floorBaseHeightOverrides: detectedFloorBaseHeightOverrides,
       floorZones: detectedFloorZones,
+      developmentLeftOutStems: [...detectedDevelopmentLeftOut],
       complianceSettings,
       ...(Object.keys(creationDefaultAssemblyIds).length > 0 ? { creationDefaultAssemblyIds } : {}),
       ...(detectedFabricPreset ? { fabricPreset: detectedFabricPreset } : {}),

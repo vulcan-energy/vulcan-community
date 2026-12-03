@@ -793,7 +793,8 @@ export function useDormerBundleEditor(args: {
               {field('Roof pitch', 'roofPitch', <StandardInput {...numericInputProps(pitchInput)} unit="°" step="1" min="0" max="89" variant="ghost" size="md" />)}
             </div>
           )}
-          {field('Space below', 'roofSpace', (
+          {/* A level roof is never an unheated pitched roof: a flat dormer is not asked. */}
+          {selectedDormerType === 'flat' ? null : field('Space below', 'roofSpace', (
             <CompactSegmentedControl
               ariaLabel="Dormer roof"
               value={dormerRoofIsUnheatedPitchedRoof ? 'unheated' : 'heated'}

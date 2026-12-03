@@ -241,6 +241,24 @@ describe('storeys', () => {
     expect(onFloor(store, 2)).toEqual([]);
   });
 
+  it('Copy storey leaves a part\'s walls and the windows drawn in them: the part is not copied', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 0, volume: 0 });
+    const zoneId = store.getState().zones[0]!.id;
+    const bay = { hemie_bundle: { kind: 'bay', bundle_id: 'bay-1', role: 'front-wall', host_wall: 'Front' } };
+    store.getState().addElements([
+      { type: 'BuildingElementOpaque', name: 'Front', zoneId, height: 2.4, pitch: 90, parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }] },
+      { type: 'BuildingElementOpaque', name: 'Bay front', zoneId, height: 2.4, pitch: 90, parent_element: null, extra_json: bay, coordinates: [{ x: 1, y: -0.6, z: 0 }, { x: 3, y: -0.6, z: 0 }] },
+      { type: 'BuildingElementTransparent', name: 'Hand', zoneId, height: 1.2, width: 1, area: 1.2, pitch: 90, base_height: 0.9, parent_element: 'Bay front', coordinates: [{ x: 1.5, y: -0.6, z: 0 }, { x: 2.5, y: -0.6, z: 0 }] },
+    ] as never);
+    dismissUndoToast();
+    const leftOut = store.getState().copyStorey(0, 1);
+    expect(onFloor(store, 1).map((el) => el.name).sort()).toEqual(['Front F2']);
+    // What it left out is said, with the part walls it never copies.
+    expect(leftOut).toEqual(['Bay front', 'Hand']);
+    expect(currentUndoToast()?.message).toBe('Copied F1 to F2. Bays and conservatories, and the windows and doors on their walls, are not copied: place them again on F2.');
+  });
+
   it('an auto-named copy keeps its auto name, so a type change on the copy names it as on the source; a manual name takes the storey', () => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 0, volume: 0 });

@@ -462,11 +462,6 @@ export const HEMIE_ELEMENT_KEYS = [
   'internal_finish_thermal_conductivity', 'surface_material', 'finish', 'is_insulated',
 ] as const;
 
-/** The existing-building fields an element holds in its extra_json. */
-export function hemieLeftoverKeys(element: Element): string[] {
-  const extra = (element.extra_json ?? {}) as Record<string, unknown>;
-  return HEMIE_ELEMENT_KEYS.filter((key) => extra[key] !== undefined && extra[key] !== null && extra[key] !== '');
-}
 
 const UNITS: Readonly<Record<string, string>> = {
   glazing_gap: 'mm', insulation_thickness: 'mm', areal_heat_capacity: 'J/m²·K', basement_air_volume: 'm³',

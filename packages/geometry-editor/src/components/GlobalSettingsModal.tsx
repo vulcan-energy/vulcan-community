@@ -34,6 +34,7 @@ import {
   type GlobalSettingsFieldIssue,
   collectGlobalSettingsWarnings,
   derivedApplianceValue,
+  drawnApplianceValue,
   fhsBedroomCountIssue,
   oneBedroomCountWarning,
   globalSettingsFieldSection,
@@ -45,7 +46,11 @@ import {
   GLOBAL_SETTINGS_SECTION_TITLES,
   usesEpcGlobalValues,
   templateMetadataValue,
+  metadataSettingKey,
 } from "../lib/globalSettingsValidation";
+import { KeptValuesLine } from "./KeptValuesLine";
+import { APPLIANCE_ROWS, EPC_FORM_ROWS, FHS_FORM_ROWS } from "../lib/globalSettingsFormRows";
+import { keptTargetName, type KeptItem } from "../lib/keptValues";
 import {
   DEFAULT_JUNCTION_PSI_CSV_RELATIVE_PATH,
   JUNCTION_PSI_DEFAULTS_DIR,
@@ -234,12 +239,36 @@ function DefaultsEditIcon() {
   );
 }
 
-const APPLIANCE_ROWS = ["Appliances_has_dryer", "Appliances_has_dishwasher", "Appliances_has_separate_fridge_or_freezer"] as const;
 const APPLIANCE_LABELS: Readonly<Record<(typeof APPLIANCE_ROWS)[number], string>> = {
   Appliances_has_dryer: "Clothes dryer",
   Appliances_has_dishwasher: "Dishwasher",
   Appliances_has_separate_fridge_or_freezer: "Separate fridge or freezer",
 };
+const SAP_BUILT_FORMS = ["Detached", "Semi-detached", "End-terrace", "Mid-terrace", "Enclosed end-terrace", "Enclosed mid-terrace"] as const;
+const DOUBLE_GLAZING_PERIODS: Readonly<Record<string, string>> = {
+  double_glazing_post_2002: "2002 or later", double_glazing_pre_2002: "Before 2002", double_glazing_unknown_install_date: valueLabel("unknown"),
+};
+const CORRIDORS: Readonly<Record<string, string>> = { no_corridor: "No corridor", heated_corridor: "Heated corridor", unheated_corridor: "Unheated corridor" };
+/** Rows whose label names no unit; others take theirs from the label ("Building length (m)"). */
+const ROW_UNITS: Readonly<Record<string, string>> = { AirPermeability_env_area: "m²", Ventilation_altitude: "m" };
+
+/** A kept Global Settings row, as the form labels it, in running text with its value ("SAP built form Semi-detached"). */
+function keptRowItem(row: string, value: unknown): KeptItem {
+  const formLabel = (APPLIANCE_LABELS as Readonly<Record<string, string>>)[row] ?? HEMIE_AIR_TEST_LABELS[row] ?? EPC_FORM_LABELS[row]
+    ?? REQUIRED_SETTINGS_LABELS[row] ?? (row === "AirPermeability_env_area" ? "Envelope area" : row === "HEMIE_distant_shading" ? "Distant shading" : valueLabel(row));
+  const [, bare, labelUnit] = /^(.*?)(?: \(([^)]+)\))?$/.exec(formLabel)!;
+  // Lower case in running text, but for a name such as "Part O" or "SAP".
+  const label = /^(Part [A-Z]\b|[A-Z]{2})/.test(bare!) ? bare! : bare!.charAt(0).toLowerCase() + bare!.slice(1);
+  const unit = labelUnit ?? ROW_UNITS[row];
+  const text = row === "General_built_form" ? SAP_BUILT_FORMS[Number(value) - 1]
+    : row === HEMIE_DOUBLE_GLAZING_PERIOD ? DOUBLE_GLAZING_PERIODS[String(value)]
+    : row === HEMIE_HEAT_LOSS_CORRIDOR ? CORRIDORS[String(value)]
+    : typeof value === "boolean" ? (value ? "Yes" : "No")
+    : typeof value === "number" || (typeof value === "string" && /^\d+(\.\d+)?$/.test(value)) ? `${value}${unit ? ` ${unit}` : ""}`
+    : typeof value === "string" && row !== "HEMIE_distant_shading" ? valueLabel(value, value) : undefined;
+  return { key: row, label, ...(text ? { value: text } : {}) };
+}
+
 const ROOM_COUNT_SHORT_LABELS: Partial<Record<DwellingCountField, string>> = {
   NumberOfBedrooms: "Bedrooms",
   NumberOfWetRooms: "Wet rooms",
@@ -674,7 +703,8 @@ export function GlobalSettingsModal({
   const showKitchenHood = targetFieldAvailability(targetRoot, ["KitchenExtractorHoodExternal"]) !== "absent";
   const showBuildingLength = targetFieldAvailability(targetRoot, ["BuildingLength"]) !== "absent";
   const showBuildingWidth = targetFieldAvailability(targetRoot, ["BuildingWidth"]) !== "absent";
-  const { requiredMetadataRows, storeyBuildTypes, desnzDefaultRows, derivedMetadataRows, fhsInputRules } = useTargetRules();
+  const globalRules = useTargetRules();
+  const { requiredMetadataRows, storeyBuildTypes, desnzDefaultRows, derivedMetadataRows, fhsInputRules } = globalRules;
   const requiredRows = useMemo(() => new Set(requiredMetadataRows), [requiredMetadataRows]);
   // HEM:EPC reads neither the SAP built form nor the thermal bridging settings of an existing building.
   const epcTarget = usesEpcGlobalValues(requiredMetadataRows);
@@ -2042,6 +2072,51 @@ export function GlobalSettingsModal({
       error={fieldIssues["Ventilation_shield_class"]}
     />
   );
+  // The rows that hold the user's value and that this form does not show now (the other form's, or one the target's
+  // schema leaves out), when the target does not read them: one line under the target, with Clear.
+  const readRows = new Set([...requiredMetadataRows, ...derivedMetadataRows, ...Object.keys(desnzDefaultRows)]);
+  const schemaHiddenRows = new Set<string>([
+    ...ROOM_COUNT_COMPLIANCE_ROWS.flatMap((row) => (roomCountRows.includes(row) ? [] : [row.field])),
+    ...(showGroundFloorArea ? [] : ["GroundFloorArea"]), ...(showPartOCooling ? [] : ["PartO_active_cooling_required"]),
+    ...(showKitchenHood ? [] : ["KitchenExtractorHoodExternal"]), ...(showBuildingLength ? [] : ["BuildingLength"]),
+    ...(showBuildingWidth ? [] : ["BuildingWidth"]), ...(showStoreyOfDwelling ? [] : ["General_storey_of_dwelling"]),
+    ...(showStoreysInBuilding ? [] : ["General_storeys_in_building"]),
+  ]);
+  const ownRows = new Set((epcTarget ? EPC_FORM_ROWS : FHS_FORM_ROWS).filter((row) => !schemaHiddenRows.has(row)));
+  const rowValue = (row: string): unknown => row.startsWith("HEMIE_")
+    ? complianceSettings.hemieSettings?.[row]
+    : (complianceSettings as Record<string, unknown>)[metadataSettingKey(row)];
+  // What the drawing gives a row (the DerivedNumberField's value, a labelled room count, a drawn appliance): a stored
+  // value equal to it is the drawing's, not the user's.
+  const drawnRowValue = (row: string): unknown => {
+    if (row === "GroundFloorArea") return derivedGFA;
+    if (row === "BuildingLength") return derivedLW.lengthM;
+    if (row === "BuildingWidth") return derivedLW.widthM;
+    if (row.startsWith("Appliances_")) return drawnApplianceValue(appliances, row);
+    const counts = dwellingRoomCounts as Partial<Record<string, number>> | null;
+    return counts?.[row] === undefined ? undefined : Math.max(0, Math.round(counts[row]!));
+  };
+  const usersValue = (row: string) => {
+    const value = rowValue(row);
+    const drawn = drawnRowValue(row);
+    if (value === undefined || value === "") return false;
+    return typeof drawn === "number" ? Math.abs(Number(value) - drawn) > 0.005 : value !== drawn;
+  };
+  const keptRows = [...new Set([...FHS_FORM_ROWS, ...EPC_FORM_ROWS])]
+    .filter((row) => !ownRows.has(row) && !readRows.has(row) && usersValue(row));
+  const clearKeptRows = () => {
+    const hemieSettings = { ...complianceSettings.hemieSettings };
+    const patch: Record<string, unknown> = {};
+    for (const row of keptRows) {
+      if (row.startsWith("HEMIE_")) delete hemieSettings[row];
+      else patch[metadataSettingKey(row)] = undefined;
+    }
+    // One write, one undo step.
+    setComplianceSettings({ ...patch, ...(keptRows.some((row) => row.startsWith("HEMIE_")) ? { hemieSettings } : {}) } as Parameters<typeof setComplianceSettings>[0]);
+  };
+  const keptRowsLine = (
+    <KeptValuesLine target={keptTargetName(globalRules)} items={keptRows.map((row) => keptRowItem(row, rowValue(row)))} onClear={clearKeptRows} />
+  );
   const epcGlobalValues = (
     <>
       {calculationTargetSection}
@@ -2060,6 +2135,7 @@ export function GlobalSettingsModal({
         />
         {fieldIssues.IsExistingBuilding ? <div className="standard-input-error-text">{fieldIssues.IsExistingBuilding}</div> : null}
       </div>
+      {keptRowsLine}
 
       <section style={EPC_GROUP}>
         <h3 style={EPC_GROUP_TITLE}>{EPC_GLOBAL_VALUES_TITLES.property}{requiredBadge("property")}</h3>
@@ -2730,6 +2806,7 @@ export function GlobalSettingsModal({
           {activeTab === "settings" && !epcTarget && (
             <>
               {calculationTargetSection}
+              {keptRowsLine}
 
               {/* Dwelling Details Section */}
               <div data-field-section="dwelling" style={{ marginTop: "var(--spacing-md)" }}>

@@ -24,9 +24,11 @@ afterEach(() => cleanup());
 
 // Form rows an existing building's conversion never reads are not shown; their stored values stay.
 async function renderForm(element: Element, constructionBands: boolean, extra: Element[] = []) {
-  // As HEM:EPC's rules give an existing building (`editorTargetRules`): the vent's own height and facing are unread.
-  const hiddenFields = constructionBands ? { Vents: ['mid_height_air_flow_path', 'orientation360', 'pitch'] } : {};
-  const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hemDatabaseProducts: constructionBands, constructionBands, hiddenFields }) };
+  // As HEM:EPC's rules give an existing building (`editorTargetRules`): the vent's own height and facing are unread,
+  // and so is a floor's wall-floor junction psi.
+  const hiddenFields = constructionBands ? { Vents: ['mid_height_air_flow_path', 'orientation360', 'pitch'], BuildingElementGround: ['total_area', 'perimeter', 'psi_wall_floor_junc'] } : {};
+  const derivedFields = constructionBands ? { Vents: ['mid_height_air_flow_path', 'orientation360', 'pitch'], BuildingElementGround: ['total_area', 'perimeter'] } : {};
+  const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hemDatabaseProducts: constructionBands, constructionBands, hiddenFields, derivedFields, modelProfile: 'epc' as const, targetLabel: 'HEM:EPC 0.13.2' }) };
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
   const all = [element, ...extra];
   store.setState({ elementsById: Object.fromEntries(all.map((e) => [e.id, e])), elementIds: all.map((e) => e.id), defaultsLoading: false } as never);
@@ -69,6 +71,29 @@ describe('Vents form', () => {
     expect(has(/Mid height/)).toBe(false);
     expect(has(/Area/)).toBe(true);
     expect(store.getState().elementsById.v).toMatchObject({ pitch: 90, orientation360: 180, mid_height_air_flow_path: 1.5 });
+    // They follow the drawing: the kept-values line does not list them.
+    expect(document.querySelector('[data-kept-values]')).toBeNull();
+  });
+});
+
+describe('Kept values on the element panel', () => {
+  const floor = {
+    id: 'g', type: 'BuildingElementGround', name: 'Floor', zoneId: 'z', floor_type: 'Slab_no_edge_insulation', perimeter: 28, total_area: 48,
+    coordinates: [{ x: 0, y: 0, z: 0 }, { x: 8, y: 0, z: 0 }, { x: 8, y: 6, z: 0 }, { x: 0, y: 6, z: 0 }], extra_json: { psi_wall_floor_junc: 0.16, u_value: 0.2 },
+  } as unknown as Element;
+
+  it('lists a stated value the target does not read after the fields, and clears it', async () => {
+    const store = await renderForm(floor, true);
+    const line = await waitFor(() => document.querySelector<HTMLElement>('[data-kept-values]')!);
+    expect(line).toHaveTextContent('Not used by HEM:EPC 0.13.2 (existing building): wall-floor junction psi 0.16 W/m·K. The model keeps it for other HEM versions. Clear it');
+    fireEvent.click(screen.getByRole('button', { name: 'Clear it' }));
+    expect(store.getState().elementsById.g!.extra_json).toEqual({ u_value: 0.2 });
+    await waitFor(() => expect(document.querySelector('[data-kept-values]')).toBeNull());
+  });
+
+  it('shows no line where the target reads every stated value', async () => {
+    await renderForm(floor, false);
+    expect(document.querySelector('[data-kept-values]')).toBeNull();
   });
 });
 

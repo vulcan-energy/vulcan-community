@@ -75,7 +75,8 @@
 import type { ReactNode } from 'react';
 import { isInternalFloorElement } from '../../lib/zoneDerivation';
 import { hostFacing } from '../../lib/parentOrientation';
-import { ParentSourceNote, Readout } from '../FieldSource';
+import { ParentSourceNote, Readout, SourceNote } from '../FieldSource';
+import { isPartDrawnWall, PART_DRAWN_SOURCE } from '../../lib/hemieBundles';
 import { StandardDropdown } from '../StandardDropdown';
 import { StandardInput } from '../StandardInput';
 import {
@@ -135,6 +136,9 @@ export function renderWallPitchField(
   // A hosted opaque element takes its host's pitch: HEM does not let it differ, so it reads as text.
   const inherited = opts.disabledWhenParented && !!parentElement;
   const inheritedPitch = selectedElement ? hostFacing(selectedElement, elementsById, ctx.getGlobalOrientationOffset()).pitch : pitch;
+  // A bay's or conservatory's wall: its part draws it upright.
+  const partDrawn = !inherited && isPartDrawnWall(selectedElement);
+  const shownPitch = inherited ? inheritedPitch : pitch;
 
   return (
     <>
@@ -142,7 +146,8 @@ export function renderWallPitchField(
         selectedShape === 'polygon' ? 'Surface:' : 'Pitch (degrees):',
         elementType,
         'pitch',
-        inherited ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} /> : undefined,
+        inherited ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} />
+          : partDrawn ? <SourceNote>{PART_DRAWN_SOURCE}</SourceNote> : undefined,
       )}
       <div
         className="element-input"
@@ -176,8 +181,8 @@ export function renderWallPitchField(
             size="md"
             disabled={opts.disabledWhenParented ? !!parentElement : undefined}
           />
-        ) : inherited ? (
-          <Readout value={inheritedPitch === undefined ? '' : formatConditionalDecimals(inheritedPitch)} unit={fieldUnit('pitch')} label="Pitch" />
+        ) : inherited || partDrawn ? (
+          <Readout value={shownPitch === undefined ? '' : formatConditionalDecimals(shownPitch)} unit={fieldUnit('pitch')} label="Pitch" />
         ) : (
           <StandardInput
             {...numericInputProps(pitchDraftInput)}

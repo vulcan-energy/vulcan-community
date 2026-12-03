@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { shownErrorText } from '../../lib/jsonTypes';
+import '../KeptValuesLine.css';
 import { usePlacementChoices, usePlacementWait, useTargetChoicesRetry } from '../../lib/useUnsupportedChoices';
-import React, { useCallback, useState, useRef, useEffect, useLayoutEffect, useMemo, memo, useSyncExternalStore } from 'react';
+import React, { Fragment, useCallback, useState, useRef, useEffect, useLayoutEffect, useMemo, memo, useSyncExternalStore } from 'react';
 import { Rnd } from 'react-rnd';
 import type { Element, ElementType, Zone } from '../../geometry/types';
 import { StandardDropdown } from '../StandardDropdown';
@@ -193,6 +194,8 @@ export interface ElementsZonesPanelProps {
   reportedBuildErrorItems?: readonly BuildErrorItem[];
   /** What stops the overheating check, from the host; given only while the check is on. */
   overheatingIssues?: Readonly<{ heading: string; rows: readonly HostIssueRow[] }>;
+  /** The plots of the model's Development project it leaves out of its shading; given only in a Development project. */
+  leftOutPlots?: Readonly<{ stems: readonly string[]; addBack: (stem: string) => void }>;
   elementsRect: PanelRect;
   setElementsRect: (rect: PanelRect | ((prev: PanelRect) => PanelRect)) => void;
   activePanel: 'elements' | 'details' | null;
@@ -381,6 +384,7 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   currentFloorZ,
   getValidation,
   zoneTargetIssues,
+  leftOutPlots,
   reportedBuildErrorItems = NO_BUILD_ERROR_ITEMS,
   overheatingIssues,
   elementsRect,
@@ -548,8 +552,8 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   // An existing building takes its thermal bridging from the age band: its junction rows stay in
   // the file (a new-build target reads them again) but are not listed.
   const { constructionBands: bridgingFromAgeBand } = useTargetRules();
-  const hasJunctionRows = useMemo(
-    () => elementIds.some((id) => THERMAL_BRIDGE_TYPES.has(elementsById[id]?.type ?? '')),
+  const junctionRows = useMemo(
+    () => elementIds.filter((id) => THERMAL_BRIDGE_TYPES.has(elementsById[id]?.type ?? '')).length,
     [elementIds, elementsById],
   );
   const visibleElementEntries = useMemo(() => panelElementEntries(elementIds, elementsById, bridgingFromAgeBand),
@@ -1305,8 +1309,21 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
                     />
                   );
                 })}
-              {bridgingFromAgeBand && hasJunctionRows && (
-                <div className="element-editor-note" role="note" title="Existing buildings take thermal bridging from the age band.">Thermal bridging from the age band.</div>
+              {leftOutPlots && leftOutPlots.stems.length > 0 && (
+                <div className="element-editor-note" role="note">
+                  Left out:{' '}
+                  {leftOutPlots.stems.map((stem, index) => (
+                    <Fragment key={stem}>
+                      {index > 0 ? ', ' : ''}{stem} (
+                      <button type="button" className="btn-link" aria-label={`Add ${stem} back`} onClick={() => leftOutPlots.addBack(stem)}>Add back</button>)
+                    </Fragment>
+                  ))}
+                </div>
+              )}
+              {bridgingFromAgeBand && junctionRows > 0 && (
+                <div className="kept-values-line" role="note" title="Existing buildings take thermal bridging from the age band.">
+                  Thermal bridging from the age band. The model keeps {junctionRows === 1 ? 'the junction' : `the ${junctionRows} junctions`} for other HEM versions.
+                </div>
               )}
 
               {/* Optional private-host source comparison items. */}

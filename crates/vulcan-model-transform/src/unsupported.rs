@@ -600,6 +600,7 @@ fn combi_heat_sources(model: &Value, errors: &mut Vec<ValidationError>) {
             keyword: None,
             setting: None,
             alternatives: Vec::new(),
+            fix: None,
         });
     }
 }
@@ -686,6 +687,7 @@ pub(crate) fn check(model: &Value, db: &ProductDatabase, errors: &mut Vec<Valida
                     keyword: None,
                     setting: None,
                     alternatives: Vec::new(),
+                    fix: None,
                 });
             }
         }

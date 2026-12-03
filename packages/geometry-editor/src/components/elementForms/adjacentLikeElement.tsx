@@ -155,6 +155,7 @@ import { getElementGrossArea, isAdjacentLikeElement } from '../../lib/elementAre
 import { isAdjacentConditionedInternalFloorDoubled } from '../../lib/polygonSync';
 import { isVulcanUiPartyFloorElement, getPartyWallFabricFields, getPartyWallCavityFields, readPartyWallFabricValue, partyWallFabricPatch, partyWallTakesLining, PARTY_WALL_LINING_OPTIONS, type PartyWallFabricField } from '../../lib/assemblyMaterialFabric';
 import { DerivedSource, FieldLabelRow, PresetSourceTag, Readout, SourceNote } from '../FieldSource';
+import { isPartDrawnWall, PART_DRAWN_SOURCE } from '../../lib/hemieBundles';
 import { elementAssemblyFabric } from '../../lib/assemblyFabric';
 import { isOverridden } from '../../lib/fieldSource';
 import { StandardDropdown } from '../StandardDropdown';
@@ -414,6 +415,8 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
     };
 
     const currentExtra = getCurrentElementExtraJson();
+    // A bay's or conservatory's wall: its part draws where it stands, so its base reads as text.
+    const partDrawn = isPartDrawnWall(selectedElement);
     const partyWallCavityType =
       typeof currentExtra.party_wall_cavity_type === 'string' ? currentExtra.party_wall_cavity_type : '';
     const partyWallLiningType =
@@ -438,7 +441,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
           `${resolveFieldLabelContent('base_height')}:`,
           elementType,
           '_base_height',
-          <DerivedSource
+          partDrawn ? <SourceNote>{PART_DRAWN_SOURCE}</SourceNote> : <DerivedSource
             derived={derivedBaseHeight > 0 ? derivedBaseHeight : null}
             current={state.adjacentViewerBaseHeightInput.value}
             tolerance={0.01}
@@ -460,7 +463,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
           style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }}
           ref={registerBaseFieldRefs('_base_height')}
         >
-          <StandardInput
+          {partDrawn ? <Readout value={state.adjacentViewerBaseHeightInput.value} unit={fieldUnit('_base_height')} label="Base height" /> : <StandardInput
             {...numericInputProps(state.adjacentViewerBaseHeightInput)}
             unit={fieldUnit('_base_height')}
             step="0.01"
@@ -469,7 +472,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
             size="md"
             className={derivedBaseHeight > 0 && !isOverridden(derivedBaseHeight, state.adjacentViewerBaseHeightInput.value, 0.01) ? 'flex-1 field-value--source' : 'flex-1'}
             placeholder={derivedBaseHeight > 0 ? String(derivedBaseHeight) : undefined}
-          />
+          />}
           <div className="field-source-note">
             Used for the 3D view only
           </div>

@@ -32,6 +32,8 @@ import {
 export const THERMAL_TRANSM_WALLS_MANUAL_KEY = '_thermal_transm_walls_manual';
 /** When true, auto-sync must not overwrite top-level `thickness_walls` (user owns the value). */
 export const THICKNESS_WALLS_MANUAL_KEY = '_thickness_walls_manual';
+/** The vent area per perimeter `fillSuspendedFloorDefaults` filled: a value that differs from it is the user's. */
+export const AREA_PER_PERIMETER_VENT_FILLED_KEY = '_area_per_perimeter_vent_filled';
 /** True when the user typed the floor's `extra_json.u_value`; the floor calculation's own value is not stored. */
 export const GROUND_U_VALUE_MANUAL_KEY = '_ground_u_value_manual';
 export { GROUND_EXPOSED_PERIMETER_MANUAL_KEY };
@@ -202,6 +204,42 @@ export function thicknessWallsManualFlag(extra: Record<string, unknown>): boolea
 
 export function groundExposedPerimeterManualFlag(extra: Record<string, unknown>): boolean {
   return extra[GROUND_EXPOSED_PERIMETER_MANUAL_KEY] === true;
+}
+
+/**
+ * Whether the user owns a ground floor field Vulcan writes itself: a total area, perimeter, wall thickness or wall
+ * transmittance the user typed (its manual flag), or a suspended floor's upper surface height or vent area that is
+ * not the default `fillSuspendedFloorDefaults` fills. Vulcan writes the others again, so clearing them would not hold.
+ */
+/** The marks that make a ground field the user's (`groundFieldUserOwned`): clearing the field drops them, so Vulcan writes it again. */
+export const GROUND_FIELD_OWNER_MARKS: Readonly<Record<string, { element?: string; extra: readonly string[] }>> = {
+  total_area: { element: GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag, extra: [GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.key] },
+  perimeter: { extra: [GROUND_EXPOSED_PERIMETER_MANUAL_KEY] },
+  thickness_walls: { extra: [THICKNESS_WALLS_MANUAL_KEY] },
+  thermal_transm_walls: { extra: [THERMAL_TRANSM_WALLS_MANUAL_KEY] },
+  area_per_perimeter_vent: { extra: [AREA_PER_PERIMETER_VENT_FILLED_KEY] },
+};
+
+export function groundFieldUserOwned(ground: Element, field: string): boolean {
+  const extra = readExtraJsonRecord(ground.extra_json);
+  switch (field) {
+    case 'total_area': return ground[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag as keyof Element] === true;
+    case 'perimeter': return groundExposedPerimeterManualFlag(extra);
+    case 'thickness_walls': return thicknessWallsManualFlag(extra);
+    case 'thermal_transm_walls': return thermalTransmWallsManualFlag(extra);
+    case 'height_upper_surface': return readFiniteNumber(extra.height_upper_surface) !== SUSPENDED_GROUND_DEFAULT_HEIGHT_UPPER_SURFACE_M;
+    case 'area_per_perimeter_vent': {
+      const filledValue = readFiniteNumber(extra[AREA_PER_PERIMETER_VENT_FILLED_KEY]);
+      if (filledValue != null) return readFiniteNumber(extra.area_per_perimeter_vent) !== filledValue;
+      // A file saved before Vulcan recorded the filled value: today's default is the best evidence there is.
+      const { area: rawArea, perimeter: rawPerimeter } = ground as { area?: unknown; perimeter?: unknown };
+      const area = readFiniteNumber(rawArea);
+      const perimeter = readFiniteNumber(rawPerimeter);
+      const filled = area != null && perimeter != null ? defaultSuspendedAreaPerPerimeterVent(area, perimeter) : null;
+      return filled == null || readFiniteNumber(extra.area_per_perimeter_vent) !== roundToFourDecimals(filled);
+    }
+    default: return false;
+  }
 }
 
 /**
@@ -496,22 +534,18 @@ export function syncGroundExposedPerimetersFromWalls(
 }
 
 /**
- * Fills the suspended-floor defaults that are blank when a ground becomes a suspended floor in an
- * edit (a floor type change, alone or across a selection, or a new suspended floor), and on load
- * before the saved baseline (without `previous`), so an older file exports them and the U-value
- * does not read them as 0. Selection never fills them.
+ * Fills a suspended floor's blank defaults on any edit (a floor type change, a new suspended floor,
+ * or a value cleared, Clear in the kept-values line included), and on load before the saved
+ * baseline, so an older file exports them and the U-value never reads a blank. Selection never
+ * fills them.
  */
 export function fillSuspendedFloorDefaults(
   elementsById: Record<string, Element>,
   updateElement: (id: string, patch: Partial<Element>) => void,
   acceptsShieldLocation: boolean,
-  previous?: Record<string, Element>,
-  copySources?: ReadonlyMap<string, string>,
 ): void {
   for (const ground of Object.values(elementsById)) {
     if (ground.type !== 'BuildingElementGround' || ground.floor_type !== 'Suspended_floor') continue;
-    const before = elementBefore(previous, copySources, ground.id);
-    if (before?.type === 'BuildingElementGround' && before.floor_type === 'Suspended_floor') continue;
     const extra = readExtraJsonRecord(ground.extra_json);
     const next: Record<string, unknown> = { ...extra };
     if (readFiniteNumber(next.height_upper_surface) == null) {
@@ -526,7 +560,10 @@ export function fillSuspendedFloorDefaults(
     if ((vent == null || vent === 0) && area != null && perimeter != null) {
       const ventDefault = defaultSuspendedAreaPerPerimeterVent(area, perimeter);
       // Not roundToTwoDecimals: 0.0015 m²/m (Part F minimum) would round to 0.
-      if (ventDefault != null) next.area_per_perimeter_vent = roundToFourDecimals(ventDefault);
+      if (ventDefault != null) {
+        next.area_per_perimeter_vent = roundToFourDecimals(ventDefault);
+        next[AREA_PER_PERIMETER_VENT_FILLED_KEY] = next.area_per_perimeter_vent;
+      }
     }
     if (JSON.stringify(next) !== JSON.stringify(extra)) updateElement(ground.id, { extra_json: next });
   }
@@ -660,7 +697,7 @@ export function followGroundFabricOnEdit<
       state.asEditFollowUp(() => {
         if (followsWalls) {
           // Defaults first: the wall U and the U-value of a new suspended floor read them.
-          fillSuspendedFloorDefaults(state.elementsById, updateElement, rules.acceptsShieldLocation(), before, copySources);
+          fillSuspendedFloorDefaults(state.elementsById, updateElement, rules.acceptsShieldLocation());
           syncSuspendedGroundFabricFromWalls(store.getState().elementsById, store.getState().floors, updateElement, state.getDefaultsLookup(), before, copySources, previous.floors);
           syncGroundExposedPerimetersFromWalls(store.getState().elementsById, updateElement, before, copySources);
         }

@@ -7,13 +7,14 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { GeometryWorkspaceResourcePort } from "../../../../geometry-editor-host/src/index";
 import { GlobalSettingsModal, type GlobalSettingsIndicator } from "../../components/GlobalSettingsModal";
+import { EPC_FORM_ROWS, FHS_FORM_ROWS } from "../../lib/globalSettingsFormRows";
 import { GlobalSettingsFilenameAction } from "../../components/GlobalSettingsFilenameAction";
 import { GeometryEditorServicePortsProvider } from "../../../../geometry-editor-host/src/index";
 import { canonicalGeometrySchemaPort } from "../../lib/geometrySchemaPort";
 import { __setFHSSchemaObjectForTests, __setSchemaObjectForTests, targetFieldAvailability } from "../../lib/schemaCache";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { blockingFocusKey, globalSettingsFieldSection, METADATA_INPUT_LABELS } from "../../lib/globalSettingsValidation";
+import { blockingFocusKey, globalSettingsFieldSection, METADATA_INPUT_LABELS, REQUIRED_SETTINGS_LABELS } from "../../lib/globalSettingsValidation";
 import {
   createGeometryStore,
   GeometryStoreProvider,
@@ -1467,5 +1468,98 @@ describe("GlobalSettingsModal blocking settings", () => {
     await user.click(screen.getByRole("button", { name: /Global Settings/ }));
     await waitFor(() => expect(document.activeElement?.closest(".standard-input-container")?.querySelector(`[data-field-key="${first}"]`)).not.toBeNull());
     expect(first).toBeDefined();
+  });
+});
+
+describe("GlobalSettingsModal kept rows of the other form", () => {
+  /** The keys of the model rows on screen: a Metadata input, a HEMIE row, the postcode or the envelope area. */
+  const shownRows = () => new Set([...document.querySelectorAll("[data-field-key]")].map((node) => node.getAttribute("data-field-key")!)
+    .filter((key) => key in REQUIRED_SETTINGS_LABELS || key.startsWith("HEMIE_") || key === "Postcode" || key === "AirPermeability_env_area"));
+  const keptLine = () => document.querySelector<HTMLElement>("[data-kept-values]");
+  const fhsTree = (store: ReturnType<typeof createGeometryStore>, focusFieldKey: string, root?: unknown) => (
+    <GeometryEditorServicePortsProvider
+      schemaPort={{ ...canonicalGeometrySchemaPort, ...(root ? { getRootSchema: () => root } : {}), targetRules: () => ({ targetLabel: "HEM:FHS 1.0.0a9" }) }}
+      workspaceResourcePort={createResources()}>
+      <GeometryStoreProvider store={store}>
+        <GlobalSettingsModal isOpen onClose={vi.fn()} workspaceResourcePort={createResources()} focusFieldKey={focusFieldKey} calculationTargetSection={<div>HEM model version</div>} />
+      </GeometryStoreProvider>
+    </GeometryEditorServicePortsProvider>
+  );
+
+  it("lists in each form's rows every model row the form shows", async () => {
+    const epcShown = new Set<string>();
+    for (const [existing, settings] of [[true, {}], [false, { HasElectricitySmartMeter: true, AirPermeability_test_pressure: "Standard", AirPermeability_test_result: 5 }]] as const) {
+      const store = createGeometryStore();
+      store.getState().setPropertyPostcode("CH4 1AA");
+      store.getState().setComplianceSettings({ IsExistingBuilding: existing, build_type: "flat" as never, ...settings });
+      const view = renderEpc(store, "IsExistingBuilding", { hemDatabaseProducts: true }, true);
+      await screen.findByRole("group", { name: "The dwelling is" });
+      fireEvent.click(screen.getByText("More"));
+      for (const key of shownRows()) epcShown.add(key);
+      view.unmount();
+    }
+    expect([...epcShown].filter((key) => !EPC_FORM_ROWS.includes(key))).toEqual([]);
+    const fhsShown = new Set<string>();
+    for (const focus of ["Postcode", "AirPermeability_test_result", "Ventilation_altitude"]) {
+      const store = createGeometryStore();
+      store.getState().setComplianceSettings({ build_type: "flat" as never });
+      const view = render(fhsTree(store, focus, { properties: { NumberOfSanitaryAccommodations: { type: "integer" }, General: generalFlat({ storey_of_dwelling: { type: "integer" }, storeys_in_building: { type: "integer" } }) } }));
+      await screen.findByText("HEM model version");
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      for (const key of shownRows()) fhsShown.add(key);
+      view.unmount();
+    }
+    expect([...fhsShown].filter((key) => !FHS_FORM_ROWS.includes(key))).toEqual([]);
+    // Each form shows its own rows: the lists differ where the forms do.
+    for (const key of ["General_built_form", "Ventilation_noise_nuisance", "AirPermeability_test_result"]) expect(fhsShown.has(key)).toBe(true);
+    for (const key of ["IsExistingBuilding", "HasElectricitySmartMeter", "Ventilation_cross_vent_possible"]) expect(epcShown.has(key)).toBe(true);
+  });
+
+  it("lists on HEM:EPC the FHS rows that hold the user's value it does not read, under the target, and clears them in one step", async () => {
+    const store = createGeometryStore();
+    // An 8.9 m by 4 m ground floor: the drawing gives the length and width, so the stored ones are not the user's.
+    store.setState({ elementsById: { g: { id: "g", name: "Floor", type: "BuildingElementGround", zoneId: "z", floor_type: "Slab_no_edge_insulation",
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 8.9, y: 0, z: 0 }, { x: 8.9, y: 4, z: 0 }, { x: 0, y: 4, z: 0 }] } as never }, elementIds: ["g"] } as never);
+    store.getState().setComplianceSettings({ IsExistingBuilding: true, built_form: 2, BuildingLength: 8.9, BuildingWidth: 4, GroundFloorArea: 40,
+      PartO_active_cooling_required: false, KitchenExtractorHoodExternal: false, Ventilation_noise_nuisance: true, NumberOfBedrooms: 3 });
+    renderEpc(store, "IsExistingBuilding", { targetLabel: "HEM:EPC 0.13.2", modelProfile: "epc" });
+    await screen.findByRole("group", { name: "The dwelling is" });
+    const line = keptLine()!;
+    // HEM:EPC reads a stated noise nuisance (its default when unset), and shows the bedrooms itself. The typed ground
+    // floor area is not the drawing's 35.6 m².
+    expect(line).toHaveTextContent("Not used by HEM:EPC 0.13.2 (existing building): SAP built form Semi-detached, Part O active cooling required No, ground floor area 40 m², kitchen cooker hood extracts to outside No. The model keeps them for other HEM versions. Clear them");
+    const order = (a: Node, b: Node) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(order(screen.getByRole("group", { name: "The dwelling is" }), line)).toBeTruthy();
+    expect(order(line, screen.getByRole("heading", { name: "Property" }))).toBeTruthy();
+    await userEvent.click(within(line).getByRole("button", { name: "Clear them" }));
+    const settings = store.getState().complianceSettings;
+    expect([settings.built_form, settings.GroundFloorArea, settings.PartO_active_cooling_required, settings.KitchenExtractorHoodExternal]).toEqual([undefined, undefined, undefined, undefined]);
+    expect(settings).toMatchObject({ Ventilation_noise_nuisance: true, NumberOfBedrooms: 3, BuildingLength: 8.9, BuildingWidth: 4 });
+    expect(keptLine()).toBeNull();
+  });
+
+  it("lists on an FHS target the HEM:EPC rows that hold a value, the existing-building air test rows too", async () => {
+    const store = createGeometryStore();
+    // A drawn dishwasher gives its row: that Yes is the drawing's.
+    store.setState({ elementsById: { d: { id: "d", name: "Dishwasher", type: "Appliance", appliancekey: "Dishwasher" } as never }, elementIds: ["d"] } as never);
+    store.getState().setComplianceSettings({ IsExistingBuilding: true, HasElectricitySmartMeter: true, ElectricitySmartMeterGUID: "0A1B2C3D4E5F6071",
+      Appliances_has_dryer: false, Appliances_has_dishwasher: true, hemieSettings: { HEMIE_number_of_open_fireplaces: "1", HEMIE_age_band: "D" } });
+    render(fhsTree(store, "Postcode"));
+    // The age band is the Fabric tab's line.
+    await screen.findByText("HEM model version");
+    const line = keptLine()!;
+    expect(line).toHaveTextContent("Not used by HEM:FHS 1.0.0a9: existing building Yes, smart electricity meter Yes, smart meter GUID 0A1B2C3D4E5F6071, clothes dryer No, open fireplaces 1. The model keeps them for other HEM versions. Clear them");
+    await userEvent.click(within(line).getByRole("button", { name: "Clear them" }));
+    expect(store.getState().complianceSettings).not.toHaveProperty("HasElectricitySmartMeter");
+    expect(store.getState().complianceSettings.hemieSettings).toEqual({ HEMIE_age_band: "D" });
+  });
+
+  it("lists on an FHS target a row of its own form that the target's schema leaves out", async () => {
+    const store = createGeometryStore();
+    store.getState().setComplianceSettings({ BuildingLength: 8.9, NumberOfBathrooms: 2 });
+    // A schema with no building length and no bathroom count: the form does not show them.
+    render(fhsTree(store, "Postcode", { properties: { General: generalFlat({}) } }));
+    await screen.findByText("HEM model version");
+    expect(keptLine()).toHaveTextContent("Not used by HEM:FHS 1.0.0a9: number of bathrooms 2, building length 8.9 m. The model keeps them for other HEM versions. Clear them");
   });
 });

@@ -437,8 +437,9 @@ fn a_system_or_pv_value_the_target_drops_is_named_on_its_row() {
         })
         .map(|n| (n.path.as_str(), n.code.as_str(), n.message.as_str()))
         .collect();
+    // The row's element editor lists the value, with Clear (its kept-values line).
     let named = |subject: &str, field: &str| {
-        format!("{subject}: this HEM version does not use {field}, so the run leaves it out. Remove it in Advanced Fields.")
+        format!("{subject}: this HEM version does not use {field}, so the run leaves it out. Clear it in the element editor.")
     };
     let plain = "Field is not allowed by the selected target schema in this context; the authored source is preserved.";
     assert_eq!(
@@ -446,13 +447,13 @@ fn a_system_or_pv_value_the_target_drops_is_named_on_its_row() {
         [
             (
                 "/EnergySupply/mains elec/ElectricBattery/battery_typo",
-                "W_TARGET_INPUT",
+                "W_TARGET_UNUSED_INPUT",
                 named("System 'Battery'", "battery typo").as_str()
             ),
             // The row keys its heat pump `hp`; the warning names the row.
             (
                 "/HeatSourceWet/hp/foo_typo",
-                "W_TARGET_INPUT",
+                "W_TARGET_UNUSED_INPUT",
                 named("System 'Heat Pump'", "foo typo").as_str()
             ),
             // The drawn pipes' `floor_id` comes from the Water Pipework rows, not the cylinder's.
@@ -468,12 +469,12 @@ fn a_system_or_pv_value_the_target_drops_is_named_on_its_row() {
             ),
             (
                 "/HotWaterSource/hw cylinder/volume_typo",
-                "W_TARGET_INPUT",
+                "W_TARGET_UNUSED_INPUT",
                 named("System 'Storage Tank'", "volume typo").as_str()
             ),
             (
                 "/OnSiteGeneration/PV 1/inverter_typo",
-                "W_TARGET_INPUT",
+                "W_TARGET_UNUSED_INPUT",
                 named("PV array 'PV 1'", "inverter typo").as_str()
             ),
         ],

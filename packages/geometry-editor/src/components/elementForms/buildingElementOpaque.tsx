@@ -56,7 +56,7 @@ import { areaRepeatsSize, readProfiledLineFace } from '../../lib/profileLineFace
 import { findLinkedBasementGroundForLineElement } from '../../lib/basementGeometry';
 import { findSuspendedGroundSurfaceForLineElement } from '../../lib/suspendedFloorGeometry';
 import { isDormerAnchorElement } from '../../lib/dormerGeometry';
-import { getHemieBundle } from '../../lib/hemieBundles';
+import { getHemieBundle, isPartDrawnWall, PART_DRAWN_SOURCE, partOpeningRefusal } from '../../lib/hemieBundles';
 import { HEMIE_FRONT_DOOR } from '../../lib/hemieFabric';
 import { useTargetRules } from '../../hooks/useTargetRules';
 import { useGeometryStore } from '../../stores/geometryStore';
@@ -505,6 +505,8 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
     const inherits = selectedElement && takesHostFacing(selectedElement)
       ? !!facingHost(selectedElement, ctx.elementsById)
       : !!state.parentElement;
+    // A bay's or conservatory's wall: its part draws where it stands, so its facing and base read as text.
+    const partDrawn = isPartDrawnWall(selectedElement);
 
     return (
       <>
@@ -517,7 +519,8 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
             selfId={selection.id}
             elementType="BuildingElementOpaque"
             hosts="wall"
-            accepts={doorHost(state.parentElement)}
+            // A part wall the conversion refuses a door in is not offered (`partOpeningRefusal`).
+            accepts={(wall) => doorHost(state.parentElement)(wall) && !partOpeningRefusal(wall, 'door', Object.values(elementsById), state.constructionBands)}
             onChange={(value) => applyHostedParentElement(value, null)}
             onSelectWall={() => {
               const wall = Object.values(elementsById).find((el) => el.name === state.parentElement && el.zoneId === elementZoneId);
@@ -600,12 +603,15 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
           'Orientation (degrees):',
           elementType,
           'orientation360',
-          inherits ? <ParentSourceNote parentName={state.parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} /> : undefined,
+          inherits ? <ParentSourceNote parentName={state.parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} />
+            : partDrawn ? <SourceNote>{PART_DRAWN_SOURCE}</SourceNote> : undefined,
         )}
         <div className="element-input" style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }} ref={registerBaseFieldRefs('orientation360')}>
           {inherits ? (
             // A hosted element faces the way its host does: HEM takes no other value.
             <Readout value={(selectedElement ? hostFacing(selectedElement, ctx.elementsById, ctx.getGlobalOrientationOffset()).orientation360 : undefined) ?? ''} unit={fieldUnit('orientation360')} label="Orientation" />
+          ) : partDrawn ? (
+            <Readout value={Number.isFinite(state.orientation360) ? state.orientation360 : ''} unit={fieldUnit('orientation360')} label="Orientation" />
           ) : (
           <div style={{ display: 'flex', gap: '4px', alignItems: 'flex-end', width: '100%' }}>
             <div style={{ flex: '1 1 auto', minWidth: 0 }}>
@@ -653,7 +659,7 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
           `${resolveFieldLabelContent('base_height')} (m):`,
           elementType,
           'base_height',
-          <DerivedSource
+          partDrawn ? <SourceNote>{PART_DRAWN_SOURCE}</SourceNote> : <DerivedSource
             derived={baseResetShown}
             current={baseInput.value}
             tolerance={0.01}
@@ -673,7 +679,7 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
           style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }}
           ref={registerBaseFieldRefs('base_height')}
         >
-          <StandardInput
+          {partDrawn ? <Readout value={baseInput.value} unit={fieldUnit('base_height')} label={resolveFieldLabelContent('base_height')} /> : <StandardInput
             {...numericInputProps(baseInput)}
             aria-label={resolveFieldLabelContent('base_height')}
             unit={fieldUnit('base_height')}
@@ -683,7 +689,7 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
             size="md"
             className={baseResetShown !== undefined && !isOverridden(baseResetShown, baseInput.value, 0.01) ? 'flex-1 field-value--source' : 'flex-1'}
             placeholder={baseResetShown !== undefined ? String(baseResetShown) : undefined}
-          />
+          />}
           {lowestEdgeM !== null ? (
             <div className="field-source-note">Lowest edge {formatToTwoDecimals(lowestEdgeM)} m</div>
           ) : null}
@@ -700,7 +706,8 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
             <div className="element-input">
               <YesNoControl
                 ariaLabel="Unheated pitched roof"
-                value={!!(state.isUnheatedPitchedRoof ?? presetUnheated)}
+                // A blank answer shows as unanswered: showing No would hide that the run asks for it, and No would not store it.
+                value={state.isUnheatedPitchedRoof ?? presetUnheated}
                 onChange={(checked) => {
                   state.setIsUnheatedPitchedRoof(checked);
                   if (checked) state.setIsExternalDoor(false);

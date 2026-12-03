@@ -104,7 +104,7 @@ describe('quickAddOpening', () => {
     const { store, byName } = open();
     store.getState().saveToHistory('loaded');
     const wall = byName('Wall (S)');
-    expect(quickAddKinds(wall, false)).toEqual(['window', 'door']);
+    expect(quickAddKinds(wall, false, Object.values(store.getState().elementsById), true)).toEqual(['window', 'door']);
     const size = quickAddSize('window', byName('Window'), store.getState().elementsById);
     expect(size).toMatchObject({ width: 1.5, height: 1, sill: 1.1 });
     const placement = placeQuickAddOpening({ wall, spans: wallOpeningSpans(wall, Object.values(store.getState().elementsById)), width: size.width, height: size.height, sill: size.sill, cursorM: 3.02, snapTolM: 0.1 });
@@ -152,6 +152,24 @@ describe('quickAddOpening', () => {
       .filter((proposal) => proposal.openingId === id)
       .map((proposal) => [proposal.edgeRole, Number(proposal.suggestedLengthM.toFixed(3))]));
     expect(lengths).toEqual({ lintel: 1.2, sill: 1.2, jamb_first: 1.2, jamb_second: 1.2 });
+  });
+});
+
+describe('quickAddKinds on a part wall', () => {
+  const partWall = (kind: 'bay' | 'conservatory', name: string) => ({
+    id: name, name, zoneId: 'z', type: 'BuildingElementOpaque', pitch: 90, height: 2.4, ...flatWall(2),
+    extra_json: { hemie_bundle: { kind, bundle_id: `${kind}-1`, role: 'front-wall', host_wall: 'W' } },
+  }) as unknown as Element;
+  const window = (host: string) => ({ id: `${host} window`, name: `${host} window`, zoneId: 'z', type: 'BuildingElementTransparent', parent_element: host, ...flatWall(1) }) as unknown as Element;
+
+  it('offers on an existing building only the openings the wall can take', () => {
+    const bay = partWall('bay', 'Bay S');
+    const conservatory = partWall('conservatory', 'C N');
+    expect(quickAddKinds(bay, false, [bay], true)).toEqual(['window']);
+    expect(quickAddKinds(bay, false, [bay, window('Bay S')], true)).toEqual([]);
+    expect(quickAddKinds(conservatory, false, [conservatory], true)).toEqual([]);
+    // Off the existing building each part wall takes both.
+    expect(quickAddKinds(bay, false, [bay, window('Bay S')], false)).toEqual(['window', 'door']);
   });
 });
 

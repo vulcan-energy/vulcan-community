@@ -268,6 +268,16 @@ impl ModelProfile {
         }
     }
 
+    /// Element keys the conversion reads into other inputs, so the HEM element does not carry them
+    /// and no omission names them: the existing-building conversion's own keys
+    /// (`hemie::ELEMENT_ONLY_KEYS`), and on EPC the colour, which gives the solar absorption
+    /// coefficient (and the existing-building construction's colour). A ventilation row's are
+    /// `hemie::VENT_ROW_KEYS`.
+    pub(crate) fn consumes_element_key(self, key: &str) -> bool {
+        crate::hemie::ELEMENT_ONLY_KEYS.contains(&key)
+            || (key == "colour" && self.uses_solar_absorption_coeff())
+    }
+
     /// Appliances are presence flags (`has_dryer`, `has_dishwasher`,
     /// `has_separate_fridge_or_freezer`) plus `Oven` and `Hobs` with an energy supply.
     /// EPC differs: `$defs/Appliances`, `$defs/CookingAppliance`.
@@ -816,6 +826,22 @@ pub struct ValidationError {
     /// resistance names both. A converter error never carries a schema `keyword`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<String>,
+    /// The one action that resolves the error, where the editor can offer it as a button: the
+    /// part editor offers it beside the error on a bay's or conservatory's member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<IssueFix>,
+}
+
+/// The one action that resolves a converter error (`ValidationError::fix`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueFix {
+    /// Draw the part's members again from its saved parameters, on its host wall.
+    PlaceAgain,
+    /// Delete the opening the error is on, or the openings drawn by hand on the wall it is on.
+    Delete,
+    /// Make the part's members ordinary elements.
+    Detach,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -1166,9 +1192,10 @@ fn name_authored_system_omission(
     let Some(subject) = subject else {
         return;
     };
-    notice.code = target_mappings::TARGET_INPUT_WARNING.into();
+    // The row's element editor lists the value with the others the target does not use, with Clear.
+    notice.code = target_mappings::TARGET_UNUSED_INPUT.into();
     notice.message = format!(
-        "{subject}: this HEM version does not use {}, so the run leaves it out. Remove it in Advanced Fields.",
+        "{subject}: this HEM version does not use {}, so the run leaves it out. Clear it in the element editor.",
         field.replace('_', " ")
     );
 }
@@ -1305,7 +1332,7 @@ pub fn validate_target_input(
             code: "E_FHS_HOT_WATER_SOURCE".into(),
             path: "/HotWaterSource/hw cylinder".into(),
             message: "This HEM version reads only the main hot water source, and this model has none. Add a hot water system in Systems. Vulcan does not rename a hot water source given in other model data.".into(),
-            schema_path: None, keyword: None, setting: None, alternatives: Vec::new(),
+            schema_path: None, keyword: None, setting: None, alternatives: Vec::new(), fix: None,
         });
     }
     if contract.names_main_hot_water_source {
@@ -1322,7 +1349,7 @@ pub fn validate_target_input(
                     code: "E_EPC_HOT_WATER_SOURCES".into(),
                     path: json_pointer(&["HotWaterSource", name]),
                     message: format!("HEM:EPC takes one hot water system, and this model has {}: {names}. Keep one and remove the others.", sources.len()),
-                    schema_path: None, keyword: None, setting: None, alternatives: Vec::new(),
+                    schema_path: None, keyword: None, setting: None, alternatives: Vec::new(), fix: None,
                 });
             }
         }
@@ -1338,7 +1365,7 @@ pub fn validate_target_input(
             code: "E_SKY_SUM".into(),
             path: "/ExternalConditions/shading_segments".into(),
             message: "The context shading segments add up to more than the whole sky for a flat roof or roof window, so the calculation fails. Move one Context Shading angle by 1 degree.".into(),
-            schema_path: None, keyword: None, setting: None, alternatives: Vec::new(),
+            schema_path: None, keyword: None, setting: None, alternatives: Vec::new(), fix: None,
         });
     }
     // A zone with an empty `ThermalBridging` gets no junction heat loss, and no wrapper says so:
@@ -1369,7 +1396,7 @@ pub fn validate_target_input(
                     code: "E_ZONE_THERMAL_BRIDGING".into(),
                     path: json_pointer(&["Zone", name, "ThermalBridging"]),
                     message: format!("Zone '{name}' has no thermal bridges, so the calculation adds no heat loss at the junctions. {fix}"),
-                    schema_path: None, keyword: None, setting: None, alternatives: Vec::new(),
+                    schema_path: None, keyword: None, setting: None, alternatives: Vec::new(), fix: None,
                 });
             }
         }
@@ -1382,7 +1409,7 @@ pub fn validate_target_input(
                         code: "E_A8_THERMAL_BRIDGING".into(),
                         path: json_pointer(&["Zone", name, "ThermalBridging"]),
                         message: format!("{hem} requires detailed thermal-bridge records during wrapper preprocessing, even though its schema accepts a single total. Supply the actual bridge records; a total cannot be expanded without evidence."),
-                        schema_path: None, keyword: None, setting: None, alternatives: Vec::new(),
+                        schema_path: None, keyword: None, setting: None, alternatives: Vec::new(), fix: None,
                     });
                 }
             }

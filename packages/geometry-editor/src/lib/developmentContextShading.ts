@@ -21,6 +21,7 @@ import { elementBaseElevationMForTb, slabElevationMForFloorZ } from './geometry3
 import { fhsStoreyToCanvasFloor } from './storeySemantics';
 import { ventilationZoneBaseDrawingZ } from './effectiveDwellingDetails';
 import { withEffectiveStoreyHeights } from './zoneDerivation';
+import { openNoticeLeftOut, openNoticeLine } from './openNoticeLine';
 
 export const DEVELOPMENT_CONTEXT_SHADING_META_KEY = 'development_context_shading';
 
@@ -58,6 +59,16 @@ export interface SyncDevelopmentContextShadingArgs {
   complianceSettings?: ComplianceSettings;
   contextModels: DevelopmentContextShadingModel[];
   globalOrientationOffset?: number;
+  /** Plots of the project this model leaves out of its shading (the Metadata rows DevelopmentLeftOut). */
+  leftOutStems?: readonly string[];
+  /** Plots that could not be read: the objects they gave stay as saved. */
+  unreadStems?: readonly string[];
+  /**
+   * The schema's typing of a stored element (whole degrees where the schema takes integers), as the
+   * open and the editor apply it to every Context Shading object: a copy is written as it would be
+   * read back, so the next open finds it unchanged.
+   */
+  typed?: (element: Element) => Element;
 }
 
 export interface SyncDevelopmentContextShadingResult {
@@ -180,37 +191,40 @@ export function isContextGeneratedElement(element: Element): element is ContextS
 }
 
 /**
- * Why a Context Shading object cannot be split into lines, or null when it can. The lines would all
- * carry a shared object's id, and the save to the other models keeps one row per id.
+ * Why a Context Shading object cannot be split into lines, or null when it can. A copy is its
+ * plot's to change. An object of an older file that also stands in other plots (its shared id)
+ * would give lines that all carry that id, and the other plots copy one object per id.
  */
 export function contextShadingSplitRefusal(element: Element): string | null {
   const points = element.coordinates?.length ?? 0;
   if (points === 0) return 'Draw the object on the plan to split it.';
   if (points < 3) return 'A line is already one direction.';
-  if (isContextGeneratedElement(element)) return 'This object comes from a neighbouring model. Change it there.';
+  if (isContextGeneratedElement(element)) return contextGeneratedNote(element);
   if (getDevelopmentContextSharedContextShadingId(element)) {
-    return 'This object is shared with the other models in the development, so it cannot be split into lines.';
+    return 'This object is also in other plots of the Development, so it cannot be split into lines.';
   }
   return null;
 }
 
-export function isDevelopmentContextGeneratedShading(
-  element: Element | null | undefined,
-): boolean {
-  return isDevelopmentContextModelFootprintShading(element);
+/** The plot a generated object comes from, or null for any other element. */
+export function contextGeneratedSourceStem(element: Element): string | null {
+  return element.type === 'ContextShading' ? readGeneratedMeta(element)?.sourceStem ?? null : null;
 }
 
-export function getDevelopmentContextShadingSourceKind(
+/** The project a generated object comes from, or null for any other element. */
+export function contextGeneratedProjectId(element: Element): string | null {
+  return element.type === 'ContextShading' ? readGeneratedMeta(element)?.projectId ?? null : null;
+}
+
+/** The read-only note of a generated object: the plot that owns it. */
+export function contextGeneratedNote(element: Element): string {
+  return `From ${contextGeneratedSourceStem(element) ?? 'another plot'}. Change it there.`;
+}
+
+function getDevelopmentContextShadingSourceKind(
   meta: Pick<GeneratedMeta, 'sourceKind'> | null | undefined,
 ): DevelopmentContextShadingSourceKind {
   return meta?.sourceKind === 'model_footprint' ? 'model_footprint' : 'explicit_context_shading';
-}
-
-export function isDevelopmentContextModelFootprintShading(
-  element: Element | null | undefined,
-): boolean {
-  if (!element || element.type !== 'ContextShading') return false;
-  return getDevelopmentContextShadingSourceKind(readGeneratedMeta(element)) === 'model_footprint';
 }
 
 const withBounds = (plate: FloorPlate): FootprintCandidate => ({ ...plate, bounds: polygonBounds(plate.element.coordinates)! });
@@ -350,7 +364,8 @@ function modelFootprintSourceFingerprint(model: DevelopmentContextShadingModel, 
   return simpleHash(stableStringify({
     stem: model.stem,
     sourceKind: 'model_footprint',
-    footprintElementId: footprint.element.id,
+    // Its name, not its id: an id is new each time a file is read, and the fingerprint is compared across reads.
+    footprintName: footprint.element.name,
     footprintCoords: footprint.element.coordinates.map(roundCoord),
     vertical,
   }));
@@ -436,6 +451,17 @@ function readGeneratedMeta(element: Element): GeneratedMeta | null {
   return record as GeneratedMeta;
 }
 
+/**
+ * What tells a copy's source apart in its plot: its name, or its name and shared id when two of the
+ * plot's objects share the name. A file saved before kept the source's id (new at each read), so
+ * its name is used.
+ */
+function explicitCopyIdentity(meta: GeneratedMeta): string {
+  const name = meta.sourceName ?? meta.sourceElementId ?? '';
+  const held = meta.sourceElementId ?? '';
+  return held === name || held.startsWith(`${name}#`) ? held : name;
+}
+
 function generatedSourceKeyForActiveStem(meta: GeneratedMeta, activeStem: string): string {
   const sourceKind = getDevelopmentContextShadingSourceKind(meta);
   return sourceKeyFor(
@@ -443,9 +469,7 @@ function generatedSourceKeyForActiveStem(meta: GeneratedMeta, activeStem: string
     activeStem,
     meta.sourceStem,
     sourceKind,
-    sourceKind === 'explicit_context_shading'
-      ? meta.sharedId ?? meta.sourceElementId ?? ''
-      : '',
+    sourceKind === 'explicit_context_shading' ? explicitCopyIdentity(meta) : '',
   );
 }
 
@@ -472,53 +496,6 @@ function withoutGeneratedMeta(extraJson: Record<string, unknown> | undefined): R
   return next;
 }
 
-function materializeSharedContextShadingSource(
-  projectId: string,
-  element: ContextShading,
-): ContextShading {
-  if (readGeneratedMeta(element)) return element;
-  const record = readDevelopmentContextShadingExtraRecord(element);
-  if (record?.sourceKind === 'model_footprint') return element;
-
-  const sharedId = getDevelopmentContextSharedContextShadingId(element)
-    ?? getExplicitContextShadingSharedId(projectId, element);
-  const nextRecord = {
-    ...(record ?? {}),
-    sharedId,
-    projectId,
-    ...(typeof record?.sourceName === 'string' ? { sourceName: record.sourceName } : {}),
-  };
-  if (stableStringify(record ?? {}) === stableStringify(nextRecord)) return element;
-  return {
-    ...element,
-    extra_json: {
-      ...(element.extra_json ?? {}),
-      [DEVELOPMENT_CONTEXT_SHADING_META_KEY]: nextRecord,
-    },
-  };
-}
-
-export function normalizeDevelopmentContextShadingExtraJsonForCsv(
-  element: ContextShading,
-): Record<string, unknown> | undefined {
-  const extra = element.extra_json as Record<string, unknown> | undefined;
-  const meta = readGeneratedMeta(element);
-  if (!meta || getDevelopmentContextShadingSourceKind(meta) === 'model_footprint') {
-    return extra;
-  }
-
-  const sharedId = meta.sharedId ?? getDevelopmentContextSharedContextShadingId(element);
-  if (!sharedId) return extra;
-
-  const next = withoutGeneratedMeta(extra);
-  next[DEVELOPMENT_CONTEXT_SHADING_META_KEY] = {
-    sharedId,
-    projectId: meta.projectId,
-    ...(meta.sourceName ? { sourceName: meta.sourceName } : {}),
-  };
-  return Object.keys(next).length > 0 ? next : undefined;
-}
-
 function buildGeneratedContextShadingFromCoordinates(args: {
   id: string;
   name: string;
@@ -542,6 +519,7 @@ function buildGeneratedContextShadingFromCoordinates(args: {
   globalOrientationOffset: number;
   sharedId?: string;
   sourceName?: string;
+  typed?: (element: Element) => Element;
 }): ContextShading {
   const parentZ = args.parent.coordinates[0]?.z ?? 0;
   const coordinates = args.sourceCoordinates.map((coord) => ({
@@ -568,6 +546,7 @@ function buildGeneratedContextShadingFromCoordinates(args: {
   const fields = derived && !('issue' in derived) ? generatedNeighbourStoredFields(derived) : null;
   if (fields) Object.assign(draft, fields);
   if (!draft.parts) delete draft.parts;
+  const stored = (args.typed ? args.typed(draft) : draft) as ContextShading;
 
   const metaWithoutSignature = {
     version: 1 as const,
@@ -584,11 +563,11 @@ function buildGeneratedContextShadingFromCoordinates(args: {
     ...(args.sourceName ? { sourceName: args.sourceName } : {}),
   };
   const withMeta: ContextShading = {
-    ...draft,
+    ...stored,
     extra_json: {
       [DEVELOPMENT_CONTEXT_SHADING_META_KEY]: {
         ...metaWithoutSignature,
-        generatedSignature: generatedElementSignature(draft),
+        generatedSignature: generatedElementSignature(stored),
       },
     },
   };
@@ -610,6 +589,7 @@ function buildGeneratedContextShading(args: {
   projectId: string;
   activeStem: string;
   globalOrientationOffset: number;
+  typed?: (element: Element) => Element;
 }): ContextShading {
   const key = sourceKeyFor(args.projectId, args.activeStem, args.sourceModel.stem);
   return buildGeneratedContextShadingFromCoordinates({
@@ -620,7 +600,7 @@ function buildGeneratedContextShading(args: {
     activeFloors: args.activeFloors,
     centreParent: args.centreParent,
     sourceModel: args.sourceModel,
-    sourceElementId: args.sourceFootprint.element.id,
+    sourceElementId: args.sourceFootprint.element.name,
     sourceKind: 'model_footprint',
     sourceKey: key,
     sourceFingerprint: modelFootprintSourceFingerprint(args.sourceModel, args.sourceFootprint, args.sourceVertical),
@@ -631,12 +611,27 @@ function buildGeneratedContextShading(args: {
     projectId: args.projectId,
     activeStem: args.activeStem,
     globalOrientationOffset: args.globalOrientationOffset,
+    typed: args.typed,
   });
 }
 
-function sameGeneratedElement(a: Element | undefined, b: Element): boolean {
-  if (!a) return false;
-  return stableStringify(a) === stableStringify(b);
+/**
+ * The one test of a change to a copy, for the open, the editor and the run's check. The sync finds
+ * the copy the model holds by its source (plot and name); it is the same as the one its plot gives
+ * now when it has the same name and values (its record's signature, which its values still match).
+ * The rest of the record does not count, so a file written by an older version, or saved as a new
+ * model, changes only when a value does.
+ */
+function sameGeneratedElement(a: Element | undefined, b: ContextShading): boolean {
+  if (!a || a.type !== 'ContextShading' || a.name !== b.name) return false;
+  const held = readGeneratedMeta(a);
+  const given = readGeneratedMeta(b);
+  if (!held || !given) return false;
+  // A value changed since it was written (an edit) is written again.
+  const asWritten = held.generatedSignature;
+  const asHeld = generatedElementSignature(a);
+  const asGiven = given.generatedSignature;
+  return asWritten === asHeld && asWritten === asGiven;
 }
 
 export function syncDevelopmentContextShadingElements(
@@ -646,15 +641,8 @@ export function syncDevelopmentContextShadingElements(
   const nextById: Record<string, Element> = { ...args.elementsById };
   let nextIds = [...args.elementIds];
   const activeElements = Object.values(args.elementsById)
-    .filter((element) => !isContextGeneratedElement(element))
-    .map((element) => {
-      if (element.type !== 'ContextShading') return element;
-      const materialized = materializeSharedContextShadingSource(args.projectId, element);
-      if (materialized === element) return element;
-      nextById[element.id] = materialized;
-      changed = true;
-      return materialized;
-    });
+    .filter((element) => !isContextGeneratedElement(element));
+  const leftOut = new Set(args.leftOutStems ?? []);
   const activeFloors = withEffectiveStoreyHeights(args.floors, activeElements) ?? [];
   const activeParent = selectLowestOccupiedFootprint(activeElements, activeFloors);
   // Generated objects measure from the model's centre, as its own objects do, else the default.
@@ -669,15 +657,15 @@ export function syncDevelopmentContextShadingElements(
 
   const existingGenerated = new Map<string, { id: string; element: ContextShading }>();
   const generatedToRemove: string[] = [];
+  const unread = new Set(args.unreadStems ?? []);
   for (const id of args.elementIds) {
     const element = args.elementsById[id];
     if (!element || element.type !== 'ContextShading') continue;
     const meta = readGeneratedMeta(element);
+    // A copy is found by its project, plot and source name, never by the model's name: a model
+    // saved under a new name (Save As, or a new model named at its first save) keeps its copies.
     if (!meta || meta.projectId !== args.projectId) continue;
-    const generatedForActiveStem = meta.activeStem === args.activeStem;
-    const generatedForDraftBeingNamed =
-      args.activeStem !== 'draft_model' && meta.activeStem === 'draft_model';
-    if (!generatedForActiveStem && !generatedForDraftBeingNamed) continue;
+    if (unread.has(meta.sourceStem)) continue;
     generatedToRemove.push(id);
     existingGenerated.set(generatedSourceKeyForActiveStem(meta, args.activeStem), {
       id,
@@ -685,13 +673,12 @@ export function syncDevelopmentContextShadingElements(
     });
   }
 
+  // Every name but those of the copies this sync writes again: a copy it keeps as it is (from a
+  // plot it could not read, or another project) keeps its name, and a new copy takes another.
+  const rewritten = new Set(generatedToRemove);
   const usedNames = new Set(
     Object.values(args.elementsById)
-      .filter((element) => {
-        if (element.type !== 'ContextShading') return true;
-        const meta = readGeneratedMeta(element);
-        return !meta;
-      })
+      .filter((element) => !rewritten.has(element.id))
       .map((element) => element.name)
       .filter(Boolean),
   );
@@ -709,7 +696,7 @@ export function syncDevelopmentContextShadingElements(
 
   if (activeParent) {
     for (const model of args.contextModels) {
-      if (!model.stem || model.stem === args.activeStem) continue;
+      if (!model.stem || model.stem === args.activeStem || leftOut.has(model.stem)) continue;
       const modelFloors = withEffectiveStoreyHeights(model.floors ?? deriveFloorsFromElements(model.elements), model.elements) ?? [];
       const sourceFootprint = selectLowestOccupiedFootprint(model.elements, modelFloors);
       const sourceVertical = resolveDevelopmentModelVerticalContext({
@@ -745,10 +732,16 @@ export function syncDevelopmentContextShadingElements(
             projectId: args.projectId,
             activeStem: args.activeStem,
             globalOrientationOffset: args.globalOrientationOffset ?? 0,
+            typed: args.typed,
           }));
         }
       }
 
+      // A name two of the plot's objects share does not tell them apart: their shared id does.
+      const nameCounts = new Map<string, number>();
+      for (const one of model.elements) {
+        if (one.type === 'ContextShading' && !readGeneratedMeta(one)) nameCounts.set(one.name, (nameCounts.get(one.name) ?? 0) + 1);
+      }
       for (const sourceContext of model.elements) {
         if (sourceContext.type !== 'ContextShading' || readGeneratedMeta(sourceContext)) continue;
         const sharedId = getExplicitContextShadingSharedId(args.projectId, sourceContext);
@@ -762,7 +755,10 @@ export function syncDevelopmentContextShadingElements(
           continue;
         }
 
-        const key = sourceKeyFor(args.projectId, args.activeStem, model.stem, 'explicit_context_shading', sharedId);
+        // By its plot and name: a move in its plot updates the copy, not a new one. The shared id
+        // (from its values) finds the same object in two plots, and tells apart two of one name.
+        const identity = (nameCounts.get(sourceContext.name) ?? 0) > 1 ? `${sourceContext.name}#${sharedId}` : sourceContext.name;
+        const key = sourceKeyFor(args.projectId, args.activeStem, model.stem, 'explicit_context_shading', identity);
         const existing = existingGenerated.get(key);
         const name = makeUniqueName(`Project context - ${model.stem} - ${sourceContext.name}`, usedNames);
         targets.set(key, buildGeneratedContextShadingFromCoordinates({
@@ -773,7 +769,7 @@ export function syncDevelopmentContextShadingElements(
           activeFloors,
           centreParent,
           sourceModel: model,
-          sourceElementId: sourceContext.id,
+          sourceElementId: identity,
           sourceKind: 'explicit_context_shading',
           sourceKey: key,
           sourceFingerprint: explicitContextShadingSourceFingerprint(model, sourceContext),
@@ -786,6 +782,7 @@ export function syncDevelopmentContextShadingElements(
           globalOrientationOffset: args.globalOrientationOffset ?? 0,
           sharedId,
           sourceName: sourceContext.name,
+          typed: args.typed,
         }));
       }
     }
@@ -804,9 +801,11 @@ export function syncDevelopmentContextShadingElements(
         ...target.extra_json,
       },
     };
-    if (!sameGeneratedElement(nextById[elementToWrite.id], elementToWrite)) {
+    if (!sameGeneratedElement(existing?.element, elementToWrite)) {
       nextById[elementToWrite.id] = elementToWrite;
       changed = true;
+    } else {
+      targets.set(key, existing!.element);
     }
     if (!nextIds.includes(elementToWrite.id)) {
       nextIds.push(elementToWrite.id);
@@ -831,4 +830,177 @@ export function syncDevelopmentContextShadingElements(
     skippedUnknownHeightCount,
     skippedContextOverlapCount,
   };
+}
+
+/** One change the other plots make to a model's copies: a copy added, updated or removed. */
+export type DevelopmentShadingChange =
+  | { kind: 'added'; element: ContextShading }
+  | { kind: 'updated'; element: ContextShading }
+  | { kind: 'removed'; element: ContextShading };
+
+/**
+ * The changes a sync makes to the copies a model holds, by the one test (sameGeneratedElement):
+ * the sync keeps a copy that passes it, so any other copy is a change.
+ */
+function developmentShadingChanges(
+  before: Pick<SyncDevelopmentContextShadingArgs, 'elementsById' | 'elementIds'>,
+  after: Pick<SyncDevelopmentContextShadingResult, 'elementsById' | 'elementIds'>,
+): DevelopmentShadingChange[] {
+  const changes: DevelopmentShadingChange[] = [];
+  for (const id of after.elementIds) {
+    const element = after.elementsById[id];
+    if (!element || !isContextGeneratedElement(element)) continue;
+    const held = before.elementsById[id];
+    if (!held) changes.push({ kind: 'added', element });
+    else if (held !== element) changes.push({ kind: 'updated', element });
+  }
+  const kept = new Set(after.elementIds);
+  for (const id of before.elementIds) {
+    const element = before.elementsById[id];
+    if (element && !kept.has(id) && isContextGeneratedElement(element)) changes.push({ kind: 'removed', element });
+  }
+  return changes;
+}
+
+/**
+ * Whether a saved plot's copies from the other plots are out of date: its open would list a
+ * change. The plot's own drawing does not count.
+ */
+export function isDevelopmentContextShadingStale(args: SyncDevelopmentContextShadingArgs): boolean {
+  return developmentShadingChanges(args, syncDevelopmentContextShadingElements(args)).length > 0;
+}
+
+/** The Development project a model is a plot of, with its other plots as an open read them. */
+export interface OpenedDevelopment {
+  projectId: string;
+  activeStem: string;
+  contextModels: DevelopmentContextShadingModel[];
+  /** Plots that could not be read: the objects they gave stay as saved. */
+  unreadStems?: readonly string[];
+}
+
+/** A project as the open knows it: its name for a notice line, and its plots (stems). */
+export interface ProjectShadingProject {
+  id: string;
+  name: string;
+  kind: 'collection' | 'development';
+  plotStems: readonly string[];
+}
+
+/** What a model's open knows of its projects, from the host. */
+export interface ProjectShadingOnOpen {
+  /** The Development project the model is a plot of, with its other plots as saved. */
+  development?: OpenedDevelopment;
+  /**
+   * Every project of the folder, when the open knows the plot's project for sure: then a copy from
+   * a project that is a Collection now, or that no longer holds the plot, goes. Absent (a plot in
+   * two Development projects, projects Vulcan could not read): the copies stay as saved.
+   */
+  projects?: readonly ProjectShadingProject[];
+  /** The model's name as the projects list it, when it is in no Development project. */
+  plotStem?: string;
+  /** What the open says that changes nothing, such as a plot in two Development projects. */
+  notes?: readonly string[];
+}
+
+/**
+ * The copies a plot holds from a project other than its Development project (`projectId`, or null).
+ * A plot of a Development project takes its shading from that project only, so every other copy is
+ * `gone`, with why. A plot in no Development project loses the copies from a project of this folder
+ * that is a Collection now or no longer holds it; those from a project this folder does not have
+ * (deleted, or the plot came from another folder) are `unknown`, and stay as saved for the assessor
+ * to delete.
+ */
+export function copiesOutOfTheirProject(
+  elements: readonly Element[],
+  plot: Readonly<{ stem: string; projectId: string | null; projects: readonly ProjectShadingProject[] }>,
+): { gone: { copy: ContextShading; why: string }[]; unknown: ContextShading[] } {
+  const projects = new Map(plot.projects.map((project) => [project.id, project]));
+  const holding = new Set(plot.projects.filter((project) => project.plotStems.includes(plot.stem)).map((project) => project.id));
+  const gone: { copy: ContextShading; why: string }[] = [];
+  const unknown: ContextShading[] = [];
+  for (const element of elements) {
+    const meta = readGeneratedMeta(element);
+    if (!meta || meta.projectId === plot.projectId) continue;
+    const copy = element as ContextShading;
+    const project = projects.get(meta.projectId);
+    if (!project && plot.projectId) gone.push({ copy, why: 'its project is not in this folder' });
+    else if (!project) unknown.push(copy);
+    else if (project.kind === 'collection') gone.push({ copy, why: 'its project is a Collection now' });
+    else if (!holding.has(project.id)) gone.push({ copy, why: `its plot is not in ${project.name} now` });
+  }
+  return { gone, unknown };
+}
+
+/** The open's one line for the copies from a project this folder does not have (from `plots` plots). */
+export const unknownProjectNote = (plots: number): string =>
+  `Objects from ${plots} other ${plots === 1 ? 'plot' : 'plots'} come from a project this folder does not have. They stay as saved; delete them if they no longer apply.`;
+
+/** The selected objects a move takes: a copy from another plot stays where its plot puts it. */
+export function movableSelection(ids: readonly string[], elementsById: Readonly<Record<string, Element | undefined>>): Element[] {
+  return ids.map((id) => elementsById[id]).filter((element): element is Element => !!element && !isContextGeneratedElement(element));
+}
+
+/** The open's line for a plot it could not read. */
+export const unreadPlotNote = (stem: string): string =>
+  `Vulcan could not read ${stem}. Its shading objects stay as saved.`;
+
+/**
+ * The open's one change to the objects the other plots give a model, with one notice line each:
+ * objects from a project that is now a Collection, or that no longer holds the plot, go, and a plot
+ * of a Development project takes its other plots as they are saved now.
+ */
+export function projectShadingOnOpen(
+  model: Omit<SyncDevelopmentContextShadingArgs, 'projectId' | 'activeStem' | 'contextModels'>,
+  open: ProjectShadingOnOpen,
+): { elementsById: Record<string, Element>; elementIds: string[]; lines: string[]; notes: string[] } {
+  const lines: string[] = [];
+  // Said at open, but no change: a plot it could not read, or a plot in two Development projects.
+  const notes = [...(open.notes ?? []), ...(open.development?.unreadStems ?? []).map(unreadPlotNote)];
+  let elementsById = model.elementsById;
+  let elementIds = model.elementIds;
+  if (open.projects) {
+    // The plot's project is known: a copy from a project that no longer gives it would shade it twice.
+    const { gone, unknown } = copiesOutOfTheirProject(elementIds.map((id) => elementsById[id]!), {
+      stem: open.development?.activeStem ?? open.plotStem ?? '',
+      projectId: open.development?.projectId ?? null,
+      projects: open.projects,
+    });
+    if (gone.length > 0) {
+      const stale = new Set(gone.map(({ copy }) => copy.id));
+      elementsById = { ...elementsById };
+      for (const { copy, why } of gone) {
+        lines.push(openNoticeLeftOut({ what: copy.name, why }));
+        delete elementsById[copy.id];
+      }
+      elementIds = elementIds.filter((id) => !stale.has(id));
+    }
+    const unknownPlots = new Set(unknown.map((copy) => readGeneratedMeta(copy)!.sourceStem));
+    if (unknownPlots.size > 0) notes.push(unknownProjectNote(unknownPlots.size));
+  }
+  if (!open.development) return { elementsById, elementIds, lines, notes };
+
+  const { projectId, activeStem, contextModels, unreadStems } = open.development;
+  const before = { elementsById, elementIds };
+  const result = syncDevelopmentContextShadingElements({ ...model, ...before, projectId, activeStem, contextModels, unreadStems });
+  if (!result.changed) return { elementsById, elementIds, lines, notes };
+  const plots = new Set(contextModels.map((plot) => plot.stem));
+  const leftOut = new Set(model.leftOutStems ?? []);
+  for (const change of developmentShadingChanges(before, result)) {
+    const { element } = change;
+    const stem = readGeneratedMeta(element)?.sourceStem ?? '';
+    if (change.kind === 'added') {
+      lines.push(openNoticeLine({ what: element.name, after: 'in the shading', why: `${stem} is a plot in this Development project` }));
+    } else if (change.kind === 'updated') {
+      lines.push(openNoticeLine({ what: element.name, after: 'up to date', why: `${stem} changed after this model was saved` }));
+    } else {
+      lines.push(openNoticeLeftOut({
+        what: element.name,
+        why: stem === activeStem ? 'it comes from this model'
+          : leftOut.has(stem) ? `the model leaves ${stem} out`
+          : plots.has(stem) ? `${stem} changed after this model was saved` : `${stem} is not a plot in this Development project now`,
+      }));
+    }
+  }
+  return { elementsById: result.elementsById, elementIds: result.elementIds, lines, notes };
 }
