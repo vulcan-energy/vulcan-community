@@ -26,7 +26,7 @@ import {
   resolveHostFloorIdForTbProposal,
   thermalBridgeSourceExtraJsonForAutoProposal,
 } from './resolveTbHostFloorId';
-import { junctionOptionsForFacadeEdgeRole } from './proposeFacadeOpenings';
+import { junctionOptionsForFacadeEdgeRole, savedParentForProposal, savedZoneForProposal } from './proposeFacadeOpenings';
 
 export interface AutoThermalBridgeCandidate extends AnnotatedFacadeProposal {
   /** Supported classifications for this physical candidate, including exclusive variants. */
@@ -116,11 +116,7 @@ export function enrichAutoThermalBridgeCandidates(
 
   const physicalProposals = collapseExclusiveRooflightLowerEdges(proposals);
   const resolved = physicalProposals.map((proposal) => {
-    const openingZoneId = (elementsById[proposal.openingId] as { zoneId?: string } | undefined)?.zoneId;
-    const proposalWithZone = {
-      ...proposal,
-      zoneId: proposal.zoneId?.trim() ? proposal.zoneId : openingZoneId,
-    };
+    const proposalWithZone = { ...proposal, zoneId: savedZoneForProposal(proposal, elementsById) };
     const junctionCode = coerceJunctionCodeForAutoThermalBridgeCandidate(
       proposalWithZone,
       options.junctionOverrides?.[proposalWithZone.proposalId],
@@ -161,8 +157,7 @@ export function createThermalBridgeLinearFromAutoProposal(
   elementsById: Record<string, Element>,
   floors: readonly { id: string; zIndex: number }[] = [],
 ): Omit<ThermalBridgeLinear, 'id'> {
-  const openingZoneId = (elementsById[candidate.openingId] as { zoneId?: string } | undefined)?.zoneId;
-  const zoneId = candidate.zoneId?.trim() || openingZoneId?.trim();
+  const zoneId = savedZoneForProposal(candidate, elementsById);
   if (!zoneId) {
     throw new Error(`Cannot add thermal bridge ${candidate.proposalId}: ${candidate.addabilityError ?? 'the proposal has no zone.'}`);
   }
@@ -172,10 +167,7 @@ export function createThermalBridgeLinearFromAutoProposal(
     zoneId: candidate.zoneId,
     parentElementForTb: candidate.parentElementForTb,
   };
-  const parentElement = candidate.parentElementForTb !== undefined && candidate.parentElementForTb !== null &&
-    String(candidate.parentElementForTb).trim() !== ''
-    ? String(candidate.parentElementForTb).trim()
-    : candidate.openingName;
+  const parentElement = savedParentForProposal(candidate);
   const storeyIndex = candidate.floorStoreyIndexForTb ?? resolveFloorStoreyIndexForAutoTbFromHostZ(
     hostRow,
     elementsById,

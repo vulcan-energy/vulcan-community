@@ -7,6 +7,7 @@ import {
   decodePromotedExtraJsonFields,
   encodePromotedExtraJsonFields,
   EXPECTED_SECTION_HEADERS,
+  parseContextShadingPartsCell,
   PROMOTED_EXTRA_JSON_FIELDS,
   ZONE_HEADERS_BASE,
   ZONE_HEADERS_FHS,
@@ -174,5 +175,15 @@ describe('geometryCsvLayouts — export/import contract', () => {
         minimum_charge_rate_one_way_trip: 0.1,
       },
     });
+  });
+});
+
+describe('parseContextShadingPartsCell', () => {
+  it('reads only plain numbers, as the converter does', () => {
+    expect(parseContextShadingPartsCell('0:90:5;90:180:7.5')).toEqual([
+      { start_angle: 0, end_angle: 90, distance: 5 },
+      { start_angle: 90, end_angle: 180, distance: 7.5 },
+    ]);
+    expect(parseContextShadingPartsCell('0x2:90:5')).toBeNull();
   });
 });

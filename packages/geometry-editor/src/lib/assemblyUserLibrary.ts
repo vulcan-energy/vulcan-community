@@ -6,16 +6,19 @@
  * Workspace I/O lives in `assemblyLibrary.ts`.
  */
 
+import { openNoticeLine } from './openNoticeLine';
 import type {
   AssemblyElementMode,
   AssemblyExample,
   AssemblyLayer,
   CavityRow,
   ExternalDetailProfileLink,
+  LayerMaterialProperties,
   MaterialRow,
 } from './assemblyTypes';
 import { buildAssemblyDisplayName } from './assemblyNaming';
 import { migrateLegacyCavityLayer } from './assemblyCavityModel';
+import { ASSEMBLY_SET_ASIDE_KEY } from './assemblyAppliedUi';
 
 /** Restore a saved or bundled library stack for either calculator or bulk apply. */
 export function layersFromLibraryAssembly(
@@ -53,6 +56,89 @@ export function layersFromLibraryAssembly(
     }
   }
   return out;
+}
+
+const MATERIAL_PROPERTY_KEYS = ['lambda_W_mK', 'density_kg_m3', 'specific_heat_J_kg_K', 'volumetric_heat_capacity_MJ_m3K'] as const;
+
+/** A material's thermal properties, the ones it states. */
+function materialProperties(material: MaterialRow): LayerMaterialProperties {
+  return Object.fromEntries(MATERIAL_PROPERTY_KEYS.flatMap((key) =>
+    typeof material[key] === 'number' ? [[key, material[key]]] : [])) as LayerMaterialProperties;
+}
+
+/** `row` with exactly its material's properties: a library material's replace the ones it had. */
+function withProperties<T extends LayerMaterialProperties>(row: T, material: MaterialRow | undefined): T {
+  if (!material) return row;
+  const out = { ...row };
+  for (const key of MATERIAL_PROPERTY_KEYS) delete out[key];
+  return { ...out, ...materialProperties(material) };
+}
+
+/**
+ * The layers with each layer's and bridge's material properties from the library, as the build-up
+ * stores them. A material the library lacks keeps the properties the layer already states.
+ */
+export function withLayerMaterialProperties(
+  layers: AssemblyLayer[],
+  materialsById: Map<string, MaterialRow>,
+): AssemblyLayer[] {
+  return layers.map((layer) => {
+    if (layer.kind !== 'solid') return layer;
+    const solid = withProperties(layer, materialsById.get(layer.materialId));
+    return layer.repeatingBridges?.length
+      ? { ...solid, repeatingBridges: layer.repeatingBridges.map((b) => withProperties(b, materialsById.get(b.bridgeMaterialId))) }
+      : solid;
+  });
+}
+
+/** `row` with its material's properties when it states none. */
+function filled<T extends LayerMaterialProperties>(row: T, material: MaterialRow | undefined): T {
+  return row.lambda_W_mK === undefined ? withProperties(row, material) : row;
+}
+
+/** A stored build-up (`vulcan_assembly_v1` or one set aside) with the material properties its layers lack. */
+function filledEnvelope(envelope: unknown, materialsById: Map<string, MaterialRow>): unknown {
+  const layers = (envelope as { assemblySnapshot?: { layers?: unknown } } | null)?.assemblySnapshot?.layers;
+  if (!Array.isArray(layers)) return envelope;
+  const next = (layers as AssemblyLayer[]).map((layer) => {
+    if (layer?.kind !== 'solid') return layer;
+    const solid = filled(layer, materialsById.get(layer.materialId));
+    return layer.repeatingBridges?.length
+      ? { ...solid, repeatingBridges: layer.repeatingBridges.map((b) => filled(b, materialsById.get(b.bridgeMaterialId))) }
+      : solid;
+  });
+  if (JSON.stringify(next) === JSON.stringify(layers)) return envelope;
+  const e = envelope as { assemblySnapshot: Record<string, unknown> };
+  return { ...e, assemblySnapshot: { ...e.assemblySnapshot, layers: next } };
+}
+
+/**
+ * Saved models from before the build-up stored its materials' properties: each layer and bridge
+ * that states none takes them from the workspace library, so the model carries what its U-value is
+ * worked out from. A material the library lacks stays without; the element keeps its stored U-value
+ * and resistance. Returns the elements changed, by id, and one notice line for each.
+ */
+export function fillLayerMaterialProperties<E extends { id: string; name?: string; extra_json?: unknown }>(
+  elements: readonly E[],
+  materialsById: Map<string, MaterialRow>,
+): { changed: Record<string, E>; lines: string[] } {
+  const changed: Record<string, E> = {};
+  const lines: string[] = [];
+  for (const element of elements) {
+    const extra = element.extra_json;
+    if (!extra || typeof extra !== 'object' || Array.isArray(extra)) continue;
+    const record = extra as Record<string, unknown>;
+    let next = record;
+    for (const key of ['vulcan_assembly_v1', ASSEMBLY_SET_ASIDE_KEY]) {
+      if (record[key] === undefined) continue;
+      const envelope = filledEnvelope(record[key], materialsById);
+      if (envelope !== record[key]) next = { ...next, [key]: envelope };
+    }
+    if (next === record) continue;
+    changed[element.id] = { ...element, extra_json: next };
+    lines.push(openNoticeLine({ what: `${element.name ?? element.id} build-up`, after: "filled in with the library's material values", why: 'an earlier version saved the build-up without them' }));
+  }
+  return { changed, lines };
 }
 
 export function round6(n: number): number {

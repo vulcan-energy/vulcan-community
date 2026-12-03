@@ -6,9 +6,9 @@ origin notice described in `ATTRIBUTION.md`.
 
 Agents working in this tree must also obey the following rules:
 
-- Treat `licence-manifest.json` as the machine-readable path policy. Do not
-  assign a licence to an unlisted path by guessing; unknown paths are excluded.
-- Do not change a file's licence from its approved path-manifest entry.
+- Treat `PATH_RIGHTS.md` and each file's SPDX header as the path policy. A file
+  with no header and no named exception in `scripts/validate-licensing.mjs` is excluded.
+- Do not change a file's licence from its approved SPDX header or `PATH_RIGHTS.md` entry.
 - Do not move code between Apache-2.0, AGPL-3.0-only, CC BY 4.0 or
   upstream-licensed paths without explicit owner approval and provenance evidence.
 - Never add Vulcan copyright or licence headers to `hem_engine_upstream/`,
@@ -21,7 +21,7 @@ Agents working in this tree must also obey the following rules:
   exact release revision and artifact provenance.
 - Preserve third-party authorship, licence notices and public commit attribution.
   Never recreate an external contribution under an employee or agent identity.
-- Treat unlisted or `pending` paths as excluded from public export.
+- Do not add third-party material without its licence text and a `PATH_RIGHTS.md` entry.
 - Run `node scripts/validate-licensing.mjs` after changing source paths,
   provenance, licence notices or dependency records.
 - Require a human owner to approve changes to licensing, attribution, trademarks,

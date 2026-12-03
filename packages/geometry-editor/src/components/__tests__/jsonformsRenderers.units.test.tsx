@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fabricPresetRowRequest } from '../../lib/fieldSource';
 import coreSchema from '../../../../../data/schemas/core-input.schema.json';
 import fhsSchema from '../../../../../data/schemas/input_fhs.schema.json';
 import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-host/src/editorServicePorts';
@@ -14,6 +15,7 @@ import { type SchemaNode } from '../../lib/schemaTypes';
 import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
 import { unwrapNullableSchema } from '../../lib/schemaShape';
 import { EnumControl, NumberControl, TextControl, WindowPartListControl } from '../jsonformsRenderers';
+import type { UnsupportedChoice } from '../../lib/unsupportedChoices';
 
 afterEach(cleanup);
 
@@ -874,19 +876,22 @@ describe('where a value comes from (one source treatment)', () => {
     expect(screen.getByRole('button', { name: 'default' })).toBeInTheDocument();
   });
 
-  it('a fabric preset value reads as "default · Fabric <name>", links to the element\'s Fabric row, and "Use default" clears back to it', () => {
-    const config = { elementType: 'BuildingElementOpaque', opaqueFabricVariant: 'wall' as const, fabricPresetSource: { name: 'Part L 2021', values: { u_value: 0.26 } }, fabricRowField: 'FabricRow_wall' };
+  it('a preset value reads as "from <preset>", links to the preset row in the Fabric tab, and "Use <preset>" clears back to it', () => {
+    const config = { elementType: 'BuildingElementOpaque', opaqueFabricVariant: 'wall' as const,
+      fabricPresetSource: { name: 'AD L 2026 limiting values', values: { u_value: 0.26 }, row: 'wall' as const, id: null }, fabricRowField: 'FabricRow_wall' };
     const opened = vi.fn();
     window.addEventListener('open-global-settings', opened);
     const { unmount } = renderControl(NumberControl, { data: null, path: 'u_value', label: 'U-value', config });
     expect(screen.getByRole('textbox')).toHaveAttribute('placeholder', '0.26');
-    fireEvent.click(screen.getByRole('button', { name: 'default · Fabric Part L 2021' }));
+    expect(screen.queryByText(/default · Fabric/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'from AD L 2026 limiting values' }));
     expect((opened.mock.calls[0]![0] as CustomEvent).detail).toEqual({ field: 'FabricRow_wall' });
+    expect(fabricPresetRowRequest(true)).toEqual({ row: 'wall', id: null });
     window.removeEventListener('open-global-settings', opened);
     unmount();
     const handleChange = vi.fn();
     renderControl(NumberControl, { data: 0.3, path: 'u_value', label: 'U-value', config, handleChange });
-    fireEvent.click(screen.getByRole('button', { name: /U-value: use default, 0.26/ }));
+    fireEvent.click(screen.getByRole('button', { name: /U-value: use AD L 2026 limiting values, 0.26/ }));
     expect(handleChange).toHaveBeenLastCalledWith('u_value', undefined);
   });
 
@@ -958,7 +963,40 @@ describe('where a value comes from (one source treatment)', () => {
   });
 
   it('a value from the applied assembly says so', () => {
-    const { container } = renderControl(NumberControl, { data: 0.18, path: 'u_value', config: { assemblySourceValues: { u_value: 0.18 } } });
+    const { container } = renderControl(NumberControl, { data: 0.5, path: 'thermal_resist_insul', config: { assemblySourceValues: { thermal_resist_insul: 0.5 } } });
     expect(sourceOf(container)).toHaveTextContent('from the layers');
+  });
+
+  it('a U-value the layers derive: blank follows them, with their value as the placeholder; a typed one clears back to them', () => {
+    const { container } = renderControl(NumberControl, { data: null, path: 'u_value', config: { assemblySourceValues: { u_value: 0.18 } } });
+    expect(sourceOf(container)).toHaveTextContent('from the layers');
+    expect(screen.getByRole('textbox')).toHaveAttribute('placeholder', '0.18');
+    cleanup();
+    const handleChange = vi.fn();
+    const typed = renderControl(NumberControl, { data: 0.18, path: 'u_value', handleChange, config: { assemblySourceValues: { u_value: 0.18 } } });
+    fireEvent.click(within(typed.container).getByRole('button', { name: /use the layers/i }));
+    expect(handleChange).toHaveBeenCalledWith('u_value', undefined);
+  });
+});
+
+// An air-to-air heat pump on an existing building (`unsupported.rs`): its sink reads the plant the field is on.
+describe('a refused choice on a System row with several plants', () => {
+  const AIR_TO_AIR: UnsupportedChoice = { on: 'HeatSourceWet', field: 'sink_type', value: 'Air', when: { field: 'source_type', values: ['OutsideAir'] },
+    code: 'E_EPC_UNSUPPORTED_SYSTEM', reason: 'No air-to-air heat pump.', method_note: 'epc-unsupported-heating' };
+  const row = { HeatSourceWet: { hp: { type: 'HeatPump', source_type: 'OutsideAir', sink_type: 'Water' }, ground: { type: 'HeatPump', source_type: 'Ground', sink_type: 'Water' } } };
+  const sinkOptions = (plant: string) => {
+    const { container } = renderControl(EnumControl, {
+      data: 'Water', path: `HeatSourceWet.${plant}.sink_type`, label: 'Sink type', schema: { type: 'string', enum: ['Air', 'Water'] },
+      config: { elementType: 'System', systemSamplePathSegments: ['HeatSourceWet', plant, 'sink_type'],
+        unsupported: { on: ['System', 'HeatSourceWet'], choices: [AIR_TO_AIR], object: row, systemRow: true } },
+    });
+    const air = container.querySelector('option[value="Air"]');
+    cleanup();
+    return { disabled: (air as HTMLOptionElement | null)?.disabled, title: air?.getAttribute('title') };
+  };
+
+  it('disables the sink on the plant the choice holds for, and on no other', () => {
+    expect(sinkOptions('hp')).toEqual({ disabled: true, title: 'No air-to-air heat pump.' });
+    expect(sinkOptions('ground').disabled).toBe(false);
   });
 });

@@ -56,3 +56,23 @@ export function buildOutwardRoomWallSegments(
   }
   return segments;
 }
+
+/** A closed ring without repeated or closing duplicate vertices, or [] when fewer than three remain. */
+export function sanitizeClosedPolygonRing(points: Array<[number, number]>): Array<[number, number]> {
+  if (points.length < 3) return [];
+  const deduped: Array<[number, number]> = [];
+  for (const point of points) {
+    const prev = deduped[deduped.length - 1];
+    if (!prev || prev[0] !== point[0] || prev[1] !== point[1]) {
+      deduped.push(point);
+    }
+  }
+  if (deduped.length >= 2) {
+    const first = deduped[0];
+    const last = deduped[deduped.length - 1];
+    if (first[0] === last[0] && first[1] === last[1]) {
+      deduped.pop();
+    }
+  }
+  return deduped.length >= 3 ? deduped : [];
+}

@@ -6,7 +6,7 @@ import type {
   GeometrySchemaPort,
 } from '../../../geometry-editor-host/src/schemaPort';
 import type { Element, WindowShading } from '../geometry/types';
-import { roundFloatNoise } from '../geometry/constants';
+import { roundFloatNoise, roundToTwoDecimals } from '../geometry/constants';
 import { unwrapNullableSchema } from './schemaShape';
 import { dereferenceSchemaNodeInRoot } from './subschemaCache';
 
@@ -26,6 +26,18 @@ export type WindowOpenings =
       reason: 'incomplete_parts' | 'conflicting_heights' | 'unsupported_list';
       partIssues: string[];
     };
+
+/**
+ * A window's max open area from its size, the one rule for every window: width × free-area height
+ * (no more than the height), with the width to 2 decimals as the save writes it, rounded down to
+ * 3 decimals. So it is never more than the window (width × height) the conversion is given, which
+ * HEM refuses ("The open area is greater than the window area").
+ */
+export function openAreaOf(width: number, height: number, freeAreaHeight = height): number {
+  if (![width, height, freeAreaHeight].every(Number.isFinite) || width <= 0 || freeAreaHeight <= 0) return 0;
+  const open = height > 0 ? Math.min(freeAreaHeight, height) : freeAreaHeight;
+  return Math.floor(roundToTwoDecimals(width) * open * 1000 + 1e-6) / 1000;
+}
 
 export type WindowOpeningSource = Readonly<Record<string, unknown>>;
 export type WindowOpeningPatch = Partial<Record<WindowOpeningField, number | ''>> & {
@@ -221,13 +233,12 @@ export const WINDOW_SHADING_TYPE_LABELS: Readonly<Record<WindowShading['shading_
 /**
  * Window Shading `Type` values the target's window `shading` accepts, in CSV spelling (the CSV
  * writes the schema's `obstacle` as `object`), or `null` with no schema. A schema that lists one
- * shape per type (`items.anyOf`) gives the union. An existing building takes no reveal: the
- * conversion reads categories, not drawn reveals.
+ * shape per type (`items.anyOf`) gives the union. An existing building keeps its reveals: the
+ * conversion leaves them out with a run notice.
  */
 export function allowedWindowShadingTypes(
   schemaPort: GeometrySchemaPort,
   mode: GeometrySchemaMode,
-  existingBuilding = false,
 ): readonly WindowShading['shading_type'][] | null {
   if (schemaPort.availability !== 'available') return null;
   const subschema = schemaPort.getElementSubschema(mode, 'BuildingElementTransparent');
@@ -246,7 +257,6 @@ export function allowedWindowShadingTypes(
     else if (type.const !== undefined) values.add(type.const);
   }
   if (values.size === 0) return null;
-  if (existingBuilding) values.delete('reveal');
   return [...values].map((value) => (value === 'obstacle' ? 'object' : value) as WindowShading['shading_type']);
 }
 
@@ -446,14 +456,11 @@ export type WindowTargetInput = 'opening_type' | CloseShadingKind;
 
 /**
  * The window inputs the target takes, in form order: the window form and multi-select both offer
- * exactly these, so a new per-window input is added here once. Under construction bands, the
- * opening type; on an existing building, each close-shading category.
+ * exactly these, so a new per-window input is added here once. Under construction bands (an
+ * existing building on HEM:EPC), the opening type and each close-shading category.
  */
-export function windowTargetInputs(constructionBands: boolean, existingBuilding: boolean): readonly WindowTargetInput[] {
-  return [
-    ...(constructionBands ? ['opening_type' as const] : []),
-    ...(existingBuilding ? CLOSE_SHADING_KINDS.map(({ kind }) => kind) : []),
-  ];
+export function windowTargetInputs(constructionBands: boolean): readonly WindowTargetInput[] {
+  return constructionBands ? ['opening_type', ...CLOSE_SHADING_KINDS.map(({ kind }) => kind)] : [];
 }
 
 /** Overhangs smaller than this are small canopies or verandas, larger ones large canopies. */
@@ -507,17 +514,8 @@ export function closeShadingKindOf(drawnType: string | undefined): CloseShadingK
   return CLOSE_SHADING_KINDS.find((item) => item.drawn === (drawnType || 'object'))?.kind;
 }
 
-/** True on an existing-building model: only the EPC conversion reads this row. */
-export function isExistingBuilding(state: Readonly<{
-  complianceSettings: object;
-  hostDocumentMetadata: Readonly<Record<string, string>>;
-}>): boolean {
-  return (state.complianceSettings as { IsExistingBuilding?: boolean }).IsExistingBuilding === true
-    || state.hostDocumentMetadata.IsExistingBuilding?.trim().toUpperCase() === 'TRUE';
-}
-
-/** A window's security risk in plain words, on the window panel and in multi-select. */
+/** A window's security risk, on the window panel and in multi-select; each answer's tooltip says what it means. */
 export const SECURITY_RISK_OPTIONS = [
-  { value: 'true', label: 'Yes · cannot be left open at night' },
-  { value: 'false', label: 'No · can be left open at night' },
+  { value: 'true', label: 'Yes', title: 'Cannot be left open at night' },
+  { value: 'false', label: 'No', title: 'Can be left open at night' },
 ];

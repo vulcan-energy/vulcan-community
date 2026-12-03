@@ -17,6 +17,8 @@ import { validateElementCore } from '../../../packages/geometry-editor/src/geome
 import { validateSpaceLabels } from '../../../packages/geometry-editor/src/geometry/validation/validateSpaceLabels';
 import { validateZone } from '../../../packages/geometry-editor/src/geometry/validation/validateZone';
 import type { MissingElement, ValidationIssue } from '../../../packages/geometry-editor/src/geometry/validation/types';
+import { communitySchemaText } from '../../geometry-editor/src/communitySchemaAssets';
+import { epcSchemaText, savedCsvRulesForProfile, type CliModelProfile } from './convert';
 import { collectGlobalSettingsWarnings } from '../../../packages/geometry-editor/src/lib/globalSettingsValidation';
 import { editorFloorsAndElementsForParsedCsv } from '../../../packages/geometry-editor/src/lib/floorDerivation';
 
@@ -33,7 +35,7 @@ interface ValidationRow {
   message: string;
 }
 
-export type CheckResult = ReturnType<typeof checkGeometryCsv>;
+type CheckResult = ReturnType<typeof checkGeometryCsv>;
 
 function elementsById(elements: readonly Element[]): Record<string, Element> {
   return Object.fromEntries(elements.map((element) => [element.id, element])) as Record<string, Element>;
@@ -106,7 +108,8 @@ function printMissingElements(rows: readonly MissingElement[]): void {
   }
 }
 
-export function checkGeometryCsv(csvArg: string) {
+/** `profile` is the target the check reads its schema from (convert's --profile); default: the CSV's own. */
+export function checkGeometryCsv(csvArg: string, profile?: CliModelProfile) {
   const csvPath = resolve(csvArg);
   const csv = readFileSync(csvPath, 'utf8');
   const parsed = parseCsvToGeometry(csv);
@@ -114,8 +117,9 @@ export function checkGeometryCsv(csvArg: string) {
   const { floors, elements } = editorFloorsAndElementsForParsedCsv(parsed);
   const allElements = elements.filter((element) => !element.isPlaceholder);
   const byId = elementsById(elements);
-  const complianceValidationEnabled =
-    csvModelProfile(parsed.metadata.targetBundleId, parsed.metadata.complianceSettings.complianceValidationCell) === 'fhs';
+  const targetProfile: CliModelProfile = profile
+    ?? csvModelProfile(parsed.metadata.targetBundleId, parsed.metadata.complianceSettings.complianceValidationCell);
+  const complianceValidationEnabled = targetProfile === 'fhs';
 
   const partFData = complianceValidationEnabled
     ? selectPartFData({
@@ -159,6 +163,10 @@ export function checkGeometryCsv(csvArg: string) {
       elementsById: byId,
       complianceValidationEnabled,
       primaryFhsZoneId,
+      // Each CLI profile takes a zone's simplified total (HEM:FHS 1.0.0a7, Core, HEM:EPC); an existing building reads
+      // its age band instead.
+      simplifiedThermalBridgingOffered: true,
+      constructionBands: savedCsvRulesForProfile(targetProfile)(parsed.metadata.complianceSettings).constructionBands,
     });
     const base = {
       subject: 'zone' as const,
@@ -182,6 +190,8 @@ export function checkGeometryCsv(csvArg: string) {
     elements,
     floors,
     complianceSettings: parsed.metadata.complianceSettings,
+    // The target's schema, as the app passes it: HEM:EPC reads no storeys_in_building, so none is checked.
+    targetRoot: JSON.parse(targetProfile === 'epc' ? epcSchemaText : communitySchemaText(targetProfile)),
   })) {
     rows.push({
       severity: 'warning',

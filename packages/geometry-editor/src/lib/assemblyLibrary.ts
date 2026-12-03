@@ -21,7 +21,7 @@ export interface BundledAssemblyLibrary {
   sourceUrl?: string;
 }
 
-/** Workspace path: not under `batch_parameters` (excluded from scenario editor). Bundled via `sample_project/input/assembly_library/`. */
+/** Workspace path: not under `batch_parameters` (excluded from scenario editor). Bundled with the sample project's `input/assembly_library/` folder. */
 export const ASSEMBLY_LIBRARY_DIR = 'input/assembly_library';
 
 const MATERIALS_JSON = `${ASSEMBLY_LIBRARY_DIR}/materials.json`;

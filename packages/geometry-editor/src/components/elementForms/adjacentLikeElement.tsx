@@ -87,7 +87,7 @@
 // heightInput, areaInput, parentElement/setParentElement, pitch/setPitch —
 // captured into this module's own returned state during useFormState.
 // orientation360/setOrientation360/applyOrientationToGeometry/
-// applyParentPitchOrientationForDisplay/baseHeightInput are NOT captured:
+// baseHeightInput are NOT captured:
 // grep-verified the adjacent-like renderPanel case never rendered an
 // Orientation field, a ParentElementDropdown, or wallShared.baseHeightInput
 // — it uses its own exclusive `_base_height`-backed
@@ -137,6 +137,8 @@
 //    reach a new party wall.
 // Preserved verbatim in reset() below; not fixed speculatively.
 
+import { readFiniteNumber } from '../../lib/jsonTypes';
+import { storeyBaseWithout } from '../../lib/zoneDerivation';
 import { resolveFieldLabelContent } from '../../lib/schemaDescriptionOverrides';
 import { areaRepeatsSize } from '../../lib/profileLineFace';
 import {
@@ -144,7 +146,6 @@ import {
   formatConditionalDecimals,
   readExtraJsonRecord,
   useDecimalInput,
-  readFiniteNumber,
   formatToTwoDecimals,
   type NumericDraftInputBinding,
 } from './formPrimitives';
@@ -153,13 +154,18 @@ import { deriveWallProperties } from '../../stores/geometryStore';
 import { getElementGrossArea, isAdjacentLikeElement } from '../../lib/elementArea';
 import { isAdjacentConditionedInternalFloorDoubled } from '../../lib/polygonSync';
 import { isVulcanUiPartyFloorElement, getPartyWallFabricFields, getPartyWallCavityFields, readPartyWallFabricValue, partyWallFabricPatch, PARTY_WALL_LINING_CAVITY_TYPES, PARTY_WALL_LINING_OPTIONS, type PartyWallFabricField } from '../../lib/assemblyMaterialFabric';
-import { DerivedSource, Readout, SourceNote } from '../FieldSource';
+import { DerivedSource, FieldLabelRow, PresetSourceTag, Readout, SourceNote } from '../FieldSource';
+import { elementAssemblyFabric } from '../../lib/assemblyFabric';
 import { isOverridden } from '../../lib/fieldSource';
 import { StandardDropdown } from '../StandardDropdown';
 import { StandardInput } from '../StandardInput';
 import type { Element } from '../../geometry/types';
 import { renderWallPitchField } from './wallPitchField';
 import { useTargetRules } from '../../hooks/useTargetRules';
+import { useFabricPresetRulesVersion } from '../../hooks/useFabricPresetRulesVersion';
+import { useGeometryStore } from '../../stores/geometryStore';
+import { fabricPresetForTarget } from '../../lib/fabricPreset';
+import { fabricPresetSourceFor, type FabricPresetSource } from '../../lib/fieldDefault';
 import { adjacentUnconditionedZone, ZONE_UNCONDITIONED } from '../../lib/unconditionedZones';
 import { UnheatedSpaceFrom } from '../UnconditionedZoneFields';
 import type {
@@ -177,6 +183,10 @@ export interface AdjacentLikeElementFormState {
   partyWallWholeUInput: NumericDraftInputBinding;
   partyWallHalfUInput: NumericDraftInputBinding;
   partyWallFabricFields: readonly PartyWallFabricField[];
+  /** The fabric preset's values a blank party wall takes (its whole-wall U-value), with the preset's name. */
+  partyWallPresetSource: FabricPresetSource | undefined;
+  /** Writes one party wall fabric value; blank takes it out, so the wall follows its preset. */
+  commitPartyWallFabric: (field: PartyWallFabricField['key']) => (value: number | '') => void;
   partyWallCavityFields: ReturnType<typeof getPartyWallCavityFields>;
   /** Existing-building fabric: a blank party wall cavity comes from the age band. */
   constructionBands: boolean;
@@ -273,7 +283,13 @@ function useFormState(ctx: ElementFormStateCtx): AdjacentLikeElementFormState {
   const partyWallWholeUInput = useDecimalInput('', commitPartyWallFabric('u_value_whole_wall'), { commitOnChange: true, formatOnBlur: 'preserve' });
   const partyWallConstructionRInput = useDecimalInput('', commitPartyWallFabric('thermal_resistance_construction'), { commitOnChange: true, formatOnBlur: 'preserve' });
 
-  const { constructionBands } = useTargetRules();
+  const rules = useTargetRules();
+  const { constructionBands } = rules;
+  const storedFabricPreset = useGeometryStore((state) => state.fabricPreset);
+  // The converter's rules arrive with the WASM: read the preset's values again then.
+  useFabricPresetRulesVersion();
+  const partyWall = ctx.elementType === 'BuildingElementPartyWall' && ctx.selection ? ctx.getElementById(ctx.selection.id) : undefined;
+  const partyWallPresetSource = partyWall ? fabricPresetSourceFor(partyWall, fabricPresetForTarget(storedFabricPreset, rules)) : undefined;
   const selected = ctx.elementType === 'BuildingElementAdjacentUnconditionedSpace_Simple' && ctx.selection ? ctx.getElementById(ctx.selection.id) : undefined;
 
   return {
@@ -281,6 +297,8 @@ function useFormState(ctx: ElementFormStateCtx): AdjacentLikeElementFormState {
     partyWallWholeUInput,
     partyWallHalfUInput,
     partyWallFabricFields,
+    partyWallPresetSource,
+    commitPartyWallFabric,
     partyWallCavityFields: getPartyWallCavityFields(schemaPort, useFhs ? 'fhs' : 'core'),
     constructionBands,
     partyWallConstructionRInput,
@@ -373,13 +391,17 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
       comparisonFieldIndicators,
       selectedElement,
       selectedShape,
-      derivedBaseHeight,
+      derivedBaseHeight: floorBaseOfPanel,
       derivedPolygonArea,
       liveWidthValue,
       liveHeightValue,
       liveRectArea,
       renderLinearDimensionsFields,
     } = ctx;
+    // A wall's own base never sets the floor base it is offered back.
+    const derivedBaseHeight = selectedElement
+      ? storeyBaseWithout(selectedElement, ctx.getFloors(), Object.values(ctx.elementsById))
+      : floorBaseOfPanel;
 
     // ElementCreator's getCurrentElementExtraJson has two OTHER call sites
     // outside the adjacent-like case, so it stays orchestrator-owned; this
@@ -421,8 +443,8 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
             derived={derivedBaseHeight > 0 ? derivedBaseHeight : null}
             current={state.adjacentViewerBaseHeightInput.value}
             tolerance={0.01}
-            info={<SourceNote>from the floors below</SourceNote>}
-            useLabel="Use the floors below"
+            info={<SourceNote>from the floor</SourceNote>}
+            useLabel="Use the floor"
             unit="m"
             fieldLabel="Base height"
             onUse={(value) => {
@@ -510,22 +532,10 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
         )}
         {elementType === 'BuildingElementPartyWall' && (
           <>
-            {ctx.thermalValues}
-            {/* Its U-value inputs belong to the U-value method; an existing building's party wall
-                takes none (the converter fixes its resistance). */}
-            {!state.constructionBands && ctx.thermalMethod !== 'calculation' && state.partyWallFabricFields.map((field) => (
-              <div key={field.key} style={{ display: 'contents' }}>
-                <div className="element-label" style={{ fontWeight: 500, marginBottom: '0.25rem' }}>{field.label}</div>
-                <div className="element-input" ref={registerBaseFieldRef(field.key)}>
-                  <StandardInput
-                    {...decimalInputProps(field.key === 'u_value' ? state.partyWallHalfUInput : field.key === 'u_value_whole_wall' ? state.partyWallWholeUInput : state.partyWallConstructionRInput)}
-                    aria-label={field.label} unit={field.unit} step="0.01" min={field.min} variant="ghost" size="md"
-                  />
-                </div>
-              </div>
-            ))}
-            {renderFieldLabel('Party Wall Cavity Type:', elementType, 'party_wall_cavity_type')}
-            <div className="element-input">
+            {/* The cavity type first: its U-value and resistance follow from it. */}
+            {renderFieldLabel('Party Wall Cavity Type:', elementType, 'party_wall_cavity_type',
+              state.constructionBands && !partyWallCavityType ? <SourceNote>from the age band</SourceNote> : undefined)}
+            <div className="element-input" ref={registerBaseFieldRefs('party_wall_cavity_type')}>
               <StandardDropdown
                 value={partyWallCavityType}
                 onChange={(value) => {
@@ -545,19 +555,20 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
                 }}
                 // An existing building's blank cavity comes from the age band: a choice, not a gap.
                 options={state.constructionBands
-                  ? [{ value: '', label: 'From the age band' }, ...state.partyWallCavityFields.options]
+                  ? [{ value: '', label: '—' }, ...state.partyWallCavityFields.options]
                   : state.partyWallCavityFields.options}
                 disabled={state.partyWallCavityFields.options.length === 0}
                 error={partyWallCavityType && !state.partyWallCavityFields.options.some(option => option.value === partyWallCavityType) ? 'Choose a cavity type supported by this model.' : undefined}
-                placeholder="Select cavity type..."
+                placeholder="Choose"
                 variant="ghost"
                 size="md"
               />
             </div>
             {showPartyWallLining && (
               <>
-                {renderFieldLabel('Party Wall Lining Type:', elementType, 'party_wall_lining_type')}
-                <div className="element-input">
+                {renderFieldLabel('Party Wall Lining Type:', elementType, 'party_wall_lining_type',
+                  state.constructionBands && !partyWallLiningType ? <SourceNote>default</SourceNote> : undefined)}
+                <div className="element-input" ref={registerBaseFieldRefs('party_wall_lining_type')}>
                   <StandardDropdown
                     value={partyWallLiningType}
                     onChange={(value) => {
@@ -571,7 +582,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
                       } as Partial<Element>);
                     }}
                     options={[
-                      { value: '', label: state.constructionBands ? 'Wet plaster (default)' : 'Not stated' },
+                      { value: '', label: state.constructionBands ? 'Wet plaster' : 'Not stated' },
                       ...PARTY_WALL_LINING_OPTIONS,
                     ]}
                     variant="ghost"
@@ -583,7 +594,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
             {showPartyWallCavityResistance && (
               <>
                 {renderFieldLabel('Cavity Resistance (m²K/W):', elementType, 'thermal_resistance_cavity')}
-                <div className="element-input">
+                <div className="element-input" ref={registerBaseFieldRefs('thermal_resistance_cavity')}>
                   <StandardInput
                     {...decimalInputProps(state.partyWallCavityResistanceInput)}
                     unit={fieldUnit('thermal_resistance_cavity')}
@@ -595,6 +606,49 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
                 </div>
               </>
             )}
+            {ctx.thermalValues}
+            {/* Its U-value inputs belong to the U-value method only: under Layers the layers give them
+                (UI conventions §4); an existing building's party wall takes none (the converter fixes
+                its resistance). */}
+            {!state.constructionBands && ctx.thermalMethod !== 'calculation'
+              && state.partyWallFabricFields.map((field) => {
+              // A blank whole-wall U-value takes the fabric preset's: shown, never written (UI conventions §2).
+              const preset = state.partyWallPresetSource;
+              const presetValue = preset?.values[field.key];
+              return (
+              <div key={field.key} style={{ display: 'contents' }}>
+                <div className="element-label" style={{ fontWeight: 500, marginBottom: '0.25rem' }}>
+                  <FieldLabelRow label={field.label} labelExtra={preset && typeof presetValue === 'number' ? (() => {
+                    const input = field.key === 'u_value' ? state.partyWallHalfUInput : field.key === 'u_value_whole_wall' ? state.partyWallWholeUInput : state.partyWallConstructionRInput;
+                    // Its own value overrides the preset's: the chip takes it out, and the wall follows the preset again.
+                    return <PresetSourceTag preset={preset} value={presetValue} own={input.value} unit={field.unit} fieldLabel={field.label}
+                      onUse={() => { input.setValue(''); state.commitPartyWallFabric(field.key)(''); }} />;
+                  })() : undefined} />
+                </div>
+                <div className="element-input" ref={registerBaseFieldRef(field.key)}>
+                  <StandardInput
+                    {...decimalInputProps(field.key === 'u_value' ? state.partyWallHalfUInput : field.key === 'u_value_whole_wall' ? state.partyWallWholeUInput : state.partyWallConstructionRInput)}
+                    {...(presetValue !== undefined ? { placeholder: String(presetValue) } : {})}
+                    aria-label={field.label} unit={field.unit} step="0.01" min={field.min} variant="ghost" size="md"
+                  />
+                </div>
+              </div>
+              );
+            })}
+            {/* Under Layers the run takes the layers' resistance (half the construction): read-only. */}
+            {!state.constructionBands && ctx.thermalMethod === 'calculation' && (() => {
+              const element = ctx.selection?.type === 'element' ? ctx.getElementById(ctx.selection.id) : undefined;
+              const r = element ? elementAssemblyFabric(element)?.fabric?.thermal_resistance_construction : undefined;
+              const field = state.partyWallFabricFields.find((candidate) => candidate.key === 'thermal_resistance_construction');
+              return field && typeof r === 'number' ? (
+                <div style={{ display: 'contents' }} data-field-key="thermal_resistance_construction">
+                  <div className="element-label" style={{ fontWeight: 500, marginBottom: '0.25rem' }}>
+                    <FieldLabelRow label={field.label} labelExtra={<SourceNote>from the layers</SourceNote>} />
+                  </div>
+                  <div className="element-input"><Readout value={r} unit={field.unit} label={typeof field.label === 'string' ? field.label : 'Construction resistance'} /></div>
+                </div>
+              ) : null;
+            })()}
           </>
         )}
         {elementType === 'BuildingElementAdjacentUnconditionedSpace_Simple' && selectedElement && selection?.type === 'element' && (

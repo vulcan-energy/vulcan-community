@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import type { Element } from '../../geometry/types';
 import { sharedRoofPlanes } from '../hemieFabric';
 import { offeredMethods, statedMethod, switchMethod, TANK_METHOD_GROUPS } from '../inputMethods';
-import { bandOnlyFields, inferThermalMethod, thermalMethodElementType, thermalMethods, thermalMethodSwitchPatch } from '../thermalMethod';
+import { bandOnlyFields, hemieWallFieldPlacement, hemieWallMoreLabels, inferThermalMethod, thermalMethodElementType, thermalMethods, thermalMethodSwitchPatch } from '../thermalMethod';
 
 const line = [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }];
 const el = (fields: Record<string, unknown>) => ({ id: 'e', name: 'E', zoneId: 'z', coordinates: line, ...fields }) as unknown as Element;
@@ -15,10 +15,10 @@ const assembly = { vulcan_assembly_v1: { schemaVersion: 1, assemblyId: 'a', appl
 it('offers the methods each target takes', () => {
   expect(thermalMethods('BuildingElementOpaque', true).map((m) => m.label)).toEqual(['Age band', 'Layers', 'U-value']);
   expect(thermalMethods('BuildingElementAdjacentUnconditionedSpace_Simple', true).map((m) => m.label)).toEqual(['Age band', 'Layers', 'U-value']);
-  // A ground floor's calculation is its ground calculation, not layers.
-  expect(thermalMethods('BuildingElementGround', true).map((m) => m.label)).toEqual(['Age band', 'Calculation', 'U-value']);
+  // A ground floor's Layers method is labelled as on every other element.
+  expect(thermalMethods('BuildingElementGround', true).map((m) => m.label)).toEqual(['Age band', 'Layers', 'U-value']);
   expect(thermalMethods('BuildingElementOpaque', false).map((m) => m.label)).toEqual(['U-value', 'Layers']);
-  expect(thermalMethods('BuildingElementGround', false).map((m) => m.label)).toEqual(['U-value', 'Calculation']);
+  expect(thermalMethods('BuildingElementGround', false).map((m) => m.label)).toEqual(['U-value', 'Layers']);
   expect(thermalMethods('BuildingElementTransparent', true).map((m) => m.label)).toEqual(['Glazing description', 'U and g']);
   expect(thermalMethods('BuildingElementTransparent', false)).toEqual([]);
   // An existing building's party wall takes only its cavity and lining: no U-value or layers, so no choice.
@@ -36,8 +36,16 @@ it('opens on the method the stored values state; a U-value wins over a band', ()
   expect(inferThermalMethod(wall({ ...assembly, u_value: 0.2 }), true)).toBe('calculation');
   expect(inferThermalMethod(wall({}), false)).toBe('u_value');
   const ground = (extra: Record<string, unknown>) => el({ type: 'BuildingElementGround', extra_json: extra });
-  expect(inferThermalMethod(ground({ u_value: 0.2 }), false)).toBe('calculation');
-  expect(inferThermalMethod(ground({ u_value: 0.2, _ground_u_value_manual: true }), false)).toBe('u_value');
+  // The converter takes a stated U-value over the calculation: it is the calculation's only while it matches.
+  expect(inferThermalMethod(ground({}), false)).toBe('calculation');
+  expect(inferThermalMethod(ground({ u_value: 0.2 }), false)).toBe('u_value');
+  expect(inferThermalMethod(ground({ u_value: 0.2 }), false, 0.2001)).toBe('calculation');
+  expect(inferThermalMethod(ground({ u_value: 2 }), false, 0.2001)).toBe('u_value');
+  expect(inferThermalMethod(ground({ u_value: 0.2, _ground_u_value_manual: true }), false, 0.2)).toBe('u_value');
+  expect(inferThermalMethod(ground({ ...assembly, u_value: 2, _ground_u_value_manual: true }), false, 0.2)).toBe('u_value');
+  expect(inferThermalMethod(ground(assembly), false, 0.2)).toBe('calculation');
+  // A U-value typed over layers set aside is what the run takes.
+  expect(inferThermalMethod(wall({ u_value: 0.2, _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 }), false)).toBe('u_value');
   expect(inferThermalMethod(ground({ u_value: 0.2 }), true, 0.2001)).toBe('calculation');
   expect(inferThermalMethod(ground({ u_value: 0.5 }), true, 0.2)).toBe('u_value');
   expect(inferThermalMethod(ground({}), true)).toBe('band');
@@ -52,9 +60,18 @@ it('clears the old method only, in one patch', () => {
   expect(bandOnlyFields('suspended_floor')).toEqual(['age_band', 'insulation_location', 'insulation_thickness', 'insulation_type', 'insulation_thermal_conductivity']);
   expect(thermalMethodSwitchPatch(wall({ age_band: 'D', wall_construction_type: 'cavity' }), 'band', 'u_value', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
     .toEqual({ age_band: 'D', wall_construction_type: 'cavity' });
-  // A wall's edited layers belong to its age band method: a U-value or build-up replaces them.
+  // A wall's edited layers are the rows Layers starts from (HEMIE's, edited); a U-value replaces them.
   expect(thermalMethodSwitchPatch(wall({ age_band: 'D', wall_layers: [{ material: 'PIR', thickness_mm: 100 }] }), 'band', 'calculation', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
+    .toEqual({ age_band: 'D', wall_layers: [{ material: 'PIR', thickness_mm: 100 }] });
+  expect(thermalMethodSwitchPatch(wall({ age_band: 'D', wall_layers: [{ material: 'PIR', thickness_mm: 100 }] }), 'band', 'u_value', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
     .toEqual({ age_band: 'D' });
+  // Under Layers the U-value is the layers' result: switching there clears the typed one.
+  const typed = el({ type: 'BuildingElementOpaque', pitch: 90, u_value: 0.4, extra_json: { u_value: 0.4, wall_construction_type: 'cavity' } });
+  expect(thermalMethodSwitchPatch(typed, 'u_value', 'calculation', { constructionBands: true, constructionType: 'external_wall' }))
+    .toEqual({ u_value: undefined, extra_json: { wall_construction_type: 'cavity' } });
+  // Layers a typed U-value set aside come back.
+  expect(thermalMethodSwitchPatch(wall({ u_value: 0.2, _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 }), 'u_value', 'calculation', { constructionBands: false }).extra_json)
+    .toEqual(assembly);
   // A window with no g-value takes it from its glazing type, so the glazing type stays.
   const window = el({ type: 'BuildingElementTransparent', extra_json: { age_band: 'D', glazing_type: 'double', glazing_gap: 12, frame_material: 'wood' } });
   expect(thermalMethodSwitchPatch(window, 'band', 'u_value', { constructionBands: true, constructionType: 'window' }).extra_json)
@@ -75,8 +92,44 @@ it('clears the old method only, in one patch', () => {
   expect(thermalMethodSwitchPatch(wall({ u_value: 0.2, mass_distribution_class: 'IE', _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 }), 'calculation', 'u_value', { constructionBands: false }).extra_json)
     .toEqual({ u_value: 0.2, mass_distribution_class: 'IE' });
   const ground = el({ type: 'BuildingElementGround', extra_json: { u_value: 0.4, _ground_u_value_manual: true } });
-  expect(thermalMethodSwitchPatch(ground, 'u_value', 'calculation', { constructionBands: false, groundComputedU: 0.21 }).extra_json).toEqual({ u_value: 0.21 });
+  // A new build's floor calculation is the converter's: no copy of its value is stored.
+  expect(thermalMethodSwitchPatch(ground, 'u_value', 'calculation', { constructionBands: false, groundComputedU: 0.21 }).extra_json).toEqual({});
   expect(thermalMethodSwitchPatch(ground, 'u_value', 'calculation', { constructionBands: true, groundComputedU: 0.21 }).extra_json).toEqual({ u_value: 0.21, _ground_u_value_manual: true });
+});
+
+it('drops the heat capacity and mass distribution a build-up wrote when its layers go, keeping values the user typed', () => {
+  const built = { ...assembly.vulcan_assembly_v1, arealHeatCapacityWrittenToElement_J_m2K: 375000, massDistributionClass: 'I' };
+  // On U-value or the age band, a heat capacity left by the layers would read as typed (UI_Conventions §2).
+  for (const to of ['u_value', 'band'] as const) {
+    expect(thermalMethodSwitchPatch(wall({ vulcan_assembly_v1: built, areal_heat_capacity: 375000, mass_distribution_class: 'I' }), 'calculation', to,
+      { constructionBands: false }).extra_json).toEqual({});
+  }
+  // The class a target stores for the layers' value goes too.
+  expect(thermalMethodSwitchPatch(wall({ vulcan_assembly_v1: { ...built, arealHeatCapacityWrittenToElement_J_m2K: 110000 }, areal_heat_capacity: 'Medium' }), 'calculation', 'u_value',
+    { constructionBands: false }).extra_json).toEqual({});
+  // A value that differs from the layers' is the user's: it stays.
+  expect(thermalMethodSwitchPatch(wall({ vulcan_assembly_v1: built, areal_heat_capacity: 200000, mass_distribution_class: 'E' }), 'calculation', 'u_value',
+    { constructionBands: false }).extra_json).toEqual({ areal_heat_capacity: 200000, mass_distribution_class: 'E' });
+  // Layers set aside under a typed U go with the switch, and so does what they wrote.
+  expect(thermalMethodSwitchPatch(wall({ u_value: 0.2, _vulcan_assembly_v1_overridden: built, areal_heat_capacity: 375000 }), 'calculation', 'u_value',
+    { constructionBands: false }).extra_json).toEqual({ u_value: 0.2 });
+});
+
+it('rows a typed U set aside: the element is on U-value, and Layers or the age band bring the rows back', () => {
+  const rows = [{ material: 'Brick', thickness_mm: 100 }];
+  const aside = wall({ u_value: 0.3, wall_construction_type: 'cavity', _wall_layers_overridden: rows });
+  // The run takes the typed U: it opens on U-value; Layers or the age band bring the rows back.
+  expect(inferThermalMethod(aside, true)).toBe('u_value');
+  for (const to of ['calculation', 'band'] as const) {
+    expect(thermalMethodSwitchPatch(aside, 'u_value', to, { constructionBands: true, constructionType: 'external_wall' }).extra_json)
+      .toEqual({ wall_construction_type: 'cavity', wall_layers: rows });
+  }
+  // On a new build HEMIE's rows mean nothing: the typed U opens on U-value.
+  expect(inferThermalMethod(aside, false)).toBe('u_value');
+  expect(thermalMethodSwitchPatch(aside, 'calculation', 'u_value', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
+    .toEqual({ u_value: 0.3, wall_construction_type: 'cavity' });
+  expect(thermalMethodSwitchPatch(aside, 'calculation', 'band', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
+    .toEqual({ wall_construction_type: 'cavity', wall_layers: rows });
 });
 
 it("switches a party wall's U-value inputs out with the method", () => {
@@ -85,7 +138,7 @@ it("switches a party wall's U-value inputs out with the method", () => {
     thermal_resistance_construction: 0.4, construction_basis: 'half', party_wall_cavity_type: 'solid', mass_distribution_class: 'D' } });
   expect(inferThermalMethod(party, false)).toBe('u_value');
   expect(inferThermalMethod(el({ type: 'BuildingElementPartyWall', extra_json: { u_value_whole_wall: 0.25 } }), false)).toBe('u_value');
-  // The cavity is not a U-value input: every method takes it.
+  // Switching to Layers clears the typed U-value inputs: the layers give them.
   expect(thermalMethodSwitchPatch(party, 'u_value', 'calculation', { constructionBands: false }).extra_json)
     .toEqual({ party_wall_cavity_type: 'solid', mass_distribution_class: 'D' });
   const layered = el({ type: 'BuildingElementPartyWall', extra_json: { ...assembly, u_value: 0.5, u_value_interpretation: 'half_construction', party_wall_cavity_type: 'solid' } });
@@ -117,4 +170,22 @@ it('finds the planes of one roof over one building part', () => {
   expect(sharedRoofPlanes(elements[5]!, elements)).toEqual([]);
   // Planes over no ground floor: the part is not known, so no sharing is claimed.
   expect(sharedRoofPlanes(elements[6]!, elements)).toEqual([]);
+});
+
+it('places a wall\'s construction fields by method: under More what still counts, hidden what is not read', () => {
+  const place = (method: 'band' | 'u_value' | 'calculation', extra: Record<string, unknown> = {}) => hemieWallFieldPlacement('external_wall', method, extra);
+  expect(place('band')).toEqual({ more: [], hidden: [] });
+  // A U-value: they give the heat capacity, so they wait under More.
+  expect(place('u_value')).toEqual({ more: ['age_band', 'wall_construction_type', 'retrofit_insulation'], hidden: [] });
+  expect(hemieWallMoreLabels(place('u_value'))).toEqual(['heat capacity (age band, wall type)']);
+  // HEMIE's rows: they choose them.
+  expect(place('calculation')).toEqual({ more: [], hidden: [] });
+  // Edited rows or a build-up: the layers are the wall's.
+  // Edited rows or a build-up: the layers are the wall's. Retrofit insulation is not read; the wall
+  // type still sets the air leakage estimate (HEMIE's infiltration), so it waits under More.
+  for (const extra of [{ wall_layers: [{ material: 'PIR', thickness_mm: 100 }] }, assembly]) {
+    expect(place('calculation', extra)).toEqual({ more: ['age_band', 'wall_construction_type'], hidden: ['retrofit_insulation'] });
+  }
+  expect(hemieWallMoreLabels(place('calculation', assembly))).toEqual(['age band', 'wall type (air leakage)']);
+  expect(hemieWallFieldPlacement('flat_roof', 'u_value', {})).toEqual({ more: [], hidden: [] });
 });

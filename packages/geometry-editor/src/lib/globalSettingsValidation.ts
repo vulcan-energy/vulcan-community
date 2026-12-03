@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { openNoticeLine, shownValue } from './openNoticeLine';
+import { PINNED_FHS_TEMPLATE } from './templateClasses';
 import type {
   BuildingElementTransparent,
   Element,
@@ -11,7 +13,9 @@ import type {
 import type { GeometryState } from '../stores/geometryStore';
 import type { TargetRules } from '../../../geometry-editor-host/src/schemaPort';
 import { derivedVentilationBaseHeight, fileStatesNoVentilationBase, resolveEffectiveDwellingDetails, systemsRowVentilationBaseHeight } from './effectiveDwellingDetails';
-import { targetFieldAccepts, targetFieldAvailability, targetFieldEnum } from './schemaCache';
+import { targetFieldAccepts, targetFieldAvailability, targetFieldEnum, targetFieldRange } from './schemaCache';
+import { inRange, rangeMessage } from './rangeMessage';
+import { TOOLTIP_OVERRIDES } from './schemaDescriptionOverrides';
 import { resolveBuildingElementPitch } from '../geometry/derivePitchFromGeometry';
 import { getAreaBasedElementExportGeometry } from './elementArea';
 import {
@@ -59,6 +63,16 @@ export function fhsBedroomCountIssue(bedrooms: number | undefined): string | und
   if (typeof bedrooms !== 'number' || !Number.isFinite(bedrooms)) return undefined;
   if (bedrooms >= 1) return undefined;
   return 'FHS requires at least one bedroom (a bedsit counts as one). Assign bedroom space labels or set the count manually.';
+}
+
+/**
+ * A stated count of 1 bedroom in a home over 50 m² with no labelled rooms: earlier versions started
+ * every new model at 1, and a saved 1 cannot be told from a typed one, so the assessor checks it.
+ */
+export function oneBedroomCountWarning(bedrooms: number | undefined, floorAreaM2: number, labelled: boolean): string | undefined {
+  return !labelled && bedrooms === 1 && floorAreaM2 > 50
+    ? 'The home has 1 bedroom but more than 50 m² of floor area. Check the number of bedrooms.'
+    : undefined;
 }
 
 export type GlobalSettingsShape = Partial<{
@@ -137,7 +151,7 @@ export function resolveEffectiveVentilationZoneBaseHeight(args: {
   if (fileStatesNoVentilationBase(args.complianceSettings)) return 0;
 
   const dwelling = calculateDwellingDetailsSuggestion(args.elements);
-  const buildType = args.complianceSettings.build_type ?? dwelling.buildType;
+  const buildType = args.complianceSettings.build_type;
   if (!buildType) return undefined;
 
   const storeysInDwelling = finiteNumber(args.complianceSettings.storeys_in_dwelling)
@@ -291,6 +305,8 @@ export function collectGlobalSettingsWarnings(args: {
   globalOrientationOffset?: number;
   /** The target counts the storeys itself and reads no stated count (`TargetRules.constructionBands`). */
   storeysFromConversion?: boolean;
+  /** The target's root schema: a target whose General has no storeys_in_building (HEM:EPC) reads none, so none is checked. */
+  targetRoot?: unknown;
 }): string[] {
   const warnings: string[] = [];
   if (args.complianceValidationEnabled && args.zones) {
@@ -302,7 +318,7 @@ export function collectGlobalSettingsWarnings(args: {
   }
   const settings = args.complianceSettings;
   const dwelling = calculateDwellingDetailsSuggestion(args.elements);
-  const buildType = settings.build_type ?? dwelling.buildType;
+  const buildType = settings.build_type;
   const storeysInDwelling = finiteNumber(settings.storeys_in_dwelling) ?? dwelling.storeysInDwelling;
   const storeyOfDwelling = finiteNumber(settings.storey_of_dwelling) ?? dwelling.storeyOfDwelling;
   const derivedDimensions = calculateDwellingLengthWidthFromGroundElements(args.elements);
@@ -389,7 +405,9 @@ export function collectGlobalSettingsWarnings(args: {
     );
   }
 
-  const storeysInBuilding = finiteNumber(settings.storeys_in_building);
+  const storeysInBuilding = targetFieldAvailability(args.targetRoot, ['General', 'storeys_in_building']) === 'absent'
+    ? undefined
+    : finiteNumber(settings.storeys_in_building);
   if (
     storeysInBuilding !== undefined &&
     storeysInDwelling !== undefined &&
@@ -482,7 +500,9 @@ export function globalSettingsFieldSection(key: string): GlobalSettingsFieldSect
   if (key === "HEMIE_nation") return "dwelling";
   // Distant shading is read out under Site.
   if (key === "HEMIE_distant_shading") return "ventilation";
-  if (key === "TargetBundleId" || key === "IsExistingBuilding" || key.startsWith("HEMIE_")) return "target";
+  // The host's Run section (its overheating and FHS compliance rows) sits under the target, in its slot.
+  // A failed preparation for the HEM version (`preparation`) is said above the tabs, with the target.
+  if (key === "TargetBundleId" || key === "preparation" || key === "IsExistingBuilding" || key.startsWith("HEMIE_") || key.startsWith("Overheating") || key === "RunFhsCompliance") return "target";
   if (key.startsWith("AirPermeability_test_")) return "airTightness";
   if (key.startsWith("Ventilation_") || key === "AirPermeability_ventilation_zone_height") return "ventilation";
   if (key === "JunctionPsiDefaultsPath" || key.startsWith("DetailedBridgePsiProfile")) return "thermalBridging";
@@ -533,10 +553,16 @@ export const METADATA_INPUT_LABELS: Readonly<Record<string, string>> = {
   Appliances_has_separate_fridge_or_freezer: 'Has a separate fridge or freezer',
 };
 
+/** Model inputs, outside METADATA_INPUT_LABELS, that keep text the editor cannot read, with their Global Settings labels. */
+const UNREAD_ONLY_INPUT_LABELS: Readonly<Record<string, string>> = {
+  ColdWaterSource: 'Cold water source',
+  AirPermeability_env_area: 'Envelope area',
+};
+
 /** The words a Build Error uses for each Global Settings row a target requires: the model inputs, and the rows the form asks by choice. */
 export const REQUIRED_SETTINGS_LABELS: Readonly<Record<string, string>> = {
   ...METADATA_INPUT_LABELS,
-  ColdWaterSource: 'Cold water source',
+  ColdWaterSource: UNREAD_ONLY_INPUT_LABELS.ColdWaterSource,
 };
 
 /**
@@ -575,7 +601,7 @@ export function derivedApplianceValue(elements: readonly Element[], row: string,
 }
 
 /** Where the converter writes a metadata input row in the model. */
-const metadataSchemaPath = (key: string): string[] => {
+export const metadataSchemaPath = (key: string): string[] => {
   if (key.startsWith('General_')) return ['General', key.slice('General_'.length)];
   if (key.startsWith('Ventilation_')) return ['InfiltrationVentilation', key.slice('Ventilation_'.length)];
   if (key.startsWith('AirPermeability_')) return ['InfiltrationVentilation', 'Leaks', key.slice('AirPermeability_'.length)];
@@ -721,16 +747,43 @@ function enteredOrDerivedRowValues(state: MetadataRowInputs, targetRoot: unknown
 }
 
 /**
+ * Rows Global Settings shows "from the drawing" when blank: the drawing's value is the value, so a
+ * row the file has blank or lacks takes it too (the user never retypes what the drawing gives).
+ * Not the ventilation zone base: a file without one measures its heights from 0.
+ */
+const DRAWING_ROWS: ReadonlySet<string> = new Set([
+  'GroundFloorArea', 'BuildingLength', 'BuildingWidth', 'AirPermeability_ventilation_zone_height',
+  'NumberOfBedrooms', 'NumberOfWetRooms', 'NumberOfHabitableRooms', 'NumberOfHotTappedRooms', 'NumberOfUtilityRooms',
+  'NumberOfBathrooms', 'NumberOfSanitaryAccommodations', 'General_storeys_in_dwelling', 'General_storey_of_dwelling',
+]);
+
+/**
+ * Why a Global Settings row the file leaves blank or lacks has the value it saves (metadataRowValues), in an open
+ * notice's words: the one owner of that reason. The drawing is named only when the model has drawn elements.
+ */
+export function savedMetadataReason(state: Pick<MetadataRowInputs, 'elements' | 'complianceSettings'>, key: string, targetRoot: unknown): string {
+  if ((state.complianceSettings as Record<string, unknown>)[metadataSettingKey(key)] !== undefined) return 'Vulcan set it when it opened the file';
+  if (derivedApplianceValue(state.elements, key, targetRoot) !== undefined) return 'an appliance in the model gives it';
+  if (key.startsWith('NumberOf')) return 'the rooms labelled in the drawing give it';
+  return state.elements.some((element) => (element.coordinates?.length ?? 0) > 0) ? 'the drawing gives it' : 'the floors and walls in the file give it';
+}
+
+/**
  * The value each compliance metadata row is saved with, in file order; `undefined` means the row is
- * not written. A derived value is written only for a row the loaded file does not decide: a row
- * the file has blank stays blank and blocks (E066), a row the file lacks takes the converter's
- * value or none (absentMetadataRowFill), and a setting a Systems row sets is left to that row.
+ * not written. A derived value is written only for a row the loaded file does not decide, or one
+ * the drawing gives (DRAWING_ROWS): another row the file has blank stays blank and blocks (E066),
+ * a row the file lacks takes the converter's value or none (absentMetadataRowFill), and a setting a
+ * Systems row sets is left to that row, the drawing's value too (Metadata would merge over it).
  */
 export function metadataRowValues(state: MetadataRowInputs, targetRoot: unknown, rules: MetadataRowRules): Array<[string, string | undefined]> {
   const entered = state.complianceSettings as Record<string, unknown>;
-  const fileDecides = new Set([...Object.keys(state.complianceSettings.unreadMetadataRows ?? {}), ...(state.complianceSettings.absentMetadataRows ?? [])]);
+  const unread = state.complianceSettings.unreadMetadataRows ?? {};
+  const fileDecides = new Set([...Object.keys(unread), ...(state.complianceSettings.absentMetadataRows ?? [])]);
+  // The drawing answers a blank or absent row; text the file states ('two') stays and blocks.
+  const drawingAnswers = (key: string, value: string | undefined) => DRAWING_ROWS.has(key) && value !== undefined && !unread[key]?.trim();
   return enteredOrDerivedRowValues(state, targetRoot, rules).map(([key, value]) => [key,
-    entered[metadataSettingKey(key)] === undefined && (fileDecides.has(key) || systemsRowSetsMetadataInput(state.elements, key))
+    entered[metadataSettingKey(key)] === undefined
+      && ((fileDecides.has(key) && !drawingAnswers(key, value)) || systemsRowSetsMetadataInput(state.elements, key))
       // A drawn appliance answers its row even where the file left it blank, as Global values show.
       && derivedApplianceValue(state.elements, key, targetRoot) === undefined ? undefined : value]);
 }
@@ -757,8 +810,11 @@ function nonZeroTemplateBase(defaults: unknown, key: string): number | undefined
   return typeof base === 'number' && base !== 0 ? base : undefined;
 }
 
-/** The value the converter uses when the file has no such row: the defaults template's, else ABSENT_ROW_DEFAULTS. */
-function templateMetadataValue(defaults: unknown, key: string): unknown {
+/**
+ * The value the converter uses when the file has no such row: the defaults template's, else ABSENT_ROW_DEFAULTS.
+ * Global Settings shows it as the default of an unset row, so a new model shows what an opened file is filled with.
+ */
+export function templateMetadataValue(defaults: unknown, key: string): unknown {
   return valueAt(defaults, metadataSchemaPath(key)) ?? ABSENT_ROW_DEFAULTS[key];
 }
 
@@ -779,6 +835,59 @@ function templateMetadataValue(defaults: unknown, key: string): unknown {
  * that schema has not loaded, and the fill waits for it: the result is undefined. `undefined` means
  * the host has no schema at all, and every value is filled.
  */
+/**
+ * The design facts HEM:FHS took from the defaults template until it asked for them
+ * (vulcan-model-transform `ModelProfile::Fhs.required_metadata_rows`). A saved file that lacks one
+ * opens with the value it ran with, listed in the open notice, so its results do not change; a new
+ * model has no file and is asked. The drawing's value comes first where it gives one.
+ */
+export const TEMPLATE_VALUE_ON_OPEN: ReadonlySet<string> = new Set([
+  'PartGcompliance', 'HeatingControlType', 'General_build_type', 'General_storeys_in_dwelling',
+  'Ventilation_altitude', 'Ventilation_shield_class', 'Ventilation_noise_nuisance', 'AirPermeability_test_pressure',
+]);
+
+/**
+ * HEM:FHS: the design facts a saved file lacks that it ran with from the pinned defaults template
+ * (TEMPLATE_VALUE_ON_OPEN), written in on open, each with its value as the editor shows it. The
+ * drawing's value comes first; a Systems row that sets one keeps it; a new model has no file and
+ * is asked. The values stay the model's own: no target switch drops them.
+ */
+export function templateRowsOnOpen(
+  state: MetadataRowInputs,
+  rules: MetadataTargetRules,
+  targetRoot: unknown,
+): { patch: Record<string, unknown>; rows: Array<[string, unknown]>; lines: string[]; count: number; drawn: Array<[string, string]>; drawnLines: string[] } {
+  const none = { patch: {}, rows: [], lines: [], count: 0, drawn: [], drawnLines: [] };
+  if (usesEpcGlobalValues(rules.requiredMetadataRows)) return none;
+  const absent = new Set(state.complianceSettings.absentMetadataRows);
+  const values = new Map(metadataRowValues(state, targetRoot ?? undefined, rules));
+  const patch: Record<string, unknown> = {};
+  const rows: Array<[string, unknown]> = [];
+  const lines: string[] = [];
+  const drawn: Array<[string, string]> = [];
+  const drawnLines: string[] = [];
+  for (const key of TEMPLATE_VALUE_ON_OPEN) {
+    if (!absent.has(key) || systemsRowSetsMetadataInput(state.elements, key)) continue;
+    const fromDrawing = values.get(key);
+    if (fromDrawing !== undefined) {
+      // The editor shows the drawing's value and saves it; a path that reads the file without
+      // opening it (savedCsvOnOpen) writes it in.
+      drawn.push([key, fromDrawing]);
+      drawnLines.push(`${(METADATA_INPUT_LABELS[key] ?? key).replace(/\s*\(m\)$/, '')} ${fromDrawing}`);
+      continue;
+    }
+    const value = valueAt(PINNED_FHS_TEMPLATE, metadataSchemaPath(key));
+    if (value === undefined) continue;
+    patch[metadataSettingKey(key)] = value;
+    rows.push([key, value]);
+    // Settled: the later defaults fill does not list it again (absentMetadataRowFill).
+    absent.delete(key);
+    lines.push(`${(METADATA_INPUT_LABELS[key] ?? key).replace(/\s*\(m\)$/, '')} ${shownValue(value)}${key === 'Ventilation_altitude' ? ' m' : ''}`);
+  }
+  if (lines.length) patch.absentMetadataRows = [...absent];
+  return { patch, rows, lines, count: lines.length, drawn, drawnLines };
+}
+
 export function absentMetadataRowFill(
   state: MetadataRowInputs,
   defaults: unknown,
@@ -806,23 +915,27 @@ export function absentMetadataRowFill(
     if (template === undefined || !targetFieldAccepts(targetRoot, metadataSchemaPath(key), template)) continue;
     patch[metadataSettingKey(key)] = template;
     sources.set(key, valueAt(defaults, metadataSchemaPath(key)) === undefined
-      ? 'the converter\'s value for a missing row'
-      : 'from the defaults file');
+      ? 'Vulcan uses this value when the file does not state it'
+      : 'the defaults file gives it');
   }
   const added = metadataRowValues({ ...state, complianceSettings: { ...settings, ...patch } }, targetRoot, rules)
     .flatMap(([key, value]) => (value !== undefined && absent.has(key)
-      ? [`${METADATA_INPUT_LABELS[key] ?? key} ${value} (${sources.get(key) ?? (key.startsWith('NumberOf') ? 'from space labels' : 'from the geometry')})`]
+      ? [openNoticeLine({ what: METADATA_INPUT_LABELS[key] ?? key, after: shownValue(value), why: sources.get(key) ?? savedMetadataReason(state, key, targetRoot) })]
       : []));
+  // A required row the file lacks that blocks the run (the one check beside Save): say so on open.
+  const asked = unsetMetadataInputRows(state, targetRoot, defaults, rules)
+    .flatMap((row) => (row.severity === 'error' && absent.has(row.key) && required.has(row.key) ? [METADATA_INPUT_LABELS[row.key] ?? row.key] : []));
   for (const key of sources.keys()) absent.delete(key);
   if (sources.size && settings.absentMetadataRows) patch.absentMetadataRows = [...absent];
   if (sources.size) patch.initialValueRows = [...new Set([...(settings.initialValueRows ?? []), ...[...sources.keys()].map(metadataSettingKey)])];
   const one = added.length === 1;
-  return {
-    patch,
-    notice: added.length
-      ? `The file has no row for ${one ? 'this setting' : `these ${added.length} settings`}, so the editor shows and saves ${one ? 'this value' : 'these values'}: ${added.join('; ')}.`
-      : undefined,
-  };
+  const ask = asked.length
+    ? `The file does not state ${asked.length === 1 ? 'a setting' : 'settings'} the run needs: ${asked.map((label) => label.replace(/\s*\([^)]*\)$/, '')).join(', ')}. Enter ${asked.length === 1 ? 'it' : 'them'} in Global Settings.`
+    : undefined;
+  const set = added.length
+    ? `The file does not state ${one ? 'this setting' : `these ${added.length} settings`}. Vulcan set ${one ? 'it' : 'them'}. Check the ${one ? 'value' : 'values'}.\n${added.join('\n')}`
+    : undefined;
+  return { patch, notice: ask && set ? `${ask}\n${set}` : ask ?? set };
 }
 
 /**
@@ -898,6 +1011,24 @@ export function unsetMetadataInputIssues(
   defaults: unknown,
   rules: MetadataTargetRules,
 ): string[] {
+  return unsetMetadataInputRows(state, targetRoot, defaults, rules).map((row) => row.message);
+}
+
+/** A Global Settings issue and the field it belongs to. */
+export type GlobalSettingsFieldIssue = Readonly<{
+  key: string;
+  message: string;
+  /** `error` blocks the run; `warning` is a row the converter fills from the defaults template (`W_TARGET_INPUT`) and the run goes ahead. */
+  severity: 'error' | 'warning';
+}>;
+
+/** `unsetMetadataInputIssues` with the Metadata row each issue belongs to, so Global Settings can mark the field. */
+export function unsetMetadataInputRows(
+  state: MetadataRowInputs,
+  targetRoot: unknown,
+  defaults: unknown,
+  rules: MetadataTargetRules,
+): GlobalSettingsFieldIssue[] {
   const required = new Set(rules.requiredMetadataRows);
   const unread = state.complianceSettings.unreadMetadataRows ?? {};
   // A cell the editor cannot hold that the target's schema takes (an HEM:EPC built form as
@@ -916,19 +1047,42 @@ export function unsetMetadataInputIssues(
   const desnzDefault = new Set([...Object.keys(rules.desnzDefaultRows ?? {}), ...(rules.derivedMetadataRows ?? [])]);
   const guidIssue = smartMeterGuidIssue(state.complianceSettings, required);
   // smartMeterGuidIssue alone judges the GUID: it is required only with a smart meter.
-  return [...(guidIssue ? [guidIssue] : []), ...metadataRowValues(state, targetRoot, rules).flatMap(([key, value]) => (value === undefined && key in METADATA_INPUT_LABELS && key !== 'ElectricitySmartMeterGUID' && !accepted.has(key)
+  // A number typed outside the range the target's schema states: the message gives the range.
+  const outOfRange = metadataRowValues(state, targetRoot, rules).flatMap(([key, value]): GlobalSettingsFieldIssue[] => {
+    const range = value === undefined || !(key in METADATA_INPUT_LABELS) ? undefined : targetFieldRange(targetRoot, metadataSchemaPath(key));
+    return range && Number.isFinite(Number(value)) && !inRange(Number(value), range)
+      ? [{ key, message: `Global Settings: ${rangeMessage(METADATA_INPUT_LABELS[key]!, { ...range, unit: TOOLTIP_OVERRIDES[`Global:${key}`]?.units })}`, severity: 'error' as const }] : [];
+  });
+  // Model inputs outside METADATA_INPUT_LABELS (the converter's E066 rows) that a file can hold as
+  // text the editor cannot read (parseCsvToGeometry keepUnread): the save writes the text back and the converter blocks it.
+  const unreadOnly = Object.entries(UNREAD_ONLY_INPUT_LABELS).flatMap(([key, label]): GlobalSettingsFieldIssue[] => (unread[key]
+    ? [{ key, message: `Global Settings: ${label} is '${unread[key]}', which the target does not accept. Enter it in Global Settings.`, severity: 'error' }] : []));
+  return [...outOfRange, ...unreadOnly, ...(guidIssue ? [{ key: 'ElectricitySmartMeterGUID', message: guidIssue, severity: 'error' as const }] : []), ...metadataRowValues(state, targetRoot, rules).flatMap(([key, value]): GlobalSettingsFieldIssue[] => (value === undefined && key in METADATA_INPUT_LABELS && key !== 'ElectricitySmartMeterGUID' && !accepted.has(key)
       && !desnzDefault.has(key)
       // The save writes no storeys row where the conversion counts the storeys (generateCSV).
       && !(rules.constructionBands && key === 'General_storeys_in_dwelling')
       && !systemsRowSetsMetadataInput(state.elements, key)
       && (required.has(key) || (!TARGET_INPUT_ROW_SET.has(key)
         && targetFieldAvailability(targetRoot, metadataSchemaPath(key)) !== 'absent'
+        // A row the template fills is judged only against a loaded target schema: until it loads (the first open
+        // downloads it) whether the target takes the row at all is not known. The base-height ask compares the
+        // file with the defaults alone, so it does not wait for the schema.
         && (blank.has(key) || (defaults !== undefined
+          && (targetFieldAvailability(targetRoot, metadataSchemaPath(key)) === 'available' || nonZeroTemplateBase(defaults, key) !== undefined)
           && (templateMetadataValue(defaults, key) !== undefined || schemaRequiresMetadataValue(targetRoot, key))))))
-    ? [nonZeroTemplateBase(defaults, key) !== undefined
+    ? [{ key,
+      // Only a row the template has a value for runs without it: the converter fills it and warns.
+      // The template's value must also be one the target takes: the converter would send it as it is.
+      severity: required.has(key) || blank.has(key) || templateMetadataValue(defaults, key) === undefined
+        || !targetFieldAccepts(targetRoot, metadataSchemaPath(key), templateMetadataValue(defaults, key)) ? 'error' as const : 'warning' as const,
+      message: nonZeroTemplateBase(defaults, key) !== undefined
       ? `Global Settings: The defaults set the ventilation zone base height to ${nonZeroTemplateBase(defaults, key)} m, but this file states none. Enter the base height in Global Settings.`
       : unread[key]
       ? `Global Settings: ${METADATA_INPUT_LABELS[key]} is '${unread[key]}', which the target does not accept. Enter it in Global Settings.${hint(key)}`
-      : `Global Settings: ${METADATA_INPUT_LABELS[key]} is not set. Enter it in Global Settings.${hint(key)}`]
+      : `Global Settings: ${METADATA_INPUT_LABELS[key]} is not set. Enter it in Global Settings.${hint(key)}` }]
     : []))];
 }
+
+/** The field the File bar's dot opens Global Settings at: the first blocking issue's. */
+export const blockingFocusKey = (indicator: { variant: string; focusKey?: string } | null): string | undefined =>
+  indicator?.variant === 'error' ? indicator.focusKey : undefined;

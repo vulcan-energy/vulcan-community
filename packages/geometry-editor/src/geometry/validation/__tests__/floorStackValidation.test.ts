@@ -97,18 +97,21 @@ describe('canonical floor-stack validation', () => {
     expect(result.issues.map((i) => i.message)).not.toContainEqual(expect.stringContaining('Stays shut.'));
   });
 
-  it('warns on the affected walls when adjacent storeys overlap', () => {
+  it('warns on a lower wall that runs into the storey above, and on no other wall', () => {
+    // The ground storey is 4 m; the 5 m wall runs 1 m into F2, 4 m² of the 4 m wide wall.
     const elements = [
       wall('lower-wall', 'floor-0', 0, 5),
       wall('upper-wall', 'floor-1', 1, 2, 4),
     ];
 
-    const result = validateElementCore(elements[0], validationContext(elements));
+    const lower = validateElementCore(elements[0], validationContext(elements));
+    const upper = validateElementCore(elements[1], validationContext(elements));
 
-    expect(result.warnings).toContainEqual(expect.objectContaining({
-      fieldKey: 'floor_stack',
-      message: expect.stringContaining('Floor geometry may overlap or separate.'),
+    expect(lower.warnings).toContainEqual(expect.objectContaining({
+      fieldKey: 'height',
+      message: 'lower-wall (BuildingElementOpaque): This wall runs into F2: lower it to the storey height or split it. Its 4 m² above the storey\'s ceiling is not counted.',
     }));
+    expect([...lower.warnings, ...upper.warnings].map((w) => w.fieldKey)).not.toContain('floor_stack');
   });
 
   it('threads the canonical warning through the geometry summary used by calculate', () => {
@@ -147,19 +150,32 @@ describe('canonical floor-stack validation', () => {
     expect(alignedResult.warnings.some((warning) => warning.fieldKey === 'floor_stack')).toBe(false);
   });
 
-  it.each([1.5, 2.5])('warns when a qualifying wall is %s m away from its floor slab', (baseHeight) => {
+  const twoStoreys = (upperBase: number) => {
     const modelFloors: Floor[] = [
       { id: 'floor-0', name: 'Ground', zIndex: 0, height: 2, heightUserOverride: true, isRoofSpace: false },
       { id: 'floor-1', name: 'First', zIndex: 1, height: 1.5, heightUserOverride: true, isRoofSpace: false },
     ];
     const lowerWall = wall('lower-wall', 'floor-0', 0, 2, 0);
-    const upperWall = wall('upper-wall', 'floor-1', 1, 1.5, baseHeight);
+    const upperWall = wall('upper-wall', 'floor-1', 1, 1.5, upperBase);
+    return { lowerWall, upperWall, context: validationContext([lowerWall, upperWall], modelFloors) };
+  };
 
-    const result = validateElementCore(upperWall, validationContext([lowerWall, upperWall], modelFloors));
+  it('warns when the storey above stands clear of the walls below it', () => {
+    const { upperWall, context } = twoStoreys(2.5);
 
-    expect(result.warnings).toContainEqual(expect.objectContaining({
+    expect(validateElementCore(upperWall, context).warnings).toContainEqual(expect.objectContaining({
       fieldKey: 'floor_stack',
       message: expect.stringContaining('Floor geometry may overlap or separate.'),
+    }));
+  });
+
+  it('warns on the wall below when the storey above stands on its walls lower than its top', () => {
+    // The first floor's walls stand at 1.5 m, so the first floor does; the 2 m wall below runs 0.5 m into it.
+    const { lowerWall, context } = twoStoreys(1.5);
+
+    expect(validateElementCore(lowerWall, context).warnings).toContainEqual(expect.objectContaining({
+      fieldKey: 'height',
+      message: expect.stringContaining('This wall runs into F2'),
     }));
   });
 

@@ -8,17 +8,21 @@
  * describes this as party wall to external. **P2/P3** are party wall × intermediate floor
  * ({@link proposePartyWallIntermediateFloorP2P3ThermalBridges}), not external wall.
  */
-import { roundToTwoDecimals } from '../constants';
-import type { BuildingElementOpaque, BuildingElementPartyWall, Element } from '../types';
+import type { StackFloor } from '../../lib/elementCanvasFloor';
+import { roundToTwoDecimals, isVerticalPitch } from '../constants';
+import type { BuildingElementPartyWall, Element } from '../types';
 import type { Floor } from '../../geometry/types';
 import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
 import { distPointToSegmentXY } from './tbLinkage';
-import { isExternalLineWall } from './proposeExternalCorners';
+import { isHeatLossLineWall, type HeatLossLineWall } from './proposeExternalCorners';
 import {
+  dist2XY,
   ADJACENT_WALL_COINCIDENT_PERP_TOL_M,
   type LineVerticalExtentM,
+  heatLossWallVerticalExtentM,
   opaqueEnvelopeVerticalExtentM,
   planOverlapAdjacentOnWall,
+  pointOnWallAtT,
   zonesCompatible,
 } from './proposeAdjacentWallJunction';
 import { lineFaceEdgesAtPoint } from '../../lib/profileLineFace';
@@ -29,21 +33,17 @@ const MIN_PLAN = 0.05;
 const MIN_VERT = 0.05;
 const MIN_WALL = 0.05;
 
-function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
 /** Vertical span of a two-point party wall — reused by party-wall × roof and floor TB proposers. */
 export function partyWallVerticalExtentM(
   p: BuildingElementPartyWall,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
 ): LineVerticalExtentM {
   return opaqueEnvelopeVerticalExtentM(p, floors);
 }
 
 /** Vertical span of a line at a plan point on it: its face there, above its foot. */
 function verticalExtentAtPointM(
-  el: BuildingElementOpaque | BuildingElementPartyWall,
+  el: HeatLossLineWall | BuildingElementPartyWall,
   ext: LineVerticalExtentM,
   p: { x: number; y: number },
 ): { zLo: number; zHi: number } {
@@ -58,34 +58,20 @@ export function isPartyWallVerticalEnvelopeLine(el: Element): el is BuildingElem
   const coords = el.coordinates;
   if (!coords || coords.length !== 2) return false;
   const pitch = el.pitch;
-  if (typeof pitch === 'number' && Number.isFinite(pitch) && pitch !== 90) return false;
+  if (typeof pitch === 'number' && Number.isFinite(pitch) && !isVerticalPitch(pitch)) return false;
   if (dist2XY(coords[0], coords[1]) < MIN_WALL) return false;
   if (typeof el.height !== 'number' || el.height < MIN_PLAN) return false;
   return true;
 }
 
-function pointOnWallAtT(
-  Wa: { x: number; y: number },
-  Wb: { x: number; y: number },
-  t: number,
-  wallLen: number,
-): { x: number; y: number } {
-  const vx = Wb.x - Wa.x;
-  const vy = Wb.y - Wa.y;
-  if (wallLen < 1e-9) return { x: Wa.x, y: Wa.y };
-  const ux = vx / wallLen;
-  const uy = vy / wallLen;
-  return { x: Wa.x + ux * t, y: Wa.y + uy * t };
-}
-
 function appendPartyExternalCornerE18WhenNoColinearOverlap(
-  wall: BuildingElementOpaque,
+  wall: HeatLossLineWall,
   party: BuildingElementPartyWall,
   Wa: { x: number; y: number },
   Wb: { x: number; y: number },
   wallLen: number,
   wExt: LineVerticalExtentM,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
   cornerSeen: Set<string>,
   out: FacadeOpeningTbProposal[],
 ): void {
@@ -157,10 +143,12 @@ function appendPartyExternalCornerE18WhenNoColinearOverlap(
 
 export function proposePartyWallToExternalE18(
   elements: Element[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
 ): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
-  const walls = elements.filter((e): e is BuildingElementOpaque => isExternalLineWall(e));
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
+  // A party wall meeting a wall to an unheated space is E18 at the full Table 3.7 ψ, as at an
+  // external wall (BR 497's reduction for an unheated space is a later refinement).
+  const walls = elements.filter(isHeatLossLineWall);
   const partyWalls = elements.filter((e): e is BuildingElementPartyWall => isPartyWallVerticalEnvelopeLine(e));
   const out: FacadeOpeningTbProposal[] = [];
   const cornerSeen = new Set<string>();
@@ -170,7 +158,7 @@ export function proposePartyWallToExternalE18(
     const Wa = W[0];
     const Wb = W[1];
     const wallLen = dist2XY(Wa, Wb);
-    const wExt = opaqueEnvelopeVerticalExtentM(wall, floors);
+    const wExt = heatLossWallVerticalExtentM(wall, floors);
 
     for (const p of partyWalls) {
       if (!zonesCompatible(wall.zoneId, p.zoneId)) continue;

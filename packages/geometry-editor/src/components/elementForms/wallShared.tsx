@@ -28,7 +28,7 @@
 //   selectedDraftElement/selectedDraftKey/selectedDraftPitch/
 //   selectedParentElementValue locals that exist only to feed them — grepped
 //   before moving, confirmed exclusive to this group.
-// - applyOrientationToGeometry and applyParentPitchOrientationForDisplay.
+// - applyOrientationToGeometry.
 //
 // widthInputSetValueRef/heightInputSetValueRef/areaInputSetValueRef and their
 // slice of the ref-updater effect also moved (split out of the six-input
@@ -118,10 +118,6 @@ export interface WallSharedFormGroup {
   orientation360: number;
   setOrientation360: Dispatch<SetStateAction<number>>;
   applyOrientationToGeometry: (desiredOrientationDeg: number) => void;
-  applyParentPitchOrientationForDisplay: (
-    parentPitch: number | undefined,
-    parentOrientation: number | undefined,
-  ) => void;
 }
 
 export const buildWallSharedWidthCommitOverrides = (
@@ -148,7 +144,7 @@ export function useWallSharedFormState(args: {
   selectedElementV: number;
   updateElement: (id: string, updates: Partial<Element>, skipAutoSave?: boolean) => void;
   getGlobalOrientationOffset: () => number;
-  getCurrentOrientation: (element: Element) => number;
+  getCurrentOrientation: (element: Element) => number | undefined;
 }): WallSharedFormGroup {
   const {
     elementType,
@@ -349,7 +345,7 @@ export function useWallSharedFormState(args: {
 
   const [orientation360, setOrientation360] = useKeyedState(
     selectedDraftKey,
-    selectedDraftElement ? Math.round(getCurrentOrientation(selectedDraftElement)) : 0,
+    selectedDraftElement ? Math.round(getCurrentOrientation(selectedDraftElement) ?? NaN) : 0,
   );
 
   // Apply edited orientation360: rotate sloped polygons around their plan centroid
@@ -390,18 +386,6 @@ export function useWallSharedFormState(args: {
     if (next) updateElement(selection.id, { coordinates: next });
   };
 
-  // Vents' optimistic DISPLAY write when a parent wall/window is chosen — mirrors
-  // the parent's pitch/orientation360 into the shared inputs so the panel shows the
-  // inherited values immediately, without Vents reading/owning the shared pitch
-  // state directly (see ElementFormSharedCtx).
-  const applyParentPitchOrientationForDisplay = (
-    parentPitch: number | undefined,
-    parentOrientation: number | undefined,
-  ) => {
-    if (typeof parentPitch === 'number') setPitch(parentPitch);
-    if (typeof parentOrientation === 'number') setOrientation360(parentOrientation);
-  };
-
   return {
     widthInput,
     heightInput,
@@ -418,7 +402,6 @@ export function useWallSharedFormState(args: {
     orientation360,
     setOrientation360,
     applyOrientationToGeometry,
-    applyParentPitchOrientationForDisplay,
   };
 }
 
@@ -462,13 +445,14 @@ export function hydrateWallSharedFields(
   // (element.type === 'BuildingElementOpaque')`; Transparent's hydrate()
   // early-returns on any other type).
   element: BuildingElementOpaque | BuildingElementTransparent,
-  getCurrentOrientation: (element: Element) => number,
+  getCurrentOrientation: (element: Element) => number | undefined,
 ): void {
   const width = 'width' in element && typeof element.width === 'number' ? roundToTwoDecimals(element.width) : (element.width ?? '');
   const height = 'height' in element && typeof element.height === 'number' ? roundToTwoDecimals(element.height) : (element.height ?? '');
   const area = 'area' in element && typeof element.area === 'number' ? roundToTwoDecimals(element.area) : (element.area ?? '');
   const pitch = 'pitch' in element && typeof element.pitch === 'number' ? element.pitch : (element.pitch ?? 90);
-  const orientation = Math.round(getCurrentOrientation(element));
+  // A blank bearing is NaN in the form state: the field shows it blank.
+  const orientation = Math.round(getCurrentOrientation(element) ?? NaN);
   const baseHeight =
     'base_height' in element && typeof element.base_height === 'number'
       ? roundToTwoDecimals(element.base_height)

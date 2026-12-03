@@ -117,7 +117,7 @@
 .tooltip-markdown h4,
 .tooltip-markdown h5,
 .tooltip-markdown h6 {
-  color: var(--accent-primary);
+  color: var(--accent-text);
   margin: 0 0 8px 0;
   font-size: var(--font-size-base);
   font-weight: 600;
@@ -171,7 +171,7 @@
 
 .tooltip-markdown strong,
 .tooltip-markdown b {
-  color: var(--accent-primary);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -182,7 +182,7 @@
 
 .tooltip-markdown code {
   background: var(--selected-bg);
-  color: var(--accent-primary);
+  color: var(--accent-text);
   padding: 2px 4px;
   border-radius: 3px;
   font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
@@ -228,7 +228,7 @@
 
 .tooltip-markdown th {
   background: var(--selected-bg);
-  color: var(--accent-primary);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -273,7 +273,7 @@
 }
 
 .tooltip-metadata-item strong {
-  color: var(--accent-primary, var(--accent-primary));
+  color: var(--accent-text);
   font-weight: 600;
   margin-right: 4px;
 }

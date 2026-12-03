@@ -6,6 +6,8 @@
  * `floor_type` is `Heated_basement` or `Unheated_basement`. Edges sit at the basement-floor upper surface
  * (`-depth_basement_floor`) when the HEM basement depth is available.
  */
+import { dist2XY } from './proposeAdjacentWallJunction';
+import type { StackFloor } from '../../lib/elementCanvasFloor';
 import { elementBaseElevationMForTb } from '../../lib/geometry3dMapper';
 import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
 import { basementFloorSurfaceElevationM, isBasementGroundElement } from '../../lib/basementGeometry';
@@ -17,11 +19,7 @@ import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
 
 const MIN_EDGE = 0.05;
 
-function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-function basementE22ElevationM(g: BuildingElementGround, floors?: Floor[]): number {
+function basementE22ElevationM(g: BuildingElementGround, floors?: StackFloor[]): number {
   const fromDepth = basementFloorSurfaceElevationM(g);
   if (fromDepth !== null) return fromDepth;
   if (floors && floors.length > 0) return elementBaseElevationMForTb(g, floors);
@@ -48,9 +46,9 @@ function basementTbFloorStoreyIndex(g: BuildingElementGround, zB: number): numbe
 
 export function proposeBasementGroundE22ThermalBridges(
   elements: Element[],
-  floors?: Floor[] | undefined,
+  rawFloors?: Floor[] | undefined,
 ): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const out: FacadeOpeningTbProposal[] = [];
 
   for (const el of elements) {

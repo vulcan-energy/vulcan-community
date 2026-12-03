@@ -1,21 +1,28 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import React from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { GeometryWorkspaceResourcePort } from "../../../../geometry-editor-host/src/index";
-import { GlobalSettingsModal } from "../../components/GlobalSettingsModal";
+import { GlobalSettingsModal, type GlobalSettingsIndicator } from "../../components/GlobalSettingsModal";
+import { GlobalSettingsFilenameAction } from "../../components/GlobalSettingsFilenameAction";
 import { GeometryEditorServicePortsProvider } from "../../../../geometry-editor-host/src/index";
 import { canonicalGeometrySchemaPort } from "../../lib/geometrySchemaPort";
-import { targetFieldAvailability } from "../../lib/schemaCache";
-import { globalSettingsFieldSection } from "../../lib/globalSettingsValidation";
+import { __setFHSSchemaObjectForTests, __setSchemaObjectForTests, targetFieldAvailability } from "../../lib/schemaCache";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { blockingFocusKey, globalSettingsFieldSection, METADATA_INPUT_LABELS } from "../../lib/globalSettingsValidation";
 import {
   createGeometryStore,
   GeometryStoreProvider,
 } from "../../stores/geometryStore";
 
+import { registerFakeFabricPresets } from "../../lib/__tests__/fakeFabricPresets";
 import epcSchema from "../../../../../data/schemas/hem_epc_orchestrator_input.schema.json";
+
+registerFakeFabricPresets();
 
 const FHS_FILE = '{"Zone":{},"name":"Community defaults"}';
 
@@ -46,6 +53,19 @@ const generalFlat = (extra: Record<string, unknown>) => ({
   if: { properties: { build_type: { const: "flat" } } },
   then: { required: Object.keys(extra), properties: extra },
 });
+
+/** The pinned FHS schema loaded, as after a target downloads: rows the template fills are judged only against one. */
+async function withFhsSchema(run: () => Promise<void>) {
+  const schema = JSON.parse(readFileSync(join(import.meta.dirname, "../../../../../hem_fhs_upstream/schema/input_fhs.schema.json"), "utf8"));
+  __setFHSSchemaObjectForTests(schema);
+  __setSchemaObjectForTests(schema);
+  try {
+    await run();
+  } finally {
+    __setFHSSchemaObjectForTests(null as never);
+    __setSchemaObjectForTests(null as never);
+  }
+}
 
 describe("GlobalSettingsModal target rules", () => {
   const a7Root = { properties: { NumberOfSanitaryAccommodations: { type: "integer" }, General: generalFlat({ storey_of_dwelling: { type: "integer" } }) } };
@@ -82,6 +102,264 @@ describe("GlobalSettingsModal target rules", () => {
   });
 });
 
+describe("GlobalSettingsModal Fallback psi source", () => {
+  const renderFocused = (focusFieldKey: string) => render(
+    <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={createResources()}>
+      <GeometryStoreProvider store={createGeometryStore()}>
+        <GlobalSettingsModal isOpen onClose={vi.fn()} workspaceResourcePort={createResources()} focusFieldKey={focusFieldKey} />
+      </GeometryStoreProvider>
+    </GeometryEditorServicePortsProvider>
+  );
+
+  it("opens when the junction psi file is asked for, and stays closed otherwise", async () => {
+    const { unmount } = renderFocused("JunctionPsiDefaultsPath");
+    expect((await screen.findByText("Fallback ψ source")).closest("details")).toHaveAttribute("open");
+    unmount();
+    renderFocused("Postcode");
+    await screen.findByLabelText("Property postcode");
+    fireEvent.click(screen.getByText("Thermal bridging"));
+    expect((await screen.findByText("Fallback ψ source")).closest("details")).not.toHaveAttribute("open");
+  });
+});
+
+describe("GlobalSettingsModal ψ file choice", () => {
+  const DIR = "input/junction_psi_defaults";
+  const SHIPPED = `${DIR}/table_3_7_default_psi.csv`;
+  const shippedText = readFileSync(join(import.meta.dirname, "../../../../../data/junction_psi_defaults/table_3_7_default_psi.csv"), "utf8");
+  const OWN = "junction_type,linear_thermal_transmittance\nE5,0.16\n";
+  const ACTIONS = ["Add a ψ file", "New ψ file from Table 3.7"];
+
+  /** A null file is listed but cannot be read. */
+  function setup(files: Record<string, string | null>, path?: string) {
+    const written: Record<string, string> = {};
+    const resources = createResources({
+      readText: vi.fn(async (p: string) => {
+        if (p in written) return written[p];
+        if (p in files) {
+          const text = files[p];
+          if (text === null) throw new Error("NotReadableError");
+          return text;
+        }
+        if (p.startsWith(DIR)) throw new Error("NotFoundError: A requested file or directory could not be found");
+        return FHS_FILE;
+      }),
+      writeText: vi.fn(async (p: string, text: string) => { written[p] = text; }),
+      exists: vi.fn(async (p: string) => p in files || p in written || !p.startsWith(DIR)),
+      list: vi.fn(async (p: string) => p === DIR
+        ? Object.keys({ ...files, ...written }).map((f) => ({ name: f.split("/").pop()!, kind: "file" as const }))
+        : p === "input/defaults" ? [{ name: "defaults_template.json", kind: "file" as const }] : []),
+    });
+    const store = createGeometryStore({ workspaceResourcePort: resources });
+    if (path) store.getState().setJunctionPsiDefaultsPath(path);
+    const { unmount } = render(
+      <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={resources}>
+        <GeometryStoreProvider store={store}>
+          <GlobalSettingsModal isOpen onClose={vi.fn()} workspaceResourcePort={resources} focusFieldKey="JunctionPsiDefaultsPath" />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>
+    );
+    return { store, resources, written, unmount };
+  }
+  const choice = () => screen.findByRole("combobox", { name: "Fallback ψ source" }) as Promise<HTMLSelectElement>;
+  // jsdom's File has no text(); the browser's has.
+  const csvFile = (text: string, name: string) => Object.assign(new File([text], name, { type: "text/csv" }), { text: async () => text });
+  const optionLabels = (select: HTMLSelectElement) => Array.from(select.options).map((o) => o.textContent);
+
+  it("lists Table 3.7 as the default and the user's own files by name, hiding the shipped copy while it holds Table 3.7", async () => {
+    setup({ [SHIPPED]: shippedText, [`${DIR}/loft_study.csv`]: OWN });
+    const select = await choice();
+    await waitFor(() => expect(optionLabels(select)).toEqual(["Table 3.7", "loft study", ...ACTIONS]));
+    expect(select.value).toBe("");
+    const group = select.closest("details")!;
+    expect(within(group).getAllByText("Table 3.7").length).toBeGreaterThan(0);
+    expect(within(group).queryByText(/does not list/)).toBeNull();
+    expect(group.querySelector("code")).toBeNull();
+    expect(within(group).queryByRole("button", { name: "View" })).toBeNull();
+    expect(within(group).queryAllByRole("button").map((b) => b.textContent)).not.toContain("Add a ψ file");
+    const pick = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
+    try {
+      fireEvent.change(select, { target: { value: ":add" } });
+      expect(pick).toHaveBeenCalledTimes(1);
+      expect(select.value).toBe("");
+    } finally {
+      pick.mockRestore();
+    }
+  });
+
+  it("lists the shipped copy as the user's own once its values differ from Table 3.7", async () => {
+    setup({ [SHIPPED]: shippedText.replace("E5,0.32", "E5,0.2") });
+    const select = await choice();
+    await waitFor(() => expect(optionLabels(select)).toEqual(["Table 3.7", "Table 3.7 copy", ...ACTIONS]));
+  });
+
+  it("shows a saved model that uses the shipped copy as Table 3.7, and keeps the saved setting", async () => {
+    const { store } = setup({ [SHIPPED]: shippedText }, SHIPPED);
+    const select = await choice();
+    await waitFor(() => expect(store.getState().junctionPsiDefaultsLoading).toBe(false));
+    expect(select.value).toBe("");
+    expect(store.getState().junctionPsiDefaultsPath).toBe(SHIPPED);
+    expect(within(select.closest("details")!).queryByRole("button", { name: "View" })).toBeNull();
+  });
+
+  it("names a chosen file in the header and offers View for it", async () => {
+    const { store } = setup({ [`${DIR}/loft_study.csv`]: OWN });
+    const select = await choice();
+    await waitFor(() => expect(optionLabels(select)).toContain("loft study"));
+    fireEvent.change(select, { target: { value: `${DIR}/loft_study.csv` } });
+    expect(store.getState().junctionPsiDefaultsPath).toBe(`${DIR}/loft_study.csv`);
+    const group = select.closest("details")!;
+    expect(await within(group).findByRole("button", { name: "View" })).toBeInTheDocument();
+    expect(within(group).getAllByText("loft study").length).toBeGreaterThan(0);
+    fireEvent.change(select, { target: { value: "" } });
+    expect(store.getState().junctionPsiDefaultsPath).toBeUndefined();
+  });
+
+  it("adds a picked file that passes the check to the folder and chooses it", async () => {
+    const { store, written } = setup({});
+    await choice();
+    const input = document.querySelector('input[type="file"][accept=".csv"]') as HTMLInputElement;
+    const file = csvFile(OWN, "Loft Study.csv");
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(store.getState().junctionPsiDefaultsPath).toBe(`${DIR}/loft_study.csv`));
+    expect(written[`${DIR}/loft_study.csv`]).toBe(OWN);
+  });
+
+  it("refuses a picked file with bad lines, and says why for each line", async () => {
+    const { store, written } = setup({});
+    await choice();
+    const input = document.querySelector('input[type="file"][accept=".csv"]') as HTMLInputElement;
+    const file = csvFile("junction_type,linear_thermal_transmittance\nE99,0.1\nE5,abc\n", "bad.csv");
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(await screen.findByText('Vulcan did not add "bad". Correct the file and add it again:')).toBeInTheDocument();
+    expect(screen.getByText("Line 3: the ψ value for E5 is not a number.")).toBeInTheDocument();
+    expect(written).toEqual({});
+    expect(store.getState().junctionPsiDefaultsPath).toBeUndefined();
+  });
+
+  it("starts an editable copy of Table 3.7 under the name the user gives, and chooses it", async () => {
+    const { store, written } = setup({});
+    fireEvent.change(await choice(), { target: { value: ":start" } });
+    const name = await screen.findByRole("textbox", { name: "Name of the new ψ file" });
+    fireEvent.change(name, { target: { value: "Loft study" } });
+    fireEvent.keyDown(name, { key: "Enter" });
+    await waitFor(() => expect(store.getState().junctionPsiDefaultsPath).toBe(`${DIR}/loft_study.csv`));
+    expect(written[`${DIR}/loft_study.csv`]).toContain("E5,0.32");
+    expect(screen.queryByRole("textbox", { name: "Name of the new ψ file" })).toBeNull();
+  });
+
+  it("names the bad lines of a chosen file, and says when the file is gone or Vulcan cannot read it", async () => {
+    const { unmount } = setup({ [`${DIR}/loft_study.csv`]: "junction_type,linear_thermal_transmittance\nE5,0.16\nE5,0.2\n" }, `${DIR}/loft_study.csv`);
+    expect(await screen.findByText('Vulcan uses "loft study", but some lines have problems:')).toBeInTheDocument();
+    expect(screen.getByText("Line 3: E5 is in the file more than once. For E5, Vulcan uses the ψ value 0.2 W/m·K on line 3.")).toBeInTheDocument();
+    expect(screen.getByText("For a junction that the file does not list, Vulcan uses the Table 3.7 value.")).toBeInTheDocument();
+    unmount();
+    const gone = setup({}, `${DIR}/gone.csv`);
+    expect(await screen.findByText('The ψ file "gone" is not in your workspace folder. Vulcan uses Table 3.7 values. Bridges in the model keep their ψ values.')).toBeInTheDocument();
+    gone.unmount();
+    setup({ [`${DIR}/locked.csv`]: null }, `${DIR}/locked.csv`);
+    expect(await screen.findByText('Vulcan cannot read the ψ file "locked". Vulcan uses Table 3.7 values. Bridges in the model keep their ψ values.')).toBeInTheDocument();
+  });
+
+  it("adds a file with lines Vulcan does not use, and says which once the file is in use", async () => {
+    const { store } = setup({});
+    await choice();
+    const input = document.querySelector('input[type="file"][accept=".csv"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [csvFile("junction_type,linear_thermal_transmittance\nE5,0.2\nB1,0.1\n", "k1.csv")] } });
+    expect(await screen.findByText("Vulcan does not use the lines for B1, because they are not junction types in Table 3.7.")).toBeInTheDocument();
+    expect(store.getState().junctionPsiDefaultsPath).toBe(`${DIR}/k1.csv`);
+  });
+
+  it("refuses a picked file whose name is the one Vulcan keeps for its copy of Table 3.7", async () => {
+    const { written } = setup({});
+    await choice();
+    const input = document.querySelector('input[type="file"][accept=".csv"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [csvFile(OWN, "table_3_7_default_psi.csv")] } });
+    expect(await screen.findByText("Vulcan keeps this name for its copy of Table 3.7. Rename the file and add it again.")).toBeInTheDocument();
+    expect(written).toEqual({});
+  });
+
+  it("loads the chosen file again when the group opens, so an edit in the folder counts", async () => {
+    const files = { [`${DIR}/loft_study.csv`]: OWN };
+    const { store } = setup(files, `${DIR}/loft_study.csv`);
+    await waitFor(() => expect(store.getState().junctionPsiDefaultsMap).toEqual({ E5: 0.16 }));
+    files[`${DIR}/loft_study.csv`] = "junction_type,linear_thermal_transmittance\nE5,0.4\n";
+    fireEvent.click(screen.getByText("Thermal bridging"));
+    fireEvent.click(screen.getByText("Thermal bridging"));
+    await waitFor(() => expect(store.getState().junctionPsiDefaultsMap).toEqual({ E5: 0.4 }));
+  });
+
+  it("keeps the other files listed when Vulcan cannot read the shipped copy", async () => {
+    setup({ [SHIPPED]: null, [`${DIR}/loft_study.csv`]: OWN });
+    const select = await choice();
+    await waitFor(() => expect(optionLabels(select)).toEqual(["Table 3.7", "loft study", "Table 3.7 copy", ...ACTIONS]));
+  });
+
+  it("shows a saved model whose shipped copy is missing by the copy's name, with the reason", async () => {
+    setup({}, SHIPPED);
+    const select = await choice();
+    expect(await screen.findByText('The ψ file "Table 3.7 copy" is not in your workspace folder. Vulcan uses Table 3.7 values. Bridges in the model keep their ψ values.')).toBeInTheDocument();
+    expect(select.value).toBe(SHIPPED);
+  });
+
+  it("refuses the name Vulcan keeps for its copy of Table 3.7, and clears a notice on the next choice", async () => {
+    const { written } = setup({});
+    fireEvent.change(await choice(), { target: { value: ":start" } });
+    const name = await screen.findByRole("textbox", { name: "Name of the new ψ file" });
+    fireEvent.change(name, { target: { value: "Table 3.7 default psi" } });
+    fireEvent.keyDown(name, { key: "Enter" });
+    expect(await screen.findByText("Vulcan keeps this name for its copy of Table 3.7. Use another name.")).toBeInTheDocument();
+    expect(written).toEqual({});
+    fireEvent.change(await choice(), { target: { value: "" } });
+    expect(screen.queryByText("Vulcan keeps this name for its copy of Table 3.7. Use another name.")).toBeNull();
+  });
+
+  it("asks before it replaces a file of the same name, and keeps the name box open when the user says no", async () => {
+    const { written } = setup({ [`${DIR}/loft_study.csv`]: OWN });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      fireEvent.change(await choice(), { target: { value: ":start" } });
+      const name = await screen.findByRole("textbox", { name: "Name of the new ψ file" });
+      fireEvent.change(name, { target: { value: "Loft study" } });
+      fireEvent.click(screen.getByRole("button", { name: "Make the copy" }));
+      await waitFor(() => expect(confirm).toHaveBeenCalled());
+      expect(written).toEqual({});
+      expect(screen.getByRole("textbox", { name: "Name of the new ψ file" })).toHaveValue("Loft study");
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+});
+
+describe("GlobalSettingsModal heating control", () => {
+  const renderWith = (noEarlyStartWithTempControl: boolean, HeatingControlType: string) => {
+    const store = createGeometryStore();
+    store.getState().setComplianceSettings({ HeatingControlType: HeatingControlType as never });
+    render(
+      <GeometryEditorServicePortsProvider schemaPort={{ ...canonicalGeometrySchemaPort, targetRules: () => ({ noEarlyStartWithTempControl }) }} workspaceResourcePort={createResources()}>
+        <GeometryStoreProvider store={store}>
+          <GlobalSettingsModal isOpen onClose={vi.fn()} workspaceResourcePort={createResources()} focusFieldKey="HeatingControlType" />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>
+    );
+  };
+  const warning = /^With separate temperature control, this HEM version does not start the heating early/;
+
+  it("warns at the control when the target gives temperature control alone no early start", async () => {
+    renderWith(true, "SeparateTempControl");
+    const control = await screen.findByRole("combobox", { name: /Heating control type/ });
+    expect(control).toHaveAccessibleDescription(warning);
+  });
+
+  it.each([
+    ["the target starts the heating early with either control", false, "SeparateTempControl"],
+    ["the control is time and temperature", true, "SeparateTimeAndTempControl"],
+  ])("says nothing when %s", async (_name, rule, control) => {
+    renderWith(rule, control);
+    await screen.findByRole("combobox", { name: /Heating control type/ });
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
+  });
+});
+
 describe("GlobalSettingsModal target-required rows", () => {
   const renderWith = (requiredMetadataRows?: readonly string[]) => {
     const store = createGeometryStore();
@@ -99,36 +377,75 @@ describe("GlobalSettingsModal target-required rows", () => {
   };
   const epcOnly = ["Existing building", "Electricity smart meter", "Has a clothes dryer", "Has a dishwasher", "Has a separate fridge or freezer", "Cross ventilation possible"];
 
+  it.each([
+    ["a new model", undefined],
+    ["an opened file that lacks both rows", ["PartO_active_cooling_required", "KitchenExtractorHoodExternal"]],
+  ])("shows the No the run uses for Part O cooling and the kitchen hood on %s, tagged default", async (_name, settings?: string[]) => {
+    const user = userEvent.setup();
+    for (const [key, name] of [["PartO_active_cooling_required", "Part O active cooling required"],
+      ["KitchenExtractorHoodExternal", "Kitchen cooker hood extracts to outside"]] as const) {
+      const store = createGeometryStore();
+      if (settings) {
+        // As a load does: the file lacks the rows, then the defaults arrive and fill them (absentMetadataRowFill).
+        store.getState().replaceComplianceSettings({ absentMetadataRows: settings });
+        store.getState().setDefaultsJson({ Zone: {} });
+        expect(store.getState().complianceSettings[key]).toBe(false);
+      }
+      const view = render(
+        <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={createResources()}>
+          <GeometryStoreProvider store={store}>
+            <GlobalSettingsModal isOpen onClose={vi.fn()} workspaceResourcePort={createResources()} focusFieldKey={key} />
+          </GeometryStoreProvider>
+        </GeometryEditorServicePortsProvider>
+      );
+      const field = () => screen.getByRole("group", { name }).closest("[data-field-key]")!;
+      await screen.findByRole("group", { name });
+      expect(pressed(name)).toEqual(["No"]);
+      expect(within(field()).getByText("default")).toBeInTheDocument();
+      await user.click(within(screen.getByRole("group", { name })).getByRole("button", { name: "Yes" }));
+      expect(store.getState().complianceSettings[key]).toBe(true);
+      expect(within(field()).queryByText("default")).toBeNull();
+      await user.click(within(field()).getByRole("button", { name: /use default, No/ }));
+      expect(store.getState().complianceSettings[key]).toBeUndefined();
+      expect(pressed(name)).toEqual(["No"]);
+      view.unmount();
+    }
+  });
+
   it("shows no target-only row when the target requires none", async () => {
     renderWith();
     await screen.findByLabelText("Shield Class");
     for (const label of epcOnly) expect(screen.queryByText(label)).not.toBeInTheDocument();
-    expect(screen.getByText(/Noise nuisance/)).toBeInTheDocument();
+    expect(screen.getByText(/^Noise nuisance$/)).toBeInTheDocument();
   });
 
   it.each([
-    ["an FHS target", undefined, "Suburban (default)"],
-    ["an EPC target", ["Ventilation_terrain_class"], "Select terrain class..."],
-  ])("shows an unset terrain class on %s as %s", async (_name, rows, placeholder) => {
+    ["an FHS target", undefined, "Suburban"],
+    ["an EPC target", ["Ventilation_terrain_class"], "Choose"],
+  ])("shows an unset terrain class on %s as %s, its source as the tag", async (_name, rows, placeholder) => {
     renderWith(rows);
     const terrain = await screen.findByLabelText("Terrain Class");
     expect(terrain).toHaveValue("");
-    expect((terrain as HTMLSelectElement).selectedOptions[0]).toHaveTextContent(placeholder);
-    if (rows) expect(terrain.textContent).not.toContain("(default)");
+    expect((terrain as HTMLSelectElement).selectedOptions[0]).toHaveTextContent(new RegExp(`^${placeholder}$`));
+    expect(terrain.textContent).not.toContain("(default)");
+    // The default is named once, as the tag; a required row has none.
+    const tag = within(terrain.closest(".standard-dropdown-container, .standard-control-shell, div")!.parentElement!).queryByText("default");
+    expect(tag !== null).toBe(!rows);
   });
 
   it("shows the Context Shading join row only while it is on or the converter asks for it", async () => {
     const store = renderWith();
     await screen.findByLabelText("Shield Class");
-    const row = () => screen.queryByLabelText("Join shading parts to fit HEM's segment limit");
+    const row = () => screen.queryByRole("group", { name: "Join shading parts to fit HEM's segment limit" });
+    const answer = (name: "Yes" | "No") => within(row()!).getByRole("button", { name });
     expect(row()).not.toBeInTheDocument();
     act(() => store.getState().setComplianceSettings({ ContextShadingJoinParts: true }));
-    expect(row()).toBeChecked();
-    await userEvent.click(row()!);
+    expect(answer("Yes")).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(answer("No"));
     expect(store.getState().complianceSettings.ContextShadingJoinParts).toBe(false);
     await waitFor(() => expect(row()).not.toBeInTheDocument());
     act(() => store.setState({ targetValidation: { items: [{ message: "Set ContextShadingJoinParts to TRUE to join parts." }] } as never }));
-    expect(row()).not.toBeChecked();
+    expect(answer("No")).toHaveAttribute("aria-pressed", "true");
   });
 
 });
@@ -142,7 +459,10 @@ let epcIssues: string[] = [];
 const issues = (pattern: RegExp) => epcIssues.filter((issue) => pattern.test(issue));
 function renderEpc(store: ReturnType<typeof createGeometryStore>, focusFieldKey?: string, extra: Record<string, unknown> = {}, postcodeNeeded?: boolean) {
   epcIssues = [];
-  return render(
+  return render(epcTree(store, focusFieldKey, extra, postcodeNeeded));
+}
+function epcTree(store: ReturnType<typeof createGeometryStore>, focusFieldKey?: string, extra: Record<string, unknown> = {}, postcodeNeeded?: boolean) {
+  return (
     <GeometryEditorServicePortsProvider
       schemaPort={{ ...canonicalGeometrySchemaPort, getRootSchema: () => epcSchema, targetRules: (settings: Readonly<Record<string, unknown>>) => {
         const existing = settings.IsExistingBuilding === true;
@@ -190,6 +510,14 @@ describe("GlobalSettingsModal HEM:EPC Global values", () => {
     expect(await screen.findByLabelText("Postcode")).toBeInTheDocument();
   });
 
+  it("shows a new build's postcode whenever one is stated, so New model's \"change these later\" holds", async () => {
+    const store = createGeometryStore();
+    store.getState().setComplianceSettings({ IsExistingBuilding: false });
+    store.getState().setPropertyPostcode("SW1A 1AA");
+    renderEpc(store, "Postcode");
+    expect(await screen.findByLabelText("Postcode")).toHaveValue("SW1A 1AA");
+  });
+
   it("asks each required Yes/No as two segments, none chosen until picked; the noise nuisance input HEM:EPC is removing is not asked", async () => {
     const user = userEvent.setup();
     const store = createGeometryStore();
@@ -204,18 +532,51 @@ describe("GlobalSettingsModal HEM:EPC Global values", () => {
     expect(store.getState().complianceSettings).toMatchObject({ Ventilation_cross_vent_possible: true });
   });
 
-  it("opens More while it holds an unanswered required field, and keeps it open once answered", async () => {
-    const user = userEvent.setup();
+  it("asks cross ventilation in the Site group, not under More: it has no default", async () => {
     const store = createGeometryStore();
     store.getState().setComplianceSettings({ IsExistingBuilding: true });
     renderEpc(store, "Ventilation_cross_vent_possible");
     const crossVent = await screen.findByRole("group", { name: "Cross ventilation" });
-    const more = crossVent.closest("details")!;
+    expect(crossVent.closest("details")).toBeNull();
+  });
+
+  it("asks shelter in the Site group on a new build; on an existing building it waits under More with the class the terrain gives", async () => {
+    const user = userEvent.setup();
+    const store = createGeometryStore();
+    store.getState().setComplianceSettings({ IsExistingBuilding: false });
+    const view = renderEpc(store, "Ventilation_terrain_class");
+    expect((await screen.findByLabelText("Shelter")).closest("details")).toBeNull();
+    act(() => store.getState().setComplianceSettings({ IsExistingBuilding: true }));
+    view.rerender(epcTree(store, "Ventilation_terrain_class"));
+    const shelter = screen.getByLabelText("Shelter") as HTMLSelectElement;
+    const more = shelter.closest("details")!;
+    expect(more).not.toBeNull();
+    // The summary lists what is inside.
+    expect(within(more.querySelector("summary")!).getByText("shelter, zone height, zone base height")).toBeInTheDocument();
+    // No terrain yet: the class is not known.
+    expect(shelter.selectedOptions[0]).toHaveTextContent("—");
+    expect(screen.getByText("from the terrain")).toBeInTheDocument();
+    act(() => store.getState().setComplianceSettings({ Ventilation_terrain_class: "Urban" }));
+    expect((screen.getByLabelText("Shelter") as HTMLSelectElement).selectedOptions[0]).toHaveTextContent("Shielded");
+    expect(screen.queryByText("From the terrain")).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Shelter"), "Open");
+    expect(store.getState().complianceSettings.Ventilation_shield_class).toBe("Open");
+    await user.click(screen.getByRole("button", { name: "Shelter: use the terrain, Shielded" }));
+    expect(store.getState().complianceSettings.Ventilation_shield_class).toBeUndefined();
+  });
+
+  it("opens More again for a field in it after the user closed it", async () => {
+    const user = userEvent.setup();
+    const store = createGeometryStore();
+    store.getState().setComplianceSettings({ IsExistingBuilding: true });
+    const view = renderEpc(store, "Ventilation_shield_class");
+    const more = (await screen.findByLabelText("Shelter")).closest("details")!;
     expect(more).toHaveAttribute("open");
-    await user.click(within(crossVent).getByRole("button", { name: "No" }));
-    expect(store.getState().complianceSettings.Ventilation_cross_vent_possible).toBe(false);
-    // The answer does not fold the box away under the pointer.
-    expect(more).toHaveAttribute("open");
+    await user.click(more.querySelector("summary")!);
+    expect(more).not.toHaveAttribute("open");
+    fireEvent(more, new Event("toggle")); // jsdom does not send the details toggle event itself
+    view.rerender(epcTree(store, "AirPermeability_ventilation_zone_height"));
+    expect(screen.getByLabelText("Shelter").closest("details")).toHaveAttribute("open");
   });
 
   it("asks for the GUID once the dwelling has a smart meter, and checks its format", async () => {
@@ -276,10 +637,22 @@ describe("GlobalSettingsModal HEM:EPC Global values", () => {
     store.getState().setComplianceSettings({ IsExistingBuilding: true });
     renderEpc(store, "Postcode");
     await waitFor(() => expect(screen.getByLabelText("Postcode")).toHaveFocus());
+    // A signpost lands on the field and highlights it (UI_Conventions §9).
+    expect(screen.getByLabelText("Postcode").closest("[data-signposted]")).not.toBeNull();
     const newBuild = within(screen.getByRole("group", { name: "The dwelling is" })).getByRole("button", { name: "A new build" });
     await user.click(newBuild);
     // The postcode is gone on a new build: the request is done, nothing scrolls or takes focus.
     expect(newBuild).toHaveFocus();
+  });
+
+  it("outlines only the field of the latest signpost", async () => {
+    const store = createGeometryStore();
+    store.getState().setComplianceSettings({ IsExistingBuilding: true });
+    const view = renderEpc(store, "Postcode");
+    await waitFor(() => expect(screen.getByLabelText("Postcode").closest("[data-signposted]")).not.toBeNull());
+    view.rerender(epcTree(store, "Ventilation_altitude"));
+    await waitFor(() => expect(screen.getByLabelText("Altitude").closest("[data-signposted]")).not.toBeNull());
+    expect(screen.getByLabelText("Postcode").closest("[data-signposted]")).toBeNull();
   });
 
   it("asks the leakage estimate whenever an existing building states no test result, and shows a stated result", async () => {
@@ -306,7 +679,7 @@ describe("GlobalSettingsModal HEM:EPC Global values", () => {
     renderEpc(store, "Appliances_has_dishwasher");
     const dishwasher = await screen.findByRole("group", { name: "Dishwasher" });
     expect(pressed("Dishwasher")).toEqual(["Yes"]);
-    expect(within(dishwasher.parentElement!).getByText("from the drawing")).toBeInTheDocument();
+    expect(within(dishwasher.parentElement!).getByText("from the drawing").closest(".field-label-row")).not.toBeNull();
     expect(issues(/dishwasher is not set/i)).toEqual([]);
     // Nothing drawn: no placeholder, and the row is required.
     expect(pressed("Clothes dryer")).toEqual([]);
@@ -325,8 +698,13 @@ describe("GlobalSettingsModal HEM:EPC Global values", () => {
     renderEpc(store, "General_build_type");
     await screen.findByLabelText("Built form");
     expect(screen.queryByText("Storeys in dwelling")).not.toBeInTheDocument();
-    // The built form the party walls give is the placeholder, with its source.
+    // The built form the party walls give is the placeholder; its source is the tag in the label row, once.
     expect((screen.getByLabelText("Built form") as HTMLSelectElement).selectedOptions[0]).toHaveTextContent("Semi detached");
+    expect(screen.getByText("from the party walls").closest(".field-label-row")).not.toBeNull();
+    expect(screen.queryByText(/From the party walls/)).not.toBeInTheDocument();
+    // Before the model converts the built form is not known.
+    act(() => store.getState().setTargetValidation({ hemVersion: "x", items: [] }));
+    expect((screen.getByLabelText("Built form") as HTMLSelectElement).selectedOptions[0]).toHaveTextContent("—");
     expect(screen.getByText("from the party walls")).toBeInTheDocument();
   });
 
@@ -336,7 +714,58 @@ describe("GlobalSettingsModal HEM:EPC Global values", () => {
     renderEpc(store, "NumberOfBedrooms");
     await screen.findByRole("heading", { name: "Rooms and services" });
     expect(screen.queryByText(/from the space labels/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Show on the plan" })).not.toBeInTheDocument();
+    // Nothing to derive yet: each count reads "—".
+    expect(screen.getByLabelText("Bedrooms")).toHaveAttribute("placeholder", "—");
+  });
+});
+
+describe("GlobalSettingsModal build type source", () => {
+  it("never offers a build type from the floors: the user states it", async () => {
+    const store = createGeometryStore();
+    store.setState({
+      elementsById: { g: { id: "g", name: "Ground floor", type: "BuildingElementGround", zoneId: "z", area: 50,
+        coordinates: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }, { x: 5, y: 10, z: 0 }, { x: 0, y: 10, z: 0 }] } } as never,
+      elementIds: ["g"],
+    });
+    store.getState().setComplianceSettings({ unreadMetadataRows: { General_build_type: "semi_detached_end_terrace" } } as never);
+    render(
+      <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={createResources()}>
+        <GeometryStoreProvider store={store}>
+          <GlobalSettingsModal isOpen onClose={vi.fn()} workspaceResourcePort={createResources()} focusFieldKey="General_build_type" />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>
+    );
+    await screen.findByText("Build type");
+    expect(screen.queryByRole("button", { name: /Build type: use the floors drawn/ })).not.toBeInTheDocument();
+    act(() => store.getState().setComplianceSettings({ unreadMetadataRows: undefined, build_type: "flat" } as never));
+    expect(screen.queryByRole("button", { name: /Build type: use the floors drawn/ })).not.toBeInTheDocument();
+    expect(store.getState().complianceSettings.build_type).toBe("flat");
+  });
+});
+
+describe("GlobalSettingsModal room counts", () => {
+  it("shows the space-label counts as placeholders under one tag for the row, then one chip once they differ", async () => {
+    const user = userEvent.setup();
+    const store = createGeometryStore();
+    store.getState().addZone({ name: "Main", floorArea: 16, height: 2.4, volume: 38.4, simplifiedThermalBridging: false } as never);
+    const zoneId = store.getState().zones[0]!.id;
+    store.getState().addSpaceLabel({ zoneId, name: "Bedroom 1", room_type: "bedroom",
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }, { x: 4, y: 4, z: 0 }, { x: 0, y: 4, z: 0 }] } as never);
+    render(
+      <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={createResources()}>
+        <GeometryStoreProvider store={store}>
+          <GlobalSettingsModal isOpen onClose={vi.fn()} workspaceResourcePort={createResources()} focusFieldKey="NumberOfBedrooms" />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>
+    );
+    const bedrooms = await screen.findByLabelText(/Number of bedrooms/i);
+    expect(bedrooms).toHaveAttribute("placeholder", "1");
+    expect(screen.getAllByText("from the space labels")).toHaveLength(1);
+    await user.clear(bedrooms);
+    await user.type(bedrooms, "3");
+    expect(store.getState().complianceSettings.NumberOfBedrooms).toBe(3);
+    await user.click(screen.getByRole("button", { name: "Room counts: use the space labels" }));
+    expect(store.getState().complianceSettings.NumberOfBedrooms).toBe(1);
   });
 });
 
@@ -352,6 +781,40 @@ describe("GlobalSettingsModal existing building storeys", () => {
       </GeometryEditorServicePortsProvider>
     );
     expect(await screen.findByDisplayValue("3")).toBeInTheDocument();
+  });
+});
+
+describe("GlobalSettingsModal storeys in building", () => {
+  const flat = { build_type: "flat", storeys_in_dwelling: 3, storey_of_dwelling: 2, storeys_in_building: 2 };
+  const storeyRules = { storeyBuildTypes: ["flat", "maisonette"] };
+
+  it.each([["an existing building", true], ["a new build", false]])("is not asked of HEM:EPC for %s, which keeps its storey of dwelling and raises no storeys-in-building issue", async (_name, existing) => {
+    const store = createGeometryStore();
+    store.getState().setComplianceSettings({ IsExistingBuilding: existing, ...flat });
+    renderEpc(store, "General_storey_of_dwelling", storeyRules);
+    expect(await screen.findByLabelText(/Storey of dwelling/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Storeys in building/)).not.toBeInTheDocument();
+    expect(issues(/Storeys in building/)).toEqual([]);
+    // The value stays in the model.
+    expect(store.getState().complianceSettings.storeys_in_building).toBe(2);
+  });
+
+  it("is still asked, and checked against the storeys in the dwelling, where the target reads it", async () => {
+    const store = createGeometryStore();
+    store.getState().setComplianceSettings(flat);
+    render(
+      <GeometryEditorServicePortsProvider
+        schemaPort={{ ...canonicalGeometrySchemaPort, getRootSchema: () => ({ properties: { General: generalFlat({ storeys_in_building: { type: "integer" } }) } }) }}
+        workspaceResourcePort={createResources()}
+      >
+        <GeometryStoreProvider store={store}>
+          <GlobalSettingsModal isOpen onClose={vi.fn()} workspaceResourcePort={createResources()} focusFieldKey="General_storeys_in_building"
+            onIndicatorChange={(indicator) => { epcIssues = indicator?.issues ?? []; }} />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>
+    );
+    expect(await screen.findByLabelText(/Storeys in building/)).toBeInTheDocument();
+    await waitFor(() => expect(issues(/Storeys in building should be greater/)).toHaveLength(1));
   });
 });
 
@@ -376,15 +839,30 @@ describe("GlobalSettingsModal ventilation zone height", () => {
     renderWith(["AirPermeability_ventilation_zone_height"], 5.35);
     const field = await screen.findByLabelText(/Ventilation Zone Height/);
     expect(field).toHaveDisplayValue("5.35");
-    expect(screen.getByText("From the drawing")).toBeInTheDocument();
-    expect(screen.queryByText(/sum of floor heights/)).not.toBeInTheDocument();
+    // The source is the tag in the label row, once: no helper sentence repeats it.
+    expect(screen.getAllByText("from the drawing").some((tag) => tag.closest(".field-label-row"))).toBe(true);
+    expect(screen.queryByText(/sum of floor heights|From the drawing/)).not.toBeInTheDocument();
   });
 
-  it("says the height comes once the model converts, with no number before then", async () => {
+  it("names the source before the model converts, with — for the height", async () => {
     renderWith(["AirPermeability_ventilation_zone_height"]);
     const field = await screen.findByLabelText(/Ventilation Zone Height/);
     expect(field).toHaveDisplayValue("");
-    expect(screen.getByText("From the drawing, once the model converts")).toBeInTheDocument();
+    expect(field).toHaveAttribute("placeholder", "—");
+    expect(screen.getAllByText("from the drawing").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/once the model converts/)).not.toBeInTheDocument();
+  });
+
+  it("offers the drawn height back as a chip once a typed height differs", async () => {
+    const user = userEvent.setup();
+    const store = renderWith(["AirPermeability_ventilation_zone_height"], 5.35);
+    const field = await screen.findByLabelText(/Ventilation Zone Height/);
+    await user.clear(field);
+    await user.type(field, "6");
+    expect(store.getState().complianceSettings.AirPermeability_ventilation_zone_height).toBe(6);
+    expect(screen.queryByText(/\(auto\)|\(set by you\)/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Ventilation zone height: use the drawing, 5.35 m" }));
+    expect(store.getState().complianceSettings.AirPermeability_ventilation_zone_height).toBeUndefined();
   });
 
   it("shows the converter's height in an EPC model's Site group, and saves only a typed height", async () => {
@@ -403,6 +881,17 @@ describe("GlobalSettingsModal ventilation zone height", () => {
     act(() => store.getState().setTargetValidation({ hemVersion: "x", items: [] }));
     expect(field).toHaveDisplayValue("6");
     expect(screen.queryByText("From the drawing, once the model converts")).not.toBeInTheDocument();
+  });
+
+  it("names the source of an EPC model's zone height before the model converts, with — for the value", async () => {
+    const store = createGeometryStore();
+    store.getState().setComplianceSettings({ IsExistingBuilding: true });
+    renderEpc(store, "AirPermeability_ventilation_zone_height", { derivedMetadataRows: ["General_build_type", "Ventilation_shield_class", "AirPermeability_ventilation_zone_height"] });
+    const field = await screen.findByRole("textbox", { name: /^Zone height/ });
+    expect(field).toHaveDisplayValue("");
+    expect(field).toHaveAttribute("placeholder", "—");
+    expect(screen.getAllByText("from the drawing").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/once the model converts/)).not.toBeInTheDocument();
   });
 });
 
@@ -504,7 +993,7 @@ describe("GlobalSettingsModal", () => {
     const user = userEvent.setup();
     render(
       <GeometryStoreProvider store={createGeometryStore()}>
-        <GlobalSettingsModal isOpen onClose={vi.fn()} workspaceResourcePort={createResources()} />
+        <GlobalSettingsModal isOpen onClose={vi.fn()} workspaceResourcePort={createResources()} focusFieldKey="HeatingControlType" />
       </GeometryStoreProvider>
     );
 
@@ -527,7 +1016,7 @@ describe("GlobalSettingsModal", () => {
     );
 
     await screen.findAllByText("Standard template");
-    await user.click(screen.getByRole("button", { name: "Save as a copy" }));
+    await user.click(screen.getByRole("button", { name: "Save fabric preset…" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const [path, text] = writeText.mock.calls[0] as unknown as [string, string];
     expect(path).toBe("input/fabric_presets/our_spec.json");
@@ -653,7 +1142,7 @@ describe("GlobalSettingsModal", () => {
     expect(screen.getByText("Dwelling details")).toBeInTheDocument();
   });
 
-  it("combines defaults errors with required global-value issues in the filename indicator", async () => {
+  it("combines defaults errors with required global-value issues in the filename indicator", () => withFhsSchema(async () => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     const onIndicatorChange = vi.fn();
     const resources = createResources({
@@ -662,14 +1151,16 @@ describe("GlobalSettingsModal", () => {
     });
 
     render(
-      <GeometryStoreProvider store={store}>
-        <GlobalSettingsModal
-          isOpen
-          onClose={vi.fn()}
-          workspaceResourcePort={resources}
-          onIndicatorChange={onIndicatorChange}
-        />
-      </GeometryStoreProvider>
+      <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={resources}>
+        <GeometryStoreProvider store={store}>
+          <GlobalSettingsModal
+            isOpen
+            onClose={vi.fn()}
+            workspaceResourcePort={resources}
+            onIndicatorChange={onIndicatorChange}
+          />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>
     );
 
     await waitFor(() => {
@@ -681,7 +1172,7 @@ describe("GlobalSettingsModal", () => {
         "Global Settings: Number of hot-tapped rooms is not set. Enter it in Global Settings."
       );
     });
-  });
+  }));
 
   it("keeps disconnected workspace resources idle and gives host-neutral guidance", async () => {
     const user = userEvent.setup();
@@ -756,13 +1247,23 @@ describe("GlobalSettingsModal Fabric tab", () => {
     const user = userEvent.setup();
     const store = pinnedStore();
     view(store, {});
-    const sources = await screen.findByRole("group", { name: "Fabric values from" });
-    await waitFor(() => expect(sources).toHaveTextContent("Standard templatebuilt-inPart L 2021built-inHEM case studybuilt-in"));
+    await user.click(await screen.findByRole("button", { name: "Add from library…" }));
+    const sources = screen.getByRole("menu", { name: "Add from library…" });
+    expect(within(sources).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["AD L 2026 limiting values", "HEM case study", "Standard template"]);
     expect(screen.queryByText("Defaults file")).not.toBeInTheDocument();
     expect(screen.queryByText(/does not run/)).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Part L 2021/ }));
-    expect(store.getState().fabricPreset?.name).toBe("Part L 2021");
+    await user.click(within(sources).getByRole("menuitem", { name: "AD L 2026 limiting values" }));
+    expect(store.getState().fabricPreset?.name).toBe("AD L 2026 limiting values");
     expect(store.getState().defaultsPath).toBe("input/defaults/defaults_template.json");
+  });
+
+  it("lists the presets of the family the converter gives the target's model profile", async () => {
+    const user = userEvent.setup();
+    const store = pinnedStore();
+    view(store, { modelProfile: "epc" });
+    await user.click(await screen.findByRole("button", { name: "Add from library…" }));
+    expect(screen.getByRole("menuitem", { name: /FHS notional/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /AD L 2026 limiting values/ })).not.toBeInTheDocument();
   });
 
   it("names a model's file for another target plainly, with the way back to the target's own", async () => {
@@ -782,7 +1283,7 @@ describe("GlobalSettingsModal Fabric tab", () => {
     store.getState().setTargetBundleId("epc");
     view(store, { constructionBands: true, requiredMetadataRows: ["IsExistingBuilding"] });
     expect(screen.getByText("Bands table")).toBeInTheDocument();
-    expect(screen.queryByText("Fabric values from")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add from library…" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: /Global values/i }));
     expect(screen.queryByText("Bands table")).not.toBeInTheDocument();
   });
@@ -805,19 +1306,21 @@ describe("GlobalSettingsModal Fabric tab", () => {
   });
 
   it("follows a target switch with the modal open: EPC new build lists EPC files, existing shows its bands", async () => {
+    const user = userEvent.setup();
     const store = pinnedStore();
     const { rerenderWith } = view(store, {});
-    expect(await screen.findByRole("button", { name: /Standard template/ })).toBeInTheDocument();
+    expect((await screen.findAllByRole("button", { name: "Standard template" })).length).toBeGreaterThan(0);
     act(() => store.getState().setTargetBundleId("epc"));
-    rerenderWith({ requiredMetadataRows: ["IsExistingBuilding"] });
+    rerenderWith({ modelProfile: "epc", requiredMetadataRows: ["IsExistingBuilding"] });
     // Standard defaults follow the target; HEM:EPC new build has no built-in preset.
-    expect(await screen.findByRole("button", { name: /EPC template/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Part L 2021/ })).not.toBeInTheDocument();
-    rerenderWith({ constructionBands: true, requiredMetadataRows: ["IsExistingBuilding"] });
+    expect((await screen.findAllByRole("button", { name: "EPC template" })).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Add from library…" }));
+    expect(screen.queryByRole("menuitem", { name: /AD L 2026 limiting values/ })).not.toBeInTheDocument();
+    rerenderWith({ modelProfile: "epc", constructionBands: true, requiredMetadataRows: ["IsExistingBuilding"] });
     expect(screen.getByText("Bands table")).toBeInTheDocument();
-    rerenderWith({ requiredMetadataRows: ["IsExistingBuilding"] });
+    rerenderWith({ modelProfile: "epc", requiredMetadataRows: ["IsExistingBuilding"] });
     expect(screen.queryByText("Bands table")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /EPC template/ })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "EPC template" }).length).toBeGreaterThan(0);
   });
 
   it.each(["HEMIE_age_band", "HEMIE_construction_external_wall", "DefaultAssemblyWall"])("opens the Fabric tab for %s", async (key) => {
@@ -834,4 +1337,130 @@ describe("GlobalSettingsModal Fabric tab", () => {
     expect(globalSettingsFieldSection(key)).toBe("fabric");
   });
 
+});
+
+describe("GlobalSettingsModal blocking settings", () => {
+  const renderFhs = (settings: Record<string, unknown>, focusFieldKey?: string, preparationError?: string) => {
+    let indicator: Parameters<NonNullable<React.ComponentProps<typeof GlobalSettingsModal>["onIndicatorChange"]>>[0] = null;
+    const store = createGeometryStore();
+    store.setState({ complianceSettings: { ...store.getState().complianceSettings, ...settings } });
+    const tree = (focus?: string) => (
+      <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={createResources()}>
+        <GeometryStoreProvider store={store}>
+          <GlobalSettingsModal isOpen onClose={vi.fn()} workspaceResourcePort={createResources()} focusFieldKey={focus}
+            preparationError={preparationError} onIndicatorChange={(next) => { indicator = next; }} />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>
+    );
+    const view = render(tree(focusFieldKey));
+    return { view, tree, indicator: () => indicator };
+  };
+
+  it.each([
+    ["bedrooms below one", { NumberOfBedrooms: 0 }, "NumberOfBedrooms", /at least one bedroom/],
+    ["storeys in dwelling below one", { storeys_in_dwelling: 0 }, "General_storeys_in_dwelling", /Storeys in dwelling must be at least 1/],
+    ["storeys in building below those in the dwelling", { build_type: "flat", storeys_in_dwelling: 3, storeys_in_building: 2 }, "General_storeys_in_building", /Storeys in building should be greater/],
+  ])("marks %s on the dot, the tab, the section and the field, and the dot opens at the field", async (_name, settings, key, message) => {
+    const user = userEvent.setup();
+    const { view, tree, indicator } = renderFhs(settings, "General_storeys_in_dwelling");
+    await screen.findByLabelText("Property postcode");
+    // The dot: red, at the first blocking field.
+    expect(indicator()?.variant).toBe("error");
+    expect(indicator()?.issues.some((issue) => message.test(issue))).toBe(true);
+    expect(indicator()?.focusKey).toBeDefined();
+    // The tab, and one message at the field (not repeated in a strip).
+    expect(screen.getByRole("tab", { name: /Global values/ }).querySelector(".validation-indicator")).not.toBeNull();
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(screen.getByText(message).closest(".standard-input-container")?.querySelector(`[data-field-key="${key}"]`)).not.toBeNull();
+    // The section's count shows once it is collapsed.
+    await user.click(screen.getByText("Dwelling details"));
+    expect(screen.getAllByTitle(/blocking issue\(s\)/).length).toBeGreaterThan(0);
+    // The dot opens Global Settings at that field, its control focused.
+    const focusKey = indicator()!.focusKey!;
+    view.unmount();
+    render(tree(focusKey));
+    await waitFor(() => expect(document.activeElement?.closest(".standard-input-container")?.querySelector(`[data-field-key="${focusKey}"]`)).not.toBeNull());
+  });
+
+  it("marks a required HEM:EPC setting at its field, on its group and on the dot", async () => {
+    const store = createGeometryStore();
+    renderEpc(store, "Ventilation_altitude");
+    // At the field its label is beside it: "Required", not the label again.
+    await waitFor(() => expect(document.querySelector('[data-field-key="Ventilation_altitude"]')?.closest(".standard-input-container")?.textContent).toContain("Required"));
+    expect(screen.queryAllByText(/Altitude \(m\) is not set/)).toHaveLength(0);
+    // The Dwelling group counts its blocking settings, the Site group its own.
+    expect(screen.getAllByTitle(/blocking issue\(s\)/).length).toBeGreaterThanOrEqual(2);
+    expect(issues(/Altitude \(m\) is not set/)).toHaveLength(1);
+  });
+
+  it("shows a failed preparation once, above the tabs, and on the dot", async () => {
+    const { indicator } = renderFhs({}, undefined, "Vulcan cannot read the defaults file. Try again.");
+    expect(await screen.findAllByText(/Vulcan cannot read the defaults file/)).toHaveLength(1);
+    expect(indicator()?.variant).toBe("error");
+    expect(indicator()?.issues[0]).toMatch(/Vulcan cannot read the defaults file/);
+  });
+
+  it.each([
+    ["an HEM:EPC form", true],
+    ["a core form", false],
+  ])("shows each blocking setting's message exactly once, at its field or in its section strip, on %s", (_name, epc) => withFhsSchema(async () => {
+    const checked: string[] = [];
+    for (const key of Object.keys(METADATA_INPUT_LABELS)) {
+      let view: ReturnType<typeof render>;
+      let reported: string[] = [];
+      if (epc) {
+        view = renderEpc(createGeometryStore(), key);
+        reported = epcIssues;
+      } else {
+        const fhs = renderFhs({ NumberOfBedrooms: 0 }, key);
+        view = fhs.view;
+        reported = fhs.indicator()?.variant === "error" ? fhs.indicator()!.issues : [];
+      }
+      await waitFor(() => expect(document.querySelector("dialog")).not.toBeNull());
+      const text = document.querySelector("dialog")!.textContent ?? "";
+      for (const issue of reported.filter((issue) => issue.includes(METADATA_INPUT_LABELS[key]!))) {
+        const words = issue.replace(/^Global Settings: /, "").replace(" Enter it in Global Settings.", " Enter it below.");
+        // A field that shows its own message reads "Required" beside its label.
+        let field = document.querySelector(`dialog [data-field-key="${key}"]`)?.parentElement;
+        for (let up = 0; field && up < 4 && !field.textContent?.includes("Required"); up += 1) field = field.parentElement;
+        if (!text.includes(words) && / is not set\./.test(words) && field?.textContent?.includes("Required")) {
+          checked.push(key);
+          continue;
+        }
+        // The focused field's section is open, so its message is on screen once.
+        if (text.includes(words)) {
+          expect(text.split(words).length - 1, `${key}: ${words}`).toBe(1);
+          checked.push(key);
+        }
+      }
+      view.unmount();
+    }
+    // Most keys are reachable: a message that never shows would be a silent loss.
+    expect(checked.length).toBeGreaterThan(10);
+  }));
+
+  it("opens Global Settings at the first blocking field when the File bar's dot is clicked", async () => {
+    const user = userEvent.setup();
+    const store = createGeometryStore();
+    store.setState({ complianceSettings: { ...store.getState().complianceSettings, NumberOfBedrooms: 0 } });
+    let first: string | undefined;
+    function Host() {
+      const [indicator, setIndicator] = React.useState<GlobalSettingsIndicator | null>(null);
+      const [open, setOpen] = React.useState(false);
+      const [focus, setFocus] = React.useState<string | undefined>();
+      return (
+        <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={createResources()}>
+          <GeometryStoreProvider store={store}>
+            <GlobalSettingsFilenameAction context={{ onOpenDefaults: () => { first = blockingFocusKey(indicator); setFocus(first); setOpen(true); }, globalSettingsIndicator: indicator } as never} />
+            <GlobalSettingsModal isOpen={open} onClose={() => setOpen(false)} workspaceResourcePort={createResources()} focusFieldKey={focus} onIndicatorChange={setIndicator} />
+          </GeometryStoreProvider>
+        </GeometryEditorServicePortsProvider>
+      );
+    }
+    render(<Host />);
+    await waitFor(() => expect(document.querySelector(".validation-indicator")).not.toBeNull());
+    await user.click(screen.getByRole("button", { name: /Global Settings/ }));
+    await waitFor(() => expect(document.activeElement?.closest(".standard-input-container")?.querySelector(`[data-field-key="${first}"]`)).not.toBeNull());
+    expect(first).toBeDefined();
+  });
 });

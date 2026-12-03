@@ -48,7 +48,6 @@ export function parseVulcanAssemblyV1FromExtraJson(extra: unknown): VulcanAssemb
   const v = raw as Record<string, unknown>;
   if (v.schemaVersion !== 1) return null;
   if (typeof v.assemblyId !== 'string' || typeof v.appliedAt !== 'string') return null;
-  if (typeof v.thermalResistanceConstruction_m2K_W !== 'number') return null;
 
   const legacyMass = v.massDistributionClass ?? v.massDistributionSuggestion;
   let massDistributionClass: FhsMassDistributionClass | undefined;
@@ -69,14 +68,17 @@ export function parseVulcanAssemblyV1FromExtraJson(extra: unknown): VulcanAssemb
 }
 
 /**
- * The fabric fields an applied assembly owns, each with the value the assembly wrote. A field the
- * envelope has no value for (e.g. `u_value_whole_wall`) is still owned: any edit to it overrides.
- * Ground U is left out: it is computed from the floor model, not written by the assembly.
+ * The fabric fields an applied assembly owns, each with the value the assembly wrote. A heat
+ * capacity or mass class the layers do not give (a material without density) is the element's own:
+ * an edit to it keeps the layers, and a layer edit keeps it (`givenOnlyFields`). A wall's, roof's or
+ * partition's U-value and resistance are derived from the layers, never stored, so any typed value
+ * is an override. Ground U is left out: it is computed from the floor model, not written by the assembly.
  */
+const givenOnlyFields = new Set(['areal_heat_capacity', 'mass_distribution_class']);
 const ASSEMBLY_FABRIC_FIELDS: Record<string, (e: Record<string, unknown>) => unknown> = {
-  u_value: (e) => e.uValueWrittenToElement_W_m2K,
+  u_value: () => undefined,
   u_value_whole_wall: () => undefined,
-  thermal_resistance_construction: (e) => e.thermalResistanceConstruction_m2K_W,
+  thermal_resistance_construction: () => undefined,
   thermal_resistance_floor_construction: (e) => e.thermalResistanceConstruction_m2K_W,
   thermal_resist_insul: (e) => e.thermalResistanceGroundInsulation_m2K_W,
   areal_heat_capacity: (e) => e.arealHeatCapacityWrittenToElement_J_m2K,
@@ -110,11 +112,50 @@ function sameFabricValue(field: string, a: unknown, b: unknown): boolean {
 }
 
 /**
+ * The fields a build-up wrote that still hold its values (its heat capacity and mass
+ * distribution), from the live envelope or one set aside under a typed U-value. When the layers go,
+ * these go too: left behind, a value the layers derived would read as typed.
+ */
+export function layerWrittenFields(extra: Readonly<Record<string, unknown>>): string[] {
+  const envelope = (extra.vulcan_assembly_v1 ?? extra[ASSEMBLY_SET_ASIDE_KEY]) as Record<string, unknown> | undefined;
+  if (!envelope || typeof envelope !== 'object') return [];
+  const written: [string, unknown][] = [
+    ['areal_heat_capacity', envelope.arealHeatCapacityWrittenToElement_J_m2K],
+    ['mass_distribution_class', envelope.massDistributionClass],
+  ];
+  return written.filter(([field, value]) => value !== undefined && extra[field] !== undefined && sameFabricValue(field, extra[field], value))
+    .map(([field]) => field);
+}
+
+/**
  * Where an override keeps the layers it replaced: a UI-only key (the `_` prefix keeps it out of
  * the HEM input), so the converter sees an element with no build-up, as it did when an override
  * removed it. A field put back at the layers' value (a U-value or resistance also blank) brings them back.
  */
 export const ASSEMBLY_SET_ASIDE_KEY = '_vulcan_assembly_v1_overridden';
+
+/**
+ * Where a typed U-value keeps an existing wall's edited age band rows (`wall_layers`) while it
+ * overrides them on Layers: UI-only, as `ASSEMBLY_SET_ASIDE_KEY`. A blank U-value and resistance
+ * bring them back. They live only while the element has no build-up: one applied or set aside
+ * replaces them (`dropAssemblyEnvelopeOnFabricOverride`).
+ */
+export const WALL_LAYERS_SET_ASIDE_KEY = '_wall_layers_overridden';
+
+/** The typed U-value inputs: a U-value, a resistance, a party wall's whole-wall U. */
+const TYPED_FABRIC_KEYS = ['u_value', 'thermal_resistance_construction', 'u_value_whole_wall'] as const;
+
+/**
+ * An element with a typed U-value input and no layers applied (none, or set aside): it is on the
+ * U-value method, so layers it is given (applied to several elements at once) go to
+ * `ASSEMBLY_SET_ASIDE_KEY`, and Layers brings them back (`thermalMethodSwitchPatch`). A ground
+ * floor's U-value is its calculation's, not an override.
+ */
+export function typedFabricOverride(element: { type?: string; extra_json?: unknown }): boolean {
+  if (element.type === 'BuildingElementGround' || parseVulcanAssemblyV1FromExtraJson(element.extra_json)) return false;
+  const extra = (element.extra_json ?? {}) as Record<string, unknown>;
+  return TYPED_FABRIC_KEYS.some((key) => comparableFabricValue(key, extra[key] ?? (element as Record<string, unknown>)[key]) !== undefined);
+}
 
 /** The layers an override set aside, when the element has no applied ones. */
 export function setAsideAssemblyEnvelope(extra: unknown): VulcanAssemblyV1Envelope | null {
@@ -124,8 +165,8 @@ export function setAsideAssemblyEnvelope(extra: unknown): VulcanAssemblyV1Envelo
 }
 
 /**
- * The values layers give the element's fields, by field: U, R (a floor's under its own key),
- * ground insulation R, heat capacity (a class label where the target takes one) and mass class.
+ * The values layers write to the element's fields, by field: a floor's resistances, heat capacity
+ * (a class label where the target takes one) and mass class.
  */
 export function envelopeFabricValues(
   envelope: VulcanAssemblyV1Envelope,
@@ -134,15 +175,9 @@ export function envelopeFabricValues(
   arealHeatCapacity: ArealHeatCapacityInput,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  if (typeof envelope.uValueWrittenToElement_W_m2K === 'number') {
-    out.u_value = envelope.uValueWrittenToElement_W_m2K;
-  }
-  if (typeof envelope.thermalResistanceConstruction_m2K_W === 'number') {
-    out[
-      elementType === 'BuildingElementGround'
-        ? 'thermal_resistance_floor_construction'
-        : 'thermal_resistance_construction'
-    ] = envelope.thermalResistanceConstruction_m2K_W;
+  // A wall's, roof's or partition's U-value and resistance are derived (lib/assemblyFabric.ts), not stored.
+  if (elementType === 'BuildingElementGround' && typeof envelope.thermalResistanceConstruction_m2K_W === 'number') {
+    out.thermal_resistance_floor_construction = envelope.thermalResistanceConstruction_m2K_W;
   }
   if (typeof envelope.thermalResistanceGroundInsulation_m2K_W === 'number') {
     out.thermal_resist_insul = envelope.thermalResistanceGroundInsulation_m2K_W;
@@ -167,15 +202,15 @@ export function envelopeFabricValues(
   return out;
 }
 
-/** The fields whose blank, like their layers' value, brings set-aside layers back. */
+/** The fields whose blank brings set-aside layers back (the layers derive them). */
 const BLANK_RESTORES = new Set(['u_value', 'thermal_resistance_construction']);
 
 /**
  * An edit to an element whose layers are set aside. A row edit (new set-aside layers) moves
- * every value that still held the old layers' value. Otherwise, a U-value or resistance put back
- * at the layers' value (or blank) brings the layers back, with every value they give, whatever the
- * other fields say. A heat capacity or mass class put back does so only when the U-value and
- * resistance already follow the layers.
+ * every value that still held the old layers' value. Otherwise, a U-value or resistance cleared
+ * brings the layers back, with every value they give, whatever the other fields say (the typed U and
+ * resistance go: the layers derive them). A heat capacity or mass class put back does so only when
+ * the U-value and resistance are already blank.
  */
 function editWithLayersSetAside(
   elementType: string,
@@ -183,6 +218,13 @@ function editWithLayersSetAside(
   nextExtra: Record<string, unknown>,
   arealHeatCapacity: ArealHeatCapacityInput,
 ): Record<string, unknown> {
+  // An existing wall's rows set aside under a typed U come back once the U and resistance are blank.
+  if (nextExtra[WALL_LAYERS_SET_ASIDE_KEY] !== undefined && !nextExtra.vulcan_assembly_v1
+    && [...BLANK_RESTORES].every((field) => comparableFabricValue(field, nextExtra[field]) === undefined)) {
+    const back: Record<string, unknown> = { ...nextExtra, wall_layers: nextExtra[WALL_LAYERS_SET_ASIDE_KEY] };
+    delete back[WALL_LAYERS_SET_ASIDE_KEY];
+    return back;
+  }
   const envelope = setAsideAssemblyEnvelope(nextExtra);
   if (!envelope || elementType === 'BuildingElementGround') return nextExtra;
   const sources = envelopeFabricValues(envelope, elementType, undefined, arealHeatCapacity);
@@ -195,16 +237,24 @@ function editWithLayersSetAside(
     }
     return next;
   }
+  // The layers' U-value and resistance are derived, not stored: a blank one is at the layers.
   const atLayers = (field: string) => sameFabricValue(field, sources[field], nextExtra[field])
     || (BLANK_RESTORES.has(field) && comparableFabricValue(field, nextExtra[field]) === undefined);
-  const edited = Object.keys(sources).filter((field) => !sameFabricValue(field, prev[field], nextExtra[field]));
+  const edited = [...new Set([...Object.keys(sources), ...BLANK_RESTORES])]
+    .filter((field) => !sameFabricValue(field, prev[field], nextExtra[field]));
   // A U or R reset decides alone. A heat capacity or mass class back at the layers' value restores
   // them only once the U-value and resistance follow the layers too: otherwise it sets that field.
   const reset = edited.length > 0 && edited.every(atLayers)
-    && (edited.some((field) => BLANK_RESTORES.has(field)) || [...BLANK_RESTORES].every((field) => !(field in sources) || atLayers(field)));
+    && (edited.some((field) => BLANK_RESTORES.has(field)) || [...BLANK_RESTORES].every(atLayers));
   if (!reset) return nextExtra;
   const rest: Record<string, unknown> = { ...nextExtra, ...sources, vulcan_assembly_v1: nextExtra[ASSEMBLY_SET_ASIDE_KEY] };
   delete rest[ASSEMBLY_SET_ASIDE_KEY];
+  for (const field of BLANK_RESTORES) delete rest[field];
+  // The layers give a party wall's half U and R: a typed whole-wall or interpreted U would go with them stale.
+  if (elementType === 'BuildingElementPartyWall') {
+    delete rest.u_value_whole_wall;
+    delete rest.u_value_interpreted_value;
+  }
   return rest;
 }
 
@@ -227,6 +277,16 @@ export function dropAssemblyEnvelopeOnFabricOverride(
   nextExtra: Record<string, unknown>,
   arealHeatCapacity: ArealHeatCapacityInput,
 ): Record<string, unknown> {
+  // A write that changes the value, or applies an assembly, ends the number set aside for a class.
+  if (nextExtra[TYPED_AREAL_HEAT_CAPACITY_KEY] !== undefined && (nextExtra.vulcan_assembly_v1 || !sameFabricValue('areal_heat_capacity', prevExtra && typeof prevExtra === 'object' ? (prevExtra as Record<string, unknown>).areal_heat_capacity : undefined, nextExtra.areal_heat_capacity))) {
+    nextExtra = { ...nextExtra };
+    delete nextExtra[TYPED_AREAL_HEAT_CAPACITY_KEY];
+  }
+  // Rows set aside live only while there is no build-up: a build-up, applied or set aside, replaces them.
+  if (nextExtra[WALL_LAYERS_SET_ASIDE_KEY] !== undefined && (nextExtra.vulcan_assembly_v1 || nextExtra[ASSEMBLY_SET_ASIDE_KEY] !== undefined)) {
+    nextExtra = { ...nextExtra };
+    delete nextExtra[WALL_LAYERS_SET_ASIDE_KEY];
+  }
   const envelope = nextExtra.vulcan_assembly_v1;
   const prev = prevExtra && typeof prevExtra === 'object' ? (prevExtra as Record<string, unknown>) : {};
   if (!envelope || typeof envelope !== 'object') return editWithLayersSetAside(elementType, prev, nextExtra, arealHeatCapacity);
@@ -234,9 +294,21 @@ export function dropAssemblyEnvelopeOnFabricOverride(
     nextExtra = { ...nextExtra };
     delete nextExtra[ASSEMBLY_SET_ASIDE_KEY];
   }
+  // A layer edit whose layers give no heat capacity (or mass class) keeps the element's own one:
+  // the apply clears only a value the previous layers wrote.
+  if (prev.vulcan_assembly_v1 && JSON.stringify(prev.vulcan_assembly_v1) !== JSON.stringify(envelope)) {
+    const written = new Set(layerWrittenFields(prev));
+    for (const field of givenOnlyFields) {
+      if (nextExtra[field] === undefined && prev[field] !== undefined && !written.has(field)
+        && ASSEMBLY_FABRIC_FIELDS[field]!(envelope as Record<string, unknown>) === undefined) {
+        nextExtra = { ...nextExtra, [field]: prev[field] };
+      }
+    }
+  }
   const changed = (field: string) => !sameFabricValue(field, prev[field], nextExtra[field]);
   const overridden = Object.entries(ASSEMBLY_FABRIC_FIELDS).flatMap(([field, assemblyValue]) =>
     !(field === 'u_value' && elementType === 'BuildingElementGround')
+    && !(givenOnlyFields.has(field) && assemblyValue(envelope as Record<string, unknown>) === undefined)
     && changed(field)
     && !sameFabricValue(field, assemblyValue(envelope as Record<string, unknown>), nextExtra[field])
       ? [field]
@@ -255,16 +327,25 @@ export function dropAssemblyEnvelopeOnFabricOverride(
 }
 
 /**
+ * The number a user typed for areal heat capacity, set aside when a target switch fits it to a
+ * class (`value`, with the class that stands in for it, `as`). A switch to a target that takes a
+ * number brings it back while the class is still `as`. A write that changes the value, a user
+ * pick or an applied assembly, deletes it (dropAssemblyEnvelopeOnFabricOverride). UI-only: the converter ignores `_` keys.
+ */
+export const TYPED_AREAL_HEAT_CAPACITY_KEY = '_vulcan_typed_areal_heat_capacity';
+
+/**
  * A loaded element's `extra_json` with its areal heat capacity fitted to its target, or undefined
  * when it already fits. A value an applied assembly wrote
  * (it still equals the envelope's) is derived: it is worked out again from the assembly's layer
  * sum, so a class written on another target's scale follows this target's. A user's own value has
  * no envelope (overriding removes it) and stays, except that a number where the target takes a
- * class becomes the nearest class on the target's scale.
+ * class becomes the nearest class on the target's scale, the number set aside to come back.
  */
 export function alignedArealHeatCapacity(
   element: { type: string; extra_json?: unknown },
   input: ArealHeatCapacityInput,
+  { setAside = false }: { setAside?: boolean } = {},
 ): Record<string, unknown> | undefined {
   const extra = element.extra_json;
   if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return undefined;
@@ -277,12 +358,21 @@ export function alignedArealHeatCapacity(
   if (typeof layerSum === 'number' && typeof written === 'number' && sameFabricValue('areal_heat_capacity', value, written)) {
     const derived = resolveFabricArealHeatCapacityForElement(layerSum, write);
     const derivedJ = write === 'number' ? derived : arealHeatCapacityJPerM2KFromBand(derived, write);
-    if (derived === value && derivedJ === written) return undefined;
-    return { ...record, areal_heat_capacity: derived, vulcan_assembly_v1: { ...envelope, arealHeatCapacityWrittenToElement_J_m2K: derivedJ } };
+    const { [TYPED_AREAL_HEAT_CAPACITY_KEY]: stale, ...kept } = record;
+    if (derived === value && derivedJ === written && stale === undefined) return undefined;
+    return { ...kept, areal_heat_capacity: derived, vulcan_assembly_v1: { ...envelope, arealHeatCapacityWrittenToElement_J_m2K: derivedJ } };
   }
+  const typed = record[TYPED_AREAL_HEAT_CAPACITY_KEY] as { value?: unknown; as?: unknown } | undefined;
   if (typeof value === 'number' && write !== 'number') {
     const band = arealHeatCapacityBandFromJPerM2K(value, write);
-    return band === undefined ? undefined : { ...record, areal_heat_capacity: band };
+    if (band === undefined) return undefined;
+    // Only a target switch sets the number aside: open and save fit it without a trace, as before.
+    return { ...record, areal_heat_capacity: band, ...(setAside ? { [TYPED_AREAL_HEAT_CAPACITY_KEY]: { value, as: band } } : {}) };
+  }
+  if (typed !== undefined && write === 'number') {
+    const rest = { ...record };
+    delete rest[TYPED_AREAL_HEAT_CAPACITY_KEY];
+    return typeof typed.value === 'number' && value === typed.as && !envelope ? { ...rest, areal_heat_capacity: typed.value } : rest;
   }
   return undefined;
 }

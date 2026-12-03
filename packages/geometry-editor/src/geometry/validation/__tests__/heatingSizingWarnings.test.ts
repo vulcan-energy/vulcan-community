@@ -19,8 +19,8 @@ const sys = (over: Partial<SystemSizing> = {}): SystemSizing => ({
 });
 const src = (over: Partial<HeatSourceSizing> = {}): HeatSourceSizing => ({
   name: 'hp', kind: 'HeatPump', systems: ['rads'], status: 'ok', reason: null, designLossKw: 9.12, flowTempC: 45,
-  minKw: 2, maxKw: 8.8, verdict: 'too-small', shortfallKw: 0.32, balancePointC: -2.08, hasBackupHeater: false,
-  testPointC: -7, designBelowTestPointK: null, notes: [],
+  minKw: 2, maxKw: 8.8, verdict: 'too-small', shortfallKw: 0.32, backupNeedKw: null, balancePointC: -2.08, backup: null,
+  stopsAtC: null, notes: [],
   ...over,
 });
 const ready = (result: Partial<HeatingSizing>) => ({
@@ -41,14 +41,18 @@ describe('heatingSizingWarnings', () => {
   // The flag says the verdict only; the same message whatever the backup, test point or numbers.
   it.each([
     ['heat pump too small, no backup', src(), HP_SMALL],
-    ['heat pump too small, backup heater', src({ hasBackupHeater: true }), HP_SMALL],
-    ['boiler too small', src({ kind: 'Boiler', hasBackupHeater: null, testPointC: null }),
+    ['heat pump too small, backup heater too small', src({ backup: { kw: 0.2, replacesHeatPump: false }, backupNeedKw: 0.32 }), HP_SMALL],
+    ['boiler too small', src({ kind: 'Boiler', backup: null }),
       'The boiler is too small for the house on the design day.'],
     ['too big', src({ verdict: 'too-big', minKw: 3.5, maxKw: 12, designLossKw: 2.3, balancePointC: null, shortfallKw: null }),
       'The heat pump is too big for the house. It switches on and off all year.'],
-    ['too small, design day below the test point', src({ designBelowTestPointK: 0.2 }), HP_SMALL],
   ])('%s', (_label, heatSource, message) => {
     expect(messages(heatingSizingWarnings(ready({ heatSources: [heatSource] }), elements))).toEqual({ 'e-hp': [message] });
+  });
+
+  it('a heat pump whose backup heater covers the gap gives no warning', () => {
+    const covered = src({ verdict: 'uses-backup', backup: { kw: 3, replacesHeatPump: false }, backupNeedKw: 0.32 });
+    expect(messages(heatingSizingWarnings(ready({ heatSources: [covered] }), elements))).toEqual({});
   });
 
   it('flags emitters too small on the system and on each of its emitters only', () => {
@@ -94,7 +98,6 @@ describe('heatingSizingWarnings', () => {
     ['unsupported', { status: 'unsupported' as const, verdict: null }],
     ['no-data', { status: 'no-data' as const, verdict: null }],
     ['error', { status: 'error' as const, verdict: null }],
-    ['ok with the design day below the test point', { verdict: 'ok' as const, designBelowTestPointK: 0.2 }],
   ])('is silent for %s', (_label, over) => {
     const result = ready({ systems: [sys(over as Partial<SystemSizing>)], heatSources: [src(over)] });
     expect(heatingSizingWarnings(result, elements).size).toBe(0);

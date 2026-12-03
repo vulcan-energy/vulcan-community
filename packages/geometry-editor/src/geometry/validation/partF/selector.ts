@@ -31,6 +31,7 @@ export function resolveEffectivePartFContext(
     bedrooms: dd.bedrooms,
     habitableRooms: dd.habitableRooms,
     wetRooms: dd.wetRooms,
+    labelledWetRooms: dd.labelledWetRooms,
     bathrooms: dd.bathrooms,
     utilityRooms: dd.utilityRooms,
     sanitaryAccommodations: dd.sanitaryAccommodations,

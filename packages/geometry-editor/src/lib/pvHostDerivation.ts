@@ -7,20 +7,25 @@
  * panel as `_pvHostRoofId`; per-field `_*UserOverride` flags suppress auto-derivation when
  * the user has manually edited a field.
  */
-import type { BuildingElementOpaque, BuildingElementTransparent, Element, OnSiteGeneration, Floor } from '../geometry/types';
+import type { StackFloor } from './elementCanvasFloor';
+import type { BuildingElementOpaque, BuildingElementTransparent, Element, OnSiteGeneration } from '../geometry/types';
+import { roofWindowInPlane } from './fitRoof';
 import { elementBaseElevationMForTb } from './geometry3dMapper';
 import {
   applyCompassOrientationToSlopedPolygonCoords,
   orientation360SlopedFromFirstEdge,
 } from './openingSegmentOutward';
 import { isRoofLikeOpaqueElement } from './roofElement';
-import { roofTopElevationAtPlanM } from './roofTopElevationAtPlanM';
+import { roofTopPlane } from './roofTopElevationAtPlanM';
+import { buildPvPanelRectangleCoords, getPvFootprintDimensionsFromPreset } from './pvPanelFootprint';
+import { pointInsidePolygon } from './roofPartSpace';
 import { isOrientationPitchAxis } from './slopePitchAxis';
 
 type Pt2 = { x: number; y: number };
 
 import { isPointInPolygon2D as pointInPolygon2D } from './pointInPolygon';
 
+import { pitchFacing } from '../geometry/constants';
 export { pointInPolygon2D };
 
 export function polygonAreaM2(ring: ReadonlyArray<Pt2>): number {
@@ -50,7 +55,7 @@ function isCandidateRoofHost(el: Element): el is BuildingElementOpaque {
   const coords = (el as BuildingElementOpaque).coordinates;
   if (!Array.isArray(coords) || coords.length < 3) return false;
   const pitch = (el as BuildingElementOpaque).pitch;
-  const isSloped = typeof pitch === 'number' && Number.isFinite(pitch) && pitch > 0 && pitch < 90;
+  const isSloped = typeof pitch === 'number' && Number.isFinite(pitch) && pitch > 0 && pitchFacing(pitch) === 'up';
   return isSloped || isRoofLikeOpaqueElement(el);
 }
 
@@ -81,6 +86,109 @@ export function findHostRoofId(
   return bestId;
 }
 
+/**
+ * The roof a panel hangs over when no roof holds its centre: the smallest roof with a panel corner on it.
+ * `findHostRoofId` links a panel only by its centre, so a panel stretched past the roof's edge loses its host;
+ * this names the roof it still covers, so the check "Panel extends beyond" can say so.
+ */
+export function findOverlappedRoofId(
+  panel: Pick<OnSiteGeneration | BuildingElementTransparent, 'coordinates'>,
+  elementsById: Record<string, Element>,
+): string | null {
+  const corners = (panel.coordinates ?? []).map((c) => ({ x: c.x, y: c.y }));
+  let bestId: string | null = null;
+  let bestArea = Number.POSITIVE_INFINITY;
+  for (const el of Object.values(elementsById)) {
+    if (!isCandidateRoofHost(el)) continue;
+    const ring = el.coordinates.map((c) => ({ x: c.x, y: c.y }));
+    if (!corners.some((corner) => pointInPolygon2D(corner, ring))) continue;
+    const area = polygonAreaM2(ring);
+    if (area > 0 && area < bestArea) {
+      bestArea = area;
+      bestId = el.id;
+    }
+  }
+  return bestId;
+}
+
+/**
+ * The one owner of a drawn panel's convention: module footprint with its bottom (long) edge from A towards B_dir,
+ * upslope to its left, orientation from that edge, and the footprint flags. The draw tool and "+ Element" both use it.
+ */
+export function drawnPvPatch(args: {
+  A: Pt2;
+  B_dir: Pt2;
+  z: number;
+  pitch: number;
+  longM: number;
+  shortM: number;
+  globalOrientationOffset: number;
+  presetExtraJson?: Record<string, unknown>;
+}): Pick<OnSiteGeneration, 'coordinates' | 'pitch' | 'extra_json'> & { orientation360?: number } {
+  const { A, B_dir, z, pitch, longM, shortM, globalOrientationOffset } = args;
+  const coordinates = buildPvPanelRectangleCoords({
+    A, B_dir, z, longM, shortM, flipUpslope: false, bottomIsLong: true, pitchDegrees: pitch,
+  });
+  const orientation360 = orientation360SlopedFromFirstEdge(A.x, A.y, B_dir.x, B_dir.y, globalOrientationOffset);
+  return {
+    coordinates,
+    pitch,
+    // A first edge with no direction gives no bearing: the element shows it is required.
+    ...(orientation360 === null || orientation360 === undefined ? {} : { orientation360: Math.round(orientation360 * 100) / 100 }),
+    extra_json: { ...(args.presetExtraJson ?? {}), _pv_footprint_flip: false, _pv_bottom_is_long: true },
+  };
+}
+
+/**
+ * Where a panel the editor adds ("+ Element") starts, as the draw tool places one: the module's size, its
+ * bottom edge along the eaves of the largest sloped roof, at that roof's pitch and facing. With no sloped roof,
+ * a flat panel on the largest flat roof; with no roof, at `near`. The store then links the host and derives its
+ * base height, as for a drawn panel.
+ */
+export function defaultPvPlacement(
+  elementsById: Record<string, Element>,
+  near: { x: number; y: number; z: number },
+  globalOrientationOffset: number,
+): Pick<OnSiteGeneration, 'coordinates' | 'pitch' | 'orientation360' | 'extra_json'> {
+  const { longM, shortM } = getPvFootprintDimensionsFromPreset(null);
+  let sloped: BuildingElementOpaque | null = null;
+  let slopedArea = 0;
+  let flat: BuildingElementOpaque | null = null;
+  let flatArea = 0;
+  for (const el of Object.values(elementsById)) {
+    if (!isCandidateRoofHost(el) || el.isPlaceholder) continue;
+    const area = polygonAreaM2(el.coordinates);
+    if (roofTopPlane(el, undefined, globalOrientationOffset)) {
+      if (area > slopedArea) { sloped = el; slopedArea = area; }
+    } else if (area > flatArea) { flat = el; flatArea = area; }
+  }
+  const roof = sloped ?? flat;
+  const plane = sloped ? roofTopPlane(sloped, undefined, globalOrientationOffset) : null;
+  if (!roof) {
+    return drawnPvPatch({
+      A: near, B_dir: { x: near.x + 1, y: near.y }, z: near.z, pitch: 0, longM, shortM, globalOrientationOffset,
+    });
+  }
+  // The bottom edge runs along the eaves, upslope to its left. A flat roof has no slope: along x.
+  const along = plane ? { x: plane.up.y, y: -plane.up.x } : { x: 1, y: 0 };
+  const depth = plane ? shortM * Math.cos((plane.pitch * Math.PI) / 180) : shortM;
+  const up = plane ? plane.up : { x: -along.y, y: along.x };
+  const centre = pointInsidePolygon(roof.coordinates.map((c) => ({ x: c.x, y: c.y })));
+  const A = {
+    x: centre.x - along.x * (longM / 2) - up.x * (depth / 2),
+    y: centre.y - along.y * (longM / 2) - up.y * (depth / 2),
+  };
+  return drawnPvPatch({
+    A,
+    B_dir: { x: A.x + along.x, y: A.y + along.y },
+    z: roof.coordinates[0]?.z ?? near.z,
+    pitch: plane?.pitch ?? 0,
+    longM,
+    shortM,
+    globalOrientationOffset,
+  });
+}
+
 /** Whether a two-point opening lies on its two-point host wall, end to end (within 1 cm). */
 export function isOpeningWithinWallLine(
   opening: { coordinates?: ReadonlyArray<{ x: number; y: number }> },
@@ -97,16 +205,47 @@ export function isOpeningWithinWallLine(
   });
 }
 
+/** Plan distance (m) a panel corner may sit outside its roof: the 1 cm coordinates are rounded to. */
+const ON_ROOF_TOLERANCE_M = 0.01;
+
+function distanceToSegment2D(p: Pt2, a: Pt2, b: Pt2): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+/**
+ * Whether every corner of a panel (or rooflight) lies on its roof in plan. A corner on the roof's
+ * edge counts: a panel drawn against the eaves, or up to a hip, sits on the boundary, and its
+ * coordinates are rounded to 1 cm.
+ */
 export function isPanelFullyOnRoof(
   panel: Pick<OnSiteGeneration | BuildingElementTransparent, 'coordinates'>,
   roof: Pick<BuildingElementOpaque, 'coordinates'>,
 ): boolean {
   const ring = (roof.coordinates ?? []).map((c) => ({ x: c.x, y: c.y }));
   if (ring.length < 3) return false;
-  for (const c of panel.coordinates ?? []) {
-    if (!pointInPolygon2D({ x: c.x, y: c.y }, ring)) return false;
-  }
-  return true;
+  return (panel.coordinates ?? []).every((c) => {
+    const p = { x: c.x, y: c.y };
+    return pointInPolygon2D(p, ring)
+      || ring.some((a, i) => distanceToSegment2D(p, a, ring[(i + 1) % ring.length]!) <= ON_ROOF_TOLERANCE_M);
+  });
+}
+
+/**
+ * The pitch a panel being drawn takes: its host roof's when it lands on a sloped roof, so its plan
+ * footprint is the module's size on that slope; otherwise `fallbackPitch` (the preset's).
+ */
+export function pvDrawPitchDegrees(
+  footprint: Pick<OnSiteGeneration, 'coordinates'>,
+  elementsById: Record<string, Element>,
+  fallbackPitch: number,
+): number {
+  const hostId = findHostRoofId(footprint, elementsById);
+  const pitch = hostId ? (elementsById[hostId] as BuildingElementOpaque).pitch : undefined;
+  return typeof pitch === 'number' && pitch > 0 && pitchFacing(pitch) === 'up' ? pitch : fallbackPitch;
 }
 
 function round2(n: number): number {
@@ -116,9 +255,9 @@ function round2(n: number): number {
 /**
  * Derive PV fields from a host roof:
  * - pitch / orientation360 inherited directly from the roof
- * - base_height = lowest 3D elevation of the roof surface across the panel's plan vertices
- *   (matches HEM schema: "distance from ground to lowest edge"). Flat roofs use the roof's
- *   base elevation directly.
+ * - base_height = the panel's foot on the roof's plane (`roofWindowInPlane`, the roof owner's):
+ *   the lowest point across its plan vertices (HEM: "distance from ground to lowest edge"). Flat
+ *   roofs use the roof's base elevation directly.
  *
  * `floors` must already carry effective storey heights — callers run
  * `withEffectiveStoreyHeights(floors, elements)` first so wall-derived heights are baked in.
@@ -126,7 +265,7 @@ function round2(n: number): number {
 export function deriveFromHostRoof(
   panel: Pick<OnSiteGeneration | BuildingElementTransparent, 'coordinates'>,
   roof: BuildingElementOpaque,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
   globalOrientationOffset?: number,
 ): { base_height?: number; pitch?: number; orientation360?: number } {
   const result: { base_height?: number; pitch?: number; orientation360?: number } = {};
@@ -141,16 +280,11 @@ export function deriveFromHostRoof(
   const ringPts = panel.coordinates ?? [];
   if (ringPts.length === 0) return result;
 
-  const isSloped = typeof roof.pitch === 'number' && roof.pitch > 0 && roof.pitch < 90;
+  const isSloped = typeof roof.pitch === 'number' && roof.pitch > 0 && pitchFacing(roof.pitch) === 'up';
   if (isSloped) {
-    const elevations: number[] = [];
-    for (const p of ringPts) {
-      const z = roofTopElevationAtPlanM(roof, p.x, p.y, floors, globalOrientationOffset);
-      if (typeof z === 'number' && Number.isFinite(z)) elevations.push(z);
-    }
-    if (elevations.length > 0) {
-      result.base_height = round2(Math.min(...elevations));
-    }
+    // Its foot on the roof's plane, as the roof owner places a roof window.
+    const plane = roofTopPlane(roof, floors, globalOrientationOffset);
+    if (plane) result.base_height = round2(roofWindowInPlane(plane, ringPts).foot);
   } else {
     const baseEl =
       floors && floors.length > 0

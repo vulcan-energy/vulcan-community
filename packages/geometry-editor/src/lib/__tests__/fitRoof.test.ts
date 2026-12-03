@@ -139,6 +139,11 @@ describe('fitRoof', () => {
     expect(fit.section.points.map((p) => [r2(p.s), r2(p.z)])).toEqual([[0, 0], [2.5, 2.5], [5, 0]]);
   });
 
+  it('the section of a gambrel reaches its ridge, where the two upper slopes cross the cut a hair apart', () => {
+    const fit = ok(fitRoof({ ring: rect(8, 6), edges: ['eaves', 'gable', 'eaves', 'gable'], pitch: 70, mansard: { breakHeight: 2, upperPitch: 30 } }));
+    expect(fit.section.points.map((p) => [r2(p.s), r2(p.z)])).toEqual([[0, 0], [0.73, 2], [3, r2(fit.ridge.height)], [5.27, 2], [6, 0]]);
+  });
+
   it.each([
     { name: 'only gables', input: { ring: rect(8, 5), edges: all(4, 'gable'), pitch: 45 }, problem: /eaves/ },
     { name: 'no pitch', input: { ring: rect(8, 5), edges: all(4, 'eaves'), pitch: 0 }, problem: /pitch/ },

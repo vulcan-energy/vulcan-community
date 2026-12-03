@@ -16,10 +16,11 @@ pub struct ParseError {
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The message is a whole sentence for the person; the line comes first so it reads "Line 4: …".
         write!(
             f,
-            "[{}] {} (line {})",
-            self.code, self.message, self.line_number
+            "[{}] Line {}: {}",
+            self.code, self.line_number, self.message
         )
     }
 }

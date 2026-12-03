@@ -77,6 +77,17 @@ describe('normalizeThermalBridgeSourceLinks', () => {
     expect(source.note).toBe('keep');
   });
 
+  it('does not rebind a row to the same plan line on another storey', () => {
+    const upperBridge = {
+      type: 'ThermalBridgeLinear', id: 'tb-upper', name: 'TB E18 upper', zoneId: 'z1', parent_element: null,
+      coordinates: [{ x: 0, y: 2, z: 5 }, { x: 0, y: 2, z: 7.4 }], length: 2.4, linear_thermal_transmittance: 0.06,
+      extra_json: { junction_type: 'E18', thermal_bridge_source: { host_wall_id: 'old-wall-id', host_wall_b_id: 'old-party-id' } },
+    } as ThermalBridgeLinear;
+    const normalized = normalizeThermalBridgeSourceLinks([externalWall, partyWall, upperBridge] as Element[]);
+    const bridge = normalized.find((element): element is ThermalBridgeLinear => element.id === upperBridge.id)!;
+    expect((bridge.extra_json?.thermal_bridge_source as Record<string, unknown>).host_wall_id).toBe('old-wall-id');
+  });
+
   it('rebinds a stale eaves source on an Orientation-state roof using the global offset', () => {
     const roof = {
       type: 'BuildingElementOpaque',

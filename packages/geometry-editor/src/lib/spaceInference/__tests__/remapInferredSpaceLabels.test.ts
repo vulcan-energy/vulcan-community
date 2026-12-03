@@ -19,7 +19,6 @@ describe('remapZoneSpaceLabelsFromInference', () => {
     idSeq = 0;
     const fp: InferredSpaceFootprint[] = [
       {
-        storeyIndex: 0,
         wallZIndex: 0,
         ring: [
           { x: 0, y: 0 },
@@ -30,7 +29,6 @@ describe('remapZoneSpaceLabelsFromInference', () => {
         areaM2: 4,
       },
       {
-        storeyIndex: 1,
         wallZIndex: 1,
         ring: [
           { x: 10, y: 10 },
@@ -61,7 +59,7 @@ describe('remapZoneSpaceLabelsFromInference', () => {
     }];
     // The bedroom's room is gone and a new, unnamed space appears elsewhere: same count, one type lost.
     const { labels, roomTypesCleared } = remapZoneSpaceLabelsFromInference(
-      prev, [{ storeyIndex: 0, wallZIndex: 0, ring: square(50), areaM2: 4 }], ZONE, nid,
+      prev, [{ wallZIndex: 0, ring: square(50), areaM2: 4 }], ZONE, nid,
     );
     expect(labels).toHaveLength(1);
     expect(labels[0]!.room_type).toBe('');
@@ -88,7 +86,6 @@ describe('remapZoneSpaceLabelsFromInference', () => {
     ];
     const fp: InferredSpaceFootprint[] = [
       {
-        storeyIndex: 0,
         wallZIndex: 0,
         ring: [
           { x: 0.05, y: 0 },
@@ -126,7 +123,6 @@ describe('remapZoneSpaceLabelsFromInference', () => {
     ];
     const fp: InferredSpaceFootprint[] = [
       {
-        storeyIndex: 0,
         wallZIndex: 0,
         ring: [
           { x: 0, y: 0 },

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { readFiniteNumber } from './jsonTypes';
 import type { TargetRules } from '../../../geometry-editor-host/src/schemaPort';
 
 export type GroundFloorType =
@@ -126,20 +127,9 @@ export function calculateGroundUValue(
   return calculator(JSON.stringify(element), windSpeedMps, wholeBasement) ?? null;
 }
 
-function readFinite(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const t = value.trim();
-    if (t === '') return null;
-    const n = Number(t);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
-}
-
 /** A value the converter reads as stated: a finite number, or a non-blank numeric string. */
 export function isStatedNumber(value: unknown): boolean {
-  return readFinite(value) !== null;
+  return readFiniteNumber(value) !== null;
 }
 
 export type ComputeGroundUFromElementModelOptions = {
@@ -176,10 +166,10 @@ export function computeGroundUValueFromElementModel(
   const element: Record<string, unknown> = { ...cur, ...adv };
   delete element.extra_json;
   element.floor_type = cur.floor_type ?? subtype ?? 'Slab_no_edge_insulation';
-  element.total_area = readFinite(options.totalArea) ?? readFinite(cur.total_area);
-  element.perimeter = readFinite(options.perimeter) ?? readFinite(cur.perimeter);
-  element.thickness_walls = readFinite(options.thicknessWalls) ?? readFinite(cur.thickness_walls);
-  element.depth_basement_floor = readFinite(options.depthBasementFloorM) ?? readFinite(cur.depth_basement_floor);
-  const wind = options.windInput != null ? readFinite(options.windInput) : readFinite(adv.wind_speed_mps);
+  element.total_area = readFiniteNumber(options.totalArea) ?? readFiniteNumber(cur.total_area);
+  element.perimeter = readFiniteNumber(options.perimeter) ?? readFiniteNumber(cur.perimeter);
+  element.thickness_walls = readFiniteNumber(options.thicknessWalls) ?? readFiniteNumber(cur.thickness_walls);
+  element.depth_basement_floor = readFiniteNumber(options.depthBasementFloorM) ?? readFiniteNumber(cur.depth_basement_floor);
+  const wind = options.windInput != null ? readFiniteNumber(options.windInput) : readFiniteNumber(adv.wind_speed_mps);
   return calculateGroundUValue(element, wind ?? undefined, options.wholeBasement);
 }

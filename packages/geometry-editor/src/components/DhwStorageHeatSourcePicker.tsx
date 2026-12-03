@@ -11,10 +11,13 @@ import type { Element, System } from '../geometry/types';
 const IMMERSION_VALUE = '__dhw_immersion__';
 const HEATER_KINDS: Readonly<Record<string, string>> = { ImmersionHeater: 'Immersion heater', HeatPump_HWOnly: 'Hot-water-only heat pump', HeatSourceWet: 'Coil', SolarThermalSystem: 'Solar thermal' };
 const HWOHP_VALUE = '__dhw_hwonly_heat_pump__';
+// HEM:EPC only: the collector is a HEM Database product (picked on the heater), and its other
+// inputs are typed on the heater's fields. An existing building leaves the rest to the defaults.
+const SOLAR_VALUE = '__dhw_solar_thermal__';
+const SOLAR_KEY = 'solar_thermal';
 
-// FHS states a heater's and its thermostat's positions in the tank. HEM:EPC leaves them blank: the
-// heater position takes its default, shown on the field, and the thermostat position has none, so
-// the converter asks for it on the heater.
+// FHS states a heater's and its thermostat's positions in the tank. HEM:EPC leaves them blank: each
+// takes its default, shown on the field (the thermostat's from the converter, `map_cylinder_coils`).
 const FHS_POSITIONS = { heater_position: 0.1, thermostat_position: 0.33 };
 
 function defaultImmersionHeater(powerKw: number, epcDefaulted: boolean): Record<string, unknown> {
@@ -35,7 +38,8 @@ const HWOHP_KEY = 'hwo_hp';
 // The FHS schema requires the cylinder's own coil area once its only heater is a HeatPump_HWOnly;
 // the same example's cylinder value.
 const DEFAULT_HWOHP_CYLINDER_HEAT_EXCHANGER_AREA = 1.0;
-const defaultHwohp = (epcDefaulted: boolean): Record<string, unknown> => ({
+// HEM:EPC reads only the product's id, supply and positions: its product has no test data or declared values.
+const defaultHwohp = (epcDefaulted: boolean): Record<string, unknown> => epcDefaulted ? { type: 'HeatPump_HWOnly', EnergySupply: 'mains elec' } : ({
   type: 'HeatPump_HWOnly',
   EnergySupply: 'mains elec',
   power_max: 5.0,
@@ -70,7 +74,7 @@ export const DhwStorageHeatSourcePicker: React.FC<{
   onPatchExtraJson: (fn: (prev: Record<string, unknown>) => Record<string, unknown>) => void;
   flat?: boolean;
   /** HEM:EPC: a heat pump's coil leaves its upper flow limit blank for the converter's default
-   * (`apply_desnz_defaults`, assumption pending DESNZ), and an immersion heater or coil its
+   * (`apply_desnz_defaults`, method-note: epc-hp-coil-flow-temp), and an immersion heater or coil its
    * positions for the default. */
   epcDefaulted?: boolean;
 }> = ({ elementsById, systemElement, onPatchExtraJson, flat, epcDefaulted = false }) => {
@@ -100,11 +104,13 @@ export const DhwStorageHeatSourcePicker: React.FC<{
         Object.values(readRecord(readRecord(element.extra_json).HotWaterSource)).flatMap((source) => Object.keys(readRecord(readRecord(source).HeatSource))),
       ));
       Object.values(sources).forEach((source) => Object.keys(readRecord(readRecord(source).HeatSource)).forEach((key) => usedNames.add(key)));
-      const base = choice === IMMERSION_VALUE ? 'immersion' : choice === HWOHP_VALUE ? HWOHP_KEY : 'linked_heat_source';
+      const base = choice === IMMERSION_VALUE ? 'immersion' : choice === HWOHP_VALUE ? HWOHP_KEY : choice === SOLAR_VALUE ? SOLAR_KEY : 'linked_heat_source';
       let name = base;
       for (let i = 2; usedNames.has(name); i++) name = `${base}_${i}`;
       const heater = choice === IMMERSION_VALUE ? defaultImmersionHeater(3, epcDefaulted)
-        : choice === HWOHP_VALUE ? defaultHwohp(epcDefaulted) : defaultWetHeaterSource(choice.slice(4), !(epcDefaulted && isHeatPump(choice.slice(4))), epcDefaulted);
+        : choice === HWOHP_VALUE ? defaultHwohp(epcDefaulted)
+        : choice === SOLAR_VALUE ? { type: 'SolarThermalSystem', EnergySupply: 'mains elec' }
+        : defaultWetHeaterSource(choice.slice(4), !(epcDefaulted && isHeatPump(choice.slice(4))), epcDefaulted);
       return { ...prev, HotWaterSource: { ...sources, [tankName]: {
         ...(choice === HWOHP_VALUE ? { heat_exchanger_surface_area: DEFAULT_HWOHP_CYLINDER_HEAT_EXCHANGER_AREA } : {}),
         ...tank, HeatSource: { ...heaters, [name]: heater },
@@ -130,7 +136,7 @@ export const DhwStorageHeatSourcePicker: React.FC<{
               {HEATER_KINDS[String(heater.type)] ?? String(heater.type ?? 'Unknown heater')}
               {linked ? <> from <button type="button" className="field-source-note__link" onClick={() => setSelection({ type: 'element', id: linked.id })}>{linked.name}</button></> : null}
             </span>
-            {heater.type === 'HeatPump_HWOnly' && <button type="button" className="btn btn-nav btn-small" onClick={() => patchHeaters(tankName, (current) => {
+            {heater.type === 'HeatPump_HWOnly' && !epcDefaulted && <button type="button" className="btn btn-nav btn-small" onClick={() => patchHeaters(tankName, (current) => {
               const data = readRecord(readRecord(current[name]).test_data);
               const testData = Object.prototype.hasOwnProperty.call(data, 'L') ? Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'L')) : { ...data, L: {} };
               return { ...current, [name]: { ...readRecord(current[name]), test_data: testData } };
@@ -143,8 +149,9 @@ export const DhwStorageHeatSourcePicker: React.FC<{
         <StandardDropdown value={choices[tankName] ?? ''} onChange={(value) => setChoices((current) => ({ ...current, [tankName]: value || '' }))} aria-label={`Heater to add to ${tankName}`} options={[
           { value: IMMERSION_VALUE, label: 'Immersion heater' },
           { value: HWOHP_VALUE, label: 'Hot-water-only heat pump' },
+          ...(epcDefaulted ? [{ value: SOLAR_VALUE, label: 'Solar thermal' }] : []),
           ...wetNames.map((name) => ({ value: `wet:${name}`, label: `Coil from ${wetLabels[name] ?? name}` })),
-        ]} placeholder={none ? 'Choose a heater…' : 'Add a heater…'} size="md" variant="ghost" />
+        ]} placeholder={none ? 'Choose' : 'Add a heater'} size="md" variant="ghost" />
         {choices[tankName] ? <button type="button" className="btn btn-nav btn-small" onClick={() => addHeater(tankName, choices[tankName]!)}>Add</button> : null}
         </div>
         {none && <p role="alert" style={{ margin: 0 }}>Choose what heats the cylinder.</p>}

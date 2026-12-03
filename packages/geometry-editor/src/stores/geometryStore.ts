@@ -1,7 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { groundUWholeBasement } from '../lib/groundFloor';
+import { excludedElementTypes, placementChoices, targetChoicesNow, type TargetChoices } from '../lib/unsupportedChoices';
+import type { StackFloor } from '../lib/elementCanvasFloor';
 import { getDormerBundleElementIds } from '../lib/dormerGeometry';
+import { deletionSet, moveMessage, moveSet } from '../lib/deletionSet';
+import { changeWithUndo, showNotice } from '../lib/undoToast';
+import { kindChangeMessage, presetLeftByKindChange } from '../lib/modelPresets';
+import { presetKindOf } from '../lib/elementPresetFields';
+import { spaceLabelStorey } from '../lib/storeySemantics';
+import { partyBoundaryKeys } from '../lib/thermalMethod';
 import {
   createContext,
   createElement,
@@ -13,7 +22,8 @@ import { useStore } from 'zustand';
 import { createStore, type StateCreator, type StoreApi } from 'zustand/vanilla';
 import { onlyHeatingCircuit } from '../lib/spaceHeatSystemSync';
 import { geometryPerf } from '../lib/geometryPerf';
-import { requiredSuppliedApplianceKeys, simplifiedThermalBridgingOffered } from '../lib/schemaCache';
+import { isNoHeatSourceLinkError } from '../lib/buildErrorDisplay';
+import { requiredSuppliedApplianceKeys, schemaRequiresHotWaterTap, schemaRequiresRootInput, schemaRequiresZoneInput, simplifiedThermalBridgingOffered } from '../lib/schemaCache';
 import {
   convertShapeCoordinates,
   getElementShape,
@@ -21,9 +31,13 @@ import {
   lineIntersection,
   isColinear,
 } from '../lib/shapeUtils';
-import { getParentOrientation360 } from '../lib/parentOrientation';
-import { readProfiledLineFace, reverseGeometryFaceInExtraJson } from '../lib/profileLineFace';
+import { facingHost, isFanHost, keepFacingWhereHostLost, ownFacingPatch } from '../lib/parentOrientation';
+import { pointInsidePolygon } from '../lib/roofPartSpace';
+import { clearOfPoints } from '../lib/roofPart';
+import { DEFAULT_COORDS_KEY, defaultCoordsMarker } from '../lib/overrideProvenance';
+import { readProfiledLineFace, reverseGeometryFaceInExtraJson, sameProfiledLineFace } from '../lib/profileLineFace';
 import { syncPolygonElement, unionPolygons, calculatePolygonArea } from '../lib/polygonSync';
+import { derivePvDimensionsFromCoords } from '../lib/pvPanelFootprint';
 import {
   buildSlopedPolygonRectangleDimensionPatch,
   deriveSlopedElementDimensions,
@@ -33,7 +47,7 @@ import { getExactSnappedVertices, getWallSupportedSnappedVertices, planServiceLi
 import { isVulcanUiPartyFloorElement } from '../lib/assemblyMaterialFabric';
 import { dropAssemblyEnvelopeOnFabricOverride } from '../lib/assemblyAppliedUi';
 import { coerceElementToStrictestNumericTyping } from '../lib/schemaCoercion';
-import { cloneJsonValue, jsonValuesEqual } from '../lib/jsonTypes';
+import { cloneJsonValue, errorMessageFromUnknown, jsonValuesEqual, plainMessageError } from '../lib/jsonTypes';
 import {
   targetRules,
   targetSchemaMode,
@@ -54,6 +68,7 @@ import {
   buildTransparentHostDerivedPatch,
   buildHostDerivedPatch,
   deriveFromHostRoof,
+  defaultPvPlacement,
   findHostRoofId,
   inferPvHostOverrideFlags,
   isOpeningWithinWallLine,
@@ -72,7 +87,7 @@ import {
   withEffectiveStoreyHeights,
   ZONE_OVERRIDE_EPSILON,
 } from '../lib/zoneDerivation';
-import { isStoreyCopyElement, storeyCopyName } from '../lib/storeyCopy';
+import { isStoreyCopyElement, storeyCopyFloors, storeyCopyName, storeyCopyTakesDoors } from '../lib/storeyCopy';
 import { deriveAutomaticGroundTotalAreas } from '../lib/groundFloorArea';
 import { GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR } from '../lib/overrideProvenance';
 import {
@@ -104,13 +119,16 @@ import {
   analyzeZoneSpaceLabels,
   pointInPolygon,
 } from '../lib/spaceLabelGeometry';
-import { absentMetadataRowFill, collectGlobalSettingsWarnings, unsetMetadataInputIssues } from '../lib/globalSettingsValidation';
+import { absentMetadataRowFill, collectGlobalSettingsWarnings, unsetMetadataInputRows, usesEpcGlobalValues } from '../lib/globalSettingsValidation';
 import {
-  applyMechanicalVentilationCsvPositionColumns,
   canMechanicalVentilationInheritHostPlacement,
+  isPlainRecord,
+  MECHANICAL_VENTILATION_FLAT_POSITION_FIELDS,
+  MECHANICAL_VENTILATION_POSITION_OBJECT_FIELDS,
 } from '../lib/mechanicalVentilationBranches';
 import {
   collectHostedDescendantElementIds,
+  cascadeHostBaseChange,
   cascadeHostedDescendantGeometry,
   cascadeHostedDescendantTranslation,
 } from '../lib/hostedDescendantCascade';
@@ -131,12 +149,12 @@ import { detectMissingElements as detectMissingElementsCore } from '../geometry/
 import type { HostValidationFindings, MissingElement, ValidationResult } from '../geometry/validation/types';
 import type { ValidationContext } from '../geometry/validation/validateElement';
 import type { TargetValidation } from '../types/buildErrors';
-// Cross-repo public API: web/ does `export * from '.../stores/geometryStore'`. Do not
-// remove or relocate these re-exports without a paired web/ PR.
+// Cross-repo public API: the host app does `export * from '.../stores/geometryStore'`. Do not
+// remove or relocate these re-exports without a paired host app change.
 export type { MissingElement, ValidationResult } from '../geometry/validation/types';
 import {
+  DEFAULT_DOOR_HEIGHT,
   DEFAULT_WALL_HEIGHT,
-  MIN_WALL_SEGMENT,
   normalizeOrientation360Deg,
   roundToTwoDecimals,
   ZONE_NAME_SUGGESTIONS,
@@ -178,8 +196,10 @@ import {
 } from './namingStore';
 import { createDefaultsLookup, type DefaultsLookup } from '../lib/defaultsCache';
 import { applyCreationDefaultAssemblyToElement } from '../lib/multiSelectAssemblyApply';
-import { fabricPresetForTarget, type FabricPreset } from '../lib/fabricPreset';
+import { fabricPresetForTarget, fabricPresetRulesVersion, followedElementsById, hasFabricPresetRules, PRESET_ID_KEY, upgradeFabricPreset, type FabricPreset, type FabricRow } from '../lib/fabricPreset';
+import { hasAssemblyFabricCalculator } from '../lib/assemblyFabric';
 import {
+  coordinateZForFloor,
   getElementCanvasFloorZValue,
   getThermalBridgeExtraJsonFloorStorey,
   isElementOnActiveCanvasFloor,
@@ -200,7 +220,7 @@ import {
   resolveThermalBridgeHostFloorId,
   resolveThermalBridgeLinearFloorIdAfterHostsReady,
 } from '../lib/thermalBridgeFloorIngest';
-import { getElementEffectiveArea } from '../lib/elementArea';
+import { getDrawnStoredArea, getElementEffectiveArea } from '../lib/elementArea';
 import { getElementTypeBaseName } from '../lib/displayNames';
 import { syncWindowSecurityRiskForStorey } from '../lib/windowSecurityRisk';
 import {
@@ -221,7 +241,7 @@ import {
   followGroundFabricOnEdit,
   type GroundFabricFollower,
 } from '../lib/groundSuspendedFabricSync';
-import { followHemieBundleHosts } from '../lib/hemieBundles';
+import { followHemieBundleHosts, getHemieBundle, partFloorMoveProblem, partOfRoof, partStoreyMovePatch } from '../lib/hemieBundles';
 import {
   SYSTEM_SUBCATEGORY_AUTO_NAME_LABELS,
   classifyPitch,
@@ -240,14 +260,14 @@ import {
 } from '../lib/elementNameRemap';
 import { keyZoneByRowName } from '../lib/unconditionedZones';
 import { collectDuplicateElementNameWarnings } from '../lib/elementNameDuplicates';
-import { elementFieldSource } from '../lib/fieldDefault';
+import { assemblySourceNeedsCalculator, elementFieldSource } from '../lib/fieldDefault';
 import type { FieldSourceOf } from '../lib/provenance';
 import {
   CONTEXT_SHADING_DEFAULT_CENTRE,
   contextShadingStoredFields,
   deriveContextShadingInModel,
   generatedNeighbourStoredFields,
-  moveContextShadingLine,
+  planContextShadingLineEdit,
   rederiveContextShadingFromDrawing,
   type ContextShadingDerivation,
   type ContextShadingLineEdit,
@@ -273,6 +293,7 @@ import {
   type SlopePitchAxis,
 } from '../lib/slopePitchAxis';
 import type {
+  ContextShadingPart,
   Zone,
   ElementType,
   Floor,
@@ -299,8 +320,8 @@ import type {
   ElementDraft,
   SpaceLabel,
 } from '../geometry/types';
-// Cross-repo public API: web/ does `export * from '.../stores/geometryStore'`. Do not
-// remove or relocate these re-exports without a paired web/ PR.
+// Cross-repo public API: the host app does `export * from '.../stores/geometryStore'`. Do not
+// remove or relocate these re-exports without a paired host app change.
 export { deriveWallProperties };
 export { roundToTwoDecimals, roundToFourDecimals, ZONE_NAME_SUGGESTIONS } from '../geometry/constants';
 export { parseCoords, formatCoords, updateElementCoordinates } from '../geometry/coords';
@@ -348,6 +369,9 @@ export type {
 } from '../geometry/types';
 import { isMvhrTerminalHost, projectPointToSegment } from '../lib/mvhrDuctwork';
 
+/** Root systems the HEM:EPC converter takes only when authored (`requires_authored_heating_systems`). */
+const AUTHORED_ROOT_SYSTEMS = ['HotWaterSource', 'SpaceHeatSystem'] as const;
+
 type GeometryStoreDropProbe = {
   active?: boolean;
   storeWrites?: Record<string, number>;
@@ -393,13 +417,22 @@ function measureGeometryStoreAction<T>(actionName: string, fn: () => T): T {
  * Apply the wall-change cascade once after an element mutation or completed batch.
  * No-op when the change doesn't shift any floor's effective storey height.
  */
-/** A straight wall with no height takes its storey's height (the floor picker's Height), when one is known. */
-function storeyHeightForHeightlessWall(element: Element, floors: Floor[], elementsById: Record<string, Element>): number | null {
+/**
+ * A straight wall with no height takes its storey's height (the floor picker's Height), or before
+ * anything gives one, the default storey height. A door drawn in the editor (`drawn`) takes the
+ * default door height; a pasted or imported one, a bay or conservatory part, or one with a drawn
+ * outline does not (as a wall of those takes no storey height).
+ */
+function storeyHeightForHeightlessWall(element: Element, floors: Floor[], elementsById: Record<string, Element>, drawn = false): number | null {
   const height = (element as { height?: unknown }).height;
-  if (!isStoreyHeightWall(element) || (typeof height === 'number' && height > 0)) return null;
+  if (typeof height === 'number' && height > 0) return null;
+  if (element.type === 'BuildingElementOpaque' && element.is_external_door === true) {
+    return drawn && element.coordinates?.length === 2 && !getHemieBundle(element)
+      && (element.extra_json as { geometry_face?: unknown } | undefined)?.geometry_face === undefined ? DEFAULT_DOOR_HEIGHT : null;
+  }
+  if (!isStoreyHeightWall(element)) return null;
   const others = Object.values(elementsById).filter((other) => other.id !== element.id);
-  const storeyHeight = getStoreyHeight(Math.floor(element.coordinates[0]?.z ?? 0), floors, others);
-  return storeyHeight > 0 ? storeyHeight : null;
+  return getStoreyHeight(Math.floor(element.coordinates[0]?.z ?? 0), floors, others) || DEFAULT_WALL_HEIGHT;
 }
 
 function applyWallStackCascade(
@@ -464,9 +497,10 @@ function normalizeElementDraftForStore(
     (normalizedElement as MechanicalVentilationTerminal).host_element = (!host || host === '') ? null : host;
   }
 
+  // Outside the best-effort block: coordinates Vulcan cannot read stop the add.
+  const rawCoords = normalizedElement.coordinates as unknown;
+  if (typeof rawCoords === 'string') normalizedElement.coordinates = parseCoords(rawCoords);
   try {
-    const rawCoords = normalizedElement.coordinates;
-    if (typeof rawCoords === 'string') normalizedElement.coordinates = parseCoords(rawCoords);
     const coords = normalizedElement.coordinates as ElementCoordinate[] | undefined;
     const coordsMissing = !Array.isArray(coords) || coords.length === 0;
     if (coordsMissing) {
@@ -478,28 +512,14 @@ function normalizeElementDraftForStore(
       }
     }
     ensureExplicitFabricPitchForShape(normalizedElement);
-    if (normalizedElement.type === 'Vents' && normalizedElement.parent_element) {
+    if (isHostedVentPointElement(normalizedElement) && normalizedElement.parent_element) {
       const parentElement = createElementNameLookup(
-        Object.values(state.elementsById).filter(isVentParentElement),
+        Object.values(state.elementsById).filter(normalizedElement.type === 'Vents' ? isVentParentElement : isFanHost),
       )(normalizedElement.parent_element);
-      if (parentElement) {
-        const currentZ = (normalizedElement.coordinates?.[0] as ElementCoordinate | undefined)?.z;
-        Object.assign(normalizedElement, buildVentParentPlacementPatch(parentElement, currentZ, normalizedElement));
-      }
+      if (parentElement) Object.assign(normalizedElement, buildVentParentPlacementPatch(normalizedElement, parentElement));
     }
-    if (isHostedMechanicalVentilationFan(normalizedElement) && normalizedElement.parent_element) {
-      const parentElement = createElementNameLookup(
-        Object.values(state.elementsById).filter(isVentParentElement),
-      )(normalizedElement.parent_element);
-      Object.assign(
-        normalizedElement,
-        buildMechanicalVentilationHostPlacementPatch(
-          normalizedElement,
-          parentElement,
-          state.globalOrientationOffset,
-        ),
-      );
-    }
+    // On a host, it faces the host (hostFacing): a facing given with it is not kept.
+    if (facingHost(normalizedElement, state.elementsById)) Object.assign(normalizedElement, ownFacingPatch(normalizedElement, {}));
     if (isHostedMvhrTerminalPointElement(normalizedElement)) {
       const hostElement = createElementNameLookup(
         Object.values(state.elementsById).filter(isMvhrTerminalHost),
@@ -595,6 +615,8 @@ function normalizeElementDraftForStore(
       syncPolygonElement(normalizedElement, state.globalOrientationOffset),
     );
   }
+  const drawnArea = getDrawnStoredArea(normalizedElement as Element, state.globalOrientationOffset);
+  if (drawnArea !== null) (normalizedElement as { area?: number }).area = drawnArea;
 
   const isGlobalElement = isGlobalObject(normalizedElement);
   const existingElementNames = Object.values(state.elementsById)
@@ -603,8 +625,8 @@ function normalizeElementDraftForStore(
       : existing.zoneId === normalizedElement.zoneId)
     .map((existing) => existing.name);
   if (existingElementNames.includes(normalizedElement.name)) {
-    throw new Error(
-      `Element name "${normalizedElement.name}" already exists${isGlobalElement ? ' for this type' : ' in this zone'}. Please choose a different name.`,
+    throw plainMessageError(
+      `Element name "${normalizedElement.name}" already exists${isGlobalElement ? ' for this type' : ' in this zone'}. Choose a different name.`,
     );
   }
 
@@ -686,7 +708,6 @@ const PROJECT_DEFAULTS = {
 
   // Validation
   attach_eps: 0.02,      // meters - window attachment tolerance
-  min_segment: MIN_WALL_SEGMENT,      // meters - minimum segment length
   pos_eps: 0.01          // meters - position tolerance
 };
 
@@ -857,6 +878,29 @@ export const generateRectangleFromAreaPerimeter = (
   ];
 };
 
+/** A shape moved so its centre is on `at`, at `at`'s height. */
+const centredOn = (shape: ReadonlyArray<{ x: number; y: number; z: number }>, at: { x: number; y: number; z: number }) => {
+  const cx = shape.reduce((sum, p) => sum + p.x, 0) / shape.length;
+  const cy = shape.reduce((sum, p) => sum + p.y, 0) / shape.length;
+  return shape.map((p) => ({ x: p.x + at.x - cx, y: p.y + at.y - cy, z: at.z }));
+};
+
+/**
+ * The outline underfloor heating gets when a radiator or fan coil changes to it: the default
+ * underfloor heating outline, centred on the old line, marked as the editor's (`_default_coords`).
+ * Its area is not drawn, so the converter asks for the outline (E_UFH_NOT_DRAWN).
+ */
+export const underfloorHeatingOutlineFor = (emitter: Element): Pick<Element, 'coordinates' | 'extra_json'> => {
+  const line = (emitter.coordinates ?? []) as Array<{ x: number; y: number; z?: number }>;
+  const centre = {
+    x: line.reduce((sum, p) => sum + p.x, 0) / line.length,
+    y: line.reduce((sum, p) => sum + p.y, 0) / line.length,
+    z: line[0]?.z ?? PROJECT_DEFAULTS.base_z,
+  };
+  const coordinates = centredOn(generateDefaultCoordinates({ ...emitter, subcategory: 'ufh', area: undefined } as Element), centre);
+  return { coordinates, extra_json: { ...emitter.extra_json, ...defaultCoordsMarker(coordinates) } };
+};
+
 // Generate default coordinates for any element type
 export const generateDefaultCoordinates = (element: Element): Array<{x: number, y: number, z: number}> => {
   switch (element.type) {
@@ -884,12 +928,14 @@ export const generateDefaultCoordinates = (element: Element): Array<{x: number, 
       try {
         const se = element as any;
         if (se.subcategory === 'ufh') {
-          // Small rectangle polygon to visualize UFH by default
+          // The outline sets the area (syncPolygonElement), so a stated area gives a square of it.
+          const side = typeof se.area === 'number' && se.area > 0 ? Math.sqrt(se.area) : null;
+          const [w, h] = side ? [side, side] : [2, 1];
           return [
             { x: 0, y: 0, z: PROJECT_DEFAULTS.base_z },
-            { x: 2, y: 0, z: PROJECT_DEFAULTS.base_z },
-            { x: 2, y: 1, z: PROJECT_DEFAULTS.base_z },
-            { x: 0, y: 1, z: PROJECT_DEFAULTS.base_z },
+            { x: w, y: 0, z: PROJECT_DEFAULTS.base_z },
+            { x: w, y: h, z: PROJECT_DEFAULTS.base_z },
+            { x: 0, y: h, z: PROJECT_DEFAULTS.base_z },
           ];
         }
       } catch { /* swallow: best-effort */ }
@@ -1032,8 +1078,81 @@ export const isZoneSpecificObject = (obj: any): obj is WindowShading | Lighting 
   return obj.type === 'WindowShading' || obj.type === 'Lighting' || obj.type === 'WetEmitter';
 };
 
+/** The fan type a Part F count row asks one more of (`decentralisedCmevCount`, `imevCount`). */
+const PART_F_COUNT_FAN_TYPES: Readonly<Record<string, string>> = {
+  '/InfiltrationVentilation/decentralised_cmev_count': 'Decentralised continuous MEV',
+  '/InfiltrationVentilation/imev_count': 'Intermittent MEV',
+};
+
+/**
+ * One more fan of the type a Part F count row asks for, with the fan settings of one already in the
+ * model (supply, flow, fan power) but not its position: each fan is in its own wet room.
+ */
+function partFCountFanFields(path: string, elementsById: Record<string, Element>): Partial<Element> {
+  const ventType = PART_F_COUNT_FAN_TYPES[path];
+  if (!ventType) return {};
+  const like = Object.values(elementsById).find((element): element is MechanicalVentilation =>
+    element.type === 'MechanicalVentilation' && element.vent_type === ventType && !element.isPlaceholder);
+  const extra = { ...(isPlainRecord(like?.extra_json) ? like.extra_json : {}) };
+  for (const key of [...MECHANICAL_VENTILATION_FLAT_POSITION_FIELDS, ...MECHANICAL_VENTILATION_POSITION_OBJECT_FIELDS]) delete extra[key];
+  return { vent_type: ventType, ...(Object.keys(extra).length > 0 && { extra_json: extra }) } as Partial<Element>;
+}
+
+/** The fields a To add row's element starts with: the system's subcategory, the outlet or the appliance it names. */
+function missingElementFields({ type, path = '' }: Pick<MissingElement, 'type'> & { path?: string }): Partial<Element> {
+  if (type === 'System') {
+    const subcategory = ['SpaceCoolSystem', 'SpaceHeatSystem', 'HotWaterSource', 'HeatSourceWet']
+      .find((name) => path === `/${name}` || path.endsWith(`/${name}`));
+    return subcategory ? { subcategory } as Partial<Element> : {};
+  }
+  if (type === 'HotWaterDemand') {
+    // The outlet's values stay blank and block until the user enters them, as in the create form.
+    if (path.includes('/HotWaterDemand/Other')) return { subcategory: 'OtherWaterUseDetails' } as Partial<Element>;
+    if (path.includes('/HotWaterDemand/ShowerOrBath') || path === '/HotWaterDemand/Shower') return { subcategory: 'MixerShower' } as Partial<Element>;
+    return {};
+  }
+  if (type === 'Appliance') {
+    // The FHS appliances row: a fridge, the one appliance FHS requires; else the named appliance (HEM:EPC's oven and hob).
+    if (path === '/Appliances/FridgeOrFridgeFreezer' || path === '/Appliances') return { appliancekey: 'Fridge' } as Partial<Element>;
+    const key = /^\/Appliances\/(.+)$/.exec(path)?.[1];
+    return key ? { appliancekey: key } as Partial<Element> : {};
+  }
+  return {};
+}
+
 export const isGlobalObject = (obj: any): obj is WaterPipework | Appliance | HotWaterDemand | ContextShading | MechanicalVentilation | CombustionAppliances | Vents | MechanicalVentilationDuctwork | MechanicalVentilationTerminal | OnSiteGeneration | ElectricBattery | System => {
   return obj.type === 'WaterPipework' || obj.type === 'Appliance' || obj.type === 'HotWaterDemand' || obj.type === 'ContextShading' || obj.type === 'MechanicalVentilation' || obj.type === 'CombustionAppliances' || obj.type === 'Vents' || obj.type === 'MechanicalVentilationDuctwork' || obj.type === 'MechanicalVentilationTerminal' || obj.type === 'OnSiteGeneration' || obj.type === 'ElectricBattery' || obj.type === 'System';
+};
+
+/**
+ * Whole-degree Context Shading parts a compass turn produced, keyed by the array it stored, with
+ * the parts and offset it turned from. The next turn starts from there, so a drag of many
+ * sub-degree steps moves the parts by the whole drag rather than rounding each step back. One
+ * per store (see createGeometryState).
+ */
+type ContextShadingPartsOrigin = WeakMap<
+  readonly ContextShadingPart[],
+  { offset: number; parts: readonly ContextShadingPart[] }
+>;
+
+/** An unlinked mechanical ventilation system's stated bearings (flat and per position), turned. */
+const turnMechanicalVentilationBearings = (
+  extraJson: unknown,
+  turn: (bearing: number) => number,
+): Record<string, unknown> | null => {
+  if (!isPlainRecord(extraJson)) return null;
+  let changed = false;
+  const turned = (record: Record<string, unknown>) => {
+    const o = record.orientation360;
+    if (typeof o !== 'number' || !Number.isFinite(o)) return record;
+    changed = true;
+    return { ...record, orientation360: turn(o) };
+  };
+  const next: Record<string, unknown> = turned(extraJson);
+  for (const key of MECHANICAL_VENTILATION_POSITION_OBJECT_FIELDS) {
+    if (isPlainRecord(next[key])) next[key] = turned(next[key] as Record<string, unknown>);
+  }
+  return changed ? next : null;
 };
 
 const isVentParentElement = (
@@ -1057,7 +1176,7 @@ const getOrientationSuffix = (
     orientation = deriveSlopedPolygonOrientation360(element as Element, globalOrientationOffset);
   } else if (Array.isArray(element.coordinates) && element.coordinates.length === 2) {
     try {
-      orientation = deriveWallProperties(element as Element, globalOrientationOffset).orientation360;
+      orientation = deriveWallProperties(element as Element, globalOrientationOffset).orientation360 ?? null;
     } catch {
       orientation = null;
     }
@@ -1209,6 +1328,24 @@ const warnForFailedPostCommandEffects = (
     failed.flatMap((effect) => effect.errors),
   );
 };
+
+/**
+ * Every path that adds elements (addElement(s), duplicate, a storey copy) ends here: a zone made
+ * for a drawn element is real once the element is in it (it takes the space labels' areas and
+ * counts like any other zone), and each zone an element joined takes its area, height and volume
+ * from the drawing again, so a duplicated floor or a copied storey counts.
+ */
+function zonesJoinedBy(zones: Zone[], elementsById: Record<string, Element>, addedIds: string[], floors: Floor[]): Zone[] {
+  const joined = new Set(addedIds.flatMap((id) => {
+    const element = elementsById[id];
+    return element && !element.isPlaceholder && element.zoneId ? [element.zoneId] : [];
+  }));
+  if (joined.size === 0) return zones;
+  const elements = Object.values(elementsById);
+  return zones.map((zone) => (joined.has(zone.id)
+    ? { ...zone, isPlaceholder: false, ...deriveZoneProperties(zone, elements, floors) }
+    : zone));
+}
 
 const adjacentNamingRuleForSurface = (
   prefix: 'Internal' | 'Party' | 'Unheated',
@@ -1459,6 +1596,8 @@ export const isWindowShading = (obj: any): obj is WindowShading => {
 /** Every Window Shading type the CSV can hold; forms offer only those the target accepts (allowedWindowShadingTypes). */
 export const SHADING_TYPES = ['object', 'overhang', 'sidefinright', 'sidefinleft', 'reveal'] as const;
 export const DUCT_TYPES = ['supply', 'extract', 'intake', 'exhaust'] as const;
+/** Every wet emitter type, in the order the editor lists them. */
+export const WET_EMITTER_TYPES = ['radiator', 'ufh', 'fancoil'] as const;
 export const APPLIANCE_KEYS = [
   'Clothes_drying', 'Clothes_washing', 'Dishwasher', 'Fridge',
   'Fridge-Freezer', 'Freezer', 'Hobs', 'Kettle', 'Microwave',
@@ -1503,7 +1642,6 @@ export interface GeometryState extends
   addSpaceLabel: (params: {
     zoneId: string;
     name?: string;
-    storey?: number;
     room_type?: string;
     coordinates?: SpaceLabel['coordinates'];
     height_override?: number;
@@ -1549,6 +1687,11 @@ export interface GeometryState extends
   getDefaultsLookup: () => DefaultsLookup;
   /** What an element field reads as when nobody entered it (`elementFieldSource`); `null` before defaults load. */
   fieldSourceOf: () => FieldSourceOf;
+  /**
+   * Every element as the run reads it: with the values its preset gives it, where its own would be
+   * (`followedElement`). The same object until the elements, the preset or the target change.
+   */
+  followedElementsById: () => Record<string, Element>;
   // Multi-select functionality
   selectedElementIds: string[];
   setSelectedElementIds: (ids: string[]) => void;
@@ -1587,6 +1730,19 @@ export interface GeometryState extends
   // Placeholder actions
   createPlaceholderZone: () => string; // returns id
   createPlaceholderElement: (zoneId: string, type: ElementType, parentElementName?: string) => string; // returns id
+  /**
+   * Adds what a To add row says the model lacks (the Elements panel's row, and a Run blockers row that is it) and
+   * selects it. Plant, outlets and appliances go inside the dwelling on its lowest storey (`onViewedStorey`: on
+   * `near.z`'s storey when it has an outline, as + Element adds), else at `near`. `fields` prefill the element (a
+   * source comparison's values). Returns the element the user lands on; on a failure it leaves no placeholder behind
+   * and throws.
+   */
+  addMissingElement: (
+    missing: Pick<MissingElement, 'type' | 'zoneId'> & Partial<Pick<MissingElement, 'path' | 'batchPlan'>>,
+    near: { x: number; y: number; z: number },
+    fields?: Partial<Element>,
+    onViewedStorey?: boolean,
+  ) => string;
   removePlaceholder: (zoneId: string) => void;
   finalizeRoom: (roomElementIds: string[]) => void;
   snapSelectedElements: (elementIds: string[], snapTol: number) => void;
@@ -1609,7 +1765,8 @@ export interface GeometryState extends
   flipElementOrientation: (id: string, skipAutoSave?: boolean) => void;
   isElementNameManual: (id: string) => boolean;
   resetElementNameToAuto: (id: string) => string | null;
-  wouldElementNameLookAutoGenerated: (id: string) => boolean;
+  /** `asSaved` judges the name with these values in place of the element's own (its bearing as a file saved it). */
+  wouldElementNameLookAutoGenerated: (id: string, asSaved?: Partial<Element>) => boolean;
   convertThermalBridgeLineMode: (id: string, mode: TbLineMode, skipAutoSave?: boolean) => void;
   syncAutoGeneratedElementNames: (options?: AutoNameSyncOptions) => Promise<AutoNameSyncResult>;
   commitVertexPositionUpdates: (
@@ -1626,13 +1783,15 @@ export interface GeometryState extends
     neighbours: ReadonlyArray<{ elementId: string; vertexIndex: number }>,
   ) => void;
   removeElement: (id: string) => void;
+  /** Removes these elements in one change; what they hosted and is not among them is detached. */
+  removeElements: (ids: string[]) => void;
   duplicateElement: (id: string) => void;
-  /** `inPlace` copies without the 0.5 m offset; `name` names each copy (made unique). */
+  /** `inPlace` copies without the 0.5 m offset; `name` names each copy of a manually named element (made unique). */
   duplicateElements: (ids: string[], options?: { inPlace?: boolean; name?: (source: Element) => string }) => void;
   /**
    * "Add F3: Copy of F2": copies storey `fromZ`'s walls, doors, windows, internal walls, emitters,
-   * lights and vents in place onto storey `toZ` (with its typed height), named for that storey, and
-   * shows it. One undo step.
+   * lights and vents in place onto storey `toZ` (with its typed height) and shows it. An auto-named
+   * copy keeps an auto name; a manual name takes the new storey's code. One undo step.
    */
   copyStorey: (fromZ: number, toZ: number) => void;
   /** See `GroundFabricFollower`: installed per store by `createGeometryStore`. */
@@ -1656,9 +1815,9 @@ export interface GeometryState extends
   setContextShadingCentre: (parentName: string | null) => void;
   /**
    * Gives a 2-point line object the typed Distance, Start Angle or End Angle by moving the line.
-   * Returns false, changing nothing, when the value cannot be reached. One undo step.
+   * Returns null when it is applied (one undo step), else why it was refused, changing nothing.
    */
-  editContextShadingLine: (id: string, edit: ContextShadingLineEdit) => boolean;
+  editContextShadingLine: (id: string, edit: ContextShadingLineEdit) => string | null;
   /**
    * Replaces a drawn polygon Context Shading object with one 2-point line per part (the face
    * stretch the centre sees), keeping its type, height and centre, and selects the lines. One
@@ -1747,6 +1906,15 @@ export interface GeometryState extends
    */
   targetValidation: TargetValidation | null;
   setTargetValidation: (validation: TargetValidation | null) => void;
+  /**
+   * The selected target's refused choices (`unsupportedChoices.ts`), as the host read them from the
+   * target when it loaded, for one target and form; null before the host reads them.
+   */
+  targetChoices: TargetChoices | null;
+  setTargetChoices: (choices: TargetChoices | null) => void;
+  /** Counts the times a picker asked for the list again after a failed read; the host reads again, rate-limited. */
+  targetChoicesRetries: number;
+  retryTargetChoices: () => void;
   /** Issues the host adds for a task the user chose to run; null when it adds none. Live display only: Save and lodgement do not read them. */
   hostValidationFindings: HostValidationFindings | null;
   setHostValidationFindings: (findings: HostValidationFindings | null) => void;
@@ -1759,8 +1927,14 @@ export interface GeometryState extends
     csvLastModified?: number;
   } | null;
   collectAllGeometryWarnings: () => { warnings: string[]; criticalIssues: string[] };
+  /** What the model lacks (the To add rows): the same array while nothing it reads has changed. */
   detectMissingElements: () => MissingElement[];
   validateElement: (element: Element, elementsById?: Record<string, Element>) => ValidationResult;
+  /**
+   * The element's own check, without what the host adds (`hostValidationFindings`: the overheating issues and the
+   * warnings overheating blocks on). Cached as {@link validateElement} is.
+   */
+  validateElementOwn: (element: Element) => ValidationResult;
   /** The context {@link validateElement} uses for the current state: the same object while its inputs are unchanged. */
   getElementValidationContext: () => ValidationContext;
 }
@@ -1911,6 +2085,12 @@ const isNameAutoSyncEnabled = (
 ): boolean => {
   if (element._nameAutoSync === true) return true;
   if (element._nameAutoSync === false) return false;
+  // External shading was named "Context" by default ("Context", "Context 2", no floor token): those auto-names count as auto,
+  // and opening a model renames them to "External shading". Other names that start with Context stay manual.
+  if (element.type === 'ContextShading' && /^Context\b/.test(element.name ?? '')) {
+    const renamed = { ...element, name: element.name.replace(/^Context\b/, 'External shading') };
+    if (isNameAutoSyncEnabled(renamed, elementsById, floors, currentNamingPreferences, globalOrientationOffset, previousNamingPreferences)) return true;
+  }
   if (isNameAutoGeneratedWithOrientationLabelVariants(element, elementsById, floors, currentNamingPreferences, undefined, globalOrientationOffset)) return true;
   if (
     previousNamingPreferences &&
@@ -2173,59 +2353,21 @@ const isHostedMvhrTerminalPointElement = (
   typeof element.host_element === 'string' &&
   element.host_element.trim().length > 0;
 
-const buildMechanicalVentilationHostPlacementPatch = (
-  element: MechanicalVentilation,
-  parent: Element | undefined,
-  globalOrientationOffset: number,
-): Partial<Element> => {
-  if (!parent || !canMechanicalVentilationInheritHostPlacement(element.vent_type)) return {};
-
-  const columns: Partial<Record<'orientation360' | 'pitch', number>> = {};
-  const orientation360 = getParentOrientation360(parent, globalOrientationOffset);
-  if (typeof orientation360 === 'number') {
-    columns.orientation360 = Math.round(orientation360);
-  }
-  const pitch = (parent as { pitch?: unknown }).pitch;
-  if (typeof pitch === 'number' && Number.isFinite(pitch)) {
-    columns.pitch = Math.round(pitch);
-  }
-
-  const patch: Partial<Element> = {};
-  if (Object.keys(columns).length > 0) {
-    const extraJson = applyMechanicalVentilationCsvPositionColumns(
-      element.extra_json,
-      element.vent_type,
-      columns,
-      { preservePositionMode: true },
-    );
-    patch.extra_json = Object.keys(extraJson).length > 0 ? extraJson : undefined;
-  }
-
-  const parentCoords = getVentParentLineCoordinates(parent);
-  if (parentCoords) {
-    const currentZ = (element.coordinates?.[0] as ElementCoordinate | undefined)?.z;
-    patch.coordinates = [midpointOnSegment(parentCoords, currentZ)];
-  }
-  return patch;
-};
-
 /**
- * A vent hosted on `parent`: the parent's midpoint (at `z`, the vent's own storey band) and the
- * parent's orientation and pitch unless `own` already sets them. One rule for addElements and
- * updateElement, so a vent created either way is identical.
+ * A vent or fan put on `parent` keeps its place: on a line, its own point projected onto it (two
+ * fans on one wall stay apart), or the line's midpoint when it has no point; on a roof, its plan
+ * point, or a point inside the roof (its centre if that is in it) when it has none. z stays its storey band; its orientation and pitch
+ * are its host's (hostFacing). One rule for addElements and updateElement.
  */
-const buildVentParentPlacementPatch = (
-  parent: Element,
-  z: number | undefined,
-  own: object,
-): Partial<Vents> => {
-  const { orientation360, pitch } = parent as { orientation360?: number; pitch?: number };
-  const parentCoords = getVentParentLineCoordinates(parent);
-  return {
-    ...(typeof orientation360 === 'number' && !('orientation360' in own) ? { orientation360 } : {}),
-    ...(typeof pitch === 'number' && !('pitch' in own) ? { pitch } : {}),
-    ...(parentCoords ? { coordinates: [midpointOnSegment(parentCoords, z)] } : {}),
-  };
+const buildVentParentPlacementPatch = (element: Element, parent: Element): Partial<Element> => {
+  const coords = element.coordinates as ElementCoordinate[] | undefined;
+  const point = coords?.length === 1 ? coords[0] : undefined;
+  const z = coords?.[0]?.z;
+  const line = getVentParentLineCoordinates(parent);
+  if (line) return { coordinates: [point ? projectPointToSegment(point, line) : midpointOnSegment(line, z)] };
+  const ring = parent.coordinates as ElementCoordinate[] | undefined;
+  if (point || !ring || ring.length < 3) return {};
+  return { coordinates: [{ ...pointInsidePolygon(ring), z: z ?? ring[0]!.z }] };
 };
 
 const buildMechanicalVentilationTerminalHostPlacementPatch = (
@@ -2304,9 +2446,8 @@ const rejectHeightEditOnProfiledFace = (prevElement: Element, updates: Partial<E
   if (height === undefined || height === (prevElement as { height?: unknown }).height) return;
   const face = readProfiledLineFace(prevElement.extra_json);
   if (!face) return;
-  if (Object.prototype.hasOwnProperty.call(updates, 'extra_json')
-    && JSON.stringify(readProfiledLineFace(updates.extra_json)) !== JSON.stringify(face)) return;
-  throw new Error(`"${prevElement.name}" has a shaped edge; change its height in the wall shape.`);
+  if (Object.prototype.hasOwnProperty.call(updates, 'extra_json') && !sameProfiledLineFace(updates.extra_json, prevElement.extra_json)) return;
+  throw plainMessageError(`"${prevElement.name}" has a shaped edge; change its height in the wall shape.`);
 };
 
 const TRANSPARENT_OPENING_DERIVATION_DRIVERS = [
@@ -2314,6 +2455,7 @@ const TRANSPARENT_OPENING_DERIVATION_DRIVERS = [
   'height',
   'width',
   'free_area_height',
+  'pitch',
 ] as const;
 
 /**
@@ -2367,7 +2509,7 @@ const applyTransparentOpeningAutomaticFields = (
   prevElement: Element,
   nextElement: Element,
   normalizedUpdates: Partial<Element>,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
   windowPartsPhysical: boolean,
 ): void => {
   if (
@@ -2454,6 +2596,23 @@ const applyTransparentOpeningAutomaticFields = (
   }
 };
 
+/**
+ * A roof window with what its roof gives it (deriveFromHostRoof): a new base, pitch and facing. The mid height and
+ * open parts follow the base as they follow a typed one, so a window the roof moves keeps its automatic mid height.
+ */
+const withHostDerivedOpeningPatch = (
+  opening: BuildingElementTransparent,
+  patch: Partial<BuildingElementTransparent>,
+  floors: Floor[],
+  elements: Element[],
+  schemaPort: GeometrySchemaPort,
+): Element => {
+  const next = { ...opening, ...patch } as Element;
+  applyTransparentOpeningAutomaticFields(opening, next, patch as Partial<Element>, withEffectiveStoreyHeights(floors, elements),
+    windowPartsArePhysical(schemaPort, 'fhs') === true);
+  return next;
+};
+
 const hasFinitePitch = (element: Pick<Element, 'type'> & Partial<Element>): boolean =>
   typeof (element as { pitch?: unknown }).pitch === 'number' &&
   Number.isFinite((element as { pitch?: number }).pitch);
@@ -2524,6 +2683,9 @@ function enforceParentControlledFloorOnUpdate(
   ensureFloorForZ: (zIndex: number) => string,
 ): boolean {
   const draft = { ...prevElement, ...normalizedUpdates } as Element;
+  // A part's roof glazing sits on the storey index above the part, as its slope does; it is shown
+  // with the part's storey (`elementCanvasFloor`), so its slope's shown storey does not move it.
+  if (draft.type === 'BuildingElementTransparent' && partOfRoof(draft)) return false;
   const parent = getFloorControlParentElement(draft, elementsById);
   if (!parent) return false;
   const parentFloorZ = getElementCanvasFloorZValue(parent, floors);
@@ -2564,14 +2726,17 @@ const applyCoordinateDerivedElementFields = (
   element: Element,
   coordsChanged: boolean,
   globalOrientationOffset: number,
+  /** The model, so a hosted opening faces its host rather than its own line. */
+  elementsById: Record<string, Element>,
   preserveExplicitGroundTotalArea = false,
 ): void => {
   if (coordsChanged && isWallLikeLineElement(element)) {
     const d = deriveWallProperties(element, globalOrientationOffset);
     (element as any).width = d.width;
-    (element as any).area = d.area;
     (element as any).perimeter = d.perimeter;
-    (element as any).orientation360 = d.orientation360;
+    // An opening with exposed fabric as its host faces it (hostFacing), not its own line. In a
+    // Non-Exposed wall, or with no host in the model, it faces its line, as an unhosted one does.
+    if (!facingHost(element, elementsById)) (element as any).orientation360 = d.orientation360;
   } else if (
     coordsChanged &&
     isSlopedFabricEnvelopePolygon(element) &&
@@ -2608,6 +2773,9 @@ const applyCoordinateDerivedElementFields = (
   }
 
   Object.assign(element, syncPolygonElement(element, globalOrientationOffset));
+  // The one stored area of a drawn line or outline (getDrawnStoredArea), as opening the model sets it.
+  const drawnArea = getDrawnStoredArea(element, globalOrientationOffset);
+  if (drawnArea !== null) (element as { area?: number }).area = drawnArea;
 
   if (element.type === 'OnSiteGeneration' && coordsChanged) {
     if (!('pitch' in element) || (element as any).pitch === undefined || (element as any).pitch === null) {
@@ -2769,11 +2937,12 @@ function transformSelectedPlanGeometry(
       ...(extraJson !== element.extra_json ? { extra_json: extraJson } : {}),
       _v: (element._v ?? 0) + 1,
     } as Element;
-    applyCoordinateDerivedElementFields(nextElement, true, state.globalOrientationOffset);
+    applyCoordinateDerivedElementFields(nextElement, true, state.globalOrientationOffset, state.elementsById);
     updatedElementsById[id] = nextElement;
     changed = true;
   }
-  return changed ? updatedElementsById : null;
+  if (!changed) return null;
+  return updatedElementsById;
 }
 
 const applyAutoNameToElementDraft = (
@@ -2843,6 +3012,14 @@ const applyAutoNameToElementDraft = (
   }
 };
 
+/** An existing building takes its thermal bridging from the age band: its junction rows are not read or checked. */
+const linearThermalBridgeIssuesForTarget = (
+  schemaPort: GeometrySchemaPort,
+  complianceSettings: GeometryState['complianceSettings'],
+  elements: Element[],
+  floors: Floor[],
+) => (targetRules(schemaPort, complianceSettings).constructionBands ? [] : findLinearThermalBridgeIssues(elements, floors));
+
 /**
  * Element validation for the editor: the canvas halos and the inspector read the same results.
  * The model-wide inputs (thermal-bridge geometry, Part F, floor stack) are built once per input
@@ -2861,9 +3038,10 @@ const createElementValidation = (schemaPort: GeometrySchemaPort) => {
     const key = [
       eb, state.elementIds, state.zones, state.floors, state.globalOrientationOffset, state.complianceSettings,
       state.sourceCsvVersion, state.csvUpgradeRequested,
-      state.targetValidation, state.defaultsLoading, defaultsLookup, state.defaultsJson,
+      state.targetValidation, state.targetChoices, state.targetBundleId, state.defaultsLoading, defaultsLookup, state.defaultsJson,
       state.junctionPsiDefaultsPath, state.junctionPsiDefaultsMap, state.spaceLabelsById,
       state.spaceLabelIds, state.hostValidationFindings, schemaPort.getRevision?.(),
+      state.fabricPreset, fabricPresetRulesVersion(),
     ];
     if (!base || key.length !== baseKey.length || key.some((value, index) => value !== baseKey[index])) {
       const cs = state.complianceSettings;
@@ -2884,13 +3062,15 @@ const createElementValidation = (schemaPort: GeometrySchemaPort) => {
         complianceSettings: cs,
         numberOfBedrooms: cs?.NumberOfBedrooms,
         unusedContextShading: state.targetValidation?.distantShading?.unused_objects,
+        unsupportedChoices: targetChoicesNow(state).choices,
         defaultsLoading: state.defaultsLoading,
         defaultsLookup,
+        fabricPreset: state.fabricPreset,
         junctionPsiWorkspaceByType:
           state.junctionPsiDefaultsPath && state.junctionPsiDefaultsPath.trim() !== ''
             ? state.junctionPsiDefaultsMap
             : undefined,
-        linearThermalBridgeIssues: findLinearThermalBridgeIssues(elements, state.floors),
+        linearThermalBridgeIssues: linearThermalBridgeIssuesForTarget(schemaPort, cs, elements, state.floors),
         floorStackWarningElementIds: getFloorStackWarningElementIds(elements, state.floors),
         partFFindings: selectPartFData({
           zones: state.zones,
@@ -2920,7 +3100,23 @@ const createElementValidation = (schemaPort: GeometrySchemaPort) => {
     if (!result) results.set(element, (result = validateElementCore(element, ctx)));
     return result;
   };
-  return { contextFor, validate };
+  // The same check without the host's findings: its own context and results, renewed with the full context.
+  let ownFor: ValidationContext | null = null;
+  let ownContext: ValidationContext | null = null;
+  let ownResults = new WeakMap<Element, ValidationResult>();
+  const validateOwn = (state: GeometryState, element: Element): ValidationResult => {
+    const ctx = contextFor(state);
+    if (!ctx.hostFindings) return validate(state, element);
+    if (ownFor !== ctx) {
+      ownFor = ctx;
+      ownContext = { ...ctx, hostFindings: null };
+      ownResults = new WeakMap();
+    }
+    let result = ownResults.get(element);
+    if (!result) ownResults.set(element, (result = validateElementCore(element, ownContext!)));
+    return result;
+  };
+  return { contextFor, validate, validateOwn };
 };
 
 export const validateZone = validateZoneCore;
@@ -2936,7 +3132,7 @@ function uneditedNonNumericCells(
   const before = prev as Record<string, unknown>;
   const after = updates as Record<string, unknown>;
   const edited = (column: string): boolean => {
-    const field = column === 'floor_area' ? 'floorArea' : column;
+    const field = ({ floor_area: 'floorArea', coords: 'coordinates' } as Record<string, string>)[column] ?? column;
     if (Object.prototype.hasOwnProperty.call(after, field)) return after[field] !== before[field];
     return prev.type === 'MechanicalVentilation' && Object.prototype.hasOwnProperty.call(after, 'extra_json')
       && JSON.stringify(after.extra_json) !== JSON.stringify(prev.extra_json);
@@ -3059,6 +3255,10 @@ const createGeometryState = (
     options.modelSchemaProfilePort ?? unavailableGeometryModelSchemaProfilePort;
   const schemaPort = options.schemaPort ?? unavailableGeometrySchemaPort;
   const elementValidation = createElementValidation(schemaPort);
+  let missingKey: readonly unknown[] = [];
+  let missingCache: MissingElement[] = [];
+  let followedCache: { key: readonly unknown[]; value: Record<string, Element> } | null = null;
+  const contextShadingPartsOrigin: ContextShadingPartsOrigin = new WeakMap();
   const workspaceResourcePort =
     options.workspaceResourcePort ?? unavailableGeometryWorkspaceResourcePort;
   const defaultDefaultsPath = resolveDefaultDefaultsPath(options.defaultDefaultsPath);
@@ -3118,6 +3318,7 @@ const createGeometryState = (
       defaultsLoading: false,
       creationDefaultAssemblyIds: {},
       fabricPreset: null,
+      fabricPresetUnusable: null,
       hostDocumentMetadata: {},
       propertyPostcode: undefined,
       modelId: undefined,
@@ -3130,6 +3331,8 @@ const createGeometryState = (
       junctionPsiDefaultsMap: {},
       junctionPsiDefaultsLoading: false,
       junctionPsiDefaultsError: null,
+      junctionPsiDefaultsProblems: [],
+      junctionPsiDefaultsUnused: [],
       detailedBridgePsiProfile: null,
       complianceSettings: createInitialComplianceSettings(),
       history: [],
@@ -3157,7 +3360,7 @@ const createGeometryState = (
           label: 'host effect',
           changedCount: 0,
           failedCount: 1,
-          errors: [error instanceof Error ? error.message : String(error)],
+          errors: [errorMessageFromUnknown(error)],
         } satisfies GeometryPostCommandEffectResult;
       }
     }));
@@ -3267,15 +3470,7 @@ const createGeometryState = (
         workingState.elementsById,
         workingState.floors,
       );
-      // A zone made for a drawn element is real once the element is in it: it takes the space
-      // labels' areas and counts like any other zone.
-      const filledZoneIds = new Set(addedIds.flatMap((id) => {
-        const element = workingState.elementsById[id];
-        return element && !element.isPlaceholder && element.zoneId ? [element.zoneId] : [];
-      }));
-      const zones = state.zones.some((zone) => zone.isPlaceholder && filledZoneIds.has(zone.id))
-        ? state.zones.map((zone) => (zone.isPlaceholder && filledZoneIds.has(zone.id) ? { ...zone, isPlaceholder: false } : zone))
-        : state.zones;
+      const zones = zonesJoinedBy(state.zones, workingState.elementsById, addedIds, workingState.floors);
       return {
         zones,
         elementsById: workingState.elementsById,
@@ -3325,19 +3520,32 @@ const createGeometryState = (
 
   selection: null,
   ...createSelectionSlice(set, get, api),
-  ...createMetadataSlice({ defaultDefaultsPath, workspaceResourcePort })(set, get, api),
+  ...createMetadataSlice({ defaultDefaultsPath, workspaceResourcePort, schemaPort })(set, get, api),
   defaultsLookup: createDefaultsLookup(null),
   getDefaultsLookup: () => get().defaultsLookup,
+  followedElementsById: () => {
+    const { elementsById, fabricPreset, complianceSettings } = get();
+    const key = [elementsById, fabricPreset, complianceSettings, fabricPresetRulesVersion(), schemaPort.getRevision?.()];
+    if (!followedCache || key.some((value, index) => value !== followedCache!.key[index])) {
+      const preset = hasFabricPresetRules() ? fabricPresetForTarget(fabricPreset, targetRules(schemaPort, complianceSettings)) : null;
+      followedCache = { key, value: followedElementsById(elementsById, preset) };
+    }
+    return followedCache.value;
+  },
   fieldSourceOf: () => {
-    const { defaultsJson, defaultsLookup, complianceSettings } = get();
+    const { defaultsJson, defaultsLookup, complianceSettings, elementsById } = get();
     if (!defaultsJson) return null;
     const rules = targetRules(schemaPort, complianceSettings);
+    // A rule the sources need is missing: nothing can be told, not even whether the target takes the preset.
+    if (get().fabricPreset && !hasFabricPresetRules()) return null;
     const preset = fabricPresetForTarget(get().fabricPreset, rules);
+    if (!hasAssemblyFabricCalculator() && Object.values(elementsById).some(assemblySourceNeedsCalculator)) return null;
     return (element, field) => elementFieldSource(element, field, defaultsJson, defaultsLookup, rules.arealHeatCapacity, preset);
   },
   ...createComplianceSlice(set, get, api),
   ...createHeatingSizingSlice(options.heatingSizingProvider)(set, get, api),
   validateElement: (element, elementsById) => elementValidation.validate(get(), element, elementsById),
+  validateElementOwn: (element) => elementValidation.validateOwn(get(), element),
   getElementValidationContext: () => elementValidation.contextFor(get()),
 
   // Multi-select state
@@ -3410,6 +3618,16 @@ const createGeometryState = (
     changedEntries.forEach(([id, updates], index) => {
       get().updateElement(id, updates, index < changedEntries.length - 1);
     });
+    // Each element is named as it changes, so an auto-name can take a number from a name that a
+    // later element in the same change gives up (a closed room turns every wall). Name the
+    // auto-renamed ones again now that all have changed.
+    for (const [id] of changedEntries) {
+      const state = get();
+      const element = state.elementsById[id];
+      if (!element || element._nameAutoSync !== true || element.name === snapshot[id]?.name) continue;
+      const name = generateDefaultElementName(element, state.elementsById, id, state.floors, state.namingPreferences, undefined, state.globalOrientationOffset);
+      if (name !== element.name) get().updateElement(id, { name, _nameAutoSync: true } as Partial<Element>, true);
+    }
   },
 
   fillHeightlessStoreyWalls: (wallId) => {
@@ -3430,7 +3648,8 @@ const createGeometryState = (
 
   setFabricPreset: (preset) => {
     // The preset's build-ups replace the ones it states; the user's others stay.
-    set((state) => ({ fabricPreset: preset, creationDefaultAssemblyIds: { ...state.creationDefaultAssemblyIds, ...preset?.buildUps } }));
+    // The model holds the form the editor writes: a preset made from a table edit, say, has no version.
+    set((state) => ({ fabricPreset: preset && upgradeFabricPreset(preset), fabricPresetUnusable: null, creationDefaultAssemblyIds: { ...state.creationDefaultAssemblyIds, ...preset?.buildUps } }));
   },
   applyExtraJsonMergeBulk: (patchesById) => {
     const snapshot = get().elementsById;
@@ -3618,17 +3837,26 @@ const createGeometryState = (
 
   updateElementsFloor: (elementIds: string[], newFloorZ: number) => {
     let changed = false;
+    // What else the user's move takes (a part whole, a house roof's part), said as a delete says it.
+    const taken = get().writeIntent() === 'user' ? moveMessage(get().elementsById, elementIds) : undefined;
     set((state) => {
       let updatedElementsById = { ...state.elementsById };
       const changedElementIds = new Set<string>();
 
-      const moveCandidateIds = [...new Set(elementIds)].filter((elementId) => {
+      // A part goes whole, as a delete takes it (`moveSet`).
+      const moveCandidateIds = moveSet(state.elementsById, elementIds).filter((elementId) => {
         const element = state.elementsById[elementId];
         return !!element?.coordinates?.length &&
           !isElementFloorControlledByParent(element, state.elementsById) &&
           getElementCanvasFloorZValue(element, state.floors) !== newFloorZ;
       });
       if (moveCandidateIds.length === 0) return state;
+      // Each part goes only where it could be placed; otherwise nothing moves, and the editor says why.
+      const partProblem = partFloorMoveProblem(state.elementsById, moveCandidateIds, newFloorZ, targetRules(schemaPort, state.complianceSettings).constructionBands);
+      if (partProblem) {
+        showNotice(partProblem);
+        return state;
+      }
 
       // Ensure floor exists for the new z-coordinate
       const floorId = get().ensureFloorForZ(newFloorZ);
@@ -3658,14 +3886,18 @@ const createGeometryState = (
           }
           const updatedCoordinates = element.coordinates.map(coord => ({
             ...coord,
-            z: newFloorZ
+            z: coordinateZForFloor(element, newFloorZ),
           }));
+          // A part's stored storey moves with it; a bay or conservatory is then drawn again on its
+          // wall (`followHemieBundleHosts`).
+          const storeyMove = partStoreyMovePatch(element, newFloorZ - (getElementCanvasFloorZValue(element, state.floors) ?? newFloorZ));
 
           updatedElementsById[elementId] = {
             ...element,
             coordinates: updatedCoordinates,
-            floorId: floorId,
+            floorId: partOfRoof(element) ? get().ensureFloorForZ(updatedCoordinates[0].z) : floorId,
             _v: (element._v ?? 0) + 1,
+            ...storeyMove,
           };
           changedElementIds.add(elementId);
         }
@@ -3682,7 +3914,7 @@ const createGeometryState = (
         const originalEl = state.elementsById[elementId];
         const patch = physicalZUsesFloorId(el)
           ? null
-          : calculateBaseHeightPatchForFloorMove(originalEl, newFloorZ, effFloorsForMove);
+          : calculateBaseHeightPatchForFloorMove(originalEl, coordinateZForFloor(originalEl, newFloorZ), effFloorsForMove);
         updatedElementsById[elementId] = syncWindowSecurityRiskForStorey(
           patch ? { ...el, ...patch } as Element : el,
           originalEl,
@@ -3716,6 +3948,7 @@ const createGeometryState = (
     });
 
     if (!changed) return;
+    if (taken) showNotice(taken);
 
     // Sync the current floor with the new floor of selected elements
     get().syncCurrentFloorWithSelection();
@@ -3763,6 +3996,42 @@ const createGeometryState = (
       };
     });
     return id;
+  },
+  addMissingElement: (missing, near, fields, onViewedStorey) => {
+    const state = get();
+    const targetZoneId = missing.zoneId || state.zones[0]?.id || state.createPlaceholderZone();
+    const select = (id: string) => {
+      const created = get().elementsById[id];
+      if (!created) throw new Error('Created element is missing from the geometry store');
+      get().setSelectedElementIds([id]);
+      get().setSelection({ type: isGlobalObject(created) ? 'global' : 'element', id });
+      return id;
+    };
+    // Batched rows (Part F vents, auto-ducts): one history step, then the first created element is the user's entry
+    // point. Not a placeholder: Discard would delete only that one element (undo reverses the batch).
+    if (missing.batchPlan && missing.batchPlan.drafts.length > 0) {
+      const ids = state.addElements(missing.batchPlan.drafts.map((draft) =>
+        isGlobalObject(draft as Element) ? draft : ({ ...draft, zoneId: draft.zoneId ?? targetZoneId }) as ElementDraft));
+      return select(ids[0]!);
+    }
+    const elementId = get().createPlaceholderElement(targetZoneId, missing.type);
+    try {
+      const placed = clearOfPoints(Object.values(get().elementsById), elementId, near, onViewedStorey ? near.z : undefined);
+      // A panel starts as the draw tool places one (on a roof, a shape the list offers), not as a point.
+      const start = missing.type === 'OnSiteGeneration'
+        ? defaultPvPlacement(get().elementsById, placed, get().globalOrientationOffset)
+        : { coordinates: [placed] };
+      const typeFields = missing.type === 'MechanicalVentilation' ? partFCountFanFields(missing.path ?? '', get().elementsById) : missingElementFields(missing);
+      get().updateElement(elementId, { ...start, ...typeFields, ...fields } as Partial<Element>, true);
+      // The editor chose where it goes and its default shape, not the user: until moved, it is not drawn.
+      const created = get().elementsById[elementId]!;
+      get().updateElement(elementId, { extra_json: { ...created.extra_json, ...defaultCoordsMarker(created.coordinates) } }, true);
+      get().finalizeRoom([elementId]);
+      return select(elementId);
+    } catch (error) {
+      get().removeElement(elementId);
+      throw error;
+    }
   },
   createPlaceholderElement: (zoneId, type, parentElementName) => {
     const id = generateId();
@@ -5012,7 +5281,7 @@ const createGeometryState = (
     // Check for duplicate zone names
     const existingZoneNames = state.zones.map(z => z.name);
     if (existingZoneNames.includes(zone.name)) {
-      throw new Error(`Zone name "${zone.name}" already exists. Please choose a different name.`);
+      throw plainMessageError(`Zone name "${zone.name}" already exists. Choose a different name.`);
     }
 
     const newZone = { ...zone, id: generateId() };
@@ -5047,7 +5316,7 @@ const createGeometryState = (
           .map(zone => zone.name);
 
         if (existingZoneNames.includes(nextName)) {
-          throw new Error(`Zone name "${nextName}" already exists. Please choose a different name.`);
+          throw plainMessageError(`Zone name "${nextName}" already exists. Choose a different name.`);
         }
       }
 
@@ -5114,14 +5383,23 @@ const createGeometryState = (
         }
       }
 
-      const remainingElementsById = Object.fromEntries(
-        Object.entries(state.elementsById).filter(([, element]) => element.zoneId !== id)
-      ) as Record<string, Element>;
+      // A user delete: a bay, conservatory or dormer goes whole, with what it hosts, in any zone.
+      const { ids: removedIds, updates } = deletionSet(
+        state.elementsById,
+        Object.keys(state.elementsById).filter((elementId) => state.elementsById[elementId].zoneId === id),
+      );
+      const removed = new Set(removedIds);
+      const remainingElementsById: Record<string, Element> = {};
+      for (const [elementId, element] of Object.entries(state.elementsById)) {
+        if (!removed.has(elementId)) remainingElementsById[elementId] = updates[elementId] ? { ...element, ...updates[elementId] } as Element : element;
+      }
       const remainingElementIds = state.elementIds.filter(elementId => remainingElementsById[elementId]);
       applyWallStackCascade(state.floors, state.elementsById, remainingElementsById);
+      // A vent or fan on one of its walls keeps the facing it had, as its own.
+      keepFacingWhereHostLost(state.elementsById, remainingElementsById, state.globalOrientationOffset, state);
       if (
         (newSelection?.type === 'element' || newSelection?.type === 'global') &&
-        state.elementsById[newSelection.id]?.zoneId === id
+        !remainingElementsById[newSelection.id]
       ) {
         newSelection = null;
       }
@@ -5135,8 +5413,14 @@ const createGeometryState = (
       ) as Record<string, SpaceLabel>;
       const remainingSpaceLabelIds = state.spaceLabelIds.filter((lid) => remainingSpaceLabelsById[lid]);
 
+      // Another zone that lost a part re-derives its values.
+      const remainingElements = Object.values(remainingElementsById);
+      const touchedZoneIds = new Set(removedIds.map((elementId) => state.elementsById[elementId].zoneId));
       return {
-        zones: state.zones.filter(zone => zone.id !== id),
+        zones: state.zones.flatMap((zone) => {
+          if (zone.id === id) return [];
+          return [touchedZoneIds.has(zone.id) ? { ...zone, ...deriveZoneProperties(zone, remainingElements, state.floors) } : zone];
+        }),
         elementsById: remainingElementsById,
         elementIds: remainingElementIds,
         spaceLabelsById: remainingSpaceLabelsById,
@@ -5231,7 +5515,7 @@ const createGeometryState = (
     const footprintsAvailableForInference = footprints.filter((fp) => {
       const fpCentroid = centroid2d(fp.ring);
       return !protectedPrev.some((label) => {
-        if (label.storey !== fp.storeyIndex || label.coordinates.length < 3) return false;
+        if (label.storey !== fp.wallZIndex || label.coordinates.length < 3) return false;
         const labelRing = label.coordinates.map((coord) => ({ x: coord.x, y: coord.y }));
         const labelCentroid = centroid2d(labelRing);
         return pointInPolygon(fpCentroid, labelRing) || pointInPolygon(labelCentroid, fp.ring);
@@ -5314,10 +5598,6 @@ const createGeometryState = (
             { x: 0, y: 2, z: floorZ },
           ];
 
-    const defaultStorey = Math.max(
-      0,
-      state.floors.findIndex((f) => f.zIndex === state.currentFloorZ),
-    );
     const inZone: SpaceLabel[] = state.spaceLabelIds
       .map((lid) => state.spaceLabelsById[lid])
       .filter((l): l is SpaceLabel => !!l && l.zoneId === params.zoneId);
@@ -5332,7 +5612,7 @@ const createGeometryState = (
       id,
       name,
       zoneId: params.zoneId,
-      storey: typeof params.storey === 'number' && Number.isFinite(params.storey) ? params.storey : defaultStorey,
+      storey: spaceLabelStorey(coords),
       room_type: roomType,
       coordinates: coords,
       source,
@@ -5369,6 +5649,8 @@ const createGeometryState = (
         id: prev.id,
         zoneId: prev.zoneId,
       };
+      // The storey is the outline's floor, whatever the update says.
+      next.storey = spaceLabelStorey(next.coordinates, next.storey);
 
       if (
         updates.coordinates &&
@@ -5591,9 +5873,9 @@ const createGeometryState = (
           state.globalOrientationOffset,
         )
       : null;
-    const orientation360 = roundToTwoDecimals(
-      derived ?? (typeof element.orientation360 === 'number' ? element.orientation360 : 0),
-    );
+    // A first edge with no direction keeps the stated bearing, or none.
+    const kept = derived ?? (typeof element.orientation360 === 'number' ? element.orientation360 : undefined);
+    const orientation360 = kept === undefined ? undefined : roundToTwoDecimals(kept);
     if (axis === 'orientation') {
       get().updateElement(id, {
         orientation360,
@@ -5614,6 +5896,7 @@ const createGeometryState = (
 
   updateElement: (id, updates, skipAutoSave = false) => measureGeometryStoreAction('updateElement', () => {
     const externalNameMap = new Map<string, string>();
+    let zoneMoveTaken: string | undefined;
     set((state) => {
       const prevElement = state.elementsById[id];
       if (!prevElement) {
@@ -5622,11 +5905,14 @@ const createGeometryState = (
       const requestedName = typeof updates.name === 'string' ? updates.name.trim() : prevElement.name;
       const requestedElement = { ...prevElement, ...updates, name: requestedName } as Element;
       const hostedZoneMoves = requestedElement.zoneId !== prevElement.zoneId
-        ? collectHostedDescendantElementIds(state.elementsById, id).flatMap((childId) => {
+        // Its part goes with it whole, as a delete takes it (`moveSet`).
+        ? moveSet(state.elementsById, [id]).flatMap((childId) => {
             const child = state.elementsById[childId];
-            return isGlobalObject(child) ? [] : [{ ...child, zoneId: requestedElement.zoneId }];
+            return childId === id || isGlobalObject(child) ? [] : [{ ...child, zoneId: requestedElement.zoneId }];
           })
         : [];
+      // What else the user's zone move takes, said as a delete says it (`moveMessage`).
+      zoneMoveTaken = hostedZoneMoves.length && get().writeIntent() === 'user' ? moveMessage(state.elementsById, [id]) : undefined;
       const requestedElements = [requestedElement, ...hostedZoneMoves];
       const requestedElementsById = hostedZoneMoves.length > 0
         ? { ...state.elementsById, ...Object.fromEntries(requestedElements.map((element) => [element.id, element])) }
@@ -5643,7 +5929,7 @@ const createGeometryState = (
           (element.name !== previous.name || element.zoneId !== previous.zoneId) &&
           destinationNames.has(element.name)
         ) {
-          throw new Error(`Element name "${element.name}" already exists${isGlobalObject(element) ? ' for this type' : ' in this zone'}. Please choose a different name.`);
+          throw plainMessageError(`Element name "${element.name}" already exists${isGlobalObject(element) ? ' for this type' : ' in this zone'}. Choose a different name.`);
         }
         destinationNames.add(element.name);
       }
@@ -5656,10 +5942,25 @@ const createGeometryState = (
       const normalizedUpdates: Partial<Element> = { ...updates };
       rejectHeightEditOnProfiledFace(prevElement, updates);
       if (prevElement.nonNumericCells) normalizedUpdates.nonNumericCells = uneditedNonNumericCells(prevElement, updates);
-      if (updates.extra_json) {
+      const defaultCoords = prevElement.extra_json?.[DEFAULT_COORDS_KEY];
+      if (defaultCoords !== undefined && Object.prototype.hasOwnProperty.call(updates, 'extra_json')
+        && !(updates.extra_json && DEFAULT_COORDS_KEY in updates.extra_json)) {
+        // A form that writes the whole extra_json (a preset, a product) keeps where the editor put the element.
+        normalizedUpdates.extra_json = { ...updates.extra_json, [DEFAULT_COORDS_KEY]: defaultCoords };
+      }
+      if (normalizedUpdates.extra_json) {
         normalizedUpdates.extra_json = dropAssemblyEnvelopeOnFabricOverride(
-          prevElement.type, prevElement.extra_json, updates.extra_json, targetRules(schemaPort, state.complianceSettings).arealHeatCapacity,
+          prevElement.type, prevElement.extra_json, normalizedUpdates.extra_json, targetRules(schemaPort, state.complianceSettings).arealHeatCapacity,
         );
+      }
+      // A party wall's U-value, resistance and areal heat capacity are the dwelling-side half; any other wall's are the
+      // whole wall. Changing the type into or out of a party wall drops the previous type's (partyBoundaryKeys), as the
+      // new type drawn new has none, rather than reuse values that mean something else. A value the same update states is kept.
+      const nextType = updates.type ?? prevElement.type;
+      if ((prevElement.type === 'BuildingElementPartyWall') !== (nextType === 'BuildingElementPartyWall')) {
+        const extra: Record<string, unknown> = { ...(normalizedUpdates.extra_json ?? prevElement.extra_json ?? {}) };
+        for (const key of partyBoundaryKeys(prevElement.type)) if (!(updates.extra_json && key in updates.extra_json)) delete extra[key];
+        normalizedUpdates.extra_json = extra;
       }
       if (prevElement.type === 'BuildingElementTransparent' && Object.prototype.hasOwnProperty.call(updates, 'extra_json')) {
         // Advanced-field edits replace extra_json, including unchanged automatic values.
@@ -5701,10 +6002,7 @@ const createGeometryState = (
         const nextParentName = (normalizedUpdates as any).parent_element as string | null;
         if (nextParentName) {
           const parentElement = createElementNameLookup(Object.values(state.elementsById).filter(isVentParentElement))(nextParentName);
-          if (parentElement) {
-            const currentZ = (prevElement.coordinates?.[0] as ElementCoordinate | undefined)?.z;
-            Object.assign(normalizedUpdates, buildVentParentPlacementPatch(parentElement, currentZ, updates));
-          }
+          if (parentElement) Object.assign(normalizedUpdates, buildVentParentPlacementPatch(prevElement, parentElement));
         }
       }
       if (
@@ -5726,7 +6024,7 @@ const createGeometryState = (
             (normalizedUpdates as any).parent_element = null;
           }
         } else if (nextParentName) {
-          const parentElement = createElementNameLookup(Object.values(state.elementsById).filter(isVentParentElement))(nextParentName);
+          const parentElement = createElementNameLookup(Object.values(state.elementsById).filter(isFanHost))(nextParentName);
           if (parentElement) {
             const draft = {
               ...(prevElement as MechanicalVentilation),
@@ -5734,16 +6032,15 @@ const createGeometryState = (
               vent_type: nextVentType,
               parent_element: nextParentName,
             } as MechanicalVentilation;
-            Object.assign(
-              normalizedUpdates,
-              buildMechanicalVentilationHostPlacementPatch(
-                draft,
-                parentElement,
-                state.globalOrientationOffset,
-              ),
-            );
+            Object.assign(normalizedUpdates, buildVentParentPlacementPatch(draft, parentElement));
           }
         }
+      }
+      // Put on a host, an element faces it and holds no facing of its own (hostFacing). One that
+      // loses its host keeps the facing it showed (keepFacingWhereHostLost below).
+      if (Object.prototype.hasOwnProperty.call(normalizedUpdates, 'parent_element')) {
+        const draft = { ...prevElement, ...normalizedUpdates } as Element;
+        if (facingHost(draft, state.elementsById)) Object.assign(normalizedUpdates, ownFacingPatch(draft, {}));
       }
       if (
         prevElement.type === 'MechanicalVentilationTerminal' &&
@@ -5980,12 +6277,12 @@ const createGeometryState = (
         }
       } catch { /* swallow: best-effort */ }
 
-      // Normalize coordinates on update
+      // Normalize coordinates on update, outside the best-effort block: coordinates Vulcan cannot read stop the update.
+      const raw = (updates as any)?.coordinates as any;
+      if (typeof raw === 'string') {
+        (normalizedUpdates as any).coordinates = parseCoords(raw);
+      }
       try {
-        const raw = (updates as any)?.coordinates as any;
-        if (typeof raw === 'string') {
-          (normalizedUpdates as any).coordinates = parseCoords(raw);
-        }
         const tentative = { ...prevElement, ...normalizedUpdates } as Element;
         const coords = (tentative as any).coordinates as Array<{x:number,y:number,z:number}> | undefined;
         const coordsMissing = !Array.isArray(coords) || coords.length === 0;
@@ -6011,11 +6308,7 @@ const createGeometryState = (
             // Only a default the type accepts: one it rejects is regenerated (at the origin) on the next edit.
             const fits = isTypeShapeCompatible(tentativeAfterLine.type, getElementShape({ ...tentativeAfterLine, coordinates: generated } as Element));
             const at = fits && Array.isArray(placed) && placed.length === 1 ? placed[0] : null;
-            const cx = generated.reduce((sum, p) => sum + p.x, 0) / generated.length;
-            const cy = generated.reduce((sum, p) => sum + p.y, 0) / generated.length;
-            (normalizedUpdates as any).coordinates = at
-              ? generated.map((p) => ({ x: p.x + at.x - cx, y: p.y + at.y - cy, z: at.z }))
-              : generated;
+            (normalizedUpdates as any).coordinates = at ? centredOn(generated, at) : generated;
           }
         }
         const tentativeWithNormalizedCoords = { ...prevElement, ...normalizedUpdates } as Element;
@@ -6080,6 +6373,7 @@ const createGeometryState = (
         const groundDraft = { ...prevElement, ...normalizedUpdates } as Element;
         const autoThickness = computeWeightedExternalWallAssemblyThicknessForGroundElement(
           state.elementsById,
+          state.floors,
           groundDraft,
         );
         const nextThickness = (normalizedUpdates as { thickness_walls?: unknown }).thickness_walls;
@@ -6208,7 +6502,7 @@ const createGeometryState = (
       // A wall being drawn (its line set for the first time) takes its storey's height. Later
       // updates never fill a height, so a height the user blanked stays blank.
       if ((prevElement.coordinates?.length ?? 0) < 2 && !Object.prototype.hasOwnProperty.call(updates, 'height')) {
-        const storeyHeight = storeyHeightForHeightlessWall({ ...prevElement, ...normalizedUpdates } as Element, state.floors, state.elementsById);
+        const storeyHeight = storeyHeightForHeightlessWall({ ...prevElement, ...normalizedUpdates } as Element, state.floors, state.elementsById, true);
         if (storeyHeight !== null) (normalizedUpdates as { height?: number }).height = storeyHeight;
       }
 
@@ -6256,6 +6550,7 @@ const createGeometryState = (
           nextElement,
           lineGeometryChanged,
           state.globalOrientationOffset,
+          state.elementsById,
           hasExplicitGroundTotalArea,
         );
         applyTransparentOpeningAutomaticFields(
@@ -6342,29 +6637,7 @@ const createGeometryState = (
             y: A2.y + t * vy2,
             z: previousPoint?.z ?? A2.z,
           }];
-          if (child.type === 'Vents') {
-            const parentOrientation = (nextElement as { orientation360?: unknown }).orientation360;
-            const parentPitch = (nextElement as { pitch?: unknown }).pitch;
-            newElementsById[childId] = {
-              ...child,
-              ...(typeof parentOrientation === 'number' ? { orientation360: parentOrientation } : {}),
-              ...(typeof parentPitch === 'number' ? { pitch: parentPitch } : {}),
-              coordinates,
-              _v: (child._v ?? 0) + 1,
-            } as Element;
-          } else {
-            const placementPatch = buildMechanicalVentilationHostPlacementPatch(
-              child,
-              nextElement,
-              state.globalOrientationOffset,
-            );
-            newElementsById[childId] = {
-              ...child,
-              ...placementPatch,
-              coordinates,
-              _v: (child._v ?? 0) + 1,
-            } as Element;
-          }
+          newElementsById[childId] = { ...child, coordinates, _v: (child._v ?? 0) + 1 } as Element;
         });
       }
 
@@ -6415,6 +6688,12 @@ const createGeometryState = (
         nextElementsById: newElementsById,
         changedElementIds: [id],
       }).elementsById;
+      newElementsById = cascadeHostBaseChange({
+        previousElementsById: state.elementsById,
+        nextElementsById: newElementsById,
+        changedElementIds: [id],
+        floors: state.floors,
+      });
 
       // If this element is itself a child and should snap to parent, project it onto its parent wall axis
       // Snap when coordinates were explicitly changed (user dragged) OR when parent_element changed
@@ -6501,8 +6780,7 @@ const createGeometryState = (
           const patch = buildTransparentHostDerivedPatch(openingWithHost, derived);
           if (aligned || Object.keys(patch).length > 0) {
             newElementsById[id] = {
-              ...openingWithHost,
-              ...patch,
+              ...withHostDerivedOpeningPatch(openingWithHost, patch, state.floors, Object.values(state.elementsById), schemaPort),
               _v: ((openingWithHost as Element)._v ?? 0) + 1,
             } as Element;
           }
@@ -6519,16 +6797,8 @@ const createGeometryState = (
         const parentCoords = getVentParentLineCoordinates(parent);
         const point = nextElementWithSecurityRisk.coordinates?.[0] as ElementCoordinate | undefined;
         if (parentCoords && point) {
-          const placementPatch = nextElementWithSecurityRisk.type === 'MechanicalVentilation'
-            ? buildMechanicalVentilationHostPlacementPatch(
-                nextElementWithSecurityRisk,
-                parent,
-                state.globalOrientationOffset,
-              )
-            : {};
           newElementsById[id] = {
             ...(newElementsById[id] as Element),
-            ...placementPatch,
             coordinates: [projectPointToSegment(point, parentCoords)],
             _v: ((newElementsById[id] as Element)._v ?? 0) + 1,
           } as Element;
@@ -6609,7 +6879,19 @@ const createGeometryState = (
                 Object.assign(panelWithHost, inferPvHostOverrideFlags(panelForOverrideInference, derived));
               }
               const patch = buildHostDerivedPatch(panelWithHost, derived);
-              newElementsById[id] = { ...panelWithHost, ...patch } as Element;
+              const hosted = { ...panelWithHost, ...patch } as OnSiteGeneration;
+              // The size was taken along the first edge's bearing; the roof's may differ, and the
+              // width runs along the contour of the bearing the panel now has.
+              const size = derivePvDimensionsFromCoords(
+                hosted.coordinates,
+                hosted.pitch,
+                typeof hosted.orientation360 === 'number' ? hosted.orientation360 + state.globalOrientationOffset : undefined,
+              );
+              if (size) {
+                hosted.width = roundToTwoDecimals(size.width);
+                hosted.height = roundToTwoDecimals(size.height);
+              }
+              newElementsById[id] = hosted as Element;
             } else {
               newElementsById[id] = panelWithHost as Element;
             }
@@ -6642,7 +6924,7 @@ const createGeometryState = (
               const derived = deriveFromHostRoof(opening, roof, effFloorsForHostDerive, state.globalOrientationOffset);
               const patch = buildTransparentHostDerivedPatch(opening, derived);
               if (Object.keys(patch).length > 0) {
-                newElementsById[otherId] = { ...opening, ...patch } as Element;
+                newElementsById[otherId] = withHostDerivedOpeningPatch(opening, patch, state.floors, Object.values(state.elementsById), schemaPort);
               }
             }
           }
@@ -6659,6 +6941,8 @@ const createGeometryState = (
         get().floors,
         get().ensureFloorForZ,
       );
+      // Detached, its host deleted or turned into a Non-Exposed wall: it keeps the facing it had.
+      keepFacingWhereHostLost(state.elementsById, newElementsById, state.globalOrientationOffset, state);
 
       // A zone reassignment changes the geometry-derived values on both sides.
       let updatedZones = state.zones;
@@ -6687,6 +6971,7 @@ const createGeometryState = (
         zones: updatedZones,
       };
     });
+    if (zoneMoveTaken) showNotice(zoneMoveTaken);
 
     // Use debounced history saving to prevent excessive history entries
     if (!skipAutoSave) {
@@ -6854,12 +7139,12 @@ const createGeometryState = (
   // documents that only happens when a marker is absent because a producer failed to write it
   // (product saves mark every manual name), so the heuristic is a safety net there, not the
   // authority; in unversioned documents it is the migration path.
-  wouldElementNameLookAutoGenerated: (id) => {
+  wouldElementNameLookAutoGenerated: (id, asSaved) => {
     const state = get();
     const element = state.elementsById[id];
     if (!element) return false;
     return isNameAutoSyncEnabled(
-      { ...element, _nameAutoSync: undefined },
+      { ...element, ...asSaved, _nameAutoSync: undefined } as Element,
       state.elementsById,
       state.floors,
       state.namingPreferences,
@@ -6950,6 +7235,7 @@ const createGeometryState = (
             nextElement,
             true,
             state.globalOrientationOffset,
+            newElementsById,
           );
           applyAutoNameToElementDraft(prevElement, nextElement, newElementsById, state.floors, elementId, ['coordinates'], state.globalOrientationOffset, state.namingPreferences, {
             coordsChanged: true,
@@ -7049,20 +7335,8 @@ const createGeometryState = (
           const newCy = A2.y + t * vy2;
 
           if (isHostedVentPointElement(child)) {
-            const parentOrientation = (parent as { orientation360?: unknown }).orientation360;
-            const parentPitch = (parent as { pitch?: unknown }).pitch;
-            const mechanicalPlacementPatch = child.type === 'MechanicalVentilation'
-              ? buildMechanicalVentilationHostPlacementPatch(
-                  child,
-                  parent,
-                  state.globalOrientationOffset,
-                )
-              : {};
             newElementsById[child.id] = {
               ...child,
-              ...(child.type === 'Vents' && typeof parentOrientation === 'number' ? { orientation360: parentOrientation } : {}),
-              ...(child.type === 'Vents' && typeof parentPitch === 'number' ? { pitch: parentPitch } : {}),
-              ...mechanicalPlacementPatch,
               coordinates: [{ x: newCx, y: newCy, z: cc[0]?.z ?? A2.z }],
               _v: ((child._v ?? 0) + 1)
             } as Element;
@@ -7167,59 +7441,59 @@ const createGeometryState = (
     get().updateElement(id, updates, skipAutoSave);
   },
 
-  removeElement: (id) => {
+  removeElement: (id) => get().removeElements([id]),
+
+  removeElements: (ids) => {
     set((state) => {
-      const removedElement = state.elementsById[id];
-      if (!removedElement) return {};
+      const removedIds = new Set(ids.filter((id) => state.elementsById[id]));
+      if (removedIds.size === 0) return {};
+      const removedElements = [...removedIds].map((removedId) => state.elementsById[removedId]!);
 
       // IMMUTABLE UPDATE: Remove from normalized structure
       const remainingElementsById = { ...state.elementsById };
-      delete remainingElementsById[id];
-      const newElementIds = state.elementIds.filter(elementId => elementId !== id);
+      for (const removedId of removedIds) delete remainingElementsById[removedId];
+      const newElementIds = state.elementIds.filter(elementId => !removedIds.has(elementId));
 
-      // Clean up references that resolved to this element before its removal.
+      // Clean up references that resolved to a removed element before its removal.
       const resolveElementName = createElementNameLookup(Object.values(state.elementsById));
       const resolveParentElement = createParentElementLookup(Object.values(state.elementsById));
-      const removedName = removedElement.name;
-      if (removedName) {
-        for (const elId of newElementIds) {
-          const el = remainingElementsById[elId];
-          if (el && resolveParentElement(el)?.id === id) {
-            remainingElementsById[elId] = { ...el, parent_element: null } as typeof el;
-          } else if (el?.type === 'MechanicalVentilationTerminal' && resolveElementName(el.host_element, undefined, isMvhrTerminalHost)?.id === id) {
-            remainingElementsById[elId] = {
-              ...el,
-              host_element: null,
-              orientation360: undefined,
-              pitch: undefined,
-            } as typeof el;
-          }
+      for (const elId of newElementIds) {
+        const el = remainingElementsById[elId];
+        if (el && removedIds.has(resolveParentElement(el)?.id ?? '')) {
+          remainingElementsById[elId] = { ...el, parent_element: null } as typeof el;
+        } else if (el?.type === 'MechanicalVentilationTerminal' && removedIds.has(resolveElementName(el.host_element, undefined, isMvhrTerminalHost)?.id ?? '')) {
+          remainingElementsById[elId] = {
+            ...el,
+            host_element: null,
+            orientation360: undefined,
+            pitch: undefined,
+          } as typeof el;
         }
       }
+      // What it hosted keeps the facing it had, as its own.
+      keepFacingWhereHostLost(state.elementsById, remainingElementsById, state.globalOrientationOffset, state);
 
       // Clear selection if the removed element was selected
       const updates: Record<string, any> = {
         elementsById: remainingElementsById,
         elementIds: newElementIds,
       };
-      if (state.selection?.id === id) {
+      if (state.selection?.id && removedIds.has(state.selection.id)) {
         updates.selection = null;
       }
-      if (state.selectedElementIds.includes(id)) {
-        updates.selectedElementIds = state.selectedElementIds.filter((eid: string) => eid !== id);
+      if (state.selectedElementIds.some((eid: string) => removedIds.has(eid))) {
+        updates.selectedElementIds = state.selectedElementIds.filter((eid: string) => !removedIds.has(eid));
       }
 
       // Re-derive zone properties when a zone element is removed
-      if (removedElement.zoneId) {
-        const zone = state.zones.find(z => z.id === removedElement.zoneId);
-        if (zone) {
+      const removedZoneIds = new Set<string>();
+      for (const element of removedElements) if (element.zoneId) removedZoneIds.add(element.zoneId);
+      if (removedZoneIds.size > 0) {
+        updates.zones = state.zones.map((zone) => {
+          if (!removedZoneIds.has(zone.id)) return zone;
           const zoneUpdates = deriveZoneProperties(zone, Object.values(remainingElementsById), state.floors);
-          if (Object.keys(zoneUpdates).length > 0) {
-            updates.zones = state.zones.map(z =>
-              z.id === removedElement.zoneId ? { ...z, ...zoneUpdates } : z
-            );
-          }
-        }
+          return Object.keys(zoneUpdates).length > 0 ? { ...zone, ...zoneUpdates } : zone;
+        });
       }
 
       // Removing a wall can lower this floor's effective storey height. Cascade base_height
@@ -7312,7 +7586,7 @@ const createGeometryState = (
       get().saveToHistory('duplicateElement');
     }, 0);
 
-    return { elementsById: newById, elementIds: newIds } as any;
+    return { elementsById: newById, elementIds: newIds, zones: zonesJoinedBy(state.zones, newById, newIds.slice(state.elementIds.length), state.floors) } as any;
   }));
   },
 
@@ -7350,16 +7624,12 @@ const createGeometryState = (
     const oldIdToNewName = new Map<string, string>();
     const oldIdToNewAutoSync = new Map<string, boolean>();
     for (const el of sourceEls) {
-      const { name: unique, nameAutoSync } = options.name
-        ? { name: generateUniqueElementName(options.name(el), Object.values(workingById).map(e => e.name)), nameAutoSync: false }
-        : computeDuplicateName(
-          el,
-          workingById,
-          state.floors,
-          Object.values(workingById).map(e => e.name),
-          state.namingPreferences,
-          state.globalOrientationOffset,
-        );
+      const takenNames = Object.values(workingById).map(e => e.name);
+      const auto = computeDuplicateName(el, workingById, state.floors, takenNames, state.namingPreferences, state.globalOrientationOffset);
+      // An auto name stays with the one naming owner, so it follows the copy's type later; `name` names only manual copies.
+      const { name: unique, nameAutoSync } = options.name && !auto.nameAutoSync
+        ? { name: generateUniqueElementName(options.name(el), takenNames), nameAutoSync: false }
+        : auto;
       const nid = generateId();
       oldToNewId.set(el.id, nid);
       oldIdToNewName.set(el.id, unique);
@@ -7410,15 +7680,16 @@ const createGeometryState = (
       get().saveToHistory('duplicateElements');
     }, 0);
 
-    return { elementsById: newById, elementIds: newIds } as any;
+    return { elementsById: newById, elementIds: newIds, zones: zonesJoinedBy(state.zones, newById, cloned.map((el) => el.id), state.floors) } as any;
   }));
   },
 
   copyStorey: (fromZ, toZ) => {
     const state = get();
+    const withDoors = storeyCopyTakesDoors(Object.values(state.elementsById), fromZ);
     const sourceIds = state.elementIds.filter((id) => {
       const el = state.elementsById[id];
-      return !!el && isStoreyCopyElement(el) && getElementCanvasFloorZValue(el, state.floors) === fromZ;
+      return !!el && isStoreyCopyElement(el, withDoors) && getElementCanvasFloorZValue(el, state.floors) === fromZ;
     });
     const floorId = get().ensureFloorForZ(toZ);
     const source = state.floors.find((floor) => floor.zIndex === fromZ);
@@ -7426,6 +7697,10 @@ const createGeometryState = (
     const before = new Set(get().elementIds);
     get().duplicateElements(sourceIds, { inPlace: true, name: (el) => storeyCopyName(el.name, fromZ, toZ) });
     get().updateElementsFloor(get().elementIds.filter((id) => !before.has(id)), toZ);
+    // Auto-named copies take their new storey's name (a floor token, when the naming preferences show one).
+    void get().syncAutoGeneratedElementNames();
+    // Last, so its undo step holds the whole copy; it re-derives the zone with the new storey.
+    get().addElements(storeyCopyFloors(Object.values(state.elementsById), fromZ, toZ) as never);
     get().setCurrentFloorZ(toZ);
   },
 
@@ -7444,12 +7719,40 @@ const createGeometryState = (
       const updatedById: Record<string, Element> = { ...state.elementsById };
       const offsetDelta = nextOffset - previousOffset;
 
+      const shiftBearing = (o: number) => roundToTwoDecimals(normalizeOrientation360Deg(o - offsetDelta));
+      const isRoofHostedPanel = (el: Element) =>
+        el.type === 'OnSiteGeneration' &&
+        !!(el as OnSiteGeneration)._pvHostRoofId &&
+        state.elementsById[(el as OnSiteGeneration)._pvHostRoofId!]?.type === 'BuildingElementOpaque';
+
       // First pass: refresh every element that owns its own orientation (walls,
-      // sloped polygons, PV, ContextShading). Vents are skipped because they
-      // inherit from a parent wall — handled in the second pass below so they
-      // always read the freshly-updated parent regardless of insertion order.
+      // sloped polygons, PV, ContextShading). Hosted vents and roof-mounted PV are
+      // skipped because they inherit from their host — handled in the second pass
+      // below so they always read the freshly-updated host regardless of insertion order.
       Object.values(state.elementsById).forEach((el) => {
-        if (el.type === 'Vents') return;
+        if (el.type === 'Vents') {
+          // A vent linked to no wall turns with the drawing, as its wall would.
+          const o = (el as Vents).orientation360;
+          if (!el.parent_element && typeof o === 'number' && Number.isFinite(o)) {
+            updatedById[el.id] = { ...el, orientation360: shiftBearing(o), _v: (el._v ?? 0) + 1 } as Element;
+          }
+          return;
+        }
+        // A mechanical ventilation system or MVHR terminal linked to no wall turns with the
+        // drawing; a linked one faces its host (hostFacing).
+        if (el.type === 'MechanicalVentilation' && !el.parent_element) {
+          const extraJson = turnMechanicalVentilationBearings(el.extra_json, shiftBearing);
+          if (extraJson) updatedById[el.id] = { ...el, extra_json: extraJson, _v: (el._v ?? 0) + 1 } as Element;
+          return;
+        }
+        if (el.type === 'MechanicalVentilationTerminal' && !(el as MechanicalVentilationTerminal).host_element) {
+          const o = (el as MechanicalVentilationTerminal).orientation360;
+          if (typeof o === 'number' && Number.isFinite(o)) {
+            updatedById[el.id] = { ...el, orientation360: shiftBearing(o), _v: (el._v ?? 0) + 1 } as Element;
+          }
+          return;
+        }
+        if (isRoofHostedPanel(el)) return;
 
         if (
           (
@@ -7461,6 +7764,8 @@ const createGeometryState = (
           ) &&
           getElementShape(el) === 'line'
         ) {
+          // A hosted window or door faces its host (hostFacing): it has no bearing of its own to turn.
+          if (facingHost(el, state.elementsById)) return;
           try {
             const d = deriveWallProperties(el, nextOffset);
             const prevO = (el as { orientation360?: number }).orientation360;
@@ -7517,12 +7822,17 @@ const createGeometryState = (
           const derived: Partial<ContextShading> = {};
           applyContextShadingDerivation(shading, derived, { ...state, globalOrientationOffset: nextOffset });
           // Parts shift in whole degrees, and the envelope follows them so the converter's
-          // envelope check still holds.
-          const parts = shading.parts?.map((part) => ({
+          // envelope check still holds. Each shift starts from the parts as last typed, so a
+          // drag of many small steps moves them by the whole drag.
+          const origin = shading.parts && (contextShadingPartsOrigin.get(shading.parts) ?? { offset: previousOffset, parts: shading.parts });
+          const fromOrigin = (a: number) =>
+            Math.round(((a - (nextOffset - origin!.offset)) % 360 + 360) % 360) % 360;
+          const parts = origin?.parts.map((part) => ({
             ...part,
-            start_angle: Math.round(shift(part.start_angle) as number) % 360,
-            end_angle: Math.round(shift(part.end_angle) as number) % 360,
+            start_angle: fromOrigin(part.start_angle),
+            end_angle: fromOrigin(part.end_angle),
           }));
+          if (parts && origin) contextShadingPartsOrigin.set(parts, origin);
           const typed = Object.keys(derived).length > 0 ? {} : parts?.length ? {
             start_angle: parts[0].start_angle,
             end_angle: parts[parts.length - 1].end_angle,
@@ -7566,36 +7876,17 @@ const createGeometryState = (
 
       });
 
-      // Second pass: hosted ventilation points inherit orientation from their parent wall/window. Reading
-      // from `updatedById` guarantees we pick up the freshly-recomputed parent
-      // even if the child was iterated before the parent in elementsById.
+      // A roof-mounted array faces down its roof's slope, whichever edge was drawn first. A bearing
+      // typed over the roof's turns with the drawing.
       Object.values(state.elementsById).forEach((el) => {
-        if (!isHostedVentPointElement(el) || !el.parent_element) return;
-        const parentElement = createElementNameLookup(Object.values(updatedById).filter(isVentParentElement))(el.parent_element);
-        if (el.type === 'Vents') {
-          const parentOrientation = (parentElement as { orientation360?: number } | undefined)?.orientation360;
-          const parentPitch = (parentElement as { pitch?: number } | undefined)?.pitch;
-          if (typeof parentOrientation !== 'number' && typeof parentPitch !== 'number') return;
-          updatedById[el.id] = {
-            ...el,
-            ...(typeof parentOrientation === 'number' ? { orientation360: parentOrientation } : {}),
-            ...(typeof parentPitch === 'number' ? { pitch: parentPitch } : {}),
-            _v: (el._v ?? 0) + 1,
-          } as Element;
-          return;
-        }
-        if (parentElement) {
-          const placementPatch = buildMechanicalVentilationHostPlacementPatch(
-            el,
-            parentElement,
-            nextOffset,
-          );
-          if (Object.keys(placementPatch).length === 0) return;
-          updatedById[el.id] = {
-            ...el,
-            ...placementPatch,
-            _v: (el._v ?? 0) + 1,
-          } as Element;
+        if (!isRoofHostedPanel(el)) return;
+        const panel = el as OnSiteGeneration;
+        const roof = updatedById[panel._pvHostRoofId!] as BuildingElementOpaque;
+        const o = panel._orientationUserOverride || typeof roof.orientation360 !== 'number'
+          ? (typeof panel.orientation360 === 'number' ? shiftBearing(panel.orientation360) : undefined)
+          : roof.orientation360;
+        if (typeof o === 'number') {
+          updatedById[el.id] = { ...panel, orientation360: o, _v: (el._v ?? 0) + 1 } as Element;
         }
       });
       return { elementsById: updatedById } as any;
@@ -7654,10 +7945,8 @@ const createGeometryState = (
       );
     }
     if (childType === 'MechanicalVentilation') {
-      // Hosted iMEV/decentralised MEV fans can inherit placement from any wall or window.
-      return Object.values(state.elementsById).filter(element =>
-        isVentParentElement(element)
-      );
+      // A hosted MEV fan goes on a line wall or a roof (isFanHost).
+      return Object.values(state.elementsById).filter(isFanHost);
     }
     if (childType === 'MechanicalVentilationDuctwork') {
       // MechanicalVentilationDuctwork: parent is the MVHR unit used for export grouping.
@@ -7718,6 +8007,8 @@ const createGeometryState = (
       junctionPsiDefaultsMap: {},
       junctionPsiDefaultsLoading: false,
       junctionPsiDefaultsError: null,
+      junctionPsiDefaultsProblems: [],
+      junctionPsiDefaultsUnused: [],
     });
 
     // Re-resolve the carried path only after the boundary has changed, so the
@@ -7763,14 +8054,14 @@ const createGeometryState = (
   editContextShadingLine: (id, edit) => {
     const state = get();
     const element = state.elementsById[id];
-    if (element?.type !== 'ContextShading') return false;
-    const coordinates = moveContextShadingLine(
+    if (element?.type !== 'ContextShading') return 'This object is not a line.';
+    const plan = planContextShadingLineEdit(
       element as ContextShading, Object.values(state.elementsById), state.floors, state.globalOrientationOffset, edit,
     );
-    if (!coordinates) return false;
-    state.updateElement(id, { coordinates });
+    if ('refusal' in plan) return plan.refusal;
+    state.updateElement(id, { coordinates: plan.coordinates });
     get().saveToHistory('editContextShadingLine');
-    return true;
+    return null;
   },
 
   splitContextShadingIntoLines: (id) => {
@@ -7803,8 +8094,9 @@ const createGeometryState = (
     set({
       elementsById: working,
       elementIds: state.elementIds.flatMap((elementId) => (elementId === id ? ids : [elementId])),
-      selection: null,
-      selectedElementIds: ids,
+      // The first line opens in the element panel; the others are in the list beside it.
+      selection: { type: 'element', id: ids[0]! },
+      selectedElementIds: [ids[0]!],
     } as Partial<GeometryState>);
     get().saveToHistory('splitContextShadingIntoLines');
     return ids;
@@ -7866,6 +8158,10 @@ const createGeometryState = (
 
   targetValidation: null,
   setTargetValidation: (targetValidation) => set({ targetValidation }),
+  targetChoices: null,
+  setTargetChoices: (targetChoices) => set({ targetChoices }),
+  targetChoicesRetries: 0,
+  retryTargetChoices: () => set((state) => ({ targetChoicesRetries: state.targetChoicesRetries + 1 })),
   hostValidationFindings: null,
   setHostValidationFindings: (hostValidationFindings) => set({ hostValidationFindings }),
 
@@ -7885,7 +8181,7 @@ const createGeometryState = (
     // on a model where the data is dwelling-wide and identical for every element.
     const cs = state.complianceSettings;
     // Blocking checks follow the selected target's rules.
-    const { complianceValidationEnabled, modelValidityChecks, buildingRegulationsChecks } = targetValidationFlags(schemaPort, cs);
+    const { complianceValidationEnabled, buildingRegulationsChecks } = targetValidationFlags(schemaPort, cs);
     const partFFindings = selectPartFData({
       zones: state.zones,
       elementsById: state.elementsById,
@@ -7896,7 +8192,9 @@ const createGeometryState = (
       defaults: state.defaultsJson,
       defaultsLookup: state.getDefaultsLookup(),
     }).findings;
-    const linearThermalBridgeIssues = findLinearThermalBridgeIssues(
+    const linearThermalBridgeIssues = linearThermalBridgeIssuesForTarget(
+      schemaPort,
+      cs,
       Object.values(state.elementsById),
       state.floors,
     );
@@ -7914,13 +8212,14 @@ const createGeometryState = (
       floors: state.floors,
       globalOrientationOffset: state.globalOrientationOffset,
       complianceValidationEnabled,
-      modelValidityChecks,
       buildingRegulationsChecks,
       complianceSettings: cs,
       numberOfBedrooms: cs?.NumberOfBedrooms,
       unusedContextShading: state.targetValidation?.distantShading?.unused_objects,
+      unsupportedChoices: targetChoicesNow(state).choices,
       defaultsLoading: state.defaultsLoading,
       defaultsLookup: state.getDefaultsLookup(),
+      fabricPreset: state.fabricPreset,
       junctionPsiWorkspaceByType:
         state.junctionPsiDefaultsPath && state.junctionPsiDefaultsPath.trim() !== ''
           ? state.junctionPsiDefaultsMap
@@ -7982,6 +8281,7 @@ const createGeometryState = (
         complianceSettings: state.complianceSettings,
         globalOrientationOffset: state.globalOrientationOffset,
         storeysFromConversion: targetRules(schemaPort, state.complianceSettings).constructionBands,
+        targetRoot: schemaPort.availability === 'available' ? schemaPort.getRootSchema(targetSchemaMode(schemaPort)) : undefined,
       }),
     );
 
@@ -7989,12 +8289,12 @@ const createGeometryState = (
     // A loaded file (absentMetadataRows is set) converts against the target even with no elements;
     // a new document stays quiet until something is drawn.
     if (elements.some((element) => !element.isPlaceholder) || state.complianceSettings.absentMetadataRows) {
-      allCriticalIssues.push(...unsetMetadataInputIssues(
+      for (const row of unsetMetadataInputRows(
         { ...state, elements },
         schemaPort.availability === 'available' ? schemaPort.getRootSchema(targetSchemaMode(schemaPort)) : null,
         state.defaultsLoading ? undefined : state.defaultsJson,
         targetRules(schemaPort, state.complianceSettings),
-      ));
+      )) (row.severity === 'error' ? allCriticalIssues : allWarnings).push(row.message);
     }
 
     return {
@@ -8005,8 +8305,13 @@ const createGeometryState = (
 
   detectMissingElements: () => {
     const state = get();
+    // Everything the detection below reads: a subscriber sees a new list exactly when one of these changes.
+    const key = [state.zones, state.elementsById, state.complianceSettings, state.targetValidation, state.spaceLabelsById,
+      state.spaceLabelIds, state.defaultsJson, state.defaultsLookup, state.floors, schemaPort.availability, schemaPort.getRevision?.()];
+    if (key.length === missingKey.length && key.every((value, index) => value === missingKey[index])) return missingCache;
+    missingKey = key;
     // Missing-element checks follow the selected target's rules.
-    return detectMissingElements(
+    return missingCache = detectMissingElements(
       state.zones,
       state.elementsById,
       {
@@ -8015,6 +8320,18 @@ const createGeometryState = (
         requiredApplianceKeys: schemaPort.availability === 'available'
           ? requiredSuppliedApplianceKeys(schemaPort.getRootSchema(targetSchemaMode(schemaPort)))
           : [],
+        // HEM:EPC drops the template's hot water source and space heating (`requires_authored_heating_systems`;
+        // Core keeps them, and FHS writes an empty space heating section, which its run takes).
+        requiredRootSystems: schemaPort.availability === 'available'
+          && usesEpcGlobalValues(targetRules(schemaPort, state.complianceSettings).requiredMetadataRows)
+          ? AUTHORED_ROOT_SYSTEMS.filter((key) => schemaRequiresRootInput(schemaPort.getRootSchema(targetSchemaMode(schemaPort)), key))
+          : [],
+        requiresHotWaterTap: schemaPort.availability === 'available'
+          && schemaRequiresHotWaterTap(schemaPort.getRootSchema(targetSchemaMode(schemaPort))),
+        requiresZoneLighting: schemaPort.availability === 'available'
+          && !excludedElementTypes(placementChoices(state).choices).Lighting
+          && schemaRequiresZoneInput(schemaPort.getRootSchema(targetSchemaMode(schemaPort)), 'Lighting'),
+        linkNeedsHeatSource: !!state.targetValidation?.items?.some(isNoHeatSourceLinkError),
       },
       selectPartFData({
         zones: state.zones,
@@ -8067,6 +8384,60 @@ function followContextShadingDwelling(store: GeometryStoreApi, schemaPort: Geome
   });
 }
 
+/**
+ * An edit that changes an element's kind (a roof pitched to vertical is a wall, a wall made a door)
+ * while it names its old kind's preset, which the run does not know for it (E073), moves it to the
+ * new kind's first preset (`presetLeftByKindChange`): when the outermost update ends, in the same
+ * undo step as the edit, with Undo; a bulk edit is one step. Its own values stay.
+ */
+function movePresetOnKindChange(store: GeometryStoreApi, rawSetState: GeometryStoreApi['setState']): void {
+  const { updateElement, updateElementsBulk } = store.getState();
+  let moves: { id: string; name: string; row: FabricRow; presetId: unknown }[] = [];
+  let depth = 0;
+  const flush = () => {
+    // Only those still of the new kind and naming the old preset (a bulk edit may have changed one back).
+    const moved = moves.filter(({ id, row, presetId }) => {
+      const element = store.getState().elementsById[id];
+      return !!element && presetKindOf(element as unknown as Record<string, unknown>) === row
+        && (element.extra_json as Record<string, unknown> | undefined)?.[PRESET_ID_KEY] === presetId;
+    });
+    moves = [];
+    if (moved.length === 0) return;
+    // One step with the edit that changed the kind: Undo takes back both, so it never leaves an
+    // element naming a preset of another kind. An edit still inside the history's quiet window
+    // before it joins the step too, as it would with Ctrl+Z.
+    changeWithUndo(store, kindChangeMessage(moved), () => {
+      for (const { id } of moved) {
+        const extra: Record<string, unknown> = { ...(store.getState().elementsById[id]?.extra_json as Record<string, unknown> | undefined) };
+        delete extra[PRESET_ID_KEY];
+        store.getState().updateElement(id, { extra_json: extra } as Partial<Element>);
+      }
+    }, { withEdit: true });
+  };
+  const outermost = (write: () => void) => {
+    depth += 1;
+    try {
+      write();
+    } finally {
+      depth -= 1;
+      // A write that fails part way (a name taken) still moves the elements it changed.
+      if (depth === 0) flush();
+    }
+  };
+  rawSetState({
+    updateElement: (id, updates, skipAutoSave) => outermost(() => {
+      const before = store.getState().elementsById[id];
+      updateElement(id, updates, skipAutoSave);
+      const after = store.getState().elementsById[id];
+      const row = before && after ? presetLeftByKindChange(before, after, store.getState().fabricPreset) : null;
+      if (row && !moves.some((item) => item.id === id)) {
+        moves.push({ id, name: after!.name, row, presetId: (after!.extra_json as Record<string, unknown>)[PRESET_ID_KEY] });
+      }
+    }),
+    updateElementsBulk: (perIdUpdates) => outermost(() => updateElementsBulk(perIdUpdates)),
+  });
+}
+
 /** Creates one geometry state container for an editor host. */
 export const createGeometryStore = (
   options: CreateGeometryStoreOptions = {},
@@ -8084,8 +8455,13 @@ export const createGeometryStore = (
   const schemaPort = options.schemaPort ?? unavailableGeometrySchemaPort;
   const follower = followGroundFabricOnEdit(store, {
     acceptsShieldLocation: () => acceptsSuspendedShieldLocation(schemaPort),
+    statedGroundU: () => {
+      const rules = targetRules(schemaPort, store.getState().complianceSettings);
+      return rules.constructionBands ? { wholeBasement: groundUWholeBasement(rules) } : null;
+    },
   });
   rawSetState({ withCopySources: follower.withCopySources });
+  movePresetOnKindChange(store, rawSetState);
   followHemieBundleHosts(store);
   followContextShadingDwelling(store, schemaPort);
   // A hovered Context Shading part cannot outlive what it points at: its row or pill unmounts under

@@ -19,9 +19,10 @@ export const useDecimalInput = (
   formatOnBlur: options?.formatOnBlur ?? 'fixed2',
 });
 
-// Custom hook for integer-only input handling
+// Input for a whole-number field (a count, a bearing in degrees).
 // - Accepts blank while editing
-// - On blur, coerces to an integer and formats without decimals
+// - Stores the number typed. A fraction is not rounded: the element's check names it
+//   (a unit number of 2.5 stored as 3 hid the fault).
 export const useIntegerInput = (
   initialValue: number | '' = '',
   onCommit?: (value: number | '') => void,
@@ -59,11 +60,10 @@ export const useIntegerInput = (
       return;
     }
 
-    const parsed = parseFloat(trimmed);
-    if (!isNaN(parsed)) {
-      const rounded = Math.round(parsed);
-      setValue(rounded);
-      onCommit?.(rounded);
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) {
+      setValue(parsed);
+      onCommit?.(parsed);
     }
   };
 
@@ -81,12 +81,11 @@ export const useIntegerInput = (
       setInputValue('');
       emitCommit('');
     } else {
-      const parsed = parseFloat(trimmed);
-      if (!isNaN(parsed)) {
-        const rounded = Math.round(parsed);
-        setValue(rounded);
-        setInputValue(String(rounded));
-        emitCommit(rounded);
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        setValue(parsed);
+        setInputValue(String(parsed));
+        emitCommit(parsed);
       } else {
         // Reset to previous valid value on invalid input
         setInputValue(value === '' ? '' : value.toString());
@@ -189,20 +188,6 @@ export function horizontalPolygonSurfaceSelectValue(pitch: number | undefined | 
 // from formPrimitives.ts (it's the module contract's own dependency), so
 // there's no cycle; ElementCreator.tsx keeps its own remaining call sites,
 // now reading the same shared definition.
-
-/** Parses an unknown value (typically extra_json) to a finite number, or
- * null if it isn't one. Was duplicated in ElementCreator.tsx,
- * buildingElementGround.tsx, and adjacentLikeElement.tsx. */
-export function readFiniteNumber(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const t = value.trim();
-    if (t === '') return null;
-    const n = Number(t);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
-}
 
 /** Parses a live (mid-edit) text-input string to a number, defaulting to 0
  * rather than NaN. Was duplicated in ElementCreator.tsx and

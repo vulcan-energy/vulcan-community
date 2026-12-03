@@ -133,6 +133,9 @@ it('asks for a heat source for wet emitters on a target without the FHS rules', 
   const rows = detectMissingElements([], { rad: emitter }, { complianceValidationEnabled: false, buildingRegulationsChecks: false, modelValidityChecks: true });
   expect(rows.map((row) => [row.requiredBy, row.message])).toEqual([['schema', 'Heat source required when Wet Emitters are present']]);
   expect(detectMissingElements([], { rad: emitter }, { complianceValidationEnabled: false })).toEqual([]);
+  // A converter link error for the same missing heat source is the same one row.
+  expect(detectMissingElements([], { rad: emitter }, { complianceValidationEnabled: false, buildingRegulationsChecks: false,
+    modelValidityChecks: true, linkNeedsHeatSource: true }).filter((row) => row.path === '/HeatSourceWet')).toHaveLength(1);
 });
 
 describe('detectMissingElements named appliances', () => {
@@ -148,5 +151,131 @@ describe('detectMissingElements named appliances', () => {
 
   it('asks for nothing before anything is drawn', () => {
     expect(detectMissingElements([], {}, checks)).toEqual([]);
+  });
+});
+
+describe('detectMissingElements: which FHS rows the FHS run cannot do without', () => {
+  const wall = { id: 'w', name: 'Wall', type: 'BuildingElementOpaque', zoneId: 'z', coordinates: [], isPlaceholder: false } as unknown as Element;
+  const zone = { id: 'z', name: 'Zone 1', isPlaceholder: false } as never;
+
+  it('marks ventilation, hot water and lighting as blocking the run, and appliances as recommended', () => {
+    const rows = detectMissingElements([zone], byId([wall]), { complianceValidationEnabled: true });
+    const blocks = (path: string) => rows.find((row) => row.path === path)?.blocksRun === true;
+    // fhs_part_f_validation.rs: "Dwelling lacks any mechanical vents".
+    expect(blocks('/InfiltrationVentilation/MechanicalVentilation')).toBe(true);
+    // The converter and schema need an authored hot water source; FHS needs lighting in every zone.
+    expect(blocks('/HotWaterSource')).toBe(true);
+    expect(blocks('/Zone/Zone 1/Lighting')).toBe(true);
+    // future_homes_standard.rs merges its default appliances into a model with none.
+    expect(rows.some((row) => row.path === '/Appliances')).toBe(true);
+    expect(blocks('/Appliances')).toBe(false);
+  });
+});
+
+describe('detectMissingElements: zone rows the FHS run cannot do without', () => {
+  const zone = { id: 'z', name: 'Zone 1', isPlaceholder: false } as never;
+  const light = { id: 'l', name: 'Light', type: 'Lighting', zoneId: 'z', coordinates: [], isPlaceholder: false } as unknown as Element;
+
+  it('marks a zone with no wall, floor or roof, and Part O cooling with no cooling system, as blocking; thermal bridging and space heating as recommended', () => {
+    const rows = detectMissingElements([zone], byId([light]), { complianceValidationEnabled: true, partOActiveCoolingRequired: true });
+    const blocks = (path: string) => rows.find((row) => row.path === path)?.blocksRun;
+    // No building element: the zone's mean radiant temperature divides by a zero element area (hem_engine zone.rs).
+    expect(blocks('/Zone/Zone 1/BuildingElement')).toBe(true);
+    // Part O active cooling: the FHS schema then requires the zone's SpaceCoolSystem (E026, recorded).
+    expect(blocks('/Zone/Zone 1/SpaceCoolSystem')).toBe(true);
+    // An empty thermal bridging set sums to zero; FHS skips a zone with no space heating.
+    expect(blocks('/Zone/Zone 1/ThermalBridging')).toBeFalsy();
+    expect(blocks('/Zone/Zone 1/SpaceHeatSystem')).toBeFalsy();
+  });
+});
+
+describe('detectMissingElements hot water a target requires', () => {
+  const wall = { id: 'w', name: 'Wall', type: 'BuildingElementOpaque', zoneId: 'z', coordinates: [], isPlaceholder: false } as unknown as Element;
+  // HEM:EPC: its schema requires HotWaterSource and the converter takes only an authored one, so a
+  // model with none fails E026 at /HotWaterSource (recorded from the converter).
+  const checks = { complianceValidationEnabled: false, modelValidityChecks: true, requiredRootSystems: ['HotWaterSource'] };
+
+  it('offers the hot water source once something is drawn', () => {
+    expect(detectMissingElements([], byId([wall]), checks)).toEqual([
+      expect.objectContaining({ type: 'System', path: '/HotWaterSource', pillQualifier: 'Hot water source', requiredBy: 'schema', blocksRun: true }),
+    ]);
+  });
+
+  it('asks nothing when the model has one, or nothing is drawn, or the target does not require it', () => {
+    const storageTank = system({ extra_json: { HotWaterSource: { 'hw cylinder': { type: 'StorageTank' } } } });
+    expect(detectMissingElements([], byId([wall, storageTank]), checks)).toEqual([]);
+    expect(detectMissingElements([], {}, checks)).toEqual([]);
+    expect(detectMissingElements([], byId([wall]), { ...checks, requiredRootSystems: [] })).toEqual([]);
+  });
+});
+
+describe('detectMissingElements hot water tap a target requires', () => {
+  const wall = { id: 'w', name: 'Wall', type: 'BuildingElementOpaque', zoneId: 'z', coordinates: [], isPlaceholder: false } as unknown as Element;
+  // Every target's schema requires HotWaterDemand.Other (a tap) with at least one entry; a model with
+  // none fails at /HotWaterDemand/Other. One row adds a tap on every target.
+  const checks = { complianceValidationEnabled: false, modelValidityChecks: true, requiresHotWaterTap: true };
+
+  it('offers the tap once something is drawn, blocking the run', () => {
+    expect(detectMissingElements([], byId([wall]), checks)).toEqual([
+      expect.objectContaining({ type: 'HotWaterDemand', path: '/HotWaterDemand/Other', pillQualifier: 'Other outlet', requiredBy: 'schema', blocksRun: true }),
+    ]);
+  });
+
+  it('is the same one row under the FHS rules, before anything is drawn', () => {
+    const fhs = detectMissingElements([], {}, { complianceValidationEnabled: true, requiresHotWaterTap: true })
+      .filter((row) => row.path === '/HotWaterDemand/Other');
+    expect(fhs).toEqual([expect.objectContaining({ message: 'Add a hot water tap.', requiredBy: 'schema', blocksRun: true })]);
+  });
+
+  it('asks nothing when the model has a tap, or the target does not require one', () => {
+    const tap = { id: 't', name: 'Tap', type: 'HotWaterDemand', subcategory: 'OtherWaterUseDetails', coordinates: [], isPlaceholder: false } as unknown as Element;
+    expect(detectMissingElements([], byId([wall, tap]), checks)).toEqual([]);
+    expect(detectMissingElements([], byId([wall]), { ...checks, requiresHotWaterTap: false })).toEqual([]);
+  });
+});
+
+describe('detectMissingElements space heating a target requires', () => {
+  const zone = { id: 'z', name: 'Zone 1', isPlaceholder: false } as never;
+  const wall = { id: 'w', name: 'Wall', type: 'BuildingElementOpaque', zoneId: 'z', coordinates: [], isPlaceholder: false } as unknown as Element;
+  // HEM:EPC: its schema requires SpaceHeatSystem; the converter writes an empty one, which the run takes (checked
+  // 22 Nov 2026 with the pinned Orchestrator on a new build with no heating), so the row is a recommendation.
+  const checks = { complianceValidationEnabled: false, modelValidityChecks: true, requiredRootSystems: ['SpaceHeatSystem'] };
+
+  it('offers each zone\'s space heating with no heat source drawn yet, not blocking the run', () => {
+    expect(detectMissingElements([zone], byId([wall]), checks)).toEqual([
+      expect.objectContaining({ type: 'System', path: '/Zone/Zone 1/SpaceHeatSystem', pillQualifier: 'Space heating', requiredBy: 'schema',
+        message: 'Add how the home is heated.' }),
+    ]);
+    expect(detectMissingElements([zone], byId([wall]), checks)[0]?.blocksRun).toBeUndefined();
+  });
+
+  it('asks nothing once a room is heated, or when the target does not require it', () => {
+    const heater = system({ id: 'h', zoneId: 'z', subcategory: 'SpaceHeatSystem', extra_json: { SpaceHeatSystem: { Heater: { type: 'InstantElecHeater' } } } });
+    expect(detectMissingElements([zone], byId([wall, heater]), checks)).toEqual([]);
+    expect(detectMissingElements([zone], byId([wall]), { ...checks, requiredRootSystems: [] })).toEqual([]);
+  });
+});
+
+describe('detectMissingElements zone lighting a target requires', () => {
+  const zone = { id: 'z', name: 'Zone 1', isPlaceholder: false } as never;
+  const wall = { id: 'w', name: 'Wall', type: 'BuildingElementOpaque', zoneId: 'z', coordinates: [], isPlaceholder: false } as unknown as Element;
+
+  it('offers the lighting row, blocking, where the schema requires Zone.Lighting (HEM:EPC new build)', () => {
+    const rows = detectMissingElements([zone], byId([wall]), { complianceValidationEnabled: false, modelValidityChecks: true, requiresZoneLighting: true });
+    expect(rows).toEqual([expect.objectContaining({ type: 'Lighting', path: '/Zone/Zone 1/Lighting', requiredBy: 'schema', blocksRun: true })]);
+    expect(detectMissingElements([zone], byId([wall]), { complianceValidationEnabled: false, modelValidityChecks: true })).toEqual([]);
+  });
+});
+
+describe('a heat source with no heating circuit', () => {
+  const zone = { id: 'z', name: 'Zone 1', isPlaceholder: false } as never;
+  const boiler = system({ id: 'boiler', name: 'Boiler', zoneId: 'z', subcategory: 'HeatSourceWet', extra_json: { HeatSourceWet: { boiler: { type: 'Boiler' } } } });
+  const circuit = system({ id: 'circuit', name: 'Radiators', zoneId: 'z', subcategory: 'SpaceHeatSystem', extra_json: { SpaceHeatSystem: { Radiators: { type: 'WetDistribution' } } } });
+  const heatingRow = (elements: Element[]) => detectMissingElements([zone], byId(elements), { complianceValidationEnabled: false, modelValidityChecks: true })
+    .find((finding) => finding.path === '/Zone/Zone 1/SpaceHeatSystem');
+
+  it('asks for a space heating system on a target without the FHS rules', () => {
+    expect(heatingRow([boiler])).toMatchObject({ type: 'System', requiredBy: 'schema' });
+    expect(heatingRow([boiler, circuit])).toBeUndefined();
   });
 });

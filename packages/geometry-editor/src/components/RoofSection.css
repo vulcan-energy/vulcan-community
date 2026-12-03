@@ -65,7 +65,7 @@
 .roof-section__svg .roof-section__fill { fill: var(--text-muted); }
 
 .roof-section__svg .roof-section__link {
-  fill: var(--accent-primary);
+  fill: var(--accent-text);
   text-decoration: underline dotted;
   text-underline-offset: 2px;
   cursor: pointer;

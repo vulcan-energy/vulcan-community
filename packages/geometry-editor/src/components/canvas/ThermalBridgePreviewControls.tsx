@@ -83,12 +83,14 @@ export function ThermalBridgePreviewControls({ preview, width, height, viewMode,
             Add {JUNCTION_TYPE_DESCRIPTIONS[row.junctionCode] ?? 'Junction'} ({row.junctionCode}) · {row.suggestedLengthM.toFixed(2)} m
             <span>{row.openingName}</span>
           </button>
+          {/* eslint-disable-next-line vulcan/design-system-controls -- the canvas junction menu */}
           {row.junctionOptions.length > 1 && <select
             className="standard-dropdown standard-dropdown-ghost"
             aria-label={`Junction type for ${row.openingName}`}
             value={row.junctionCode}
             onChange={(event) => preview.add(row.proposalId, event.target.value)}
           >{row.junctionOptions.map((code) => <option key={code} value={code}>{code} — {JUNCTION_TYPE_DESCRIPTIONS[code]}</option>)}</select>}
+          {/* eslint-disable-next-line vulcan/design-system-controls -- the canvas junction menu */}
           {row.externalDetailSuggestion && row.externalDetailSuggestion.candidates.length > 1 && <select
             className="standard-dropdown standard-dropdown-ghost"
             aria-label={`Construction detail for ${row.openingName}`}

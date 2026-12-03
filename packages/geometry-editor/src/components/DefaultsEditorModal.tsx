@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useMemo, useRef, type ReactNode } from '
 import ReactDOM from 'react-dom';
 import { useGeometryWorkspaceResourcePort } from '../../../geometry-editor-host/src/editorServicePorts';
 import { isRecord } from '../lib/jsonTypes';
+import { presetFailureReason } from '../geometry/parameterLibraryCatalog';
 import { useGeometryStoreApi } from '../stores/geometryStore';
 import { FabricDefaultsEditorPanel } from './FabricDefaultsEditor';
 import type { GlobalSettingsDefaultsCompatibility } from './GlobalSettingsModal';
@@ -36,10 +37,6 @@ export type DefaultsEditorModalProps = Readonly<{
 type EditorMode = 'fabric' | 'raw';
 type SaveFormat = 'fabric' | 'raw';
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function parseDefaultsText(text: string): {
   root: unknown | null;
   error: string | null;
@@ -50,8 +47,8 @@ function parseDefaultsText(text: string): {
       return { root: null, error: 'Defaults JSON must have an object at its root.' };
     }
     return { root, error: null };
-  } catch (error: unknown) {
-    return { root: null, error: `Invalid JSON: ${errorMessage(error)}` };
+  } catch {
+    return { root: null, error: 'Invalid JSON: check the commas, brackets and quotes.' };
   }
 }
 
@@ -114,7 +111,7 @@ export function DefaultsEditorModal({
       setLoadError(parsed.error);
       setSessionRevision((current) => current + 1);
     }).catch((error: unknown) => {
-      if (!cancelled) setLoadError(errorMessage(error));
+      if (!cancelled) setLoadError(`The defaults file did not open: ${presetFailureReason(error, 'Vulcan could not read it. Try again')}.`);
     }).finally(() => {
       if (!cancelled) setLoading(false);
     });
@@ -138,8 +135,9 @@ export function DefaultsEditorModal({
     try {
       return inspectCompatibility(text);
     } catch (error: unknown) {
+      console.error('[Defaults] Compatibility check:', error);
       return {
-        warnings: [`Compatibility check failed: ${errorMessage(error)}`],
+        warnings: ['Vulcan could not check the defaults. Try again.'],
         foundTypes: [],
         hasRequiredRootSections: false,
       };
@@ -207,7 +205,7 @@ export function DefaultsEditorModal({
       setSessionRevision((current) => current + 1);
       onCommitted?.(merged, nextCompatibility);
     } catch (error: unknown) {
-      setSaveError(errorMessage(error));
+      setSaveError(`The defaults file was not saved: ${presetFailureReason(error, 'Vulcan could not write the file. Try again')}.`);
       throw error;
     } finally {
       setSaving(false);

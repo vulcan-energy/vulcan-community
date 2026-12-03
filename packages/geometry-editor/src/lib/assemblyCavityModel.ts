@@ -20,19 +20,6 @@ export function cavityHeatFlowDirectionForPitch(pitchDeg: number): AssemblyCavit
   return 'downwards';
 }
 
-export function cavityHeatFlowLabel(flow: AssemblyCavityHeatFlow): string {
-  switch (flow) {
-    case 'horizontal':
-      return 'horizontal';
-    case 'upwards':
-      return 'upwards';
-    case 'downwards':
-      return 'downwards';
-    default:
-      return 'horizontal';
-  }
-}
-
 export function cavitySurfaceEmissivityLabel(value: 'high' | 'low' | undefined): string {
   return value === 'low' ? 'low emissivity' : 'high emissivity';
 }
@@ -208,64 +195,6 @@ export interface AssemblyHeatTransferContext {
   wellVentilatedCavityIndex: number | null;
   ignoredOuterLayerCount: number;
   errors: string[];
-}
-
-export interface SuspendedGroundVentilatedVoidContext {
-  hasVentilatedVoid: boolean;
-  voidLayerIndex: number | null;
-  heightUpperSurfaceM: number | null;
-  rfLayers: AssemblyLayer[];
-  rgLayers: AssemblyLayer[];
-  errors: string[];
-}
-
-export function resolveSuspendedGroundVentilatedVoidContext(
-  layers: AssemblyLayer[],
-): SuspendedGroundVentilatedVoidContext {
-  const wellVentilatedIndices: number[] = [];
-  for (let i = 0; i < layers.length; i++) {
-    const L = layers[i];
-    if (L?.kind === 'cavity' && isExplicitWellVentilatedCavity(L)) wellVentilatedIndices.push(i);
-  }
-  if (wellVentilatedIndices.length === 0) {
-    return {
-      hasVentilatedVoid: false,
-      voidLayerIndex: null,
-      heightUpperSurfaceM: null,
-      rfLayers: layers,
-      rgLayers: [],
-      errors: [],
-    };
-  }
-  if (wellVentilatedIndices.length > 1) {
-    const first = wellVentilatedIndices[0]!;
-    return {
-      hasVentilatedVoid: true,
-      voidLayerIndex: first,
-      heightUpperSurfaceM: cavityPhysicalThicknessM(layers[first] as AssemblyLayerCavity),
-      rfLayers: layers.slice(0, first),
-      rgLayers: layers.slice(first + 1),
-      errors: ['Only one ventilated underfloor void is supported in a suspended-floor assembly.'],
-    };
-  }
-  const index = wellVentilatedIndices[0]!;
-  const cavity = layers[index] as AssemblyLayerCavity;
-  const heightUpperSurfaceM = cavityPhysicalThicknessM(cavity);
-  const errors: string[] = [];
-  if (index === 0) {
-    errors.push('Add at least one floor-construction layer above the ventilated underfloor void.');
-  }
-  if (!(heightUpperSurfaceM != null && heightUpperSurfaceM > 0)) {
-    errors.push('Ventilated underfloor void needs a positive gap to derive height_upper_surface.');
-  }
-  return {
-    hasVentilatedVoid: true,
-    voidLayerIndex: index,
-    heightUpperSurfaceM,
-    rfLayers: layers.slice(0, index),
-    rgLayers: layers.slice(index + 1),
-    errors,
-  };
 }
 
 export function resolveAssemblyHeatTransferContext(

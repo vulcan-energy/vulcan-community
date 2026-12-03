@@ -9,6 +9,7 @@
  */
 import { useState } from 'react';
 import { StandardInput } from '../StandardInput';
+import { inRange, rangeMessage, type Range } from '../../lib/rangeMessage';
 import { FieldValidationIndicator, ValidationPill } from '../ValidationIndicator';
 import type { DirectionField } from '../../lib/contextShadingDrawing';
 
@@ -18,13 +19,15 @@ type Refusal = { cell: string; reason: string };
 
 const NAMES: Record<DirectionField, string> = { start_angle: 'From', end_angle: 'To', distance: 'Distance' };
 
+const DEGREES: Range = { min: 0, max: 360, unit: 'degrees' };
+
 /** The typed text as a value the cell takes, or the reason it can't be one. */
 function parseCell(field: DirectionField, text: string): { value: number } | { reason: string } {
   const name = NAMES[field];
   if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(text)) return { reason: `${name} must be a number.` };
   const value = Number(text);
   if (field === 'distance') return { value };
-  if (value < 0 || value > 360) return { reason: `${name} must be between 0 and 360 degrees.` };
+  if (!inRange(value, DEGREES)) return { reason: rangeMessage(field === 'start_angle' ? 'Start angle' : 'End angle', DEGREES) };
   if (!Number.isInteger(value)) return { reason: `${name} must be a whole number of degrees.` };
   return { value };
 }

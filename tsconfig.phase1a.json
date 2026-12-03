@@ -19,7 +19,7 @@
     "apps/geometry-editor/src/**/*.tsx",
     "apps/cli/src/**/*.ts"
   ],
-  /* Tests are not typechecked, here or in web/tsconfig.app.json, which excludes the
+  /* Tests are not typechecked, here or in the host app's tsconfig, which excludes the
      same patterns under src/. Compiling them here would newly typecheck files vitest
      has only ever transpiled. */
   "exclude": ["**/__tests__/**", "**/__fixtures__/**", "**/*.test.*", "**/*.spec.*"]

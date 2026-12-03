@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { roundToTwoDecimals } from '../geometry/constants';
+import { isVerticalPitch, roundToTwoDecimals } from '../geometry/constants';
 import type { ContextShading, ContextShadingPart, Element, Floor } from '../geometry/types';
 import { isPointInPolygon2D } from './pointInPolygon';
 import { assemblyTotalThicknessMFromOpaqueElement } from './groundSuspendedFabricSync';
@@ -69,7 +69,11 @@ function pointAzimuthDeg(point: PlanPoint, origin: PlanPoint): number {
 
 type Segment = [PlanPoint, PlanPoint];
 
-/** Edges of a drawn shape: a point is one zero-length face, a line one face, a polygon its closed edges. */
+/**
+ * Edges of a drawn shape: a point is one zero-length face, a line one face, a polygon its closed edges.
+ * Three or more points are always a polygon: the editor draws lines with two points, and Split into
+ * lines gives 2-point lines, so it stores no open multi-point line.
+ */
 function faces(coords: readonly PlanPoint[]): Segment[] {
   const ring = openRing(coords);
   if (ring.length <= 2) return [[ring[0], ring[ring.length - 1]]];
@@ -128,9 +132,9 @@ function edgeCarriesWall([a, b]: Segment, wall: readonly PlanPoint[]): boolean {
 const storeyOf = (element: { floorId?: string; coordinates?: readonly { z?: number }[] }) =>
   element.floorId?.trim() || String(Math.floor(element.coordinates?.[0]?.z ?? 0));
 
-/** A vertical wall: a plan line, or an element pitched within 10 degrees of vertical. */
+/** A vertical wall: a plan line, or an element pitched vertical (`isVerticalPitch`). */
 const isVerticalWall = (element: ModelElement) =>
-  element.coordinates.length === 2 || (Number.isFinite(element.pitch) && Math.abs(element.pitch! - 90) <= 10);
+  element.coordinates.length === 2 || (Number.isFinite(element.pitch) && isVerticalPitch(element.pitch!));
 
 /** Where the outside-face offset of the closest wall came from. */
 export type ContextShadingWallThickness =
@@ -411,6 +415,7 @@ export function contextShadingDistanceDetails(
 
 /** Where every Context Shading object in a model is measured from. */
 export type ContextShadingCentre = {
+  // method-note: fhs-shading-origin
   /** The area-weighted centroid of the plates: the origin of every direction. */
   point: PlanPoint;
   /** The floor plates whose outside edges are the dwelling's walls. */
@@ -540,8 +545,10 @@ export type ContextShadingDerivation =
   | { issue: string };
 
 export const CONTEXT_SHADING_CROSSES_ITSELF = 'The outline crosses itself. Redraw it so that no edges cross.';
+export const CONTEXT_SHADING_NO_AREA = 'The points are on one straight line, so the outline has no area. Move a point off the line, or draw a line.';
 export const CONTEXT_SHADING_COVERS_CENTRE = "The object covers the shading centre. Draw it outside the dwelling.";
 export const CONTEXT_SHADING_NO_WALLS = "The dwelling's floor has no outside edge to measure the distance from. Check the floor outline.";
+export const CONTEXT_SHADING_LINE_TOO_WIDE = 'A line covers less than 180° seen from the shading centre, clockwise from From to To. Check From and To, draw a second line, or draw the object as a polygon.';
 export const CONTEXT_SHADING_TOO_NARROW = "This object is narrower than 1° seen from the shading centre, so HEM can't take it.";
 
 const direction = (azimuth: number): PlanPoint => ({ x: Math.sin(azimuth * Math.PI / 180), y: Math.cos(azimuth * Math.PI / 180) });
@@ -585,6 +592,7 @@ export function deriveContextShading(
   const ring = distinctRing(contextShading.coordinates.map(asWritten));
   const o = centre.point;
   if (ring.length >= 3 && hasSelfIntersectingPolygonEdges(ring)) return { issue: CONTEXT_SHADING_CROSSES_ITSELF };
+  if (ring.length >= 3 && calculatePolygonArea(ring.map((p) => ({ ...p, z: 0 }))) <= 1e-6) return { issue: CONTEXT_SHADING_NO_AREA };
   const edges: Segment[] = ring.length === 2 ? [[ring[0], ring[1]]] : ring.length > 2 ? faces(ring) : [];
   // Inside, or an edge through it (a line drawn across the dwelling).
   if ((ring.length >= 3 && isPointInPolygon2D(o, ring)) || edges.some((edge) => pointSegmentDistance(o, edge) <= 1e-9)) {
@@ -727,10 +735,11 @@ export type ContextShadingLineEdit = { field: 'distance' | 'start_angle' | 'end_
 
 /**
  * The coordinates that give a 2-point line object the typed value: Distance moves the whole line
- * along its measured wall's outward normal; Start or End moves that endpoint along the line until
- * its direction from the centre is the value. A `refusal` in plain words, changing nothing, when the
- * object is not a line, the move is impossible, or re-derivation does not return the typed value
- * with one valid part.
+ * along the run its distance is measured on (from a wall or an outside corner); Start or End turns
+ * that endpoint about the centre to the typed direction, at its own distance from the centre, and
+ * keeps the other endpoint, so the line turns. A `refusal` in plain words, changing nothing, when
+ * the object is not a line, the typed arc is 180 degrees or more, the line would run into the
+ * dwelling, or re-derivation does not return the typed value with one valid part.
  */
 export function planContextShadingLineEdit(
   contextShading: Pick<ContextShading, 'coordinates' | 'parent_element'>,
@@ -750,13 +759,26 @@ export function planContextShadingLineEdit(
   const [a, b] = coords;
   let next: ContextShading['coordinates'];
   if (edit.field === 'distance') {
-    const { wall, from, to } = derived.parts[0];
-    const w = unit(wall);
-    let n = { x: w.y, y: -w.x };
-    // Outward: away from the centre.
-    if ((centre.point.x - wall[0].x) * n.x + (centre.point.y - wall[0].y) * n.y > 0) n = { x: -n.x, y: -n.y };
-    const delta = edit.value - ((to.x - from.x) * n.x + (to.y - from.y) * n.y);
-    next = coords.map((p) => ({ ...p, x: p.x + n.x * delta, y: p.y + n.y * delta }));
+    // The distance runs from `from` to `to` (at right angles from a wall, or straight from an
+    // outside corner), so moving the line along that run by the difference gives the typed value.
+    // The move can change which wall or corner is nearest, so measure again and repeat.
+    next = coords;
+    for (let step = 0; step < 4; step += 1) {
+      const measured = step === 0 ? derived : deriveContextShading({ coordinates: next }, centre, elements, offsetDeg);
+      if (!measured || 'issue' in measured || measured.parts.length !== 1) break;
+      const { wall, from, to, distance } = measured.parts[0];
+      let run = unit([from, to]);
+      if (!(distance > 0)) {
+        // The line touches or overlaps the wall: move it outward, away from the centre.
+        const w = unit(wall);
+        run = { x: w.y, y: -w.x };
+        if ((centre.point.x - wall[0].x) * run.x + (centre.point.y - wall[0].y) * run.y > 0) run = { x: -run.x, y: -run.y };
+      }
+      // The stored precision: a typed third decimal is not a different distance.
+      const delta = roundToTwoDecimals(edit.value) - ((to.x - from.x) * run.x + (to.y - from.y) * run.y);
+      if (Math.abs(delta) < 5e-4) break;
+      next = next.map((p) => ({ ...p, x: p.x + run.x * delta, y: p.y + run.y * delta }));
+    }
   } else {
     const other = edit.field === 'start_angle' ? derived.end_angle : derived.start_angle;
     // Whole degrees, as the edit is stored.
@@ -765,23 +787,24 @@ export function planContextShadingLineEdit(
     const startIndex = Math.abs(normalizeDegrees(pointAzimuthDeg(a, centre.point) - offsetDeg - derived.start_angle + 180) - 180) <
       Math.abs(normalizeDegrees(pointAzimuthDeg(b, centre.point) - offsetDeg - derived.start_angle + 180) - 180) ? 0 : 1;
     const moved = edit.field === 'start_angle' ? startIndex : 1 - startIndex;
-    const hit = rayLine(centre.point, edit.value + offsetDeg, [a, b]);
-    if (!hit || !(hit.t > 1e-9)) return { refusal: "The line doesn't reach that direction from the centre." };
-    const point = { ...coords[moved], x: a.x + (b.x - a.x) * hit.u, y: a.y + (b.y - a.y) * hit.u };
+    // Seen from the centre, a straight line covers less than 180 degrees, clockwise from From to To.
+    const arc = edit.field === 'start_angle' ? normalizeDegrees(other - edit.value) : normalizeDegrees(edit.value - other);
+    if (arc >= 180) return { refusal: CONTEXT_SHADING_LINE_TOO_WIDE };
+    // The moved end turns about the centre to the typed direction and keeps its distance from the
+    // centre; the other end stays, so the line turns.
+    const radius = Math.hypot(coords[moved].x - centre.point.x, coords[moved].y - centre.point.y);
+    const d = direction(edit.value + offsetDeg);
+    const point = { ...coords[moved], x: centre.point.x + d.x * radius, y: centre.point.y + d.y * radius };
     next = moved === 0 ? [point, b] : [a, point];
   }
   const result = deriveContextShading({ coordinates: next }, centre, elements, offsetDeg);
-  if (!result || 'issue' in result || result.parts.length !== 1) return { refusal: 'That would move the line through the dwelling.' };
+  // A line that reads 0 m or less stands against or across the walls; only a line already there may stay there.
+  if (result && 'issue' in result) return { refusal: result.issue };
+  if (!result || result.parts.length !== 1 || (!(result.distance > 0) && derived.distance > 0)) {
+    return { refusal: 'That would move the line through the dwelling.' };
+  }
   const typed = edit.field === 'distance' ? roundToTwoDecimals(edit.value) : storedAngle(edit.value, 0);
-  return result[edit.field] === typed ? { coordinates: next } : { refusal: "That value can't be reached without changing which wall the line is measured from." };
-}
-
-/** The coordinates {@link planContextShadingLineEdit} gives, or null when it refuses. */
-export function moveContextShadingLine(
-  ...args: Parameters<typeof planContextShadingLineEdit>
-): ContextShading['coordinates'] | null {
-  const plan = planContextShadingLineEdit(...args);
-  return 'coordinates' in plan ? plan.coordinates : null;
+  return result[edit.field] === typed ? { coordinates: next } : { refusal: "The line can't be moved to give that value. Type a different value, or drag the line on the plan." };
 }
 
 const sameParts = (a: ContextShading['parts'], b: ContextShading['parts']) =>

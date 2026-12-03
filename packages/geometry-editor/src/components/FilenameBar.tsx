@@ -11,17 +11,20 @@ import {
 import { StandardInput } from './StandardInput';
 import { StandardDropdown } from './StandardDropdown';
 import { useKeyedState } from '../hooks/useKeyedState';
-import { useGeometryStore } from '../stores/geometryStore';
+import { useGeometryStore, useGeometryStoreApi } from '../stores/geometryStore';
 import type { BuildErrorItem } from '../types/buildErrors';
 import { resolveIssueTarget, type IssueTarget } from '../lib/issueTarget';
-import { buildErrorFixAction, buildErrorListItems, buildErrorTechnicalText, displayBuildErrorRows as toDisplayBuildErrorRows, globalSettingsFieldOf, type DisplayBuildError, type IssueAction } from '../lib/buildErrorDisplay';
+import { groupRowsByLocation, runBlockerLines, buildErrorFixAction, buildErrorListItems, buildErrorTechnicalText, displayBuildErrorRows as toDisplayBuildErrorRows, type DisplayBuildError, type IssueAction, type RunBlockerLine } from '../lib/buildErrorDisplay';
 import { usesEpcGlobalValues } from '../lib/globalSettingsValidation';
 import { useTargetRules } from '../hooks/useTargetRules';
+import { useMissingElements } from '../hooks/useMissingElements';
+import { destinationAction, preflightDestination } from './canvas/elementsZonesPanelModel';
 import type { GeometryDocumentHostPort } from '../../../geometry-document/src';
 import './GlobalButtonSystem.css';
 import './FilenameBar.css';
 import { csvMigrationIssues, type UValueInterpretation, type CsvMigrationIssue } from '../geometry/io/csvSemanticMigration';
 import { EVIDENCE_CODE } from '../types/buildErrors';
+import { placeBelowAnchor, type PopoverPlacement } from '../lib/anchoredPopover';
 
 /** A Metadata row lives in Global Settings: the host opens it at that field. */
 
@@ -46,6 +49,10 @@ export type HostIssueRow = Readonly<{
   select?: () => void;
   /** A fix beside the row, such as joining Context Shading parts. */
   action?: IssueAction;
+  /** The element the row is about: the Elements panel counts it once with that element's own row. */
+  elementId?: string;
+  /** Something the model lacks: the Elements panel shows the row under To add, with these words, instead of in its own group. */
+  toAdd?: Readonly<{ label: string; detail: string }>;
 }>;
 
 const IssueActionButton = ({ action }: { action: IssueAction }) => (
@@ -64,9 +71,18 @@ export type FilenameBarProps = Omit<FilenameBarActionContext, 'filename'> & Read
   saveErrorTitle?: string;
   buildError?: string | null;
   buildErrorItems?: readonly BuildErrorItem[];
-  /** Issues that block a task the host runs, listed under their heading. They do not raise the chip. */
-  hostIssues?: Readonly<{ heading: string; rows: readonly HostIssueRow[] }>;
+  /**
+   * Issues that block a task the host runs, listed under their heading. They do not raise the chip. `title`: the list's
+   * title while it lists errors or these rows; `errorsHeading`: the build errors' heading beside these rows.
+   */
+  hostIssues?: Readonly<{ heading: string; rows: readonly HostIssueRow[]; title?: string; errorsHeading?: string;
+    /** The host's own rows that stop the run with the build errors, listed under `errorsHeading` after them. */
+    energyRows?: readonly HostIssueRow[] }>;
   defaultsPath?: string | undefined;
+  /** Starts drawing the walls: a Run blockers row for a model with no rooms opens it. Without it the row is text. */
+  onDrawWalls?: () => void;
+  /** Where a To add element goes when the model has no storey to put it in (the view's centre); else the origin. */
+  toAddNear?: () => { x: number; y: number; z: number };
   filenameActionContributions?: FilenameActionContributions<
     FilenameBarActionContext,
     React.ReactNode
@@ -87,20 +103,13 @@ export function SaveReviewPopover({ anchorRef, title, hideTitle = false, childre
   const closeRef = useRef(onClose);
   useLayoutEffect(() => { closeRef.current = onClose; }, [onClose]);
   const titleId = useId();
-  const [position, setPosition] = useState<Readonly<{ left: number; top?: number; bottom?: number; maxHeight: number }>>({ left: 0, top: 0, maxHeight: 0 });
+  const [position, setPosition] = useState<PopoverPlacement>({ left: 0, top: 0, maxHeight: 0 });
   useLayoutEffect(() => {
     const anchor = anchorRef.current;
     const positionPanel = () => {
       const panel = panelRef.current;
       if (!anchor || !panel) return;
-      const rect = anchor.getBoundingClientRect();
-      const left = Math.max(12, Math.min(rect.right - panel.offsetWidth, window.innerWidth - panel.offsetWidth - 12));
-      const below = window.innerHeight - rect.bottom - 20;
-      const above = rect.top - 20;
-      // Opens above when below is cramped and above has more room, as SearchableDescribedSelect does.
-      setPosition(below < 260 && above > below
-        ? { left, bottom: window.innerHeight - rect.top + 8, maxHeight: above }
-        : { left, top: rect.bottom + 8, maxHeight: Math.max(0, below) });
+      setPosition(placeBelowAnchor(anchor.getBoundingClientRect(), { width: panel.offsetWidth, align: 'right' }));
     };
     positionPanel();
     window.addEventListener('resize', positionPanel);
@@ -154,7 +163,7 @@ function PartyWallSaveReview({ issues, anchorRef, onClose, onApply }: {
     <div className="save-review-items">
       {issues.map(issue => <label className="save-review-item" key={issue.elementId}>
         <input type="checkbox" checked={selectedIds.includes(issue.elementId)} onChange={event => setSelectedIds(ids => event.target.checked ? [...ids, issue.elementId] : ids.filter(id => id !== issue.elementId))} />
-        <span>{issue.elementName}</span><span>{issue.value} W/m²K</span>
+        <span>{issue.elementName}</span><span>{issue.value} W/m²·K</span>
       </label>)}
     </div>
     <StandardDropdown variant="ghost" aria-label="U-value meaning" value={meaning} onChange={value => setMeaning(value as UValueInterpretation)}
@@ -166,6 +175,8 @@ function PartyWallSaveReview({ issues, anchorRef, onClose, onApply }: {
   </SaveReviewPopover>;
 }
 
+/** The Run blockers list's width (FilenameBar.css). */
+const SAVE_ERROR_LIST_WIDTH = 420;
 const EMPTY_BUILD_ERROR_ITEMS: readonly BuildErrorItem[] = [];
 const EMPTY_FILENAME_ACTION_CONTRIBUTIONS =
   defineFilenameActionContributions<FilenameBarActionContext, React.ReactNode>({
@@ -236,6 +247,8 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
   buildError,
   buildErrorItems: reportedBuildErrorItems = EMPTY_BUILD_ERROR_ITEMS,
   hostIssues,
+  onDrawWalls,
+  toAddNear,
   filenameActionContributions = EMPTY_FILENAME_ACTION_CONTRIBUTIONS,
 }) => {
   const documentSnapshot = useSyncExternalStore(
@@ -254,14 +267,19 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
   const elementsById = useGeometryStore((s) => s.elementsById);
   // The live target check's errors show from the moment a model opens and follow every edit; a Save's check shows only until it runs.
   const targetValidationItems = useGeometryStore((s) => s.targetValidation?.items);
+  // A new model with nothing drawn or entered yet (never saved, unchanged) is not started: its live
+  // check's errors (every required value of an empty model) do not shout, as on the FHS empty model.
+  const notStarted = documentSnapshot.document.persistedRevision === null && !documentSnapshot.document.isDirty;
   const buildErrorItems = useMemo(
-    () => buildErrorListItems(reportedBuildErrorItems, targetValidationItems),
-    [reportedBuildErrorItems, targetValidationItems],
+    () => buildErrorListItems(reportedBuildErrorItems, notStarted ? undefined : targetValidationItems),
+    [reportedBuildErrorItems, targetValidationItems, notStarted],
   );
   // Notices (severity 'warning') never raise the chip: the Save button's unsaved state already asks for a Save.
   // They are listed under the errors when that list is open.
   // A rejected save with no items still says so (`buildError`), though the live notices are listed.
-  const hasBuildIssues = buildErrorItems.some((item) => item.severity !== 'warning') || (!reportedBuildErrorItems.length && !!buildError);
+  const hostEnergyRows = hostIssues?.energyRows ?? [];
+  const hasBuildIssues = buildErrorItems.some((item) => item.severity !== 'warning') || (!reportedBuildErrorItems.length && !!buildError)
+    || hostEnergyRows.length > 0;
   const zones = useGeometryStore((s) => s.zones);
   const elementIds = useGeometryStore((s) => s.elementIds);
   const sourceCsvVersion = useGeometryStore((s) => s.sourceCsvVersion);
@@ -279,10 +297,13 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
     && currentSaveStatus !== 'saving';
   const hasErrorContent = showSaveErrorIndicator || hasBuildIssues || showLastSaveValidationFailure;
   const hostIssueRows = hostIssues?.rows ?? [];
-  const hasSaveErrorDropdownContent = hasErrorContent || hostIssueRows.length > 0;
+  // Notices alone open the list only when asked (a host's run control names one); they raise no chip.
+  const hasNotices = buildErrorItems.some((item) => item.severity === 'warning' && item.code !== EVIDENCE_CODE);
+  const hasIssueRows = hasErrorContent || hostIssueRows.length > 0;
+  const hasSaveErrorDropdownContent = hasIssueRows || hasNotices;
   const [isSaveErrorModalOpen, setIsSaveErrorModalOpen] = useState(false);
   const [saveErrorCopied, setSaveErrorCopied] = useState(false);
-  const [prevHasSaveErrorDropdownContent, setPrevHasSaveErrorDropdownContent] = useState(hasSaveErrorDropdownContent);
+  const [prevHasIssueRows, setPrevHasIssueRows] = useState(hasIssueRows);
   const setComplianceSettings = useGeometryStore((s) => s.setComplianceSettings);
   const requestCsvUpgrade = useGeometryStore((s) => s.requestCsvUpgrade);
   const getCsvMigrationIssues = useGeometryStore((s) => s.getCsvMigrationIssues);
@@ -303,15 +324,18 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
   const errorAnchorRef = useRef<HTMLElement | null>(null);
   const saveErrorDropdownRef = useRef<HTMLDivElement>(null);
   const saveErrorCopiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [saveErrorPosition, setSaveErrorPosition] = useState({ x: 0, y: 0 });
+  const [saveErrorPosition, setSaveErrorPosition] = useState<PopoverPlacement>({ left: 0, top: 0, maxHeight: 0 });
 
-  if (prevHasSaveErrorDropdownContent !== hasSaveErrorDropdownContent) {
-    setPrevHasSaveErrorDropdownContent(hasSaveErrorDropdownContent);
-    if (!hasSaveErrorDropdownContent) {
+  // The list closes when its last error goes, though notices stay: notices alone open it only when asked.
+  if (prevHasIssueRows !== hasIssueRows) {
+    setPrevHasIssueRows(hasIssueRows);
+    if (!hasIssueRows) {
       if (isSaveErrorModalOpen) setIsSaveErrorModalOpen(false);
       if (saveErrorCopied) setSaveErrorCopied(false);
     }
   }
+  // A list opened for its notices closes when they go, so the next notice does not open it unasked.
+  if (isSaveErrorModalOpen && !hasSaveErrorDropdownContent) setIsSaveErrorModalOpen(false);
 
   const isSaveErrorDropdownOpen = isSaveErrorModalOpen && hasSaveErrorDropdownContent;
 
@@ -362,11 +386,7 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
   const positionSaveErrorDropdown = useCallback((anchor: HTMLElement | null) => {
     const target = anchor || errorAnchorRef.current || saveButtonRef.current;
     if (!target) return;
-    const buttonRect = target.getBoundingClientRect();
-    setSaveErrorPosition({
-      x: buttonRect.left,
-      y: buttonRect.bottom + 8,
-    });
+    setSaveErrorPosition(placeBelowAnchor(target.getBoundingClientRect(), { width: SAVE_ERROR_LIST_WIDTH }));
   }, []);
 
   const openSaveErrorDropdown = useCallback((anchor: HTMLElement | null) => {
@@ -376,22 +396,15 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
     setIsSaveErrorModalOpen(true);
   }, [positionSaveErrorDropdown]);
 
-  // A host surface opens this same list by the event.
+  // A host surface opens this same list by the event, placed under `detail.anchor` when it gives one.
   useEffect(() => {
-    const open = () => openSaveErrorDropdown(buildErrorChipRef.current ?? saveButtonRef.current);
+    const open = (event: Event) => openSaveErrorDropdown(
+      (event as CustomEvent<{ anchor?: HTMLElement | null } | null>).detail?.anchor ?? buildErrorChipRef.current ?? saveButtonRef.current);
     window.addEventListener('open-build-errors', open);
     return () => window.removeEventListener('open-build-errors', open);
   }, [openSaveErrorDropdown]);
 
-  const updateSaveErrorPosition = useCallback(() => {
-    const anchor = errorAnchorRef.current || saveButtonRef.current;
-    if (!anchor) return;
-    const buttonRect = anchor.getBoundingClientRect();
-    setSaveErrorPosition({
-      x: buttonRect.left,
-      y: buttonRect.bottom + 8,
-    });
-  }, []);
+  const updateSaveErrorPosition = useCallback(() => positionSaveErrorDropdown(null), [positionSaveErrorDropdown]);
 
   useEffect(() => {
     if (!isSaveErrorDropdownOpen) return;
@@ -442,16 +455,15 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
   );
   const displayBuildErrorRows = useMemo(() => {
     const rows = toDisplayBuildErrorRows(buildErrorItems, resolveTarget, { epcForm });
-    // Keep each location's rows together, in first-seen order.
-    const locationOrder = new Map<string, number>();
-    for (const row of rows) if (!locationOrder.has(row.location)) locationOrder.set(row.location, locationOrder.size);
-    return rows.sort((a, b) => locationOrder.get(a.location)! - locationOrder.get(b.location)!);
+    return groupRowsByLocation(rows).flatMap(([, group]) => group);
   }, [buildErrorItems, resolveTarget, epcForm]);
   const errorRows = displayBuildErrorRows.filter((row) => row.item.severity !== 'warning');
   // Lodgement evidence is listed in the lodge journey, not here.
   const noticeRows = displayBuildErrorRows.filter((row) => row.item.severity === 'warning' && row.item.code !== EVIDENCE_CODE);
-  const displayedErrorCount = errorRows.length;
-  const showBuildErrorChip = hasBuildIssues && currentSaveStatus !== 'saving';
+  const displayedErrorCount = errorRows.length + hostEnergyRows.length;
+  // A host contribution can show the errors itself (its run control): then the bar has no chip.
+  const chipReplaced = availableFilenameActions.some((action) => action.replacesBuildErrorChip);
+  const showBuildErrorChip = hasBuildIssues && currentSaveStatus !== 'saving' && !chipReplaced;
   // The chip's tooltip names the errors only; Copy keeps the whole list.
   const errorChipTitle = errorRows.map((row, index) => `${index + 1}. ${row.item.message}`).join('\n');
   const openSettingsField = useCallback((field: string) => {
@@ -579,21 +591,32 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
     }
   };
 
-  const renderBuildErrorRow = (error: (typeof displayBuildErrorRows)[number]) => {
-    const settingsField = globalSettingsFieldOf(error.item.path, error.item.message);
-    const canNavigate = !!(error.target.elementId || error.target.zoneId || settingsField);
+  // Each row goes where the Elements panel puts it (preflightDestination): its element, the To add row's element,
+  // the Global Settings field, the Space Labeller, drawing the walls, or its zone. A Model row has nowhere to go.
+  const geometryStore = useGeometryStoreApi();
+  const missingElements = useMissingElements();
+  const toAddPaths = useMemo(() => missingElements.map((missing) => missing.path), [missingElements]);
+  const buildErrorRowAction = (error: (typeof displayBuildErrorRows)[number]): (() => void) | null => {
+    const store = geometryStore.getState();
+    return destinationAction(preflightDestination(error, toAddPaths), missingElements, zones, {
+      addMissingElement: store.addMissingElement,
+      near: () => toAddNear?.() ?? { x: 0, y: 0, z: geometryStore.getState().currentFloorZ },
+      drawWalls: onDrawWalls,
+      openSettingsField,
+      openSpaceLabeller: store.openSpaceLabeller,
+      goTo: (target) => goToIssueTarget({ ...error.target, ...target }),
+      before: closeSaveErrorDropdown,
+    });
+  };
+  const renderBuildErrorItem = (error: (typeof displayBuildErrorRows)[number]) => {
+    const go = buildErrorRowAction(error);
     return (
-    <div
-      className="save-error-row"
-      key={buildErrorRowKey(error)}
-    >
-      <div className="save-error-location">{error.location}</div>
-      <div className="save-error-row-content">
-        {canNavigate ? (
+      <div className="save-error-item" key={buildErrorRowKey(error)}>
+        {go ? (
           <button
             type="button"
-            className="save-error-details save-error-details-button"
-            onClick={() => (settingsField ? openSettingsField(settingsField) : goToIssueTarget(error.target))}
+            className="save-error-details save-error-details-button field-source-note__link"
+            onClick={go}
             title="Go to this input"
           >
             {error.userMessage}
@@ -605,7 +628,8 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
           const action = buildErrorFixAction(error.item.message, setComplianceSettings);
           return action && <IssueActionButton action={action} />;
         })()}
-        <details className="save-error-technical">
+        {/* Details only where they add to the message: its later lines, a technical cause, or the rows folded under it. */}
+        {(error.detail || error.derived.length > 0) && <details className="save-error-technical">
           <summary>Details{error.derived.length > 0 ? ` (+${error.derived.length} related)` : ''}</summary>
           {[error, ...error.derived].map((detail) => (
             <React.Fragment key={buildErrorRowKey(detail)}>
@@ -617,32 +641,77 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
               )}
             </React.Fragment>
           ))}
-        </details>
+        </details>}
+      </div>
+    );
+  };
+  // The values one place lacks, in one sentence: each value is a link to its own field.
+  const renderAskLine = (line: Extract<RunBlockerLine<(typeof displayBuildErrorRows)[number]>, { asks: unknown }>) => (
+    <div className="save-error-item" key={buildErrorRowKey(line.asks[0]!.row)}>
+      <div className="save-error-user-message">
+        {line.lead}{' '}
+        {line.asks.map(({ label, row }, index) => {
+          const go = buildErrorRowAction(row);
+          return (
+            <React.Fragment key={buildErrorRowKey(row)}>
+              {index === 0 ? '' : index === line.asks.length - 1 ? ' and ' : ', '}
+              {go
+                ? <button type="button" className="field-source-note__link save-error-ask" onClick={go} title="Go to this input" aria-label={`${line.lead} ${label}`}>{label}</button>
+                : label}
+            </React.Fragment>
+          );
+        })}.
       </div>
     </div>
-    );
+  );
+
+  const renderHostIssueRow = (row: HostIssueRow) => (
+    <div className="save-error-row" key={row.key}>
+      <div className="save-error-location">{row.location}</div>
+      <div className="save-error-row-content">
+        {row.select ? (
+          <button type="button" className="save-error-details save-error-details-button" title="Go to this input"
+            onClick={() => { row.select!(); closeSaveErrorDropdown(); }}>
+            {row.message}
+          </button>
+        ) : <div className="save-error-user-message">{row.message}</div>}
+        {row.action && <IssueActionButton action={row.action} />}
+      </div>
+    </div>
+  );
+  // One row per section: its breadcrumb once, then each of its messages.
+  const renderBuildErrorGroups = (rows: typeof displayBuildErrorRows) => {
+    return runBlockerLines(rows).map(([location, lines]) => (
+      <div className="save-error-row" key={`${location}:${buildErrorRowKey('row' in lines[0]! ? lines[0].row : lines[0]!.asks[0]!.row)}`}>
+        <div className="save-error-location">{location}</div>
+        <div className="save-error-row-content">{lines.map((line) => ('row' in line ? renderBuildErrorItem(line.row) : renderAskLine(line)))}</div>
+      </div>
+    ));
   };
 
   // The title names the build errors when there are any, else the host's heading: its count follows it.
-  const headerCount = hasErrorContent ? displayedErrorCount : hostIssueRows.length;
+  // A host's own title names both, counted together.
+  const hostTitle = !showLastSaveValidationFailure && (hasBuildIssues || hostIssueRows.length > 0 || hasNotices) ? hostIssues?.title : undefined;
+  // A save rejected with no items is one error, said in one line.
+  const headerCount = hostTitle ? (hasErrorContent ? displayedErrorCount || (hasBuildIssues ? 1 : 0) : 0) + hostIssueRows.length
+    : hasErrorContent ? displayedErrorCount : hostIssueRows.length;
   const saveErrorDropdownElement = isSaveErrorDropdownOpen ? (
     <div
       ref={saveErrorDropdownRef}
       className="files-dropdown save-error-dropdown"
       style={{
-        left: saveErrorPosition.x,
-        top: saveErrorPosition.y,
+        ...saveErrorPosition,
         position: 'fixed',
         zIndex: 1000,
         transition: 'opacity 0.1s',
-        width: 420,
+        width: SAVE_ERROR_LIST_WIDTH,
         maxWidth: 'calc(100vw - 24px)',
       }}
     >
       <div className="files-dropdown-header">
         <div className="files-dropdown-title">
-          {showLastSaveValidationFailure ? 'Validation' : hasErrorContent ? saveErrorTitle : hostIssues!.heading}
-          {headerCount > 0 && <span className="save-error-header-count">{countText(headerCount, 'error')}</span>}
+          {hostTitle ?? (showLastSaveValidationFailure ? 'Validation' : hasErrorContent ? saveErrorTitle : hostIssueRows.length ? hostIssues!.heading : 'Notices')}
+          {headerCount > 0 && <span className="save-error-header-count">{hostTitle ? headerCount : countText(headerCount, 'error')}</span>}
         </div>
         <div className="files-dropdown-header-actions">
           {hasErrorContent && buildErrorCopyText !== '' && (
@@ -691,10 +760,12 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
             <div className="save-error-details">
               {LAST_SAVE_VALIDATION_MESSAGE}
             </div>
-          ) : errorRows.length > 0 ? (
+          ) : errorRows.length > 0 || hostEnergyRows.length > 0 ? (
             <div className="save-error-details">
               <div className="save-error-rows">
-                {errorRows.map(renderBuildErrorRow)}
+                {hostIssues?.errorsHeading && hostIssueRows.length > 0 && <div className="save-error-notices-heading">{hostIssues.errorsHeading}</div>}
+                {renderBuildErrorGroups(errorRows)}
+                {hostEnergyRows.map(renderHostIssueRow)}
               </div>
             </div>
           ) : saveErrorFocusTarget ? (
@@ -713,20 +784,7 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
             <div className="save-error-details">
               <div className="save-error-rows">
                 {hasErrorContent && <div className="save-error-notices-heading">{hostIssues!.heading}</div>}
-                {hostIssueRows.map((row) => (
-                  <div className="save-error-row" key={row.key}>
-                    <div className="save-error-location">{row.location}</div>
-                    <div className="save-error-row-content">
-                      {row.select ? (
-                        <button type="button" className="save-error-details save-error-details-button" title="Go to this input"
-                          onClick={() => { row.select!(); closeSaveErrorDropdown(); }}>
-                          {row.message}
-                        </button>
-                      ) : <div className="save-error-user-message">{row.message}</div>}
-                      {row.action && <IssueActionButton action={row.action} />}
-                    </div>
-                  </div>
-                ))}
+                {hostIssueRows.map(renderHostIssueRow)}
               </div>
             </div>
           )}
@@ -734,7 +792,7 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
           {noticeRows.length > 0 && (
             <div className="save-error-details save-error-rows save-error-notices">
               <div className="save-error-notices-heading">Notices</div>
-              {noticeRows.map(renderBuildErrorRow)}
+              {renderBuildErrorGroups(noticeRows)}
             </div>
           )}
         </div>
@@ -859,7 +917,7 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
         </div>
         {/* One chip: live build errors, else a saved file that failed validation
             (a saved flag, not a current error: it may pass now; Saved stands beside it). */}
-        {showBuildErrorChip || showLastSaveValidationFailure ? (
+        {showBuildErrorChip || (showLastSaveValidationFailure && !chipReplaced) ? (
           <button
             ref={buildErrorChipRef}
             type="button"

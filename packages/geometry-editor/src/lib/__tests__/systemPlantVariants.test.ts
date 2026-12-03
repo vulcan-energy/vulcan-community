@@ -6,11 +6,13 @@ import { flattenSystemSubtypePlantSchemas, systemPlantTypes, withSystemPlantType
 import { __setSchemaObjectForTests, getBaseFieldsForElementType, getElementSubschemaForMode } from '../schemaCache';
 import { buildSystemAdvancedUischema } from '../systemAdvancedUischema';
 import epcSchema from '../../../../../data/schemas/hem_epc_orchestrator_input.schema.json';
+import { withHemieCircuitRules } from '../hemEpcSchemaCorrection';
 
 const root = epcSchema as unknown as { properties: Record<string, { additionalProperties?: unknown; anyOf?: { additionalProperties?: unknown }[] }> };
 
 /** One plant of an EPC section, under the shape the editor hands the flatten. */
-function flatPlant(section: string, plant: Record<string, unknown>, existingBuilding: boolean) {
+function flatPlant(section: string, plant: Record<string, unknown>, existingBuilding: boolean, schemaRoot: typeof root = root) {
+  const root = schemaRoot;
   const subschema = { properties: { [section]: { properties: { plant: root.properties[section].additionalProperties ?? root.properties[section].anyOf?.[0].additionalProperties } } } };
   const flat = flattenSystemSubtypePlantSchemas(subschema, section, { plant }, root, existingBuilding);
   const node = (flat.properties as Record<string, { properties: Record<string, { properties: Record<string, unknown>; required?: string[] }> }>)[section].properties.plant;
@@ -35,6 +37,20 @@ describe('an EPC plant takes the form of its type and pathway', () => {
   it('keeps a full-only type on an existing building', () => {
     const { node } = flatPlant('HeatSourceWet', { type: 'Boiler' }, true);
     expect(node.properties).toHaveProperty('boiler_location');
+  });
+});
+
+describe('an existing building\'s heating circuit on the corrected HEM:EPC schema', () => {
+  const corrected = JSON.parse(withHemieCircuitRules(JSON.stringify(epcSchema), 'HEM:EPC 0.13.2')) as typeof root;
+
+  it('shows only the flow rates its flow mode takes', () => {
+    const fixed = flatPlant('SpaceHeatSystem', { type: 'WetDistribution', variable_flow: false }, true, corrected).node;
+    expect(fixed.properties).toHaveProperty('design_flow_rate');
+    expect(fixed.properties).not.toHaveProperty('max_flow_rate');
+    expect(fixed.properties).not.toHaveProperty('min_flow_rate');
+    const variable = flatPlant('SpaceHeatSystem', { type: 'WetDistribution', variable_flow: true }, true, corrected).node;
+    expect(variable.properties).toHaveProperty('max_flow_rate');
+    expect(variable.properties).not.toHaveProperty('design_flow_rate');
   });
 });
 

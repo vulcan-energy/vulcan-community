@@ -19,8 +19,8 @@ export function inferSpaceFootprintsForZone(options: InferSpaceFootprintsOptions
   const floors = options.floors;
   const out: InferredSpaceFootprint[] = [];
 
-  for (let fi = 0; fi < floors.length; fi++) {
-    const wallZ = floors[fi].zIndex;
+  for (const floor of floors) {
+    const wallZ = floor.zIndex;
     const segs = collectInferenceWallSegmentsForStorey(options.elements, options.zoneId, wallZ);
     const faces = extractInteriorFaces(segs, minArea, {
       nodingEpsilonM: nodingEps,
@@ -28,7 +28,6 @@ export function inferSpaceFootprintsForZone(options: InferSpaceFootprintsOptions
     });
     for (const f of faces) {
       out.push({
-        storeyIndex: fi,
         wallZIndex: wallZ,
         ring: f.exteriorRing,
         holeRings: f.holeRings.length ? f.holeRings : undefined,

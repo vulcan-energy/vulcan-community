@@ -7,13 +7,16 @@ import type { BundledAssemblyLibrary } from '../assemblyLibrary';
 import type { AssemblyExample, MaterialRow } from '../assemblyTypes';
 import {
   applyCreationDefaultAssemblyToElement,
-  assemblyPitchDegForElement,
   computePatchFromSavedAssembly,
   libraryElementTypeForElement,
 } from '../multiSelectAssemblyApply';
+import { assemblyPitchDegForElement, elementFabricU } from '../assemblyFabric';
+import { registerFakeAssemblyFabric } from './fakeAssemblyFabric';
 import { validateElementCore } from '../../geometry/validation/validateElement';
 import { createGeometryStore } from '../../stores/geometryStore';
 import type { Element } from '../../geometry/types';
+
+registerFakeAssemblyFabric();
 
 const brick = {
   id: 'mat:brick',
@@ -95,7 +98,8 @@ describe('flat roof (pitch 0) bulk assembly apply', () => {
 
     const single = computePatchFromSavedAssembly(roofRow, library, 'BuildingElementOpaque', 0);
     const bulk = applyCreationDefaultAssemblyToElement(flatRoof, { library, ids: { roof: roofRow.id }, arealHeatCapacity: { classes: 'surface', numberTypes: 'all' } });
-    expect((bulk.extra_json as Record<string, unknown>).u_value).toBe(single!.patch.u_value);
+    expect(bulk.extra_json).toMatchObject({ vulcan_assembly_v1: expect.anything() });
+    expect(elementFabricU(bulk)).toBe(single.preview.u);
   });
 });
 
@@ -112,16 +116,17 @@ describe('wall or roof from pitch', () => {
 describe('saved ventilated-cavity assembly', () => {
   it('clears an existing wall\'s edited layers: the build-up replaces them', () => {
     const comp = computePatchFromSavedAssembly(ventilatedWallRow, library, 'BuildingElementOpaque', 90);
-    expect(comp!.patch).toHaveProperty('wall_layers', undefined);
+    expect(comp.patch).toHaveProperty('wall_layers', undefined);
     // The bulk apply merges the patch into extra_json (applyExtraJsonMergeBulk): the edited rows go.
-    const merged = { wall_layers: [{ material: 'PIR', thickness_mm: 100 }], ...comp!.patch };
+    const merged = { wall_layers: [{ material: 'PIR', thickness_mm: 100 }], ...comp.patch };
     expect(JSON.parse(JSON.stringify(merged))).not.toHaveProperty('wall_layers');
   });
 
-  it('writes an R that HEM turns back into the written U (no U/R mismatch warning)', () => {
+  it('stores no U-value or resistance: the layers give them (no U/R mismatch warning)', () => {
     const comp = computePatchFromSavedAssembly(ventilatedWallRow, library, 'BuildingElementOpaque', 90);
-    expect(comp!.errors).toEqual([]);
-    const patched = opaque(90, wallLine, comp!.patch);
+    expect(comp.errors).toEqual([]);
+    expect(comp.patch).toMatchObject({ u_value: undefined, thermal_resistance_construction: undefined });
+    const patched = opaque(90, wallLine, comp.patch);
     const warnings = validateElementCore(patched, { schemaPort: unavailableGeometrySchemaPort })
       .warnings.map((w) => w.message)
       .filter((m) => m.includes('U/R mismatch'));
@@ -134,7 +139,7 @@ describe('areal heat capacity without material ρ/c', () => {
     const wall = opaque(90, wallLine, { areal_heat_capacity: 'Very heavy' });
     const applied = applyCreationDefaultAssemblyToElement(wall, { library, ids: { wall: noMassWallRow.id }, arealHeatCapacity: A7_AREAL_HEAT_CAPACITY_INPUT });
     const extra = applied.extra_json as Record<string, unknown>;
-    expect(extra.thermal_resistance_construction).toBeDefined();
+    expect(extra.vulcan_assembly_v1).toBeDefined();
     expect(extra.areal_heat_capacity).toBeUndefined();
   });
 });
@@ -152,9 +157,9 @@ describe('creation default assemblies', () => {
       const state = store.getState();
       return { extra: state.elementsById[id]!.extra_json as Record<string, unknown> | undefined, ids: state.creationDefaultAssemblyIds };
     };
-    expect(created(false).extra?.thermal_resistance_construction).toBeDefined();
+    expect(created(false).extra?.vulcan_assembly_v1).toBeDefined();
     const banded = created(true);
-    expect(banded.extra?.thermal_resistance_construction).toBeUndefined();
+    expect(banded.extra?.vulcan_assembly_v1).toBeUndefined();
     expect(banded.extra?.u_value).toBeUndefined();
     expect(banded.ids).toEqual({ wall: ventilatedWallRow.id });
   });

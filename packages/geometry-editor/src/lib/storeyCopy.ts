@@ -8,25 +8,28 @@ import type { Element } from '../geometry/types';
 import { getHemieBundle } from './hemieBundles';
 import { isRoofLikeOpaqueElement } from './roofElement';
 import { fhsFloorCodeForCanvasFloor } from './storeySemantics';
-import { isVerticalLineWall } from './zoneDerivation';
+import { elementFloorIndex, getTreatedFloorElements, isVerticalLineWall } from './zoneDerivation';
+import { isVerticalPitch } from '../geometry/constants';
 
 /**
  * A storey copy takes the walls, doors, windows, internal walls, emitters, lights and vents. Floors,
- * ceilings, roofs, thermal bridges, systems and bay or conservatory parts stay. A window's shading
- * goes with it.
+ * ceilings, roofs, thermal bridges, systems and bay or conservatory parts stay ({@link storeyCopyFloors}
+ * gives the new storey its floor). A window's shading goes with it. An external door goes only when
+ * `withDoors` ({@link storeyCopyTakesDoors}).
  */
-export function isStoreyCopyElement(element: Element): boolean {
+export function isStoreyCopyElement(element: Element, withDoors: boolean): boolean {
   if (getHemieBundle(element)) return false;
   switch (element.type) {
     case 'BuildingElementOpaque':
-      return isVerticalLineWall(element) || (element.is_external_door === true && element.coordinates?.length === 2);
+      if (element.is_external_door === true) return withDoors && element.coordinates?.length === 2;
+      return isVerticalLineWall(element);
     case 'BuildingElementAdjacentConditionedSpace':
     case 'BuildingElementAdjacentUnconditionedSpace_Simple':
     case 'BuildingElementPartyWall':
       return isVerticalLineWall(element);
     case 'BuildingElementTransparent': {
       const pitch = element.pitch;
-      return element.coordinates?.length === 2 && (typeof pitch !== 'number' || pitch === 90);
+      return element.coordinates?.length === 2 && (typeof pitch !== 'number' || isVerticalPitch(pitch));
     }
     case 'WetEmitter':
     case 'Lighting':
@@ -35,6 +38,34 @@ export function isStoreyCopyElement(element: Element): boolean {
     default:
       return false;
   }
+}
+
+/**
+ * Whether a copy of storey `fromZ` takes its external doors: only above the ground storey and above
+ * the dwelling's lowest walls (a balcony door). The ground storey, and a flat's lowest storey, open
+ * to the ground or the common stair, so the storey above never has their door. A basement below does
+ * not change this.
+ */
+export function storeyCopyTakesDoors(elements: Element[], fromZ: number): boolean {
+  return fromZ > 0 && elements.some((element) => isVerticalLineWall(element) && (elementFloorIndex(element) ?? fromZ) < fromZ);
+}
+
+/**
+ * The new storey's floor: an internal floor over each treated floor of storey `fromZ` (not a bay's
+ * or conservatory's), so the zone's area and volume, the storey count and the ventilation height
+ * count the copied storey. Its fabric comes from the defaults, as a drawn internal floor's does.
+ */
+export function storeyCopyFloors(elements: Element[], fromZ: number, toZ: number): Element[] {
+  const to = fhsFloorCodeForCanvasFloor(toZ);
+  const floors = getTreatedFloorElements(elements).filter((floor) => elementFloorIndex(floor) === fromZ && !getHemieBundle(floor));
+  return floors.map((floor, i) => ({
+    type: 'BuildingElementAdjacentConditionedSpace',
+    name: floors.length === 1 ? `Internal Floor ${to}` : `Internal Floor ${i + 1} ${to}`,
+    zoneId: floor.zoneId,
+    pitch: 180,
+    parent_element: null,
+    coordinates: floor.coordinates.map(({ x, y }) => ({ x, y, z: toZ })),
+  }) as unknown as Element);
 }
 
 /** "Wall (S) F2" becomes "Wall (S) F3"; a name without the storey gets it: "Wall (S)" becomes "Wall (S) F3". */

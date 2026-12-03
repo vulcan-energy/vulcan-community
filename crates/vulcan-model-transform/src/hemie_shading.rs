@@ -8,9 +8,9 @@
 //!   Context Shading gives, else very light (nothing drawn).
 //! - Close shading: a category per kind on each window (`overhang`, `side_fin_left`,
 //!   `side_fin_right`, `obstacle`), stated on the window row. A measured Window Shading row
-//!   needs the category of its kind. Reveals are not sent (see `NO_REVEAL`).
+//!   needs the category of its kind. Reveals are left out (see `NO_REVEAL`).
 
-use super::{error, notice, quoted, Ctx, El, Settings, SETTING, STOREY_GAP};
+use super::{default_shown, error, notice, quoted, Ctx, El, Settings, SETTING, STOREY_GAP};
 use crate::finalization::SchemaOmission;
 use crate::ValidationError;
 use serde::{Deserialize, Serialize};
@@ -37,11 +37,37 @@ fn level(blocked: f64) -> &'static str {
     }
 }
 
+/// HEMIE's share of a segment's sky for each level (its virtual object's blocked elevation over
+/// 90°).
+fn level_fraction(level: &str) -> f64 {
+    match level {
+        "Very heavy" => 0.9,
+        "Heavy" => 0.75,
+        "Moderate" => 0.5,
+        "Light" => 0.25,
+        _ => 0.1,
+    }
+}
+
+/// ours, an assumption derived from HEMIE's own shading model: the share of the roof's sky above
+/// which a drawn segment's roof is sent as shaded. HEMIE builds one virtual obstacle per segment
+/// whose top subtends the level's angle (fraction × 90°) from the base; with roof shading its
+/// height is 25 times the dwelling's, so from the roof it subtends atan(24/25 × tan(fraction ×
+/// 90°)): about 10%, 24%, 49%, 74% and 90% of the roof's sky from very light to very heavy.
+/// Without roof shading it stops at the dwelling height and the roof sees none of it. The roof is
+/// shaded when the drawing blocks at least half of what HEMIE's shaded roof would get at the level
+/// sent (4.8%, 12%, 24%, 37%, 45%): whichever of HEMIE's two values is nearer the drawing.
+fn roof_shading_threshold(level: &str) -> f64 {
+    let wall = (level_fraction(level) * 90.0).to_radians();
+    let roof = (24.0 / 25.0 * wall.tan()).atan().to_degrees() / 90.0;
+    roof / 2.0
+}
+
 fn num(row: &super::Row, keys: &[&str]) -> Option<f64> {
     let value = keys.iter().find_map(|k| row.get(*k))?;
     value
         .as_f64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
+        .or_else(|| crate::builder::parse_finite(value.as_str()?))
         .filter(|v: &f64| v.is_finite())
 }
 
@@ -61,6 +87,7 @@ struct Object<'r> {
     overhang: bool,
     /// Height above the ventilation zone base.
     height: f64,
+    distance: f64,
 }
 
 impl Object<'_> {
@@ -161,7 +188,8 @@ fn plain(level: &str) -> &str {
 /// The stated segments: `HEMIE_distant_shading`, a JSON object keyed by HEMIE's segment keys,
 /// each with an optional `shading_fraction` and `roof_shading`, and the `reference_orientation`
 /// that segment was stated against (the front door then).
-fn stated(settings: &Settings) -> Result<Map<String, Value>, ValidationError> {
+/// Boxed: `ValidationError` is too large to return unboxed (`clippy::result_large_err`).
+pub(super) fn stated(settings: &Settings) -> Result<Map<String, Value>, Box<ValidationError>> {
     let field = format!("{SETTING}distant_shading");
     let Some(raw) = settings.raw(&field) else {
         return Ok(Map::new());
@@ -184,7 +212,7 @@ fn stated(settings: &Settings) -> Result<Map<String, Value>, ValidationError> {
                 })
         })
     });
-    valid.ok_or_else(|| error("SHADING", "/Metadata".into(), format!("The stated distant shading ({field}) is malformed. Choose each stated band again on the canvas, or give a JSON object keyed by segment, for example {{\"{}\": {{\"shading_fraction\": \"Light\"}}}}, with levels {}.", SEGMENTS[0], LEVELS.join(", "))))
+    valid.ok_or_else(|| Box::new(error("SHADING", "/Metadata".into(), format!("The stated distant shading ({field}) is malformed. Choose each stated band again on the canvas, or give a JSON object keyed by segment, for example {{\"{}\": {{\"shading_fraction\": \"Light\"}}}}, with levels {}.", SEGMENTS[0], LEVELS.join(", ")))))
 }
 
 /// HEMIE's distant shading input and the editor's view of it. Per segment, the level and roof
@@ -200,7 +228,7 @@ pub(super) fn distant(
     let stated = match stated(settings) {
         Ok(stated) => stated,
         Err(e) => {
-            errors.push(e);
+            errors.push(*e);
             return None;
         }
     };
@@ -242,6 +270,7 @@ pub(super) fn distant(
             angle: 0.0,
             overhang: false,
             height: 0.0,
+            distance: 0.0,
         };
         cuts(std::slice::from_ref(&probe), centre(k))
             .windows(2)
@@ -271,7 +300,9 @@ pub(super) fn distant(
             unused.push(name.to_string());
         }
         // Each part is its own object; a row whose parts do not fit it is the full-input
-        // converter's E027.
+        // converter's E027. The arcs keep their stored angles: HEMIE takes a mean over each
+        // 90° quadrant and sends only a band, so nothing needs whole degrees. FHS and HEM:EPC
+        // round to whole degrees because their segment bounds are integers in the schema.
         let arcs: Vec<(f64, f64, Option<f64>)> =
             match crate::builder::context_shading_parts(row, name, start, end) {
                 Some(Err(_)) => continue,
@@ -304,6 +335,7 @@ pub(super) fn distant(
                 angle: height.atan2(distance).to_degrees(),
                 overhang: kind == "overhang",
                 height,
+                distance,
             });
         }
     }
@@ -339,14 +371,6 @@ pub(super) fn distant(
             .collect();
         let fraction = blocked(&objects, centre);
         let drawn = (!inside.is_empty()).then(|| level(fraction).to_string());
-        // ours: the roof is shaded when an object in the segment rises above the dwelling, as
-        // HEMIE's unshaded-roof object stops at the dwelling height.
-        let tall: Vec<&str> = inside
-            .iter()
-            .filter(|o| o.height > dwelling_height)
-            .map(|o| o.name)
-            .collect();
-        let drawn_roof = drawn.is_some().then_some(!tall.is_empty());
         let given = stated.get(*key);
         let given_level = given.and_then(|g| g["shading_fraction"].as_str());
         let given_roof = given.and_then(|g| g["roof_shading"].as_bool());
@@ -357,6 +381,31 @@ pub(super) fn distant(
             // DESNZ-defined: open sky is very light.
             (None, None) => ("Very light".to_string(), "none"),
         };
+        // What shades the roof: obstacles that rise above the dwelling, and overhangs (a canopy)
+        // over it, seen from the dwelling height. An overhang whose underside is below the roof
+        // covers all of the roof's sky where it is.
+        let over_roof = |o: &Object| o.height > dwelling_height || o.overhang;
+        let tall: Vec<&str> = inside
+            .iter()
+            .filter(|o| over_roof(o))
+            .map(|o| o.name)
+            .collect();
+        let roof_objects: Vec<Object> = objects
+            .iter()
+            .filter(|o| over_roof(o))
+            .map(|o| Object {
+                angle: (o.height - dwelling_height)
+                    .atan2(o.distance)
+                    .to_degrees()
+                    .max(0.0),
+                height: (o.height - dwelling_height).max(0.0),
+                ..*o
+            })
+            .collect();
+        let roof_fraction = blocked(&roof_objects, centre);
+        let drawn_roof = drawn
+            .is_some()
+            .then_some(roof_fraction >= roof_shading_threshold(&shading));
         let (roof, roof_source) = match (given_roof, drawn_roof) {
             (Some(r), _) => (r, "stated"),
             (None, Some(r)) => (r, "drawn"),
@@ -396,7 +445,11 @@ pub(super) fn distant(
             },
             if roof { "shaded" } else { "not shaded" },
             match (roof_source, tall.is_empty()) {
-                ("drawn", false) => format!("from drawing ({})", quoted(&tall)),
+                ("drawn", false) => format!(
+                    "from drawing ({}: {:.0}% of the roof's sky)",
+                    quoted(&tall),
+                    roof_fraction * 100.0
+                ),
                 ("drawn", true) => "from drawing".to_string(),
                 ("none", _) => "nothing drawn".to_string(),
                 (s, _) => s.to_string(),
@@ -421,7 +474,7 @@ pub(super) fn distant(
     if nothing_anywhere && below {
         notices.push(notice(SHADING_POINTER, "Distant shading: everything drawn sits below the dwelling and is left out, so each side takes the default, very light, and the roof is not shaded. Draw what shades a side, or choose its band.".into()));
     } else if !nothing_anywhere {
-        notices.push(notice(SHADING_POINTER, format!("Distant shading, seen from {base:.2} m (the lowest storey), the roof shaded where an object rises above the dwelling's {dwelling_height:.2} m: {}.", described.join("; "))));
+        notices.push(notice(SHADING_POINTER, format!("Distant shading, seen from {base:.2} m (the lowest storey), the roof shaded where what rises above the dwelling's {dwelling_height:.2} m blocks at least half the roof's sky that shading it at the side's band would: {}.", described.join("; "))));
     }
     // The sides the assessor left unset (no band chosen, nothing drawn), on the Site row. A side
     // chosen as very light is their answer and is not named.
@@ -436,7 +489,7 @@ pub(super) fn distant(
         } else {
             (format!("{} and {last} sides", rest.join(", ")), "they take")
         };
-        notices.push(notice(
+        notices.push(default_shown(
             &format!("/Metadata/{SETTING}distant_shading"),
             format!("Distant shading on the {sides} is not set, so {they} Very light (open sky)."),
         ));
@@ -471,31 +524,27 @@ const KINDS: [(&str, &str, &str); 4] = [
     ("object", "obstacle", "balcony front"),
 ];
 
-/// Why no reveal is sent: HEMIE 0.18.1's only reveal category ("deep window") expands to a
-/// window shading object of type "reveal", which the EPC wrapper's preprocessing rejects (it
-/// does not ask HEM Core to expand reveals).
-const NO_REVEAL: &str = "the reveal category does not run in this release (the EPC calculation rejects a reveal), so no reveal is sent";
+/// Why a reveal is left out: HEMIE 0.18.1's only reveal category ("deep window") expands to a
+/// window shading object of type "reveal", which the pinned EPC wrapper rejects ("Invalid
+/// WindowShadingType: reveal": its daylight step does not ask HEM Core to expand reveals). No
+/// other category matches a reveal's size, so a drawn or stated reveal is left out with a notice.
+/// method-note: epc-window-reveals
+const NO_REVEAL: &str =
+    "the existing-building EPC does not take a reveal, so the run leaves it out";
 
 /// The window's close-shading categories. Stated categories are the assessor's; a measured
 /// Window Shading row needs the category of its kind (what the feature is: a canopy or a
-/// balcony, opaque or frosted, is not in the drawing). Reveals are not sent (`NO_REVEAL`).
+/// balcony, opaque or frosted, is not in the drawing). Reveals are left out (`NO_REVEAL`).
 pub(super) fn close(ctx: &mut Ctx, e: &El, w: &mut Value) {
     for field in ["overhang", "side_fin_left", "side_fin_right", "obstacle"] {
         if let Some(category) = e.get(field) {
             w[field] = category.clone();
         }
     }
-    if let Some(stated) = e.get("reveal") {
-        ctx.errors.push(error(
-            "SHADING",
-            e.path(),
-            format!(
-                "Window '{}' states reveal {stated}. {NO_REVEAL}: remove the reveal category.",
-                e.name
-            ),
-        ));
-    }
     let mut shown = Vec::new();
+    if let Some(stated) = e.get("reveal") {
+        shown.push(format!("reveal {stated}: {NO_REVEAL}"));
+    }
     for row in ctx
         .settings
         .csv
@@ -627,13 +676,84 @@ mod tests {
         // 10 m high at 10 m: 45° of 90°, half the sky, across the whole front (south) segment.
         let out = derive(&["Block,ContextShading,obstacle,135,225,10,10"], 180.0);
         assert_eq!(out.level(0), "Moderate");
-        // It rises above the 5.25 m dwelling, so the roof is shaded.
+        // It rises 4.75 m above the 5.25 m dwelling, atan(4.75 / 10) = 25.4° of the roof's sky
+        // (28%), so the roof is shaded.
         assert!(out.roof(0));
         for k in 1..4 {
             assert_eq!((out.level(k), out.roof(k)), ("Very light", false));
         }
         assert_eq!(out.shading.quadrants[0].source, "drawn");
-        assert!(out.notice("Front (135–225°) Average, from drawing (50% of the sky blocked); roof shaded, from drawing ('Block')"), "{:?}", out.notices);
+        assert!(out.notice("Front (135–225°) Average, from drawing (50% of the sky blocked); roof shaded, from drawing ('Block': 28% of the roof's sky)"), "{:?}", out.notices);
+    }
+
+    #[test]
+    fn the_roof_is_shaded_where_the_drawing_is_nearer_hemies_shaded_roof_than_its_open_one() {
+        // HEMIE's shaded roof at each level, and half of it (the threshold).
+        for (level, threshold) in [
+            ("Very light", 0.048),
+            ("Light", 0.1205),
+            ("Moderate", 0.2435),
+            ("Heavy", 0.3703),
+            ("Very heavy", 0.448),
+        ] {
+            assert!(
+                (roof_shading_threshold(level) - threshold).abs() < 5e-4,
+                "{level}"
+            );
+        }
+        // A wall 10.85 m high at 10 m, 125.8–234.2°, around a 5.25 m dwelling: from the roof its
+        // top is atan(5.6 / 10) = 29.25° up.
+        let out = derive(
+            &["Wall,ContextShading,obstacle,125.8,234.2,10,10.85"],
+            180.0,
+        );
+        // Front (135–225°), wholly behind it: Moderate, 29.25 / 90 = 32.5% of the roof's sky.
+        assert_eq!(out.level(0), "Moderate");
+        assert!(out.roof(0));
+        // Left (45–135°) and Right (225–315°) each see 9.2° of it: Very light, 9.2 / 90 ×
+        // 29.25 / 90 = 3.3% of the roof's sky, under 4.8%. Sent as shaded, HEMIE would give the
+        // roof about 10%.
+        for k in [1, 3] {
+            assert_eq!(
+                out.shading.quadrants[k].drawn.as_deref(),
+                Some("Very light")
+            );
+            assert!(!out.roof(k), "{}", out.shading.quadrants[k].name);
+        }
+        assert!(out.notice("Left (45–135°) Very light, from drawing (5% of the sky blocked); roof not shaded, from drawing ('Wall': 3% of the roof's sky)"), "{:?}", out.notices);
+        // Full-width walls, each side of the Light threshold (12%), at 20 m: 10 m high is Light
+        // (26.6°, 30%) with 14.8% of the roof's sky; 8 m high is Light (24%) with 8.7%.
+        let full = |distance: u32, height: u32| {
+            derive(
+                &[&format!(
+                    "Wall,ContextShading,obstacle,135,225,{distance},{height}"
+                )],
+                180.0,
+            )
+        };
+        let out = full(20, 10);
+        assert_eq!((out.level(0), out.roof(0)), ("Light", true));
+        let out = full(20, 8);
+        assert_eq!((out.level(0), out.roof(0)), ("Light", false));
+        // Each side of the Moderate threshold (24%), at 10 m: 12 m high is Moderate (56%) with
+        // 37.8%; 9 m high is Moderate (47%) with 22.8%, which a flat 10% would have shaded.
+        let out = full(10, 12);
+        assert_eq!((out.level(0), out.roof(0)), ("Moderate", true));
+        let out = full(10, 9);
+        assert_eq!((out.level(0), out.roof(0)), ("Moderate", false));
+    }
+
+    #[test]
+    fn a_canopy_over_the_roof_shades_it_though_its_underside_is_below_the_roof() {
+        // A tree canopy across the front at 3 m, its underside 4 m up (below the 5.25 m roof):
+        // the roof sees none of its sky there.
+        let out = derive(&["Tree,ContextShading,overhang,135,225,3,4"], 180.0);
+        assert!(out.roof(0));
+        assert!(
+            out.notice("roof shaded, from drawing ('Tree': 100% of the roof's sky)"),
+            "{:?}",
+            out.notices
+        );
     }
 
     #[test]
@@ -994,20 +1114,17 @@ mod tests {
     }
 
     #[test]
-    fn a_reveal_is_not_sent_as_the_epc_wrapper_rejects_it() {
+    fn a_drawn_or_stated_reveal_is_left_out_with_a_notice_as_the_epc_wrapper_rejects_it() {
         let (model, errors, notices) = run(&window_house("", "R,Z,reveal,W1,0.2,,0.03,"));
         assert!(errors.is_empty(), "{errors:#?}");
         assert!(window_of(&model).get("reveal").is_none());
-        assert!(notices.iter().any(|n| n
-            .message
-            .contains("reveal 0.2 m deep: the reveal category does not run")));
-        let (_, errors, _) = run(&window_house(r#","reveal":"deep window""#, ""));
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.message.contains("remove the reveal category")),
-            "{errors:#?}"
-        );
+        assert!(notices.iter().any(|n| n.message
+            == "Window 'W1' close shading: reveal 0.2 m deep: the existing-building EPC does not take a reveal, so the run leaves it out."));
+        let (model, errors, notices) = run(&window_house(r#","reveal":"deep window""#, ""));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert!(window_of(&model).get("reveal").is_none());
+        assert!(notices.iter().any(|n| n.message
+            == "Window 'W1' close shading: reveal \"deep window\": the existing-building EPC does not take a reveal, so the run leaves it out."));
     }
 
     #[test]

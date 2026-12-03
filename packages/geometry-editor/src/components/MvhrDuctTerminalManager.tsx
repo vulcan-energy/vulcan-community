@@ -60,10 +60,11 @@
 // same precedent as elementForms/mechanicalVentilation.tsx's own duplicate of
 // INLINE_FIELD_NOTE_STYLE.
 
-import { isExistingBuilding } from '../lib/windowOpenings';
+import { useTargetRules } from '../hooks/useTargetRules';
 import React, { useMemo, type ReactNode } from 'react';
 import type { IconNode } from 'lucide';
 import { Pencil, Plus, X as XIcon } from 'lucide';
+import { LucideSvgIcon as SharedLucideSvgIcon } from './LucideSvgIcon';
 import type { Element } from '../geometry/types';
 import { isGlobalObject, type GeometryStoreApi } from '../stores/geometryStore';
 import { defaultMvhrTerminalZ, hostedMvhrTerminalDraft, isMvhrTerminalHost } from '../lib/mvhrDuctwork';
@@ -176,32 +177,8 @@ const MVHR_MANAGER_WARNING_STYLE: React.CSSProperties = {
   marginLeft: '110px',
 };
 
-// eslint-disable-next-line react-refresh/only-export-components -- moved verbatim from ElementCreator.tsx alongside useMvhrDuctTerminalManager; not itself exported.
-const LucideSvgIcon: React.FC<{ node: IconNode; size?: number; strokeWidth?: number }> = ({
-  node,
-  size = 14,
-  strokeWidth = 2,
-}) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth={strokeWidth}
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    focusable="false"
-  >
-    {node.map(([tag, attrs], index) =>
-      React.createElement(tag as keyof React.JSX.IntrinsicElements, {
-        key: index,
-        ...(attrs as Record<string, unknown>),
-      }),
-    )}
-  </svg>
-);
+// eslint-disable-next-line react-refresh/only-export-components -- the shared icon at this manager's size; not itself exported.
+const LucideSvgIcon: React.FC<{ node: IconNode; size?: number; strokeWidth?: number }> = ({ size = 14, ...props }) => <SharedLucideSvgIcon size={size} {...props} />;
 
 export function useMvhrDuctTerminalManager(args: {
   selection: ElementFormSelection;
@@ -230,6 +207,7 @@ export function useMvhrDuctTerminalManager(args: {
   } = args;
 
   const allElements = useMemo(() => Object.values(elementsById) as Element[], [elementsById]);
+  const { constructionBands } = useTargetRules();
 
   const selectedMvhrUnit = useMemo(() => {
     if (!(selection.type === 'element' || selection.type === 'global')) return null;
@@ -384,7 +362,7 @@ export function useMvhrDuctTerminalManager(args: {
     return (
       <div style={MVHR_MANAGER_STYLE}>
         {/* An existing building takes MVHR ductwork as the target default. */}
-        {!isExistingBuilding(geometryStore.getState()) && <div style={MVHR_MANAGER_SECTION_STYLE}>
+        {!constructionBands && <div style={MVHR_MANAGER_SECTION_STYLE}>
           <div style={MVHR_MANAGER_SECTION_HEADER_STYLE}>MVHR ductwork</div>
           {MVHR_DUCT_ROLES.map((role) => {
             const linkedDucts = ducts.filter((duct) => duct.parent_element === mvhrName && duct.duct_type === role);

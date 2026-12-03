@@ -8,6 +8,7 @@ import {
   __resetDefaultsCacheForTests,
 } from '../defaultsCache';
 import * as defaultsCacheModule from '../defaultsCache';
+import { templateAsTaken } from '../templateClasses';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -52,7 +53,9 @@ describe('defaultsCache', () => {
 
       // Should find default for Intermittent MEV
       expect(hasDefaultValue('EnergySupply', 'MechanicalVentilation', undefined, 'Intermittent MEV')).toBe(true);
-      expect(hasDefaultValue('design_outdoor_air_flow_rate', 'MechanicalVentilation', undefined, 'Intermittent MEV')).toBe(true);
+      expect(hasDefaultValue('sup_air_flw_ctrl', 'MechanicalVentilation', undefined, 'Intermittent MEV')).toBe(true);
+      // A fan's flow rate is a design fact: the template never gives it (`templateClasses.ts`).
+      expect(hasDefaultValue('design_outdoor_air_flow_rate', 'MechanicalVentilation', undefined, 'Intermittent MEV')).toBe(false);
 
       // Should NOT find default from Centralised continuous MEV when looking for Intermittent MEV
       expect(hasDefaultValue('EnergySupply', 'MechanicalVentilation', undefined, 'Intermittent MEV')).toBe(true);
@@ -145,6 +148,7 @@ describe('defaultsCache', () => {
     });
 
     it('uses opaque fabric variant when resolving defaults (wall / roof / external door)', () => {
+      // u_value is a design fact the lookup never shows; height still shows the variant pick.
       const defaults = {
         Zone: {
           z: {
@@ -152,17 +156,20 @@ describe('defaultsCache', () => {
               wall: {
                 type: 'BuildingElementOpaque',
                 pitch: 90,
+                height: 2.5,
                 u_value: 0.18,
               },
               roof: {
                 type: 'BuildingElementOpaque',
                 pitch: 45,
+                height: 1.2,
                 u_value: 0.11,
               },
               door: {
                 type: 'BuildingElementOpaque',
                 pitch: 90,
                 is_external_door: true,
+                height: 2.1,
                 u_value: 1.0,
               },
             },
@@ -170,10 +177,12 @@ describe('defaultsCache', () => {
         },
       };
       __setDefaultsObjectForTests(defaults);
-      expect(getDefaultValueForElementField('u_value', 'BuildingElementOpaque', 'wall')).toBe(0.18);
-      expect(getDefaultValueForElementField('u_value', 'BuildingElementOpaque', 'roof')).toBe(0.11);
-      expect(getDefaultValueForElementField('u_value', 'BuildingElementOpaque', 'external_door')).toBe(1.0);
-      expect(hasDefaultValue('u_value', 'BuildingElementOpaque', undefined, undefined, 'external_door')).toBe(true);
+      expect(getDefaultValueForElementField('height', 'BuildingElementOpaque', 'wall')).toBe(2.5);
+      expect(getDefaultValueForElementField('height', 'BuildingElementOpaque', 'roof')).toBe(1.2);
+      expect(getDefaultValueForElementField('height', 'BuildingElementOpaque', 'external_door')).toBe(2.1);
+      expect(hasDefaultValue('height', 'BuildingElementOpaque', undefined, undefined, 'external_door')).toBe(true);
+      expect(getDefaultValueForElementField('u_value', 'BuildingElementOpaque', 'wall')).toBeUndefined();
+      expect(hasDefaultValue('u_value', 'BuildingElementOpaque', undefined, undefined, 'external_door')).toBe(false);
     });
 
     it('keeps explicit defaults lookups isolated from sibling and ambient compatibility defaults', () => {
@@ -232,7 +241,8 @@ describe('defaultsCache', () => {
           walk(value);
         }
       };
-      walk(template);
+      // The fields the converter takes from the template (`templateClasses.ts`).
+      walk(templateAsTaken(template));
       __setDefaultsObjectForTests(template);
       // An unknown element type resolves through the `${field}:*` entry only.
       const missed = [...fields].filter((field) => getDefaultValueForElementField(field, 'NoSuchType') === undefined);

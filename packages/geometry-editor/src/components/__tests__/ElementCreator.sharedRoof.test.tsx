@@ -39,7 +39,7 @@ it('names the other planes of the roof as links, for HEM:EPC', async () => {
     </GeometryEditorServicePortsProvider>,
   );
   const note = document.querySelector('[data-shared-roof]')!;
-  expect(note.textContent).toBe('One roof with Roof (N) for HEM:EPC: the values must match. Select both');
+  expect(note.textContent).toBe('Same roof as Roof (N) · Select both');
   await userEvent.setup().click(screen.getByRole('button', { name: 'Roof (N)' }));
   expect(setSelection).toHaveBeenCalledWith({ type: 'element', id: 'n' });
 });

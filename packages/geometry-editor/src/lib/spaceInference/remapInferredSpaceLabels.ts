@@ -100,7 +100,7 @@ export function remapZoneSpaceLabelsFromInference(
     const fp = footprints[fi];
     for (const label of prevInZone) {
       if (label.zoneId !== zoneId) continue;
-      if (label.storey !== fp.storeyIndex) continue;
+      if (label.storey !== fp.wallZIndex) continue;
       const { score, strong } = matchScore(label, fp);
       if (score <= 0) continue;
       pairs.push({ fi, label, score, strong });
@@ -143,7 +143,7 @@ export function remapZoneSpaceLabelsFromInference(
     built.push({
       ...p.label,
       coordinates: coords,
-      storey: fp.storeyIndex,
+      storey: fp.wallZIndex,
       room_type,
       name,
       _nameAutoSync,
@@ -171,7 +171,7 @@ export function remapZoneSpaceLabelsFromInference(
       id,
       name: generateDefaultSpaceLabelName('', inZone, id),
       zoneId,
-      storey: fp.storeyIndex,
+      storey: fp.wallZIndex,
       room_type: '',
       coordinates: coords,
       source: 'inferred',

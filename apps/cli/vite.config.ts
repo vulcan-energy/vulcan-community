@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 
-/** Upstream MIT data the CLI embeds, with the notice its licence-manifest entry requires preserved. */
+/** Upstream MIT data the CLI embeds, with its upstream licence notice preserved. */
 const UPSTREAM_DATA_NOTICES: Record<string, { name: string; licence: string }> = {
   'data/schemas/core-input.schema.json': { name: 'Home Energy Model (HEM) input schema', licence: 'hem_engine_upstream/LICENSE.md' },
   'data/schemas/input_fhs.schema.json': { name: 'HEM Future Homes Standard wrapper input schema', licence: 'LICENSES/MIT-HEM-FHS-wrapper.txt' },
@@ -17,14 +17,15 @@ const upstreamDataKey = (path: string): string | undefined =>
   UPSTREAM_DATA_NOTICES[path] ? path : Object.keys(UPSTREAM_DATA_NOTICES).find((key) => key.endsWith('/') && path.startsWith(key));
 const REPO_ROOT = resolve(__dirname, '../..');
 
-/** The licence-manifest entry covering a repo path (exact path, else the longest matching `dir/**`). */
-function manifestLicence(path: string, entries: { path: string; license: string }[]): string | undefined {
-  const exact = entries.find((entry) => entry.path === path);
-  if (exact) return exact.license;
-  return entries
-    .filter((entry) => entry.path.endsWith('/**') && path.startsWith(entry.path.slice(0, -2)))
-    .sort((a, b) => b.path.length - a.path.length)[0]?.license;
-}
+/** Header-less first-party (AGPL) files the CLI bundles. Source files carry their own SPDX header. */
+const FIRST_PARTY_DATA = new Set([
+  'data/defaults/defaults_template.json',
+  'data/defaults/defaults_template_epc.json',
+  'crates/vulcan-model-transform/src/template_classes.json',
+  'apps/cli/package.json',
+]);
+const isFirstParty = (path: string): boolean =>
+  FIRST_PARTY_DATA.has(path) || readFileSync(join(REPO_ROOT, path), 'utf8').includes('SPDX-License-Identifier: AGPL-3.0-only');
 
 /**
  * THIRD_PARTY_NOTICES.md for what Rollup actually bundled into cli.js (npm packages and
@@ -34,7 +35,6 @@ function thirdPartyNotices(): Plugin {
   return {
     name: 'third-party-notices',
     generateBundle(_options, bundle) {
-      const { entries } = JSON.parse(readFileSync(join(REPO_ROOT, 'licence-manifest.json'), 'utf8')) as { entries: { path: string; license: string }[] };
       const packages = new Map<string, string>();
       const upstream = new Set<string>();
       for (const output of Object.values(bundle)) {
@@ -53,9 +53,8 @@ function thirdPartyNotices(): Plugin {
             continue;
           }
           // Fail closed: any other bundled repo file must be ours (AGPL) or it needs a notice here.
-          const licence = manifestLicence(relative, entries);
-          if (licence !== 'AGPL-3.0-only') {
-            throw new Error(`cli.js bundles ${relative} (${licence ?? 'not in licence-manifest.json'}); add its notice to UPSTREAM_DATA_NOTICES or keep it out of the CLI`);
+          if (!isFirstParty(relative)) {
+            throw new Error(`cli.js bundles ${relative}, which has no AGPL-3.0-only SPDX header; add its notice to UPSTREAM_DATA_NOTICES or keep it out of the CLI`);
           }
         }
       }

@@ -21,9 +21,11 @@ import type { BuildingElementAdjacentConditionedSpace, BuildingElementOpaque, El
 import { roundToTwoDecimals } from '../constants';
 import { isExternalLineWall } from './proposeExternalCorners';
 import {
+  dist2XY,
   horizontalConditionedFloorSlabPlanEdgesForPartyWallTb,
   opaqueEnvelopeVerticalExtentM,
   planOverlapAdjacentOnWall,
+  pointOnWallAtT,
   zonesCompatible,
 } from './proposeAdjacentWallJunction';
 import { lineFaceRunsAtHeight } from '../../lib/profileLineFace';
@@ -31,10 +33,6 @@ import type { FacadeOpeningTbProposal } from './proposeFacadeOpenings';
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
 
 const Z_BAND_EPS = 0.04;
-
-function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
 
 /**
  * Party-flag horizontal conditioned slab host for **E7**: pitch **0 or 180**, coplanar footprint, line or polygon with at
@@ -48,25 +46,11 @@ export function isPartyHorizontalConditionedFloorSlabHost(
   return horizontalConditionedFloorSlabPlanEdgesForPartyWallTb(el).length > 0;
 }
 
-function pointOnWallAtT(
-  Wa: { x: number; y: number },
-  Wb: { x: number; y: number },
-  t: number,
-  wallLen: number,
-): { x: number; y: number } {
-  const vx = Wb.x - Wa.x;
-  const vy = Wb.y - Wa.y;
-  if (wallLen < 1e-9) return { x: Wa.x, y: Wa.y };
-  const ux = vx / wallLen;
-  const uy = vy / wallLen;
-  return { x: Wa.x + ux * t, y: Wa.y + uy * t };
-}
-
 export function proposeE7PartyFloorToExternalWallThermalBridges(
   elements: Element[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
 ): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const walls = elements.filter((e): e is BuildingElementOpaque => isExternalLineWall(e));
   const partyFloors = elements.filter((e): e is BuildingElementAdjacentConditionedSpace =>
     isPartyHorizontalConditionedFloorSlabHost(e),

@@ -4,6 +4,7 @@
 import React, { useCallback, useMemo } from 'react';
 import { StandardInput } from './StandardInput';
 import { StandardDropdown } from './StandardDropdown';
+import { SourceNote } from './FieldSource';
 import { CompactSegmentedControl } from './WindowDetailControls';
 import { GroupAccordion, renderFieldLabelWithTooltip } from './jsonformsRenderers';
 import { ResolvedFieldLabel } from './ResolvedFieldLabel';
@@ -22,8 +23,7 @@ import {
 import { readRecord } from '../lib/jsonTypes';
 import { hemieFieldLabel, hemieValueLabel } from '../lib/hemieFabric';
 import { useKeyedState } from '../hooks/useKeyedState';
-import { useGeometryStore } from '../stores/geometryStore';
-import { isExistingBuilding } from '../lib/windowOpenings';
+import { useTargetRules } from '../hooks/useTargetRules';
 
 export interface EdgeInsulationFieldsProps {
   value: unknown;
@@ -47,7 +47,7 @@ const METHODS: { value: EdgeInsulationMethod; label: string }[] = [
  * HEMIE takes a material's conductivity from its own table, which has none for XPS. The converter
  * gives XPS the value of HEMIE's `Material.XPS` (`XPS_CONDUCTIVITY` in `hemie.rs`).
  */
-const XPS_CONDUCTIVITY = '0.036 (default)';
+const XPS_CONDUCTIVITY = '0.036';
 
 export const EdgeInsulationFields: React.FC<EdgeInsulationFieldsProps> = ({
   value,
@@ -59,7 +59,7 @@ export const EdgeInsulationFields: React.FC<EdgeInsulationFieldsProps> = ({
 }) => {
   const schemaPort = useGeometrySchemaPort();
   const schemaMode = targetSchemaMode(schemaPort);
-  const existing = useGeometryStore(isExistingBuilding);
+  const existing = useTargetRules().constructionBands;
   // The existing-building materials, from the target schema.
   const materials = useMemo(() => {
     if (!existing || schemaPort.availability !== 'available') return [];
@@ -112,10 +112,12 @@ export const EdgeInsulationFields: React.FC<EdgeInsulationFieldsProps> = ({
       label: dimLabel,
     }, schemaPort);
     const set = (patch: Partial<EdgeInsulationSegmentValues>) => apply({ ...form, [type]: { ...form[type], ...patch } });
-    const number = (key: 'edgeThermalResistance' | 'widthOrDepth' | 'thickness' | 'thermalConductivity', label: React.ReactNode, unit?: string, placeholder?: string) => (
+    // A blank that takes a value shows it bare, named once by its tag (the UI conventions §1).
+    const number = (key: 'edgeThermalResistance' | 'widthOrDepth' | 'thickness' | 'thermalConductivity', label: React.ReactNode, unit?: string, placeholder?: string, source = 'default') => (
       <div style={{ margin: ROW_MARGIN(compact) }}>
         <StandardInput
           label={label}
+          labelExtra={placeholder !== undefined && form[type][key] === '' ? <SourceNote>{source}</SourceNote> : undefined}
           type="number"
           unit={unit}
           step="any"
@@ -131,9 +133,9 @@ export const EdgeInsulationFields: React.FC<EdgeInsulationFieldsProps> = ({
     // DESNZ-defined: vertical edge insulation 0.26 m deep, 0.025 m of mineral wool (HEMIE's
     // EdgeInsulationVertical defaults). A horizontal width has no default.
     const dimension = number('widthOrDepth', <ResolvedFieldLabel presentation={dimensionPresentation} useFHSSchema={schemaMode === 'fhs'} />,
-      fieldUnitForAdornment(dimensionPresentation), existing && type === 'vertical' ? '0.26 m (default)' : undefined);
+      fieldUnitForAdornment(dimensionPresentation), existing && type === 'vertical' ? '0.26' : undefined);
     const conductivity = number('thermalConductivity', hemieFieldLabel('thermal_conductivity'), 'W/m·K',
-      form[type].material === 'XPS' ? XPS_CONDUCTIVITY : 'From the material');
+      form[type].material === 'XPS' ? XPS_CONDUCTIVITY : '—', form[type].material === 'XPS' ? 'default' : 'from the material');
     return (
       <div key={type}>
         <div style={{ margin: ROW_MARGIN(compact), fontSize: '12px', fontWeight: 500, color: 'var(--text-primary)' }}>
@@ -145,10 +147,11 @@ export const EdgeInsulationFields: React.FC<EdgeInsulationFieldsProps> = ({
           {!existing && number('thickness', hemieFieldLabel('thickness'), 'm')}
         </> : <>
           {dimension}
-          {number('thickness', hemieFieldLabel('thickness'), 'm', '0.025 m (default)')}
+          {number('thickness', hemieFieldLabel('thickness'), 'm', '0.025')}
           <div style={{ margin: ROW_MARGIN(compact) }}>
             <StandardDropdown label={hemieFieldLabel('material')} value={form[type].material} options={materials}
-              onChange={(value) => set({ material: value })} placeholder="Mineral wool (default)" variant="ghost" size="md" />
+              labelExtra={form[type].material ? undefined : <SourceNote>default</SourceNote>}
+              onChange={(value) => set({ material: value })} placeholder="Mineral wool" variant="ghost" size="md" />
           </div>
           <GroupAccordion label="More" hint="thermal conductivity" openInitially={!!form[type].thermalConductivity}>
             {conductivity}
@@ -165,11 +168,6 @@ export const EdgeInsulationFields: React.FC<EdgeInsulationFieldsProps> = ({
         {renderFieldLabelWithTooltip('Edge Insulation', elementType)}
         {evidenceLine}
       </div>
-      {existing && (
-        <p className="field-source-note" style={{ margin: ROW_MARGIN(compact) }}>
-          Leave blank for the default: vertical, 0.26 m deep, 25 mm mineral wool. Horizontal edge insulation has no default width.
-        </p>
-      )}
       {existing && (
         <div style={{ display: 'grid', gap: 6, margin: ROW_MARGIN(compact) }}>
           <div className="element-label">Edge insulation from</div>

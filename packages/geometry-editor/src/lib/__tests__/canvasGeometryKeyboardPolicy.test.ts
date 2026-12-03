@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
+// @vitest-environment jsdom
 
 import { describe, expect, it } from 'vitest';
 import {
@@ -25,6 +26,19 @@ describe('canvasGeometryKeyboardPolicy', () => {
     expect(isGeometryHistoryKeyboardCombo(key({ meta: true }, 'y'))).toBe(true);
     expect(isGeometryHistoryKeyboardCombo(key({ meta: true }, 'a'))).toBe(false);
     expect(isGeometryHistoryKeyboardCombo(key({}, 'z'))).toBe(false);
+  });
+
+  it('treats an open menu as a control, so the arrow keys in a preset chooser never nudge elements, but not a closed menu button', () => {
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    const item = document.createElement('button');
+    item.setAttribute('role', 'menuitemradio');
+    menu.appendChild(item);
+    const trigger = document.createElement('button');
+    trigger.setAttribute('aria-haspopup', 'menu');
+    expect(isCanvasKeydownTargetAFormControl(item)).toBe(true);
+    expect(isCanvasKeydownTargetAFormControl(trigger)).toBe(false);
+    expect(isCanvasKeydownTargetAFormControl(document.createElement('button'))).toBe(false);
   });
 
   it('isCanvasKeydownTargetAFormControl for real form controls and contentEditable', () => {

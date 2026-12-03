@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { StackFloor } from '../elementCanvasFloor';
 import { describe, expect, it } from 'vitest';
 import { calculateBaseHeightPatchForFloorMove } from '../zoneDerivation';
 import { buildGeometry3DPrimitives } from '../geometry3dMapper';
@@ -215,9 +216,9 @@ Window 1,Living,BuildingElementTransparent,1.2,90,1,1.2,0,3.2,,0.1,0.4,1.4,0.4,"
   });
 
   it('moves once with the floor', () => {
-    const floors: Floor[] = [
-      { id: '0', name: 'G', zIndex: 0, height: 2.4, isRoofSpace: false },
-      { id: '1', name: 'F', zIndex: 1, height: 2.4, isRoofSpace: false },
+    const floors: StackFloor[] = [
+      { id: '0', name: 'G', zIndex: 0, height: 2.4, isRoofSpace: false, wallBase: undefined },
+      { id: '1', name: 'F', zIndex: 1, height: 2.4, isRoofSpace: false, wallBase: undefined },
     ];
     const element = {
       id: 'w', type: 'BuildingElementTransparent', coordinates: [{ x: 0, y: 0, z: 0 }],

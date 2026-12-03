@@ -11,7 +11,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 thread_local! {
@@ -32,6 +32,11 @@ pub struct SchemaOmission {
     /// ("'Wall (N)' states its U-value: 0.18"); none on any other notice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The values that rule a field out, when a conditional branch of the schema forbids it
+    /// (`{"variable_flow": false}`: fixed flow takes no maximum flow rate; `{}` when the rule's
+    /// test is not a simple value); none on any other omission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +60,18 @@ fn schema_hash(schema: &Value) -> u64 {
 }
 
 pub fn finalize_model(candidate: &Value, schema: &Value) -> Result<FinalizedModel, String> {
+    finalize_model_explained(candidate, schema, &|_| false)
+}
+
+/// [`finalize_model`], where `explained` says which model paths a converter error already
+/// explains: a set of alternatives there stays one error, which that converter error stands for
+/// (`transform_geometry_csv` drops it), rather than the field errors of the form read as the
+/// value's.
+pub fn finalize_model_explained(
+    candidate: &Value,
+    schema: &Value,
+    explained: &dyn Fn(&str) -> bool,
+) -> Result<FinalizedModel, String> {
     let (model, omissions) = project_model(candidate, schema)?;
     let schema = normalized_schema_document(schema.clone());
     let key = schema_hash(&schema);
@@ -73,15 +90,31 @@ pub fn finalize_model(candidate: &Value, schema: &Value) -> Result<FinalizedMode
     let validation_model = clone_for_hem_validation(&model);
     let errors = validator
         .iter_errors(&validation_model)
-        .map(|e| {
-            let schema_path = e.schema_path().to_string();
-            ValidationError {
-                code: "E026".into(),
-                path: e.instance_path().to_string(),
-                message: e.to_string(),
-                keyword: schema_path.rsplit('/').next().map(str::to_owned),
-                schema_path: Some(schema_path),
-            }
+        .flat_map(|e| {
+            matching_alternative_errors(&e, &schema, explained)
+                .into_iter()
+                .map(|e| {
+                    let schema_path = e.schema_path().to_string();
+                    let keyword = schema_path.rsplit('/').next().map(str::to_owned);
+                    let mut path = e.instance_path().to_string();
+                    // An element's U-value-or-resistance alternatives name no field: the
+                    // error sits on the U-value, so no other `oneOf` reads as them.
+                    if keyword.as_deref() == Some("oneOf")
+                        && schema_at(&schema, &schema_path).is_some_and(u_value_or_resistance)
+                    {
+                        path.push_str(U_VALUE_OR_RESISTANCE_FIELD);
+                    }
+                    ValidationError {
+                        code: "E026".into(),
+                        path,
+                        message: e.to_string(),
+                        keyword,
+                        setting: None,
+                        alternatives: Vec::new(),
+                        schema_path: Some(schema_path),
+                    }
+                })
+                .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
     // A failed conditional reports its declared fields as unevaluated beside the real error at
@@ -99,6 +132,7 @@ pub fn finalize_model(candidate: &Value, schema: &Value) -> Result<FinalizedMode
         .filter(|e| {
             e.keyword.as_deref() != Some("unevaluatedProperties") || !real_error_at(&e.path)
         })
+        .filter(|e| !unchosen_condition(e, &schema, &validation_model, &errors))
         .cloned()
         .collect::<Vec<_>>();
     Ok(FinalizedModel {
@@ -109,6 +143,274 @@ pub fn finalize_model(candidate: &Value, schema: &Value) -> Result<FinalizedMode
             errors,
         },
     })
+}
+
+/// A conditional's required fields on a value that does not state what the condition tests: an
+/// `if` whose properties are each a `const` holds when those fields are absent, so a heat pump
+/// with no source type is asked for its heat network inputs, and a ground floor with no floor
+/// type for a basement's depth (an `if` that is `anyOf` such tests). Only where each tested field
+/// has its own missing-field error in `errors`; the conditional's fields follow once it is stated.
+fn unchosen_condition(
+    error: &ValidationError,
+    schema: &Value,
+    model: &Value,
+    errors: &[ValidationError],
+) -> bool {
+    let Some(then) = error
+        .schema_path
+        .as_deref()
+        .filter(|_| error.keyword.as_deref() == Some("required"))
+        .and_then(|path| path.strip_suffix("/then/required"))
+    else {
+        return false;
+    };
+    let (Some(condition), Some(value)) = (
+        schema_at(schema, &format!("{then}/if")),
+        model.pointer(&error.path).and_then(Value::as_object),
+    ) else {
+        return false;
+    };
+    // The `if`'s own tests and those of each alternative under it. An alternative that tests
+    // anything but its fields' properties (a `required`, a `not`) may be what holds: no claim.
+    let alternatives: Vec<&Value> = ["anyOf", "oneOf"]
+        .iter()
+        .filter_map(|keyword| condition[*keyword].as_array())
+        .flatten()
+        .collect();
+    if alternatives.iter().any(|a| {
+        a.as_object()
+            .is_none_or(|a| a.keys().any(|k| k != "properties"))
+    }) {
+        return false;
+    }
+    let condition: Vec<(&String, &Value)> = std::iter::once(condition)
+        .chain(alternatives)
+        .filter_map(|c| c["properties"].as_object())
+        .flatten()
+        .collect();
+    let asked = |field: &str| {
+        errors.iter().any(|e| {
+            e.path == error.path
+                && e.keyword.as_deref() == Some("required")
+                && e.message == format!("\"{field}\" is a required property")
+        })
+    };
+    !condition.is_empty()
+        && condition.iter().all(|(field, test)| {
+            test.get("const").is_some() && !value.contains_key(field.as_str()) && asked(field)
+        })
+}
+
+/// Where an error on a building element's U-value-or-resistance alternatives sits, under the
+/// element (`epc_mappings.rs` puts HEM:EPC's own error there too).
+pub(crate) const U_VALUE_OR_RESISTANCE_FIELD: &str = "/u_value";
+
+/// A `oneOf` whose alternatives require exactly one of the U-value and the thermal resistance
+/// (FHS states only `required`; HEM:EPC also refuses null for the field).
+pub(crate) fn u_value_or_resistance(alternatives: &Value) -> bool {
+    let mut stated: Vec<&str> = alternatives
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(
+            |branch| match branch.get("required")?.as_array()?.as_slice() {
+                [field] => field.as_str(),
+                _ => None,
+            },
+        )
+        .collect();
+    stated.sort_unstable();
+    alternatives.as_array().is_some_and(|a| a.len() == 2)
+        && stated == ["thermal_resistance_construction", "u_value"]
+}
+
+/// The schema value an error's schema path names, through the `$ref`s on that path.
+fn schema_at<'a>(root: &'a Value, schema_path: &str) -> Option<&'a Value> {
+    let mut node = root;
+    for segment in schema_path.split('/').skip(1) {
+        let segment = segment.replace("~1", "/").replace("~0", "~");
+        node = match node {
+            _ if segment == "$ref" => resolve(node, root).ok()?,
+            Value::Array(items) => items.get(crate::builder::parse_number::<usize>(&segment)?)?,
+            _ => node.get(&segment)?,
+        };
+    }
+    Some(node)
+}
+
+/// The errors that say why a value matches none of its `anyOf`/`oneOf` alternatives: those of
+/// the one alternative the value is written as. An alternative is not the value's when it fails
+/// on the value's own type (an object against `null`), on a direct field's `const` (the
+/// `type` that picks a hot water source's form), or on a missing direct field that must be a
+/// `const` (HEM:EPC's existing-building forms require `model_type: hemie`, which a new build's
+/// system never states; not where `explained` says a converter error names the fault). When
+/// exactly one alternative is left, its errors are reported; otherwise the alternatives error
+/// itself stays.
+fn matching_alternative_errors<'a, 'i>(
+    error: &'a jsonschema::ValidationError<'i>,
+    schema: &Value,
+    explained: &dyn Fn(&str) -> bool,
+) -> Vec<&'a jsonschema::ValidationError<'i>> {
+    use jsonschema::error::ValidationErrorKind as Kind;
+    let (Kind::AnyOf { context } | Kind::OneOfNotValid { context }) = error.kind() else {
+        return vec![error];
+    };
+    let path = error.instance_path().to_string();
+    // The constant-field rule's schema; none where a converter error explains the value.
+    let constants = (!explained(&path)).then_some(schema);
+    match value_forms(context, &path, constants).as_slice() {
+        [only] => only
+            .iter()
+            .flat_map(|e| matching_alternative_errors(e, schema, explained))
+            .collect(),
+        _ => vec![error],
+    }
+}
+
+type Branch = Vec<jsonschema::ValidationError<'static>>;
+
+/// A nested set of alternatives a branch fails at `path` itself (a discriminated union inside one
+/// of the outer forms).
+fn nested_set<'a>(branch: &'a Branch, path: &str) -> Option<&'a [Branch]> {
+    use jsonschema::error::ValidationErrorKind as Kind;
+    branch.iter().find_map(|e| match e.kind() {
+        Kind::AnyOf { context } | Kind::OneOfNotValid { context }
+            if e.instance_path().to_string() == path =>
+        {
+            Some(context.as_slice())
+        }
+        _ => None,
+    })
+}
+
+/// Whether `at` is a direct field of the value at `path`.
+fn direct_field(path: &str, at: &str) -> bool {
+    at.strip_prefix(path)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|field| !field.contains('/'))
+}
+
+/// Whether a branch reads the value as a map whose entries are of another type: two or more
+/// direct fields fail on type at one schema location, which only a map's entry schema gives
+/// (HEM:EPC's `Zone` as zones by name, read against an existing building's one HEMIE zone).
+/// An array's items share one schema location too: they are not fields, so not counted.
+fn map_of_other_entries(branch: &Branch, path: &str) -> bool {
+    use jsonschema::error::ValidationErrorKind as Kind;
+    let mut fields: HashMap<String, HashSet<String>> = HashMap::new();
+    for e in branch {
+        let at = e.instance_path().to_string();
+        let item = at
+            .rsplit('/')
+            .next()
+            .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()));
+        if matches!(e.kind(), Kind::Type { .. }) && direct_field(path, &at) && !item {
+            fields
+                .entry(e.schema_path().to_string())
+                .or_default()
+                .insert(at);
+        }
+    }
+    fields.values().any(|fields| fields.len() >= 2)
+}
+
+/// Whether a branch fails on the value's own type or on a direct field's `const`.
+fn wrong_type_or_constant(branch: &Branch, path: &str) -> bool {
+    use jsonschema::error::ValidationErrorKind as Kind;
+    branch.iter().any(|e| {
+        let at = e.instance_path().to_string();
+        match e.kind() {
+            Kind::Type { .. } => at == path,
+            Kind::Constant { .. } => direct_field(path, &at),
+            _ => false,
+        }
+    })
+}
+
+/// The innermost forms a branch stands for, each with the levels above it (their errors at the
+/// path count for the form too: an existing-building form's own `model_type` beside its nested
+/// volume forms). A branch with no nested set at the path is one form.
+fn leaf_forms<'a>(branch: &'a Branch, path: &str) -> Vec<Vec<&'a Branch>> {
+    match nested_set(branch, path) {
+        Some(context) => context
+            .iter()
+            .filter(|b| !wrong_type_or_constant(b, path))
+            .flat_map(|b| leaf_forms(b, path))
+            .map(|mut chain| {
+                chain.push(branch);
+                chain
+            })
+            .collect(),
+        None => vec![vec![branch]],
+    }
+}
+
+/// The alternatives of one set the value at `path` can be written as. A form is not the value's
+/// when it fails on the value's own type, on a direct field's `const`, or holds a nested set none
+/// of whose forms is the value's. With `constants`, also when each of its innermost forms
+/// requires a direct `const` field the value lacks that another remaining innermost form (of
+/// any set here) does not require: HEM:EPC's existing-building forms and their `model_type`;
+/// and when it reads the value as a map whose entries are of another type.
+fn value_forms<'a>(
+    context: &'a [Branch],
+    path: &str,
+    constants: Option<&Value>,
+) -> Vec<&'a Branch> {
+    use jsonschema::error::ValidationErrorKind as Kind;
+    let forms: Vec<&Branch> = context
+        .iter()
+        .filter(|branch| !wrong_type_or_constant(branch, path))
+        .filter(|branch| !leaf_forms(branch, path).is_empty())
+        .collect();
+    let Some(schema) = constants else {
+        return forms;
+    };
+    let forms: Vec<&Branch> = forms
+        .into_iter()
+        .filter(|branch| !map_of_other_entries(branch, path))
+        .collect();
+    let leaves: Vec<Vec<&Branch>> = forms.iter().flat_map(|b| leaf_forms(b, path)).collect();
+    let missing = |chain: &Vec<&Branch>| -> Vec<String> {
+        chain
+            .iter()
+            .flat_map(|branch| branch.iter())
+            .filter(|e| e.instance_path().to_string() == path)
+            .filter_map(|e| match e.kind() {
+                Kind::Required { property } => property.as_str().map(str::to_string),
+                _ => None,
+            })
+            .collect()
+    };
+    // A missing field every remaining form asks for tells none of them apart.
+    let mut every_form_asks = leaves.first().map(missing).unwrap_or_default();
+    for leaf in leaves.iter().skip(1) {
+        let asked = missing(leaf);
+        every_form_asks.retain(|field| asked.contains(field));
+    }
+    let lacks_constant = |chain: &Vec<&Branch>| {
+        chain.iter().flat_map(|branch| branch.iter()).any(|e| {
+            let Kind::Required { property } = e.kind() else {
+                return false;
+            };
+            let schema_path = e.schema_path().to_string();
+            e.instance_path().to_string() == path
+                && property.as_str().is_some_and(|field| {
+                    !every_form_asks.iter().any(|asked| asked == field)
+                        && schema_path
+                            .strip_suffix("/required")
+                            .and_then(|object| schema_at(schema, object))
+                            .and_then(|object| object["properties"].get(field))
+                            .is_some_and(|field| field.get("const").is_some())
+                })
+        })
+    };
+    forms
+        .into_iter()
+        .filter(|branch| {
+            leaf_forms(branch, path)
+                .into_iter()
+                .any(|chain| !lacks_constant(&chain))
+        })
+        .collect()
 }
 
 /// The source is never mutated. `General.built_form` is product/SAP metadata;
@@ -357,6 +659,39 @@ fn applicable<'a>(
     Ok(())
 }
 
+/// When `node` is the `then` or `else` of a conditional among `nodes`, the values its `if` states:
+/// each tested field's `const` (`else` of a one-field true-or-false test takes the other value),
+/// or `None` inside when the test is not that simple. `None` when `node` is no such branch.
+fn branch_condition(node: &Value, nodes: &[&Value]) -> Option<Option<Value>> {
+    nodes.iter().find_map(|parent| {
+        let then = parent.get("then").is_some_and(|b| std::ptr::eq(b, node));
+        let otherwise = parent.get("else").is_some_and(|b| std::ptr::eq(b, node));
+        if !then && !otherwise {
+            return None;
+        }
+        let tested = parent
+            .get("if")
+            .and_then(|c| c.get("properties"))
+            .and_then(Value::as_object)
+            .and_then(|properties| {
+                properties
+                    .iter()
+                    .map(|(k, v)| v.get("const").map(|c| (k.clone(), c.clone())))
+                    .collect::<Option<serde_json::Map<_, _>>>()
+            })
+            .filter(|tested| !tested.is_empty());
+        Some(tested.and_then(|mut tested| {
+            if then {
+                return Some(Value::Object(tested));
+            }
+            let (key, value) = tested.iter_mut().next()?;
+            let negated = !value.as_bool()?;
+            let key = key.clone();
+            (tested.len() == 1).then(|| json!({ key: negated }))
+        }))
+    })
+}
+
 fn key_matches(pattern: &str, key: &str) -> Result<bool, String> {
     let schema = json!({"type":"string", "pattern":pattern});
     jsonschema::validator_for(&schema)
@@ -387,6 +722,10 @@ fn project(
     if let Some(object) = value.as_object_mut() {
         let keys = object.keys().cloned().collect::<Vec<_>>();
         let mut removed = BTreeSet::new();
+        let rules = nodes
+            .iter()
+            .map(|node| branch_condition(node, &nodes))
+            .collect::<Vec<_>>();
         for key in keys {
             if path == "/General" && key == "built_form" {
                 continue;
@@ -394,15 +733,29 @@ fn project(
             let mut children = Vec::new();
             let mut declared = false;
             let mut local_forbidden = false;
+            let mut condition = None;
             let mut unevaluated_closed = false;
-            for node in &nodes {
+            for (node, rule) in nodes.iter().zip(&rules) {
                 unevaluated_closed |=
                     node.get("unevaluatedProperties") == Some(&Value::Bool(false));
                 let mut locally_declared = false;
                 if let Some(property) = node.get("properties").and_then(|p| p.get(&key)) {
                     locally_declared = true;
-                    // A branch that sets a key to `false` forbids it for this instance.
+                    // A branch that sets a key to `false` forbids it for this instance. A
+                    // conditional's branch that allows it only as null (HEMIE's flow rates)
+                    // forbids a stated value; the editor hides the field the same way
+                    // (systemSchemaFlatten.ts). A chosen `oneOf` alternative does not: it is
+                    // picked by the fields present, not a rule on them.
                     local_forbidden |= property == &Value::Bool(false);
+                    if let Some(rule) = rule {
+                        if property == &json!({"type":"null"})
+                            && object.get(&key).is_some_and(|v| !v.is_null())
+                        {
+                            local_forbidden = true;
+                            condition = condition
+                                .or_else(|| Some(rule.clone().unwrap_or_else(|| json!({}))));
+                        }
+                    }
                     children.push(property);
                 }
                 if let Some(patterns) = node.get("patternProperties").and_then(Value::as_object) {
@@ -429,7 +782,7 @@ fn project(
             // Ambiguous unions are validation errors, not permission to erase fields.
             if local_forbidden || (unevaluated_closed && !declared && !ambiguous) {
                 removed.insert(key.clone());
-                omissions.push(SchemaOmission { label: None, code:"TARGET_FIELD_OMITTED".into(), path:pointer(path, &key), message:"Field is not allowed by the selected target schema in this context; the authored source is preserved.".into() });
+                omissions.push(SchemaOmission { condition, label: None, code:"TARGET_FIELD_OMITTED".into(), path:pointer(path, &key), message:"Field is not allowed by the selected target schema in this context; the authored source is preserved.".into() });
             } else if !children.is_empty() {
                 project(
                     object.get_mut(&key).unwrap(),
@@ -495,6 +848,291 @@ mod tests {
     }
 
     #[test]
+    fn a_nullable_form_missing_its_constant_still_names_its_fields() {
+        // An optional system (a back boiler's room heater): its form or null. Null is ruled out
+        // by the value's type, so the one form left reports its own missing fields.
+        let schema = json!({"properties":{"heater":{"anyOf":[
+            {"type":"object","properties":{"type":{"const":"Room"},"supply":{"type":"string"}},"required":["type","supply"]},
+            {"type":"null"}]}}});
+        let mut errors: Vec<_> = finalize_model(&json!({"heater":{}}), &schema)
+            .unwrap()
+            .validation
+            .errors
+            .into_iter()
+            .map(|e| e.message)
+            .collect();
+        errors.sort();
+        assert_eq!(
+            errors,
+            [
+                "\"supply\" is a required property",
+                "\"type\" is a required property"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_constant_form_with_a_nested_set_is_still_not_the_values_form() {
+        // HEM:EPC's cylinder: the new-build form, or the existing-building form that needs
+        // `model_type: hemie` and states its size one of several ways (a nested set).
+        let schema = json!({"properties":{"tank":{"anyOf":[
+            {"type":"object","properties":{"volume":{"type":"number"}},"required":["volume"]},
+            {"type":"object","properties":{"model_type":{"const":"hemie"},"volume":{"type":"number"},"category":{"type":"string"}},
+             "required":["model_type"],"oneOf":[{"required":["volume"]},{"required":["category"]}]}]}}});
+        let errors: Vec<_> = finalize_model(&json!({"tank":{}}), &schema)
+            .unwrap()
+            .validation
+            .errors
+            .into_iter()
+            .map(|e| e.message)
+            .collect();
+        assert_eq!(errors, ["\"volume\" is a required property"]);
+    }
+
+    #[test]
+    fn a_condition_on_an_unstated_field_asks_for_nothing_yet() {
+        // The shape of HEM:EPC's heat pump: a heat network source needs its network inputs.
+        let schema = json!({"properties":{"hp":{"type":"object","required":["source_type"],
+            "properties":{"source_type":{"type":"string"},"network":{"type":"string"}},
+            "allOf":[{"if":{"properties":{"source_type":{"const":"HeatNetwork"}}},"then":{"required":["network"]}}]}}});
+        let errors = |model: Value| -> Vec<String> {
+            finalize_model(&model, &schema)
+                .unwrap()
+                .validation
+                .errors
+                .into_iter()
+                .map(|e| e.message)
+                .collect()
+        };
+        assert_eq!(
+            errors(json!({"hp":{}})),
+            ["\"source_type\" is a required property"]
+        );
+        assert_eq!(
+            errors(json!({"hp":{"source_type":"HeatNetwork"}})),
+            ["\"network\" is a required property"]
+        );
+    }
+
+    #[test]
+    fn a_form_that_needs_a_constant_field_the_value_lacks_is_not_its_form() {
+        // The shape of HEM:EPC's heat sources: the new-build form, and the existing-building form
+        // that also requires `model_type: hemie`. A value without `model_type` is the new-build form.
+        let schema = json!({"properties":{"HeatSourceWet":{"additionalProperties":{"anyOf":[
+            {"type":"object","properties":{"type":{"const":"HeatPump"},"source_type":{"type":"string"}},"required":["type","source_type"]},
+            {"type":"object","properties":{"type":{"const":"HeatPump"},"model_type":{"const":"hemie"},"age":{"type":"string"}},"required":["type","model_type","age"]}]}}}});
+        let errors = |model: Value| -> Vec<(String, String)> {
+            finalize_model(&model, &schema)
+                .unwrap()
+                .validation
+                .errors
+                .into_iter()
+                .map(|e| (e.path, e.message))
+                .collect()
+        };
+        assert_eq!(
+            errors(json!({"HeatSourceWet":{"hp":{"type":"HeatPump"}}})),
+            [(
+                "/HeatSourceWet/hp".to_owned(),
+                "\"source_type\" is a required property".to_owned()
+            )]
+        );
+        // A missing field that is not a constant does not tell the forms apart: the whole set stays.
+        let both = errors(json!({"HeatSourceWet":{"hp":{"type":"HeatPump","model_type":"hemie"}}}));
+        assert_eq!(both.len(), 1, "{both:?}");
+        assert!(both[0].1.contains("anyOf"), "{both:?}");
+    }
+
+    #[test]
+    fn a_value_matching_no_alternative_reports_the_errors_of_the_one_it_is_written_as() {
+        // The shape of a hot water source: its forms, each picked by its `type`, or null.
+        let form = |kind: &str| json!({"type":"object","properties":{"type":{"const":kind},"HeatSourceWet":{"type":"string"}},"required":["type","HeatSourceWet"]});
+        let schema = |forms: Value| json!({"properties":{"HotWaterSource":{"additionalProperties":{"anyOf":[forms,{"type":"null"}]}}}});
+        let errors = |schema: &Value, model: Value| -> Vec<(String, String)> {
+            finalize_model(&model, schema)
+                .unwrap()
+                .validation
+                .errors
+                .into_iter()
+                .map(|e| (e.path, e.message))
+                .collect()
+        };
+        let combi = json!({"HotWaterSource":{"Hot water":{"type":"CombiBoiler"}}});
+        let one_set = schema(json!({"oneOf":[form("CombiBoiler"), form("StorageTank")]}));
+        assert_eq!(
+            errors(&one_set, combi.clone()),
+            [(
+                "/HotWaterSource/Hot water".to_owned(),
+                "\"HeatSourceWet\" is a required property".to_owned()
+            )]
+        );
+        // A type no form takes, or two forms the value could be, keep the alternatives error.
+        let unknown = errors(
+            &one_set,
+            json!({"HotWaterSource":{"Hot water":{"type":"Kettle"}}}),
+        );
+        assert!(
+            unknown.len() == 1 && unknown[0].1.contains("not valid under any"),
+            "{unknown:?}"
+        );
+        let two_sets = schema(
+            json!({"anyOf":[{"oneOf":[form("CombiBoiler")]},{"oneOf":[form("CombiBoiler")]}]}),
+        );
+        let ambiguous = errors(&two_sets, combi);
+        assert!(
+            ambiguous.len() == 1 && ambiguous[0].1.contains("not valid under any"),
+            "{ambiguous:?}"
+        );
+    }
+
+    #[test]
+    fn the_u_value_or_resistance_alternatives_sit_on_the_u_value_and_no_other_one_of_does() {
+        // FHS: a building element states exactly one of the two (inline). The core schema: an
+        // element is one of its forms, each picked by its `type` (through a `$ref`).
+        let fhs = json!({"properties":{"Zone":{"additionalProperties":{"properties":{"BuildingElement":{"additionalProperties":{
+            "properties":{"type":{},"u_value":{},"thermal_resistance_construction":{}},
+            "oneOf":[{"required":["thermal_resistance_construction"]},{"required":["u_value"]}]}}}}}}});
+        let core = json!({"$defs":{"Element":{"oneOf":[
+                {"properties":{"type":{"const":"BuildingElementOpaque"}},"required":["type"]},
+                {"properties":{"type":{"const":"BuildingElementGround"}},"required":["type"]}]}},
+            "properties":{"Zone":{"additionalProperties":{"properties":{"BuildingElement":{"additionalProperties":{"$ref":"#/$defs/Element"}}}}}}});
+        let errors = |schema: &Value, element: Value| -> Vec<(String, Option<String>)> {
+            finalize_model(
+                &json!({"Zone":{"Z":{"BuildingElement":{"Wall":element}}}}),
+                schema,
+            )
+            .unwrap()
+            .validation
+            .errors
+            .into_iter()
+            .map(|e| (e.path, e.keyword))
+            .collect()
+        };
+        let on_u_value = vec![(
+            "/Zone/Z/BuildingElement/Wall/u_value".to_owned(),
+            Some("oneOf".to_owned()),
+        )];
+        // Neither stated, or both.
+        assert_eq!(
+            errors(&fhs, json!({"type":"BuildingElementOpaque"})),
+            on_u_value
+        );
+        assert_eq!(
+            errors(
+                &fhs,
+                json!({"type":"BuildingElementOpaque","u_value":1,"thermal_resistance_construction":1})
+            ),
+            on_u_value
+        );
+        // A form the core schema does not take stays on the element.
+        assert_eq!(
+            errors(&core, json!({"type":"Kettle"})),
+            [(
+                "/Zone/Z/BuildingElement/Wall".to_owned(),
+                Some("oneOf".to_owned())
+            )]
+        );
+        // The HEM:EPC schema's element forms: each picked by its `type` through a `$ref`, with
+        // alternatives that also refuse null.
+        let epc: Value = serde_json::from_str(include_str!(
+            "../../../data/schemas/hem_epc_orchestrator_input.schema.json"
+        ))
+        .unwrap();
+        let epc = json!({"$defs": epc["$defs"], "properties":{"Zone":{"additionalProperties":{
+            "properties":{"BuildingElement": epc["$defs"]["Zone"]["properties"]["BuildingElement"]}}}}});
+        let wall = json!({"type":"BuildingElementOpaque","pitch":90,"orientation360":0,"area":10,
+            "height":2.5,"width":4,"base_height":0,"solar_absorption_coeff":0.6,
+            "areal_heat_capacity":"Medium","mass_distribution_class":"I"});
+        let one_of: Vec<_> = errors(&epc, wall)
+            .into_iter()
+            .filter(|(_, keyword)| keyword.as_deref() == Some("oneOf"))
+            .collect();
+        assert!(one_of.contains(&on_u_value[0]), "{one_of:#?}");
+    }
+
+    /// The HEM:EPC schema's forms, each picked by a `type` (and a ground floor's by its
+    /// `floor_type`) through a `$ref`: an error names what the value's own form lacks.
+    #[test]
+    fn an_error_under_hem_epc_forms_is_the_value_s_own_form_s() {
+        let epc: Value = serde_json::from_str(include_str!(
+            "../../../data/schemas/hem_epc_orchestrator_input.schema.json"
+        ))
+        .unwrap();
+        let errors = |schema: &Value, model: Value| -> Vec<(String, Option<String>, String)> {
+            finalize_model(&model, schema)
+                .unwrap()
+                .validation
+                .errors
+                .into_iter()
+                .map(|e| (e.path, e.keyword, e.message))
+                .collect()
+        };
+        let element = "/Zone/Z/BuildingElement/E";
+        let elements = json!({"$defs": epc["$defs"], "properties":{"Zone":{"additionalProperties":{
+            "properties":{"BuildingElement": epc["$defs"]["Zone"]["properties"]["BuildingElement"]}}}}});
+        let in_zone = |e: Value| json!({"Zone":{"Z":{"BuildingElement":{"E": e}}}});
+        let alternatives_on_element = |errors: &[(String, Option<String>, String)]| {
+            errors.iter().any(|(path, keyword, _)| {
+                path == element && matches!(keyword.as_deref(), Some("oneOf" | "anyOf"))
+            })
+        };
+        // A wall: no error on its forms.
+        let wall = errors(
+            &elements,
+            in_zone(json!({"type":"BuildingElementOpaque","pitch":90,
+            "orientation360":0,"area":10,"height":2.5,"width":4,"base_height":0,
+            "solar_absorption_coeff":0.6,"areal_heat_capacity":"Medium","mass_distribution_class":"I"})),
+        );
+        assert!(!alternatives_on_element(&wall), "{wall:#?}");
+        // A ground floor of a form HEM:EPC takes, without its perimeter: that field's error.
+        let floor = errors(
+            &elements,
+            in_zone(json!({"type":"BuildingElementGround",
+            "floor_type":"Slab_no_edge_insulation","area":50,"total_area":50,"u_value":0.2,
+            "thermal_resistance_floor_construction":2,"psi_wall_floor_junc":0.1,
+            "thickness_walls":0.3,"areal_heat_capacity":"Medium","mass_distribution_class":"I",
+            "pitch":180})),
+        );
+        assert!(!alternatives_on_element(&floor), "{floor:#?}");
+        assert!(
+            floor.iter().any(|(path, keyword, message)| path == element
+                && keyword.as_deref() == Some("required")
+                && message.contains("\"perimeter\"")),
+            "{floor:#?}"
+        );
+        // A floor type HEM:EPC does not take: the forms error stays, on the element.
+        let kettle = errors(
+            &elements,
+            in_zone(json!({"type":"BuildingElementGround","floor_type":"Kettle"})),
+        );
+        assert!(alternatives_on_element(&kettle), "{kettle:#?}");
+        // A HEMIE heat source of a type only the EPC forms take: the EPC form's own fields, never
+        // its `model_type` as a field to remove (the projection drops what a form does not declare).
+        let sources = json!({"$defs": epc["$defs"], "properties":{
+            "HotWaterSource": epc["properties"]["HotWaterSource"],
+            "HeatSourceWet": epc["properties"]["HeatSourceWet"]}});
+        let hemie = errors(
+            &sources,
+            json!({
+            "HotWaterSource":{"hw":{"type":"HIU","model_type":"hemie"}},
+            "HeatSourceWet":{"boiler":{"type":"Boiler","model_type":"hemie"}}}),
+        );
+        for section in ["/HotWaterSource/hw", "/HeatSourceWet/boiler"] {
+            let own: Vec<_> = hemie
+                .iter()
+                .filter(|(path, ..)| path.starts_with(section))
+                .collect();
+            assert!(
+                !own.is_empty()
+                    && own.iter().all(|(_, keyword, message)| keyword.as_deref()
+                        == Some("required")
+                        && !message.contains("model_type")),
+                "{hemie:#?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_property_a_matching_branch_sets_to_false_is_omitted() {
         let schema = json!({"properties":{"shape":{},"diameter":{"type":"number"},"perimeter":{"type":"number"}},"allOf":[
             {"if":{"properties":{"shape":{"const":"circular"}}},"then":{"properties":{"perimeter":false}}},
@@ -508,6 +1146,50 @@ mod tests {
         assert_eq!(output.omissions[0].path, "/diameter");
         let circular = json!({"shape":"circular","diameter":200});
         assert_eq!(finalize_model(&circular, &schema).unwrap().model, circular);
+    }
+
+    #[test]
+    fn a_value_a_matching_branch_allows_only_as_null_is_omitted() {
+        // HEMIE's heating circuit: fixed flow takes no minimum or maximum flow rate.
+        let schema = json!({"properties":{"variable_flow":{"type":"boolean"},"max_flow_rate":{"type":"number"},"design_flow_rate":{"type":"number"}},
+            "allOf":[{"if":{"properties":{"variable_flow":{"const":true}},"required":["variable_flow"]},
+                "then":{"properties":{"design_flow_rate":{"type":"null"}}},
+                "else":{"properties":{"max_flow_rate":{"type":"null"}}}}]});
+        let fixed = json!({"variable_flow":false,"design_flow_rate":3.6,"max_flow_rate":21.0});
+        let output = finalize_model(&fixed, &schema).unwrap();
+        assert_eq!(
+            output.model,
+            json!({"variable_flow":false,"design_flow_rate":3.6})
+        );
+        assert_eq!(output.omissions[0].path, "/max_flow_rate");
+        // The omission names the rule's condition, so the notice can say why.
+        assert_eq!(
+            output.omissions[0].condition,
+            Some(json!({"variable_flow": false}))
+        );
+        // A rule whose test is not a simple value still says a rule left the field out.
+        let unsimple = json!({"properties":{"emitters":{},"thermal_mass":{}},
+            "allOf":[{"if":{"required":["emitters"]},"then":{"properties":{"thermal_mass":{"type":"null"}}}}]});
+        let output = finalize_model(&json!({"emitters":[],"thermal_mass":1.0}), &unsimple).unwrap();
+        assert_eq!(output.omissions[0].condition, Some(json!({})));
+        // A stated null is what the branch allows: nothing to omit.
+        let null = json!({"variable_flow":false,"design_flow_rate":3.6,"max_flow_rate":null});
+        let output = finalize_model(&null, &schema).unwrap();
+        assert_eq!(output.model, null);
+        assert!(output.omissions.is_empty());
+    }
+
+    #[test]
+    fn a_chosen_alternative_that_allows_a_field_only_as_null_does_not_omit_it() {
+        // HEM:EPC's extract fan: an alternative picked by its required fields is not a rule
+        // on the instance, and a stated value it allows only as null stays a validation error.
+        let schema = json!({"properties":{"position_exhaust":{},"orientation360":{},"pitch":{}},
+            "oneOf":[{"properties":{"position_exhaust":{"type":"null"}},"required":["orientation360","pitch"]},
+                {"properties":{"orientation360":{"type":"null"}},"required":["position_exhaust"]}]});
+        let fan = json!({"position_exhaust":"top","orientation360":90});
+        let output = finalize_model(&fan, &schema).unwrap();
+        assert_eq!(output.model, fan);
+        assert!(output.omissions.is_empty());
     }
 
     #[test]

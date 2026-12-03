@@ -5,10 +5,16 @@ import { act } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Element } from "../../geometry/types";
 import { createGeometryStore } from "../../stores/geometryStore";
-import { BUILT_IN_FABRIC_PRESETS, fabricPresetForTarget, ownFabricClear, ownFabricKeys, parseFabricPreset, presetValueFor } from "../fabricPreset";
+import { builtInFabricPresets, fabricPresetForTarget, followedElement, followedElementsById, hasFabricPresetRules, openedFabricPreset, ownFabricClear, ownFabricKeys, parseFabricPreset, presetValueFor, setFabricPresetRules } from "../fabricPreset";
+import { fakeFabricPresetRules, registerFakeFabricPresets, statedFabricPreset } from "./fakeFabricPresets";
 import { syncGroundExposedPerimetersFromWalls } from "../groundSuspendedFabricSync";
+import { setAssemblyFabricCalculator } from "../assemblyFabric";
+import { fakeAssemblyFabric, registerFakeAssemblyFabric } from "./fakeAssemblyFabric";
 
-const [partL, caseStudy] = BUILT_IN_FABRIC_PRESETS;
+registerFakeFabricPresets();
+registerFakeAssemblyFabric();
+
+const partL = () => builtInFabricPresets()[0];
 
 const ground = {
   id: "g", name: "Ground floor", zoneId: "z", floorId: "0", type: "BuildingElementGround",
@@ -19,57 +25,84 @@ const ground = {
 const element = (type: string, extra: Record<string, unknown>, more: Record<string, unknown> = {}) =>
   ({ id: "e", name: "E", type, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }], extra_json: extra, ...more }) as unknown as Element;
 
+describe("followedElement", () => {
+  it("gives the element the values its preset gives it, where its own would be, as the converter's follow does", () => {
+    const preset = {
+      name: "Plot 7", family: "fhs" as const, version: 3 as const, values: {},
+      presets: [{ id: "w", row: "window" as const, name: "Plot 7 window", values: { u_value: 1.4, free_area_height: 1, frame_area_fraction: 0.2, window_sections: [{ window_type: "top_hung" }] } }],
+    };
+    const window = element("BuildingElementTransparent", { preset_id: "w", g_value: 0.6 }, { width: 1.234, height: 1.5, frame_area_fraction: 0.25 });
+    const followed = followedElement(window, preset) as unknown as Record<string, unknown>;
+    // Its own frame stays; the free area height goes in its column, with its open area (openAreaOf).
+    expect(followed).toMatchObject({ frame_area_fraction: 0.25, free_area_height: 1, max_window_open_area: 1.23 });
+    expect(followed.extra_json).toEqual({ preset_id: "w", g_value: 0.6, u_value: 1.4, window_sections: [{ window_type: "top_hung" }] });
+    // Its own open area stays its own.
+    expect((followedElement({ ...window, max_window_open_area: 0.5 } as Element, preset) as unknown as Record<string, unknown>).max_window_open_area).toBe(0.5);
+    // An element that takes nothing is the same object; with no preset, so is every element.
+    const wall = element("BuildingElementOpaque", { u_value: 0.3 }, { pitch: 90 });
+    expect(followedElement(wall, preset)).toBe(wall);
+    const all = { e: window };
+    expect(followedElementsById(all, null)).toBe(all);
+    expect(followedElementsById(all, preset).e).toEqual(followed);
+  });
+});
+
 describe("presetValueFor", () => {
-  it("gives each preset value the element does not state, as the converter does", () => {
-    expect(presetValueFor(element("BuildingElementOpaque", {}, { pitch: 90 }), partL!)).toEqual({ u_value: 0.26 });
-    expect(presetValueFor(element("BuildingElementOpaque", {}, { pitch: 40 }), partL!)).toEqual({ u_value: 0.16 });
-    expect(presetValueFor(element("BuildingElementOpaque", {}, { pitch: 90, is_external_door: true }), partL!)).toEqual({ u_value: 1.6 });
-    // A resistance or a build-up states the wall's fabric.
-    expect(presetValueFor(element("BuildingElementOpaque", { thermal_resistance_construction: 2 }, { pitch: 90 }), partL!)).toEqual({});
-    expect(presetValueFor(element("BuildingElementOpaque", { vulcan_assembly_v1: {} }, { pitch: 90 }), partL!)).toEqual({});
-    // A window stating its g-value takes the U-value only.
-    expect(presetValueFor(element("BuildingElementTransparent", { g_value: 0.7 }), partL!)).toEqual({ u_value: 1.6 });
-    // A ground U-value is never a preset value: the floor takes the resistance.
-    expect(presetValueFor(element("BuildingElementGround", { u_value: 0.2, _ground_u_value_manual: true }), partL!)).toEqual({ thermal_resistance_floor_construction: 4.5 });
-    expect(presetValueFor(element("BuildingElementOpaque", {}, { pitch: 90 }), caseStudy!)).toEqual({});
+  it("is the converter's answer; a host without its rules says it cannot read them", () => {
+    expect(presetValueFor(element("BuildingElementOpaque", {}, { pitch: 90 }), partL()!)).toEqual({ u_value: 0.26 });
     expect(presetValueFor(element("BuildingElementOpaque", {}, { pitch: 90 }), null)).toEqual({});
+    // A preset that is not valid gives nothing: the converter refuses the model (E068).
+    expect(presetValueFor(element("BuildingElementOpaque", {}, { pitch: 90 }), { name: "Bad", family: "fhs", values: { wall: { u_value: 99 } } } as never)).toEqual({});
+    const preset = partL()!;
+    setFabricPresetRules(null);
+    try {
+      expect(hasFabricPresetRules()).toBe(false);
+      expect(() => builtInFabricPresets()).toThrow("This host cannot read fabric presets.");
+      expect(() => parseFabricPreset(JSON.stringify(preset))).toThrow("This host cannot check fabric presets.");
+      // With no preset nothing is asked; with one, the values cannot be told.
+      expect(presetValueFor(element("BuildingElementOpaque", {}, { pitch: 90 }), null)).toEqual({});
+      expect(() => presetValueFor(element("BuildingElementOpaque", {}, { pitch: 90 }), preset)).toThrow("This host cannot read fabric presets.");
+    } finally {
+      setFabricPresetRules(fakeFabricPresetRules);
+    }
+    expect(hasFabricPresetRules()).toBe(true);
   });
 
   it("counts a calculated ground U-value as the editor's, and a stated one as the user's", () => {
-    expect(ownFabricKeys(element("BuildingElementGround", { u_value: 0.17 }), "ground_floor")).toEqual([]);
-    expect(ownFabricKeys(element("BuildingElementGround", { u_value: 0.17, _ground_u_value_manual: true }), "ground_floor")).toEqual(["u_value"]);
+    expect(ownFabricKeys(element("BuildingElementGround", { u_value: 0.17 }))).toEqual([]);
+    expect(ownFabricKeys(element("BuildingElementGround", { u_value: 0.17, _ground_u_value_manual: true }))).toEqual(["u_value"]);
   });
 
   it("reads a CSV-column value as the element's own, as the converter does", () => {
     const columnU = element("BuildingElementOpaque", {}, { pitch: 90, u_value: 0.35 });
-    expect(presetValueFor(columnU, partL!)).toEqual({});
-    expect(ownFabricKeys(columnU, "wall")).toEqual(["u_value"]);
-    expect(ownFabricClear(columnU, "wall", {})).toEqual({ u_value: undefined, extra_json: {} });
+    expect(presetValueFor(columnU, partL()!)).toEqual({});
+    expect(ownFabricKeys(columnU)).toEqual(["u_value"]);
+    expect(ownFabricClear(columnU, {})).toEqual({ u_value: undefined, extra_json: {} });
   });
 
   it("clears an existing wall's edited layers with its own values", () => {
     const wall = element("BuildingElementOpaque", { u_value: 0.3, wall_layers: [{ material: "PIR", thickness_mm: 100 }] }, { pitch: 90 });
-    expect(ownFabricClear(wall, "wall", {})).toEqual({ extra_json: {} });
+    expect(ownFabricClear(wall, {})).toEqual({ extra_json: {} });
   });
 
   it("clears layers a typed U-value set aside, so the preset applies rather than bringing them back", () => {
     const wall = element("BuildingElementOpaque", { u_value: 0.2, _vulcan_assembly_v1_overridden: { schemaVersion: 1 } }, { pitch: 90 });
-    expect(ownFabricClear(wall, "wall", {})).toEqual({ extra_json: {} });
+    expect(ownFabricClear(wall, {})).toEqual({ extra_json: {} });
   });
 
   it("clears a build-up with the values it set, and keeps a value the user changed since", () => {
     const wall = element("BuildingElementOpaque", { vulcan_assembly_v1: {}, u_value: 0.2, areal_heat_capacity: "Medium", mass_distribution_class: "I: Mass concentrated on internal side", colour: "Light" }, { pitch: 90 });
     const buildUp = { u_value: 0.2, areal_heat_capacity: "Medium", mass_distribution_class: "E: Mass concentrated on external side" };
-    expect(ownFabricClear(wall, "wall", buildUp)).toEqual({ extra_json: { mass_distribution_class: "I: Mass concentrated on internal side", colour: "Light" } });
+    expect(ownFabricClear(wall, buildUp)).toEqual({ extra_json: { mass_distribution_class: "I: Mass concentrated on internal side", colour: "Light" } });
   });
 
   it("is for the target's family only, and for no existing building", () => {
-    const fhs = { requiredMetadataRows: [], constructionBands: false };
-    const epcNew = { requiredMetadataRows: ["IsExistingBuilding"], constructionBands: false };
-    const epcExisting = { requiredMetadataRows: ["IsExistingBuilding"], constructionBands: true };
-    expect(fabricPresetForTarget(partL!, fhs)).toBe(partL);
-    expect(fabricPresetForTarget(partL!, epcNew)).toBeNull();
-    expect(fabricPresetForTarget({ ...partL!, family: "epc" }, epcExisting)).toBeNull();
+    const fhs = { modelProfile: "fhs", constructionBands: false } as const;
+    const epcNew = { modelProfile: "epc", constructionBands: false } as const;
+    const epcExisting = { modelProfile: "epc", constructionBands: true } as const;
+    expect(fabricPresetForTarget(partL()!, fhs)).toBe(partL());
+    expect(fabricPresetForTarget(partL()!, epcNew)).toBeNull();
+    expect(fabricPresetForTarget({ ...partL()!, family: "epc" }, epcExisting)).toBeNull();
   });
 });
 
@@ -77,11 +110,39 @@ describe("an element's field source", () => {
   it("is the preset's value where the element states none, else the defaults file's", () => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     const wall = element("BuildingElementOpaque", {}, { pitch: 90 });
+    // A U-value is a design fact: the defaults file gives none.
     store.setState({ defaultsJson: { Zone: { z: { BuildingElement: { "wall 0": { type: "BuildingElementOpaque", pitch: 90, u_value: 0.18 } } } } } as never });
-    expect(store.getState().fieldSourceOf()!(wall, "u_value")).toBe(0.18);
-    act(() => store.getState().setFabricPreset(partL!));
+    expect(store.getState().fieldSourceOf()!(wall, "u_value")).toBeUndefined();
+    act(() => store.getState().setFabricPreset(partL()!));
     expect(store.getState().fieldSourceOf()!(wall, "u_value")).toBe(0.26);
-    expect(store.getState().fieldSourceOf()!(element("BuildingElementOpaque", { thermal_resistance_construction: 2 }, { pitch: 90 }), "u_value")).toBe(0.18);
+    expect(store.getState().fieldSourceOf()!(element("BuildingElementOpaque", { thermal_resistance_construction: 2 }, { pitch: 90 }), "u_value")).toBeUndefined();
+    // A model's own first preset states values: its value is the source.
+    act(() => store.getState().setFabricPreset(statedFabricPreset()));
+    expect(store.getState().fieldSourceOf()!(wall, "u_value")).toBe(0.18);
+  });
+
+  it("cannot be told without a rule it needs: the preset rules for a model with a preset, the build-up calculator for a build-up", () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.setState({ defaultsJson: { Zone: { z: { BuildingElement: { "wall 0": { type: "BuildingElementOpaque", pitch: 90, u_value: 0.18 } } } } } as never });
+    const preset = partL()!;
+    setFabricPresetRules(null);
+    try {
+      expect(store.getState().fieldSourceOf()).not.toBeNull();
+      act(() => store.getState().setFabricPreset(preset));
+      expect(store.getState().fieldSourceOf()).toBeNull();
+    } finally {
+      setFabricPresetRules(fakeFabricPresetRules);
+    }
+    expect(store.getState().fieldSourceOf()).not.toBeNull();
+    const buildUp = { ...element("BuildingElementOpaque", { vulcan_assembly_v1: { schemaVersion: 1, assemblyId: "a", appliedAt: "2026-01-01", layers: [] } }, { pitch: 90 }), id: "b" };
+    store.setState({ elementsById: { b: buildUp } as never, elementIds: ["b"] });
+    setAssemblyFabricCalculator(null);
+    try {
+      expect(store.getState().fieldSourceOf()).toBeNull();
+    } finally {
+      setAssemblyFabricCalculator(fakeAssemblyFabric);
+    }
+    expect(store.getState().fieldSourceOf()).not.toBeNull();
   });
 });
 
@@ -91,9 +152,9 @@ describe("a fabric preset on a ground floor", () => {
     store.setState({ elementsById: { g: ground } as never, elementIds: ["g"] });
     const extra = () => (store.getState().elementsById.g!.extra_json ?? {}) as Record<string, unknown>;
     const sync = () => act(() => syncGroundExposedPerimetersFromWalls(store.getState().elementsById, store.getState().updateElement));
-    act(() => store.getState().setFabricPreset(partL!));
+    act(() => store.getState().setFabricPreset(partL()!));
     sync();
-    expect(presetValueFor(store.getState().elementsById.g!, partL!)).toEqual({ thermal_resistance_floor_construction: 4.5 });
+    expect(presetValueFor(store.getState().elementsById.g!, partL()!)).toEqual({ thermal_resistance_floor_construction: 4.5 });
     expect(extra().u_value).toBeUndefined();
     expect(extra().thermal_resistance_floor_construction).toBeUndefined();
   });
@@ -101,25 +162,33 @@ describe("a fabric preset on a ground floor", () => {
   it("keeps a U-value the user stated through a change of preset", () => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     store.setState({ elementsById: { g: { ...ground, extra_json: { u_value: 0.3, _ground_u_value_manual: true } } } as never, elementIds: ["g"] });
-    act(() => store.getState().setFabricPreset(partL!));
+    act(() => store.getState().setFabricPreset(partL()!));
     expect(store.getState().elementsById.g!.extra_json).toMatchObject({ u_value: 0.3 });
   });
 });
 
-describe("parseFabricPreset", () => {
-  const text = (values: unknown) => JSON.stringify({ name: "Spec", family: "fhs", values });
-
-  it("reads a valid preset", () => {
-    expect(parseFabricPreset(text({ wall: { u_value: 0.2 }, window: { u_value: 1.4, g_value: 0.6 } }))?.values.wall).toEqual({ u_value: 0.2 });
+describe("a preset's text", () => {
+  it("in a saved preset file is checked by the converter; its build-ups by the editor", () => {
+    const text = (more: Record<string, unknown>) => JSON.stringify({ name: "Spec", family: "fhs", values: { wall: { u_value: 0.2 } }, ...more });
+    expect(parseFabricPreset(text({}))?.values.wall).toEqual({ u_value: 0.2 });
+    expect(() => parseFabricPreset(text({ values: { wall: { u_value: 0 } } }))).toThrow('Fabric preset "Spec": the external wall U-value 0 is outside 0 to 10 W/m²·K.');
+    expect(() => parseFabricPreset(text({ buildUps: { wall: 3 } }))).toThrow('Fabric preset "Spec": build-ups must be assembly ids.');
   });
 
-  it("rejects values that are not numbers in their range, or not preset values, plainly", () => {
-    expect(() => parseFabricPreset(text({ wall: { u_value: "0.2" } }))).toThrow('Fabric preset "Spec": the wall U-value is not a number.');
-    expect(() => parseFabricPreset(text({ wall: { u_value: 0 } }))).toThrow("the wall U-value 0 is outside 0 to 10 W/m²K");
-    expect(() => parseFabricPreset(text({ window: { g_value: 1.5 } }))).toThrow("the window g-value 1.5 is outside 0 to 1");
-    expect(() => parseFabricPreset(text({ ground_floor: { u_value: 0.18 } }))).toThrow("ground_floor takes thermal_resistance_floor_construction, not u_value");
-    expect(() => parseFabricPreset(text({ attic: { u_value: 0.2 } }))).toThrow('"attic" is not a construction type');
-    expect(() => parseFabricPreset(JSON.stringify({ name: "Spec", family: "sap", values: {} }))).toThrow('family must be "fhs" or "epc"');
-    expect(() => parseFabricPreset("{")).toThrow("Not a fabric preset: the text is not JSON.");
+  it("in a model is used when valid; one that is not is kept as written, with why, and not used; text that is not JSON fails", () => {
+    expect(openedFabricPreset(undefined)).toEqual({ fabricPreset: null, fabricPresetUnusable: null });
+    const good = JSON.stringify(partL());
+    expect(openedFabricPreset(good)).toEqual({ fabricPreset: partL(), fabricPresetUnusable: null });
+    const bad = '{"name":"Bad","values":{"wall":{"u_value":99}}}';
+    expect(openedFabricPreset(bad)).toEqual({ fabricPreset: null, fabricPresetUnusable: { text: bad, problem: { message: 'Fabric preset "Bad": family must be "fhs" or "epc".', reason: 'family must be "fhs" or "epc"' } } });
+    expect(() => openedFabricPreset("{")).toThrow("Not a fabric preset: the text is not JSON.");
+    // A host without the rules cannot check it: the converter does (E068).
+    setFabricPresetRules(null);
+    try {
+      // In the form the editor writes (version 3): the converter reads both alike.
+      expect(openedFabricPreset(bad)).toEqual({ fabricPreset: { ...JSON.parse(bad), version: 3 }, fabricPresetUnusable: null });
+    } finally {
+      setFabricPresetRules(fakeFabricPresetRules);
+    }
   });
 });

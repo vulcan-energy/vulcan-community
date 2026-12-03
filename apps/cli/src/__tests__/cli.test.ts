@@ -14,6 +14,8 @@ import { convertCsv } from '../convert';
 import { NO_DESIGN_HEAT_LOSS_REASON, SIZING_UNAVAILABLE_EXIT_CODE, sizeModel, sizingExitCode, sizingText } from '../sizing';
 import { autoThermalBridges, validateThermalBridges } from '../thermalBridges';
 import { versionInfo, versionText } from '../version';
+import { modelWasmAvailable } from '../wasm';
+import { A7_TARGET_BUNDLE_ID } from '../../../../packages/geometry-editor-host/src/schemaPort';
 
 const fixture = fileURLToPath(new URL(
   '../../../../packages/geometry-editor/src/geometry/__fixtures__/example_semi_detached.csv',
@@ -43,8 +45,27 @@ describe('vulcan-community commands', () => {
     // A pinned CSV is its target's model type whatever the row says.
     writeFileSync(csv, readFileSync(fixture, 'utf8')
       .replace(/^ComplianceValidationEnabled,TRUE/m, 'ComplianceValidationEnabled,FALSE')
-      .replace(/^Metadata,.*\n/m, (row) => `${row}TargetBundleId,rust-fhs-a7-62d3df70-c5ba2673-v1,\n`));
+      .replace(/^Metadata,.*\n/m, (row) => `${row}TargetBundleId,rust-fhs-a7-62d3df70-c5ba2673,\n`));
     expect(checkGeometryCsv(csv).complianceValidationEnabled).toBe(true);
+  });
+
+  // HEM:EPC's schema has no storeys_in_building, so a stated count is not checked there (the app reads the target the same way).
+  it('check reads storeys in building from the --profile target schema', () => {
+    const csv = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'storeys.csv');
+    const withStoreys = () => readFileSync(fixture, 'utf8')
+      .replace(/^General_build_type,house,.*\n/m, 'General_build_type,flat,,\nGeneral_storey_of_dwelling,1,,\nGeneral_storeys_in_building,1,,\n');
+    const storeyWarnings = (profile?: 'epc') => checkGeometryCsv(csv, profile).warnings.filter((row: { message: string }) => row.message.includes('exceeds storeys in building'));
+    writeFileSync(csv, withStoreys());
+    expect(storeyWarnings()).toHaveLength(1);
+    expect(storeyWarnings('epc')).toHaveLength(0);
+  });
+
+  it('check follows --profile for the compliance checks too', () => {
+    const csv = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'profile.csv');
+    writeFileSync(csv, readFileSync(fixture, 'utf8').replace(/^ComplianceValidationEnabled,TRUE/m, 'ComplianceValidationEnabled,FALSE'));
+    expect(checkGeometryCsv(csv).complianceValidationEnabled).toBe(false);
+    expect(checkGeometryCsv(csv, 'fhs').complianceValidationEnabled).toBe(true);
+    expect(checkGeometryCsv(csv, 'epc').complianceValidationEnabled).toBe(false);
   });
 
   it('check names Context Shading parts by their directions less the north offset', () => {
@@ -82,6 +103,17 @@ L,ContextShading,obstacle,0,0,0,6,DefaultCentre,"8,0,0|10,0,0|10,8,0|-2,8,0|-2,7
     const csv = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'pinned.csv');
     writeFileSync(csv, 'Metadata,,\nVulcanCsvVersion,3,\n#TargetBundleId,python-fhs-a9-918addad-b9b90138-v1,\n');
     await expect(convertCsv(csv, {})).rejects.toThrow("CSV pins TargetBundleId 'python-fhs-a9-918addad-b9b90138-v1'");
+  });
+
+  it('convert reads an a7-pinned CSV as the unpinned one', async () => {
+    const csv = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'a7.csv');
+    writeFileSync(csv, readFileSync(fixture, 'utf8').replace(/^Metadata,.*\n/m, (row) => `${row}TargetBundleId,${A7_TARGET_BUNDLE_ID},\n`));
+    const options = { defaults: fileURLToPath(new URL('../../../../data/defaults/defaults_template.json', import.meta.url)) };
+    if (!modelWasmAvailable()) {
+      await expect(convertCsv(csv, options)).rejects.toThrow('Community model WASM not found');
+      return;
+    }
+    expect(await convertCsv(csv, options)).toEqual(await convertCsv(fixture, options));
   });
 
   it('thermal-bridges proposes and validates', () => {
@@ -133,6 +165,9 @@ const sizingModel = {
 const designLoss = (kw: number) => ({
   coldestHourC: -1, setpointC: 21, weatherName: 'Bedford',
   zones: { 'zone 1': { htcWPerK: (kw * 1000) / 22, fabricWPerK: (kw * 1000) / 22, thermalBridgesWPerK: 0, ventilationWPerK: 0, designLossKw: kw } },
+  // As the engine gives it (design_heat_loss.rs): here 8 kW at 35 C to 6 kW at 55 C, linear.
+  heatPumps: { hp: { sourceTempC: -1, lowerLimitC: -10, stops: false,
+    capacity: Array.from({ length: 26 }, (_, i) => ({ flowC: 30 + i, kw: Math.min(8, 8 - ((30 + i - 35) * 2) / 20) })) } },
 });
 
 const writeJson = (name: string, value: unknown) => {
@@ -146,14 +181,14 @@ describe('vulcan-community sizing', () => {
     // [design loss kW, heat source pill, its sentence, system pill, suggested flow]
     // 5 kW: mean water 21 + 31.5 x (5/6)^(1/1.3) = 48.4 C, flow 50.9 C: 51 C, where the heat pump (6.4 kW down to 3.1 kW) still fits.
     [5, 'Big enough', null, 'Big enough at 55 °C', 51],
-    [7, 'Too small', 'the backup heater covers the gap.', 'Too small at 55 °C', null],
+    [7, 'Uses backup', 'the 3.0 kW backup heater covers the 1.0 kW gap.', 'Too small at 55 °C', null],
     // 2 kW: the radiators cover it from 38 C, but the heat pump is too big there: no suggestion.
     [2, 'Too big', 'It will switch on and off all year.', 'Big enough at 55 °C', null],
   ] as const)('%s kW: heat source %s, exit 0', (lossKw, sourcePill, sentence, systemPill, suggested) => {
     const result = sizeModel(writeJson('model.json', sizingModel), { designHeatLoss: writeJson('dhl.json', designLoss(lossKw)) });
     expect(sizingExitCode(result)).toBe(0);
     // Downstream tooling parses these keys from --json output.
-    expect(Object.keys(result)).toEqual(['status', 'coldestHourC', 'setpointC', 'weatherName', 'zoneCount', 'systems', 'heatSources', 'notes']);
+    expect(Object.keys(result)).toEqual(['status', 'coldestHourC', 'setpointC', 'weatherName', 'zoneCount', 'systems', 'heatSources', 'cylinder', 'notes']);
     expect(result).toMatchObject({ status: 'sized', coldestHourC: -1, setpointC: 21 });
     const text = sizingText(result).join('\n').replace(/\u00a0/g, ' ');
     expect(text).toContain('Coldest hour in the Bedford weather file: −1 °C outside, 21 °C inside.');
@@ -170,13 +205,24 @@ describe('vulcan-community sizing', () => {
       expect(text).toContain(`  You could lower the design flow temperature to ${suggested} °C. The radiators still give enough heat, and the heat pump runs more efficiently.`);
       expect(text).not.toContain('Radiators give enough heat from');
     }
-    expect(text).toContain('Space heating only. Hot water is not included.');
+    expect(text).toContain('Heat sources are sized for space heating only, not for hot water.');
+  });
+
+  it('prints the cylinder against the standard size', () => {
+    const model = { ...sizingModel, HotWaterSource: { 'hw cylinder': { type: 'StorageTank', volume: 150 } } };
+    const cylinder = { dailyHotWaterP75Kwh: 8.24, ruleVolumeL: 180, ruleDailyLossKwh: 1.1, dwellingVolumeL: 150 };
+    const result = sizeModel(writeJson('model.json', model), { designHeatLoss: writeJson('dhl.json', { ...designLoss(5), cylinder }) });
+    expect(sizingText(result).join('\n').replace(/\u00a0/g, ' ')).toContain([
+      'Cylinder: Smaller than standard',
+      "  The cylinder is 30 L smaller than the standard size for this home's hot water use.",
+      '  This cylinder 150 L. Standard 180 L. The standard size comes from the hot water use on a busy day: 8.2 kWh (75th percentile).',
+    ].join('\n'));
   });
 
   it('prints Not sized lines for unsized entries', () => {
     const model = { ...sizingModel, HeatSourceWet: { ...sizingModel.HeatSourceWet, store: { type: 'HeatBattery' } } };
     const result = sizeModel(writeJson('model.json', model), { designHeatLoss: writeJson('dhl.json', designLoss(5)) });
-    expect(sizingText(result).join('\n').replace(/\u00a0/g, ' ')).toContain('Heat source "store": Not sized: No space heating system uses this heat source.');
+    expect(sizingText(result).join('\n').replace(/\u00a0/g, ' ')).toContain('Heat source "store": Not sized: No space heating uses this heat source.');
   });
 
   it.each([
@@ -188,7 +234,7 @@ describe('vulcan-community sizing', () => {
     const result = sizeModel(writeJson('model.json', sizingModel), { designHeatLoss: dhl() });
     expect(result.status).toBe('unavailable');
     expect(result.status === 'unavailable' && result.reason).toContain(reason);
-    expect(result.status === 'unavailable' && result.reason).toContain('scripts/hem-targets/design-heat-loss.mjs');
+    expect(result.status === 'unavailable' && result.reason).toContain('A Rust HEM:FHS target gives this file');
     expect(sizingExitCode(result)).toBe(SIZING_UNAVAILABLE_EXIT_CODE);
     expect(sizingText(result)[0]).toMatch(/^Not sized: /);
   });

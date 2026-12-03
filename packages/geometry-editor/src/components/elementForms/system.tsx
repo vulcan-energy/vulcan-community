@@ -112,6 +112,8 @@
 // from the orchestrator) — the only non-verbatim deviation in this stage,
 // and it affects nothing but an opt-in developer console payload.
 
+import { useUnsupportedChoices } from '../../lib/useUnsupportedChoices';
+import { withUnsupportedOptions } from '../../lib/unsupportedChoices';
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import type { Element } from '../../geometry/types';
 import { listCategoryJsonOptions, type WorkspaceSnippetOption } from '../../geometry/parameterLibraryCatalog';
@@ -119,10 +121,11 @@ import { collectHeatSourceWetNamesFromProject } from '../../lib/heatSourceWetNam
 import { useKeyedState } from '../../hooks/useKeyedState';
 import { systemPlantTypes, withSystemPlantType } from '../../lib/systemSchemaFlatten';
 import { readRecord } from '../../lib/jsonTypes';
+import { blocksField, childPointer } from '../../lib/buildErrorDisplay';
 import { storageTank } from '../../lib/inputMethods';
 import { CompactSegmentedControl } from '../WindowDetailControls';
 import { StandardDropdown } from '../StandardDropdown';
-import { HeatingSizingBlock } from '../HeatingSizingBlock';
+import { SourceNote } from '../FieldSource';
 import {
   buildSpaceHeatSystemSampleBaselineExtraJson,
   getSystemElementSourceFromState,
@@ -187,6 +190,10 @@ export function formatSystemPresetName(preset: string): string {
   return preset.replace(/_/g, ' ');
 }
 
+/** A preset's name as the preset list shows it. */
+export const systemPresetLabel = (options: readonly { id: string; label: string }[], preset: string): string =>
+  options.find((option) => option.id === preset)?.label ?? formatSystemPresetName(preset);
+
 export interface SystemFormState {
   systemSubcategory: string;
   setSystemSubcategory: (value: string) => void;
@@ -207,7 +214,6 @@ export interface SystemFormState {
   confirmSystemSourceSwitch: () => void;
   systemPresetOptions: WorkspaceSnippetOption[];
   systemPresetDropdownOptions: Array<{ value: string; label: string; disabled?: boolean }>;
-  selectedSystemPresetLabel: string;
   systemSourceFromStore: SystemElementSource;
   /** Duplicated-by-derivation from ctx.elementsById — see module header. */
   selectedSystemElementFull: Extract<Element, { type: 'System' }> | null;
@@ -217,7 +223,7 @@ export interface SystemFormState {
   requestSystemUiMode: (target: 'presets' | 'pcdb') => void;
   handlePcdbSystemApply: (payload: { subcategory: string; extraJson: Record<string, unknown> }) => void;
   /** The plant types the target schema gives this category, with the plant's current type. */
-  systemTypeOptions: Array<{ value: string; label: string }>;
+  systemTypeOptions: Array<{ value: string; label: string; disabled?: boolean; title?: string }>;
   systemPlantType: string;
   handleSystemTypeChange: (type: string) => void;
   /** The type is offered only for a row holding no plant or one. */
@@ -701,11 +707,13 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
     ],
   );
 
+  // A type the target cannot run is listed disabled, with the reason (`unsupportedChoices.ts`).
+  const unsupportedChoices = useUnsupportedChoices();
   const systemTypeOptions = useMemo(() => {
     if (!isSystemElementType || !systemSubcategory || ctx.schemaPort.availability !== 'available') return [];
-    return systemPlantTypes(ctx.schemaPort.getRootSchema(ctx.schemaMode), systemSubcategory)
-      .map((value) => ({ value, label: SYSTEM_TYPE_LABELS[value] ?? value }));
-  }, [isSystemElementType, systemSubcategory, ctx.schemaPort, ctx.schemaMode]);
+    return withUnsupportedOptions(systemPlantTypes(ctx.schemaPort.getRootSchema(ctx.schemaMode), systemSubcategory)
+      .map((value) => ({ value, label: SYSTEM_TYPE_LABELS[value] ?? value })), unsupportedChoices, systemSubcategory, 'type');
+  }, [isSystemElementType, systemSubcategory, ctx.schemaPort, ctx.schemaMode, unsupportedChoices]);
 
   const systemCategoryOptions = useMemo(() => {
     const warmAir = ctx.schemaPort.availability === 'available'
@@ -805,12 +813,6 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
     return options;
   }, [systemPresetOptions, systemPreset]);
 
-  const selectedSystemPresetLabel = useMemo(() => {
-    if (!systemPreset) return '';
-    const option = systemPresetOptions.find((candidate) => candidate.id === systemPreset);
-    return option?.label ?? formatSystemPresetName(systemPreset);
-  }, [systemPreset, systemPresetOptions]);
-
   return {
     systemSubcategory,
     setSystemSubcategory,
@@ -824,7 +826,6 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
     confirmSystemSourceSwitch,
     systemPresetOptions,
     systemPresetDropdownOptions,
-    selectedSystemPresetLabel,
     systemSourceFromStore,
     selectedSystemElementFull: selectedSystemElementFull as Extract<Element, { type: 'System' }> | null,
     selectedElementV: ctx.selectedElementV,
@@ -878,7 +879,6 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
       systemUiMode,
       systemPresetOptions,
       systemPresetDropdownOptions,
-      selectedSystemPresetLabel,
       systemSourceFromStore,
       selectedSystemElementFull,
       selectedElementV,
@@ -892,8 +892,7 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
       systemPlantCount,
       systemCategoryOptions,
     } = state;
-    const { elementType, renderFieldLabel, elementsById, productCatalogue, hemDatabaseProducts, systemHasProductSlot, renderSpaceHeatSystemEmitterManager, selectedElement } = ctx;
-    const sizing = <HeatingSizingBlock element={selectedElement} elements={Object.values(elementsById)} />;
+    const { elementType, renderFieldLabel, elementsById, productCatalogue, hemDatabaseProducts, systemHasProductSlot, renderSpaceHeatSystemEmitterManager } = ctx;
     const zoneRow = systemSubcategory === ZONE_UNCONDITIONED;
     const categoryOptions = [...systemCategoryOptions,
       ...(takesUnconditionedZones(state.rootSchema, ctx.existingBuilding) || zoneRow
@@ -933,7 +932,7 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
       <>
         <div className="element-label">Type</div>
         <div className="element-input">
-          <StandardDropdown value={systemPlantType} onChange={handleSystemTypeChange} options={systemTypeOptions} placeholder="Select type…" variant="ghost" size="md" />
+          <StandardDropdown value={systemPlantType} onChange={handleSystemTypeChange} options={systemTypeOptions} placeholder="Choose" variant="ghost" size="md" />
         </div>
       </>
     ) : null;
@@ -953,7 +952,8 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
             }}
           />
         </div>
-        {typeof tank[1].location === 'string' ? null : <div className="field-source-note">Required, no default</div>}
+        {typeof tank[1].location === 'string' || (ctx.targetBlocked instanceof Set && !blocksField(ctx.targetBlocked, childPointer(childPointer('/HotWaterSource', tank[0]), 'location')))
+          ? null : <div className="field-source-note">Required, no default</div>}
       </div>
     ) : null;
     const typeRow = tankLocation
@@ -964,24 +964,14 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
         {productCatalogue ? (
           <div className="element-editor-segment">
             <div className="element-editor-segment__label">Source</div>
-            <div className="element-editor-segment__control">
-              <button
-                type="button"
-                className={`element-editor-segment__button ${systemUiMode === 'presets' ? 'element-editor-segment__button--active' : ''}`}
-                onClick={() => requestSystemUiMode('presets')}
-              >
-                Sample
-              </button>
-              <button
-                type="button"
-                className={`element-editor-segment__button ${systemUiMode === 'pcdb' ? 'element-editor-segment__button--active' : ''}`}
-                onPointerEnter={productCatalogue.prefetchSystemSource}
-                onFocus={productCatalogue.prefetchSystemSource}
-                onMouseDown={productCatalogue.prefetchSystemSource}
-                onClick={() => requestSystemUiMode('pcdb')}
-              >
-                PCDB
-              </button>
+            {/* The PCDB list starts loading as the pointer or focus reaches the control. */}
+            <div onPointerEnter={productCatalogue.prefetchSystemSource} onFocus={productCatalogue.prefetchSystemSource}>
+              <CompactSegmentedControl
+                ariaLabel="Source"
+                value={systemUiMode}
+                onChange={requestSystemUiMode}
+                options={[{ value: 'presets', label: 'Sample' }, { value: 'pcdb', label: 'PCDB' }]}
+              />
             </div>
           </div>
         ) : null}
@@ -989,7 +979,7 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
         {systemHasProductSlot ? (
           <>
             {typeRow}
-            {sizing}
+            {ctx.productSlots}
             {systemSubcategory === 'SpaceHeatSystem' ? renderSpaceHeatSystemEmitterManager() : null}
           </>
         ) : !productCatalogue || systemUiMode === 'presets' ? (
@@ -999,13 +989,15 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
             {/* The sample presets are FHS inputs; a HEM Database products target takes none. */}
             {hemDatabaseProducts ? null : (
               <>
-                {renderFieldLabel('Preset:', elementType)}
-                <div className="element-input">
+                {/* A system changed after its preset was applied says so once, in the label row; its list then shows the preset it started from. */}
+                {renderFieldLabel('Preset:', elementType, undefined, systemPreset && systemSourceFromStore === 'custom'
+                  ? <SourceNote title="Changed from this preset. The changes are saved in this model only.">edited</SourceNote> : undefined)}
+                <div className="element-input" ref={ctx.registerBaseFieldRefs('system_preset')}>
                   <StandardDropdown
                     value={systemPreset}
                     onChange={handleSystemPresetChange}
                     options={systemPresetDropdownOptions}
-                    placeholder={systemPresetOptions.length === 0 ? 'Loading…' : 'Select preset…'}
+                    placeholder={systemPresetOptions.length === 0 ? '—' : systemSourceFromStore === 'custom' ? 'Custom' : 'Choose'}
                     variant="ghost"
                     size="md"
                   />
@@ -1013,14 +1005,6 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
               </>
             )}
             {systemSubcategory === 'SpaceHeatSystem' ? renderSpaceHeatSystemEmitterManager() : null}
-            {systemSourceFromStore === 'custom' && !hemDatabaseProducts ? (
-              <div className="element-editor-note">
-                {systemPreset
-                  ? `Custom system. Started from ${selectedSystemPresetLabel}; edits are saved in this model.`
-                  : 'Custom system. Edits are saved in this model.'}
-              </div>
-            ) : null}
-            {sizing}
           </>
         ) : productCatalogue.renderSystemSource({
           active: true,
@@ -1029,8 +1013,6 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
           elementVersion: selectedElementV,
           onApply: handlePcdbSystemApply,
         })}
-        {/* A PCDB plant: its sizing under the product source, as the other branches show it. */}
-        {!systemHasProductSlot && productCatalogue && systemUiMode !== 'presets' ? sizing : null}
       </>
     );
   },

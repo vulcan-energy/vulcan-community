@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { toFhsMassDistributionClass } from '../../lib/assemblyMassHeuristic';
+import { plainMessageError } from '../../lib/jsonTypes';
+import { openNoticeLeftOut, openNoticeLine } from '../../lib/openNoticeLine';
+import { storedExtraJsonForm } from '../../lib/assemblyMassHeuristic';
 import { alignedArealHeatCapacity } from '../../lib/assemblyAppliedUi';
-import { documentArealHeatCapacity, type PinnedArealHeatCapacity } from '../../../../geometry-editor-host/src/schemaPort';
+import { documentArealHeatCapacity, type ArealHeatCapacityInput, type PinnedArealHeatCapacity } from '../../../../geometry-editor-host/src/schemaPort';
 import { CONTEXT_SHADING_JOIN_PARTS_METADATA_KEY } from '../../lib/contextShadingGeometry';
+import { fhsFloorCodeForCanvasFloor } from '../../lib/storeySemantics';
 import { HEMIE_RETIRED_ROWS } from '../../lib/hemieFabric';
 import type { ExternalDetailProfileLink } from '../../lib/assemblyTypes';
 import {
@@ -52,7 +55,8 @@ import {
   stripLegacyBuildingServicesBlocks,
   findTabularGeometryCsvStart,
 } from './csvSectionRows';
-import { ingestGeometryTabularSections, NUMBER_CELL } from './ingestGeometryTabularSections';
+import { ingestGeometryTabularSections } from './ingestGeometryTabularSections';
+import { NUMBER_CELL } from './geometryCsvLayouts';
 import { normalizeCsvConstructionProvenance } from './csvSemanticMigration';
 import { systemsRowVentilationBaseHeight, ventilationZoneBaseDrawingZ } from '../../lib/effectiveDwellingDetails';
 import { parseProvenanceMetadataValue, PROVENANCE_METADATA_KEY, type ProvenanceSource } from '../../lib/provenance';
@@ -60,11 +64,18 @@ import { normalizeThermalBridgeSourceLinks } from '../thermalBridge/normalizeThe
 import { shiftPhysicalPartHeight } from '../../lib/windowOpenings';
 import { METADATA_INPUT_LABELS, metadataSettingKey, TARGET_INPUT_ROW_SET, type TargetInputRow } from '../../lib/globalSettingsValidation';
 import { PRODUCT_SETTING_ROWS, type ProductSettingRow } from '../../stores/geometryStore/slices/complianceSlice';
-import { parseFabricPreset } from '../../lib/fabricPreset';
+import { openedFabricPreset } from '../../lib/fabricPreset';
+import { WALL_DRAWN_HEIGHT_EXTRA_JSON_KEY, WALL_EXPORTED_HEIGHT_EXTRA_JSON_KEY } from '../../lib/elementArea';
 
 export const VULCAN_CSV_VERSION_METADATA_KEY = 'VulcanCsvVersion';
 export const LEGACY_VULCAN_CSV_VERSION = 1;
-export const CURRENT_VULCAN_CSV_VERSION = 4;
+export const CURRENT_VULCAN_CSV_VERSION = 5;
+/** From this version a file states its design facts; an older one ran with the defaults template's
+ * (the open write-ins: templateFabricOnOpen, templateRowsOnOpen). */
+export const STATED_DESIGN_FACTS_CSV_VERSION = 5;
+/** Metadata row (TRUE) of an older file the editor opened and saved: open wrote in the values it ran
+ * with, so a blank design fact is now asked, never filled again (a wall drawn since, a value cleared). */
+export const DESIGN_FACTS_STATED_METADATA_KEY = 'DesignFactsStated';
 
 type WindowPart = { mid_height_air_flow_path?: unknown } & Record<string, unknown>;
 
@@ -163,13 +174,13 @@ function migrateVulcanCsvElementsForEditor(
 function parseVulcanCsvVersion(rawVersion: string | undefined): number {
   if (rawVersion === undefined) return LEGACY_VULCAN_CSV_VERSION;
   if (!/^\d+$/.test(rawVersion)) {
-    throw new Error(`Invalid ${VULCAN_CSV_VERSION_METADATA_KEY}: "${rawVersion}".`);
+    throw plainMessageError(`The file version of this model file is "${rawVersion}", not a whole number. Correct it in the file and open it again.`);
   }
   const version = Number.parseInt(rawVersion, 10);
   if (version < LEGACY_VULCAN_CSV_VERSION || version > CURRENT_VULCAN_CSV_VERSION) {
-    throw new Error(
-      `Unsupported ${VULCAN_CSV_VERSION_METADATA_KEY}: ${version}; ` +
-      `this Vulcan build supports versions ${LEGACY_VULCAN_CSV_VERSION}-${CURRENT_VULCAN_CSV_VERSION}.`,
+    throw plainMessageError(
+      `This model file is file version ${version}. ` +
+      `This version of Vulcan opens file versions ${LEGACY_VULCAN_CSV_VERSION} to ${CURRENT_VULCAN_CSV_VERSION}. Reload the page to get the latest Vulcan.`,
     );
   }
   return version;
@@ -253,6 +264,8 @@ export type FloorBaseHeightOverrideRow = Readonly<{ zIndex: number; baseHeight: 
 export type ParsedCsvMetadata = {
   globalOrientationOffset: number;
   vulcanCsvVersion: number;
+  /** The file states its design facts: version 5 on, or an older file the editor opened (DESIGN_FACTS_STATED_METADATA_KEY). */
+  designFactsStated: boolean;
   targetBundleId?: string;
   /** Opaque shared-model identity (a uuid), stamped by the host on first save. */
   modelId?: string;
@@ -274,6 +287,8 @@ export type ParsedCsvMetadata = {
   guideOverlayByFloor: GuideOverlayByFloor;
   guideOverlaySourceByFloor: GuideOverlaySourceByFloor;
   floorHeightOverrides: readonly FloorHeightOverrideRow[];
+  /** Editor-only Metadata values the editor cannot read: dropped, one open-notice line each (openNoticeLeftOut). */
+  droppedValues: readonly string[];
   floorBaseHeightOverrides: readonly FloorBaseHeightOverrideRow[];
   complianceSettings: ComplianceSettings;
   creationDefaultAssemblyIds?: Partial<Record<'wall' | 'roof' | 'ground_floor', string>>;
@@ -313,6 +328,95 @@ export function idleSpaceLabelsNotice(labels: readonly SpaceLabel[]): string | u
   return `${idle.length === 1 ? 'This Space Labels row adds' : 'These Space Labels rows add'} no area or room count to a zone: ${idle.map((label) => label.name || '(no name)').join(', ')}. A label counts once it has a zone, a room type and an outline.`;
 }
 
+type JsonRecord = Record<string, unknown>;
+const jsonRecord = (value: unknown): value is JsonRecord => !!value && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * A cylinder's thermostats live on its heaters (`thermostat_position`); the converter makes each a
+ * tank control. A saved `tank_controls` list moves onto its heaters by the converter's rules
+ * (`map_cylinder_coils`, vulcan-model-transform `epc_mappings.rs`): a control names a heater by
+ * its key, else a coil by its heat source, and a storage tank with one heater (solar thermal aside)
+ * gives it every control. A heater that states its own thermostat keeps it, and a control naming
+ * it is left out. `moved` names each value the open sets; `dropped` each control the save then
+ * deletes. A control equal to its heater's stated value is in neither: nothing changes. Only a
+ * hot water source's storage tank: a pre-heated tank's heaters also show the position, but the
+ * converter does not move a pre-heated tank's positions, and no saved model has its list.
+ * Returns `extra` itself when no storage tank has tank controls.
+ */
+export function tankControlsOnHeaters(extra: JsonRecord, rowName: string): { extra: JsonRecord; moved: string[]; dropped: string[] } {
+  const sources = extra.HotWaterSource;
+  const withControls = (tank: unknown): tank is JsonRecord => jsonRecord(tank) && tank.type === 'StorageTank' && 'tank_controls' in tank;
+  if (!jsonRecord(sources) || !Object.values(sources).some(withControls)) return { extra, moved: [], dropped: [] };
+  const moved: string[] = [];
+  const dropped: string[] = [];
+  const nextSources: JsonRecord = { ...sources };
+  for (const [sourceName, tank] of Object.entries(sources)) {
+    if (!withControls(tank)) continue;
+    const { tank_controls: saved, ...rest } = tank;
+    const heaterMap: JsonRecord = jsonRecord(rest.HeatSource) ? { ...rest.HeatSource } : {};
+    const heaters: string[] = [];
+    const solar = new Set<string>();
+    // A heater by its key, else a coil by its heat source.
+    const byName = new Map<string, string>();
+    for (const [k, heater] of Object.entries(heaterMap)) {
+      if (!jsonRecord(heater)) continue;
+      if (heater.type === 'SolarThermalSystem') {
+        solar.add(k);
+        continue;
+      }
+      heaters.push(k);
+      if (typeof heater.name === 'string' && !byName.has(heater.name)) byName.set(heater.name, k);
+    }
+    for (const k of heaters) byName.set(k, k);
+    const fromControl = new Map<string, number>();
+    const cylinder = Object.keys(sources).length > 1 ? `${rowName} ${sourceName}` : rowName;
+    const controls = Array.isArray(saved) ? saved : saved == null ? [] : [saved];
+    for (const control of controls) {
+      const named = jsonRecord(control) && typeof control.heat_source === 'string' ? control.heat_source : '';
+      const position = jsonRecord(control) ? control.thermostat_position : undefined;
+      const at = typeof position === 'number' ? ` ${position}` : '';
+      const key = heaters.length === 1 ? heaters[0] : byName.get(named);
+      if (key === undefined) {
+        dropped.push(openNoticeLeftOut({ what: `${cylinder} tank control for ${named || 'no heater'}${at}`, why: solar.has(named)
+          ? 'the solar heater keeps its own thermostat' : 'no heater of this cylinder has that name' }));
+        continue;
+      }
+      if (typeof position !== 'number') {
+        dropped.push(openNoticeLeftOut({ what: `${cylinder} ${key} tank control`, why: 'it states no thermostat position' }));
+        continue;
+      }
+      const heater = heaterMap[key] as JsonRecord;
+      const stated = heater.thermostat_position;
+      if (stated === undefined || stated === null || stated === '') {
+        heaterMap[key] = { ...heater, thermostat_position: position };
+        fromControl.set(key, position);
+        moved.push(openNoticeLine({ what: `${cylinder} ${key} thermostat position`, after: position, why: 'the saved tank control gave it' }));
+      } else if (stated !== position) {
+        dropped.push(openNoticeLeftOut({ what: `${cylinder} ${key} tank control`, before: position, why: fromControl.has(key)
+          ? `another tank control for this heater gave it ${String(stated)}` : `the heater states ${String(stated)}` }));
+      }
+    }
+    nextSources[sourceName] = jsonRecord(rest.HeatSource) ? { ...rest, HeatSource: heaterMap } : rest;
+  }
+  return { extra: { ...extra, HotWaterSource: nextSources }, moved, dropped };
+}
+
+/**
+ * An element's extra_json as open reads it: in its stored form, its cylinders' tank controls on
+ * their heaters (tankControlsOnHeaters), with its areal heat capacity fitted to the document's
+ * target (alignedArealHeatCapacity; `arealInput` undefined for a pin the host does not know). Save writes this too, so a value any writer stored opens unchanged. Returns the
+ * element's own extra_json when nothing changes.
+ */
+export function extraJsonAsOpened(
+  element: { type: string; name?: string; extra_json?: unknown },
+  arealInput: ArealHeatCapacityInput | undefined,
+): unknown {
+  const extra = element.extra_json;
+  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return extra;
+  const stored = storedExtraJsonForm(tankControlsOnHeaters(extra as Record<string, unknown>, element.name ?? '').extra);
+  return (arealInput && alignedArealHeatCapacity({ type: element.type, extra_json: stored }, arealInput)) ?? stored;
+}
+
 export const parseCsvToGeometry = (
   csvContent: string,
   options: ParseCsvToGeometryOptions = {},
@@ -343,7 +447,9 @@ export const parseCsvToGeometry = (
   let detectedProvenanceMarkersVersion: number | undefined;
   let detectedProvenance: Record<string, Record<string, ProvenanceSource>> | undefined;
   const provenanceWarnings: string[] = [];
+  const droppedValues: string[] = [];
   let detectedVulcanCsvVersion: string | undefined;
+  let detectedDesignFactsStated = false;
   let detectedDefaultsPath: string | undefined;
   const targetBundleId = csvMetadataValue(csvContent, 'TargetBundleId') || undefined;
   let detectedModelId: string | undefined;
@@ -381,9 +487,19 @@ export const parseCsvToGeometry = (
     (complianceSettings.unreadMetadataRows ??= {})[key] = cell;
     return undefined;
   };
-  const metadataNumber = (line: string): number => {
-    const cell = (line.split(',')[1] ?? '').trim();
+  const readNumber = (raw: string | undefined): number => {
+    const cell = (raw ?? '').trim();
     return NUMBER_CELL.test(cell) ? Number(cell) : NaN;
+  };
+  const metadataNumber = (line: string): number => readNumber(line.split(',')[1]);
+  // A model input the editor cannot read is kept as typed in unreadMetadataRows: the save writes it
+  // back and the run blocks on it. An editor-only value it cannot read is dropped and listed with
+  // the values the save deletes (droppedValues). A blank cell states nothing.
+  const keepUnread = (key: string, cell: string | undefined) => {
+    if (cell?.trim()) (complianceSettings.unreadMetadataRows ??= {})[key] = cell.trim();
+  };
+  const dropUnread = (what: string, cell: string | undefined, why: string) => {
+    if (cell?.trim()) droppedValues.push(openNoticeLeftOut({ what, before: cell.trim(), why }));
   };
 
   for (const line of metadataLines) {
@@ -412,6 +528,7 @@ export const parseCsvToGeometry = (
     if (line.startsWith('GlobalOrientationOffset,')) {
       const offset = metadataNumber(line);
       if (!isNaN(offset)) globalOffset = offset;
+      else dropUnread('Orientation offset', metadataFields[1], 'Vulcan cannot read it as a number, so the model uses 0°');
       continue;
     }
     if (hostMetadataKey === PROVENANCE_MARKERS_METADATA_KEY) {
@@ -425,7 +542,8 @@ export const parseCsvToGeometry = (
       try {
         detectedProvenance = parseProvenanceMetadataValue(metadataFields[1] ?? '');
       } catch (error) {
-        provenanceWarnings.push(`The Provenance row could not be read (${error instanceof Error ? error.message : String(error)}), so entered values that equal their defaults show as defaults. Saving removes the row.`);
+        console.error('[CSV] The Provenance row could not be read:', error);
+        provenanceWarnings.push(`The Provenance row could not be read, so entered values that equal their defaults show as defaults. Saving removes the row.`);
       }
       continue;
     }
@@ -441,6 +559,10 @@ export const parseCsvToGeometry = (
     }
     if (hostMetadataKey === VULCAN_CSV_VERSION_METADATA_KEY) {
       detectedVulcanCsvVersion = metadataFields[1]?.trim() || '';
+      continue;
+    }
+    if (hostMetadataKey === DESIGN_FACTS_STATED_METADATA_KEY) {
+      detectedDesignFactsStated = /^true$/i.test(metadataFields[1]?.trim() ?? '');
       continue;
     }
     const zoneOverrideDescriptor = hostMetadataKey
@@ -473,8 +595,8 @@ export const parseCsvToGeometry = (
     }
     if (line.startsWith('FabricPreset,')) {
       const v = parseCsvLine(line)[1]?.trim();
-      // A preset the model cannot use fails the load plainly.
-      parseFabricPreset(v);
+      // Text that is not JSON fails the load plainly; the converter checks the preset (E068).
+      openedFabricPreset(v);
       if (v) detectedFabricPreset = v;
       continue;
     }
@@ -546,35 +668,22 @@ export const parseCsvToGeometry = (
       }
       continue;
     }
-    if (hostMetadataKey === FLOOR_HEIGHT_OVERRIDE_DESCRIPTOR.key) {
-      const parts = parseCsvLine(line);
+    if (hostMetadataKey === FLOOR_HEIGHT_OVERRIDE_DESCRIPTOR.key || hostMetadataKey === FLOOR_BASE_HEIGHT_OVERRIDE_DESCRIPTOR.key) {
       // Format: `FloorHeightOverride,<zIndex>,<height>,...` — same `Type,<floorIndex>,<value>`
-      // shape as the GuideOverlay rows above. A malformed zIndex (non-integer) or a
-      // non-finite height drops the row silently; loadFromCSV additionally ignores any
-      // well-formed row whose zIndex has no matching floor.
-      const zIndexStr = (parts[1] ?? '').trim();
-      const heightStr = (parts[2] ?? '').trim();
-      if (/^-?\d+$/.test(zIndexStr)) {
-        const height = Number.parseFloat(heightStr);
-        if (Number.isFinite(height)) {
-          detectedFloorHeightOverrides.push({ zIndex: Number.parseInt(zIndexStr, 10), height });
-        }
+      // shape as the GuideOverlay rows above. loadFromCSV ignores a row whose zIndex has no floor.
+      const base = hostMetadataKey === FLOOR_BASE_HEIGHT_OVERRIDE_DESCRIPTOR.key;
+      const what = base ? 'storey base height' : 'storey height';
+      const zIndexStr = (metadataFields[1] ?? '').trim();
+      if (!/^-?\d+$/.test(zIndexStr)) {
+        dropUnread(`${base ? 'Storey base height' : 'Storey height'} row`, zIndexStr && `floor ${zIndexStr}`, 'Vulcan cannot read the floor number');
+        continue;
       }
-      continue;
-    }
-    if (hostMetadataKey === FLOOR_BASE_HEIGHT_OVERRIDE_DESCRIPTOR.key) {
-      const parts = parseCsvLine(line);
-      const zIndexStr = (parts[1] ?? '').trim();
-      const baseHeightStr = (parts[2] ?? '').trim();
-      if (/^-?\d+$/.test(zIndexStr)) {
-        const baseHeight = Number.parseFloat(baseHeightStr);
-        if (Number.isFinite(baseHeight)) {
-          detectedFloorBaseHeightOverrides.push({
-            zIndex: Number.parseInt(zIndexStr, 10),
-            baseHeight,
-          });
-        }
-      }
+      const zIndex = Number.parseInt(zIndexStr, 10);
+      const value = readNumber(metadataFields[2]);
+      if (isNaN(value)) {
+        dropUnread(`${fhsFloorCodeForCanvasFloor(zIndex)} ${what}`, metadataFields[2], `Vulcan cannot read it as a number, so the drawing gives the ${base ? 'base' : 'height'}`);
+      } else if (base) detectedFloorBaseHeightOverrides.push({ zIndex, baseHeight: value });
+      else detectedFloorHeightOverrides.push({ zIndex, height: value });
       continue;
     }
     // Legacy row: never applied by any target; older CSVs still carry it.
@@ -617,7 +726,7 @@ export const parseCsvToGeometry = (
       const value = line.split(',')[1]?.trim();
       if (value === 'mains water' || value === 'header tank') {
         complianceSettings.ColdWaterSource = value;
-      }
+      } else keepUnread('ColdWaterSource', value);
       continue;
     }
     if (line.startsWith('ComplianceValidationEnabled,')) {
@@ -645,6 +754,7 @@ export const parseCsvToGeometry = (
     if (line.startsWith('AirPermeability_env_area,')) {
       const value = metadataNumber(line);
       if (!isNaN(value)) complianceSettings.AirPermeability_env_area = value;
+      else keepUnread('AirPermeability_env_area', metadataFields[1]);
       continue;
     }
     if (line.startsWith('AirPermeability_ventilation_zone_height,')) {
@@ -726,6 +836,7 @@ export const parseCsvToGeometry = (
     if (line.startsWith(`${CONTEXT_SHADING_JOIN_PARTS_METADATA_KEY},`)) {
       const value = line.split(',')[1]?.trim().toUpperCase();
       if (value === 'TRUE' || value === 'FALSE') complianceSettings.ContextShadingJoinParts = value === 'TRUE';
+      else dropUnread('Join context shading parts', metadataFields[1], 'Vulcan reads only TRUE or FALSE there');
       continue;
     }
     if (line.startsWith('ElectricitySmartMeterGUID,')) {
@@ -745,7 +856,7 @@ export const parseCsvToGeometry = (
       continue;
     }
     if (line.startsWith('General_built_form,')) {
-      const value = Number(line.split(',')[1]?.trim());
+      const value = metadataNumber(line);
       if (Number.isInteger(value) && value >= 1 && value <= 6) {
         complianceSettings.built_form = value as SapBuiltFormCode;
       }
@@ -781,16 +892,7 @@ export const parseCsvToGeometry = (
   const parseExtraJson = (jsonString: string, elementName?: string): Record<string, unknown> | undefined => {
     if (!jsonString || jsonString.trim() === '') return undefined;
     try {
-      const parsed = JSON.parse(jsonString) as Record<string, unknown>;
-      if (typeof parsed.mass_distribution_class === 'string') {
-        parsed.mass_distribution_class =
-          toFhsMassDistributionClass(parsed.mass_distribution_class) ?? parsed.mass_distribution_class;
-      }
-      // A number typed as text ("90000") is the number it says, so display, validation and save agree.
-      if (typeof parsed.areal_heat_capacity === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(parsed.areal_heat_capacity)) {
-        parsed.areal_heat_capacity = Number(parsed.areal_heat_capacity);
-      }
-      return parsed;
+      return storedExtraJsonForm(JSON.parse(jsonString) as Record<string, unknown>);
     } catch (error) {
       const snippet = jsonString.length > 200 ? `${jsonString.slice(0, 200)}…` : jsonString;
       warnings.push(
@@ -803,10 +905,12 @@ export const parseCsvToGeometry = (
   };
 
   const sections = parseCsvSections(tabularCsv);
-  const { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels } = ingestGeometryTabularSections(
+  const { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut } = ingestGeometryTabularSections(
     sections,
     parseExtraJson,
+    globalOffset,
   );
+  droppedValues.push(...leftOut);
   options.assignIds?.({ zones: newZones, elements: newElements, spaceLabels: newSpaceLabels });
 
   const csvVersion = parseVulcanCsvVersion(detectedVulcanCsvVersion);
@@ -848,8 +952,22 @@ export const parseCsvToGeometry = (
       : null;
 
   for (const el of newElements) {
-    const aligned = arealHeatCapacityInput && alignedArealHeatCapacity(el, arealHeatCapacityInput);
-    if (aligned) (el as { extra_json?: unknown }).extra_json = aligned;
+    // A wall saved stopping at the storey above keeps the height it is drawn at, while the CSV
+    // height is still the one written; a height edited in the file since wins.
+    const extra = el.extra_json as Record<string, unknown> | undefined;
+    if (extra && WALL_DRAWN_HEIGHT_EXTRA_JSON_KEY in extra) {
+      const drawnHeight = extra[WALL_DRAWN_HEIGHT_EXTRA_JSON_KEY];
+      const exportedHeight = extra[WALL_EXPORTED_HEIGHT_EXTRA_JSON_KEY];
+      const csvHeight = (el as { height?: unknown }).height;
+      const rest = { ...extra };
+      delete rest[WALL_DRAWN_HEIGHT_EXTRA_JSON_KEY];
+      delete rest[WALL_EXPORTED_HEIGHT_EXTRA_JSON_KEY];
+      const unedited = typeof csvHeight === 'number' && typeof exportedHeight === 'number' && Math.abs(csvHeight - exportedHeight) < 0.005;
+      Object.assign(el, unedited && typeof drawnHeight === 'number' && drawnHeight > 0
+        ? { height: drawnHeight, extra_json: rest }
+        : { extra_json: rest });
+    }
+    (el as { extra_json?: unknown }).extra_json = extraJsonAsOpened(el, arealHeatCapacityInput);
     if (el.type === 'ThermalBridgeLinear') {
       ingestThermalBridgeLinearPostParse(el, newElements);
     }
@@ -896,6 +1014,7 @@ export const parseCsvToGeometry = (
     metadata: {
       globalOrientationOffset: globalOffset,
       vulcanCsvVersion: csvVersion,
+      designFactsStated: csvVersion >= STATED_DESIGN_FACTS_CSV_VERSION || detectedDesignFactsStated,
       targetBundleId,
       modelId: detectedModelId,
       modelVersion: detectedModelVersion,
@@ -912,6 +1031,7 @@ export const parseCsvToGeometry = (
       guideOverlayByFloor: detectedGuideOverlayByFloor,
       guideOverlaySourceByFloor: detectedGuideOverlaySourceByFloor,
       floorHeightOverrides: detectedFloorHeightOverrides,
+      droppedValues,
       floorBaseHeightOverrides: detectedFloorBaseHeightOverrides,
       complianceSettings,
       ...(Object.keys(creationDefaultAssemblyIds).length > 0 ? { creationDefaultAssemblyIds } : {}),

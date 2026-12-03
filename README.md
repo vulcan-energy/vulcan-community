@@ -89,8 +89,9 @@ loads the pinned Pyodide runtime from jsDelivr; the IFC file bytes remain in the
 browser worker.
 
 The starter workspace contains one editable defaults file at
-`data/defaults/defaults_template.json`. Open **Global Settings -> Defaults** to
-edit or duplicate it. Starter assemblies are illustrative and user-editable;
+`data/defaults/defaults_template.json`. Open **Global Settings -> Fabric** to
+edit it. [Defaults files and fabric presets](docs/PRESETS.md)
+describes the formats and how to propose a preset. The Community editor offers the fabric presets in its Fabric tab. Starter assemblies are illustrative and user-editable;
 the junction defaults are attributed HEM guidance Building Fabric Table 3.7 data.
 
 Theme and naming configuration lives in
@@ -111,10 +112,11 @@ node apps/cli/dist/cli.js --help
 
 | Command | What it does |
 | --- | --- |
-| `check <csv>` | Validates a geometry CSV; exits 1 when issues reach `--fail-on` (default `critical`) |
+| `check <csv>` | Validates a geometry CSV; exits 1 when issues reach `--fail-on` (default `critical`); `--profile` (core, fhs or epc) picks the target schema |
 | `thermal-bridges <csv>` | Proposes automatic thermal bridges; `--validate [--with-auto]` checks the CSV's own |
 | `convert <csv>` | Writes HEM input JSON to stdout or `--output`; exits 1 on schema failure |
 | `preflight <csv\|json>` | Runs FHS preflight on a HEM JSON, or on a CSV after conversion; exits 1 on any issue |
+| `sizing <model.json>` | Sizes the heat sources and space heating of a preprocessed HEM model against its design heat loss (`--design-heat-loss <file>`); a "Too small" result exits 0 |
 | `version` | Prints the version, HEM core and FHS wrapper versions, and legal notices |
 
 Every command accepts `--json` for machine-readable output. `convert` and
@@ -174,8 +176,8 @@ account-backed managed workspaces and other commercial services are separate
 The AGPL-3.0 text is in [`LICENSE`](LICENSE), the upstream MIT text is in
 `hem_engine_upstream/LICENSE.md`, and the other standard texts are in
 [`LICENSES/`](LICENSES/). [`PATH_RIGHTS.md`](PATH_RIGHTS.md) records the
-authoritative path treatment and provenance summary. Unlisted paths default to exclusion under
-`licence-manifest.json`.
+authoritative path treatment and provenance summary. Every first-party source file carries an
+SPDX header; `node scripts/validate-licensing.mjs` checks them.
 
 ## Contributing and project policy
 

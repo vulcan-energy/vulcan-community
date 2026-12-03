@@ -8,7 +8,7 @@
 
 .form-section h3 {
   display: none; /* Hide subheaders for cleaner look */
-  color: var(--accent-primary);
+  color: var(--accent-text);
   border-bottom: 2px solid var(--accent-primary);
 }
 
@@ -17,7 +17,7 @@
   font-size: 1.25rem;
   font-weight: 600;
   font-variation-settings: 'wght' 600;
-  color: var(--accent-primary);
+  color: var(--accent-text);
   margin: 1rem 0 0.5rem 0;
   border-bottom: 2px solid var(--accent-primary);
   padding-bottom: 0.25rem;
@@ -198,7 +198,7 @@
   flex: 0 0 auto;
   min-height: 36px;
   padding: 7px 12px;
-  color: var(--accent-primary);
+  color: var(--accent-text);
   font-size: 13px;
   line-height: 1.3;
   font-weight: 700;
@@ -229,6 +229,9 @@
 .wall-shape-sketch-roof { fill: none; stroke: var(--validation-info-text); stroke-width: 2; stroke-dasharray: 5 3; }
 .wall-shape-sketch-point { fill: var(--text-primary); stroke: var(--bg-primary); stroke-width: 1; }
 .wall-shape-sketch-label { font-size: 10px; fill: var(--text-muted); }
+/* A window or door: its wall faint behind it, and its sill or base line. */
+.wall-shape-sketch-host { fill: color-mix(in srgb, var(--text-primary) 5%, transparent); stroke: var(--border-medium); stroke-width: 1; stroke-dasharray: 3 2; }
+.wall-shape-sketch-sill { stroke: var(--text-primary); stroke-width: 2.5; stroke-linecap: round; }
 
 .wall-shape-legend {
   display: flex;
@@ -247,6 +250,14 @@
   border-radius: 2px;
 }
 .wall-shape-legend .wall-shape-legend-base { border-top: 1.5px solid var(--border-strong); }
+.wall-shape-legend .wall-shape-legend-host {
+  height: 9px;
+  width: 12px;
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  border: 1px dashed var(--border-medium);
+  border-radius: 2px;
+}
+.wall-shape-legend .wall-shape-legend-sill { border-top: 2.5px solid var(--text-primary); }
 .wall-shape-legend .wall-shape-legend-roof,
 .wall-shape-roof-name i { border-top: 2px dashed var(--validation-info-text); }
 
@@ -295,8 +306,24 @@
   margin-bottom: 8px;
 }
 
-/* "Outline · Rectangle ▸": opens the wall shape rows in place. */
+/* The Shape button ("Rectangle ▸"): opens the shape rows in place. */
 .outline-disclosure { padding-left: 0; padding-right: 0; gap: 6px; }
+
+/* A wall's, window's or door's size group: "Shape [Rectangle ▸]", the control beside its label (the right
+   of a label row is for source tags), over Width, Height and Sill. */
+.opening-shape-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.opening-shape-row .element-label { margin: 0; }
+.opening-shape-row .outline-disclosure {
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
 
 /* "Height 1.3 m · Apply to the 2 other windows like this one [Apply]", above the footer buttons. */
 .window-apply-line {
@@ -357,6 +384,19 @@
   background: var(--hover-bg);
   border-radius: 6px;
 }
+/* An open layer row's close control, where the collapsed row's name was. */
+.layer-row__close {
+  flex-shrink: 0;
+  border: 0;
+  background: none;
+  padding: 2px 4px 2px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.layer-row__close:hover { color: var(--text-primary); }
+
 /* A layer row's thickness: the box being typed in shows the focus ring. */
 .layer-row__thickness:focus,
 .layer-row__thickness:focus-visible {

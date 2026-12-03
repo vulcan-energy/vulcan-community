@@ -3,6 +3,7 @@
 
 import type { Element, Floor } from '../geometry/types';
 import { roundToTwoDecimals } from '../geometry/constants';
+import { partOfRoof } from './hemieBundles';
 
 /** Storey index (..., -1, 0, 1, 2, …) in `extra_json.floor_id` for TB / pipework / ductwork — not `Floor.id`. Legacy CSV may still carry string `Floor.id`. */
 export const THERMAL_BRIDGE_EXTRA_JSON_FLOOR_ID_KEY = 'floor_id' as const;
@@ -62,7 +63,7 @@ export function isStoreyIndexPoint(element: Pick<Element, 'type' | 'coordinates'
  */
 export function networkPoint3(
   element: Pick<Element, 'type' | 'coordinates' | 'floorId'>,
-  effectiveFloors: Floor[],
+  effectiveFloors: readonly StackFloor[],
 ): { x: number; y: number; z: number } | undefined {
   const point = element.coordinates?.[0];
   if (!point || ![point.x, point.y, point.z].every(Number.isFinite)) return undefined;
@@ -77,7 +78,7 @@ export function networkPoint3(
  */
 export function parsePersistedExtraJsonFloorStorey(
   raw: unknown,
-  floors?: CanvasFloorListEntry[],
+  floors?: readonly CanvasFloorListEntry[],
 ): number | undefined {
   if (raw === null || raw === undefined) return undefined;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
@@ -105,7 +106,7 @@ export function parsePersistedExtraJsonFloorStorey(
  */
 function serviceStoreyIndexFromExtraJson(
   element: Element,
-  floors: CanvasFloorListEntry[] | undefined,
+  floors: readonly CanvasFloorListEntry[] | undefined,
 ): number | undefined {
   if (!physicalZUsesFloorId(element) || !floors?.length) return undefined;
   const ex = parseExtraJsonRecord((element as { extra_json?: unknown }).extra_json);
@@ -115,7 +116,7 @@ function serviceStoreyIndexFromExtraJson(
 
 function floorIdStoreyIndex(
   element: Element,
-  floors: CanvasFloorListEntry[] | undefined,
+  floors: readonly CanvasFloorListEntry[] | undefined,
 ): number | undefined {
   const fid =
     typeof (element as { floorId?: string }).floorId === 'string'
@@ -142,7 +143,7 @@ function floorIdStoreyIndex(
  */
 export function getElementCanvasFloorZValue(
   element: Element,
-  floors?: CanvasFloorListEntry[],
+  floors?: readonly CanvasFloorListEntry[],
 ): number | undefined {
   const fromService = serviceStoreyIndexFromExtraJson(element, floors);
   if (fromService !== undefined) return fromService;
@@ -167,7 +168,22 @@ export function getElementCanvasFloorZValue(
   if (coordinates.length === 0) return 0;
   const raw = coordinates[0].z;
   const n = normalizeStoreyIndex(raw);
-  return n === undefined ? undefined : n;
+  if (n === undefined) return undefined;
+  // A bay's or conservatory's roof (and its glazing), its own or the roof part over it, sits at the
+  // top of the storey it covers and is shown with that storey, as part of the bay or conservatory,
+  // not with the storey above.
+  if (partOfRoof(element) && n > 0) {
+    return n - 1;
+  }
+  return n;
+}
+
+/**
+ * The coordinate z of an element moved to canvas floor `floorZ`: a part's roof sits at the top of the
+ * storey it covers, one above the floor it is shown on (`getElementCanvasFloorZValue`).
+ */
+export function coordinateZForFloor(element: Element, floorZ: number): number {
+  return partOfRoof(element) ? floorZ + 1 : floorZ;
 }
 
 /**
@@ -176,7 +192,7 @@ export function getElementCanvasFloorZValue(
 export function isElementOnActiveCanvasFloor(
   element: Element,
   currentFloorZ: number | undefined,
-  floors?: CanvasFloorListEntry[],
+  floors?: readonly CanvasFloorListEntry[],
 ): boolean {
   if (currentFloorZ === undefined) return true;
   const elementZ = getElementCanvasFloorZValue(element, floors);
@@ -195,7 +211,7 @@ export function getExtraJsonFloorIdRaw(element: Element): unknown {
 /** Resolved storey index from `extra_json.floor_id` for TB / pipework / ductwork (number, numeric string, legacy floor row id). */
 export function getThermalBridgeExtraJsonFloorStorey(
   element: Element,
-  floors?: CanvasFloorListEntry[],
+  floors?: readonly CanvasFloorListEntry[],
 ): number | undefined {
   if (!physicalZUsesFloorId(element)) return undefined;
   const ex = parseExtraJsonRecord((element as { extra_json?: unknown }).extra_json);
@@ -238,7 +254,7 @@ export const mergeServiceLineExtraJsonFloorId = mergeThermalBridgeExtraJsonFloor
  */
 export function resolvePhysicalZElementStoreyForCsvLoad(
   element: Element,
-  floors: CanvasFloorListEntry[],
+  floors: readonly CanvasFloorListEntry[],
 ): number {
   const raw = getExtraJsonFloorIdRaw(element);
   const fromExtra = parsePersistedExtraJsonFloorStorey(raw, floors);
@@ -250,31 +266,34 @@ export function resolvePhysicalZElementStoreyForCsvLoad(
 }
 
 /**
- * Calculate the derived base_height for an element based on its Z-level.
+ * A storey of the floor stack as derived from the elements ({@link withEffectiveStoreyHeights}):
+ * its effective height, and `wallBase`, the base its walls stand at when they agree on one.
+ */
+export type StackFloor = Floor & { readonly wallBase: number | undefined };
+
+/**
+ * A storey's base: the one owner of where a floor stands, in metres above ground. The floor
+ * picker, the cascade, placement and every other reader take it from here.
  *
- * base_height = the height above ground of the bottom of the element.
- * Computed from an explicit floor base when present, otherwise as the cumulative sum of
- * `floor.height` for every floor below the element's floor.
+ * Precedence: the base typed for the storey, else the base its walls stand at (`wallBase`, set by
+ * {@link withEffectiveStoreyHeights}), else the floor stack: the storey below's base plus its
+ * height (above ground), or the storey above's base less this storey's height (basements).
  *
- * `floor.height` here is expected to be the *effective* storey height — callers should pre-process
- * with {@link withEffectiveStoreyHeights} so wall-derived heights and user overrides are baked in.
- *
- * For Z=0: returns the explicit F1 base when present, otherwise 0.
- * For Z=N (N>=1): uses the explicit base for FN when present, otherwise the stack below it.
- * For Z=-N: uses the explicit base for F-N when present, otherwise the stack above it.
- * Missing floors contribute 0 — callers should `ensureFloorForZ` first. For user-facing base
- * elevation display and validation, use {@link getCumulativeBaseHeightsByFloorId}, which keeps
- * an unresolved base distinct from a real zero elevation.
+ * `floors` are effective floors (`withEffectiveStoreyHeights`). Missing floors contribute 0;
+ * callers should `ensureFloorForZ` first. The floor picker and validation use
+ * {@link getCumulativeBaseHeightsByFloorId}, which shows a base the stack cannot resolve as unknown
+ * rather than 0.
  */
 export function calculateDerivedBaseHeight(
   elementZ: number,
-  floors: Floor[],
+  floors: readonly StackFloor[],
 ): number {
   const floorZIndex = Math.floor(elementZ);
   const floorByZ = new Map(floors.map((floor) => [floor.zIndex, floor]));
-  const explicitBase = (floor: Floor | undefined): number | undefined => {
-    if (!floor || floor.baseHeightUserOverride !== true) return undefined;
-    return Number.isFinite(floor.baseHeight) ? floor.baseHeight : undefined;
+  const explicitBase = (floor: StackFloor | undefined): number | undefined => {
+    if (!floor) return undefined;
+    if (floor.baseHeightUserOverride === true && Number.isFinite(floor.baseHeight)) return floor.baseHeight;
+    return floor.wallBase;
   };
   const heightOf = (floor: Floor | undefined): number =>
     floor && Number.isFinite(floor.height) && floor.height > 0 ? floor.height : 0;

@@ -5,8 +5,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { Element } from '../../geometry/types';
-import { HEMIE_CONSTRUCTION_FIELDS, hasDoubleGlazedWindow, hemieConstructionType, hemieFabric, hemieHeatCapacityBands, hemieFieldLabel, hemieLeftoverKeys, hemieDefaultPlaceholder, hemieValueLabel,
-  hemieConstructionKeys, hemieDetailFields, hemieHiddenDetails, hemieFinishEnum, hemieOutsideSurface, statedOutsideSurfaceMethod, postcodeBorderArea, postcodeOutsideArea, postcodeRegion, statedBuildType } from '../hemieFabric';
+import { HEMIE_CONSTRUCTION_FIELDS, hemieRowSummary, hemieElementDefaults, hasDoubleGlazedWindow, hemieConstructionType, hemieFabric, hemieHeatCapacityBands, hemieFieldLabel, hemieLeftoverKeys, hemieDefaultPlaceholder, hemieValueLabel,
+  hemieConstructionKeys, hemieDetailFields, hemieHiddenDetails, hemieFinishEnum, hemieOutsideSurface, statedOutsideSurfaceMethod, postcodeBorderArea, postcodeOutsideArea, postcodeRegion, statedBuildType,
+  ROOF_LOCATION_TYPES, withRoofStart, hemieRoofLocations, hemieOfferedValues, roofLocationsOnOpen } from '../hemieFabric';
+import { setFabricPresetRules } from '../fabricPreset';
+import { fakeFabricPresetRules, registerFakeFabricPresets } from './fakeFabricPresets';
+
+registerFakeFabricPresets();
 
 const line = [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }];
 const plane = [...line, { x: 4, y: 4, z: 0 }];
@@ -114,6 +119,20 @@ it('knows every UK postcode area and the Crown dependency areas', () => {
   expect(unknown).toEqual([]);
 });
 
+it('gives each postcode area the nation the converter gives it (the shared cases)', () => {
+  // hemie.rs `postcode_areas_match_the_shared_cases` runs the same cases.
+  const fixture = JSON.parse(readFileSync(join(import.meta.dirname, '../../../../../crates/vulcan-model-transform/tests/fixtures/postcode_regions.json'), 'utf8')) as Record<string, unknown>;
+  const classes = Object.entries(fixture).filter((entry): entry is [string, string[]] => Array.isArray(entry[1]));
+  expect(classes.length).toBeGreaterThan(5);
+  for (const [nation, areas] of classes) {
+    for (const area of areas) {
+      const postcode = `${area}1 1AA`;
+      const got = postcodeRegion(postcode) ?? (postcodeBorderArea(postcode) ? 'border' : postcodeOutsideArea(postcode) ? 'outside' : 'unknown');
+      expect(got, area).toBe(nation);
+    }
+  }
+});
+
 it('derives the region from the postcode area, and asks it in a border area', () => {
   expect(['MK40 1AA', 'cf10 1aa', 'EH1 1AA', 'BT1 1AA', 'IM1 1AA'].map((postcode) => postcodeRegion(postcode)))
     .toEqual(['England', 'Wales', 'Scotland', 'Northern Ireland', 'Isle of Man']);
@@ -156,12 +175,12 @@ it('offers each construction type the areal heat capacity the converter takes', 
 
 it('shows the door, window and room-in-roof slope heat capacity the converter fills as the placeholder', () => {
   const rust = readFileSync(join(import.meta.dirname, '../../../../../crates/vulcan-model-transform/src/hemie.rs'), 'utf8');
-  const value = (name: string) => Number(new RegExp(`const ${name}: f64 = ([\\d_.]+);`).exec(rust)![1].replace(/_/g, '')).toLocaleString('en-GB');
-  expect(hemieDefaultPlaceholder('external_door', 'areal_heat_capacity')).toBe(`${value('DOOR_HEAT_CAPACITY')} (default)`);
-  expect(hemieDefaultPlaceholder('party_or_sheltered_door', 'areal_heat_capacity')).toBe(`${value('DOOR_HEAT_CAPACITY')} (default)`);
-  expect(hemieDefaultPlaceholder('window', 'areal_heat_capacity')).toBe(`${value('WINDOW_HEAT_CAPACITY')} (default)`);
+  const value = (name: string) => Number(new RegExp(`const ${name}: f64 = ([\\d_.]+);`).exec(rust)![1].replace(/_/g, '')).toString();
+  expect(hemieDefaultPlaceholder('external_door', 'areal_heat_capacity')).toBe(`${value('DOOR_HEAT_CAPACITY')}`);
+  expect(hemieDefaultPlaceholder('party_or_sheltered_door', 'areal_heat_capacity')).toBe(`${value('DOOR_HEAT_CAPACITY')}`);
+  expect(hemieDefaultPlaceholder('window', 'areal_heat_capacity')).toBe(`${value('WINDOW_HEAT_CAPACITY')}`);
   expect(hemieDefaultPlaceholder('window', 'glazing_type')).toBeUndefined();
-  expect(hemieDefaultPlaceholder('heated_pitched_roof', 'areal_heat_capacity')).toBe(`${value('HEATED_PITCHED_ROOF_HEAT_CAPACITY')} (default)`);
+  expect(hemieDefaultPlaceholder('heated_pitched_roof', 'areal_heat_capacity')).toBe(`${value('HEATED_PITCHED_ROOF_HEAT_CAPACITY')}`);
   // The Fabric tab offers it, as it does a door's.
   expect(HEMIE_CONSTRUCTION_FIELDS.heated_pitched_roof).toContain('areal_heat_capacity');
 });
@@ -206,34 +225,44 @@ it('ranks the stated outside surface as HEMIE does', () => {
   expect(statedOutsideSurfaceMethod({ colour: 'Dark', solar_absorption_coefficient: 0.5 }, 'solar_absorption_coefficient')).toBe('coefficient');
 });
 
+it('reads "—" for a band value until the host registers the converter\'s tables', () => {
+  setFabricPresetRules(null);
+  try {
+    expect(hemieDefaultPlaceholder('flat_roof', 'insulation_thickness', { band: 'K', location: 'at_joists' })).toBe('—');
+    expect(hemieDefaultPlaceholder('flat_roof', 'percentage_area_of_timber_joists')).toBe('—');
+  } finally {
+    setFabricPresetRules(fakeFabricPresetRules);
+  }
+});
+
 it('shows the defaults the schema does not state as placeholders, by type, age band and location', () => {
   // The schema's own defaults (`ConstructionFieldInput` shows them).
   for (const field of ['ceiling_thickness', 'internal_finish_thickness', 'insulation_thermal_conductivity', 'colour', 'roof_characteristics']) {
     expect(hemieDefaultPlaceholder('flat_roof', field), field).toBeUndefined();
   }
-  expect(hemieDefaultPlaceholder('flat_roof', 'ceiling_thermal_conductivity')).toBe('Plasterboard (default)');
-  expect(hemieDefaultPlaceholder('suspended_floor', 'insulation_type')).toBe('As built (default)');
-  expect(hemieDefaultPlaceholder('flat_roof', 'percentage_area_of_timber_joists')).toBe('13 (default)');
+  expect(hemieDefaultPlaceholder('flat_roof', 'ceiling_thermal_conductivity')).toBe('Plasterboard');
+  expect(hemieDefaultPlaceholder('suspended_floor', 'insulation_type')).toBe('As built');
+  expect(hemieDefaultPlaceholder('flat_roof', 'percentage_area_of_timber_joists')).toBe('13');
   expect(hemieDefaultPlaceholder('external_wall', 'surface_material')).toBeUndefined();
   // Insulation thickness and beam depths by the band's tables.
   const at = (band: string, location?: string) => ({ band, location });
-  expect(hemieDefaultPlaceholder('flat_roof', 'insulation_thickness', { location: 'at_joists' })).toBe('By age band (default)');
-  expect(hemieDefaultPlaceholder('flat_roof', 'insulation_thickness', at('K', 'at_joists'))).toBe('175 (default)');
-  expect(hemieDefaultPlaceholder('flat_roof', 'insulation_thickness', at('K'))).toBe('None (default)');
-  expect(hemieDefaultPlaceholder('unheated_pitched_roof', 'insulation_thickness', at('K', 'at_joists'))).toBe('270 (default)');
-  expect(hemieDefaultPlaceholder('unheated_pitched_roof', 'insulation_thickness', at('K', 'unknown'))).toBe('270 (default)');
-  expect(hemieDefaultPlaceholder('unheated_pitched_roof', 'insulation_thickness', at('K', 'at_rafters'))).toBe('285 (default)');
-  expect(hemieDefaultPlaceholder('heated_pitched_roof', 'insulation_thickness', at('L'))).toBe('238 (default)');
-  expect(hemieDefaultPlaceholder('suspended_floor', 'insulation_thickness', at('H'))).toBe('0 (default)');
-  expect(hemieDefaultPlaceholder('above_external_area_floor', 'insulation_thickness', at('M'))).toBe('140 (default)');
+  expect(hemieDefaultPlaceholder('flat_roof', 'insulation_thickness', { location: 'at_joists' })).toBe('—');
+  expect(hemieDefaultPlaceholder('flat_roof', 'insulation_thickness', at('K', 'at_joists'))).toBe('175');
+  expect(hemieDefaultPlaceholder('flat_roof', 'insulation_thickness', at('K'))).toBe('None');
+  expect(hemieDefaultPlaceholder('unheated_pitched_roof', 'insulation_thickness', at('K', 'at_joists'))).toBe('270');
+  expect(hemieDefaultPlaceholder('unheated_pitched_roof', 'insulation_thickness', at('K', 'unknown'))).toBe('270');
+  expect(hemieDefaultPlaceholder('unheated_pitched_roof', 'insulation_thickness', at('K', 'at_rafters'))).toBe('285');
+  expect(hemieDefaultPlaceholder('heated_pitched_roof', 'insulation_thickness', at('L'))).toBe('238');
+  expect(hemieDefaultPlaceholder('suspended_floor', 'insulation_thickness', at('H'))).toBe('0');
+  expect(hemieDefaultPlaceholder('above_external_area_floor', 'insulation_thickness', at('M'))).toBe('140');
   for (const type of ['mini_flat_roof', 'mini_pitched_roof', 'thatched_roof']) {
-    expect(hemieDefaultPlaceholder(type, 'insulation_thickness', at('K', 'at_joists')), type).toBe('None (default)');
+    expect(hemieDefaultPlaceholder(type, 'insulation_thickness', at('K', 'at_joists')), type).toBe('None');
   }
-  expect(hemieDefaultPlaceholder('unheated_pitched_roof', 'joist_depth')).toBe('By age band (default)');
-  expect(hemieDefaultPlaceholder('unheated_pitched_roof', 'joist_depth', at('G'))).toBe('100 (default)');
-  expect(hemieDefaultPlaceholder('heated_pitched_roof', 'rafter_depth', at('H'))).toBe('150 (default)');
+  expect(hemieDefaultPlaceholder('unheated_pitched_roof', 'joist_depth')).toBe('—');
+  expect(hemieDefaultPlaceholder('unheated_pitched_roof', 'joist_depth', at('G'))).toBe('100');
+  expect(hemieDefaultPlaceholder('heated_pitched_roof', 'rafter_depth', at('H'))).toBe('150');
   expect(hemieFieldLabel('percentage_area_of_timber_joists')).toBe('Timber joist area (%)');
-  expect(hemieFieldLabel('insulation_thermal_conductivity')).toBe('Insulation conductivity (W/m·K)');
+  expect(hemieFieldLabel('insulation_thermal_conductivity')).toBe('Insulation thermal conductivity (W/m·K)');
   expect(hemieValueLabel('insulation_type', 'as built')).toBe('As built');
 });
 
@@ -245,6 +274,12 @@ it('shows a roof the beams its insulation location reads', () => {
   expect(beams('mini_pitched_roof', 'at_rafters')).toEqual(['rafter_depth', 'percentage_area_of_timber_rafters']);
   expect(beams('flat_roof', 'above_joists')).toEqual([]);
   expect(beams('flat_roof', 'at_joists')).toEqual(['joist_depth', 'percentage_area_of_timber_joists']);
+  // HEMIE reads a flat roof at the joists and rafters as warm: no joists.
+  expect(beams('flat_roof', 'at_joists_and_rafters')).toEqual([]);
+  // A saved joist depth the location does not read stays out of the row summary.
+  expect(hemieRowSummary('flat_roof', { insulation_location: 'at_joists_and_rafters', joist_depth: 100 }).map((part) => part.text).join(', '))
+    .not.toContain('joist depth');
+  expect(hemieRowSummary('flat_roof', { insulation_location: 'at_joists', joist_depth: 100 }).map((part) => part.text).join(', ')).toContain('joist depth 100 mm');
   expect(beams('unheated_pitched_roof')).toEqual([]);
   expect(beams('heated_pitched_roof')).toEqual(['rafter_depth', 'percentage_area_of_timber_rafters']);
   expect(hemieDetailFields('unheated_pitched_roof', undefined)).toContain('ceiling_thickness');
@@ -258,4 +293,96 @@ it('finds a double-glazed window as the converter does: the window\'s own glazin
   expect(hasDoubleGlazedWindow([window({ glazing_type: 'single' })], double)).toBe(false);
   expect(hasDoubleGlazedWindow([window({ glazing_type: 'double' })], {})).toBe(true);
   expect(hasDoubleGlazedWindow([el({ type: 'BuildingElementOpaque', pitch: 90 })], double)).toBe(false);
+});
+
+it('gives an existing element\'s own fields the values a blank takes, for their placeholders', () => {
+  // The converter's heat capacity, and HEMIE's mass distribution for the construction.
+  expect(hemieElementDefaults('external_door')).toEqual({ areal_heat_capacity: 50000, mass_distribution_class: 'D: Mass equally distributed' });
+  expect(hemieElementDefaults('window')).toEqual({ areal_heat_capacity: 20000, mass_distribution_class: 'D: Mass equally distributed' });
+  expect(hemieElementDefaults('heated_basement_floor')).toEqual({ mass_distribution_class: 'IE: Mass divided over internal and external side' });
+  // A wall's heat capacity comes from its layers, not a fixed value; a loft's mass from its roof type.
+  expect(hemieElementDefaults('external_wall')).toEqual({ mass_distribution_class: 'D: Mass equally distributed' });
+  expect(hemieElementDefaults('unheated_pitched_roof')).toEqual({});
+  expect(hemieElementDefaults(undefined)).toEqual({});
+  expect(hemieElementDefaults('park_home_flat_roof')).toEqual({ mass_distribution_class: 'D: Mass equally distributed' });
+  expect(hemieElementDefaults('park_home_pitched_roof')).toEqual({ mass_distribution_class: 'IE: Mass divided over internal and external side' });
+  expect(hemieElementDefaults('thatched_roof')).toEqual({ mass_distribution_class: 'E: Mass concentrated at external side' });
+});
+
+it('shows what the converter sends: the Fabric tab row over the fixed defaults', () => {
+  // The converter starts from the row (`settings.construction`) and overlays the element's own values (hemie.rs).
+  expect(hemieElementDefaults('external_door', { areal_heat_capacity: 20000, mass_distribution_class: 'IE' }))
+    .toEqual({ areal_heat_capacity: 20000, mass_distribution_class: 'IE: Mass divided over internal and external side' });
+  expect(hemieElementDefaults('external_door', { mass_distribution_class: 'E: Mass concentrated at external side' }))
+    .toEqual({ areal_heat_capacity: 50000, mass_distribution_class: 'E: Mass concentrated at external side' });
+});
+
+it('starts every roof with an insulation location at unknown, and keeps a stated location, U-value or unreadable row', () => {
+  expect(ROOF_LOCATION_TYPES).toEqual(['flat_roof', 'unheated_pitched_roof', 'mini_flat_roof', 'mini_pitched_roof']);
+  expect(withRoofStart({
+    HEMIE_age_band: 'D',
+    HEMIE_construction_flat_roof: '{"insulation_location":"above_joists"}',
+    HEMIE_construction_unheated_pitched_roof: '{"u_value":0.2}',
+    HEMIE_construction_mini_flat_roof: 'not json',
+    HEMIE_construction_mini_pitched_roof: '{"insulation_thickness":50}',
+  })).toEqual({
+    HEMIE_age_band: 'D',
+    HEMIE_construction_flat_roof: '{"insulation_location":"above_joists"}',
+    HEMIE_construction_unheated_pitched_roof: '{"u_value":0.2}',
+    HEMIE_construction_mini_flat_roof: 'not json',
+    HEMIE_construction_mini_pitched_roof: '{"insulation_thickness":50,"insulation_location":"unknown"}',
+  });
+});
+
+it('offers each roof only the insulation locations that describe it', () => {
+  expect(hemieRoofLocations('unheated_pitched_roof')).toEqual(['at_joists', 'at_joists_and_rafters', 'unknown', 'at_rafters']);
+  expect(hemieRoofLocations('mini_pitched_roof')).toEqual(hemieRoofLocations('unheated_pitched_roof'));
+  expect(hemieRoofLocations('flat_roof')).toEqual(['at_joists', 'unknown', 'above_joists']);
+  expect(hemieRoofLocations('mini_flat_roof')).toEqual(hemieRoofLocations('flat_roof'));
+  expect(hemieRoofLocations('external_wall')).toBeUndefined();
+  // The schema's values, filtered in the schema's order; any other field keeps them all.
+  const schema = ['at_joists', 'at_rafters', 'at_joists_and_rafters', 'above_joists', 'unknown'];
+  expect(hemieOfferedValues('unheated_pitched_roof', 'insulation_location', schema)).toEqual(['at_joists', 'at_rafters', 'at_joists_and_rafters', 'unknown']);
+  expect(hemieOfferedValues('flat_roof', 'insulation_location', schema)).toEqual(['at_joists', 'above_joists', 'unknown']);
+  expect(hemieOfferedValues('flat_roof', 'colour', schema)).toEqual(schema);
+  // Until the host registers the rules, every value stays.
+  setFabricPresetRules(null);
+  try {
+    expect(hemieOfferedValues('flat_roof', 'insulation_location', schema)).toEqual(schema);
+  } finally {
+    setFabricPresetRules(fakeFabricPresetRules);
+  }
+});
+
+it('moves a saved roof location that does not describe the roof to its equivalent on open, in the settings and on the element', () => {
+  const loft = el({ id: 'l', name: 'Loft', type: 'BuildingElementOpaque', coordinates: plane, pitch: 35, is_unheated_pitched_roof: true,
+    extra_json: { insulation_location: 'above_joists', insulation_thickness: 100 } });
+  const flat = el({ id: 'f', name: 'Flat', type: 'BuildingElementOpaque', coordinates: plane, pitch: 0, extra_json: { insulation_location: 'at_joists' } });
+  const saved = {
+    HEMIE_age_band: 'D',
+    HEMIE_construction_flat_roof: '{"insulation_location":"at_joists_and_rafters","insulation_thickness":50}',
+    HEMIE_construction_unheated_pitched_roof: '{"insulation_location":"at_joists"}',
+    HEMIE_construction_mini_flat_roof: '{"insulation_location":"at_rafters"}',
+  };
+  const fix = roofLocationsOnOpen(saved, [loft, flat], undefined)!;
+  expect(JSON.parse(fix.settings!.HEMIE_construction_flat_roof!)).toEqual({ insulation_location: 'above_joists', insulation_thickness: 50 });
+  expect(JSON.parse(fix.settings!.HEMIE_construction_mini_flat_roof!)).toEqual({ insulation_location: 'above_joists' });
+  expect(fix.settings!.HEMIE_construction_unheated_pitched_roof).toBe(saved.HEMIE_construction_unheated_pitched_roof);
+  expect(fix.settings!.HEMIE_age_band).toBe('D');
+  expect(Object.keys(fix.changed)).toEqual(['l']);
+  expect(fix.changed.l!.extra_json).toEqual({ insulation_location: 'at_rafters', insulation_thickness: 100 });
+  expect(fix.lines).toEqual([
+    'Flat roof fabric default insulation location changed from At joists and rafters to Above joists (warm roof), because At joists and rafters is not a location for a flat roof, and HEM:EPC gives both the same result',
+    'Mini flat roof fabric default insulation location changed from At rafters to Above joists (warm roof), because At rafters is not a location for a flat roof, and HEM:EPC gives both the same result',
+    'Loft insulation location changed from Above joists to At rafters, because Above joists is not a location for a pitched roof. HEM:EPC models both as a warm roof, and the roof now also takes the thermal mass of a warm roof, so the result can change',
+  ]);
+  // A model that holds only locations its roofs take changes nothing.
+  expect(roofLocationsOnOpen(fix.settings, [flat], undefined)).toEqual({ settings: undefined, changed: {}, lines: [] });
+  // Until the host registers the rules, open leaves the model as it is.
+  setFabricPresetRules(null);
+  try {
+    expect(roofLocationsOnOpen(saved, [loft], undefined)).toBeUndefined();
+  } finally {
+    setFabricPresetRules(fakeFabricPresetRules);
+  }
 });

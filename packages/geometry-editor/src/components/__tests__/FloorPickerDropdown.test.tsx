@@ -175,6 +175,8 @@ describe('FloorPickerDropdown', () => {
     };
     const { unmount } = render(<FloorPickerDropdown {...props} elementsById={elementsById} />);
     fireEvent.click(screen.getByTitle('Current floor'));
+    // One short line, so it does not wrap in the picker.
+    expect(screen.getByText('Copies walls, windows and doors.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Copy of F2' }));
     expect(onCopyFloor).toHaveBeenCalledWith(1, 2);
     unmount();
@@ -388,8 +390,35 @@ describe('FloorPickerDropdown', () => {
 
     fireEvent.click(screen.getByTitle('Current floor'));
     fireEvent.click(screen.getByLabelText('Delete F2'));
+    // Undo brings a deleted floor back: the dialog does not say it cannot be undone.
+    expect(screen.queryByText('This action cannot be undone.')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
     expect(onDeleteFloor).toHaveBeenCalledWith('floor-1');
+  });
+
+  it('the delete confirmation counts what the delete removes, including a hosted part on another floor', () => {
+    const hosted = {
+      ...elementsById,
+      window0: {
+        id: 'window0', name: 'Ground window', type: 'BuildingElementTransparent', floorId: 'floor-0',
+        coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }], zoneId: 'zone-1', parent_element: 'First wall',
+      },
+    } as any;
+    render(
+      <FloorPickerDropdown
+        currentFloorZ={0}
+        floors={floors}
+        elementsById={hosted}
+        onSelectFloor={vi.fn()}
+        onAddFloor={vi.fn()}
+        onDeleteFloor={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByLabelText('Delete F2'));
+    expect(screen.getByText(/This will also delete 2 elements on this floor/)).toBeTruthy();
+    expect(screen.getByText('Ground window')).toBeTruthy();
   });
 });

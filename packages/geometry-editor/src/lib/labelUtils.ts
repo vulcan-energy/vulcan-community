@@ -4,6 +4,7 @@
 import type { ReactNode } from 'react';
 import type { Element, ElementType } from '../geometry/types';
 import { getElementTypeBaseName } from './displayNames';
+import { isVerticalPitch } from '../geometry/constants';
 
 export const SMART_LABEL_METRICS = {
   labelHeight: 18,
@@ -253,7 +254,7 @@ export function getSmartLabelPillTexts(
 ): string[] {
   const pills: string[] = [];
   const pitch = getFiniteElementNumber(element, 'pitch');
-  if (typeof pitch === 'number' && pitch !== 90 && pitch !== 0 && pitch !== 180) {
+  if (typeof pitch === 'number' && !isVerticalPitch(pitch) && pitch !== 0 && pitch !== 180) {
     pills.push(`${Math.round(pitch)}°`);
   }
 
@@ -337,13 +338,18 @@ export function getSmartLabelDisplayName(element: Element, isHighlighted: boolea
   return name.length > maxLength ? `${name.substring(0, maxLength)}…` : name;
 }
 
-/** Label width from the same character metrics renderSmartLabel draws with. */
-export function getSmartLabelWidth(element: Element, isHighlighted: boolean, showLineDimensions: boolean): number {
-  let width = getSmartLabelDisplayName(element, isHighlighted).length * SMART_LABEL_METRICS.nameCharWidth;
+/** Where a label's name and metric pills end, from its left edge: the next chip starts here. */
+export function getSmartLabelPillsEnd(element: Element, isHighlighted: boolean, showLineDimensions: boolean): number {
+  let width = SMART_LABEL_METRICS.padding + getSmartLabelDisplayName(element, isHighlighted).length * SMART_LABEL_METRICS.nameCharWidth;
   for (const text of getSmartLabelPillTexts(element, { showLineDimensions })) {
     width += SMART_LABEL_METRICS.spacing + text.length * SMART_LABEL_METRICS.pillCharWidth + SMART_LABEL_METRICS.pillPadding * 2;
   }
-  return Math.max(68, width + SMART_LABEL_METRICS.padding * 2);
+  return width;
+}
+
+/** Label width from the same character metrics renderSmartLabel draws with; `chipsWidth`: action chips after the pills. */
+export function getSmartLabelWidth(element: Element, isHighlighted: boolean, showLineDimensions: boolean, chipsWidth = 0): number {
+  return Math.max(68, getSmartLabelPillsEnd(element, isHighlighted, showLineDimensions) + chipsWidth + SMART_LABEL_METRICS.padding);
 }
 
 /** Label slots around an element, preferred first: right of centre, nudges, centred, then the corners. */
@@ -352,10 +358,11 @@ export function getSmartLabelCandidates(
   canvasCoords: Array<{ x: number; y: number }>,
   isHighlighted: boolean,
   showLineDimensions: boolean,
+  chipsWidth = 0,
 ): RectBounds[] {
   const bounds = calculateElementBounds(canvasCoords);
   const height = SMART_LABEL_METRICS.labelHeight;
-  const width = getSmartLabelWidth(element, isHighlighted, showLineDimensions);
+  const width = getSmartLabelWidth(element, isHighlighted, showLineDimensions, chipsWidth);
   // Clears the 14px handle reserve on selected vertices, so a selected line's edge slots stay usable.
   const margin = 16;
   const x = bounds.centerX + 20;

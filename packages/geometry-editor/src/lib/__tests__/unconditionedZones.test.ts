@@ -44,10 +44,9 @@ it('asks an element next to a zone for no resistance, and names a zone the model
   expect(issues(wall({}))).toEqual([expect.stringMatching(/^thermal_resistance_unconditioned_space: /)]);
 });
 
-it('names the zone and the fix for a Direct zone, an empty envelope and a missing envelope input', () => {
-  expect(issues(garage({ method: 'Direct', factor_adjustment_unconditioned_zone: 0.5 }))).toEqual([
-    "extra_json: Garage (System): HEM:EPC rejects the Direct method at present. Choose Calculated and add the zone's envelope.",
-  ]);
+it('names the zone and the fix for an empty envelope and a missing envelope input; a Direct zone is the converter\'s', () => {
+  // Where the target cannot run the Direct method, the converter's refusal names it (`unsupported.rs`).
+  expect(issues(garage({ method: 'Direct', factor_adjustment_unconditioned_zone: 0.5 }))).toEqual([]);
   expect(issues(garage({ method: 'Calculated' }))).toEqual([
     "extra_json: Garage (System): Add the zone's outside walls, roof and windows.",
   ]);

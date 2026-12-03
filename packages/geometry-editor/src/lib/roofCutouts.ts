@@ -28,9 +28,13 @@
  *      walls' inside within it (a tie is reported).
  *    Any other case is reported with the ends, never guessed. A wall that faces into the footprint
  *    it encloses is named (the majority of the walls chose the side).
- * 5. The closed footprints are clipped to the roof's plan outline.
+ * 5. A bay roof slope the roof owner ran on over the roof (a bay's hipped roof into a warm house
+ *    roof, tagged `run_on` 'roof') covers the roof under it, as walls standing on it do.
+ * 6. The closed footprints are clipped to the roof's plan outline.
  */
+import type { StackFloor } from './elementCanvasFloor';
 import polygonClipping, { type MultiPolygon, type Polygon } from 'polygon-clipping';
+import { roofCoversPlanPoint } from './fitRoof';
 import { elementBaseElevationMForTb, opaquePolygonBaseElevationMForTb } from './geometry3dMapper';
 import { isPointInPolygon2D } from './pointInPolygon';
 import { calculatePolygonArea } from './polygonSync';
@@ -38,7 +42,6 @@ import { interpolateProfileHeight, lineFaceEdgesAt, normalizeProfilePoints, read
 import { isRoofLikeOpaqueElement, isSlopedPitchedRoofElementForEavesGable } from './roofElement';
 import { inwardNormal2DForSlopedRoof, roofTopElevationAtPlanM } from './roofTopElevationAtPlanM';
 import { isOrientationPitchAxis } from './slopePitchAxis';
-import { roofCoversPlanPoint } from './wallEdgeFromRoofs';
 import { isVerticalLineWall, withEffectiveStoreyHeights } from './zoneDerivation';
 import type { BuildingElementOpaque, Element, Floor } from '../geometry/types';
 
@@ -82,7 +85,7 @@ export function isFlatRoofDeckLineForTb(o: BuildingElementOpaque): boolean {
  * is where the 3D preview draws the deck: `base_height` 0 or unset is the top of the roof's storey.
  * `floors` must carry effective storey heights.
  */
-export function flatRoofDeckElevationMForTb(o: BuildingElementOpaque, floors: Floor[] | undefined): number {
+export function flatRoofDeckElevationMForTb(o: BuildingElementOpaque, floors: StackFloor[] | undefined): number {
   return opaquePolygonBaseElevationMForTb(o, floors ?? []);
 }
 
@@ -100,8 +103,8 @@ export const elementsOf = (elementsById: Record<string, Element>): Element[] =>
   memo(elementsById, 'values', () => Object.values(elementsById));
 
 /** `withEffectiveStoreyHeights(floors, elements)`, the same array for the same inputs. */
-export const effectiveFloorsOf = (floors: Floor[], elements: Element[]): Floor[] => {
-  const byFloors = memo(elements, 'floors', () => new WeakMap<Floor[], Floor[]>());
+export const effectiveFloorsOf = (floors: Floor[], elements: Element[]): StackFloor[] => {
+  const byFloors = memo(elements, 'floors', () => new WeakMap<Floor[], StackFloor[]>());
   if (!byFloors.has(floors)) byFloors.set(floors, withEffectiveStoreyHeights(floors, elements));
   return byFloors.get(floors)!;
 };
@@ -115,10 +118,92 @@ export function roofsWallsStandOn(elements: Element[], globalOrientationOffset: 
   ]);
 }
 
-/** True when a cut-out could exist: some wall bottom is raised, or the model has a flat roof deck. */
+/** The bay or conservatory whose roof this plane is (a roof part over a part), or null. */
+const partOfRoofPlane = (e: Element): string | null => {
+  const tag = e.extra_json?.hemie_bundle as { kind?: string; part?: string } | undefined;
+  return tag?.kind === 'roof' && typeof tag.part === 'string' ? tag.part : null;
+};
+
+/** True when a cut-out could exist: some wall bottom is raised, the model has a flat roof deck, or a bay roof runs on. */
 export function modelMayHaveRoofCutouts(elements: Element[]): boolean {
   return memo(elements, 'mayHave', () => elements.some((e) => (e.type === 'BuildingElementOpaque' && isFlatRoofDeckLineForTb(e))
-    || (readProfiledLineFace(e.extra_json)?.bottom_profile.some((p) => p.h > ON_ROOF_TOL_M) ?? false)));
+    || (readProfiledLineFace(e.extra_json)?.bottom_profile.some((p) => p.h > ON_ROOF_TOL_M) ?? false)
+    || partRoofRunOn(e)?.runOn === 'roof'));
+}
+
+/**
+ * What the roof owner made of a bay roof plane that runs on into the house roof (`roofPart.ts`
+ * `intoHouseRoof`), from its tag: 'roof', a slope over a warm house slope, with the edges that are
+ * valleys on it; 'loft', the piece behind the wall over a cold loft. Null for any other plane. The
+ * cover and valley rules read this; they do not find it again from where planes meet.
+ */
+export function partRoofRunOn(e: Element): { runOn: 'roof' | 'loft'; valleys: number[] } | null {
+  const tag = e.extra_json?.hemie_bundle as { kind?: string; part?: string; run_on?: string; valleys?: unknown } | undefined;
+  if (tag?.kind !== 'roof' || !tag.part || (tag.run_on !== 'roof' && tag.run_on !== 'loft')) return null;
+  return { runOn: tag.run_on, valleys: Array.isArray(tag.valleys) ? tag.valleys.filter((i): i is number => Number.isInteger(i)) : [] };
+}
+
+const VALLEY_TOL_M = 0.05;
+
+/** Distance in plan from q to the ring's boundary. */
+function distToRing(q: P, ring: ReadonlyArray<P>): number {
+  return Math.min(...ring.map((a, i) => {
+    const b = ring[(i + 1) % ring.length]!;
+    const [ex, ey] = [b.x - a.x, b.y - a.y];
+    const l2 = ex * ex + ey * ey;
+    const t = l2 < 1e-18 ? 0 : Math.max(0, Math.min(1, ((q.x - a.x) * ex + (q.y - a.y) * ey) / l2));
+    return Math.hypot(q.x - a.x - ex * t, q.y - a.y - ey * t);
+  }));
+}
+
+/**
+ * Each edge the roof owner tagged as a valley of a bay roof slope (`partRoofRunOn`), with the
+ * warm house slope it runs into: the house roof slope on the same storey, not a cold loft's, that
+ * the bay slope meets at the edge's middle. Null for an edge that lies on none: a hand edit moved
+ * it, or the house roof changed since the fit. The valley rule (R10) and `roofOutlineChanged` read it.
+ */
+export function partRoofValleyHouses(
+  slope: Element,
+  elements: Element[],
+  floors?: StackFloor[],
+  globalOrientationOffset?: number,
+): Array<{ edge: number; house: BuildingElementOpaque | null }> {
+  const valleys = partRoofRunOn(slope)?.valleys ?? [];
+  if (!valleys.length || slope.type !== 'BuildingElementOpaque') return [];
+  const level = slope.coordinates[0]?.z;
+  const houses = elements.filter((e): e is BuildingElementOpaque => e.type === 'BuildingElementOpaque' && partOfRoofPlane(e) === null
+    && isSlopedPitchedRoofElementForEavesGable(e) && !e.is_unheated_pitched_roof && e.coordinates.length >= 3 && e.coordinates[0]!.z === level);
+  const c = slope.coordinates;
+  return valleys.flatMap((edge) => {
+    const [p, q] = [c[edge], c[(edge + 1) % c.length]];
+    // An edge the ring no longer has (a corner deleted by hand) lies on no house slope.
+    if (!p || !q) return [{ edge, house: null }];
+    const mid = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
+    const z = roofTopElevationAtPlanM(slope, mid.x, mid.y, floors, globalOrientationOffset);
+    const house = z === null ? undefined : houses.find((h) => {
+      if (!zonesCompatible(h.zoneId, slope.zoneId) || (!isPointInPolygon2D(mid, h.coordinates) && distToRing(mid, h.coordinates) > VALLEY_TOL_M)) return false;
+      const zh = roofTopElevationAtPlanM(h, mid.x, mid.y, floors, globalOrientationOffset);
+      return zh !== null && Math.abs(z - zh) <= VALLEY_TOL_M;
+    });
+    return [{ edge, house: house ?? null }];
+  });
+}
+
+/**
+ * The bay roof slopes the roof owner ran on over `roof` (a warm house slope on the same storey),
+ * and the plan of `roof` under each. A part's own roof, and a cold loft's slope, are never covered:
+ * the loft ceiling stays whole under a bay roof's piece over the loft.
+ */
+function partRoofsOver(roof: BuildingElementOpaque, elements: Element[]): Array<{ plane: Element; under: MultiPolygon }> {
+  if (partOfRoofPlane(roof) !== null || roof.coordinates.length < 3 || roof.is_unheated_pitched_roof) return [];
+  const ring: Polygon = [roof.coordinates.map((p) => [p.x, p.y] as [number, number])];
+  const level = roof.coordinates[0]!.z;
+  return elements.flatMap((plane) => {
+    if (plane.type !== 'BuildingElementOpaque' || partRoofRunOn(plane)?.runOn !== 'roof' || (plane.coordinates?.length ?? 0) < 3 || plane.coordinates[0]!.z !== level) return [];
+    const under = polygonClipping.intersection(ring, [plane.coordinates.map((p) => [p.x, p.y] as [number, number])]);
+    const area = under.reduce((s, pg) => s + calculatePolygonArea(pg[0]!.slice(0, -1).map(([x, y]) => ({ x, y, z: 0 }))), 0);
+    return area > 1e-4 ? [{ plane, under }] : [];
+  });
 }
 
 /**
@@ -131,7 +216,7 @@ export function modelMayHaveRoofCutouts(elements: Element[]): boolean {
 export function bottomEdgeRoofRuns(
   w: Element,
   roofs: BuildingElementOpaque[],
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
   globalOrientationOffset: number | undefined,
 ): Array<{ roof: BuildingElementOpaque; t0: number; t1: number }> {
   if (w.coordinates?.length !== 2) return [];
@@ -146,7 +231,7 @@ export function bottomEdgeRoofRuns(
   // The roof whose surface passes through elevation z at plan point p.
   const roofAt = (p: P, z: number, raised: boolean) => roofs.find((r) => {
     if (r.id === w.id || (!raised && r.pitch !== 0)) return false;
-    if (!zonesCompatible(w.zoneId, r.zoneId) || !roofCoversPlanPoint(r, p, dir)) return false;
+    if (!zonesCompatible(w.zoneId, r.zoneId) || !roofCoversPlanPoint(r.coordinates, p, dir)) return false;
     const roofZ = r.pitch === 0
       ? flatRoofDeckElevationMForTb(r, floors)
       : roofTopElevationAtPlanM(r, p.x, p.y, floors, globalOrientationOffset);
@@ -191,8 +276,8 @@ export type RoofCutout = {
   polygons: MultiPolygon;
   /** Plan area of `polygons`. */
   planArea: number;
-  /** Walls standing on the roof that close a footprint, sorted. */
-  wallNames: string[];
+  /** What covers the roof: walls standing on it that close a footprint, and bay roof slopes run on over it, sorted. */
+  coverNames: string[];
   /** Stretches (t ranges) of those walls that stand on the roof. */
   standing: Array<{ wall: Element; t0: number; t1: number }>;
   /** Footprints that do not close, or are not clear. */
@@ -282,7 +367,7 @@ function linkSegments(
   elements: Element[],
   segs: Seg[],
   openEnds: P[],
-  floors: Floor[],
+  floors: StackFloor[],
   globalOrientationOffset: number | undefined,
 ): Seg[] {
   const ring = roof.coordinates;
@@ -448,7 +533,7 @@ function cutHeadAtRing(pts: P[], ring: ReadonlyArray<P>): P[] {
 }
 
 /** Elevation of a roof's top surface at a plan point: the deck of a flat roof, the plane of a pitched one. */
-function roofSurfaceZ(roof: BuildingElementOpaque, p: P, floors: Floor[], globalOrientationOffset: number | undefined): number | null {
+export function roofSurfaceZ(roof: BuildingElementOpaque, p: P, floors: StackFloor[], globalOrientationOffset: number | undefined): number | null {
   return roof.pitch === 0
     ? flatRoofDeckElevationMForTb(roof, floors)
     : roofTopElevationAtPlanM(roof, p.x, p.y, floors, globalOrientationOffset);
@@ -482,7 +567,7 @@ function closeUnderRoofsAbove(
   chain: Chain,
   host: BuildingElementOpaque,
   roofs: BuildingElementOpaque[],
-  floors: Floor[],
+  floors: StackFloor[],
   globalOrientationOffset: number | undefined,
 ): P[] | null {
   const above = (end: End, p: P) => {
@@ -491,7 +576,7 @@ function closeUnderRoofsAbove(
     const dir = { x: (b.x - a.x) / len, y: (b.y - a.y) / len };
     const topZ = elementBaseElevationMForTb(el, floors) + lineFaceEdgesAt(el, end.t).top;
     return roofs.filter((r) => {
-      if (!roofCoversPlanPoint(r, p, dir) && ringPosition(p, r.coordinates).d > JOIN_TOL_M) return false;
+      if (!roofCoversPlanPoint(r.coordinates, p, dir) && ringPosition(p, r.coordinates).d > JOIN_TOL_M) return false;
       const z = roofSurfaceZ(r, p, floors, globalOrientationOffset);
       return z !== null && Math.abs(z - topZ) <= JOIN_TOL_M;
     });
@@ -541,7 +626,7 @@ function closeUnderRoofsAbove(
 export function deriveRoofCutout(
   roof: Element,
   elements: Element[],
-  floors: Floor[],
+  floors: StackFloor[],
   globalOrientationOffset: number | undefined,
 ): RoofCutout | null {
   if (roof.type !== 'BuildingElementOpaque' || !modelMayHaveRoofCutouts(elements)) return null;
@@ -554,7 +639,7 @@ export function deriveRoofCutout(
 function computeRoofCutout(
   roof: BuildingElementOpaque,
   elements: Element[],
-  floors: Floor[],
+  floors: StackFloor[],
   globalOrientationOffset: number | undefined,
 ): RoofCutout | null {
   const roofs = roofsWallsStandOn(elements, globalOrientationOffset);
@@ -590,14 +675,15 @@ function computeRoofCutout(
     runs.forEach(({ t0, t1 }) => standing.push({ wall: el, t0, t1 }));
     segs.push({ el, a, b, onRoof: true, probes });
   }
-  if (segs.length === 0) return null;
+  const over = partRoofsOver(roof, elements);
+  if (segs.length === 0 && over.length === 0) return null;
 
   const issues: RoofFootprintIssue[] = [];
   const names = (list: Seg[]) => [...new Set(list.map((s) => s.el.name))].sort();
   const branches = branchPoints(segs);
   if (branches.length > 0) {
     for (const { at, segs: meeting } of branches) issues.push({ kind: 'branch', at, wallNames: names(meeting) });
-    return { polygons: [], planArea: 0, wallNames: [], standing: [], issues };
+    return { polygons: [], planArea: 0, coverNames: [], standing: [], issues };
   }
 
   // 3. Join open chain ends through walls of the zone that rise through the roof, shortest first.
@@ -618,7 +704,7 @@ function computeRoofCutout(
   const linkBranches = branchPoints(allSegs);
   if (linkBranches.length > 0) {
     for (const { at, segs: meeting } of linkBranches) issues.push({ kind: 'branch', at, wallNames: names(meeting) });
-    return { polygons: [], planArea: 0, wallNames: [], standing: [], issues };
+    return { polygons: [], planArea: 0, coverNames: [], standing: [], issues };
   }
 
   // 4. Close each chain.
@@ -696,7 +782,9 @@ function computeRoofCutout(
     });
   }
 
-  // 5. Clip to the roof outline. Degenerate rings clip to nothing.
+  // 5. A part's roof over this one covers what is under it.
+  for (const { under } of over) footprints.push(...under);
+  // 6. Clip to the roof outline. Degenerate rings clip to nothing.
   const polygons = footprints.length === 0
     ? []
     : polygonClipping.intersection(polygonClipping.union(...(footprints as [Polygon, ...Polygon[]])), [ring.map((p) => [p.x, p.y] as [number, number])]);
@@ -708,7 +796,7 @@ function computeRoofCutout(
   return {
     polygons,
     planArea,
-    wallNames: names(closing),
+    coverNames: [...names(closing), ...over.map(({ plane }) => plane.name)].sort(),
     standing: standing.filter((s) => closing.some((c) => c.el === s.wall)),
     issues,
   };

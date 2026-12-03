@@ -61,6 +61,46 @@ export function openingCarry(element: Element | undefined, hostKeys: readonly st
   return { ...top, ...(Object.keys(carriedExtra).length ? { extra_json: carriedExtra } : {}) } as Partial<Element>;
 }
 
+/**
+ * When the carry starts blank: a new model (New), an opened file (both move the canvas view
+ * reset), and a target or pathway change (`constructionBands`). Any other change keeps it.
+ */
+export function carryResetKey(state: Readonly<{
+  canvasViewResetKey: number;
+  targetBundleId?: string | null;
+}>, constructionBands: boolean): string {
+  return `${state.canvasViewResetKey}|${state.targetBundleId ?? ''}|${constructionBands}`;
+}
+
+/** What carries to the next one: a window or rooflight (above), or a door. */
+export type CarryKind = OpeningKind | 'door';
+
+// A door has no glazing of its own: one more than 60% glazed is drawn as a window.
+const DOOR_EXTRA_KEYS: readonly string[] = [
+  ...THERMAL_KEYS, 'areal_heat_capacity', 'mass_distribution_class', 'solar_absorption_coeff',
+  'age_band', 'colour', 'surface_material', 'finish',
+];
+
+/**
+ * The values a door carries to the next door: its height and thermal values. Never its name,
+ * host, position or width, and never the front-door mark (there is one front door). Null when
+ * it states none, or it is not a drawn external door.
+ */
+export function doorCarry(element: Element | undefined): Partial<Element> | null {
+  if (element?.type !== 'BuildingElementOpaque' || element.is_external_door !== true || element.coordinates?.length !== 2) return null;
+  const extra = (element.extra_json ?? {}) as Record<string, unknown>;
+  const carriedExtra = Object.fromEntries(DOOR_EXTRA_KEYS.flatMap((key) => (stated(extra[key]) ? [[key, structuredClone(extra[key])]] : [])));
+  const height = stated(element.height) ? { height: element.height } : {};
+  if (!Object.keys(height).length && !Object.keys(carriedExtra).length) return null;
+  return { ...height, ...(Object.keys(carriedExtra).length ? { extra_json: carriedExtra } : {}) } as Partial<Element>;
+}
+
+/** The carry of `element` for `kind`: null when it is not one of that kind. */
+export function carryFor(kind: CarryKind, element: Element | undefined, hostKeys: readonly string[] = []): Partial<Element> | null {
+  if (kind === 'door') return doorCarry(element);
+  return openingKind(element) === kind ? openingCarry(element, hostKeys) : null;
+}
+
 const capital = (value: unknown) => {
   const text = String(value);
   return text.charAt(0).toUpperCase() + text.slice(1);

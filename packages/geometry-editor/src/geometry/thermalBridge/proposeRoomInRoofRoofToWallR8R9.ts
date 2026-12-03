@@ -24,6 +24,7 @@
  * edge where an adjacent vertical meets the roof; same **plan edge** can conceptually coincide with
  * an eaves/gable proposal only if the model duplicates geometry — assessors should avoid counting twice.
  */
+import type { StackFloor } from '../../lib/elementCanvasFloor';
 import type { Floor } from '../../geometry/types';
 import type {
   BuildingElementAdjacentConditionedSpace,
@@ -36,7 +37,7 @@ import { computeThermalBridgeLinearRunLengthM } from '../../lib/thermalBridgeLin
 import { inwardNormal2DForSlopedRoof, roofTopElevationAtPlanM } from '../../lib/roofTopElevationAtPlanM';
 import { getUnheatedPitchedRoofCeilingElevationM } from '../../lib/unheatedPitchedRoofCeiling';
 import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
-import { roundToTwoDecimals } from '../constants';
+import { roundToTwoDecimals, isVerticalPitch } from '../constants';
 import {
   adjacentEnvelopeVerticalExtentM,
   isAdjacentVerticalEnvelopeLine,
@@ -76,7 +77,7 @@ function isVerticalOpaqueWallForRoofR89(w: BuildingElementOpaque): boolean {
   const c = w.coordinates;
   if (!c || c.length !== 2) return false;
   const pitch = w.pitch;
-  if (typeof pitch === 'number' && Number.isFinite(pitch) && pitch !== 90) return false;
+  if (typeof pitch === 'number' && Number.isFinite(pitch) && !isVerticalPitch(pitch)) return false;
   const planLen = Math.hypot(c[1]!.x - c[0]!.x, c[1]!.y - c[0]!.y);
   if (planLen < MIN_WALL_PLAN_LEN_XY_M) return false;
   const h = typeof w.height === 'number' && w.height > 0 ? w.height : 0;
@@ -118,7 +119,7 @@ function roofPlanEdgesXY(c: Array<{ x: number; y: number }>): Array<[{ x: number
 function coldPitchedRoofBoundaryZM(
   roof: BuildingElementOpaque,
   elements: Element[],
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
 ): number {
   return getUnheatedPitchedRoofCeilingElevationM(roof, elements, floors).value;
 }
@@ -127,10 +128,10 @@ const EDGE_ROLE: FacadeOpeningEdgeRole = 'sloped_roof_to_adjacent_wall_r8_r9';
 
 export function proposeRoomInRoofRoofToWallR8R9ThermalBridges(
   elements: Element[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
   globalOrientationOffset?: number,
 ): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const roofs = elements.filter((e): e is BuildingElementOpaque => {
     if (e.type !== 'BuildingElementOpaque' || e.isPlaceholder) return false;
     return isSlopedPitchedRoofElementForEavesGable(e);

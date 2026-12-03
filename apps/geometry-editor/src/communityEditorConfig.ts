@@ -13,7 +13,7 @@ import {
   type NamingPreferences,
 } from '../../../packages/geometry-editor/src/stores/namingStore';
 
-export type CommunityEditorConfig = Readonly<{
+type CommunityEditorConfig = Readonly<{
   /** Pick any canonical built-in theme; no parallel Community theme UI is required. */
   theme: BuiltInVulcanThemeId;
   /** Optional complete token map applied over the selected built-in theme. */

@@ -1,11 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { wallFaceProblem, wallFootFromExportedBaseHeight, type ProfilePoint } from '../profileLineFace';
+import { interpolateProfileHeight, wallFaceBreakpoints, wallFaceProblem, wallFootFromExportedBaseHeight, type ProfilePoint } from '../profileLineFace';
 import { deriveWallEdgeFromRoofs, isRoofSnapshotStale, wallLeavesRoofsAtM } from '../wallEdgeFromRoofs';
 import { getAreaBasedElementExportGeometry, getElementGrossArea } from '../elementArea';
+import { getUnheatedPitchedRoofCeilingElevationM } from '../unheatedPitchedRoofCeiling';
 import type { BuildingElementOpaque, Element } from '../../geometry/types';
+import { createGeometryStore } from '../../stores/geometryStore';
+import { withEffectiveStoreyHeights } from '../zoneDerivation';
 
 const flat = (h: number): ProfilePoint[] => [{ t: 0, h }, { t: 1, h }];
 
@@ -123,6 +128,46 @@ describe('deriveWallEdgeFromRoofs', () => {
       .toEqual([{ t: 0, h: 0 }, { t: 0.5, h: 3 }, { t: 1, h: 0 }]);
   });
 
+  it('stops a wall under a cold loft at the ceiling, not the gable above it', () => {
+    // The roofs' base (5 m) is the loft ceiling. A wall from 2.5 m fits to 2.5 m above its foot:
+    // 6 × 2.5 = 15 m², where the gable fit would add the 9 m² triangle of loft.
+    const cold = [{ ...front, is_unheated_pitched_roof: true }, { ...rear, is_unheated_pitched_roof: true }];
+    const fit = derive({ ...wall([0, 0], [0, 6]), base_height: 2.5 }, 'top', cold);
+    expect(fit?.profile.map((p) => p.h)).toEqual([2.5, 2.5, 2.5]); // a point where the roofs meet
+    expect(fit?.roofNames).toEqual(['Front roof', 'Rear roof']);
+    const area = getElementGrossArea({ ...wall([0, 0], [0, 6], {
+      geometry_face: { kind: 'profiled-line-face', top_profile: fit!.profile, bottom_profile: flat(0) },
+    }), base_height: 2.5 });
+    expect(area).toBeCloseTo(15);
+  });
+
+  it('stops a wall under a cold loft at the loft floor the 3D view draws, not the slope\'s base', () => {
+    // The slopes start 0.6 m above the loft floor (base 5.6 m); the storey's walls stop at 5 m, and
+    // a knee wall in the roof runs from 5 m to 5.6 m. The loft floor is 5 m, in 3D and here.
+    const on = (r: BuildingElementOpaque) => ({ ...r, base_height: 5.6, is_unheated_pitched_roof: true, coordinates: r.coordinates.map((q) => ({ ...q, z: 1 })) });
+    const cold = [on(front), on(rear)];
+    const storeyWall = { ...wall([8, 0], [8, 6]), id: 'storey', base_height: 2.5, height: 2.5 };
+    const knee = { ...wall([1, 0], [7, 0]), id: 'knee', base_height: 5, height: 0.6, coordinates: [{ x: 1, y: 0, z: 1 }, { x: 7, y: 0, z: 1 }] };
+    const elements = [...cold, storeyWall, knee] as Element[];
+    expect(getUnheatedPitchedRoofCeilingElevationM(cold[0]!, elements, []).value).toBe(5);
+    const fit = derive({ ...wall([0, 0], [0, 6]), base_height: 2.5 }, 'top', elements);
+    expect(fit?.profile.map((p) => p.h)).toEqual([2.5, 2.5, 2.5]);
+  });
+
+  it('fits only to the roofs of the wall\'s own storey', () => {
+    const on = (z: number) => ({ ...wall([0, 0], [0, 6]), coordinates: [{ x: 0, y: 0, z }, { x: 0, y: 6, z }] });
+    const roofsOn = (z: number) => [front, rear].map((r) => ({ ...r, coordinates: r.coordinates.map((q) => ({ ...q, z })) }));
+    // A roof drawn on the wall's storey (a room in the roof) or the one above (the roof over the storey).
+    expect(derive(on(1), 'top', roofsOn(1))?.profile).toEqual([{ t: 0, h: 0 }, { t: 0.5, h: 3 }, { t: 1, h: 0 }]);
+    expect(derive(on(0), 'top', roofsOn(1))?.profile).toEqual([{ t: 0, h: 0 }, { t: 0.5, h: 3 }, { t: 1, h: 0 }]);
+    // A roof over another storey.
+    expect(derive(on(0), 'top', roofsOn(2))).toBeNull();
+    expect(derive(on(2), 'top', roofsOn(1))).toBeNull();
+    expect(derive(on(0), 'bottom', roofsOn(2))).toBeNull();
+    expect(wallLeavesRoofsAtM(on(0), roofsOn(2))).toBe(0);
+    expect(wallLeavesRoofsAtM(on(0), roofsOn(1))).toBeNull();
+  });
+
   it('gives no top fit when part of the wall line has no roof over it', () => {
     expect(derive(wall([0, 4], [0, 8]), 'top')).toBeNull();
   });
@@ -192,5 +237,38 @@ describe('profiled wall export scalars', () => {
   it('gives an invalid face no area instead of a folded polygon', () => {
     const el = profiled(flat(1), flat(2));
     expect(getElementGrossArea(el)).toBe(0);
+  });
+});
+
+// Every wall of the roof fixtures, fitted as the wall shape rows ask: "Under roof" over its
+// current bottom, "On roof" under its current top. "Under roof" never lies on the bottom along a
+// stretch longer than 1 cm, nor below it.
+describe('roof fits never give a zero-height wall', () => {
+  const dir = join(import.meta.dirname, '../../geometry/__fixtures__/roofs');
+  it.each(readdirSync(dir).filter((f) => f.endsWith('.csv')))('%s', (file) => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().loadFromCSV(readFileSync(join(dir, file), 'utf8'));
+    const elements = Object.values(store.getState().elementsById) as Element[];
+    const floors = withEffectiveStoreyHeights(store.getState().floors, elements);
+    const rows: string[] = [];
+    for (const w of elements.filter((e) => e.coordinates?.length === 2 && (e as { pitch?: number }).pitch === 90 && e.type !== 'BuildingElementTransparent')) {
+      const h = (w as { height?: number }).height ?? 0;
+      const top = deriveWallEdgeFromRoofs(w, elements, floors, 0, 'top', flat(0))?.profile;
+      const bottom = deriveWallEdgeFromRoofs(w, elements, floors, 0, 'bottom', flat(h))?.profile;
+      for (const [upper, lower, label] of [[top, flat(0), 'Under roof'], [flat(h), bottom, 'On roof']] as const) {
+        if (!upper || !lower) continue;
+        const ts = wallFaceBreakpoints(upper, lower);
+        const gap = (t: number) => interpolateProfileHeight(upper, t) - interpolateProfileHeight(lower, t);
+        const length = (w as { width: number }).width;
+        if (label === 'On roof') {
+          // "On roof" follows the roof through the top, and the wall then says where: never the whole wall.
+          if (ts.every((t) => gap(t) <= 1e-9)) rows.push(`${w.name} ${label}: no height`);
+          continue;
+        }
+        if (ts.some((t, i) => i > 0 && (t - ts[i - 1]!) * length > 0.01 && gap(ts[i - 1]!) <= 1e-9 && gap(t) <= 1e-9)) rows.push(`${w.name} ${label}: no height`);
+        if (ts.some((t) => gap(t) < -1e-9)) rows.push(`${w.name} ${label}: below the bottom`);
+      }
+    }
+    expect(rows).toEqual([]);
   });
 });

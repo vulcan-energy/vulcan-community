@@ -14,6 +14,14 @@ pub const PARTY_ELEMENT_MARKER: &str = "_vulcan_ui_party_element";
 /// never writes it to the model.
 pub const SYSTEM_SOURCE_MARKER: &str = "_system_source";
 
+/// The coords the editor gave a row it added for the user. The merge reads it to take a row still
+/// there as not drawn (`at_default_coords`) and never writes it to the model.
+pub const DEFAULT_COORDS_MARKER: &str = "_default_coords";
+
+/// The editor's mark on a ground floor's typed exposed perimeter. The merge reads it so a bay floor
+/// joining that floor does not add to the typed value, and never writes it to the model.
+pub const GROUND_PERIMETER_TYPED_MARKER: &str = "_ground_exposed_perimeter_manual";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ParserState {
     Initial,
@@ -101,7 +109,7 @@ impl CSVParser {
                 if !self.is_valid_section(&section_name) {
                     return Err(ParseError {
                         code: "E001".to_string(),
-                        message: format!("Invalid section: {section_name}"),
+                        message: format!("\"{section_name}\" is not a section Vulcan knows. Correct the section name, or delete the section."),
                         line_number: self.current_line_number,
                         section: Some(section_name.clone()),
                         field: None,
@@ -111,7 +119,7 @@ impl CSVParser {
                 if self.seen_sections.contains(&section_name) {
                     return Err(ParseError {
                         code: "E002".to_string(),
-                        message: format!("Duplicate section: {section_name}"),
+                        message: format!("The section \"{section_name}\" appears twice. Put all its rows under one heading."),
                         line_number: self.current_line_number,
                         section: Some(section_name.clone()),
                         field: None,
@@ -134,7 +142,8 @@ impl CSVParser {
             if self.current_section.is_none() {
                 return Err(ParseError {
                     code: "E003".to_string(),
-                    message: "Data row found outside of any section".to_string(),
+                    message: "This row is not under a section heading. Move it under its section."
+                        .to_string(),
                     line_number: self.current_line_number,
                     section: None,
                     field: None,
@@ -173,7 +182,7 @@ impl CSVParser {
                         return Err(ParseError {
                             code: "E004".to_string(),
                             message: format!(
-                                "Row has {} columns but section expects {} columns. Extra data will be lost.",
+                                "This row has {} cells, but its section has {} columns. Delete the extra cells, or add a heading for each.",
                                 adjusted_columns.len(), expected
                             ),
                             line_number: self.current_line_number,
@@ -337,11 +346,18 @@ impl CSVParser {
         // Try to parse as JSON first
         if let Ok(mut json_value) = serde_json::from_str::<Value>(trimmed) {
             // `_`-prefixed keys are Vulcan UI metadata. They live in the saved CSV only; the
-            // merged dwelling JSON must contain pure HEM input. The two markers the merge reads
+            // merged dwelling JSON must contain pure HEM input. The markers the merge reads
             // pass through and the merge drops them.
             if let Some(obj) = json_value.as_object_mut() {
                 obj.retain(|k, _| {
-                    !k.starts_with('_') || k == PARTY_ELEMENT_MARKER || k == SYSTEM_SOURCE_MARKER
+                    !k.starts_with('_')
+                        || [
+                            PARTY_ELEMENT_MARKER,
+                            SYSTEM_SOURCE_MARKER,
+                            DEFAULT_COORDS_MARKER,
+                            GROUND_PERIMETER_TYPED_MARKER,
+                        ]
+                        .contains(&k.as_str())
                 });
             }
             return Ok(json_value);
@@ -375,7 +391,9 @@ impl CSVParser {
                 if !row_data.contains_key(*field) {
                     return Err(ParseError {
                         code: "E006".to_string(),
-                        message: format!("Missing required field: {field}"),
+                        message: format!(
+                            "The {section} section has no \"{field}\" column. Add the column."
+                        ),
                         line_number: self.current_line_number,
                         section: Some(section.to_string()),
                         field: Some(field.to_string()),
@@ -400,7 +418,7 @@ impl CSVParser {
                         if !valid_vent_types.contains(&vent_type.as_str()) {
                             return Err(ParseError {
                                 code: "E009".to_string(),
-                                message: format!("Invalid vent_type '{vent_type}' for MechanicalVentilation. Must be one of: Intermittent MEV, Centralised continuous MEV, Decentralised continuous MEV, MVHR, or for a HEM:EPC target Positive input ventilation"),
+                                message: format!("The mechanical ventilation type \"{vent_type}\" is not one Vulcan knows. Choose Intermittent MEV, Centralised continuous MEV, Decentralised continuous MEV or MVHR, or for HEM:EPC Positive input ventilation."),
                                 line_number: self.current_line_number,
                                 section: Some(section.to_string()),
                                 field: Some("vent_type".to_string()),
@@ -417,7 +435,7 @@ impl CSVParser {
             if section_names.contains(name) {
                 return Err(ParseError {
                     code: "E007".to_string(),
-                    message: format!("Duplicate name '{name}' in section '{section}'"),
+                    message: format!("Two rows in the {section} section have the name \"{name}\". Give each row a different name."),
                     line_number: self.current_line_number,
                     section: Some(section.to_string()),
                     field: Some("Name".to_string()),
@@ -438,7 +456,7 @@ impl CSVParser {
             if !zone_name.is_empty() && !self.defined_zones.contains(zone_name) {
                 return Err(ParseError {
                     code: "E008".to_string(),
-                    message: format!("Referenced zone '{zone_name}' not defined"),
+                    message: format!("This row names the zone \"{zone_name}\", which the file does not have. Add the zone, or correct the name."),
                     line_number: self.current_line_number,
                     section: Some(section.to_string()),
                     field: Some("Zone".to_string()),

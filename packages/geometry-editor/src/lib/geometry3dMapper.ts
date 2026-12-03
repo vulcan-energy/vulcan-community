@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { StackFloor } from './elementCanvasFloor';
 import { normalizeProfilePoints, interpolateProfileHeight } from './profileLineFace';
 import polygonClipping from 'polygon-clipping';
 import { isRoofLikeOpaqueElement } from './roofElement';
+import { getHemieBundle } from './hemieBundles';
 import { deriveRoofCutout, effectiveFloorsOf, elementsOf } from './roofCutouts';
 import { getPointElementIconNode } from './pointElementIconSpec';
 import { getElementColor } from './shapeUtils';
 import { isOpaqueExternalDoorLineElement, isUnheatedPitchedRoofPlanAreaElement } from './elementArea';
 import { getUnheatedPitchedRoofCeilingElevationM } from './unheatedPitchedRoofCeiling';
+import { GLASS_OPACITY } from './elementCanvasFloor3dMaterial';
 import {
   getElementCanvasFloorZValue,
   isElementOnActiveCanvasFloor,
@@ -21,6 +24,7 @@ import {
   buildContextShadingSectorPrism,
   buildWindowShadingOrientedBoxes,
 } from './shading3dFromElements';
+import { sanitizeClosedPolygonRing } from './polygonWinding';
 import { groundSlabPolygonEdgesXY, nonBasementGroundSurfaceElevationM } from './suspendedFloorGeometry';
 import {
   basementFloorSurfaceElevationM,
@@ -44,6 +48,7 @@ import type {
 } from './geometry3dPrimitivesTypes';
 import { classifyWindowOpenings, type WindowOpeningSource } from './windowOpenings';
 
+import { pitchFacing } from '../geometry/constants';
 export type {
   Geometry3DPrimitive,
   PlanarFacePrimitive,
@@ -103,30 +108,11 @@ function pickWindowVentilation3D(element: Element): WindowVentilation3D | undefi
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function sanitizePolygonPoints(points: Array<[number, number]>): Array<[number, number]> {
-  if (points.length < 3) return [];
-  const deduped: Array<[number, number]> = [];
-  for (const point of points) {
-    const prev = deduped[deduped.length - 1];
-    if (!prev || prev[0] !== point[0] || prev[1] !== point[1]) {
-      deduped.push(point);
-    }
-  }
-  if (deduped.length >= 2) {
-    const first = deduped[0];
-    const last = deduped[deduped.length - 1];
-    if (first[0] === last[0] && first[1] === last[1]) {
-      deduped.pop();
-    }
-  }
-  return deduped.length >= 3 ? deduped : [];
-}
-
 /**
  * Cumulative slab elevations per floor zIndex. `floors` must already carry *effective* storey
  * heights (run {@link withEffectiveStoreyHeights} first if the caller has access to elements).
  */
-function getFloorElevations(floors: Floor[]): Map<number, number> {
+function getFloorElevations(floors: StackFloor[]): Map<number, number> {
   const byZ = new Map<number, number>();
   for (const floor of floors) {
     byZ.set(floor.zIndex, calculateDerivedBaseHeight(floor.zIndex, floors));
@@ -135,9 +121,9 @@ function getFloorElevations(floors: Floor[]): Map<number, number> {
   return byZ;
 }
 
-type FloorZLookup = Pick<Floor, 'id' | 'zIndex'>[];
+type FloorZLookup = readonly Pick<Floor, 'id' | 'zIndex'>[];
 
-function getFloorZLookup(floors: Floor[]): FloorZLookup {
+function getFloorZLookup(floors: FloorZLookup): FloorZLookup {
   return floors;
 }
 
@@ -238,7 +224,7 @@ function getElementBaseElevation(
 /** Elevation of the top of the storey for this floor index (floor plate + floor.height). */
 function getTopOfStoreyElevationM(
   floorZ: number,
-  floors: Floor[],
+  floors: StackFloor[],
   floorElevations: Map<number, number>,
 ): number {
   const bottom = floorElevations.get(floorZ) ?? 0;
@@ -252,7 +238,7 @@ function isRoofLikePlanarOpaque(element: Element, planarByZ: boolean): boolean {
 
 function isPitchSlopedSurface(element: Element): boolean {
   const pitch = (element as { pitch?: unknown }).pitch;
-  return isFiniteNumber(pitch) && pitch > 0 && pitch < 90;
+  return isFiniteNumber(pitch) && pitch > 0 && pitchFacing(pitch) === 'up';
 }
 
 /**
@@ -266,7 +252,7 @@ function isPitchSlopedSurface(element: Element): boolean {
 function getOpaquePolygonBaseElevationM(
   element: Element,
   floorElevations: Map<number, number>,
-  floors: Floor[],
+  floors: StackFloor[],
   planarByZ: boolean,
   floorZLookup?: FloorZLookup,
 ): number {
@@ -313,7 +299,7 @@ function usesFallbackWallHeight(element: Element): boolean {
 function getPolygonBaseElevationFor3D(
   element: Element,
   floorElevations: Map<number, number>,
-  floors: Floor[],
+  floors: StackFloor[],
   planarByZ: boolean,
   floorZLookup?: FloorZLookup,
 ): number {
@@ -347,7 +333,7 @@ function tryMapPolygonSlopedPrimitive(
   element: Element,
   points: Array<[number, number]>,
   floorElevations: Map<number, number>,
-  floors: Floor[],
+  floors: StackFloor[],
   planarByZ: boolean,
   floorZLookup: FloorZLookup,
   globalOrientationOffset: number | undefined,
@@ -385,12 +371,13 @@ function tryMapPolygonSlopedPrimitive(
     isOpening: opening,
     isCurrentFloor: isElementOnActiveCanvasFloor(element, currentFloorZ, floors),
     opacity: isUnheatedPitchedRoofPlanAreaElement(element as GeometryElement) ? 0.3 : undefined,
+    isRoofPlane: isRoofPlaneElement(element),
   };
 }
 
 function getElementPlanPolygonPoints(element: Element): Array<[number, number]> {
   if (!Array.isArray(element.coordinates) || element.coordinates.length < 3) return [];
-  return sanitizePolygonPoints(
+  return sanitizeClosedPolygonRing(
     element.coordinates
       .filter((coord) => isFiniteNumber(coord.x) && isFiniteNumber(coord.y))
       .map((coord) => [coord.x, coord.y] as [number, number]),
@@ -400,7 +387,7 @@ function getElementPlanPolygonPoints(element: Element): Array<[number, number]> 
 function mapUnheatedPitchedRoofCeilingFace(
   element: Element,
   points: Array<[number, number]>,
-  floors: Floor[],
+  floors: StackFloor[],
   floorZLookup: FloorZLookup,
   allElements: Element[],
   currentFloorZ?: number,
@@ -435,12 +422,27 @@ function isPlanarAtSingleZ(element: Element): boolean {
   return zValues.every((z) => Math.abs(z - first) < 1e-6);
 }
 
+/**
+ * The one rule for which 3D faces are roof planes, whatever their material: a roof or roof part slope
+ * and a roof part's glazing (a conservatory's glazed roof). A window in a house roof is an opening, not a roof plane.
+ */
+export function isRoofPlaneElement(element: Element): boolean {
+  if (getHemieBundle(element)?.kind === 'roof') return true;
+  return !isOpeningElement(element) && isRoofLikeOpaqueElement(element);
+}
+
 function isOpeningElement(element: Element): boolean {
   if (element.type === 'BuildingElementTransparent') return true;
   if (isOpaqueExternalDoorLineElement(element as GeometryElement)) {
     return true;
   }
   return false;
+}
+
+/** A window's glazing is glass; a door keeps its own opacity; anything else is solid. */
+function openingOpacity(element: Element): number | undefined {
+  if (!isOpeningElement(element)) return undefined;
+  return element.type === 'BuildingElementTransparent' ? GLASS_OPACITY : 0.75;
 }
 
 function getColorForElement3D(element: Element): string {
@@ -516,7 +518,7 @@ function getColorForElement3D(element: Element): string {
 function buildBasementGroundContextFaces(
   element: BuildingElementGround,
   floorZLookup: FloorZLookup,
-  floors: Floor[],
+  floors: StackFloor[],
   currentFloorZ?: number,
 ): PlanarFacePrimitive[] {
   if (!isBasementGroundElement(element)) return [];
@@ -579,7 +581,7 @@ function mapGeometryFaceToPlanarFace(
   floorElevations: Map<number, number>,
   floorZLookup: FloorZLookup,
   currentFloorZ?: number,
-  floors?: Floor[],
+  floors?: StackFloor[],
 ): PlanarFacePrimitive | null {
   const rawGeometry = element.extra_json?.geometry_face;
   if (!rawGeometry || typeof rawGeometry !== 'object') return null;
@@ -623,7 +625,7 @@ function mapGeometryFaceToPlanarFace(
       color,
       points: [...topPoints, ...bottomPoints],
       isOpening,
-      opacity: isOpening ? 0.75 : undefined,
+      opacity: openingOpacity(element),
       // Opaque profiled-top walls (and gable-dormer front walls, which share this branch) render
       // as solid wall-thickness prisms. Profiled openings must protrude beyond their host wall's
       // prism — the same openings-thicker-than-walls rule line elements use (no CSG cutouts) —
@@ -654,7 +656,8 @@ function mapGeometryFaceToPlanarFace(
       color,
       points,
       isOpening,
-      opacity: isOpening ? 0.75 : undefined,
+      opacity: openingOpacity(element),
+      isRoofPlane: isRoofPlaneElement(element),
     };
   }
 
@@ -666,7 +669,7 @@ function mapLineElementToWall(
   floorElevations: Map<number, number>,
   floorZLookup: FloorZLookup,
   currentFloorZ?: number,
-  floors?: Floor[],
+  floors?: StackFloor[],
 ): WallSegmentPrimitive | null {
   if (!element.coordinates || element.coordinates.length !== 2) return null;
   const [a, b] = element.coordinates;
@@ -701,13 +704,13 @@ function mapLineElementToWall(
 function mapPolygonElementToPrism(
   element: Element,
   floorElevations: Map<number, number>,
-  floors: Floor[],
+  floors: StackFloor[],
   floorZLookup: FloorZLookup,
   globalOrientationOffset: number | undefined,
   currentFloorZ?: number,
 ): PolygonPrismPrimitive | PolygonSlopedPrimitive | null {
   if (!element.coordinates || element.coordinates.length < 3) return null;
-  const points = sanitizePolygonPoints(
+  const points = sanitizeClosedPolygonRing(
     element.coordinates
       .filter((coord) => isFiniteNumber(coord.x) && isFiniteNumber(coord.y))
       .map((coord) => [coord.x, coord.y] as [number, number]),
@@ -766,7 +769,7 @@ function mapPointMarkerPrimitive(
   floorZLookup: FloorZLookup,
   currentFloorZ: number | undefined,
   radiusM: number,
-  floors?: Floor[],
+  floors?: StackFloor[],
 ): PointMarkerPrimitive | null {
   const c = element.coordinates?.[0];
   if (!c || !isFiniteNumber(c.x) || !isFiniteNumber(c.y)) return null;
@@ -796,7 +799,7 @@ function mapThermalBridgeLinearToWall(
   floorElevations: Map<number, number>,
   floorZLookup: FloorZLookup,
   currentFloorZ?: number,
-  floors?: Floor[],
+  floors?: StackFloor[],
 ): Geometry3DPrimitive[] {
   if (!element.coordinates || element.coordinates.length !== 2) return [];
   const [a, b] = element.coordinates;
@@ -884,7 +887,7 @@ function mapServiceLineToPrimitives(
   floorElevations: Map<number, number>,
   floorZLookup: FloorZLookup,
   currentFloorZ?: number,
-  floors?: Floor[],
+  floors?: StackFloor[],
 ): Geometry3DPrimitive[] {
   if (!element.coordinates || element.coordinates.length !== 2) return [];
   const [a, b] = element.coordinates;
@@ -963,13 +966,13 @@ function mapServiceLineToPrimitives(
 function mapServicePolygonToPrism(
   element: Element,
   floorElevations: Map<number, number>,
-  floors: Floor[],
+  floors: StackFloor[],
   floorZLookup: FloorZLookup,
   globalOrientationOffset: number | undefined,
   currentFloorZ?: number,
 ): PolygonPrismPrimitive | PolygonSlopedPrimitive | null {
   if (!element.coordinates || element.coordinates.length < 3) return null;
-  const points = sanitizePolygonPoints(
+  const points = sanitizeClosedPolygonRing(
     element.coordinates
       .filter((coord) => isFiniteNumber(coord.x) && isFiniteNumber(coord.y))
       .map((coord) => [coord.x, coord.y] as [number, number]),
@@ -999,7 +1002,7 @@ function mapNonEnvelopeElementToPrimitives(
   element: Element,
   floorElevations: Map<number, number>,
   floorZLookup: FloorZLookup,
-  _floors: Floor[],
+  _floors: StackFloor[],
   globalOrientationOffset: number | undefined,
   currentFloorZ?: number,
 ): Geometry3DPrimitive[] {
@@ -1028,7 +1031,7 @@ function mapElementTo3DPrimitives(
   element: Element,
   elementsById: Record<string, Element>,
   floorElevations: Map<number, number>,
-  floors: Floor[],
+  floors: StackFloor[],
   floorZLookup: FloorZLookup,
   allElements: Element[],
   globalOrientationOffset: number | undefined,
@@ -1074,13 +1077,12 @@ function mapElementTo3DPrimitives(
     const prism = buildContextShadingSectorPrism(
       element as Element & { type: 'ContextShading' },
       elementsById,
-      floorElevations,
-      (targetElement, targetFloorElevations) => getElementBaseElevation(targetElement, targetFloorElevations, floorZLookup),
       (targetElement) => getElementFloorZ(targetElement, floorZLookup),
       (targetElement, targetCurrentFloorZ) =>
         isElementOnActiveCanvasFloor(targetElement, targetCurrentFloorZ, floors),
       currentFloorZ,
       getColorForElement3D(element),
+      globalOrientationOffset ?? 0,
     );
     if (prism) return [prism];
     return mapNonEnvelopeElementToPrimitives(element, floorElevations, floorZLookup, floors, globalOrientationOffset, currentFloorZ);
@@ -1194,7 +1196,7 @@ export function buildGeometry3DPrimitives({
  * heights — callers run `withEffectiveStoreyHeights(floors, elements)` once at the top of their
  * proposer to bake in wall-derived heights and user overrides.
  */
-export function elementBaseElevationMForTb(element: Element, floors: Floor[]): number {
+export function elementBaseElevationMForTb(element: Element, floors: StackFloor[]): number {
   const floorElevations = getFloorElevations(floors);
   const floorZLookup = getFloorZLookup(floors);
   return getElementBaseElevation(element, floorElevations, floorZLookup);
@@ -1205,7 +1207,7 @@ export function elementBaseElevationMForTb(element: Element, floors: Floor[]): n
  * polygon with `base_height` 0 or unset sits at the top of its storey. `floors` must already carry
  * effective storey heights.
  */
-export function opaquePolygonBaseElevationMForTb(element: Element, floors: Floor[]): number {
+export function opaquePolygonBaseElevationMForTb(element: Element, floors: StackFloor[]): number {
   return getOpaquePolygonBaseElevationM(element, getFloorElevations(floors), floors, isPlanarAtSingleZ(element), getFloorZLookup(floors));
 }
 
@@ -1220,7 +1222,7 @@ export function opaquePolygonBaseElevationMForTb(element: Element, floors: Floor
  * reads `coordinates[0].z` — cannot break that tie. Service/TB types stay on the
  * canvas path, which already honours `extra_json.floor_id` then `floorId` for them.
  */
-export function elementFloorZIndexForTb(element: Element, floors: Floor[]): number {
+export function elementFloorZIndexForTb(element: Element, floors: readonly Floor[]): number {
   if (!physicalZUsesFloorId(element)) {
     const floorId = element.floorId?.trim();
     if (floorId) {
@@ -1238,7 +1240,7 @@ export function elementFloorZIndexForTb(element: Element, floors: Floor[]): numb
  * Cumulative slab elevation (m) at the bottom of the given storey index. `floors` must already
  * carry effective storey heights (run `withEffectiveStoreyHeights` first).
  */
-export function slabElevationMForFloorZ(floorZ: number, floors: Floor[]): number {
+export function slabElevationMForFloorZ(floorZ: number, floors: StackFloor[]): number {
   const floorElevations = getFloorElevations(floors);
   return floorElevations.get(floorZ) ?? 0;
 }

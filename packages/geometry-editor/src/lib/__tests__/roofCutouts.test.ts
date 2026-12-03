@@ -65,7 +65,7 @@ describe('part of a roof inside walls standing on it', () => {
     const covered = 6 / Math.cos(Math.PI / 4);
     expect(getElementEffectiveArea(roof, byId(elements), [], 0))
       .toBeCloseTo(getElementGrossArea(roof, 0) - covered, 1);
-    expect(deriveRoofCutout(roof, elements, [], 0)!.wallNames).toEqual(['Cheek L', 'Cheek R', 'Dormer front']);
+    expect(deriveRoofCutout(roof, elements, [], 0)!.coverNames).toEqual(['Cheek L', 'Cheek R', 'Dormer front']);
     expect(edges(elements, 'sloped_roof_ridge')).toEqual([[0, 2], [5, 8]]);
     expect(edges(elements, 'sloped_roof_eaves')).toEqual([[0, 8]]);
   });
@@ -91,7 +91,7 @@ describe('part of a roof inside walls standing on it', () => {
     // Cheeks without a front wall: their front ends stand full height on the slope.
     const elements = [roof, wall('Loft wall', [2, 1], [2, 3], 4), wall('Loft wall 1', [5, 1], [5, 3], 4)];
     const cutout = deriveRoofCutout(roof, elements, [], 0)!;
-    expect(cutout.wallNames).toEqual([]);
+    expect(cutout.coverNames).toEqual([]);
     expect(getElementEffectiveArea(roof, byId(elements), [], 0)).toBe(getElementGrossArea(roof, 0));
     expect(cutout.issues.map((issue) => roofFootprintIssueMessage(roof.name, issue))).toEqual([
       'Walls standing on "Front roof" ("Loft wall", "Loft wall 1") do not close a footprint: the gap is between '
@@ -196,7 +196,7 @@ describe('part of a roof inside walls standing on it', () => {
       wall('Partition', [2, 1], [3.5, 2], 4),
     ];
     const cutout = deriveRoofCutout(roof, elements, [], 0)!;
-    expect(cutout.wallNames).toEqual([]);
+    expect(cutout.coverNames).toEqual([]);
     expect(cutout.issues.map((issue) => roofFootprintIssueMessage(roof.name, issue))).toEqual([
       'Walls standing on "Front roof" ("Cheek L", "Dormer front", "Partition") meet at (2.00, 1.00), so the footprint is not clear. '
       + 'Make only two walls meet at each point.',
@@ -292,7 +292,7 @@ describe('walls on a flat roof: decks, links and partitions', () => {
       const cutout = deriveRoofCutout(deck, [deck, ...extension, ...houseWall[house]!, ...room(depth)], [], 0)!;
       expect(cutout.issues).toEqual([]);
       expect(cutout.planArea).toBeCloseTo(cover, 6);
-      expect(cutout.wallNames).toEqual(['Room E', 'Room N', 'Room W']);
+      expect(cutout.coverNames).toEqual(['Room E', 'Room N', 'Room W']);
     }
   });
 
@@ -309,5 +309,32 @@ describe('walls on a flat roof: decks, links and partitions', () => {
       expect(cutout.issues).toEqual([]);
       expect(cutout.planArea).toBeCloseTo(12, 6);
     }
+  });
+});
+
+describe('a bay roof over the house roof covers it only where the roof owner ran it on', () => {
+  // The house roof on storey 2; a bay roof plane over its eaves, 1 m into it in plan.
+  const house = { ...roof, coordinates: roof.coordinates.map((q) => ({ ...q, z: 2 })) } as BuildingElementOpaque;
+  const bayRoof = (z: number, runOn?: 'roof') => ({
+    id: 'bay-roof',
+    name: 'Bay 1 roof front slope',
+    type: 'BuildingElementOpaque',
+    zoneId: 'z',
+    pitch: 35,
+    base_height: 5,
+    coordinates: [[2, -1], [5, -1], [5, 1], [2, 1]].map(([x, y]) => ({ x, y, z })),
+    extra_json: { hemie_bundle: { kind: 'roof', bundle_id: 'roof-0-1', role: 'slope:Bay 1 front', part: 'bay-1', ...(runOn ? { run_on: runOn } : {}) } },
+  }) as BuildingElementOpaque;
+
+  it('a ground-floor bay under an overhanging upper roof does not net it', () => {
+    expect(deriveRoofCutout(house, [house, bayRoof(1)], [], 0)?.coverNames ?? []).toEqual([]);
+    // Tagged as run on, but a storey down: still not the roof it ran into.
+    expect(deriveRoofCutout(house, [house, bayRoof(1, 'roof')], [], 0)?.coverNames ?? []).toEqual([]);
+  });
+
+  it('a slope run on over a warm house slope on its storey nets it; over a cold loft it does not', () => {
+    expect(deriveRoofCutout(house, [house, bayRoof(2, 'roof')], [], 0)!.coverNames).toEqual(['Bay 1 roof front slope']);
+    const loft = { ...house, is_unheated_pitched_roof: true } as BuildingElementOpaque;
+    expect(deriveRoofCutout(loft, [loft, bayRoof(2, 'roof')], [], 0)?.coverNames ?? []).toEqual([]);
   });
 });

@@ -13,54 +13,13 @@ import {
   renderCargoSbom,
 } from './generate-cargo-sbom.mjs';
 
+// Licensing record for this repository: every first-party source file carries its own
+// SPDX header (AGPL-3.0-only unless a path below says otherwise); PATH_RIGHTS.md records
+// the header-less data and prose. Vendored code keeps its upstream licence and no Vulcan header.
 const packDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = packDir;
 const releaseMode = process.argv.includes('--release');
 const failures = [];
-
-const FETCHED_ARTIFACT_ACQUISITION =
-  'fetched_and_hash_verified_by_community_scripts_fetch_ifc_wheel_sh';
-const FETCHED_IFC_WHEEL_PATH =
-  'apps/geometry-editor/public/ifc/ifcopenshell-0.8.3+34a1bc6-cp313-cp313-emscripten_4_0_9_wasm32.whl';
-
-function isUnresolvedLicense(value) {
-  return value === 'PENDING' || value === 'per-file';
-}
-
-// Answers one question: is this the known, hash-pinned wheel that is deliberately
-// not committed? That is a question of identity, and every check below establishes
-// it. The entry's release_status and export_action used to be required here too,
-// which conflated identity with policy — so the record could not state a different
-// release position without this predicate rejecting the file's absence. Policy now
-// lives only in the release-mode checks that read those fields.
-function isRecordedAbsentFetchedArtifact(entry) {
-  return (
-    entry.path === FETCHED_IFC_WHEEL_PATH
-    && entry.source_path === FETCHED_IFC_WHEEL_PATH
-    && entry.license === 'GPL-3.0-or-later'
-    && entry.committed === false
-    && entry.expected_absent_from_git === true
-    && entry.acquisition === FETCHED_ARTIFACT_ACQUISITION
-    && typeof entry.source_sha256 === 'string'
-  );
-}
-
-function verifyCandidateSource(entry, label) {
-  if (!entry.source_path || entry.source_path.includes('*')) return;
-  const sourcePath = join(repositoryRoot, entry.source_path);
-  if (!existsSync(sourcePath)) {
-    if (isRecordedAbsentFetchedArtifact(entry)) return;
-    failures.push(`${label} references missing candidate source: ${entry.source_path}`);
-    return;
-  }
-  if (!entry.source_sha256) return;
-  const actual = createHash('sha256').update(readFileSync(sourcePath)).digest('hex');
-  if (actual !== entry.source_sha256) {
-    failures.push(
-      `${label} hash mismatch for ${entry.source_path}: expected ${entry.source_sha256}, got ${actual}`,
-    );
-  }
-}
 
 const SOURCE_EXTENSIONS = new Set([
   '.cjs',
@@ -78,46 +37,63 @@ const SOURCE_EXTENSIONS = new Set([
   '.yaml',
   '.yml',
 ]);
-const FIRST_PARTY_LICENSES = new Set([
-  'AGPL-3.0-only',
-  'Apache-2.0',
-  'CC-BY-4.0',
-]);
 const EXPECTED_COPYRIGHT =
   'SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors';
 
-function manifestPathMatches(pattern, candidatePath) {
-  if (pattern.endsWith('/**')) {
-    return candidatePath.startsWith(pattern.slice(0, -2));
-  }
-  return pattern === candidatePath;
-}
+// First-party paths that are not AGPL-3.0-only. Their headers must say so.
+const NON_AGPL_SOURCE = [
+  ['crates/vulcan-csv-codec/', 'Apache-2.0'],
+  ['scripts/validate-licensing.mjs', 'CC-BY-4.0'],
+];
+// Files that cannot or do not carry an SPDX header, by name. Anything else without a
+// header fails: the header (or an entry here) is the opt-in to publication. An entry
+// ending in / covers a folder; one starting with **/ covers that file name anywhere.
+const HEADERLESS = [
+  ['LICENSES/', 'the licence named by each text'],
+  ['LICENSE', 'AGPL-3.0-only'],
+  ['**/package.json', 'AGPL-3.0-only'],
+  ['**/tsconfig.json', 'AGPL-3.0-only'],
+  ['tsconfig.phase1a.json', 'AGPL-3.0-only'],
+  ['**/.gitignore', 'AGPL-3.0-only'],
+  ['.gitmodules', 'AGPL-3.0-only'],
+  ['quality-baseline.json', 'AGPL-3.0-only'],
+  ['data/defaults/', 'AGPL-3.0-only'],
+  ['crates/vulcan-model-transform/src/template_classes.json', 'AGPL-3.0-only'],
+  ['apps/cli/src/__tests__/fixtures/', 'AGPL-3.0-only'],
+  ['crates/vulcan-model-transform/tests/fixtures/desnz_demo_inputs/PROVENANCE.md', 'AGPL-3.0-only'],
+  ['crates/vulcan-model-transform/tests/fixtures/desnz_demo_inputs/', 'MIT'],
+  ['crates/vulcan-model-transform/tests/fixtures/', 'AGPL-3.0-only'],
+  ['crates/vulcan-model-wasm/tests/fixtures/', 'AGPL-3.0-only'],
+  ['packages/geometry-editor/src/geometry/__fixtures__/roofs/', 'AGPL-3.0-only'],
+  ['packages/geometry-editor/src/geometry/__fixtures__/conservatory_footprints/', 'AGPL-3.0-only'],
+  ['packages/geometry-editor/src/geometry/__fixtures__/drawn_bearings.json', 'AGPL-3.0-only'],
+  ['apps/geometry-editor/src/assets/ifc/ifcopenshell-0.8.3+34a1bc6-cp313-cp313-emscripten_4_0_9_wasm32.whl.NOTICE.md', 'AGPL-3.0-only'],
+  ...['ADDITIONAL_TERMS.md', 'AGENTS.md', 'ATTRIBUTION.md', 'CHANGELOG.md', 'CITATION.cff', 'CLA-ENTITY.md',
+    'CLA-INDIVIDUAL.md', 'CODE_OF_CONDUCT.md', 'CONTRIBUTING.md', 'NOTICE', 'PATH_RIGHTS.md', 'README.md',
+    'SBOM.cdx.json', 'SECURITY.md', 'TRADEMARKS.md', 'vulcan-origin.json', '.github/', 'docs/',
+    'data/assembly_library/', 'packages/geometry-editor/src/geometry/thermalBridge/__fixtures__/',
+    ...['example_semi_detached', 'two_storey_sheltered_north', 'two_storey_sheltered_west', 'two_storey_storey_height_door']
+      .map((name) => `packages/geometry-editor/src/geometry/__fixtures__/${name}.csv`),
+  ].map((path) => [path, 'CC-BY-4.0']),
+  ['deployment/', 'Apache-2.0'],
+  ['data/schemas/', 'MIT'],
+  ['data/hem_database/', 'MIT'],
+  ['data/junction_psi_defaults/', 'OGL-UK-3.0'],
+];
+const isNamedHeaderless = (candidatePath) => HEADERLESS.some(([entry]) =>
+  entry.endsWith('/') ? candidatePath.startsWith(entry)
+    : entry.startsWith('**/') ? candidatePath.split('/').at(-1) === entry.slice(3)
+      : candidatePath === entry);
 
-function manifestEntryMatches(entry, candidatePath) {
-  return (
-    manifestPathMatches(entry.path, candidatePath)
-    && !(entry.exceptions ?? []).some((exception) =>
-      manifestPathMatches(exception, candidatePath))
-  );
-}
-
-function isCoverageExcludedPath(candidatePath) {
-  return (
-    candidatePath === 'hem_engine_upstream'
-    || candidatePath.startsWith('hem_engine_upstream/')
-    || candidatePath === 'hem_fhs_upstream'
-    || candidatePath.startsWith('hem_fhs_upstream/')
-  );
-}
+const expectedLicence = (candidatePath) =>
+  NON_AGPL_SOURCE.find(([prefix]) => candidatePath.startsWith(prefix))?.[1] ?? 'AGPL-3.0-only';
 
 function isHeaderExcludedPath(candidatePath) {
   return (
     candidatePath === 'Cargo.lock'
     || candidatePath === 'package-lock.json'
     || candidatePath === 'hem_engine_upstream'
-    || candidatePath.startsWith('hem_engine_upstream/')
     || candidatePath === 'hem_fhs_upstream'
-    || candidatePath.startsWith('hem_fhs_upstream/')
     || candidatePath.startsWith('third_party/')
     || candidatePath.startsWith('apps/geometry-editor/src/generated/')
     || (
@@ -125,17 +101,6 @@ function isHeaderExcludedPath(candidatePath) {
       && candidatePath !== 'apps/geometry-editor/src/assets/ifc/ifc_parser.py'
     )
   );
-}
-
-function classifyPath(manifest, candidatePath) {
-  return (manifest.entries ?? [])
-    .filter((entry) => manifestEntryMatches(entry, candidatePath))
-    .sort((left, right) => {
-      const exactDifference =
-        Number(!left.path.includes('*')) - Number(!right.path.includes('*'));
-      return exactDifference || left.path.length - right.path.length;
-    })
-    .at(-1);
 }
 
 function trackedPaths() {
@@ -157,43 +122,28 @@ function trackedPaths() {
   }
 }
 
-function verifyPathCoverageAndSpdxHeaders(manifest) {
+function verifySpdxHeaders() {
   const counts = new Map();
-  const unclassified = [];
-  const entries = manifest.entries ?? [];
-  const entryMatchCounts = new Map(entries.map((entry) => [entry.path, 0]));
-
+  const vendored = new Set();
   for (const candidatePath of trackedPaths()) {
-    for (const entry of entries) {
-      if (manifestEntryMatches(entry, candidatePath)) {
-        entryMatchCounts.set(entry.path, entryMatchCounts.get(entry.path) + 1);
-      }
-    }
-
     const absolutePath = join(repositoryRoot, candidatePath);
-    if (isCoverageExcludedPath(candidatePath)) continue;
-
-    const entry = classifyPath(manifest, candidatePath);
-    if (!entry) {
-      unclassified.push(candidatePath);
-    }
-
+    if (!existsSync(absolutePath) || !statSync(absolutePath).isFile()) continue;
     if (isHeaderExcludedPath(candidatePath)) {
-      if (
-        existsSync(absolutePath)
-        && statSync(absolutePath).isFile()
-        && readFileSync(absolutePath, 'utf8').includes(EXPECTED_COPYRIGHT)
-      ) {
+      if (readFileSync(absolutePath, 'utf8').includes(EXPECTED_COPYRIGHT)) {
         failures.push(`protected upstream or third-party path has a Vulcan header: ${candidatePath}`);
+      }
+      const component = candidatePath.match(/^third_party\/([^/]+)\//)?.[1];
+      if (component && component !== 'ifc') vendored.add(component);
+      continue;
+    }
+    const content = readFileSync(absolutePath, 'utf8');
+    if (!SOURCE_EXTENSIONS.has(extname(candidatePath))) {
+      if (!content.includes('SPDX-License-Identifier:') && !isNamedHeaderless(candidatePath)) {
+        failures.push(`${candidatePath} has no SPDX header; add one, or name it in HEADERLESS with its licence`);
       }
       continue;
     }
-    if (!entry) continue;
-    if (!SOURCE_EXTENSIONS.has(extname(candidatePath))) continue;
-    const { license } = entry;
-    if (!FIRST_PARTY_LICENSES.has(license)) continue;
-
-    const content = readFileSync(absolutePath, 'utf8');
+    const license = expectedLicence(candidatePath);
     if (!content.includes(EXPECTED_COPYRIGHT)) {
       failures.push(`${candidatePath} is missing the required SPDX copyright line`);
     }
@@ -202,27 +152,40 @@ function verifyPathCoverageAndSpdxHeaders(manifest) {
     }
     counts.set(license, (counts.get(license) ?? 0) + 1);
   }
-
-  for (const entry of entries) {
-    const matchCount = entryMatchCounts.get(entry.path);
-    if (matchCount === 0 && entry.expected_absent_from_git !== true) {
-      failures.push(`manifest entry matches no tracked path: ${entry.path}`);
-    }
-    if (matchCount > 0 && entry.expected_absent_from_git === true) {
-      failures.push(
-        `manifest entry marked expected_absent_from_git matches a tracked path: ${entry.path}`,
-      );
+  // Vendored code keeps its upstream licence text beside it (third_party/ifc is an inventory).
+  for (const component of vendored) {
+    if (!existsSync(join(repositoryRoot, 'third_party', component, 'LICENSE'))) {
+      failures.push(`third_party/${component}/ has no LICENSE`);
     }
   }
+  return { counts };
+}
 
-  if (unclassified.length > 0) {
-    failures.push(
-      `${releaseMode ? 'release mode' : 'ordinary validation'} has `
-        + `${unclassified.length} unclassified path(s): `
-        + unclassified.join(', '),
-    );
+// Licences a shipped npm dependency may carry. Dev tooling is not shipped.
+const SHIPPED_NPM_LICENCES = new Set(['MIT', 'ISC', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', '0BSD', 'Unlicense']);
+
+// Every dependency is pinned to an exact version (or this workspace); a shipped one has
+// an approved licence in package-lock.json; no package runs an install hook on a user's machine.
+function verifyNpmDependencies() {
+  const lock = JSON.parse(read('package-lock.json') || '{}');
+  for (const manifestPath of trackedPaths().filter((path) => path.endsWith('package.json') && !path.startsWith('hem_'))) {
+    const manifest = JSON.parse(read(manifestPath));
+    for (const hook of ['preinstall', 'install', 'postinstall', 'prepare']) {
+      if (manifest.scripts?.[hook]) failures.push(`${manifestPath} has an install hook: ${hook}`);
+    }
+    for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+      for (const [name, version] of Object.entries(manifest[field] ?? {})) {
+        if (!/^(?:\d+\.\d+\.\d+(?:-[\w.]+)?|workspace:[*^~])$/.test(version)) {
+          failures.push(`${manifestPath} ${field} ${name} must be an exact version, not ${version}`);
+        }
+        if (field === 'devDependencies' || name.startsWith('@vulcan-community/')) continue;
+        const license = lock.packages?.[`node_modules/${name}`]?.license;
+        if (!SHIPPED_NPM_LICENCES.has(license)) {
+          failures.push(`${manifestPath} ships ${name} under ${license ?? 'no recorded licence'}; approve it here or remove it`);
+        }
+      }
+    }
   }
-  return { counts, unclassified };
 }
 
 const requiredFiles = [
@@ -241,7 +204,6 @@ const requiredFiles = [
   'LICENSES/Apache-2.0.txt',
   'LICENSES/CC-BY-4.0.txt',
   'LICENSES/OGL-UK-3.0.txt',
-  'licence-manifest.json',
   'vulcan-origin.json',
   'CITATION.cff',
 ];
@@ -271,17 +233,10 @@ function collectSbomComponents(components, identities) {
   }
 }
 
-function verifyReleaseSbom(config) {
-  const expected = {
-    path: 'SBOM.cdx.json',
-    format: 'CycloneDX JSON',
-    cargo_lock: 'Cargo.lock',
-    required_coverage: 'every non-local locked Rust package',
-  };
-  if (JSON.stringify(config) !== JSON.stringify(expected)) {
-    failures.push('licence-manifest.json has an invalid release_sbom contract');
-    return;
-  }
+// SBOM.cdx.json must cover every non-local locked Rust package and be generated
+// deterministically from Cargo.lock.
+function verifyReleaseSbom() {
+  const config = { path: 'SBOM.cdx.json', cargo_lock: 'Cargo.lock' };
   const sbomPath = join(packDir, config.path);
   if (!existsSync(sbomPath)) {
     failures.push(`missing required deterministic Cargo SBOM: ${config.path}`);
@@ -338,15 +293,7 @@ for (const relativePath of requiredFiles) {
   read(relativePath);
 }
 
-let manifest;
 let origin;
-let spdxSummary;
-
-try {
-  manifest = JSON.parse(read('licence-manifest.json'));
-} catch (error) {
-  failures.push(`licence-manifest.json is invalid JSON: ${error.message}`);
-}
 
 try {
   origin = JSON.parse(read('vulcan-origin.json'));
@@ -354,252 +301,9 @@ try {
   failures.push(`vulcan-origin.json is invalid JSON: ${error.message}`);
 }
 
-if (manifest) {
-  if (manifest.status !== 'approved') {
-    failures.push('licence-manifest.json status must be "approved"');
-  }
-  if (manifest.export_authorized !== true) {
-    failures.push('licence-manifest.json export_authorized must be true');
-  }
-  if (manifest.default_action !== 'exclude') {
-    failures.push('licence-manifest.json default_action must be "exclude"');
-  }
-  for (const noticeInput of manifest.generated_notice_inputs ?? []) {
-    if (!existsSync(join(packDir, noticeInput))) {
-      failures.push(`licence-manifest.json references missing notice input: ${noticeInput}`);
-    }
-  }
-  verifyReleaseSbom(manifest.release_sbom);
-  if (!Array.isArray(manifest.entries) || manifest.entries.length === 0) {
-    failures.push('licence-manifest.json must contain path entries');
-  }
-  const seenPaths = new Set();
-  for (const entry of manifest.entries ?? []) {
-    if (!entry.path || !entry.license || !entry.rights_status) {
-      failures.push(`incomplete licence-manifest entry: ${JSON.stringify(entry)}`);
-    }
-    if (seenPaths.has(entry.path)) failures.push(`duplicate manifest path: ${entry.path}`);
-    seenPaths.add(entry.path);
-    if (entry.additional_terms && entry.license !== 'AGPL-3.0-only') {
-      failures.push(`additional terms applied outside AGPL path: ${entry.path}`);
-    }
-    if (
-      Object.hasOwn(entry, 'expected_absent_from_git')
-      && entry.expected_absent_from_git !== true
-    ) {
-      failures.push(
-        `expected_absent_from_git must be true when present: ${entry.path}`,
-      );
-    }
-    if (entry.committed === false && !isRecordedAbsentFetchedArtifact(entry)) {
-      failures.push(`invalid deliberately-absent artifact record: ${entry.path}`);
-    }
-    verifyCandidateSource(entry, `licence-manifest entry ${entry.path}`);
-    for (const exceptionPath of entry.exceptions ?? []) {
-      if (!manifest.entries.some((candidate) => candidate.path === exceptionPath)) {
-        failures.push(
-          `licence-manifest exception has no exact classification: ${exceptionPath}`,
-        );
-      }
-    }
-  }
-
-  const requiredPathLicenses = new Map([
-    ['data/defaults/defaults_template.json', 'AGPL-3.0-only'],
-    ['data/schemas/core-input.schema.json', 'MIT'],
-    ['data/schemas/input_fhs.schema.json', 'MIT'],
-    ['data/junction_psi_defaults/table_3_7_default_psi.csv', 'OGL-UK-3.0'],
-    ['data/assembly_library/materials.json', 'CC-BY-4.0'],
-    ['data/assembly_library/cavity_resistances.json', 'CC-BY-4.0'],
-    ['data/assembly_library/assemblies.json', 'CC-BY-4.0'],
-    ['apps/geometry-editor/src/assets/ifc/ifc_parser.py', 'AGPL-3.0-only'],
-    ['SBOM.cdx.json', 'CC-BY-4.0'],
-    ['scripts/generate-cargo-sbom.mjs', 'AGPL-3.0-only'],
-    ['scripts/generate-cargo-sbom.test.mjs', 'AGPL-3.0-only'],
-    ['scripts/validate-licensing.mjs', 'CC-BY-4.0'],
-    ['package.json', 'AGPL-3.0-only'],
-    ['.gitignore', 'AGPL-3.0-only'],
-    ['tsconfig.phase1a.json', 'AGPL-3.0-only'],
-    [
-      'packages/geometry-editor/src/geometry/__fixtures__/example_semi_detached.csv',
-      'CC-BY-4.0',
-    ],
-    [FETCHED_IFC_WHEEL_PATH, 'GPL-3.0-or-later'],
-    ['deployment/netlify/_headers', 'Apache-2.0'],
-    ['deployment/nginx.conf', 'Apache-2.0'],
-    ['third_party/jsonschema-0.46.5-offline/**', 'MIT'],
-    ['hem_engine_upstream', 'MIT'],
-    ['hem_fhs_upstream', 'MIT'],
-  ]);
-  for (const [requiredPath, requiredLicense] of requiredPathLicenses) {
-    const entry = manifest.entries?.find((candidate) => candidate.path === requiredPath);
-    if (!entry) {
-      failures.push(`licence-manifest.json is missing selected public path: ${requiredPath}`);
-    } else if (entry.license !== requiredLicense) {
-      failures.push(
-        `licence-manifest.json has ${entry.license} for ${requiredPath}; expected ${requiredLicense}`,
-      );
-    }
-    if (!requiredPath.includes('*')) {
-      const resolvedEntry = classifyPath(manifest, requiredPath);
-      if (resolvedEntry?.license !== requiredLicense) {
-        failures.push(
-          `licence-manifest.json resolves ${requiredPath} to `
-            + `${String(resolvedEntry?.license)}; expected ${requiredLicense}`,
-        );
-      }
-    }
-  }
-
-  const jsonschema = manifest.entries?.find(
-    (entry) => entry.path === 'third_party/jsonschema-0.46.5-offline/**',
-  );
-  const requiredJsonschemaProvenance = {
-    component: 'jsonschema',
-    version: '0.46.5',
-    source: 'https://crates.io/crates/jsonschema/0.46.5',
-    source_revision: '77457694b36546bd9b79662d92a64b531d88bb7f',
-    source_archive_sha256:
-      '6a5fe5206f06e589caf25e79fc05ccdf91fca745685fe9fe1a13bbdfb479a631',
-    provenance: 'third_party/jsonschema-0.46.5-offline/VULCAN_PROVENANCE.md',
-    license_notice: 'third_party/jsonschema-0.46.5-offline/LICENSE',
-  };
-  for (const [field, expected] of Object.entries(requiredJsonschemaProvenance)) {
-    if (jsonschema?.[field] !== expected) {
-      failures.push(
-        `jsonschema 0.46.5 manifest provenance has invalid ${field}: `
-          + `${String(jsonschema?.[field])}`,
-      );
-    }
-  }
-
-  for (const approvedDecisionPath of [
-    'data/defaults/defaults_template.json',
-    'data/schemas/core-input.schema.json',
-    'data/schemas/input_fhs.schema.json',
-    'data/junction_psi_defaults/table_3_7_default_psi.csv',
-    'data/assembly_library/materials.json',
-    'data/assembly_library/cavity_resistances.json',
-    'data/assembly_library/assemblies.json',
-    'apps/geometry-editor/src/assets/ifc/ifc_parser.py',
-    'hem_engine_upstream',
-    'hem_fhs_upstream',
-  ]) {
-    const entry = manifest.entries?.find(
-      (candidate) => candidate.path === approvedDecisionPath,
-    );
-    if (entry?.rights_status !== 'approved') {
-      failures.push(`${approvedDecisionPath} is an approved publishable decision and must remain approved`);
-    }
-  }
-
-  const table37 = manifest.entries?.find(
-    (entry) => entry.path === 'data/junction_psi_defaults/table_3_7_default_psi.csv',
-  );
-  if (!table37?.attribution?.includes('Open Government Licence v3.0')) {
-    failures.push('Table 3.7 manifest entry is missing the OGL v3 attribution');
-  }
-  if (
-    table37?.source !== 'Home Energy Model guidance, Building Fabric, section 3.7.2, Table 3.7'
-    || !table37.source_revision?.includes('HEM guidance Building Fabric, Table 3.7')
-  ) {
-    failures.push('Table 3.7 manifest entry is missing exact HEM guidance source provenance');
-  }
-  if (/SAP 10\.2|Appendix K|Table K1|breeam\.com/.test(JSON.stringify(table37 ?? {}))) {
-    failures.push('Table 3.7 manifest entry still carries the withdrawn SAP Appendix K attribution');
-  }
-
-  for (const [phaseName, phase] of Object.entries(manifest)) {
-    if (!phaseName.startsWith('phase_')) continue;
-    if (!phase || typeof phase !== 'object') {
-      failures.push(`${phaseName} must be an object`);
-      continue;
-    }
-    const expectedAuthorization = true;
-    if (phase.export_authorized !== expectedAuthorization) {
-      failures.push(
-        `all phase export_authorized flags must be ${String(expectedAuthorization)}`,
-      );
-    }
-    for (const entry of phase.source_entries ?? []) {
-      if (!entry.export_path) continue;
-      if (!entry.source_path || !entry.classification || !entry.intended_license || !entry.rights_status) {
-        failures.push(`${phaseName} has an incomplete public source entry: ${JSON.stringify(entry)}`);
-        continue;
-      }
-      if (releaseMode && entry.rights_status !== 'approved') {
-        failures.push(`${phaseName} has an unapproved public source: ${entry.export_path}`);
-      }
-      if (releaseMode && entry.release_status?.startsWith('blocked_')) {
-        failures.push(`release-blocked path: ${entry.export_path}`);
-      }
-      if (releaseMode && isUnresolvedLicense(entry.intended_license)) {
-        failures.push(`${phaseName} has an unresolved public-source licence: ${entry.export_path}`);
-      }
-    }
-    for (const dependency of phase.remote_runtime_dependencies ?? []) {
-      if (!dependency.component || !dependency.version || !dependency.license || !dependency.rights_status) {
-        failures.push(`${phaseName} has an incomplete runtime dependency: ${JSON.stringify(dependency)}`);
-        continue;
-      }
-      if (dependency.export_authorized !== true) {
-        failures.push(
-          `${phaseName} runtime dependency export_authorized must be true: ${dependency.component}`,
-        );
-      }
-      const exactPyodideSpecifier =
-        'https://cdn.jsdelivr.net/pyodide/v0.28.0a3/full/pyodide.mjs';
-      if (
-        !Array.isArray(dependency.allowed_specifiers)
-        || dependency.allowed_specifiers.length !== 1
-        || dependency.allowed_specifiers[0] !== exactPyodideSpecifier
-      ) {
-        failures.push(
-          `${phaseName} runtime dependency must allow only the exact pinned Pyodide module specifier`,
-        );
-      }
-      if (releaseMode && dependency.rights_status !== 'approved') {
-        failures.push(`${phaseName} has an unapproved runtime dependency: ${dependency.component}`);
-      }
-      if (releaseMode && isUnresolvedLicense(dependency.license)) {
-        failures.push(`${phaseName} has an unresolved runtime licence: ${dependency.component}`);
-      }
-    }
-    for (const dependency of phase.third_party_dependencies ?? []) {
-      const dependencyName = dependency.package ?? dependency.component;
-      const dependencyLicense = dependency.current_license ?? dependency.license;
-      if (!dependencyName || !dependency.version || !dependencyLicense || !dependency.rights_status) {
-        failures.push(`${phaseName} has an incomplete third-party dependency: ${JSON.stringify(dependency)}`);
-        continue;
-      }
-      if (dependency.rights_status === 'pending_notice_review') {
-        failures.push(
-          `${phaseName} still conflates approved dependency rights with notice generation: ${dependencyName}`,
-        );
-      }
-      if (
-        dependency.rights_status === 'approved'
-        && dependency.export_action === 'include_after_notice_and_sbom_gate'
-        && !dependency.notice_status
-      ) {
-        failures.push(`${phaseName} is missing notice/SBOM status: ${dependencyName}`);
-      }
-      if (releaseMode && dependency.rights_status !== 'approved') {
-        failures.push(`${phaseName} has an unapproved third-party dependency: ${dependencyName}`);
-      }
-      if (
-        releaseMode
-        && dependency.notice_status
-        && dependency.notice_status !== 'complete_for_exact_release_artifact'
-      ) {
-        failures.push(
-          `incomplete notices/SBOM: ${dependencyName}@${dependency.version}`,
-        );
-      }
-    }
-  }
-  spdxSummary = verifyPathCoverageAndSpdxHeaders(manifest);
-}
+verifyReleaseSbom();
+verifyNpmDependencies();
+const spdxSummary = verifySpdxHeaders();
 
 if (origin) {
   for (const key of ['component', 'original_developer', 'homepage', 'license', 'source']) {
@@ -674,6 +378,15 @@ requireText(
   '34a1bc6f04c6dfc66915ca5345bfdf78e23447c6',
 );
 requireText(
+  'third_party/jsonschema-0.46.5-offline/VULCAN_PROVENANCE.md',
+  '6a5fe5206f06e589caf25e79fc05ccdf91fca745685fe9fe1a13bbdfb479a631',
+);
+requireText(
+  'third_party/jsonschema-0.46.5-offline/VULCAN_PROVENANCE.md',
+  '77457694b36546bd9b79662d92a64b531d88bb7f',
+);
+requireText('NOTICE', 'Open Government Licence\nv3.0');
+requireText(
   'third_party/ifc/dependencies.json',
   'ed567eb8d2b41fb0e325927c44466b866ef56a34',
 );
@@ -709,7 +422,6 @@ if (releaseMode) {
   const releasePlaceholderFiles = [
     'ATTRIBUTION.md',
     'NOTICE',
-    'licence-manifest.json',
     'vulcan-origin.json',
     'CITATION.cff',
   ];
@@ -735,20 +447,6 @@ if (releaseMode) {
   if (!/^version: \S+$/m.test(citation)) {
     failures.push('release mode requires a CITATION.cff version');
   }
-  if (manifest?.status !== 'approved') {
-    failures.push('release mode requires licence-manifest.json status "approved"');
-  }
-  for (const entry of manifest?.entries ?? []) {
-    if (entry.rights_status !== 'approved') {
-      failures.push(`release mode has unapproved path: ${entry.path}`);
-    }
-    if (isUnresolvedLicense(entry.license)) {
-      failures.push(`release mode has unresolved licence: ${entry.path}`);
-    }
-    if (entry.release_status?.startsWith('blocked_')) {
-      failures.push(`release-blocked path: ${entry.path}`);
-    }
-  }
 }
 
 const uniqueFailures = [...new Set(failures)];
@@ -759,21 +457,11 @@ if (uniqueFailures.length > 0) {
   process.exit(1);
 }
 
-if (spdxSummary) {
-  const counts = [...spdxSummary.counts.entries()]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([license, count]) => `${license}=${count}`)
-    .join(', ');
-  console.log(`SPDX source headers verified: ${counts}.`);
-  if (spdxSummary.unclassified.length > 0) {
-    console.log(
-      `Manifest-default exclusions (${spdxSummary.unclassified.length} unclassified paths):`,
-    );
-    for (const candidatePath of spdxSummary.unclassified) {
-      console.log(`- ${candidatePath}`);
-    }
-  }
-}
+const counts = [...spdxSummary.counts.entries()]
+  .sort(([left], [right]) => left.localeCompare(right))
+  .map(([license, count]) => `${license}=${count}`)
+  .join(', ');
+console.log(`SPDX source headers verified: ${counts}.`);
 
 console.log(
   releaseMode

@@ -94,6 +94,56 @@ export function readProfiledLineFace(extra: unknown): ProfileLineFace | null {
   };
 }
 
+/** Both extra_jsons hold the same profiled face (or neither holds one): a write that keeps it keeps the wall's height. */
+export function sameProfiledLineFace(a: unknown, b: unknown): boolean {
+  return JSON.stringify(readProfiledLineFace(a)) === JSON.stringify(readProfiledLineFace(b));
+}
+
+type LinePoint = { x: number; y: number };
+
+/**
+ * A window or door's place in its wall, for the face-on sketch: the wall's length, how far along
+ * it the opening starts, the opening's base above the wall's base (both `base_height`s are above
+ * the ground), and the wall's own top and bottom edges. Null when either is not a drawn line.
+ */
+export type OpeningHost = {
+  widthM: number;
+  offsetM: number;
+  baseM: number;
+  top: ProfilePoint[];
+  bottom: ProfilePoint[];
+  /** The opening is drawn against the wall's direction: its t runs from the wall's far end. */
+  reversed: boolean;
+};
+
+export function openingInHost(
+  opening: { coordinates?: readonly LinePoint[]; base_height?: unknown },
+  host: { coordinates?: readonly LinePoint[]; height?: unknown; base_height?: unknown; extra_json?: unknown },
+): OpeningHost | null {
+  const wall = host.coordinates;
+  const ends = opening.coordinates;
+  if (!Array.isArray(wall) || wall.length !== 2 || !Array.isArray(ends) || ends.length !== 2) return null;
+  const dx = wall[1].x - wall[0].x;
+  const dy = wall[1].y - wall[0].y;
+  const widthM = Math.hypot(dx, dy);
+  if (widthM < 1e-6) return null;
+  const along = (p: LinePoint) => ((p.x - wall[0].x) * dx + (p.y - wall[0].y) * dy) / widthM;
+  const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+  const face = readProfiledLineFace(host.extra_json);
+  const height = num(host.height);
+  const [a, b] = [along(ends[0]), along(ends[1])];
+  // An opening past the wall's end is drawn ending at the end (the panel says it is too wide).
+  const openingM = Math.abs(b - a);
+  return {
+    widthM,
+    offsetM: Math.max(0, Math.min(Math.min(a, b), widthM - openingM)),
+    reversed: b < a,
+    baseM: Math.max(0, num(opening.base_height) - num(host.base_height)),
+    top: face?.top_profile ?? [{ t: 0, h: height }, { t: 1, h: height }],
+    bottom: face?.bottom_profile ?? [{ t: 0, h: 0 }, { t: 1, h: 0 }],
+  };
+}
+
 /** Every t where either edge bends. */
 export function wallFaceBreakpoints(top: ProfilePoint[], bottom: ProfilePoint[]): number[] {
   return Array.from(new Set([...top, ...bottom].map((p) => p.t))).sort((a, b) => a - b);

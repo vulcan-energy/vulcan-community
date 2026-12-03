@@ -1,0 +1,14 @@
+{
+  "about": "The cleared-field strip: each object key whose value is exactly the empty string goes, at any depth. Run by builder.rs strip_nested_cleared_fields (every CSV extra_json cell) and by the host's snippet save (stripEmptyStringValues), so the two cannot drift.",
+  "cases": [
+    { "name": "a cleared key goes", "input": { "altitude": "", "cross_vent_possible": true }, "expected": { "cross_vent_possible": true } },
+    { "name": "at any depth", "input": { "a": { "b": "", "c": { "d": "", "e": 1 } } }, "expected": { "a": { "c": { "e": 1 } } } },
+    { "name": "inside objects in arrays", "input": { "edge_insulation": [{ "type": "", "width": 0.5 }, { "type": "horizontal" }] }, "expected": { "edge_insulation": [{ "width": 0.5 }, { "type": "horizontal" }] } },
+    { "name": "array elements stay", "input": { "list": ["", "x", ""] }, "expected": { "list": ["", "x", ""] } },
+    { "name": "an emptied parent stays", "input": { "a": { "b": "" } }, "expected": { "a": {} } },
+    { "name": "null stays", "input": { "a": { "b": null } }, "expected": { "a": { "b": null } } },
+    { "name": "whitespace stays", "input": { "a": { "b": "  " } }, "expected": { "a": { "b": "  " } } },
+    { "name": "other values stay", "input": { "n": 0, "f": false, "s": "ctrl1", "o": {} }, "expected": { "n": 0, "f": false, "s": "ctrl1", "o": {} } },
+    { "name": "a bare string stays", "input": "", "expected": "" }
+  ]
+}

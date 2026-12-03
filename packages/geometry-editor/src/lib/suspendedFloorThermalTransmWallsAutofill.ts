@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { BuildingElementOpaque, Element } from '../geometry/types';
-import { roundToTwoDecimals } from '../geometry/constants';
-import { parseVulcanAssemblyV1FromExtraJson } from './assemblyAppliedUi';
+import type { BuildingElementOpaque, Element, Floor } from '../geometry/types';
+import { getElementEffectiveArea } from './elementArea';
+import { isVerticalPitch, roundToTwoDecimals } from '../geometry/constants';
+import { elementAssemblyFabric } from './assemblyFabric';
 import { effectiveFabricDisplayValues } from './multiSelectAssemblyApply';
 import type { DefaultsLookup } from './defaultsCache';
 import { GROUND_SLAB_PERIM_LINK_TOL_M } from './suspendedFloorGeometry';
+import { onSameStoreyOrUnknown } from './storeySemantics';
 
 const MIN_GROUND_BOUNDARY_OVERLAP_M = 0.01;
 const PARALLEL_GROUND_BOUNDARY_CROSS_TOL = 0.08;
@@ -144,14 +146,6 @@ export interface SuspendedThermalTransmWallsAutofillResult {
   sources: SuspendedThermalTransmWallsAutofillSource[];
 }
 
-function elementStoreyKey(element: Pick<Element, 'floorId' | 'coordinates'>): string | null {
-  if (typeof element.floorId === 'string' && element.floorId.trim() !== '') {
-    return element.floorId.trim();
-  }
-  const z = element.coordinates?.[0]?.z;
-  return typeof z === 'number' && Number.isFinite(z) ? String(Math.floor(z)) : null;
-}
-
 function readStoredFabricOpaqueUValue(el: BuildingElementOpaque): number | null {
   const extra = el.extra_json;
   if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return null;
@@ -181,28 +175,22 @@ function resolveOpaqueWallUAutofillSource(
     };
   }
 
+  // A live build-up's U is its layers' (lib/assemblyFabric.ts).
+  const assemblyU = elementAssemblyFabric(element)?.fabric?.u_value;
+  if (assemblyU != null && assemblyU > 0) {
+    return {
+      uValue_W_m2K: assemblyU,
+      basis: 'assembly',
+      basisLabel: 'assembly',
+    };
+  }
+
   const storedFabricU = readStoredFabricOpaqueUValue(element);
   if (storedFabricU != null) {
     return {
       uValue_W_m2K: storedFabricU,
       basis: 'stored_fabric_u',
       basisLabel: 'stored fabric U',
-    };
-  }
-
-  const assembly = parseVulcanAssemblyV1FromExtraJson(element.extra_json);
-  const assemblyU =
-    typeof assembly?.correctedU_W_m2K === 'number' && Number.isFinite(assembly.correctedU_W_m2K)
-      ? assembly.correctedU_W_m2K
-      : typeof assembly?.uValueWrittenToElement_W_m2K === 'number' &&
-          Number.isFinite(assembly.uValueWrittenToElement_W_m2K)
-        ? assembly.uValueWrittenToElement_W_m2K
-        : null;
-  if (assemblyU != null && assemblyU > 0) {
-    return {
-      uValue_W_m2K: assemblyU,
-      basis: 'assembly',
-      basisLabel: 'assembly',
     };
   }
 
@@ -221,8 +209,7 @@ function resolveOpaqueWallUAutofillSource(
 
 /**
  * Effective U for suspended-floor `thermal_transm_walls` autofill: top-level `u_value` when set, otherwise
- * the same merged basis as the fabric table ({@link effectiveFabricDisplayValues}) — `extra_json.u_value`,
- * Vulcan assembly envelope when present, then project defaults for opaque walls.
+ * the layers' U for a live build-up, `extra_json.u_value`, then project defaults for opaque walls.
  */
 export function resolveOpaqueWallUValueForThermalTransmAutofill(
   element: Element,
@@ -239,7 +226,7 @@ function isVerticalOpaqueWallInZone(
   if (candidate.type !== 'BuildingElementOpaque') return false;
   if (candidate.zoneId !== zoneId) return false;
   const pitch = candidate.pitch ?? 90;
-  return Math.abs(pitch - 90) <= 10;
+  return isVerticalPitch(pitch);
 }
 
 function isVerticalOpaqueWallAdjacentToGroundElement(
@@ -247,27 +234,28 @@ function isVerticalOpaqueWallAdjacentToGroundElement(
   groundElement: Pick<Element, 'zoneId' | 'floorId' | 'coordinates'>,
 ): candidate is BuildingElementOpaque {
   if (!isVerticalOpaqueWallInZone(candidate, groundElement.zoneId)) return false;
-  const groundStorey = elementStoreyKey(groundElement);
-  const wallStorey = elementStoreyKey(candidate);
-  if (groundStorey && wallStorey && groundStorey !== wallStorey) return false;
+  if (!onSameStoreyOrUnknown(groundElement, candidate)) return false;
   return hasPositiveGroundBoundaryOverlap(candidate, groundElement);
 }
 
 export function hasSuspendedFloorThermalTransmWallsAutofillSources(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   zoneId: string | undefined | null,
 ): boolean {
-  return computeSuspendedThermalTransmWallsAutofillResult(elementsById, zoneId).sources.length > 0;
+  return computeSuspendedThermalTransmWallsAutofillResult(elementsById, floors, zoneId).sources.length > 0;
 }
 
 export function hasSuspendedFloorThermalTransmWallsAutofillSourcesForGroundElement(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   groundElement: Pick<Element, 'zoneId' | 'floorId' | 'coordinates'> | null | undefined,
   defaultsLookup?: Pick<DefaultsLookup, 'getDefaultValueForElementField'>,
 ): boolean {
   return (
     computeSuspendedThermalTransmWallsAutofillResultForGroundElement(
       elementsById,
+      floors,
       groundElement,
       defaultsLookup,
     )
@@ -277,6 +265,7 @@ export function hasSuspendedFloorThermalTransmWallsAutofillSourcesForGroundEleme
 
 export function computeSuspendedThermalTransmWallsAutofillResult(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   zoneId: string | undefined | null,
   defaultsLookup?: Pick<DefaultsLookup, 'getDefaultValueForElementField'>,
 ): SuspendedThermalTransmWallsAutofillResult {
@@ -288,10 +277,8 @@ export function computeSuspendedThermalTransmWallsAutofillResult(
   for (const candidate of Object.values(elementsById)) {
     if (!isVerticalOpaqueWallInZone(candidate, zoneId)) continue;
     const resolved = resolveOpaqueWallUAutofillSource(candidate, defaultsLookup);
-    const area =
-      typeof candidate.area === 'number' && Number.isFinite(candidate.area) && candidate.area > 0
-        ? candidate.area
-        : 0;
+    // The wall's opaque area, net of its openings, as the save writes it.
+    const area = getElementEffectiveArea(candidate, elementsById, floors);
     if (
       resolved.uValue_W_m2K != null &&
       resolved.uValue_W_m2K > 0 &&
@@ -328,6 +315,7 @@ export function computeSuspendedThermalTransmWallsAutofillResult(
 
 export function computeSuspendedThermalTransmWallsAutofillResultForGroundElement(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   groundElement: Pick<Element, 'zoneId' | 'floorId' | 'coordinates'> | null | undefined,
   defaultsLookup?: Pick<DefaultsLookup, 'getDefaultValueForElementField'>,
 ): SuspendedThermalTransmWallsAutofillResult {
@@ -339,10 +327,8 @@ export function computeSuspendedThermalTransmWallsAutofillResultForGroundElement
   for (const candidate of Object.values(elementsById)) {
     if (!isVerticalOpaqueWallAdjacentToGroundElement(candidate, groundElement)) continue;
     const resolved = resolveOpaqueWallUAutofillSource(candidate, defaultsLookup);
-    const area =
-      typeof candidate.area === 'number' && Number.isFinite(candidate.area) && candidate.area > 0
-        ? candidate.area
-        : 0;
+    // The wall's opaque area, net of its openings, as the save writes it.
+    const area = getElementEffectiveArea(candidate, elementsById, floors);
     if (
       resolved.uValue_W_m2K != null &&
       resolved.uValue_W_m2K > 0 &&
@@ -380,19 +366,22 @@ export function computeSuspendedThermalTransmWallsAutofillResultForGroundElement
 /** Area-weighted U from vertical opaque walls in the zone, or null if none qualify. */
 export function computeWeightedThermalTransmWallsFromZoneExternalWalls(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   zoneId: string | undefined | null,
   defaultsLookup?: Pick<DefaultsLookup, 'getDefaultValueForElementField'>,
 ): number | null {
-  return computeSuspendedThermalTransmWallsAutofillResult(elementsById, zoneId, defaultsLookup).value_W_m2K;
+  return computeSuspendedThermalTransmWallsAutofillResult(elementsById, floors, zoneId, defaultsLookup).value_W_m2K;
 }
 
 export function computeWeightedThermalTransmWallsFromGroundAdjacentWalls(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   groundElement: Pick<Element, 'zoneId' | 'floorId' | 'coordinates'> | null | undefined,
   defaultsLookup?: Pick<DefaultsLookup, 'getDefaultValueForElementField'>,
 ): number | null {
   return computeSuspendedThermalTransmWallsAutofillResultForGroundElement(
     elementsById,
+    floors,
     groundElement,
     defaultsLookup,
   )

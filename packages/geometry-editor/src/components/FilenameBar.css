@@ -3,6 +3,7 @@
  */
 
 .filename-bar {
+  position: relative;
   width: 100%;
   display: flex;
   align-items: center;
@@ -81,10 +82,15 @@ button.status-chip {
 
 /* The save-error details portal is owned by FilenameBar, so it must carry its
    own styling rather than rely on a host application's files menu. */
+/* Its height is capped to the room under (or over) its button (placeBelowAnchor): the header stays and
+   the rows scroll. */
 .save-error-dropdown.files-dropdown {
   width: 420px !important;
-  min-width: 360px !important;
+  min-width: min(360px, calc(100vw - 24px)) !important;
   max-width: min(420px, calc(100vw - 24px)) !important;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
   overflow: hidden;
   color: var(--text-primary);
   background: var(--bg-primary);
@@ -94,6 +100,7 @@ button.status-chip {
 }
 
 .save-error-dropdown .files-dropdown-header {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -143,7 +150,9 @@ button.status-chip {
 }
 
 .save-error-dropdown .files-dropdown-content {
-  max-height: min(560px, calc(100vh - 220px));
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
   overflow-y: auto;
 }
 

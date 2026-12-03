@@ -1,29 +1,36 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { shownErrorText } from '../lib/jsonTypes';
+import { compactElementMessage } from '../geometry/validation/types';
+import { usePlacementChoices, usePlacementWait, useTargetChoicesRetry, useUnsupportedChoices } from '../lib/useUnsupportedChoices';
+import { excludedElementTypes, unsupportedReason } from '../lib/unsupportedChoices';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useContext, useSyncExternalStore } from 'react';
 import ReactDOM from 'react-dom';
 import './FilesDropdownPrimitives.css';
 import './ElementCreator.css';
 import { useShallow } from 'zustand/react/shallow';
-import { roundToTwoDecimals } from '../geometry/constants';
+import { roundToTwoDecimals, pitchFacing } from '../geometry/constants';
 import {
   useGeometryStore,
   useGeometryStoreApi,
   APPLIANCE_KEYS,
+  WET_EMITTER_TYPES,
   validateZone,
   isGlobalObject,
   getAdjacentPartyWallUiToggleLabel,
 } from '../stores/geometryStore';
+import { clearOfPoints } from '../lib/roofPart';
+import { defaultCoordsMarker } from '../lib/overrideProvenance';
 import {
   bindElementFormModule,
   type ElementFormInstance,
+  type ElementFormMore,
   type ElementFormRenderCtx,
 } from './elementForms/types';
 import { electricBatteryFormModule } from './elementForms/electricBattery';
 import { elementTypeAvailability, simplifiedThermalBridgingOffered } from '../lib/schemaCache';
-import { sentenceCaseLabel } from '../lib/fieldPresentation';
-import { targetRules } from '../../../geometry-editor-host/src/schemaPort';
+import { fieldLabel, sentenceCaseLabel, valueLabel } from '../lib/fieldPresentation';
 import { thermalBridgeLinearFormModule } from './elementForms/thermalBridgeLinear';
 import { thermalBridgePointFormModule } from './elementForms/thermalBridgePoint';
 import { buildLightingPatch, lightingFormModule } from './elementForms/lighting';
@@ -39,7 +46,8 @@ import { mechanicalVentilationDuctworkFormModule } from './elementForms/mechanic
 import { mechanicalVentilationTerminalFormModule } from './elementForms/mechanicalVentilationTerminal';
 import { waterPipeworkFormModule } from './elementForms/waterPipework';
 import { wetEmitterFormModule } from './elementForms/wetEmitter';
-import { formatSystemPresetName, systemFormModule } from './elementForms/system';
+import { systemPresetLabel, systemFormModule } from './elementForms/system';
+import { rangeMessage } from '../lib/rangeMessage';
 import { useServiceLineFormState } from './elementForms/serviceLine';
 import { useWallSharedFormState } from './elementForms/wallShared';
 import { buildingElementGroundFormModule } from './elementForms/buildingElementGround';
@@ -54,7 +62,6 @@ import {
   useDecimalInput,
   decimalInputProps,
   readExtraJsonRecord,
-  readFiniteNumber,
   formatToTwoDecimals,
 } from './elementForms/formPrimitives';
 // PR #31's pitchDraftInput/commitTypedPitch (useNumericDraftInput) landed in
@@ -68,7 +75,8 @@ import type { GeometrySourceComparisonPort } from '../../../geometry-editor-host
 import { getElementShape, isTypeShapeCompatible, convertShapeCoordinates } from '../lib/shapeUtils';
 import { isOrientationPitchAxis } from '../lib/slopePitchAxis';
 import { resolveIssueTarget } from '../lib/issueTarget';
-import { targetValidationIssues, withTargetIssues } from '../lib/buildErrorDisplay';
+import { targetBlockedFields, targetValidationIssues, withTargetIssues } from '../lib/buildErrorDisplay';
+import { changedSinceCheck } from '../types/buildErrors';
 import {
   isVulcanUiPartyFloorElement,
   VULCAN_UI_PARTY_ELEMENT_KEY,
@@ -80,9 +88,16 @@ import {
   ADJACENT_LIKE_ELEMENT_TYPES,
   isAdjacentLikeElement,
 } from '../lib/elementArea';
-import { getPolygonScalarDimensionSemantics } from '../lib/slopedElementDimensions';
 import {
+  isLibraryPresetName,
+  presetFileStem,
+  presetNameNoLettersMessage,
+  presetSameFileMessage,
+  readPresetLabel,
+  samePresetName,
+  libraryPresetNameMessage,
   listElementPresetOptions,
+  presetNameExistsMessage,
 } from '../geometry/parameterLibraryCatalog';
 import {
   calculateDerivedFloorArea,
@@ -95,6 +110,9 @@ import {
 import {
   deriveTransparentOpeningDerivedValues,
 } from '../lib/transparentOpeningDerivedFields';
+import { presetFileOf, presetValuesFor } from '../lib/elementPresetFields';
+import { PresetChooser } from './PresetChooser';
+import { useModelPresetChooser } from '../hooks/useModelPresetChooser';
 import { elementBaseElevationMForTb } from '../lib/geometry3dMapper';
 import {
   GROUND_U_VALUE_MANUAL_KEY,
@@ -103,6 +121,7 @@ import {
   computeGroundUValueFromElementModel,
   groundUWholeBasement,
 } from '../lib/groundFloor';
+import { groundUValueBasis } from '../lib/groundFloorArea';
 import type {
   BuildingElementOpaque,
   BuildingElementTransparent,
@@ -111,6 +130,7 @@ import type {
   ThermalBridgeLinear,
   ElementType,
   Element,
+  WetEmitter,
   Zone,
 } from '../geometry/types';
 import {
@@ -123,36 +143,40 @@ import {
   serviceLineModeFromShapeValue,
   serviceLineShapeValueForMode,
 } from '../lib/serviceLineDrawModes';
-import { mergeServiceLineExtraJsonFloorId } from '../lib/elementCanvasFloor';
+import { coordinateZForFloor, getElementCanvasFloorZValue, mergeServiceLineExtraJsonFloorId } from '../lib/elementCanvasFloor';
 import {
   getParentControlledFloorZ,
   isElementFloorControlledByParent,
 } from '../lib/parentControlledFloor';
 import { useKeyedState } from '../hooks/useKeyedState';
-import { inferThermalMethod, thermalMethodElementType, thermalMethods, thermalMethodSwitchPatch, type ThermalMethod } from '../lib/thermalMethod';
-import { assemblyPitchDegForElement, inferOpaqueSubtype } from '../lib/multiSelectAssemblyApply';
+import { useFabricPresetRulesVersion } from '../hooks/useFabricPresetRulesVersion';
+import { Labelled } from './PartFieldLabel';
+import { hemieWallFieldPlacement, hemieWallMoreLabels, inferThermalMethod, thermalMethodElementType, thermalMethods, thermalMethodSwitchPatch, type ThermalMethod } from '../lib/thermalMethod';
+import { assemblyPitchDegForElement, inferOpaqueSubtype } from '../lib/assemblyFabric';
 import { ThermalMethodControl } from './ThermalMethodControl';
-import { UndoToast } from './UndoToast';
-import { changeWithUndo } from '../lib/undoToast';
+import { changeWithUndo, showNotice } from '../lib/undoToast';
+import { presetFailureReason } from '../geometry/parameterLibraryCatalog';
+import { usesEpcGlobalValues } from '../lib/globalSettingsValidation';
 import { useTargetRules, useTargetValidationFlags } from '../hooks/useTargetRules';
-import { isExistingBuilding } from '../lib/windowOpenings';
-import { FABRIC_PRESET_TYPES, hemieConstructionSetting, hemieConstructionType, hemieHeatCapacityBands, hemieMoreKeys, hemieMoreLabels, hemieOutsideSurface, parseHemieConstruction, sharedRoofPlanes, statedBuildType } from '../lib/hemieFabric';
+import { hemieConstructionSetting, hemieConstructionType, hemieElementDefaults, hemieHeatCapacityBands, hemieMoreKeys, hemieMoreLabels, hemieOutsideSurface, parseHemieConstruction, sharedRoofPlanes, statedBuildType } from '../lib/hemieFabric';
 import {
-  orientation360FromSegmentOutwardModelXY,
+  drawnLineBearing360,
   orientation360SlopedFromFirstEdge,
 } from '../lib/openingSegmentOutward';
 import {
   getPvFootprintDimensionsFromPreset,
   readPvFootprintFlags,
   rebuildPvRectangleFromBottomEdge,
-  derivePvDimensionsFromCoords,
+  pvDimensionNotes,
 } from '../lib/pvPanelFootprint';
 import { deriveFromHostRoof } from '../lib/pvHostDerivation';
 import { fhsFloorLabelForCanvasFloor } from '../lib/storeySemantics';
 import {
+  baseForHeightOnWall,
   getParentByName,
-  getParentOrientation360,
   buildHostedLinearParentPatch,
+  heightOnWall,
+  hostFacing,
   openingTooWide,
 } from '../lib/parentOrientation';
 import type { MvhrDuctRole, MvhrTerminalRole } from '../lib/mvhrRoles';
@@ -192,16 +216,19 @@ type SpaceHeatSystemEmitterDropdownProps = {
   linkedEmitters: Element[];
   availableEmitters: Element[];
   onToggleEmitter: (emitterId: string, checked: boolean) => void;
-  onCreateRadiator: () => void;
+  onCreateEmitter: (subcategory: WetEmitterSubcategory) => void;
 };
+
+type WetEmitterSubcategory = WetEmitter['subcategory'];
 
 const SpaceHeatSystemEmitterDropdown: React.FC<SpaceHeatSystemEmitterDropdownProps> = ({
   linkedEmitters,
   availableEmitters,
   onToggleEmitter,
-  onCreateRadiator,
+  onCreateEmitter,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const unsupportedChoices = useUnsupportedChoices();
   const [menuPosition, setMenuPosition] = useState({ x: 0, y: 0, width: 0, maxHeight: 320 });
   const [isPositioned, setIsPositioned] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -300,6 +327,7 @@ const SpaceHeatSystemEmitterDropdown: React.FC<SpaceHeatSystemEmitterDropdownPro
                 className={`files-dropdown-item space-heat-emitter-dropdown__row${checked ? ' space-heat-emitter-dropdown__row--checked' : ''}`}
                 onClick={(event) => event.stopPropagation()}
               >
+                {/* eslint-disable-next-line vulcan/design-system-controls -- a multi-select list: each row links an emitter */}
                 <input
                   type="checkbox"
                   checked={checked}
@@ -312,16 +340,22 @@ const SpaceHeatSystemEmitterDropdown: React.FC<SpaceHeatSystemEmitterDropdownPro
         )}
       </div>
       <div className="space-heat-emitter-dropdown__footer">
-        <button
-          type="button"
-          className="files-dropdown-item space-heat-emitter-dropdown__create"
-          onClick={() => {
-            onCreateRadiator();
-            setIsOpen(false);
-          }}
-        >
-          Create Radiator
-        </button>
+        {WET_EMITTER_TYPES.map((subcategory) => (
+          <button
+            key={subcategory}
+            type="button"
+            className="files-dropdown-item space-heat-emitter-dropdown__create"
+            // A type the target cannot run is not created, and says why.
+            disabled={!!unsupportedReason(unsupportedChoices, 'WetEmitter', 'subcategory', subcategory)}
+            title={unsupportedReason(unsupportedChoices, 'WetEmitter', 'subcategory', subcategory)}
+            onClick={() => {
+              onCreateEmitter(subcategory);
+              setIsOpen(false);
+            }}
+          >
+            Create {valueLabel(subcategory).toLowerCase()}
+          </button>
+        ))}
       </div>
     </div>
   ) : null;
@@ -367,6 +401,9 @@ const calculateZoneVolume = (
 const readPositiveZoneNumber = (value: number | ''): number | null => {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 };
+
+/** Building part names in a sentence: 'Main', 'Main and Extension 1'. */
+const partNames = (names: string[]) => names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
 // INLINE_FIELD_NOTE_STYLE (now the field-source-note class) moved to elementForms/formPrimitives.ts (slice-6
 // brief STAGE 6 constants dedup — imported above); see that file's comment.
@@ -430,10 +467,14 @@ function areDormerThermalOverridesEqual(
 
 
 import { FieldValidationIndicator, ValidationIndicator, ValidationPill } from './ValidationIndicator';
+import { FieldIssueMessages, type FieldIssue } from './FieldIssueMessages';
+import { fieldRowNode, goToFieldRow, toCamelCase } from '../lib/fieldKey';
 import { ProductSlotChips } from './ProductSlotChips';
+import { HeatingSizingBlock } from './HeatingSizingBlock';
 import { StandardCard } from './StandardCard';
 import { StandardInput } from './StandardInput';
 import { DerivedSource, FieldLabelRow, Readout, SourceNote } from './FieldSource';
+import { YesNoControl } from './WindowDetailControls';
 import { formatTreatedFloorAreaMismatch, getTreatedFloorAreaLabelMismatch } from '../lib/spaceLabelDerivation';
 import { analyzeZoneSpaceLabels } from '../lib/spaceLabelGeometry';
 import { StandardDropdown } from './StandardDropdown';
@@ -442,7 +483,7 @@ import { PresetDropdown } from './PresetDropdown';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { LazyInlineFallback } from './LazyModuleFallback';
 import type { AssemblyElementMode } from '../lib/assemblyTypes';
-import { ASSEMBLY_SET_ASIDE_KEY, parseVulcanAssemblyV1FromExtraJson, setAsideAssemblyEnvelope } from '../lib/assemblyAppliedUi';
+import { ASSEMBLY_SET_ASIDE_KEY, parseVulcanAssemblyV1FromExtraJson, setAsideAssemblyEnvelope, typedFabricOverride } from '../lib/assemblyAppliedUi';
 import type { GroundFloorType } from '../lib/groundFloor';
 import { Tooltip } from './Tooltip';
 import { createElementCreatorFieldPresentationResolver } from './elementCreatorFieldPresentation';
@@ -468,6 +509,17 @@ import type { GeometryCanvasRemoteSelection } from './canvas/RemotePresenceLayer
 import type { Selection } from '../stores/geometryStore/slices/selectionSlice';
 
 const loadAdvancedFieldsEditor = () => import('./AdvancedFieldsEditor');
+/** The Mores a layer editor's corrections show in: the selected element's, and each dormer section's. */
+const ASSEMBLY_MORE_KEYS = ['element', 'front_wall', 'cheek_walls', 'roofs'] as const;
+type AssemblyMoreKey = typeof ASSEMBLY_MORE_KEYS[number];
+
+/** Two shares of an element's More, in one. */
+function joinMore(a: ElementFormMore | null | undefined, b: ElementFormMore | undefined): ElementFormMore | undefined {
+  if (!a || !b) return a ?? b;
+  return { fields: <>{a.fields}{b.fields}</>, stated: a.stated || b.stated, labels: [...a.labels, ...b.labels], keys: [...(a.keys ?? []), ...(b.keys ?? [])],
+    reveal: [a.reveal, b.reveal].filter(Boolean).join(' ') || undefined };
+}
+
 const loadAssemblyLayers = () => import('./AssemblyLayers');
 
 const prefetchAdvancedFieldsEditor = () => {
@@ -476,11 +528,16 @@ const prefetchAdvancedFieldsEditor = () => {
 
 /** A window's U- and g-value, shown with its other thermal values. */
 const WINDOW_THERMAL_FIELDS = ['u_value', 'g_value'] as const;
+/** A linear bridge's junction type, first in its form: its ψ follows from it. */
+const JUNCTION_TYPE_FIELDS = ['junction_type'] as const;
 const WINDOW_BAND_THERMAL_FIELDS = ['u_value'] as const;
 /** An existing building's PV states its inverter as one choice in its own form. */
 const PV_FORM_FIELDS = ['inverter_type', 'inverter_is_inside'] as const;
 /** An existing building's outside surface: the host's "Outside surface from" shows the coefficient. */
 const HOSTED_OUTSIDE_SURFACE_FIELDS = ['solar_absorption_coeff'] as const;
+/** An existing wall on HEMIE's rows: their U-value field is the host's (`hemieWallLayers`). */
+const HEMIE_LAYERS_U_FIELDS = ['u_value', 'thermal_resistance_construction'] as const;
+const HEMIE_LAYERS_HOSTED_FIELDS = [...HOSTED_OUTSIDE_SURFACE_FIELDS, ...HEMIE_LAYERS_U_FIELDS] as const;
 
 const AdvancedFieldsEditor = React.lazy(async () => {
   const module = await loadAdvancedFieldsEditor();
@@ -520,7 +577,9 @@ type AdvancedFieldsElementPatch = Partial<Element> & {
 
 
 const ELEMENT_TYPES = ELEMENT_TYPE_ORDER;
-const PRESET_ELEMENT_TYPES = ['BuildingElementOpaque', 'BuildingElementTransparent', 'OnSiteGeneration'];
+// PV keeps its preset files, copied into the panel; walls, roofs, doors and windows follow the
+// dwelling's presets (`useModelPresetChooser`).
+const PRESET_ELEMENT_TYPES = ['OnSiteGeneration'];
 
 const SCHEMA_BASE_HEIGHT_ELEVATION_TYPES = new Set<ElementType>([
   'BuildingElementOpaque',
@@ -622,17 +681,10 @@ interface ElementCreatorProps {
     zoneName: string | null;
     childElements: Array<{ name: string; type: string }>;
   };
-  elementDeleteModal?: {
-    isOpen: boolean;
-    elementId: string | null;
-    elementName: string | null;
-  };
   onZoneDelete?: () => void;
   onConfirmZoneDelete?: () => void;
   onCancelZoneDelete?: () => void;
   onElementDelete?: () => void;
-  onConfirmElementDelete?: () => void;
-  onCancelElementDelete?: () => void;
   /** Opens Space Labeller (replaces details panel) for the given zone. */
   onOpenSpaceLabeller?: (zoneId: string) => void;
   onStartMvhrDuctDraw?: (args: { role: MvhrDuctRole; parentName: string }) => void;
@@ -646,23 +698,6 @@ interface ElementCreatorProps {
   remoteSelections?: readonly GeometryCanvasRemoteSelection[];
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function compactSelectedValidationMessage(message: string, element: Element | null | undefined): string {
-  let compact = message.trim().replace(/\s+/g, ' ');
-  if (element?.name) {
-    const name = escapeRegExp(element.name);
-    compact = compact.replace(new RegExp(`^${name}\\s*(?:\\([^)]*\\))?:\\s*`, 'i'), '');
-  }
-  if (element?.type) {
-    compact = compact.replace(new RegExp(`^\\(?${escapeRegExp(element.type)}\\)?:\\s*`, 'i'), '');
-  }
-  return compact;
-}
-
-const toCamelCase = (value: string) => value.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
 
 // Helper function to check if element type is global
 const isGlobalElementType = (type: ElementType): boolean => {
@@ -671,15 +706,23 @@ const isGlobalElementType = (type: ElementType): boolean => {
 
 const SelectedElementValidationRows = React.memo(function SelectedElementValidationRows({
   activeFilename,
+  fieldRoot,
+  badgeSlot,
   onFocusField,
   sourceComparisonPort,
   selectionId,
 }: {
   activeFilename: string;
+  /** The editor's form, where each issue's message goes under its field. */
+  fieldRoot: HTMLElement | null;
+  /** Beside the element's name: the issue count badges. */
+  badgeSlot: HTMLElement | null;
   onFocusField: (fieldKey: string) => void;
   sourceComparisonPort: GeometrySourceComparisonPort;
   selectionId: string;
 }) {
+  // HEM:EPC words a missing field from the core schema (missingFieldKindFor).
+  const epcForm = usesEpcGlobalValues(useTargetRules().requiredMetadataRows);
   const sourceComparisonSnapshot = useSyncExternalStore(
     sourceComparisonPort.subscribe,
     sourceComparisonPort.getSnapshot,
@@ -704,9 +747,12 @@ const SelectedElementValidationRows = React.memo(function SelectedElementValidat
     void heatingSizing;
     if (!selectedElement) return null;
 
+    // The target's messages wait for the check of the element as it now is (changedSinceCheck).
     const validation = withTargetIssues(
       validateElement(selectedElement, elementsById),
-      targetValidationIssues(targetValidation, { zones, elements: Object.values(elementsById) }).elements.get(selectedElement.id),
+      changedSinceCheck(targetValidation, elementsById, selectedElement.id)
+        ? undefined
+        : targetValidationIssues(targetValidation, { zones, elements: Object.values(elementsById) }, { epcForm }).elements.get(selectedElement.id),
     );
     const schemaIssues = (() => {
       // Target validation (live or from Save) supersedes the saved-file schema pills.
@@ -726,70 +772,40 @@ const SelectedElementValidationRows = React.memo(function SelectedElementValidat
     const comparisonInfoPillItems = sourceComparisonPort.elementInfo(selectedElement.id)?.items ?? [];
 
     return { validation, schemaIssues, comparisonInfoPillItems };
-  }, [activeCsvValidationInfo, activeFilename, elementsById, selectedElement, sourceComparisonPort, sourceComparisonSnapshot.revision, targetValidation, hostValidationFindings, heatingSizing, validateElement, zones]);
+  }, [activeCsvValidationInfo, activeFilename, elementsById, epcForm, selectedElement, sourceComparisonPort, sourceComparisonSnapshot.revision, targetValidation, hostValidationFindings, heatingSizing, validateElement, zones]);
 
   if (!selectedElement || !validationRows) return null;
   const { validation, schemaIssues, comparisonInfoPillItems } = validationRows;
   // A sizing verdict is the Sizing block's own line in the panel; the elements list still flags it.
   const warnings = validation.warnings.filter((warning) => warning.source !== 'sizing');
-  const hasLivePills = validation.hasIssues || warnings.length > 0 || comparisonInfoPillItems.length > 0;
-  const hasSavedFileIssues = schemaIssues.length > 0;
-  if (!hasLivePills && !hasSavedFileIssues) return null;
+  const focus = (fieldKey?: string) => (fieldKey ? () => onFocusField(fieldKey) : undefined);
+  const compact = (message: string) => compactElementMessage(message, selectedElement);
+  const fieldIssues: FieldIssue[] = [
+    ...(validation.hasIssues ? validation.issues : []).map((issue) => ({ message: compact(issue.message), fieldKey: issue.fieldKey, variant: 'error' as const })),
+    ...warnings.map((warning) => ({ message: compact(warning.message), fieldKey: warning.fieldKey, variant: 'warning' as const })),
+    ...schemaIssues.map((issue) => ({ message: `Saved: ${compact(issue.text)}`, fieldKey: issue.fieldKey, variant: 'warning' as const })),
+  ];
 
   return (
-    <div className="element-editor-status-row">
-      {hasLivePills && (
-        <div className="element-editor-pill-row">
-          {validation.hasIssues && validation.issues.map((issue, i) => (
-            <ValidationPill
-              key={`issue-${i}`}
-              message={compactSelectedValidationMessage(issue.message, selectedElement)}
-              title={issue.message}
-              variant="error"
-              onClick={issue.fieldKey ? () => onFocusField(issue.fieldKey!) : undefined}
-            />
-          ))}
-          {warnings.map((warning, i) => (
-            <ValidationPill
-              key={`warning-${i}`}
-              message={compactSelectedValidationMessage(warning.message, selectedElement)}
-              title={warning.message}
-              variant="warning"
-              onClick={warning.fieldKey ? () => onFocusField(warning.fieldKey!) : undefined}
-            />
-          ))}
-          {comparisonInfoPillItems.map((info, i) => (
-            <ValidationPill
-              key={`comparison-${i}`}
-              message={compactSelectedValidationMessage(info.message, selectedElement)}
-              title={info.message}
-              variant="info"
-              onClick={info.fieldKey ? () => onFocusField(info.fieldKey!) : undefined}
-            />
-          ))}
+    <>
+      <FieldIssueMessages key={selectionId} root={fieldRoot} badgeSlot={badgeSlot} issues={fieldIssues} onFocusField={onFocusField} />
+      {comparisonInfoPillItems.length > 0 && (
+        <div className="element-editor-status-row">
+          <div className="element-editor-pill-row">
+            {comparisonInfoPillItems.map((info, i) => (
+              <ValidationPill key={`comparison-${i}`} message={compact(info.message)} title={info.message} variant="info" onClick={focus(info.fieldKey)} />
+            ))}
+          </div>
         </div>
       )}
-      {hasSavedFileIssues && (
-        <div className="element-editor-pill-row">
-          {schemaIssues.map((issue, i) => (
-            <ValidationPill
-              key={`schema-issue-${i}`}
-              message={`Saved: ${compactSelectedValidationMessage(issue.text, selectedElement)}`}
-              title={`Saved CSV validation: ${issue.text}`}
-              variant="warning"
-              onClick={issue.fieldKey ? () => onFocusField(issue.fieldKey!) : undefined}
-            />
-          ))}
-        </div>
-      )}
-    </div>
+    </>
   );
 });
 
 export const ElementCreator = React.memo(function ElementCreator(props: ElementCreatorProps) {
   if (!props.selection) {
     const content = (
-      <div className="element-creator empty">Select or create a zone/element to begin.</div>
+      <div className="element-creator empty">Select an element, or draw walls to begin.</div>
     );
     return props.useCard !== false ? (
       <StandardCard title="Element Creator">{content}</StandardCard>
@@ -807,6 +823,14 @@ export const ElementCreator = React.memo(function ElementCreator(props: ElementC
     </EvidenceProvider>
   ) : content;
 });
+
+/** A dormer's parts, each with the members its fabric applies to. */
+const DORMER_PARTS: { key: DormerThermalSectionKey; of: 'frontWall' | 'cheekWalls' | 'roofs' | 'window'; label: string; description: string }[] = [
+  { key: 'front_wall', of: 'frontWall', label: 'Front', description: 'Applies to the front wall only.' },
+  { key: 'cheek_walls', of: 'cheekWalls', label: 'Cheeks', description: 'Applies to both cheek walls together.' },
+  { key: 'roofs', of: 'roofs', label: 'Roof', description: 'Applies to all dormer roof planes together.' },
+  { key: 'window', of: 'window', label: 'Window', description: 'Applies to the dormer window.' },
+];
 
 const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNullable<ElementCreatorProps['selection']> }> = ({
   selection,
@@ -832,6 +856,10 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   const useFHSSchema = schemaMode === 'fhs';
   const { complianceValidationEnabled } = useTargetValidationFlags();
   const modelSettings = useGeometryStore((s) => s.complianceSettings);
+  // Until the target's element type refusals are read, an element's type is not changed (`placementWait`).
+  const placementChoices = usePlacementChoices();
+  const placementWait = usePlacementWait();
+  const excludedTypes = useMemo(() => excludedElementTypes(placementChoices), [placementChoices]);
   const sourceComparisonPort = useGeometrySourceComparisonPort();
   const sourceComparisonSnapshot = useSyncExternalStore(
     sourceComparisonPort.subscribe,
@@ -844,12 +872,13 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   const targetRulesNow = useTargetRules();
   const { hemDatabaseProducts, constructionBands, zoneAreaSplit } = targetRulesNow;
   const wholeBasement = groundUWholeBasement(targetRulesNow);
-  const existingBuilding = useGeometryStore(isExistingBuilding);
+  const existingBuilding = targetRulesNow.constructionBands;
   const setBundledAssemblyLibrary = useGeometryStore((s) => s.setBundledAssemblyLibrary);
   // On a target whose systems take HEM Database products, the product slot picker is the only
   // product source: the host's sample/catalogue source switch does not apply.
   const productCatalogue = hemDatabaseProducts ? null : inspectorContributions.productCatalogue;
   const productSlots = useGeometryStore((s) => s.targetValidation?.productSlots);
+  const derivedDefaults = useGeometryStore((s) => s.targetValidation?.systemDefaults?.derived);
 
   useEffect(() => {
     const handle = window.setTimeout(prefetchAdvancedFieldsEditor, 250);
@@ -867,9 +896,16 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       floors: s.floors,
     }))
   );
+  // A live target check owns which system fields are required: those it blocks the run on, pending until it has
+  // checked the element as it now is (a building element's show as its issues on the field).
+  const targetValidationNow = useGeometryStore((s) => s.targetValidation);
+  const changedSinceTargetCheck = useGeometryStore((s) => changedSinceCheck(s.targetValidation, s.elementsById, selection.id ?? ''));
+  const targetBlocked = useMemo(() => (!targetRulesNow.liveTargetCheck ? undefined : changedSinceTargetCheck ? 'pending' as const
+    : targetBlockedFields(targetValidationNow, { zones, elements: Object.values(elementsById) })), [targetRulesNow.liveTargetCheck, changedSinceTargetCheck, targetValidationNow, zones, elementsById]);
   const addZone = useGeometryStore((s) => s.addZone);
   const addElement = useGeometryStore((s) => s.addElement);
   const updateElement = useGeometryStore((s) => s.updateElement);
+  const updateElementsFloor = useGeometryStore((s) => s.updateElementsFloor);
   const setSlopePitchAxis = useGeometryStore((s) => s.setSlopePitchAxis);
   const flipElementOrientation = useGeometryStore((s) => s.flipElementOrientation);
   const isElementNameManual = useGeometryStore((s) => s.isElementNameManual);
@@ -1000,6 +1036,18 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
 
   const [comparisonFocusRequest, setComparisonFocusRequest] = useState<{ fieldKey: string; version: number } | null>(null);
   const [baseFieldNodes] = useState(() => new Map<string, HTMLDivElement>());
+  // The form's root: each issue's message goes under its field in it (FieldIssueMessages).
+  const [editorRoot, setEditorRootState] = useState<HTMLDivElement | null>(null);
+  // Beside the element's or zone's name: its issue count badges (FieldIssueMessages).
+  const [issueBadgeSlot, setIssueBadgeSlot] = useState<HTMLSpanElement | null>(null);
+  // Select reads the root from a ref, so focusing a field does not wait for, or repeat on, the root's first render.
+  const editorRootRef = useRef<HTMLDivElement | null>(null);
+  const setEditorRoot = useCallback((node: HTMLDivElement | null) => { editorRootRef.current = node; setEditorRootState(node); }, []);
+  // Each layer editor's place in its element's More (`assemblyMore`), while that More is open.
+  const [assemblyMoreSlots, setAssemblyMoreSlots] = useState<Record<string, HTMLElement | null>>({});
+  const assemblyMoreSlotRefs = useMemo(() => Object.fromEntries(ASSEMBLY_MORE_KEYS.map((key) => [key,
+    (node: HTMLElement | null) => setAssemblyMoreSlots((slots) => (slots[key] === node ? slots : { ...slots, [key]: node }))])) as
+    Record<AssemblyMoreKey, (node: HTMLElement | null) => void>, []);
   const sourceAssignment = useMemo(
     () => {
       void sourceComparisonSnapshot.revision;
@@ -1022,18 +1070,22 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   const registerBaseFieldRef = (fieldKey: string) => (node: HTMLDivElement | null) => {
     if (node) {
       baseFieldNodes.set(fieldKey, node);
-      node.dataset.fieldKey = fieldKey;
+      if (node.dataset.fieldKey !== fieldKey) node.dataset.fieldKey = fieldKey;
     } else baseFieldNodes.delete(fieldKey);
   };
 
   const registerBaseFieldRefs = (fieldKeys: string | string[]) => (node: HTMLDivElement | null) => {
     const keys = Array.isArray(fieldKeys) ? fieldKeys : [fieldKeys];
+    // Every key names the row, for its field message (FieldIssueMessages).
+    const named = [...new Set(keys.flatMap((key) => [key, toCamelCase(key)]))].join(' ');
+    // Written only when it changes: the field messages watch it (FieldIssueMessages).
+    if (node && node.dataset.fieldKeys !== named) node.dataset.fieldKeys = named;
     for (const key of keys) {
       const camelKey = toCamelCase(key);
       if (node) {
         baseFieldNodes.set(key, node);
         baseFieldNodes.set(camelKey, node);
-        node.dataset.fieldKey = keys[0];
+        if (node.dataset.fieldKey !== keys[0]) node.dataset.fieldKey = keys[0];
       } else {
         baseFieldNodes.delete(key);
         baseFieldNodes.delete(camelKey);
@@ -1043,10 +1095,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
 
   const focusBaseField = useCallback((fieldKey: string) => {
     const node = baseFieldNodes.get(fieldKey);
-    if (!node) return;
-    node.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    const input = node.querySelector('input, select, textarea') as HTMLElement | null;
-    if (input) input.focus();
+    if (node) goToFieldRow(node);
   }, [baseFieldNodes]);
 
   const focusFieldKey = useCallback((fieldKey: string) => {
@@ -1055,11 +1104,10 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       focusBaseField(baseKey);
       return;
     }
-    // Host-contributed fields mark their row; see GeometryInspectorOpeningFieldsContribution.
-    const hostField = document.querySelector<HTMLElement>(`[data-host-field-key="${CSS.escape(fieldKey)}"]`);
+    // A row marked in the markup (a host field, the window's host); see GeometryInspectorOpeningFieldsContribution.
+    const hostField = fieldRowNode(editorRootRef.current ?? document, fieldKey);
     if (hostField) {
-      hostField.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      hostField.querySelector<HTMLElement>('input, select, textarea')?.focus();
+      goToFieldRow(hostField);
       return;
     }
     setComparisonFocusRequest({ fieldKey, version: Date.now() });
@@ -1068,7 +1116,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   useEffect(() => {
     if (!selection?.focusFieldKey) return;
     // This effect consumes an explicit cross-panel focus request from the selection store.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     focusFieldKey(selection.focusFieldKey);
   }, [focusFieldKey, selection?.focusFieldKey, selection?.id]);
 
@@ -1077,7 +1124,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     try {
       await sourceComparisonPort.unassignElement(persistedElementName);
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Failed to update source assignment');
+      console.error(error);
+      alert(shownErrorText(error, 'The source assignment was not changed. Try again.'));
     }
   };
 
@@ -1246,13 +1294,21 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   const [elementType, setElementType] = useState<ElementType>('BuildingElementOpaque');
   // The types to offer (an existing element keeps its own) and why its own type is excluded, once per change.
   const { elementTypeOptions, elementTypeExclusion } = useMemo(() => {
-    const own = elementTypeAvailability(schemaPort, elementType, modelSettings);
+    const own = elementTypeAvailability(schemaPort, elementType, placementChoices);
     return {
       elementTypeOptions: ELEMENT_TYPES.filter((type) =>
-        type === elementType || elementTypeAvailability(schemaPort, type, modelSettings).available),
+        type === elementType || elementTypeAvailability(schemaPort, type, placementChoices).available),
       elementTypeExclusion: 'reason' in own ? own.reason : null,
     };
-  }, [elementType, modelSettings, schemaPort]);
+  }, [elementType, placementChoices, schemaPort]);
+  // After a failed read of the target's refused choices, another element type in view asks again.
+  const retryTargetChoices = useTargetChoicesRetry();
+  const retriedForType = useRef(elementType);
+  useEffect(() => {
+    if (retriedForType.current === elementType) return;
+    retriedForType.current = elementType;
+    retryTargetChoices?.();
+  }, [elementType, retryTargetChoices]);
   const [elementZoneId, setElementZoneId] = useState<string>('');
   const [elementFloorId, setElementFloorId] = useState<string>('');
 
@@ -1265,74 +1321,29 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   // new position (only `geometryStore`, in scope since line ~1002, and
   // imported pure functions), so this is a pure reordering with identical
   // per-render output — see wallShared.tsx's header, adaptation 2.
-  const getCurrentOrientation = (element: Element): number => {
-    if (!('orientation360' in element) || element.orientation360 === undefined) {
-      return 0;
-    }
-
-    if (isOrientationPitchAxis(element)) return element.orientation360;
-
-    // For walls, we need to recalculate the orientation based on current global offset
-    if (
-      (element.type === 'BuildingElementOpaque' || element.type === 'BuildingElementTransparent') &&
-      element.coordinates?.length === 2
-    ) {
-      // Get the element's coordinates to recalculate orientation
-      const coordinates = element.coordinates;
-      if (coordinates && coordinates.length >= 2) {
-        const start = coordinates[0];
-        const end = coordinates[1];
-        const dx = end.x - start.x;
-        const dy = end.y - start.y;
-
-        if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
-          return element.orientation360 || 0; // Degenerate case
-        }
-
-        // Recalculate the outward-facing orientation with the current global offset.
-        const globalOffset = geometryStore.getState().globalOrientationOffset;
-        const outwardOrientation = orientation360FromSegmentOutwardModelXY(start.x, start.y, end.x, end.y, 0);
-        const recalculatedOrientation = ((outwardOrientation ?? (element.orientation360 || 0)) - globalOffset + 360) % 360;
-
-        return recalculatedOrientation;
+  const getCurrentOrientation = (element: Element): number | undefined => {
+    const stated = 'orientation360' in element && typeof element.orientation360 === 'number' ? element.orientation360 : undefined;
+    // A line wall or window, or a sloped polygon's first edge, faces as drawn (the store's and the
+    // converter's rule); with no direction it keeps its stated bearing, or none (the field shows
+    // blank and validation says it is required).
+    const offset = geometryStore.getState().globalOrientationOffset;
+    const [start, end] = element.coordinates ?? [];
+    let drawn: number | null = null;
+    if (start && end && !isOrientationPitchAxis(element)) {
+      if ((element.type === 'BuildingElementOpaque' || element.type === 'BuildingElementTransparent') && element.coordinates.length === 2) {
+        drawn = drawnLineBearing360(start, end, offset);
+      } else if (element.type === 'OnSiteGeneration' || element.type === 'BuildingElementOpaque' || element.type === 'BuildingElementTransparent') {
+        const pitch = (element as { pitch?: number }).pitch;
+        if (pitch !== undefined && pitch > 0 && pitchFacing(pitch) === 'up') drawn = orientation360SlopedFromFirstEdge(start.x, start.y, end.x, end.y, offset);
       }
     }
-
-    // Sloped PV / sloped roof / sloped opaque·transparent polygon: derive from first edge (bottom), same as draw + polygon sync
-    if (
-      (element.type === 'OnSiteGeneration' ||
-        element.type === 'BuildingElementOpaque' ||
-        element.type === 'BuildingElementTransparent') &&
-      element.coordinates &&
-      element.coordinates.length >= 2
-    ) {
-      const pitch = (element as { pitch?: number }).pitch;
-      if (pitch !== undefined && pitch > 0 && pitch < 90) {
-        const start = element.coordinates[0];
-        const end = element.coordinates[1];
-        if (Math.abs(end.x - start.x) >= 0.01 || Math.abs(end.y - start.y) >= 0.01) {
-          const recalculated =
-            orientation360SlopedFromFirstEdge(
-              start.x,
-              start.y,
-              end.x,
-              end.y,
-              geometryStore.getState().globalOrientationOffset,
-            ) ?? element.orientation360;
-          return recalculated ?? element.orientation360 ?? 0;
-        }
-      }
-    }
-
-    // For other elements, return stored value
-    return element.orientation360;
+    return drawn ?? stated;
   };
 
   // Form fields for different element types — see elementForms/wallShared.tsx
   // for the moved declarations (widthInput/heightInput/areaInput/
   // baseHeightInput/parentElement/pitch/pitchDraftInput/commitTypedPitch/
-  // orientation360/applyOrientationToGeometry/
-  // applyParentPitchOrientationForDisplay and their shared internals) and its
+  // orientation360/applyOrientationToGeometry and their shared internals) and its
   // header for the full verbatim-move writeup. pitchDraftInput/
   // commitTypedPitch (origin/main PR #31, "Let pitch carry decimals") were
   // ported straight into wallShared rather than landing here inline: they
@@ -1466,6 +1477,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
 
   // Derived base_height from floor Z-level and cumulative floor heights below.
   // Effective storey heights bake in wall-derived heights + user overrides.
+  // A wall's own panel offers storeyBaseWithout instead, so its own base never sets it.
   const derivedBaseHeight = useMemo(() => {
     const z = parseInt(elementFloorId, 10);
     if (isNaN(z) || z <= 0) return 0;
@@ -1550,7 +1562,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   // by the module's own renderPanel.
   const [spaceHeatSystem, setSpaceHeatSystem] = useState<string>('');
   const spaceHeatSystemOptions = useMemo(() => {
-    const options = [{ value: '', label: 'Select a heating system' }];
+    const options = [{ value: '', label: 'Choose' }];
     for (const element of allElements) {
       if (
         element.type === 'System'
@@ -1564,7 +1576,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     if (spaceHeatSystem && !options.some((option) => option.value === spaceHeatSystem)) {
       options.push({ value: spaceHeatSystem, label: `${spaceHeatSystem} (missing)` });
     }
-    options.push({ value: CREATE_SPACE_HEAT_SYSTEM_OPTION, label: 'Create a heating system…' });
+    options.push({ value: CREATE_SPACE_HEAT_SYSTEM_OPTION, label: 'Create space heating' });
     return options;
   }, [allElements, spaceHeatSystem]);
   const selectedSpaceHeatSystemForEmitter = useMemo(() => {
@@ -1597,9 +1609,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   // MechanicalVentilationTerminal's own commit helpers/inputs now live in its
   // module (elementForms/mechanicalVentilationTerminal.tsx).
 
-  // applyParentPitchOrientationForDisplay now lives in
-  // elementForms/wallShared.tsx (wallShared.applyParentPitchOrientationForDisplay).
-
   const elementFormStateCtx = {
     schemaPort,
     schemaMode,
@@ -1612,6 +1621,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     updateElement,
     setSlopePitchAxis,
     getGlobalOrientationOffset: () => geometryStore.getState().globalOrientationOffset,
+    floors,
     getCurrentOrientation,
     selectedElementV,
     shared: {
@@ -1627,7 +1637,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       orientation360: wallShared.orientation360,
       setOrientation360: wallShared.setOrientation360,
       applyOrientationToGeometry: wallShared.applyOrientationToGeometry,
-      applyParentPitchOrientationForDisplay: wallShared.applyParentPitchOrientationForDisplay,
       // Transparent's first ctx.shared consumer (slice-6 brief STAGE 3) — see
       // ElementFormSharedCtx.baseHeightInput's doc comment in types.ts.
       baseHeightInput: wallShared.baseHeightInput,
@@ -2043,11 +2052,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
         subcategory: 'SpaceHeatSystem',
         system_preset: DEFAULT_WET_DISTRIBUTION_PRESET_ID,
         zoneId: current.zoneId,
-        coordinates: [{
-          x: anchor.x + 0.75,
-          y: anchor.y + 0.75,
-          z: anchor.z ?? 0,
-        }],
+        coordinates: [clearOfPoints(allElements, '', { x: anchor.x + 0.75, y: anchor.y + 0.75, z: anchor.z ?? 0 }, null)],
         parent_element: null,
         extra_json: extraJson,
       } as Omit<Element, 'id'>);
@@ -2091,8 +2096,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     [createSpaceHeatSystemForCurrentEmitter],
   );
 
-  // The preset-options-loading effect, systemPresetDropdownOptions, and
-  // selectedSystemPresetLabel all moved into elementForms/system.tsx's
+  // The preset-options-loading effect and systemPresetDropdownOptions
+  // moved into elementForms/system.tsx's
   // useFormState — their only consumer was System's own renderPanel, now
   // module-owned.
 
@@ -2141,7 +2146,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       zoneId: selectedSystemElementFull.zoneId || elementZoneId || undefined,
       floorId: selectedSystemElementFull.floorId || elementFloorId || undefined,
       parent_element: null,
-      coordinates: [{ x: anchor.x + 0.75, y: anchor.y, z: anchor.z ?? 0 }],
+      coordinates: [clearOfPoints(allElements, '', { x: anchor.x + 0.75, y: anchor.y, z: anchor.z ?? 0 }, null)],
     } as Omit<Element, 'id'>);
     handleSpaceHeatSystemHeatSourceChange(sourceName);
     setTimeout(() => {
@@ -2176,16 +2181,12 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     [allElements, selectedSpaceHeatSystemIsWetDistribution, selectedSystemElementFull, updateElement],
   );
 
-  const handleCreateRadiatorForSelectedSpaceHeatSystem = useCallback(() => {
+  const handleCreateEmitterForSelectedSpaceHeatSystem = useCallback((subcategory: WetEmitterSubcategory) => {
     if (!selectedSystemElementFull || selectedSystemElementFull.subcategory !== 'SpaceHeatSystem') return;
     if (!selectedSpaceHeatSystemIsWetDistribution) return;
     const systemName = selectedSystemElementFull.name?.trim();
     if (!systemName) return;
 
-    const existingNames = allElements
-      .map((element) => element.name)
-      .filter((name): name is string => Boolean(name));
-    const radiatorName = generateUniqueElementName('Radiator', existingNames);
     const anchor = selectedSystemElementFull.coordinates?.[0] ?? { x: 0, y: 0, z: 0 };
     const z = typeof anchor.z === 'number' && Number.isFinite(anchor.z) ? anchor.z : 0;
     const y = typeof anchor.y === 'number' && Number.isFinite(anchor.y) ? anchor.y : 0;
@@ -2193,33 +2194,31 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     const zoneId = selectedSystemElementFull.zoneId || elementZoneId || undefined;
     const floorId = selectedSystemElementFull.floorId || elementFloorId || undefined;
 
-    addElement({
-      name: radiatorName,
+    // No name: the store names it from its kind, as for a drawn emitter, so the name follows a later kind change.
+    // Underfloor heating is drawn as an area, a radiator or fan coil as a line: a default one beside
+    // the system, not drawn until the user moves or resizes it.
+    const coordinates = subcategory === 'ufh'
+      ? [{ x: x + 0.75, y, z }, { x: x + 2.75, y, z }, { x: x + 2.75, y: y + 1, z }, { x: x + 0.75, y: y + 1, z }]
+      : [{ x: x + 0.75, y, z }, { x: x + 1.75, y, z }];
+    const [createdId] = geometryStore.getState().addElements([{
+      name: '',
       type: 'WetEmitter',
-      subcategory: 'radiator',
+      subcategory,
       zoneId,
       floorId,
       parent_element: null,
-      coordinates: [
-        { x: x + 0.75, y, z },
-        { x: x + 1.75, y, z },
-      ],
+      coordinates,
+      extra_json: defaultCoordsMarker(coordinates),
       unit_number: 1,
       space_heat_system: systemName,
-    } as Omit<Element, 'id'>);
-
+    } as Omit<Element, 'id'>]);
+    if (!createdId) return;
     setTimeout(() => {
       const state = geometryStore.getState();
-      const created = state.elementIds
-        .map((id) => state.elementsById[id])
-        .find((element) => element?.type === 'WetEmitter' && element.name === radiatorName);
-      if (!created) return;
-      state.setSelection({ type: 'element', id: created.id });
-      state.setSelectedElementIds([created.id]);
+      state.setSelection({ type: 'element', id: createdId });
+      state.setSelectedElementIds([createdId]);
     }, 0);
   }, [
-    addElement,
-    allElements,
     elementFloorId,
     elementZoneId,
     geometryStore,
@@ -2267,6 +2266,12 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     elementPresetOptionsKey,
     emptyElementPresetOptions,
   );
+  // The preset files left out of the list, with the reason (a file that could not be read).
+  const emptyElementPresetProblems = useMemo<string[]>(() => [], []);
+  const [elementPresetProblems, setElementPresetProblems] = useKeyedState(
+    elementPresetOptionsKey,
+    emptyElementPresetProblems,
+  );
   const prevLoadedSelectionIdRef = useRef<string | null>(null);
   // freeAreaFraction's slot was removed (slice-6 brief STAGE 3): it existed
   // only for the hydrate-effect declaration-order problem
@@ -2285,22 +2290,25 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     if (!PRESET_ELEMENT_TYPES.includes(elementType)) return;
     let cancelled = false;
     (async () => {
-      const options = (
-        await listElementPresetOptions(workspaceResourcePort, elementType)
-      ).map((option) => ({
+      const catalog = await listElementPresetOptions(workspaceResourcePort, elementType);
+      const options = catalog.options.map((option) => ({
         value: option.id,
         label: option.label,
         source: option.source === 'library' ? 'system' as const : 'user' as const,
       }));
       if (!cancelled) {
         setElementPresetOptions(options);
+        setElementPresetProblems(catalog.problems);
         // Don't clear elementPreset here — the "load element data" effect
         // already restores/clears it based on extra_json._element_preset.
         // Clearing here would race with the restore and wipe a valid preset.
       }
     })();
     return () => { cancelled = true; };
-  }, [elementPresetOptionsKey, elementType, setElementPresetOptions, workspaceResourcePort]);
+  }, [elementPresetOptionsKey, elementType, setElementPresetOptions, setElementPresetProblems, workspaceResourcePort]);
+
+  // A preset's name in a message: its label, else its file's name.
+  const presetName = (presetKey: string) => elementPresetOptions.find((option) => option.value === presetKey)?.label ?? `${presetKey}.json`;
 
   // Apply element preset: load file on-demand, write to store immediately,
   // and keep the local form state aligned with the applied values.
@@ -2313,15 +2321,18 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       );
       const data = JSON.parse(raw);
 
-      // Separate metadata + extra_json from top-level element properties
-      const { extra_json: presetExtraJson, ...metadataAndTopLevelProps } = data;
-      const topLevelProps = { ...metadataAndTopLevelProps };
-      delete topLevelProps.type;
-      delete topLevelProps.label;
-      delete topLevelProps.source;
-      delete topLevelProps.security_risk;
-
-      const storeUpdate: Record<string, any> = { ...topLevelProps };
+      // The preset gives the fields of the element's kind (PRESET_FIELDS); nothing else in the file.
+      const existingElement = getElementById(selection.id);
+      const { fields, extra } = presetValuesFor(
+        data,
+        (existingElement as unknown as Record<string, unknown> | undefined) ?? { type: data.type },
+        (existingElement as { height?: number } | undefined)?.height,
+      );
+      const storeUpdate: Record<string, any> = fields;
+      // A window preset's sill goes above the window's own wall.
+      if (existingElement && data.type === 'BuildingElementTransparent' && typeof storeUpdate.base_height === 'number') {
+        storeUpdate.base_height = baseForHeightOnWall(existingElement, storeUpdate.base_height, geometryStore.getState());
+      }
 
       // Auto-compute area for transparent elements (width * height)
       if (data.type === 'BuildingElementTransparent' && data.width != null && data.height != null) {
@@ -2330,11 +2341,10 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
 
       // Deep-merge preset extra_json with existing element extra_json (preserve user edits)
       // Also persist the preset key so the dropdown can be restored on re-select
-      const existingElement = getElementById(selection.id);
       const existingExtraJson = (existingElement as any)?.extra_json || {};
       storeUpdate.extra_json = {
         ...existingExtraJson,
-        ...(presetExtraJson && typeof presetExtraJson === 'object' ? presetExtraJson : {}),
+        ...extra,
         _element_preset: presetKey,
       };
 
@@ -2362,22 +2372,35 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
 
       updateElement(selection.id, storeUpdate);
       setElementPreset(presetKey);
+      showPatchInForm(storeUpdate);
+    } catch (e) {
+      showNotice(`Vulcan could not open the preset ${presetName(presetKey)}: ${presetFailureReason(e)}.`);
+    }
+  };
 
-      if (typeof storeUpdate.width === 'number') wallShared.widthInput.setValue(roundToTwoDecimals(storeUpdate.width));
+  /**
+   * The editor's fields after a preset changed the element outside them: each field the patch
+   * sets shows its value, and each it clears shows blank, so a later blur never writes back the old one.
+   */
+  const showPatchInForm = (storeUpdate: Record<string, any>) => {
+    const number = (key: string) => (typeof storeUpdate[key] === 'number' ? roundToTwoDecimals(storeUpdate[key]) : key in storeUpdate && storeUpdate[key] === undefined ? '' : null);
+    const show = (key: string, input: { setValue: (value: number | '') => void }) => {
+      const value = number(key);
+      if (value !== null) input.setValue(value);
+    };
+    if (typeof storeUpdate.width === 'number') wallShared.widthInput.setValue(roundToTwoDecimals(storeUpdate.width));
       if (typeof storeUpdate.height === 'number') wallShared.heightInput.setValue(roundToTwoDecimals(storeUpdate.height));
       if (typeof storeUpdate.pitch === 'number') wallShared.setPitch(storeUpdate.pitch);
       if (typeof storeUpdate.base_height === 'number') wallShared.baseHeightInput.setValue(roundToTwoDecimals(storeUpdate.base_height));
-      if (typeof storeUpdate.frame_area_fraction === 'number') {
-        buildingElementTransparentFormState.freeAreaFractionInput.setValue(
-          roundToTwoDecimals(storeUpdate.frame_area_fraction),
-        );
-      }
-      if (typeof storeUpdate.free_area_height === 'number') buildingElementTransparentFormState.freeAreaHeightInput.setValue(roundToTwoDecimals(storeUpdate.free_area_height));
+      show('frame_area_fraction', buildingElementTransparentFormState.freeAreaFractionInput);
+      show('free_area_height', buildingElementTransparentFormState.freeAreaHeightInput);
       if (typeof storeUpdate.mid_height === 'number') buildingElementTransparentFormState.midHeightInput.setValue(roundToTwoDecimals(storeUpdate.mid_height));
       if (typeof storeUpdate.max_window_open_area === 'number') buildingElementTransparentFormState.maxWindowOpenAreaInput.setValue(roundToTwoDecimals(storeUpdate.max_window_open_area));
-      if (typeof storeUpdate.is_unheated_pitched_roof === 'boolean') buildingElementOpaqueFormState.setIsUnheatedPitchedRoof(storeUpdate.is_unheated_pitched_roof);
+      if (typeof storeUpdate.is_unheated_pitched_roof === 'boolean' || ('is_unheated_pitched_roof' in storeUpdate && storeUpdate.is_unheated_pitched_roof === undefined)) {
+        buildingElementOpaqueFormState.setIsUnheatedPitchedRoof(storeUpdate.is_unheated_pitched_roof);
+      }
       if (typeof storeUpdate.is_external_door === 'boolean') buildingElementOpaqueFormState.setIsExternalDoor(storeUpdate.is_external_door);
-      if (data.type === 'OnSiteGeneration') {
+      if (elementType === 'OnSiteGeneration') {
         if (typeof storeUpdate.peak_power === 'number') onSiteGenerationFormState.peakPowerInput.setValue(roundToTwoDecimals(storeUpdate.peak_power));
         if (typeof storeUpdate.pitch === 'number') onSiteGenerationFormState.onSitePitchInput.setValue(storeUpdate.pitch);
         if (typeof storeUpdate.orientation360 === 'number') onSiteGenerationFormState.onSiteOrientationInput.setValue(Math.round(storeUpdate.orientation360));
@@ -2385,59 +2408,31 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
         if (typeof storeUpdate.width === 'number') onSiteGenerationFormState.onSiteWidthInput.setValue(roundToTwoDecimals(storeUpdate.width));
         if (typeof storeUpdate.height === 'number') onSiteGenerationFormState.onSiteHeightInput.setValue(roundToTwoDecimals(storeUpdate.height));
       }
-    } catch (e) {
-      console.warn(`[ElementPresets] Failed to load preset ${presetKey}`, e);
-    }
   };
+
+  // The dwelling's presets of the selected element's kind: the chooser in the name row.
+  const presetChooserElement = useGeometryStore((s) => (selection && (selection.type === 'element' || selection.type === 'global') && selection.id ? s.elementsById[selection.id] : undefined));
+  // After a preset action every field shows the element as the store now holds it.
+  // A toast's action can come after another element is selected: only the open element's form is filled.
+  const openElementIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => { openElementIdRef.current = selection?.id; });
+  const showElementInForm = (elementId: string) => {
+    if (openElementIdRef.current !== elementId) return;
+    const element = getElementById(elementId);
+    if (element) elementFormInstances[element.type]?.hydrate(element);
+  };
+  // A dormer's anchor edits the whole dormer: it takes no preset of its own here.
+  const presetChooser = useModelPresetChooser(isDormerAnchorElement(presetChooserElement) ? undefined : presetChooserElement, workspaceResourcePort, showElementInForm);
 
   // ── Save / update element presets ───────────────────────────────────────────
   const [isSavingPreset, setIsSavingPreset] = useState(false);
   const [presetLabelInput, setPresetLabelInput] = useState('');
   const presetLabelInputRef = useRef<HTMLInputElement>(null);
 
-  // Build the preset JSON payload from the current element
-  const buildPresetJson = (el: any, label: string): Record<string, any> | null => {
-    let presetJson: Record<string, any>;
-    if (el.type === 'BuildingElementOpaque') {
-      presetJson = {
-        type: el.type, label, source: 'user',
-        height: el.height, pitch: el.pitch, base_height: el.base_height,
-        is_unheated_pitched_roof: el.is_unheated_pitched_roof ?? false,
-        is_external_door: el.is_external_door ?? false,
-      };
-    } else if (el.type === 'BuildingElementTransparent') {
-      presetJson = {
-        type: el.type, label, source: 'user',
-        height: el.height, width: el.width, pitch: el.pitch,
-        base_height: el.base_height, frame_area_fraction: el.frame_area_fraction,
-        free_area_height: el.free_area_height, mid_height: el.mid_height,
-        max_window_open_area: el.max_window_open_area,
-      };
-    } else if (el.type === 'OnSiteGeneration') {
-      presetJson = {
-        type: el.type,
-        label,
-        source: 'user',
-        generation_type: el.generation_type ?? 'PhotovoltaicSystem',
-        peak_power: el.peak_power,
-        pitch: el.pitch,
-        orientation360: el.orientation360,
-        base_height: el.base_height,
-        width: el.width,
-        height: el.height,
-      };
-    } else {
-      return null;
-    }
-    if (el.extra_json && typeof el.extra_json === 'object') {
-      const cleanExtra = { ...el.extra_json };
-      delete cleanExtra._element_preset;
-      if (Object.keys(cleanExtra).length > 0) {
-        presetJson.extra_json = cleanExtra;
-      }
-    }
-    return presetJson;
-  };
+  // The preset file from the element: its kind's fields (PRESET_FIELDS). A window keeps its sill, not its height above the ground.
+  const buildPresetJson = (el: any, label: string): Record<string, any> | null => presetFileOf(
+    el, label, el.type === 'BuildingElementTransparent' ? heightOnWall(el, geometryStore.getState()) : undefined,
+  );
 
   const handleSaveAsPreset = () => {
     if (!selection || !selection.id) return;
@@ -2452,18 +2447,44 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       setIsSavingPreset(false);
       return;
     }
+    // A refused name keeps the name box open with the name in it, so the user can change it.
+    let refused = false;
+    const refuse = (message: string) => {
+      refused = true;
+      alert(message);
+    };
     try {
       const element = getElementById(selection.id);
-      if (!element) throw new Error('Element not found');
+      if (!element) {
+        showNotice(`The preset ${label} was not saved: the element is no longer in the model.`);
+        return;
+      }
       const el = element as any;
 
-      const presetKey = label.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+      // A name is one preset, whatever its file: a library or user preset with this name refuses it.
+      const sameName = elementPresetOptions.find((option) => samePresetName(option.label, label));
+      if (sameName) {
+        refuse(sameName.source === 'system' ? libraryPresetNameMessage(label) : presetNameExistsMessage(label));
+        return;
+      }
+      const presetKey = presetFileStem(label);
       if (!presetKey) {
-        console.warn('[ElementPresets] Label produced an empty filename');
-        setIsSavingPreset(false);
+        refuse(presetNameNoLettersMessage);
+        return;
+      }
+      // Library presets are read-only, and Save as new never replaces a file (Update does).
+      if (await isLibraryPresetName(workspaceResourcePort, 'element_presets', presetKey)) {
+        refuse(libraryPresetNameMessage(label));
         return;
       }
       const filename = presetKey + '.json';
+      if (await workspaceResourcePort.exists(`input/batch_parameters/element_presets/${filename}`)) {
+        const other = await readPresetLabel(workspaceResourcePort, `input/batch_parameters/element_presets/${filename}`);
+        refuse(other === null || samePresetName(other, label)
+          ? presetNameExistsMessage(label)
+          : presetSameFileMessage(label, other));
+        return;
+      }
       const presetJson = buildPresetJson(el, label);
       if (!presetJson) { setIsSavingPreset(false); return; }
 
@@ -2485,9 +2506,9 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       setElementPresetOptionsVersion((version) => version + 1);
       setElementPreset(presetKey);
     } catch (e) {
-      console.warn('[ElementPresets] Failed to save preset', e);
+      showNotice(`The preset ${label} was not saved: ${presetFailureReason(e)}.`);
     } finally {
-      setIsSavingPreset(false);
+      if (!refused) setIsSavingPreset(false);
     }
   };
 
@@ -2509,7 +2530,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       // Refresh options so the dropdown reflects any field changes
       setElementPresetOptionsVersion((version) => version + 1);
     } catch (e) {
-      console.warn('[ElementPresets] Failed to update preset', e);
+      showNotice(`The preset ${opt.label} was not updated: ${presetFailureReason(e)}.`);
     }
   };
 
@@ -2528,9 +2549,12 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       const filename = presetKey + '.json';
 
       // Delete the file
+      // A file already gone (another tab, a cloud sync) is deleted: go on to clear and list again.
       await workspaceResourcePort.removeFile(
         `input/batch_parameters/element_presets/${filename}`,
-      );
+      ).catch((error: unknown) => {
+        if ((error as { name?: unknown } | null)?.name !== 'NotFoundError') throw error;
+      });
 
       // Clear selection if this was the active preset
       if (elementPreset === presetKey) {
@@ -2547,7 +2571,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
 
       setElementPresetOptionsVersion((version) => version + 1);
     } catch (e) {
-      console.warn('[ElementPresets] Failed to delete preset', e);
+      showNotice(`The preset ${presetName(presetKey)} was not deleted: ${presetFailureReason(e)}.`);
     }
   };
 
@@ -2557,20 +2581,23 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     if (!selection) {
       return;
     }
+    // A newly selected element shows the preset it was drawn or edited with. Zoned elements and
+    // global ones (PV) alike: the global branch below once skipped this, so a drawn PV panel's
+    // toolbar preset read "None (manual)".
+    const presetElement = (selection.type === 'element' || selection.type === 'global') && selection.id
+      ? getElementById(selection.id)
+      : undefined;
+    if (presetElement && selection.id !== prevLoadedSelectionIdRef.current) {
+      const storedPreset = (presetElement as any).extra_json?._element_preset;
+      setElementPreset(typeof storedPreset === 'string' ? storedPreset : '');
+      prevLoadedSelectionIdRef.current = selection.id;
+    }
     if (selection.type === 'element' && selection.id) {
       const element = getElementById(selection.id);
 
       if (element) {
         // Reset all fields first, before setting any values
         resetFormFieldsRef.current();
-        // Restore or clear preset dropdown depending on whether this is a new selection
-        const isNewSelection = selection.id !== prevLoadedSelectionIdRef.current;
-        if (isNewSelection) {
-          // Restore preset from extra_json if the element was created/edited with one
-          const storedPreset = (element as any).extra_json?._element_preset;
-          setElementPreset(typeof storedPreset === 'string' ? storedPreset : '');
-          prevLoadedSelectionIdRef.current = selection.id;
-        }
 
         // Now set the element data
         setElementName(getDormerBundleName(element) || element.name);
@@ -2771,7 +2798,11 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
           if (elementType === 'ContextShading') {
             return typeof value !== 'number' || !Number.isFinite(value) || value <= 0 ? 'Height must be greater than 0' : null;
           }
-          return (!value || value === 0) && ['BuildingElementOpaque', 'BuildingElementTransparent', ...ADJACENT_LIKE_ELEMENT_TYPES].includes(elementType) ? 'Height cannot be 0' : null;
+          if (!value && ['BuildingElementOpaque', 'BuildingElementTransparent', ...ADJACENT_LIKE_ELEMENT_TYPES].includes(elementType)) {
+            // An empty field asks for a value; only a typed 0 is "cannot be 0".
+            return wallShared.heightInput.inputValue.trim() === '' ? 'Enter a height.' : 'Height cannot be 0';
+          }
+          return null;
         case 'area':
           // Ground slabs store authoritative area; opaque/transparent/adjacent fabric derive from width×height (line) or footprint (polygon).
           if (elementType === 'BuildingElementGround') {
@@ -2808,11 +2839,12 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
             value === undefined ||
             numericValue < 0 ||
             numericValue > 1
-          ) && elementType === 'WindowShading' && windowShadingFormState.shadingType === 'object' ? 'Transparency must be between 0 and 1' : null;
+          ) && elementType === 'WindowShading' && windowShadingFormState.shadingType === 'object' ? rangeMessage('Transparency', { min: 0, max: 1 }) : null;
         case 'windowShadingDepth':
           return (!value || value === 0) && elementType === 'WindowShading' && windowShadingFormState.shadingType !== 'object' ? 'Depth cannot be 0' : null;
         case 'unitNumber':
-          return (!value || value === 0) && elementType === 'WetEmitter' && ['radiator', 'fancoil'].includes(wetEmitterFormState.subcategory) ? 'Unit Number cannot be 0' : null;
+          // Blank is one radiator; a blank fan coil shows the converter's requirement under the field (E_FAN_COIL_UNITS).
+          return value === 0 && elementType === 'WetEmitter' && ['radiator', 'fancoil'].includes(wetEmitterFormState.subcategory) ? `${fieldLabel('unit_number')} cannot be 0` : null;
         case 'flowrate':
           if (
             elementType === 'HotWaterDemand' &&
@@ -3015,7 +3047,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
         zoneFloorAreaInput.setValue('');
       }
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Failed to add zone');
+      console.error(error);
+      alert(shownErrorText(error, 'The zone was not saved. Try again.'));
     }
   };
 
@@ -3082,8 +3115,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   const thermalElement = selection?.type === 'element' && !selectedIsDormerAnchor
     && selectedElement && thermalMethodElementType(selectedElement.type, constructionBands) ? selectedElement : null;
   const thermalGroundU = useMemo(() => (thermalElement?.type === 'BuildingElementGround'
-    ? computeGroundUValueFromElementModel(thermalElement as unknown as Record<string, unknown>, readExtraJsonRecord(thermalElement.extra_json), thermalElement.floor_type, { wholeBasement })
-    : null), [thermalElement, wholeBasement]);
+    ? computeGroundUValueFromElementModel(thermalElement as unknown as Record<string, unknown>, readExtraJsonRecord(thermalElement.extra_json), thermalElement.floor_type, { wholeBasement, ...groundUValueBasis(elementsById, thermalElement.id) })
+    : null), [thermalElement, wholeBasement, elementsById]);
   // An existing building's floor offers its calculation only when the drawing gives one (or an assembly already does).
   const thermalMethodOptions = thermalElement
     ? thermalMethods(thermalElement.type, constructionBands,
@@ -3098,6 +3131,22 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       : inferThermalMethod(thermalElement, constructionBands, thermalGroundU);
   // An existing building's construction type: its details and outside surface sit under More.
   const thermalConstructionType = constructionBands && thermalElement ? hemieConstructionType(thermalElement, allElements, buildType) : undefined;
+  // What the element's own heat capacity and mass distribution take when blank: placeholders, never written.
+  // The Fabric tab's row first, as the converter builds it.
+  const fabricRow = thermalConstructionType ? modelSettings.hemieSettings?.[hemieConstructionSetting(thermalConstructionType)] : undefined;
+  // HEMIE's defaults come with the host's rules, which may arrive after the first render.
+  const fabricRulesVersion = useFabricPresetRulesVersion();
+  const elementFabricDefaults = useMemo(() => {
+    void fabricRulesVersion;
+    return thermalElement && thermalElement.id === selectedElement?.id
+      ? hemieElementDefaults(thermalConstructionType, parseHemieConstruction(fabricRow) ?? {}) : undefined;
+  },
+  [thermalElement, selectedElement?.id, thermalConstructionType, fabricRow, fabricRulesVersion]);
+  // An existing wall on Layers with no build-up yet: its layers are HEMIE's rows (the host's, with
+  // their U-value read-only), so neither empty build-up rows nor a second U-value field show until a
+  // build-up is picked.
+  const hemieWallLayers = thermalConstructionType === 'external_wall' && thermalMethod === 'calculation'
+    && !parseVulcanAssemblyV1FromExtraJson(thermalElement?.extra_json);
   // The host describes the outside surface (by colour, material and finish, or coefficient), so the coefficient field is its.
   const outsideSurfaceHosted = !!hemieOutsideSurface(thermalConstructionType);
   // A roof plane that shares its construction with others: their stated values must match.
@@ -3108,22 +3157,23 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   // conversion stops before it finds the parts.
   const buildingParts = useGeometryStore((s) => s.targetValidation?.buildingParts);
   const setHoveredElementIds = useGeometryStore((s) => s.setHoveredElementIds);
-  const thermalPart = useMemo(() => {
-    if (!thermalElement || !buildingParts || buildingParts.length < 2) return null;
+  // An element listed by two parts (a ground floor under both, a wall along both) is in each
+  // part's selection, as the converter gives it to each with its one age band: the link says so.
+  const thermalParts = useMemo(() => {
+    if (!thermalElement || !buildingParts || buildingParts.length < 2) return [];
     const model = { zones, elements: allElements };
     const idOf = (path: string) => resolveIssueTarget(path, model).elementId;
-    // An element listed by two parts (a ground floor under both, a party wall along both) is in
-    // neither part's selection, so setting one part's age band never re-bands the other's.
-    const counts = new Map<string, number>();
-    for (const part of buildingParts) {
-      for (const id of new Set(part.elements.flatMap((path) => idOf(path) ?? []))) counts.set(id, (counts.get(id) ?? 0) + 1);
-    }
-    const own = (path: string) => { const id = idOf(path); return id && counts.get(id) === 1 ? [id] : []; };
-    const part = buildingParts.find((candidate) => candidate.elements.some((path) => own(path)[0] === thermalElement.id));
-    return part ? part.elements.flatMap(own) : null;
+    const all = buildingParts.map((part) => ({ name: part.name, ids: [...new Set(part.elements.flatMap((path) => idOf(path) ?? []))] }));
+    return all.flatMap((part) => {
+      if (!part.ids.includes(thermalElement.id)) return [];
+      const others = all.filter((other) => other !== part);
+      const shared = part.ids.filter((id) => others.some((other) => other.ids.includes(id)));
+      const sharedWith = others.flatMap((other) => (shared.some((id) => other.ids.includes(id)) ? [other.name] : []));
+      return [{ ...part, shared, sharedWith }];
+    });
   }, [thermalElement, buildingParts, zones, allElements]);
   // A hover highlight never outlives the link.
-  useEffect(() => () => setHoveredElementIds([]), [thermalPart, setHoveredElementIds]);
+  useEffect(() => () => setHoveredElementIds([]), [thermalParts, setHoveredElementIds]);
   const switchThermalMethod = (to: ThermalMethod) => {
     if (!thermalElement || !thermalMethod || to === thermalMethod) return;
     setThermalMethodChosen(to);
@@ -3204,6 +3254,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     }
   };
 
+  // The dormer part whose fabric is open under the Parts chips: none for each dormer opened.
+  const [dormerPart, setDormerPart] = useKeyedState<DormerThermalSectionKey | null>(selectedIsDormerAnchor ? selection.id : '', null);
   const dormerThermalRepresentatives = useMemo(() => {
     if (!selectedDormerMetadata) {
       return {
@@ -3281,9 +3333,13 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     subtype: 'wall' | 'roof';
     groundFloorType?: GroundFloorType;
     apply: (patch: Record<string, unknown>, setAsideOnly: boolean) => void;
+    /** Which More its corrections and detail profile show in (`assemblyMore`). */
+    moreKey: AssemblyMoreKey;
   }) => {
     const envelope = parseVulcanAssemblyV1FromExtraJson(target.extra);
     const setAside = envelope ? null : setAsideAssemblyEnvelope(target.extra);
+    // Layers given to an element on a typed U-value go aside (`typedFabricOverride`); on Layers a typed value is cleared.
+    const aside = !!setAside || typedFabricOverride({ ...target.element, extra_json: target.extra });
     return (
       <React.Suspense fallback={<LazyInlineFallback label="Opening layers..." />}>
         <AssemblyLayers
@@ -3296,10 +3352,33 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
           workspaceResourcePort={workspaceResourcePort}
           externalDetailCataloguePort={externalDetailCataloguePort}
           onLibrarySaved={setBundledAssemblyLibrary}
-          onApply={(patch) => target.apply(setAside ? { [ASSEMBLY_SET_ASIDE_KEY]: patch.vulcan_assembly_v1 } : patch, !!setAside)}
+          moreSlot={assemblyMoreSlots[target.moreKey] ?? null}
+          hideEmptyRows={hemieWallLayers && target.element.id === thermalElement?.id}
+          onApply={(patch) => target.apply(aside ? { [ASSEMBLY_SET_ASIDE_KEY]: patch.vulcan_assembly_v1 } : patch, aside)}
         />
       </React.Suspense>
     );
+  };
+
+  /**
+   * The layers' share of an element's More: the fasteners (and a roof's inverted roof) and the
+   * detail profile. They render there from `AssemblyLayers`, which holds their values with the layers.
+   */
+  const assemblyMore = (moreKey: AssemblyMoreKey, element: Element, extra: unknown, subtype: 'wall' | 'roof'): ElementFormMore | undefined => {
+    const corrections = element.type === 'BuildingElementOpaque' || element.type === 'BuildingElementAdjacentConditionedSpace';
+    const labels = [
+      ...(corrections ? ['fasteners', ...(subtype === 'roof' ? ['inverted roof'] : [])] : []),
+      ...(externalDetailCataloguePort ? ['detail profile'] : []),
+    ];
+    if (!labels.length) return undefined;
+    const envelope = parseVulcanAssemblyV1FromExtraJson(extra) ?? setAsideAssemblyEnvelope(extra);
+    const annex = envelope?.annexF_v1;
+    return {
+      fields: <div ref={assemblyMoreSlotRefs[moreKey]} />,
+      labels,
+      stated: !!annex && (annex.fastenerNf_per_m2 > 0 || annex.fastenerChi_W_per_m2K > 0 || annex.invertedRoof)
+        || !!envelope?.assemblySnapshot?.externalDetailProfile,
+    };
   };
 
   /** The selected element's own layers: a ground floor's U-value follows its build-up's resistance. */
@@ -3307,34 +3386,11 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     if (selection?.type !== 'element') return;
     const el = getElementById(selection.id);
     const nextExtra = { ...readExtraJsonRecord(el?.extra_json), ...patch };
-    if (!setAsideOnly && el?.type === 'BuildingElementGround' && !constructionBands) {
-      // The converter works the U-value out from the build-up's resistance and the drawing.
+    if (!setAsideOnly && el?.type === 'BuildingElementGround') {
+      // The converter works the U-value out from the build-up's resistance and the whole ground
+      // floor, on every target: a calculated U-value is not stored as one the user typed.
       delete nextExtra.u_value;
       delete nextExtra[GROUND_U_VALUE_MANUAL_KEY];
-    } else if (!setAsideOnly && el?.type === 'BuildingElementGround') {
-      const depthBasementFloor = readFiniteNumber(el.depth_basement_floor);
-      const thicknessWalls =
-        typeof buildingElementGroundFormState.thicknessWallsInput.value === 'number' && Number.isFinite(buildingElementGroundFormState.thicknessWallsInput.value)
-          ? buildingElementGroundFormState.thicknessWallsInput.value
-          : readFiniteNumber(el.thickness_walls);
-      const floorTypeForApply = el.floor_type ?? buildingElementGroundFormState.floorType ?? undefined;
-      const needsBasementDepth =
-        floorTypeForApply === 'Heated_basement' || floorTypeForApply === 'Unheated_basement';
-      const uComputed = computeGroundUValueFromElementModel(el, nextExtra, floorTypeForApply, {
-        wholeBasement,
-        totalArea: buildingElementGroundFormState.groundTotalAreaManual
-          ? readFiniteNumber(buildingElementGroundFormState.totalAreaInput.value)
-            ?? buildingElementGroundFormState.autoDerivedTotalArea
-          : buildingElementGroundFormState.autoDerivedTotalArea,
-        perimeter: buildingElementGroundFormState.derivedGroundPerimeter,
-        ...(thicknessWalls != null ? { thicknessWalls } : {}),
-        ...(needsBasementDepth && depthBasementFloor != null ? { depthBasementFloorM: depthBasementFloor } : {}),
-      });
-      if (uComputed != null && Number.isFinite(uComputed) && uComputed > 0) {
-        // With construction bands the build-up states the U-value: it replaces the age band.
-        nextExtra.u_value = Number(uComputed.toFixed(4));
-        nextExtra[GROUND_U_VALUE_MANUAL_KEY] = true;
-      }
     }
     updateElement(selection.id, { extra_json: nextExtra });
   };
@@ -3346,6 +3402,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     subtype: inferOpaqueSubtype(selectedElement),
     groundFloorType: buildingElementGroundFormState.floorType || undefined,
     apply: applySelectedElementLayers,
+    moreKey: 'element',
   }) : null;
 
   const selectedShape = useMemo(() => {
@@ -3363,18 +3420,14 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   const selectedPvDimensionNotes = useMemo(() => {
     if (!selectedElement || selectedElement.type !== 'OnSiteGeneration') return null;
     const pitchValue = typeof selectedElement.pitch === 'number' ? selectedElement.pitch : wallShared.pitch;
-    const derivedDimensions = derivePvDimensionsFromCoords(selectedElement.coordinates, pitchValue);
-    if (!derivedDimensions) return null;
-    const semantics = getPolygonScalarDimensionSemantics(
+    return pvDimensionNotes(
       selectedElement.coordinates,
-      derivedDimensions.width,
+      pitchValue,
+      typeof selectedElement.orientation360 === 'number'
+        ? selectedElement.orientation360 + geometryStore.getState().globalOrientationOffset
+        : undefined,
     );
-    if (!semantics?.usesEquivalentWidth) return null;
-    return {
-      width: 'Width is the low edge of this PV footprint.',
-      height: 'Height is equivalent: plan footprint area divided by low-edge width, then pitch-corrected.',
-    };
-  }, [selectedElement, wallShared.pitch]);
+  }, [geometryStore, selectedElement, wallShared.pitch]);
   const selectedFieldValidationByKey = useMemo(() => {
     const result = new Map<string, { message: string; variant: 'error' | 'warning' }>();
     if (!selectedElement) return result;
@@ -3546,7 +3599,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   }, [getElementById, getZoneNameForElementZoneId, isSystemElementType, selection, traceSystemFlow, updateElement]);
 
   const renderDormerThermalAccordionSection = (
-    title: string,
     description: string,
     sectionKey: DormerThermalSectionKey,
     element: Element | null,
@@ -3555,13 +3607,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     if (!currentData) return null;
 
     return (
-      <details
-        key={sectionKey}
-        className="dormer-editor-section"
-      >
-        <summary>
-          {title}
-        </summary>
+      <div key={sectionKey} className="dormer-editor-section">
         <div className="dormer-editor-section__body">
           <div className="dormer-editor-section__description field-source-note">
             {description}
@@ -3579,6 +3625,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                   pitchDeg: assemblyPitchDegForElement(element),
                   subtype: sectionKey === 'roofs' ? 'roof' : 'wall',
                   groundFloorType: (element as { floor_type?: GroundFloorType }).floor_type || buildingElementGroundFormState.floorType || undefined,
+                  moreKey: sectionKey,
                   apply: (patch) => {
                     const prev = selectedDormerMetadata?.thermal_overrides[sectionKey]
                       ?? getDormerThermalOverrideExtraJson(element.extra_json as Record<string, unknown> | undefined) ?? {};
@@ -3621,10 +3668,13 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
               inspectorContributions={inspectorContributions}
               workspaceResourcePort={workspaceResourcePort}
               className="advanced-fields-section"
+              hostMoreFields={sectionKey !== 'window' && element && (element.type === 'BuildingElementOpaque'
+                || element.type === 'BuildingElementGround' || ADJACENT_LIKE_ELEMENT_TYPES.includes(element.type))
+                ? assemblyMore(sectionKey, element, currentData.extra_json, sectionKey === 'roofs' ? 'roof' : 'wall') : undefined}
             />
           </React.Suspense>
         </div>
-      </details>
+      </div>
     );
   };
 
@@ -3632,46 +3682,17 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     (value: string, emptyParentValue: string | null) => {
       wallShared.setParentElement(value);
       const parent = getParentByName(elementsById, elementIds, value, elementZoneId);
-      if (parent) {
-        if ('pitch' in parent && typeof parent.pitch === 'number') {
-          wallShared.setPitch(parent.pitch);
-        }
-        const parentOrientation = getParentOrientation360(
-          parent,
-          geometryStore.getState().globalOrientationOffset,
-        );
-        if (typeof parentOrientation === 'number') {
-          wallShared.setOrientation360(parentOrientation);
-        }
-      }
-
       if (selection?.type !== 'element') return;
       const current = getElementById(selection.id);
-      updateElement(
-        selection.id,
-        buildHostedLinearParentPatch(
-          current,
-          parent,
-          value,
-          emptyParentValue,
-          geometryStore.getState().globalOrientationOffset,
-        ),
-      );
+      // Its orientation and pitch are its host's (hostFacing); on detach the store keeps them as its own.
+      updateElement(selection.id, buildHostedLinearParentPatch(current, parent, value, emptyParentValue));
     },
-    // wallShared is listed whole (not per-setter) — eslint-plugin-react-hooks
-    // 7.1.1 treats the three individual wallShared.set* entries as redundant
-    // once the base object is present. This does widen the callback's own
-    // recreate cadence to every render (wallShared is a fresh object per
-    // render, unlike the plain useKeyedState setters this replaces, which
-    // were themselves only recreated when selectedDraftKey changed) — but
-    // every call site already wraps this callback in a fresh inline arrow
-    // (see the two `onChange={(value) => applyHostedParentElement(...)}`
-    // sites), so nothing downstream relies on its own referential stability.
+    // wallShared is listed whole (it is a fresh object per render); every call site wraps this
+    // callback in a fresh inline arrow, so nothing relies on its referential stability.
     [
       elementZoneId,
       elementIds,
       elementsById,
-      geometryStore,
       getElementById,
       selection,
       wallShared,
@@ -3700,7 +3721,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   // System<->WetEmitter cross-creation bridge callbacks (slice-5 brief decision
   // (f).1, CONSERVATIVE option): the six handlers above (createSpaceHeat
   // SystemForCurrentEmitter, handleSpaceHeatSystemDropdownChange,
-  // handleCreateRadiatorForSelectedSpaceHeatSystem,
+  // handleCreateEmitterForSelectedSpaceHeatSystem,
   // handleEditSelectedWetEmitterSpaceHeatSystem,
   // handleEditSelectedSpaceHeatSystemHeatSource,
   // handleSpaceHeatSystemEmitterToggle) stay orchestrator-owned — they read/
@@ -3715,7 +3736,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   // STAGE 3 WIDENING: decision (f).1's own text maps THREE handlers — not
   // just two — onto renderSpaceHeatSystemEmitterManager (handleEditSelected
   // SpaceHeatSystemHeatSource, handleSpaceHeatSystemEmitterToggle,
-  // handleCreateRadiatorForSelectedSpaceHeatSystem). Stage 1 only wired the
+  // handleCreateEmitterForSelectedSpaceHeatSystem). Stage 1 only wired the
   // emitter-dropdown block below because System's own panel was still
   // inline then, so the heat-source dropdown + its "Edit" jump-link were
   // still directly reachable from the same scope. Now that
@@ -3754,8 +3775,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   // files staying clean.
   const renderSpaceHeatSystemPicker = (): React.ReactNode => (
     <>
-      {renderFieldLabel('Space heat system:', elementType, undefined,
-        spaceHeatSystem && spaceHeatSystem === onlyHeatingCircuit(allElements) ? <SourceNote>the only heating circuit</SourceNote> : undefined)}
+      {renderFieldLabel('Space heating:', elementType, undefined,
+        spaceHeatSystem && spaceHeatSystem === onlyHeatingCircuit(allElements) ? <SourceNote>the only space heating</SourceNote> : undefined)}
       <div
         className="element-input"
         style={EDITOR_FIELD_ACTION_ROW_STYLE}
@@ -3799,12 +3820,12 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                 {
                   value: '',
                   label: heatSourceWetReferenceOptions.length > 0
-                    ? 'Select heat source'
+                    ? 'Choose'
                     : 'Create a heat source first',
                   disabled: heatSourceWetReferenceOptions.length === 0,
                 },
                 ...heatSourceWetReferenceOptions,
-                { value: CREATE_HEAT_SOURCE_OPTION, label: 'Create heat source…' },
+                { value: CREATE_HEAT_SOURCE_OPTION, label: 'Create heat source' },
               ]}
               variant="ghost"
               size="md"
@@ -3828,7 +3849,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                 linkedEmitters={selectedSpaceHeatSystemLinkedEmitterElements}
                 availableEmitters={selectedSpaceHeatSystemAvailableEmitterElements}
                 onToggleEmitter={handleSpaceHeatSystemEmitterToggle}
-                onCreateRadiator={handleCreateRadiatorForSelectedSpaceHeatSystem}
+                onCreateEmitter={handleCreateEmitterForSelectedSpaceHeatSystem}
               />
             </div>
           </>
@@ -3865,23 +3886,36 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     ) : null
   );
   const sharedRoofNote = thermalElement && sharedRoof.length ? (
-    <div className="field-source-note element-editor-section-spacer" data-shared-roof>
-      One roof with {sharedRoof.map((plane, i) => (
+    <div className="field-source-note element-editor-section-spacer" data-shared-roof title="HEM:EPC takes one roof: the values must match.">
+      Same roof as {sharedRoof.map((plane, i) => (
         <React.Fragment key={plane.id}>
           {i > 0 ? ', ' : null}
           <button type="button" className="field-source-note__link" onClick={() => setSelection({ type: 'element', id: plane.id })}>{plane.name}</button>
         </React.Fragment>
-      ))} for HEM:EPC: the values must match.{' '}
+      ))} ·{' '}
       <button type="button" className="field-source-note__link" onClick={() => setSelectedElementIds([thermalElement.id, ...sharedRoof.map((plane) => plane.id)])}>
         {sharedRoof.length === 1 ? 'Select both' : `Select all ${sharedRoof.length + 1}`}
       </button>
     </div>
   ) : null;
-  const selectPartLink = thermalPart ? (
+  const selectPartLink = thermalParts.length ? (
     <div className="field-source-note" data-select-part>
-      <button type="button" className="field-source-note__link" style={{ color: 'var(--accent-primary)' }} onClick={() => { setHoveredElementIds([]); setSelectedElementIds(thermalPart); }}
-        onMouseEnter={() => setHoveredElementIds(thermalPart)} onMouseLeave={() => setHoveredElementIds([])}
-        onFocus={() => setHoveredElementIds(thermalPart)} onBlur={() => setHoveredElementIds([])}>Select this part</button>
+      {thermalParts.map((part, index) => (
+        <React.Fragment key={part.name}>
+          {index > 0 ? ' · ' : null}
+          <button type="button" className="field-source-note__link" style={{ color: 'var(--accent-text)' }} onClick={() => { setHoveredElementIds([]); setSelectedElementIds(part.ids); }}
+            onMouseEnter={() => setHoveredElementIds(part.ids)} onMouseLeave={() => setHoveredElementIds([])}
+            onFocus={() => setHoveredElementIds(part.ids)} onBlur={() => setHoveredElementIds([])}>{thermalParts.length === 1 ? 'Select this part' : `Select ${part.name}`}</button>
+        </React.Fragment>
+      ))}
+      {/* Who shares it, in one line; what that means is the hover text. */}
+      {thermalParts.length > 1
+        ? <span data-shared-part-note title={`An age band set on it applies to ${thermalParts.length === 2 ? 'both' : 'each'}. Split it to band them apart.`}>
+          {' '}· {thermalParts.length === 2 ? 'in both parts' : `in all ${thermalParts.length} parts`}</span>
+        : thermalParts[0]!.shared.length
+          ? <span data-shared-part-note title={`An age band set on them applies to ${thermalParts[0]!.sharedWith.length === 1 ? 'both parts' : 'each part'}. Split them to band them apart.`}>
+            {' '}· {thermalParts[0]!.shared.length === 1 ? '1 element' : `${thermalParts[0]!.shared.length} elements`} shared with {partNames(thermalParts[0]!.sharedWith)}</span>
+          : null}
     </div>
   ) : null;
   const hostElementFieldsForMethod = thermalMethod ? renderHostElementFields(thermalMethod, undefined, selectPartLink) : null;
@@ -3890,13 +3924,21 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   // U-value or calculation the details do not apply (`bandOnlyFields`); a roof shows the beams
   // its insulation location reads. Nothing to show, no More.
   const thermalExtra = readExtraJsonRecord(thermalElement?.extra_json);
-  const hostMoreLabels = thermalMethod && thermalConstructionType ? hemieMoreLabels(thermalConstructionType, thermalMethod === 'band',
-    thermalExtra.insulation_location ?? parseHemieConstruction(modelSettings.hemieSettings?.[hemieConstructionSetting(thermalConstructionType)])?.insulation_location) : [];
+  // A wall's fields that still count under its method but are secondary join More (`hemieWallFieldPlacement`).
+  const wallPlacement = hemieWallFieldPlacement(thermalConstructionType, thermalMethod, thermalExtra);
+  const hostMoreLabels = thermalMethod && thermalConstructionType ? [...hemieWallMoreLabels(wallPlacement), ...hemieMoreLabels(thermalConstructionType, thermalMethod === 'band',
+    thermalExtra.insulation_location ?? parseHemieConstruction(modelSettings.hemieSettings?.[hemieConstructionSetting(thermalConstructionType)])?.insulation_location)] : [];
   const hostMoreFields = thermalMethod && thermalConstructionType && hostMoreLabels.length ? {
     fields: renderHostElementFields(thermalMethod, 'more'),
     labels: hostMoreLabels,
-    stated: hemieMoreKeys(thermalConstructionType).some((key) => thermalExtra[key] !== undefined && thermalExtra[key] !== null && thermalExtra[key] !== ''),
+    // Open while the element states one of them: a stated value is never folded away.
+    stated: [...hemieMoreKeys(thermalConstructionType), ...wallPlacement.more].some((key) => thermalExtra[key] !== undefined && thermalExtra[key] !== null && thermalExtra[key] !== ''),
   } : undefined;
+  // Where the selected element's layers show (on Layers, or an adjacent-conditioned polygon), their
+  // corrections and detail profile join its More.
+  const selectedLayersMore = selection?.type === 'element' && !selectedIsDormerAnchor && selectedElement
+    && (thermalMethod === 'calculation' || (elementType === 'BuildingElementAdjacentConditionedSpace' && selectedShape === 'polygon'))
+    ? assemblyMore('element', selectedElement, selectedElement.extra_json, inferOpaqueSubtype(selectedElement)) : undefined;
   // With the target's files not loaded, the methods have no inputs to show: the panel says so instead.
   const thermalMethodControl = thermalMethod && thermalMethodOptions.length > 1 && !schemaPort.loadFailed?.(schemaMode) ? (
     <ThermalMethodControl methods={thermalMethodOptions} value={thermalMethod} onChange={switchThermalMethod} />
@@ -3928,6 +3970,28 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     </div>
   ) : null;
 
+  const junctionTypeField = elementType === 'ThermalBridgeLinear' && selection?.type === 'element' ? (
+    <React.Suspense fallback={<LazyInlineFallback label="Opening junction type..." />}>
+      <AdvancedFieldsEditor
+        elementType={elementType}
+        subtype={getElementSubtype()}
+        currentData={getCurrentElementData()}
+        onChange={handleAdvancedFieldsChange}
+        collapsible={false}
+        flat
+        useFHSSchema={useFHSSchema}
+        inspectorContributions={inspectorContributions}
+        workspaceResourcePort={workspaceResourcePort}
+        onlyFields={JUNCTION_TYPE_FIELDS}
+        targetBlocked={targetBlocked}
+        fieldIndicators={comparisonFieldIndicators}
+        focusFieldKey={comparisonFocusRequest?.fieldKey}
+        focusFieldVersion={comparisonFocusRequest?.version}
+        renderEvidence={evidenceBridge.renderFieldIndicator}
+      />
+    </React.Suspense>
+  ) : null;
+
   const windowParent = selectedElement?.type === 'BuildingElementTransparent' && wallShared.parentElement
     ? getParentByName(elementsById, elementIds, wallShared.parentElement, elementZoneId)
     : undefined;
@@ -3935,8 +3999,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     selection?.type === 'element' && selectedElement?.type === 'BuildingElementTransparent' ? (
       <WindowWallLink
         parentName={wallShared.parentElement}
-        orientation={Number.isFinite(wallShared.orientation360) ? wallShared.orientation360 : 0}
-        pitch={typeof selectedElement.pitch === 'number' ? selectedElement.pitch : undefined}
+        {...hostFacing(selectedElement, elementsById, geometryStore.getState().globalOrientationOffset)}
         tooWide={openingTooWide(selectedElement, windowParent)}
         zoneId={elementZoneId}
         selfId={selection.id}
@@ -4041,6 +4104,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       thermalValues: windowThermalValues ?? (elementType === 'BuildingElementPartyWall' ? thermalMethodControl : null),
       thermalMethod,
       windowHost: windowWallLink,
+      junctionType: junctionTypeField,
       windowEditAll,
       renderOpeningPartFields: OpeningPartFieldsRenderer && selection?.type === 'element' && selectedElement?.type === 'BuildingElementTransparent'
         ? (partIndex: number) => (
@@ -4058,7 +4122,21 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       openingPartKeys: inspectorContributions.openingPartFields?.openingKeys ?? [],
       hemDatabaseProducts,
       existingBuilding,
+      hidden: (field: string) => (targetRulesNow.hiddenFields[elementType] ?? []).includes(field),
+      derivedDefaults,
+      targetBlocked,
       systemHasProductSlot: !!selectedElement?.name && !!productSlots?.some((slot) => slot.row === selectedElement.name),
+      // System rows are 'global' selections.
+      productSlots: (selection?.type === 'element' || selection?.type === 'global') && selectedElement ? (
+        <ProductSlotChips
+          element={selectedElement as unknown as Readonly<Record<string, unknown>> & { name?: string }}
+          productCatalogue={inspectorContributions.productCatalogue}
+          onPatchExtraJson={(update) => {
+            const currentElement = getElementById(selection.id);
+            commitExistingElementDraft({ extra_json: update({ ...readExtraJsonRecord(currentElement?.extra_json) }) });
+          }}
+        />
+      ) : null,
       renderSpaceHeatSystemPicker,
       renderSpaceHeatSystemEmitterManager,
       // Wall-family generic derived render values — Adjacent-like's first
@@ -4091,7 +4169,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   const renderAttributePanel = () => {
     const formRenderCtx = buildFormRenderCtx();
     // A type the target excludes (Lighting on an existing building) keeps only its note: its inputs do nothing.
-    if (targetRules(schemaPort, modelSettings).excludedElementTypes[elementType]) return null;
+    if (excludedTypes[elementType]) return null;
     const form = elementFormInstances[elementType];
     return form ? form.renderPanel(formRenderCtx) : <div>Select an element type to see attributes</div>;
   };
@@ -4148,18 +4226,13 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       }
       updateElement(el.id, patch);
     } else if (Array.isArray(el.coordinates) && el.coordinates.length > 0) {
-      const updated = el.coordinates.map((c) => ({ ...c, z: zInt }));
-      const patch: Partial<Element> & { coordinates: typeof updated } = { coordinates: updated };
-      const heightPatch = calculateBaseHeightPatchForFloorMove(
-        el,
-        zInt,
-        floors,
-      );
-      if (heightPatch) {
-        Object.assign(patch, heightPatch);
-        syncFloorMoveHeightInputs(heightPatch);
-      }
-      updateElement(el.id, patch as Partial<Element>);
+      const heightPatch = calculateBaseHeightPatchForFloorMove(el, coordinateZForFloor(el, zInt), withEffectiveStoreyHeights(floors, allElements));
+      // The store's floor move, as the multi-select floor: a part goes whole (`moveSet`), or not at
+      // all when it cannot stand there (the store says why).
+      updateElementsFloor([el.id], zInt);
+      const moved = geometryStore.getState().elementsById[el.id];
+      if (!moved || getElementCanvasFloorZValue(moved, floors) !== zInt) return;
+      syncFloorMoveHeightInputs(heightPatch);
     } else {
       updateElement(el.id, { floorId: String(zInt) });
     }
@@ -4194,7 +4267,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     const el = getElementById(selection.id);
     if (!el) return null;
     // A type the target excludes (Lighting on an existing building) has no position to state.
-    if (targetRules(schemaPort, modelSettings).excludedElementTypes[elementType]) return null;
+    if (excludedTypes[elementType]) return null;
     if (!elementSupportsGenericElevationControl(elementType, el, buildingElementGroundFormState.floorType)) return null;
     if (!elementAboveGround(el)) return null;
     return (
@@ -4220,14 +4293,20 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     );
   };
 
+  // PV's preset files show once listed; the chooser shows for kinds that follow a preset. One fact for the caption and the row.
+  const pvPresetList = PRESET_ELEMENT_TYPES.includes(elementType) && (elementPresetOptions.length > 0 || elementPresetProblems.length > 0);
+  const nameRowHasPresetList = !!presetChooser || pvPresetList;
   const body = (
-      <div className={`element-creator${selection && selection.isPlaceholder ? ' placeholder' : ''}`}>
+      <div ref={setEditorRoot} className={`element-creator${selection && selection.isPlaceholder ? ' placeholder' : ''}`}>
         {/* Header label when editing an element/global */}
         {(selection.type === 'element' || selection.type === 'global') && (
           <div className="element-editor-header">
-            <span className="controls-label element-editor-header__title">
-              {selectedIsDormerAnchor ? 'Edit Dormer' : 'Edit Element'}
-            </span>
+            {/* The caption gives its room to a preset list in the name row (UI conventions §10): the open panel says what it is. */}
+            {!nameRowHasPresetList
+              ? (selectedIsDormerAnchor
+                ? <span className="controls-label element-editor-header__title part-editor__kind">Dormer</span>
+                : <span className="controls-label element-editor-header__title">Edit Element</span>)
+              : null}
             {remoteSelections ? <ColleagueDiscs colleagues={remoteSelections.filter((remote) => remote.elementIds.includes(selection.id))} /> : null}
             <div className="element-editor-header__name" ref={registerBaseFieldRefs('name')}>
               <StandardInput
@@ -4275,12 +4354,118 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                 </button>
               ) : null}
               <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('name', elementName)} issue={getFieldValidationIssue('name', elementName) || undefined} />
+              {presetChooser ? <PresetChooser {...presetChooser} /> : null}
+              {/* PV's preset files, copied into the panel, beside its name. */}
+              {pvPresetList && (
+              <span className="element-editor-header__preset">
+                <span className="element-editor-header__preset-pick">
+                  <PresetDropdown
+                    value={elementPreset}
+                    onChange={(value) => {
+                      setElementPreset(value);
+                      if (value) {
+                        applyElementPreset(value);
+                      }
+                    }}
+                    options={elementPresetOptions}
+                    problems={elementPresetProblems}
+                    onDelete={handleDeletePreset}
+                    placeholder="None (manual)"
+                    size="md"
+                  />
+                </span>
+                {!isSavingPreset ? (
+                  <div className="element-editor-preset-actions">
+                    {/* Update current user preset in-place */}
+                    {elementPreset && elementPresetOptions.find(o => o.value === elementPreset)?.source === 'user' && (
+                      <button
+                        type="button"
+                        className="preset-icon-btn"
+                        title="Update preset with current values"
+                        onClick={handleUpdatePreset}
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M21.5 2v6h-6" /><path d="M2.5 22v-6h6" />
+                          <path d="M2.5 11.5a10 10 0 0 1 16.5-5.5L21.5 8" />
+                          <path d="M21.5 12.5a10 10 0 0 1-16.5 5.5L2.5 16" />
+                        </svg>
+                      </button>
+                    )}
+                    {/* Save as new preset */}
+                    <button
+                      type="button"
+                      className="preset-icon-btn"
+                      title="Save current element as new preset"
+                      onClick={handleSaveAsPreset}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+                        <polyline points="17 21 17 13 7 13 7 21" />
+                        <polyline points="7 3 7 8 15 8" />
+                      </svg>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="element-editor-preset-actions">
+                    <input
+                      ref={presetLabelInputRef}
+                      type="text"
+                      className="standard-input standard-input-md standard-input-ghost"
+                      placeholder="Preset name"
+                      value={presetLabelInput}
+                      onChange={(e) => setPresetLabelInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') confirmSavePreset();
+                        if (e.key === 'Escape') setIsSavingPreset(false);
+                      }}
+                      style={{ width: 120 }}
+                    />
+                    {/* Confirm save */}
+                    <button
+                      type="button"
+                      className="preset-icon-btn preset-icon-btn-confirm"
+                      title="Confirm save"
+                      onClick={confirmSavePreset}
+                      disabled={!presetLabelInput.trim()}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    </button>
+                    {/* Cancel */}
+                    <button
+                      type="button"
+                      className="preset-icon-btn"
+                      title="Cancel"
+                      onClick={() => setIsSavingPreset(false)}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
+                    </button>
+                  </div>
+                )}
+              </span>
+            )}
+
             </div>
+            <span ref={setIssueBadgeSlot} className="element-editor-header__issue-slot" />
+          </div>
+        )}
+        {selection.type === 'zone' && (
+          <div className="element-editor-header">
+            <span className="controls-label element-editor-header__title">Edit zone</span>
+            <div className="element-editor-header__name">
+              <Readout value={zoneName} label="Zone name" />
+            </div>
+            <span ref={setIssueBadgeSlot} className="element-editor-header__issue-slot" />
           </div>
         )}
         {/* Type/Shape/Floor metadata */}
         {(selection.type === 'element' || selection.type === 'global') && (
           <div className="element-editor-standard-fields">
+            {/* A dormer is a part: its type, shape and storey are the dormer's, not choices (as a bay's or conservatory's). */}
+            {selectedIsDormerAnchor ? null : (
             <div className="element-editor-meta-row">
               <div className="element-editor-meta-control element-editor-meta-control--type" ref={registerBaseFieldRefs('type')}>
                 <ElementTypePicker
@@ -4304,9 +4489,11 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                   }}
                   // An existing element keeps its type when the target does not take it; it is not offered for others.
                   options={elementTypeOptions}
+                  waiting={placementWait}
+                  onOpen={retryTargetChoices}
                   // An unconditioned zone is a Systems row but not a plant: it reads as what it is.
                   valueLabel={elementType === 'System' && systemFormState.systemSubcategory === 'ZoneUnconditioned' ? 'Unconditioned zone' : undefined}
-                  placeholder="Select element type..."
+                  placeholder="Choose"
                   ariaLabel="Element type"
                   className="element-editor-type-picker"
                 />
@@ -4416,98 +4603,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                 </div>
               )}
             </div>
-
-            {/* Element preset selector – Opaque/Transparent/PV types; banded fabric takes no fabric preset */}
-            {PRESET_ELEMENT_TYPES.includes(elementType) && !(constructionBands && FABRIC_PRESET_TYPES.has(elementType)) && elementPresetOptions.length > 0 && (
-              <div className="element-editor-row">
-                <div className="element-label">Preset</div>
-                <div className="element-editor-control">
-                  <PresetDropdown
-                    value={elementPreset}
-                    onChange={(value) => {
-                      setElementPreset(value);
-                      if (value) {
-                        applyElementPreset(value);
-                      }
-                    }}
-                    options={elementPresetOptions}
-                    onDelete={handleDeletePreset}
-                    placeholder="None (manual)"
-                    size="md"
-                  />
-                </div>
-                {!isSavingPreset ? (
-                  <div className="element-editor-preset-actions">
-                    {/* Update current user preset in-place */}
-                    {elementPreset && elementPresetOptions.find(o => o.value === elementPreset)?.source === 'user' && (
-                      <button
-                        type="button"
-                        className="preset-icon-btn"
-                        title="Update preset with current values"
-                        onClick={handleUpdatePreset}
-                      >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M21.5 2v6h-6" /><path d="M2.5 22v-6h6" />
-                          <path d="M2.5 11.5a10 10 0 0 1 16.5-5.5L21.5 8" />
-                          <path d="M21.5 12.5a10 10 0 0 1-16.5 5.5L2.5 16" />
-                        </svg>
-                      </button>
-                    )}
-                    {/* Save as new preset */}
-                    <button
-                      type="button"
-                      className="preset-icon-btn"
-                      title="Save current element as new preset"
-                      onClick={handleSaveAsPreset}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
-                        <polyline points="17 21 17 13 7 13 7 21" />
-                        <polyline points="7 3 7 8 15 8" />
-                      </svg>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="element-editor-preset-actions">
-                    <input
-                      ref={presetLabelInputRef}
-                      type="text"
-                      className="standard-input standard-input-md standard-input-ghost"
-                      placeholder="Preset name..."
-                      value={presetLabelInput}
-                      onChange={(e) => setPresetLabelInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') confirmSavePreset();
-                        if (e.key === 'Escape') setIsSavingPreset(false);
-                      }}
-                      style={{ width: 120 }}
-                    />
-                    {/* Confirm save */}
-                    <button
-                      type="button"
-                      className="preset-icon-btn preset-icon-btn-confirm"
-                      title="Confirm save"
-                      onClick={confirmSavePreset}
-                      disabled={!presetLabelInput.trim()}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="20 6 9 17 4 12" />
-                      </svg>
-                    </button>
-                    {/* Cancel */}
-                    <button
-                      type="button"
-                      className="preset-icon-btn"
-                      title="Cancel"
-                      onClick={() => setIsSavingPreset(false)}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-                      </svg>
-                    </button>
-                  </div>
-                )}
-              </div>
             )}
 
             {/* Delete preset confirmation modal */}
@@ -4550,20 +4645,11 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
               </div>
             )}
 
-            {/* System rows are 'global' selections. */}
-            {(selection.type === 'element' || selection.type === 'global') && selectedElement && (
-              <ProductSlotChips
-                element={selectedElement as unknown as Readonly<Record<string, unknown>> & { name?: string }}
-                productCatalogue={inspectorContributions.productCatalogue}
-                onPatchExtraJson={(update) => {
-                  const currentElement = getElementById(selection.id);
-                  commitExistingElementDraft({ extra_json: update({ ...readExtraJsonRecord(currentElement?.extra_json) }) });
-                }}
-              />
-            )}
             {(selection.type === 'element' || selection.type === 'global') && (
               <SelectedElementValidationRows
                 activeFilename={activeFilename}
+                fieldRoot={editorRoot}
+                badgeSlot={issueBadgeSlot}
                 onFocusField={focusFieldKey}
                 sourceComparisonPort={sourceComparisonPort}
                 selectionId={selection.id}
@@ -4576,28 +4662,37 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
           {selection.type === 'zone' ? (
             // Zone creation/edit form
             <div className="form-section">
-              <h3 className="form-section-title">Zone Details</h3>
+              <h3 className="form-section-title">Zone details</h3>
               {(() => {
                 const zoneValidation = selectedZoneValidation;
-                const hasAnyPills = (zoneValidation?.hasIssues || zoneValidation?.hasWarnings || zoneComparisonInfoPillItems.length > 0);
+                // The simplified thermal bridging note points at a field this panel does not show (existing
+                // buildings, or a target with no total): it stays in Build Error, not here with nothing to act on.
+                const zoneShowsSimplifiedTb = !constructionBands && (targetAcceptsThermalBridgingTotal || simplifiedThermalBridging);
+                const zoneWarnings = (zoneValidation?.warnings ?? []).filter((warning) => zoneShowsSimplifiedTb || warning.fieldKey !== 'simplifiedThermalBridging');
+                const hasAnyPills = (zoneValidation?.hasIssues || zoneWarnings.length > 0 || zoneComparisonInfoPillItems.length > 0);
                 if (!hasAnyPills) return null;
+                const zoneIssues = zoneValidation?.hasIssues ? zoneValidation.issues : [];
+                const focus = (fieldKey?: string) => (fieldKey ? () => focusFieldKey(fieldKey) : undefined);
                 return (
-                  <div className="element-editor-pill-row element-editor-pill-row--zone">
-                    {zoneValidation?.hasIssues && zoneValidation.issues.map((issue, i) => (
-                      <ValidationPill key={`zone-issue-${i}`} message={issue.message} variant="error" onClick={issue.fieldKey ? () => focusFieldKey(issue.fieldKey!) : undefined} />
-                    ))}
-                    {zoneValidation?.hasWarnings && zoneValidation.warnings.map((warning, i) => (
-                      <ValidationPill
-                        key={`zone-warning-${i}`}
-                        message={warning.message}
-                        variant="warning"
-                        onClick={warning.fieldKey ? () => focusFieldKey(warning.fieldKey!) : undefined}
-                      />
-                    ))}
-                    {zoneComparisonInfoPillItems.map((info, i) => (
-                      <ValidationPill key={`comparison-zone-${i}`} message={info.message} variant="info" onClick={info.fieldKey ? () => focusFieldKey(info.fieldKey!) : undefined} />
-                    ))}
-                  </div>
+                  <>
+                    <FieldIssueMessages
+                      key={selection.id}
+                      root={editorRoot}
+                      badgeSlot={issueBadgeSlot}
+                      onFocusField={focusFieldKey}
+                      issues={[
+                        ...zoneIssues.map((issue): FieldIssue => ({ message: issue.message, fieldKey: issue.fieldKey, variant: 'error' })),
+                        ...zoneWarnings.map((warning): FieldIssue => ({ message: warning.message, fieldKey: warning.fieldKey, variant: 'warning' })),
+                      ]}
+                    />
+                    {zoneComparisonInfoPillItems.length > 0 && (
+                      <div className="element-editor-pill-row element-editor-pill-row--zone">
+                        {zoneComparisonInfoPillItems.map((info, i) => (
+                          <ValidationPill key={`comparison-zone-${i}`} message={info.message} variant="info" onClick={focus(info.fieldKey)} />
+                        ))}
+                      </div>
+                    )}
+                  </>
                 );
               })()}
               <div className="element-form-grid">
@@ -4782,7 +4877,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                                 min="0"
                                 variant="ghost"
                                 size="md"
-                                placeholder={derivedValue > 0 ? String(derivedValue) : 'From geometry'}
+                                placeholder={derivedValue > 0 ? String(derivedValue) : '—'}
                               />
                             </div>
                           </div>
@@ -4799,9 +4894,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                               gap: 8,
                             }}
                           >
-                            <span style={{ flexShrink: 0, opacity: 0.92 }}>
-                              From
-                            </span>
                             <div
                               role="list"
                               style={{
@@ -4843,8 +4935,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                           </div>
                         ) : derivedValue <= 0 ? (
                           <div className="field-source-note" style={{ width: '100%' }}>
-                            No floor geometry for treated floor area: add a ground floor, a horizontal element
-                            with Surface set to Floor, or an internal floor on an upper storey.
+                            Draw a floor to give the treated floor area.
                           </div>
                         ) : null}
                         </div>
@@ -4858,13 +4949,12 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                 {showFhsPrimaryZoneNote ? (
                   <>
                     <div className="element-label">
-                      FHS Area Split
+                      Treated floor split
                     </div>
                     <div className="element-input">
+                      {/* The others count wholly as rest of dwelling (no living area) when the zones are joined for the run. */}
                       <div className="field-source-note">
-                        FHS area split is edited on the first zone only. Additional zones export as
-                        {' '}<strong>livingroom_area = 0</strong> and{' '}
-                        <strong>restofdwelling_area = zone floor area</strong> before FHS single-zone consolidation.
+                        Set on the first zone only.
                       </div>
                     </div>
                   </>
@@ -4910,8 +5000,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                   )}
                 </div>
                 <div className="element-input" ref={registerBaseFieldRefs('height')}>
-                        <div style={{ display: 'flex', gap: '4px', alignItems: 'flex-end' }}>
-                          <div className={isCustomH || derivedH <= 0 ? '' : 'field-value--source'} style={{ flex: 1 }}>
+                        <div style={{ display: 'flex', gap: '4px', alignItems: 'flex-end', width: '100%' }}>
+                          <div className={isCustomH || derivedH <= 0 ? '' : 'field-value--source'} style={{ flex: 1, minWidth: 0 }}>
                             <StandardInput
                               {...decimalInputProps(zoneHeightInput)}
                               unit={fieldUnit('height', 'Zone')}
@@ -4942,7 +5032,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                               required
                               variant="ghost"
                               size="md"
-                              placeholder={derivedH > 0 ? String(derivedH) : 'From walls'}
+                              placeholder={derivedH > 0 ? String(derivedH) : '—'}
                             />
                           </div>
                         </div>
@@ -4952,7 +5042,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                     );
                   })()}
                 <div className="element-label">
-                  {renderFieldLabelWithComparisonIndicator('Volume (m³):', 'Zone', zoneComparisonFieldIndicators.volume, 'volume', <SourceNote>floor area × height</SourceNote>)}
+                  {renderFieldLabelWithComparisonIndicator('Volume (m³):', 'Zone', zoneComparisonFieldIndicators.volume, 'volume', <SourceNote>from floor area × height</SourceNote>)}
                 </div>
                 <div className="element-input" ref={registerBaseFieldRef('volume')}>
                   {/* Set by floor area and height: to reach a volume, change the height. */}
@@ -4964,22 +5054,16 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                   Simplified thermal bridging
                 </div>
                 <div className="element-input" ref={registerBaseFieldRef('simplifiedThermalBridging')}>
-                  <label className="checkbox-container">
-                    <input
-                      type="checkbox"
-                      className="styled-checkbox"
-                      checked={simplifiedThermalBridging}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setSimplifiedThermalBridging(checked);
-                        if (isExistingZoneSelection()) {
-                          updateZone(selection.id, { simplifiedThermalBridging: checked });
-                        }
-                      }}
-                      id="simplified-thermal-bridging"
-                    />
-                    <span className="checkbox-custom"></span>
-                  </label>
+                  <YesNoControl
+                    ariaLabel="Simplified thermal bridging"
+                    value={simplifiedThermalBridging}
+                    onChange={(checked) => {
+                      setSimplifiedThermalBridging(checked);
+                      if (isExistingZoneSelection()) {
+                        updateZone(selection.id, { simplifiedThermalBridging: checked });
+                      }
+                    }}
+                  />
                   <FieldValidationIndicator
                     hasIssue={!!selectedZoneValidation?.issues.find((issue) => issue.fieldKey === 'simplifiedThermalBridging')}
                     issue={selectedZoneValidation?.issues.find((issue) => issue.fieldKey === 'simplifiedThermalBridging')?.message}
@@ -5045,7 +5129,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                             }
                           }}
                           options={zones.map(zone => ({ value: zone.id, label: zone.name }))}
-                          placeholder="Select a zone"
+                          placeholder="Choose"
                           variant="ghost"
                         />
                       </div>
@@ -5067,17 +5151,19 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                       elementType === 'BuildingElementAdjacentConditionedSpace' &&
                       selectedShape === 'polygon' && (
                       <div className="element-editor-stack element-editor-section-spacer">
-                        <div>
-                          {selectedElementLayers()}
-                        </div>
-                        <label
-                          className="element-editor-checkbox-row"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isVulcanUiPartyFloorElement(selectedElement)}
-                            onChange={(e) => {
-                              const nextChecked = e.target.checked;
+                        {/* Whether it is a party floor first: its layers follow. */}
+                        <div style={{ display: 'grid', gap: 4 }}>
+                          <span className="element-label">
+                            {selectedElement
+                              ? getAdjacentPartyWallUiToggleLabel(selectedElement, elementsById)
+                              : 'Party floor'}
+                          </span>
+                          <YesNoControl
+                            ariaLabel={selectedElement
+                              ? getAdjacentPartyWallUiToggleLabel(selectedElement, elementsById)
+                              : 'Party floor'}
+                            value={isVulcanUiPartyFloorElement(selectedElement)}
+                            onChange={(nextChecked) => {
                               const prev = readExtraJsonRecord(selectedElement?.extra_json);
                               const next: Record<string, unknown> = { ...prev };
                               if (nextChecked) {
@@ -5096,12 +5182,10 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                                 : { extra_json: next });
                             }}
                           />
-                          <span>
-                            {selectedElement
-                              ? getAdjacentPartyWallUiToggleLabel(selectedElement, elementsById)
-                              : 'Party floor'}
-                          </span>
-                        </label>
+                        </div>
+                        <div>
+                          {selectedElementLayers()}
+                        </div>
                       </div>
                     )}
                     {sharedRoofNote}
@@ -5114,35 +5198,33 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                       </div>
                     )}
                     {selectedIsDormerAnchor ? (
+                      // Its parts, as a bay's or conservatory's: each opens its fabric here, as the
+                      // dormer keeps it when it is drawn again (`thermal_overrides`).
                       <div className="dormer-editor-thermal-stack">
-                        {renderDormerThermalAccordionSection(
-                          'Front Wall Properties',
-                          'Applies to the front dormer wall only.',
-                          'front_wall',
-                          dormerThermalRepresentatives.frontWall,
-                        )}
-                        {renderDormerThermalAccordionSection(
-                          'Cheek Wall Properties',
-                          'Applies to both cheek walls together.',
-                          'cheek_walls',
-                          dormerThermalRepresentatives.cheekWalls,
-                        )}
-                        {renderDormerThermalAccordionSection(
-                          'Roof Properties',
-                          'Applies to all dormer roof planes together.',
-                          'roofs',
-                          dormerThermalRepresentatives.roofs,
-                        )}
-                        {renderDormerThermalAccordionSection(
-                          'Window Properties',
-                          'Applies to the dormer window.',
-                          'window',
-                          dormerThermalRepresentatives.window,
-                        )}
+                        <Labelled label="Parts" tip="parts" kind="Dormer">
+                          <div className="part-editor__chips">
+                            {DORMER_PARTS.flatMap((part) => (!dormerThermalRepresentatives[part.of] ? [] : [(
+                              <button
+                                key={part.key}
+                                type="button"
+                                className={`part-editor__chip${dormerPart === part.key ? ' is-marked' : ''}`}
+                                aria-pressed={dormerPart === part.key}
+                                onClick={() => setDormerPart((open) => (open === part.key ? null : part.key))}
+                              >
+                                {part.label}
+                              </button>
+                            )]))}
+                          </div>
+                        </Labelled>
+                        {DORMER_PARTS.flatMap((part) => (part.key !== dormerPart ? [] : [renderDormerThermalAccordionSection(
+                          part.description,
+                          part.key,
+                          dormerThermalRepresentatives[part.of],
+                        )]))}
                       </div>
                     ) : hasAppliedPcdbSystemData || (elementType === 'System' && systemFormState.systemSubcategory === 'ZoneUnconditioned')
                       // A type the target excludes keeps only its one-line note: its inputs do nothing.
-                      || targetRules(schemaPort, modelSettings).excludedElementTypes[elementType] ? (
+                      || excludedTypes[elementType] ? (
                       // An unconditioned zone's fields are its panel's own (UnconditionedZoneFields).
                       null
                     ) : (
@@ -5150,9 +5232,12 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                         <AdvancedFieldsEditor
                           elementType={elementType}
                           subtype={getElementSubtype()}
+                          constructionType={thermalConstructionType}
                           currentData={getCurrentElementData()}
                           onChange={handleAdvancedFieldsChange}
                           arealHeatCapacityBands={arealHeatCapacityBands}
+                          fabricDefaults={elementFabricDefaults}
+                          targetBlocked={targetBlocked}
                           collapsible={false}
                           fieldIndicators={comparisonFieldIndicators}
                           renderEvidence={evidenceBridge.renderFieldIndicator}
@@ -5165,13 +5250,17 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                           className="advanced-fields-section"
                           thermalMethod={thermalMethod}
                           hostFields={elementType !== 'BuildingElementTransparent' ? hostElementFieldsForMethod : undefined}
-                          hostMoreFields={elementType !== 'BuildingElementTransparent' ? hostMoreFields ?? renderFormMore() : undefined}
-                          omitFields={elementType === 'OnSiteGeneration' && existingBuilding && hemDatabaseProducts ? PV_FORM_FIELDS
+                          hostMoreFields={elementType !== 'BuildingElementTransparent' ? joinMore(joinMore(hostMoreFields, renderFormMore()), selectedLayersMore) : renderFormMore()}
+                          omitFields={elementType === 'ThermalBridgeLinear' ? JUNCTION_TYPE_FIELDS
+                            : elementType === 'OnSiteGeneration' && existingBuilding && hemDatabaseProducts ? PV_FORM_FIELDS
                             : thermalMethod && elementType === 'BuildingElementTransparent' ? (thermalMethod === 'band' ? WINDOW_BAND_THERMAL_FIELDS : WINDOW_THERMAL_FIELDS)
+                            : hemieWallLayers ? (outsideSurfaceHosted ? HEMIE_LAYERS_HOSTED_FIELDS : HEMIE_LAYERS_U_FIELDS)
                             : outsideSurfaceHosted ? HOSTED_OUTSIDE_SURFACE_FIELDS : undefined}
                         />
                       </React.Suspense>
                     )}
+                    {/* The result last, after every input of a heat source, cylinder, space heating or emitter. */}
+                    <HeatingSizingBlock element={selectedElement} elements={Object.values(elementsById)} />
                   </div>
                 ) : null}
               </div>
@@ -5183,7 +5272,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
         {(selection.type === 'zone' || selection.type === 'element' || selection.type === 'global') && (
           <div className="element-creator-sticky-footer">
             {selection.type === 'element' ? applyLine : null}
-            <UndoToast />
             <div
               className={`form-actions ${
                 selection.type !== 'zone'
@@ -5195,7 +5283,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                 <>
                   <div className="element-editor-footer-group">
                     <button onClick={selection.isPlaceholder ? handleAddZone : () => setSelection(null)} className="btn btn-standard btn-yellow editor-action-btn editor-action-btn--primary">
-                      {selection.isPlaceholder ? 'Add Zone' : 'Done'}
+                      {selection.isPlaceholder ? 'Add zone' : 'Done'}
                     </button>
                   </div>
                   <div className="element-editor-footer-group element-editor-footer-group--danger">
@@ -5229,7 +5317,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                           try {
                             handleDuplicateDormerBundle(selection.id);
                           } catch (error) {
-                            alert(error instanceof Error ? error.message : 'Failed to duplicate dormer');
+                            console.error(error);
+                            alert(shownErrorText(error, 'The dormer was not duplicated. Try again.'));
                           }
                           return;
                         }
@@ -5282,16 +5371,17 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
           systemFormState.pendingSystemAction?.kind === 'source'
             ? (
               systemFormState.pendingSystemAction.target === 'pcdb'
-                ? 'This removes the current sample preset and any merged heating or cooling JSON on this system row. Continue?'
-                : 'This removes the PCDB selection and any merged heating or cooling JSON, then loads the first preset for the selected category. Continue?'
+                ? 'This removes the preset and the settings added to it. Continue?'
+                : 'This removes the chosen product and the settings added to it. Vulcan then loads the first preset. Continue?'
             )
             : systemFormState.pendingSystemAction?.kind === 'type'
               ? 'This clears its other inputs. Continue?'
             : systemFormState.pendingSystemAction?.kind === 'subcategory'
-              ? 'This clears the current system preset and any merged heating or cooling JSON on this system row. Continue?'
+              // A HEM Database products target has no presets: only the inputs go.
+              ? hemDatabaseProducts ? 'This clears its inputs. Continue?' : 'This clears the preset and the settings added to it. Continue?'
               : systemFormState.pendingSystemAction?.value?.trim()
-                ? `This replaces the current system JSON with ${formatSystemPresetName(systemFormState.pendingSystemAction.value)}. Continue?`
-                : 'This clears the current system preset and any merged heating or cooling JSON on this system row. Continue?'
+                ? `This replaces the current settings with the ${systemPresetLabel(systemFormState.systemPresetOptions, systemFormState.pendingSystemAction.value)} preset. Continue?`
+                : 'This clears the preset and the settings added to it. Continue?'
         }
         itemType="element"
         itemTypeLabel="System"

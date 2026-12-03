@@ -17,6 +17,9 @@ vi.mock('../../lib/assemblyLibrary', () => ({
 
 import { AssemblyLayers } from '../AssemblyLayers';
 import { computePatchFromSavedAssembly } from '../../lib/multiSelectAssemblyApply';
+import { registerFakeAssemblyFabric } from '../../lib/__tests__/fakeAssemblyFabric';
+
+registerFakeAssemblyFabric();
 
 const workspacePort = {
   availability: 'available',
@@ -30,8 +33,7 @@ const workspacePort = {
   list: vi.fn(),
 } satisfies GeometryWorkspaceResourcePort;
 
-// Low-e cavity (R 0.44) flagged as Annex F level 2. The insulation thickness puts the corrected R
-// across a 2-d.p. boundary, so a missing ΔU shows up in the written R.
+// A cavity flagged as Annex F level 2: both paths store the same inputs with the layers.
 const assembly: AssemblyExample = {
   id: 'user:asm:air-void-wall',
   name: 'Air-void wall',
@@ -62,13 +64,9 @@ const library = {
 } as BundledAssemblyLibrary;
 
 describe('saved assembly: inline layers versus bulk apply', () => {
-  // Party wall: Annex F on the full wall, then half its corrected R (the halved R_tot gave 1.46).
-  it.each<[AssemblyElementMode, number]>([
-    ['BuildingElementOpaque', 2.94],
-    ['BuildingElementPartyWall', 1.47],
-  ])(
-    'writes the same U and R for %s',
-    async (elementMode, expectedR) => {
+  it.each<[AssemblyElementMode]>([['BuildingElementOpaque'], ['BuildingElementPartyWall']])(
+    'writes the same build-up for %s, and no U-value or resistance (the layers give them)',
+    async (elementMode) => {
       assemblyLibraryMocks.load.mockResolvedValue(library);
       const onApply = vi.fn();
       render(
@@ -83,13 +81,20 @@ describe('saved assembly: inline layers versus bulk apply', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Search assemblies…' }));
       fireEvent.click(screen.getByText('Air-void wall'));
         const modalPatch = onApply.mock.calls[0]![0] as Record<string, unknown>;
-      expect(modalPatch.thermal_resistance_construction).toBe(expectedR);
+      expect(modalPatch).toHaveProperty('u_value', undefined);
+      expect(modalPatch).toHaveProperty('thermal_resistance_construction', undefined);
+      // Applied layers replace every typed U input: a party wall's whole-wall and interpreted U,
+      // and an existing wall's edited age band rows (as the multi-select apply does).
+      if (elementMode === 'BuildingElementPartyWall') {
+        expect(modalPatch).toHaveProperty('u_value_whole_wall', undefined);
+        expect(modalPatch).toHaveProperty('u_value_interpreted_value', undefined);
+      }
+      expect(modalPatch).toHaveProperty('wall_layers', undefined);
 
       const bulk = computePatchFromSavedAssembly(assembly, library, elementMode, 90);
-      expect(bulk!.errors).toEqual([]);
-      expect(bulk!.patch.thermal_resistance_construction).toBe(modalPatch.thermal_resistance_construction);
-      expect(bulk!.patch.u_value).toBe(modalPatch.u_value);
-      expect((bulk!.patch.vulcan_assembly_v1 as { annexF_v1?: unknown }).annexF_v1).toEqual(
+      expect(bulk.errors).toEqual([]);
+      expect((bulk.patch.vulcan_assembly_v1 as { annexF_v1?: unknown }).annexF_v1).toMatchObject({ airVoidLevel: 2, airVoidLayerIndex: 1 });
+      expect((bulk.patch.vulcan_assembly_v1 as { annexF_v1?: unknown }).annexF_v1).toEqual(
         (modalPatch.vulcan_assembly_v1 as { annexF_v1?: unknown }).annexF_v1,
       );
     },

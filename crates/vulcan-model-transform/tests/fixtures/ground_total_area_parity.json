@@ -1,0 +1,397 @@
+{
+  "about": "Two rules the converter owns and the geometry editor restates, by case. total_area is what HEM is sent for each ground floor when none is typed: builder.rs automatic_ground_total_areas and groundFloorArea.ts deriveAutomaticGroundTotalAreas. u_basis is the total area and exposed perimeter the floor calculation takes for its U-value: builder.rs ground_u_bases and groundFloorArea.ts deriveGroundUValueBases. A row's storey is its floor_id, else the whole metres of its first point's z. A drawn basement, and the floor of a part the model does not enter (a separated or unheated conservatory, or one with no type), is no part of a storey's floor.",
+  "cases": [
+    {
+      "id": "one zone: each floor its own total area, the storey's for the U",
+      "rows": [
+        {
+          "name": "ground 0a",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 20,
+          "perimeter": 13
+        },
+        {
+          "name": "ground 0b",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 22.37,
+          "perimeter": 9.5
+        }
+      ],
+      "expected": {
+        "ground 0a": 20,
+        "ground 0b": 22.37
+      },
+      "u_basis": {
+        "ground 0a": [
+          42.37,
+          22.5
+        ],
+        "ground 0b": [
+          42.37,
+          22.5
+        ]
+      }
+    },
+    {
+      "id": "zones: the storey's floors summed",
+      "rows": [
+        {
+          "name": "living ground",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 20,
+          "perimeter": 12
+        },
+        {
+          "name": "kitchen ground",
+          "zone": "Kitchen",
+          "floor_id": "floor-0",
+          "area": 22.37,
+          "perimeter": 14
+        },
+        {
+          "name": "upper ground",
+          "zone": "Kitchen",
+          "floor_id": "floor-1",
+          "area": 31,
+          "perimeter": 8
+        }
+      ],
+      "expected": {
+        "living ground": 42.37,
+        "kitchen ground": 42.37,
+        "upper ground": 31
+      },
+      "u_basis": {
+        "living ground": [
+          42.37,
+          26
+        ],
+        "kitchen ground": [
+          42.37,
+          26
+        ],
+        "upper ground": [
+          31,
+          8
+        ]
+      }
+    },
+    {
+      "id": "zones: the storey from z without a floor id",
+      "rows": [
+        {
+          "name": "a",
+          "zone": "Living",
+          "z": 0,
+          "area": 30,
+          "perimeter": 16
+        },
+        {
+          "name": "b",
+          "zone": "Kitchen",
+          "z": 0.4,
+          "area": 10.5,
+          "perimeter": 7
+        },
+        {
+          "name": "c",
+          "zone": "Kitchen",
+          "z": 2.8,
+          "area": 12,
+          "perimeter": 14
+        }
+      ],
+      "expected": {
+        "a": 40.5,
+        "b": 40.5,
+        "c": 12
+      },
+      "u_basis": {
+        "a": [
+          40.5,
+          23
+        ],
+        "b": [
+          40.5,
+          23
+        ],
+        "c": [
+          12,
+          14
+        ]
+      }
+    },
+    {
+      "id": "zones: no floor id or drawing is the ground storey",
+      "rows": [
+        {
+          "name": "a",
+          "zone": "Living",
+          "area": 30
+        },
+        {
+          "name": "b",
+          "zone": "Kitchen",
+          "area": 8
+        },
+        {
+          "name": "c",
+          "zone": "Kitchen",
+          "z": 0.2,
+          "area": 2
+        }
+      ],
+      "expected": {
+        "a": 40,
+        "b": 40,
+        "c": 40
+      }
+    },
+    {
+      "id": "zones: a floor id is trimmed",
+      "rows": [
+        {
+          "name": "a",
+          "zone": "Living",
+          "floor_id": " floor-0 ",
+          "area": 30
+        },
+        {
+          "name": "b",
+          "zone": "Kitchen",
+          "floor_id": "floor-0",
+          "area": 8
+        }
+      ],
+      "expected": {
+        "a": 38,
+        "b": 38
+      }
+    },
+    {
+      "id": "zones: the sum is rounded, not each area",
+      "rows": [
+        {
+          "name": "a",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 10.004,
+          "perimeter": 6.1
+        },
+        {
+          "name": "b",
+          "zone": "Kitchen",
+          "floor_id": "floor-0",
+          "area": 10.004,
+          "perimeter": 6.2
+        }
+      ],
+      "expected": {
+        "a": 20.01,
+        "b": 20.01
+      },
+      "u_basis": {
+        "a": [
+          20.01,
+          12.3
+        ],
+        "b": [
+          20.01,
+          12.3
+        ]
+      }
+    },
+    {
+      "id": "one zone: a bungalow floor and a conservatory slab beside it",
+      "rows": [
+        {
+          "name": "Floor",
+          "zone": "Zone 1",
+          "z": 0,
+          "area": 78.89,
+          "perimeter": 33.4
+        },
+        {
+          "name": "Conservatory 1 floor",
+          "zone": "Zone 1",
+          "z": 0,
+          "area": 9,
+          "perimeter": 9
+        }
+      ],
+      "expected": {
+        "Floor": 78.89,
+        "Conservatory 1 floor": 9
+      },
+      "u_basis": {
+        "Floor": [
+          87.89,
+          42.4
+        ],
+        "Conservatory 1 floor": [
+          87.89,
+          42.4
+        ]
+      }
+    },
+    {
+      "id": "a typed total area is the floor's for its own U",
+      "rows": [
+        {
+          "name": "a",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 30,
+          "perimeter": 16,
+          "typed_total_area": 120
+        },
+        {
+          "name": "b",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 10,
+          "perimeter": 8
+        }
+      ],
+      "expected": {
+        "a": 30,
+        "b": 10
+      },
+      "u_basis": {
+        "a": [
+          120,
+          24
+        ],
+        "b": [
+          40,
+          24
+        ]
+      }
+    },
+    {
+      "id": "a drawn basement takes its own",
+      "rows": [
+        {
+          "name": "slab",
+          "zone": "Living",
+          "z": 0,
+          "area": 30,
+          "perimeter": 16
+        },
+        {
+          "name": "basement",
+          "zone": "Living",
+          "z": 0,
+          "area": 20,
+          "perimeter": 0,
+          "floor_type": "Heated_basement"
+        }
+      ],
+      "expected": {
+        "slab": 30,
+        "basement": 20
+      },
+      "u_basis": {
+        "slab": [
+          30,
+          16
+        ],
+        "basement": [
+          20,
+          0
+        ]
+      }
+    },
+    {
+      "id": "a separated conservatory's slab is not part of the dwelling",
+      "rows": [
+        {
+          "name": "Floor",
+          "zone": "Zone 1",
+          "z": 0,
+          "area": 78.89,
+          "perimeter": 36.4
+        },
+        {
+          "name": "Conservatory 1 floor",
+          "zone": "Zone 1",
+          "z": 0,
+          "area": 9,
+          "perimeter": 9,
+          "part": {
+            "kind": "conservatory",
+            "conservatory_type": "separated"
+          }
+        },
+        {
+          "name": "Bay 1 floor",
+          "zone": "Zone 1",
+          "z": 0,
+          "area": 6,
+          "perimeter": 4,
+          "part": {
+            "kind": "bay"
+          }
+        }
+      ],
+      "expected": {
+        "Floor": 78.89,
+        "Conservatory 1 floor": 9,
+        "Bay 1 floor": 6
+      },
+      "u_basis": {
+        "Floor": [
+          84.89,
+          40.4
+        ],
+        "Conservatory 1 floor": [
+          9,
+          9
+        ],
+        "Bay 1 floor": [
+          84.89,
+          40.4
+        ]
+      }
+    },
+    {
+      "id": "a conservatory with no type is not part of the dwelling",
+      "rows": [
+        {
+          "name": "Floor",
+          "zone": "Zone 1",
+          "z": 0,
+          "area": 40,
+          "perimeter": 26
+        },
+        {
+          "name": "Conservatory 1 floor",
+          "zone": "Zone 1",
+          "z": 0,
+          "area": 9,
+          "perimeter": 9,
+          "part": {
+            "kind": "conservatory"
+          }
+        }
+      ],
+      "expected": {
+        "Floor": 40,
+        "Conservatory 1 floor": 9
+      },
+      "u_basis": {
+        "Floor": [
+          40,
+          26
+        ],
+        "Conservatory 1 floor": [
+          9,
+          9
+        ]
+      }
+    }
+  ]
+}

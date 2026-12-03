@@ -47,6 +47,13 @@ describe('WindowTreatmentFields controls', () => {
     expect(renderControls('manual_motorised', null)).toContain('Linked lights / HVAC');
   });
 
+  it('words its tooltips without HEM variable names', () => {
+    renderControls('manual', subschema);
+    const titles = [...document.querySelectorAll('[title]')].map((node) => node.getAttribute('title') ?? '');
+    expect(titles.some((title) => /thermal resistance/.test(title))).toBe(true);
+    expect(titles.filter((title) => /trans_red|delta_r/.test(title))).toEqual([]);
+  });
+
   it('shows the host note under the fields', () => {
     renderControls('manual', subschema, 'Overheating does not count curtains.');
     expect(screen.getByText('Overheating does not count curtains.')).toBeTruthy();

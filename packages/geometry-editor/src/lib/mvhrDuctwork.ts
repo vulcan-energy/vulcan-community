@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { StackFloor } from './elementCanvasFloor';
 import type {
   Element,
   ElementDraft,
-  Floor,
   MechanicalVentilation,
   MechanicalVentilationDuctwork,
   MechanicalVentilationTerminal,
@@ -14,7 +14,8 @@ import type {
 import { normalizeOrientation360Deg, roundToTwoDecimals } from '../geometry/constants';
 import { calculateDerivedBaseHeight, getElementCanvasFloorZValue, networkPoint3 } from './elementCanvasFloor';
 import { extractAdjacentConditionedFootprintOuterRings, extractGroundFootprintOuterRings } from './buildingFootprintDimensions';
-import { orientation360FromSegmentOutwardModelXY, polygonPlanCentroid } from './openingSegmentOutward';
+import { polygonPlanCentroid } from './openingSegmentOutward';
+import { getParentOrientation360, hostFacing, takesHostFacing } from './parentOrientation';
 import { orthogonalBendPoints, pointsConnected, primaryPipeworkPlantPairs, type PlanAxis } from './snapUtils';
 import { isPointInPolygon2D as pointInPolygon } from './pointInPolygon';
 import { resolveRoomTypeRule } from './spaceLabelDerivation';
@@ -45,16 +46,11 @@ export function isMvhrTerminalHost(element: Element | undefined): boolean {
   return element.is_external_door !== true;
 }
 
-export function deriveHostOrientation360(host: Element | undefined): number | undefined {
+/** The host wall's bearing as a window or door on it takes it (getParentOrientation360). */
+export function deriveHostOrientation360(host: Element | undefined, offset = 0): number | undefined {
   if (!host || !isMvhrTerminalHost(host)) return undefined;
-  const explicit = finiteNumber((host as { orientation360?: unknown }).orientation360);
-  if (explicit !== undefined) return normalizeOrientation360Deg(explicit);
-  const coords = host.coordinates;
-  if (!Array.isArray(coords) || coords.length < 2) return undefined;
-  const a = coords[0]!;
-  const b = coords[1]!;
-  const derived = orientation360FromSegmentOutwardModelXY(a.x, a.y, b.x, b.y, 0);
-  return derived === null ? undefined : roundToTwoDecimals(derived);
+  const orientation = getParentOrientation360(host, offset);
+  return orientation === undefined ? undefined : normalizeOrientation360Deg(orientation);
 }
 
 export function deriveHostPitch(host: Element | undefined): number | undefined {
@@ -82,13 +78,17 @@ export function getTerminalPoint(terminal: Pick<MechanicalVentilationTerminal, '
 export function deriveMechanicalVentilationTerminalPosition(
   terminal: Pick<MechanicalVentilationTerminal, 'coordinates' | 'orientation360' | 'pitch'>,
   host: Element | undefined,
+  /** The model, so a window host gives its own wall's facing (hostFacing), as the converter reads it. */
+  byId?: Record<string, Element>,
+  offset = 0,
 ): MvhrTerminalPosition | null {
   const point = getTerminalPoint(terminal);
+  const facing = host && byId && takesHostFacing(host) ? hostFacing(host, byId, offset) : undefined;
   const orientation360 = isMvhrTerminalHost(host)
-    ? deriveHostOrientation360(host)
+    ? (facing ? facing.orientation360 : deriveHostOrientation360(host, offset))
     : finiteNumber(terminal.orientation360);
   const pitch = isMvhrTerminalHost(host)
-    ? deriveHostPitch(host)
+    ? (facing ? facing.pitch : deriveHostPitch(host))
     : finiteNumber(terminal.pitch);
   if (!point || orientation360 === undefined || pitch === undefined) return null;
   return {
@@ -303,7 +303,7 @@ type DuctRunContext = {
 function ductRunContext(
   duct: MechanicalVentilationDuctwork,
   elements: ReadonlyArray<Element>,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): DuctRunContext | null {
   const parentName = duct.parent_element?.trim();
   if (!parentName || !isMvhrDuctRole(duct.duct_type)) return null;
@@ -328,7 +328,7 @@ function ductRunContext(
 export function ductRunUnitPoint(
   duct: MechanicalVentilationDuctwork,
   elements: ReadonlyArray<Element>,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): Point3 | null {
   const context = ductRunContext(duct, elements, effectiveFloors);
   return context && ductRunTouchesPoint(context.run, context.unitPoint) ? context.unitPoint : null;
@@ -341,7 +341,7 @@ export function ductRunUnitPoint(
 export function looseDuctRunEndNearestUnit(
   duct: MechanicalVentilationDuctwork,
   elements: ReadonlyArray<Element>,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): Point3 | null {
   const context = ductRunContext(duct, elements, effectiveFloors);
   if (!context || ductRunTouchesPoint(context.run, context.unitPoint)) return null;
@@ -404,7 +404,7 @@ export function hostedMvhrTerminalDraft(
   unitName: string,
   host: Element,
   planPoint: PlanPoint,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): Extract<ElementDraft, { type: 'MechanicalVentilationTerminal' }> {
   const z = defaultMvhrTerminalZ(calculateDerivedBaseHeight(getElementCanvasFloorZValue(host, effectiveFloors) ?? 0, effectiveFloors));
   return {
@@ -507,6 +507,31 @@ function terminalAxis(terminal: MechanicalVentilationTerminal, elements: Element
   return nearerAxis(Math.sin(radians), Math.cos(radians));
 }
 
+/**
+ * The host a terminal placed at `point` goes on: the nearest outside wall or window of `candidates`
+ * (the caller passes those on the storey drawn on), with the point projected onto it. A terminal
+ * is always on the envelope, so a click off a wall still lands on the nearest one; null only when
+ * there is none, and the terminal then asks for its orientation and pitch.
+ */
+export function nearestMvhrTerminalHost(
+  point: PlanPoint,
+  candidates: Iterable<Element>,
+): { host: Element; point: PlanPoint } | null {
+  let best: { host: Element; point: PlanPoint; distance: number } | null = null;
+  for (const host of candidates) {
+    if (!host || host.isPlaceholder || !isMvhrTerminalHost(host)) continue;
+    const [a, b] = host.coordinates ?? [];
+    if (!a || !b) continue;
+    const foot = projectPointToSegment(point, [{ x: a.x, y: a.y, z: 0 }, { x: b.x, y: b.y, z: 0 }]);
+    const distance = Math.hypot(foot.x - point.x, foot.y - point.y);
+    if (!best || distance < best.distance) best = { host, point: foot, distance };
+  }
+  if (!best) return null;
+  // Kept off the host's ends, as the unit panel and auto-duct place a terminal (terminalPointOnHost).
+  const [a, b] = best.host.coordinates!;
+  return { host: best.host, point: terminalPointOnHost(best.point, [{ x: a!.x, y: a!.y, z: 0 }, { x: b!.x, y: b!.y, z: 0 }]) };
+}
+
 /** New terminals sit at least this far from either end of their host. */
 const TERMINAL_HOST_END_INSET_M = 0.5;
 
@@ -539,9 +564,8 @@ function terminalPointOnHost(unitPoint: PlanPoint, segment: readonly [Point3, Po
  *
  * Everything is in metres: the unit sits at its storey's base height. A room on another storey
  * gets its L at the unit's height and a riser at the room end up (or down) to the room storey's
- * base height; the riser belongs to the room's storey. A room's storey is its label's floor
- * (`floors[label.storey]`), never `label.storey` read as a zIndex, which differs once a basement
- * exists.
+ * base height; the riser belongs to the room's storey. A room's storey is its label's floor: the
+ * floor whose zIndex is `label.storey` (spaceLabelStorey).
  *
  * A room whose space label already holds a free run end of that role on the room's storey is
  * skipped, as is a terminal role that already has a duct; an existing terminal without a duct gets
@@ -553,7 +577,7 @@ export function planAutoDucts(
   unit: MechanicalVentilation,
   elements: Element[],
   spaceLabels: readonly SpaceLabel[],
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): ElementDraft[] {
   const roles = unit.vent_type === 'MVHR' ? MVHR_AUTO_DUCT_ROLES : null;
   const unitPoint = networkPoint3(unit, effectiveFloors);
@@ -674,7 +698,7 @@ export function planAutoDucts(
 
   const labels = spaceLabels
     .flatMap((label) => {
-      const floor = effectiveFloors[label.storey];
+      const floor = effectiveFloors.find((candidate) => candidate.zIndex === label.storey);
       return floor ? [{ label, floor, z: calculateDerivedBaseHeight(floor.zIndex, effectiveFloors) }] : [];
     })
     .sort((a, b) => (a.label.id < b.label.id ? -1 : a.label.id > b.label.id ? 1 : 0));
@@ -716,7 +740,7 @@ export function planAutoDucts(
 export type PrimaryPipeworkPair = { heatSource: Element; cylinder: Element; heatSourcePoint: Point3; cylinderPoint: Point3 };
 
 /** `primaryPipeworkPlantPairs` with both plant points in metres; pairs missing a point are dropped. */
-export function primaryPipeworkPairs(elements: ReadonlyArray<Element>, effectiveFloors: Floor[]): PrimaryPipeworkPair[] {
+export function primaryPipeworkPairs(elements: ReadonlyArray<Element>, effectiveFloors: StackFloor[]): PrimaryPipeworkPair[] {
   return primaryPipeworkPlantPairs(elements).flatMap(({ heatSource, cylinder }) => {
     const heatSourcePoint = networkPoint3(heatSource, effectiveFloors);
     const cylinderPoint = networkPoint3(cylinder, effectiveFloors);
@@ -848,10 +872,14 @@ function splitAtFootprint(a: Point3, b: Point3, rings: PlanPoint[][]): PipePiece
  * pipe exists, placeholders included, the user owns that network and the plan is empty (a loose
  * one is fixed with Snap). Without a footprint the location can't be derived, so the plan is empty
  * too. Output order is stable (pairs by id). `effectiveFloors` carry effective storey heights.
+ *
+ * The drafts are drawn pipework: the converter takes each one's length as stated. Its own
+ * `derive_primary_pipework` (vulcan-model-transform `epc_mappings.rs`) gives a default pipe only to a
+ * cylinder with no primary pipe stated or drawn, so the two never measure the same pipe.
  */
 export function planPrimaryPipeworkByPair(
   elements: Element[],
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): Array<{ pair: PrimaryPipeworkPair; drafts: ElementDraft[] }> {
   const rings = dwellingFootprintRings(elements);
   if (rings.length === 0 || primaryPipes(elements).length > 0) return [];
@@ -886,8 +914,24 @@ export function planPrimaryPipeworkByPair(
   return runs;
 }
 
+/**
+ * What a pipe drawn with the pipework tool starts with, as the auto-pipe's pipes do: primary
+ * pipework, inside or outside by where its plan midpoint is against the dwelling footprint. No
+ * location without a footprint: the pipe then asks for it.
+ */
+export function drawnPipeDefaults(
+  coordinates: readonly Point3[],
+  elements: Element[],
+): { pipework_type: 'primary'; location?: 'internal' | 'external' } {
+  const rings = dwellingFootprintRings(elements);
+  const [a, b] = [coordinates[0], coordinates[coordinates.length - 1]];
+  if (rings.length === 0 || !a || !b) return { pipework_type: 'primary' };
+  const middle = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  return { pipework_type: 'primary', location: insideFootprint(middle, rings) ? 'internal' : 'external' };
+}
+
 /** `planPrimaryPipeworkByPair`'s drafts, flat. */
-export function planPrimaryPipework(elements: Element[], effectiveFloors: Floor[]): ElementDraft[] {
+export function planPrimaryPipework(elements: Element[], effectiveFloors: StackFloor[]): ElementDraft[] {
   return planPrimaryPipeworkByPair(elements, effectiveFloors).flatMap((run) => run.drafts);
 }
 
@@ -899,7 +943,7 @@ export function planPrimaryPipework(elements: Element[], effectiveFloors: Floor[
 export function primaryPipeRunGap(
   pipe: Element,
   elements: ReadonlyArray<Element>,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): { message: string; looseEnd: Point3 | null } | null {
   if (pipe.type !== 'WaterPipework' || pipe.isPlaceholder || (pipe.pipework_type ?? 'primary') !== 'primary') return null;
   const pairs = primaryPipeworkPairs(elements, effectiveFloors);

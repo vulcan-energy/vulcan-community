@@ -6,8 +6,12 @@ import fhsSchemaText from '../../../data/schemas/input_fhs.schema.json?raw';
 
 import type { CommunityModelProfile } from './communityModelBuildDocumentHost';
 
+export function communitySchemaText(profile: CommunityModelProfile): string {
+  return profile === 'fhs' ? fhsSchemaText : coreSchemaText;
+}
+
 export async function loadCommunitySchemaText(
   profile: CommunityModelProfile,
 ): Promise<string> {
-  return profile === 'fhs' ? fhsSchemaText : coreSchemaText;
+  return communitySchemaText(profile);
 }

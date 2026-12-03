@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DirectAdvancedFields } from '../DirectAdvancedFields';
 import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
+import { resolveIssueTarget } from '../../lib/issueTarget';
 
 const store = createGeometryStore();
 const Fields = (props: Partial<React.ComponentProps<typeof DirectAdvancedFields>>) => (
@@ -82,5 +83,25 @@ describe('a laid-out "More" (a cylinder\'s coil)', () => {
     cleanup();
     const stated = render(<Fields schema={coilSchema} layout={layout} config={coilConfig} data={{ coil: { flow: 10, rate: 300, position: 0.2 } }} />);
     expect(shown(stated.container, 'position')).toBe(false);
+  });
+});
+
+describe('Select on a cylinder heater\'s field error', () => {
+  afterEach(cleanup);
+
+  it('opens More at the heater\'s thermostat position', () => {
+    const tank = { id: 'tank', name: 'Storage Tank', extra_json: { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', HeatSource: { immersion: { type: 'ImmersionHeater' } } } } } };
+    // What the Build Error row's Select sends: the field its path names.
+    const { elementId, fieldKey } = resolveIssueTarget('/HotWaterSource/hw cylinder/HeatSource/immersion/thermostat_position', { zones: [], elements: [tank] });
+    expect(elementId).toBe('tank');
+    const heaterSchema = { type: 'object', properties: { heater: { type: 'object', properties: { power: { type: 'number' }, thermostat_position: { type: 'number' } } } } };
+    const layout = { type: 'VerticalLayout' as const, elements: ['power', 'thermostat_position'].map((key) => ({
+      type: 'Control' as const, scope: `#/properties/heater/properties/${key}`, label: `Immersion heater · ${key}` })) };
+    const heaterConfig = { elementType: 'System', collapsedEngineFields: new Set(['power', 'thermostat_position']), collapsedStatedRequired: true };
+    const view = render(<Fields schema={heaterSchema} layout={layout} config={heaterConfig} data={{ heater: { power: 3 } }} />);
+    const thermostat = () => view.container.querySelector('[data-field-key="thermostat_position"]');
+    expect(thermostat()?.closest('details')?.open ?? false).toBe(false);
+    view.rerender(<Fields schema={heaterSchema} layout={layout} config={heaterConfig} data={{ heater: { power: 3 } }} focusFieldKey={fieldKey} focusFieldVersion={1} />);
+    expect(thermostat()?.closest('details')?.open).toBe(true);
   });
 });

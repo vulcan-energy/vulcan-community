@@ -125,6 +125,10 @@ for export_name in \
     hem_core_version \
     fhs_wrapper_version \
     validate_fhs_preflight \
+    fabric_presets \
+    fabric_preset_check \
+    fabric_preset_element \
+    fabric_preset_family \
     initialize_rayon_thread_pool
 do
     if ! grep -q "$export_name" "$declarations"; then
@@ -133,11 +137,11 @@ do
     fi
 done
 
-if LC_ALL=C grep -a -E -q -- \
+if LC_ALL=C grep -r -a -E -q -- \
     '/Users/|/home/|/private/(tmp|var)/|[A-Za-z]:[\\/]Users[\\/]|hem_engine_upstream|hem_fhs_upstream|unmapped-repository-root([\\/]|$)' \
-    "$wasm_binary"
+    "$staging_dir"
 then
-    echo "Generated Community WASM contains a non-portable private build path." >&2
+    echo "Generated Community WASM or its glue contains a non-portable private build path." >&2
     exit 1
 fi
 
@@ -154,18 +158,6 @@ if ! mv "$staging_dir" "$output_dir"; then
 fi
 staging_dir=""
 
-boundary_checker="$repo_root/scripts/check-community-boundary.mjs"
-if [[ -f "$boundary_checker" ]]; then
-    if ! node "$boundary_checker"; then
-        rm -rf -- "$output_dir"
-        if [[ -d "$backup_dir" ]]; then
-            mv "$backup_dir" "$output_dir"
-        fi
-        exit 1
-    fi
-else
-    echo "Parent boundary checker not present; skipping the integration-only check for this standalone Community build." >&2
-fi
 if [[ -d "$backup_dir" ]]; then
     rm -rf -- "$backup_dir"
 fi

@@ -107,3 +107,51 @@ it('reads "Heated by": a coil names its heat source as a link to it, and a tank 
   </GeometryStoreProvider>);
   expect(screen.getByRole('alert').textContent).toBe('Choose what heats the cylinder.');
 });
+
+it('offers solar thermal on HEM:EPC only: its collector is a product pick, and its inputs start blank', () => {
+  const tank: System = { id: 'dhw', name: 'Cylinder', type: 'System', subcategory: 'HotWaterSource', parent_element: null,
+    coordinates: [{ x: 0, y: 0, z: 0 }], extra_json: { HotWaterSource: { cyl: { type: 'StorageTank', volume: 150 } } } };
+  const offered = (epc: boolean, onPatch = vi.fn()) => {
+    render(<GeometryStoreProvider store={createGeometryStore()}>
+      <DhwStorageHeatSourcePicker elementsById={{ dhw: tank }} systemElement={tank} epcDefaulted={epc}
+        onPatchExtraJson={(patch) => onPatch(patch(tank.extra_json as Record<string, unknown>))} />
+    </GeometryStoreProvider>);
+    return screen.queryByRole('option', { name: 'Solar thermal' });
+  };
+  expect(offered(false)).toBeNull();
+  cleanup();
+  const onPatch = vi.fn();
+  expect(offered(true, onPatch)).toBeTruthy();
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: (screen.getByRole('option', { name: 'Solar thermal' }) as HTMLOptionElement).value } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+  expect(onPatch.mock.lastCall![0].HotWaterSource.cyl.HeatSource).toEqual({ solar_thermal: { type: 'SolarThermalSystem', EnergySupply: 'mains elec' } });
+  expect(screen.getByText('Solar thermal')).toBeTruthy();
+});
+
+it('gives a HEM:EPC hot-water-only heat pump its supply only, with no profile L, and states the engine inputs otherwise', () => {
+  const tank: System = { id: 'dhw', name: 'Cylinder', type: 'System', subcategory: 'HotWaterSource', parent_element: null,
+    coordinates: [{ x: 0, y: 0, z: 0 }], extra_json: { HotWaterSource: { cyl: { type: 'StorageTank', volume: 150 } } } };
+  const added = (epc: boolean) => {
+    const onPatch = vi.fn();
+    const store = createGeometryStore();
+    const Harness = () => {
+      const [extra, setExtra] = React.useState<Record<string, unknown>>(tank.extra_json as Record<string, unknown>);
+      return <GeometryStoreProvider store={store}>
+        <DhwStorageHeatSourcePicker elementsById={{ dhw: tank }} systemElement={{ ...tank, extra_json: extra }} epcDefaulted={epc}
+          onPatchExtraJson={(patch) => { const next = patch(extra); onPatch(next); setExtra(next); }} />
+      </GeometryStoreProvider>;
+    };
+    render(<Harness />);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '__dhw_hwonly_heat_pump__' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    const profile = screen.queryByRole('button', { name: 'Add profile L' });
+    cleanup();
+    return { heater: onPatch.mock.lastCall![0].HotWaterSource.cyl.HeatSource.hwo_hp, profile };
+  };
+  const epc = added(true);
+  expect(epc.heater).toEqual({ type: 'HeatPump_HWOnly', EnergySupply: 'mains elec' });
+  expect(epc.profile).toBeNull();
+  const fhs = added(false);
+  expect(fhs.heater.test_data.M.cop_dhw).toBe(2.5);
+  expect(fhs.profile).not.toBeNull();
+});

@@ -155,7 +155,8 @@
 // orientation360/setOrientation360, applyOrientationToGeometry.
 
 import { resolveFieldLabelContent } from '../../lib/schemaDescriptionOverrides';
-import { useEffect, useMemo, useRef, type MutableRefObject } from 'react';
+import { useEffect, useMemo, useRef, type MutableRefObject, type ReactNode } from 'react';
+import { useNumericDraftInput } from '../numericDraftInput';
 import { roundToTwoDecimals } from '../../geometry/constants';
 import { calculateDerivedWindowMidHeight } from '../../lib/zoneDerivation';
 import { areaRepeatsSize, lineFaceEnvelope } from '../../lib/profileLineFace';
@@ -163,12 +164,18 @@ import {
   buildSlopedPolygonRectangleDimensionPatch,
   slopedPolygonNeedsRectangleRebuild,
 } from '../../lib/slopedElementDimensions';
-import { DerivedSource, Readout, SourceNote } from '../FieldSource';
+import { DerivedSource, FieldLabelRow, PresetSourceTag, Readout, SourceNote } from '../FieldSource';
+import { fabricPresetForTarget } from '../../lib/fabricPreset';
+import { clearOwnPatch } from '../../lib/modelPresets';
+import { fabricPresetSourceFor, type FabricPresetSource } from '../../lib/fieldDefault';
+import { useFabricPresetRulesVersion } from '../../hooks/useFabricPresetRulesVersion';
+import { rowDerivedDefaults } from '../../lib/systemSchemaFlatten';
+import { encodePointerToken } from '../../lib/schemaRefResolver';
 import { isOverridden } from '../../lib/fieldSource';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
-import { WINDOW_OPENING_TYPES, conservatoryGlazingOpeningType, getHemieBundle, isConservatoryGlazing, windowSections, withConservatoryGlazingOpeningType, withWindowSections } from '../../lib/hemieBundles';
-import { CompactSegmentedControl } from '../WindowDetailControls';
+import { WINDOW_OPENING_TYPES, conservatoryGlazingOpeningType, isConservatoryGlazing, partOfRoof, windowSections, withConservatoryGlazingOpeningType, withWindowSections } from '../../lib/hemieBundles';
+import { CompactSegmentedControl, YesNoControl } from '../WindowDetailControls';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import type { Element } from '../../geometry/types';
 import {
@@ -181,10 +188,11 @@ import {
 import { hydrateWallSharedFields } from './wallShared';
 import { renderWallPitchField } from './wallPitchField';
 import { isOrientationPitchAxis } from '../../lib/slopePitchAxis';
+import { facingHost, baseForHeightOnWall, heightOnWall } from '../../lib/parentOrientation';
+import { useGeometryStore } from '../../stores/geometryStore';
 import { CloseShadingFields } from './CloseShadingFields';
 import { SecurityRiskField, WindowOpeningParts } from './WindowOpeningParts';
-import { isExistingBuilding, windowTargetInputs, type CloseShadingKind, type WindowTargetInput } from '../../lib/windowOpenings';
-import { useGeometryStore } from '../../stores/geometryStore';
+import { openAreaOf, windowTargetInputs, type CloseShadingKind, type WindowTargetInput } from '../../lib/windowOpenings';
 import { useTargetRules } from '../../hooks/useTargetRules';
 import {
   buildWindowOpeningFieldPatch,
@@ -203,6 +211,8 @@ import {
 } from '../../lib/windowOpenings';
 import type {
   ElementFormModule,
+  ElementFormMore,
+  ElementFormRenderCtx,
   ElementFormStateCtx,
 } from './types';
 
@@ -217,12 +227,16 @@ export interface BuildingElementTransparentFormState {
   constructionBands: boolean;
   /** The active schema's window parts are physical openings (a8/a9). */
   windowPartsPhysical: boolean;
+  /** The active schema's window parts are airflow divisions (a7, Core): their list, with each part's mid height, shows in the advanced fields. */
+  windowPartsLegacy: boolean;
   commitOpeningField: (field: WindowOpeningField) => (value: number | '') => void;
   /** Shared with the wall family — see module header comment. */
   widthInput: NumericDraftInputBinding;
   heightInput: NumericDraftInputBinding;
   areaInput: NumericDraftInputBinding;
   baseHeightInput: NumericDraftInputBinding;
+  /** The window's Sill (heightOnWall), committed as base_height above the ground. */
+  sillInput: NumericDraftInputBinding;
   parentElement: string;
   setParentElement: (value: string) => void;
   pitch: number;
@@ -237,7 +251,7 @@ export interface BuildingElementTransparentFormState {
    * receive state/ctx-render, not the full state ctx) can still resolve the
    * current orientation — same precedent as adjacentLikeElement.tsx's
    * getGlobalOrientationOffset threading. */
-  getCurrentOrientation: (element: Element) => number;
+  getCurrentOrientation: (element: Element) => number | undefined;
   setSlopePitchAxis: ElementFormStateCtx['setSlopePitchAxis'];
   /** Captured from ElementFormStateCtx so hydrate() can seed
    * prevDerivedWindowMidHeightRef/prevDerivedWindowMaxOpenAreaRef below —
@@ -249,10 +263,17 @@ export interface BuildingElementTransparentFormState {
   midHeightInput: NumericDraftInputBinding;
   maxWindowOpenAreaInput: NumericDraftInputBinding;
   derivedWindowMidHeight: number;
+  /** What the mid height follows ("the drawing"), for its `from …` tag and "Use" chip. */
+  midHeightSource: string;
   derivedWindowMaxOpenArea: number;
+  /** The values the window's preset gives it (`from <preset>`); none when it follows no preset that holds any. */
+  presetSource: FabricPresetSource | undefined;
   /** Which part of a single opening opens; `null` when the choice does not apply. */
   openingPart: WindowOpeningPart | null;
   chooseOpeningPart: (part: WindowOpeningPart) => void;
+  /** a8/a9: the window states no openings (an empty part list), which the converter writes as closed. */
+  fixed: boolean;
+  chooseOpening: (choice: WindowOpeningPart | 'fixed') => void;
   /** Exposed so hydrate() can seed these on selection change — same
    * "expose the ref on state for module-method access" idiom
    * buildingElementGround.tsx's totalAreaInputSetValueRef uses. */
@@ -277,8 +298,10 @@ function displayedOpeningValues(
 }
 
 function useFormState(ctx: ElementFormStateCtx): BuildingElementTransparentFormState {
-  const { constructionBands } = useTargetRules();
-  const windowPartsPhysical = windowPartsArePhysical(ctx.schemaPort, ctx.schemaMode) === true;
+  const targetRules = useTargetRules();
+  const { constructionBands } = targetRules;
+  const windowPartsKind = windowPartsArePhysical(ctx.schemaPort, ctx.schemaMode);
+  const windowPartsPhysical = windowPartsKind === true;
   const isExistingElementSelection = (): boolean =>
     !!ctx.selection && (ctx.selection.type === 'element' || ctx.selection.type === 'global');
 
@@ -304,6 +327,19 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementTransparentFormS
       buildWindowOpeningFieldPatch(selectedWindow as unknown as WindowOpeningSource, field, value) as Partial<Element>,
     );
   };
+  // The sill is shown and typed above the window's wall foot on every floor; base_height stays above the ground.
+  const floors = useGeometryStore((s) => s.floors);
+  const sillWindow = selectedWindow?.type === 'BuildingElementTransparent' ? selectedWindow : undefined;
+  const sillInput = useNumericDraftInput(
+    sillWindow ? heightOnWall(sillWindow, { elementsById: ctx.elementsById, floors }) ?? '' : '',
+    (sill) => {
+      if (!sillWindow) return;
+      const base = sill === '' ? '' : baseForHeightOnWall(sillWindow, sill, { elementsById: ctx.elementsById, floors });
+      ctx.shared.baseHeightInput.setValue(base);
+      ctx.commitElementNumericField('base_height')(base);
+    },
+    { commitOnChange: true, syncExternal: true, formatOnBlur: 'fixed2' },
+  );
   const freeAreaHeightInput = useDecimalInput('', commitOpeningField('free_area_height'), { commitOnChange: true });
   const midHeightInput = useDecimalInput('', commitOpeningField('mid_height'), { commitOnChange: true });
   const maxWindowOpenAreaInput = useDecimalInput('', commitOpeningField('max_window_open_area'), { commitOnChange: true, formatOnBlur: 'number' });
@@ -346,9 +382,13 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementTransparentFormS
         ? ctx.shared.baseHeightInput.value
         : ctx.derivedBaseHeight;
     const freeH = typeof freeAreaHeightInput.value === 'number' ? freeAreaHeightInput.value : undefined;
-    return calculateDerivedWindowMidHeight(baseM + (selectedWindow ? lineFaceEnvelope(selectedWindow).bottom : 0), h, part, freeH);
+    return calculateDerivedWindowMidHeight(baseM + (selectedWindow ? lineFaceEnvelope(selectedWindow).bottom : 0), h, part, freeH,
+      selectedWindow?.type === 'BuildingElementTransparent' ? selectedWindow.pitch : undefined);
   };
   const derivedWindowMidHeight = midHeightFor(openingPart ?? 'whole');
+  // A roof window's height runs up the slope; its mid height is a height above ground.
+  // Whichever part opens, and on a roof its pitch too, the drawing gives it (UI conventions §1).
+  const midHeightSource = 'the drawing';
 
   /** Choosing the part moves a mid height that follows the drawing; a typed one stays. */
   const chooseOpeningPart = (part: WindowOpeningPart) => {
@@ -372,16 +412,37 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementTransparentFormS
     if (follows) midHeightInput.setValue(next);
   };
 
-  /** Max openable area from geometry: width x free-area height, capped by total window area. */
-  const derivedWindowMaxOpenArea = useMemo(() => {
-    const w = Number(ctx.shared.widthInput.value) || 0;
-    const h = Number(ctx.shared.heightInput.value) || 0;
-    const freeH = Number(freeAreaHeightInput.value) || 0;
-    if (w <= 0 || freeH <= 0) return 0;
-    const raw = w * freeH;
-    const cap = h > 0 ? w * h : raw;
-    return roundToTwoDecimals(Math.min(raw, cap));
-  }, [freeAreaHeightInput.value, ctx.shared.heightInput.value, ctx.shared.widthInput.value]);
+  // An empty part list is a window that does not open: the converter gives it one zero-area opening
+  // the height of the window (`insert_closed_opening`), so it needs no free height or open area.
+  const statedParts = windowSource ? readExtraJsonRecord(windowSource.extra_json).window_part_list : undefined;
+  const fixed = windowPartsPhysical && isExistingElementSelection() && Array.isArray(statedParts) && statedParts.length === 0;
+  const chooseOpening = (choice: WindowOpeningPart | 'fixed') => {
+    if (!windowSource) return;
+    if (choice === 'fixed') {
+      if (!fixed) ctx.commitExistingElementDraft({ extra_json: { ...withWindowOpeningPart(windowSource, 'whole'), window_part_list: [] } } as Partial<Element>);
+      return;
+    }
+    if (!fixed) { chooseOpeningPart(choice); return; }
+    const extra = { ...readExtraJsonRecord(windowSource.extra_json) };
+    delete extra.window_part_list;
+    ctx.commitExistingElementDraft({ extra_json: withWindowOpeningPart({ ...windowSource, extra_json: extra }, choice) } as Partial<Element>);
+  };
+
+  // The values the window's preset gives it: shown as "from <preset>", and its free height as the run takes it.
+  const storedPreset = useGeometryStore((s) => s.fabricPreset);
+  const presetRulesVersion = useFabricPresetRulesVersion();
+  const presetSource = useMemo(() => {
+    void presetRulesVersion;
+    return selectedWindow?.type === 'BuildingElementTransparent' ? fabricPresetSourceFor(selectedWindow, fabricPresetForTarget(storedPreset, targetRules)) : undefined;
+  }, [presetRulesVersion, selectedWindow, storedPreset, targetRules]);
+  const presetFreeHeight = typeof presetSource?.values.free_area_height === 'number' ? presetSource.values.free_area_height : undefined;
+
+  /** Max openable area from geometry (`openAreaOf`): the free height is the window's own, else its preset's. */
+  const derivedWindowMaxOpenArea = useMemo(() => openAreaOf(
+    Number(ctx.shared.widthInput.value) || 0,
+    Number(ctx.shared.heightInput.value) || 0,
+    Number(freeAreaHeightInput.value === '' ? presetFreeHeight ?? 0 : freeAreaHeightInput.value) || 0,
+  ), [freeAreaHeightInput.value, presetFreeHeight, ctx.shared.heightInput.value, ctx.shared.widthInput.value]);
 
   const prevDerivedWindowMidHeightRef = useRef<number | null>(null);
   const prevDerivedWindowMaxOpenAreaRef = useRef<number | null>(null);
@@ -467,14 +528,16 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementTransparentFormS
   ]);
 
   return {
-    windowInputs: windowTargetInputs(constructionBands, useGeometryStore(isExistingBuilding)),
+    windowInputs: windowTargetInputs(constructionBands),
     constructionBands,
     windowPartsPhysical,
+    windowPartsLegacy: windowPartsKind === false,
     commitOpeningField,
     widthInput: ctx.shared.widthInput,
     heightInput: ctx.shared.heightInput,
     areaInput: ctx.shared.areaInput,
     baseHeightInput: ctx.shared.baseHeightInput,
+    sillInput,
     parentElement: ctx.shared.parentElement,
     setParentElement: ctx.shared.setParentElement,
     pitch: ctx.shared.pitch,
@@ -491,9 +554,13 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementTransparentFormS
     midHeightInput,
     maxWindowOpenAreaInput,
     derivedWindowMidHeight,
+    midHeightSource,
     derivedWindowMaxOpenArea,
+    presetSource,
     openingPart,
     chooseOpeningPart,
+    fixed,
+    chooseOpening,
     prevDerivedWindowMidHeightRef,
     prevDerivedWindowMaxOpenAreaRef,
   };
@@ -504,54 +571,12 @@ const OPENING_PART_OPTIONS: Array<{ value: WindowOpeningPart; label: string }> =
   { value: 'top', label: 'Top' },
   { value: 'bottom', label: 'Bottom' },
 ];
-const MID_HEIGHT_SOURCE: Record<WindowOpeningPart, string> = {
-  whole: 'base + height ÷ 2',
-  top: 'top − free height ÷ 2',
-  bottom: 'base + free height ÷ 2',
-};
+const OPENING_CHOICES: Array<{ value: WindowOpeningPart | 'fixed'; label: string }> = [...OPENING_PART_OPTIONS, { value: 'fixed', label: 'Fixed' }];
 
 const SECTION_BUTTONS_STYLE = { display: 'flex', gap: 8, flexWrap: 'wrap' } as const;
 
-export const buildingElementTransparentFormModule: ElementFormModule<BuildingElementTransparentFormState> = {
-  type: 'BuildingElementTransparent',
-  useFormState,
-
-  hydrate(state, element) {
-    if (element.type !== 'BuildingElementTransparent') return;
-    // Shared Opaque/Transparent prefix, factored once — see wallShared.tsx's
-    // hydrateWallSharedFields header for the full "risky seam" writeup.
-    hydrateWallSharedFields(state, element, state.getCurrentOrientation);
-
-    // Window-specific fields.
-    const opening = displayedOpeningValues(element, state.windowPartsPhysical);
-
-    state.freeAreaFractionInput.setValue(element.frame_area_fraction ?? '');
-    state.freeAreaHeightInput.setValue(opening.free_area_height);
-    state.midHeightInput.setValue(opening.mid_height);
-    state.maxWindowOpenAreaInput.setValue(opening.max_window_open_area);
-
-    // On a8/a9 the baseline must match the rounded inputs, or rounding reads as a geometry edit.
-    const transparentDerived = state.getTransparentOpeningDerivedValues(state.windowPartsPhysical
-      ? {
-          ...element,
-          width: typeof element.width === 'number' ? roundToTwoDecimals(element.width) : element.width,
-          height: typeof element.height === 'number' ? roundToTwoDecimals(element.height) : element.height,
-          base_height: typeof element.base_height === 'number' ? roundToTwoDecimals(element.base_height) : element.base_height,
-          free_area_height: opening.free_area_height === '' ? undefined : opening.free_area_height,
-        } as typeof element
-      : element);
-    state.prevDerivedWindowMidHeightRef.current = transparentDerived.midHeight;
-    state.prevDerivedWindowMaxOpenAreaRef.current = transparentDerived.maxWindowOpenArea;
-  },
-
-  reset(state) {
-    state.freeAreaFractionInput.setValue('');
-    state.freeAreaHeightInput.setValue('');
-    state.midHeightInput.setValue('');
-    state.maxWindowOpenAreaInput.setValue('');
-  },
-
-  renderPanel(state, ctx) {
+/** The window's form: its main fields, and the derived values under More. */
+function windowView(state: BuildingElementTransparentFormState, ctx: ElementFormRenderCtx): { main: ReactNode; more: ElementFormMore | null } {
     const {
       elementType,
       selection,
@@ -572,7 +597,15 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
       openingFields,
       renderOpeningPartFields,
       openingPartKeys,
+      derivedDefaults,
     } = ctx;
+    // The preset's free height and frame area fraction, which a blank field follows.
+    const presetFree = typeof state.presetSource?.values.free_area_height === 'number' ? state.presetSource.values.free_area_height : undefined;
+    const presetFrame = typeof state.presetSource?.values.frame_area_fraction === 'number' ? state.presetSource.values.frame_area_fraction : undefined;
+    // A blank frame area fraction, as the converter fills it (`WINDOW_FRAME_AREA_FRACTION`).
+    const frameAreaFractionDefault = selectedElement?.name
+      ? rowDerivedDefaults(derivedDefaults, `/Window Elements/${encodePointerToken(selectedElement.name)}`)?.frame_area_fraction as number | undefined
+      : undefined;
 
     // ElementCreator's getCurrentElementData has one OTHER call site (the
     // advanced fields editor's currentData prop) besides this module's
@@ -631,20 +664,25 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
       ? selectedElement as unknown as WindowOpeningSource
       : null;
     const openingsInTable = state.windowPartsPhysical && !!windowSource && windowOpeningsUseTable(windowSource);
+    const hidden = ctx.hidden;
+    // The single opening's inputs, where the target reads them and no part table holds them.
+    const opensHere = !openingsInTable && !hidden('free_area_height');
     const openings = state.windowPartsPhysical && windowSource ? classifyWindowOpenings(windowSource) : null;
     const openingNote = !openingsInTable && openings?.kind === 'repair'
       ? `${windowOpeningRepairMessages(openings).join('. ')}${openings.reason === 'conflicting_heights' ? ' Entering a mid height replaces the parts with one opening.' : ''}`
       : null;
 
     // A window in a wall: width, height and sill in one row. A hosted window's pitch and
-    // orientation are its wall's ("On Wall (S) · faces S"), so only a free one shows them.
+    // orientation are its wall's ("On Wall (S) · faces S"), so only a free one, or one in a
+    // Non-Exposed wall (the converter keeps its own), shows them.
     const lineWindow = selectedElement?.type === 'BuildingElementTransparent' && selectedElement.coordinates?.length === 2;
-    const hosted = !!state.parentElement;
+    const hosted = !!selectedElement && !!facingHost(selectedElement, ctx.elementsById);
     // HEM:EPC takes a conservatory roof's glazing with no close shading or security risk.
-    const conservatoryRoofGlazing = getHemieBundle(selectedElement)?.role.startsWith('roof-glazing') === true;
+    // (Its own, saved before roofs were roof parts, or its roof part's: only a conservatory's roof is glazed.)
+    const conservatoryRoofGlazing = selectedElement?.type === 'BuildingElementTransparent' && !!partOfRoof(selectedElement);
     const baseHeightInput = (
       <StandardInput
-        {...decimalInputProps(state.baseHeightInput)}
+        {...decimalInputProps(state.sillInput)}
         unit={fieldUnit('base_height')}
         step="0.01"
         min="0"
@@ -654,9 +692,93 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
         aria-label={lineWindow ? 'Sill' : undefined}
       />
     );
-    return (
+    // A window with no wall faces its own way: its pitch and orientation come first, under On.
+    const ownFacing = hosted ? null : (
+      <>
+      {renderWallPitchField(
+        {
+          pitch: state.pitch,
+          setPitch: state.setPitch,
+          pitchDraftInput: state.pitchDraftInput,
+          parentElement: state.parentElement,
+        },
+        ctx,
+        {
+          disabledWhenParented: false,
+          // DECISION 6 (see module header): preserved singular, byte-for-
+          // byte — the plural form's extra camelCase alias is a no-op for
+          // 'pitch' (no underscore to convert), so there is nothing this
+          // demonstrably drops.
+          refRegistrar: registerBaseFieldRef,
+        },
+      )}
+      {showSlopePitchAxis ? (
+        <>
+          {renderFieldLabel('Pitch axis:')}
+          <div className="element-input">
+            <CompactSegmentedControl
+              value={orientationPitchAxis ? 'orientation' : 'bottom-edge'}
+              options={[
+                { value: 'bottom-edge', label: 'Bottom edge' },
+                { value: 'orientation', label: 'Orientation' },
+              ]}
+              onChange={(axis) => state.setSlopePitchAxis(selectedElement.id, axis)}
+              ariaLabel="Pitch axis"
+            />
+          </div>
+        </>
+      ) : null}
+      {renderFieldLabel('Orientation (degrees):', elementType, 'orientation360')}
+      <div className="element-input" ref={registerBaseFieldRef('orientation360')}>
+        <StandardInput
+          type="text"
+          inputMode="numeric"
+          value={Number.isFinite(state.orientation360) ? state.orientation360 : (state.getCurrentOrientation(currentElementForOrientationFallback() as Element) ?? '')}
+          unit={fieldUnit('orientation360')}
+          onChange={(e) => state.setOrientation360(Math.round(parseFloat(e.target.value) || 0))}
+          onBlur={(e) => {
+            if (e.currentTarget.value.trim() === '') return;
+            const parsed = Math.round(parseFloat(e.currentTarget.value) || 0);
+            state.setOrientation360(parsed);
+            state.applyOrientationToGeometry(parsed);
+          }}
+          step="1"
+          min="0"
+          max="360"
+          variant="ghost"
+          size="md"
+        />
+      </div>
+      </>
+    );
+    // The frame area fraction: its preset's, or the default while blank, tagged in its label row.
+    const frameTag = presetFrame !== undefined ? (
+      <PresetSourceTag preset={state.presetSource!} value={presetFrame} own={state.freeAreaFractionInput.value} fieldLabel="Frame area fraction"
+        onUse={() => { state.freeAreaFractionInput.setValue(''); commitExistingElementDraft({ frame_area_fraction: undefined } as Partial<Element>); }} />
+    ) : frameAreaFractionDefault !== undefined && state.freeAreaFractionInput.value === '' ? <SourceNote>default</SourceNote> : undefined;
+    // With a source (a preset or the default) the run has a value, so it goes under More (UI conventions §3).
+    const frameHasSource = presetFrame !== undefined || frameAreaFractionDefault !== undefined;
+    const frameField = (
+      <>
+        {renderFieldLabel('Frame area fraction', elementType, 'frame_area_fraction', frameTag)}
+        <div className="element-input" ref={registerBaseFieldRef('frame_area_fraction')}>
+          <StandardInput
+            {...decimalInputProps(state.freeAreaFractionInput)}
+            placeholder={presetFrame !== undefined ? String(presetFrame) : frameAreaFractionDefault === undefined ? undefined : String(frameAreaFractionDefault)}
+            unit={fieldUnit('frame_area_fraction')}
+            step="0.01"
+            min="0"
+            max="1"
+            variant="ghost"
+            size="md"
+          />
+        </div>
+      </>
+    );
+    const main = (
       <>
         {ctx.windowHost}
+        {ownFacing}
         {selectedShape !== 'polygon' && (
           renderLinearDimensionsFields(registerBaseFieldRef, {
             widthStep: '0.01',
@@ -692,19 +814,30 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
         </>}
         {/* Thermal values follow the size: the inputs every window states, before how it opens. */}
         {ctx.thermalValues}
-        {!openingsInTable && !state.constructionBands && <>
-        {state.openingPart ? <>
+        {opensHere && <>
+        {state.openingPart || state.fixed ? <>
           <div className="element-label" style={{ fontWeight: 500, marginBottom: '0.25rem' }}>Part that opens</div>
           <div className="element-input" ref={registerBaseFieldRef('openingPart')}>
-            <CompactSegmentedControl
-              value={state.openingPart}
-              options={OPENING_PART_OPTIONS}
-              onChange={state.chooseOpeningPart}
+            <CompactSegmentedControl<WindowOpeningPart | 'fixed'>
+              value={state.fixed ? 'fixed' : state.openingPart!}
+              options={state.windowPartsPhysical ? OPENING_CHOICES : OPENING_PART_OPTIONS}
+              onChange={state.chooseOpening}
               ariaLabel="Part that opens"
             />
           </div>
         </> : null}
-        {renderFieldLabel('Free area height (m)', elementType)}
+        {!state.fixed && <>
+        {renderFieldLabel('Free area height (m)', elementType, undefined, presetFree === undefined ? undefined : (
+          <PresetSourceTag preset={state.presetSource!} value={presetFree} own={state.freeAreaHeightInput.value} unit="m" fieldLabel="Free area height"
+            onUse={() => {
+              // The open area worked out from its own free height goes with it (`clearOwnPatch`).
+              if (!selectedElement) return;
+              const patch = clearOwnPatch(selectedElement, 'window', ['free_area_height']);
+              state.freeAreaHeightInput.setValue('');
+              if ('max_window_open_area' in patch) state.maxWindowOpenAreaInput.setValue('');
+              commitExistingElementDraft(patch);
+            }} />
+        ))}
         <div
           className="element-input"
           style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
@@ -712,6 +845,7 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
         >
           <StandardInput
             {...decimalInputProps(state.freeAreaHeightInput)}
+            placeholder={presetFree === undefined ? undefined : String(presetFree)}
             unit={fieldUnit('free_area_height')}
             step="0.01"
             min="0"
@@ -721,98 +855,31 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
           />
           <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('freeAreaHeight', state.freeAreaHeightInput.value)} issue={getFieldValidationIssue('freeAreaHeight', state.freeAreaHeightInput.value) || undefined} />
         </div>
-        {renderFieldLabel(
-          'Mid height (m)',
-          elementType,
-          undefined,
-          <DerivedSource
-            derived={state.derivedWindowMidHeight > 0 ? state.derivedWindowMidHeight : null}
-            current={state.midHeightInput.value}
-            info={<SourceNote>{MID_HEIGHT_SOURCE[state.openingPart ?? 'whole']}</SourceNote>}
-            useLabel={`Use ${MID_HEIGHT_SOURCE[state.openingPart ?? 'whole']}`}
-            unit="m"
-            fieldLabel="Mid height"
-            onUse={(value) => {
-              state.midHeightInput.setValue(value);
-              state.commitOpeningField('mid_height')(value);
-            }}
-          />,
-        )}
-        <div
-          className="element-input"
-          style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
-          ref={registerBaseFieldRef('midHeight')}
-        >
-          <StandardInput
-            {...decimalInputProps(state.midHeightInput)}
-            unit={fieldUnit('mid_height')}
-            step="0.01"
-            min="0"
-            variant="ghost"
-            size="md"
-            className={state.derivedWindowMidHeight > 0 && !isOverridden(state.derivedWindowMidHeight, state.midHeightInput.value) ? 'flex-1 field-value--source' : 'flex-1'}
-            placeholder={state.derivedWindowMidHeight > 0 ? String(state.derivedWindowMidHeight) : undefined}
-          />
-          <FieldValidationIndicator
-            hasIssue={!!getFieldValidationIssue('midHeight', state.midHeightInput.value)}
-            issue={getFieldValidationIssue('midHeight', state.midHeightInput.value) || undefined}
-          />
-        </div>
-        {renderFieldLabel(
-          'Open area (m²)',
-          elementType,
-          undefined,
-          state.freeAreaHeightInput.value !== '' ? (
-            <DerivedSource
-              derived={state.derivedWindowMaxOpenArea}
-              current={state.maxWindowOpenAreaInput.value}
-              info={<SourceNote>width × free area height</SourceNote>}
-              useLabel="Use width × free height"
-              unit="m²"
-              fieldLabel="Open area"
-              onUse={(value) => {
-                state.maxWindowOpenAreaInput.setValue(value);
-                state.commitOpeningField('max_window_open_area')(value);
-              }}
-            />
-          ) : undefined,
-        )}
-        <div
-          className="element-input"
-          style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
-          ref={registerBaseFieldRef('maxWindowOpenArea')}
-        >
-          <StandardInput
-            {...decimalInputProps(state.maxWindowOpenAreaInput)}
-            unit={fieldUnit('max_window_open_area')}
-            step="0.01"
-            min="0"
-            variant="ghost"
-            size="md"
-            className={state.freeAreaHeightInput.value !== '' && !isOverridden(state.derivedWindowMaxOpenArea, state.maxWindowOpenAreaInput.value) ? 'flex-1 field-value--source' : 'flex-1'}
-          />
-          <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('maxWindowOpenArea', state.maxWindowOpenAreaInput.value)} issue={getFieldValidationIssue('maxWindowOpenArea', state.maxWindowOpenAreaInput.value) || undefined} />
-        </div>
+        </>}
         </>}
         {openingNote ? <div className="field-source-note">{openingNote}</div> : null}
-        {windowSource && state.windowPartsPhysical && !state.constructionBands && (
+        {windowSource && state.windowPartsPhysical && !hidden('window_part_list') && (
           <WindowOpeningParts source={windowSource} commit={(patch) => commitExistingElementDraft(patch as Partial<Element>)}
             renderPartFields={renderOpeningPartFields} openingKeys={openingPartKeys} />
         )}
         {selectedElement?.type === 'BuildingElementTransparent' && (state.windowInputs.includes('opening_type') || isConservatoryGlazing(selectedElement, ctx.elementsById)) ? (
           <>
-            <div className="element-label" style={{ fontWeight: 500, marginBottom: '0.25rem' }}>Opening type</div>
-            {isConservatoryGlazing(selectedElement, ctx.elementsById) ? (
+            {isConservatoryGlazing(selectedElement, ctx.elementsById) ? (() => {
+              // The converter takes blank as closed, so an older file's stated "closed" shows as the blank choice.
+              const stated = conservatoryGlazingOpeningType(selectedElement);
+              const shown = stated === 'closed' ? '' : stated ?? '';
+              return <>
+              <div className="element-label" style={{ fontWeight: 500, marginBottom: '0.25rem' }}>
+                <FieldLabelRow label="Opening type" labelExtra={shown ? undefined : <SourceNote>default</SourceNote>} />
+              </div>
               <div className="element-input" ref={registerBaseFieldRef('window_sections')}>
                 <StandardDropdown
-                  value={conservatoryGlazingOpeningType(selectedElement) ?? ''}
+                  value={shown}
                   onChange={(value) => commitExistingElementDraft({
                     extra_json: withConservatoryGlazingOpeningType(selectedElement, value || null),
                   })}
                   options={[
-                    { value: '', label: 'Closed (default)' },
-                    // The converter takes blank as closed; an older file's stated "closed" still shows.
-                    ...(conservatoryGlazingOpeningType(selectedElement) === 'closed' ? [{ value: 'closed', label: 'Closed' }] : []),
+                    { value: '', label: 'Closed' },
                     { value: 'half opening top', label: 'Half opening (top)' },
                     { value: 'top third opening', label: 'Third opening (top)' },
                   ]}
@@ -821,7 +888,8 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
                   size="md"
                 />
               </div>
-            ) : (() => {
+              </>;
+            })() : (() => {
               // One section by default; a window of several panes (a fixed pane beside a casement) states each, left to right.
               const stated = windowSections(selectedElement);
               const sections = stated.length ? stated : [{ windowType: '' }];
@@ -831,6 +899,8 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
               const patchSection = (index: number, change: Partial<(typeof sections)[number]>) =>
                 save(sections.map((section, i) => (i === index ? { ...section, ...change } : section)));
               return (
+                <>
+                <div className="element-label" style={{ fontWeight: 500, marginBottom: '0.25rem' }}>Opening type</div>
                 <div className="element-input" ref={registerBaseFieldRef('window_sections')} style={{ display: 'grid', gap: 6 }}>
                   {sections.map((section, index) => (
                     // react-doctor-disable-next-line react-doctor/no-array-index-as-key -- sections are positional (left to right) and carry no id.
@@ -840,7 +910,7 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
                         value={section.windowType}
                         onChange={(value) => patchSection(index, { windowType: value })}
                         options={[
-                          { value: '', label: 'Choose...' },
+                          { value: '', label: 'Choose' },
                           ...WINDOW_OPENING_TYPES.map((type) => ({ value: type, label: type.charAt(0).toUpperCase() + type.slice(1) })),
                         ]}
                         aria-label={sections.length > 1 ? `Section ${index + 1} opening type` : 'Opening type'}
@@ -867,10 +937,11 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
                       {section.windowType && section.windowType !== 'closed' && (
                         <StandardDropdown
                           label="Opening angle"
+                          labelExtra={section.openingAngle ? undefined : <SourceNote>default</SourceNote>}
                           value={section.openingAngle ?? ''}
                           onChange={(value) => patchSection(index, { openingAngle: value || undefined })}
                           options={[
-                            { value: '', label: 'Standard (default)' },
+                            { value: '', label: 'Standard' },
                             { value: 'full', label: 'Full' },
                             { value: 'restricted', label: 'Restricted' },
                           ]}
@@ -891,26 +962,22 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
                   </button>
                   </div>
                 </div>
+                </>
               );
             })()}
             {!isConservatoryGlazing(selectedElement, ctx.elementsById) && (
               <>
                 <div className="element-label">Trickle vent</div>
                 <div className="element-input">
-                  <label className="checkbox-container">
-                    <input
-                      type="checkbox"
-                      className="styled-checkbox"
-                      checked={selectedElement.extra_json?.has_trickle_vent === true}
-                      onChange={(e) => {
-                        const rest = { ...selectedElement.extra_json };
-                        delete rest.has_trickle_vent;
-                        commitExistingElementDraft({ extra_json: e.target.checked ? { ...rest, has_trickle_vent: true } : rest });
-                      }}
-                      aria-label="Trickle vent"
-                    />
-                    <span className="checkbox-custom"></span>
-                  </label>
+                  <YesNoControl
+                    ariaLabel="Trickle vent"
+                    value={selectedElement.extra_json?.has_trickle_vent === true}
+                    onChange={(fitted) => {
+                      const rest = { ...selectedElement.extra_json };
+                      delete rest.has_trickle_vent;
+                      commitExistingElementDraft({ extra_json: fitted ? { ...rest, has_trickle_vent: true } : rest });
+                    }}
+                  />
                 </div>
               </>
             )}
@@ -923,76 +990,7 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
             commit={(securityRisk) => commitExistingElementDraft({ extra_json: { ...readExtraJsonRecord(selectedElement.extra_json), security_risk: securityRisk } })}
           />
         )}
-        {openingFields}
-        {renderFieldLabel('Frame area fraction', elementType, 'frame_area_fraction')}
-        <div className="element-input" ref={registerBaseFieldRef('frame_area_fraction')}>
-          <StandardInput
-            {...decimalInputProps(state.freeAreaFractionInput)}
-            unit={fieldUnit('frame_area_fraction')}
-            step="0.01"
-            min="0"
-            max="1"
-            variant="ghost"
-            size="md"
-          />
-        </div>
-        {!hosted && renderWallPitchField(
-          {
-            pitch: state.pitch,
-            setPitch: state.setPitch,
-            pitchDraftInput: state.pitchDraftInput,
-            parentElement: state.parentElement,
-          },
-          ctx,
-          {
-            disabledWhenParented: false,
-            // DECISION 6 (see module header): preserved singular, byte-for-
-            // byte — the plural form's extra camelCase alias is a no-op for
-            // 'pitch' (no underscore to convert), so there is nothing this
-            // demonstrably drops.
-            refRegistrar: registerBaseFieldRef,
-          },
-        )}
-        {showSlopePitchAxis ? (
-          <>
-            {renderFieldLabel('Pitch axis:')}
-            <div className="element-input">
-              <CompactSegmentedControl
-                value={orientationPitchAxis ? 'orientation' : 'bottom-edge'}
-                options={[
-                  { value: 'bottom-edge', label: 'Bottom edge' },
-                  { value: 'orientation', label: 'Orientation' },
-                ]}
-                onChange={(axis) => state.setSlopePitchAxis(selectedElement.id, axis)}
-                ariaLabel="Pitch axis"
-              />
-            </div>
-          </>
-        ) : null}
-        {!hosted && renderFieldLabel('Orientation (degrees):', elementType, 'orientation360')}
-        {!hosted && (
-        <div className="element-input" ref={registerBaseFieldRef('orientation360')}>
-          {(
-            <StandardInput
-              type="text"
-              inputMode="numeric"
-              value={Number.isFinite(state.orientation360) ? state.orientation360 : state.getCurrentOrientation(currentElementForOrientationFallback() as Element)}
-              unit={fieldUnit('orientation360')}
-              onChange={(e) => state.setOrientation360(Math.round(parseFloat(e.target.value) || 0))}
-              onBlur={(e) => {
-                const parsed = Math.round(parseFloat(e.currentTarget.value) || 0);
-                state.setOrientation360(parsed);
-                state.applyOrientationToGeometry(parsed);
-              }}
-              step="1"
-              min="0"
-              max="360"
-              variant="ghost"
-              size="md"
-            />
-          )}
-        </div>
-        )}
+        {frameHasSource ? null : frameField}
         {!(lineWindow && selectedShape !== 'polygon') && <>
           {renderFieldLabel(`${resolveFieldLabelContent('base_height')} (m):`, elementType, 'base_height')}
           <div className="element-input" ref={registerBaseFieldRef('base_height')}>
@@ -1002,7 +1000,168 @@ export const buildingElementTransparentFormModule: ElementFormModule<BuildingEle
         {selectedElement?.name && !conservatoryRoofGlazing && state.windowInputs.some((input) => input !== 'opening_type') && (
           <CloseShadingFields windowName={selectedElement.name} kinds={state.windowInputs.filter((input): input is CloseShadingKind => input !== 'opening_type')} elementsById={ctx.elementsById} updateElement={ctx.updateElement} />
         )}
+        {/* Overheating last: the window's own inputs above it are not overheating inputs. */}
+        {openingFields}
       </>
     );
+    // Derived values go under More (UI conventions §3): the mid height (not on an a7 window that states its
+    // own part list, which gives each part's and replaces it), the open area, and a frame area fraction with a source.
+    const statesLegacyParts = state.windowPartsLegacy && Array.isArray(readExtraJsonRecord(selectedElement?.extra_json).window_part_list)
+      && (readExtraJsonRecord(selectedElement?.extra_json).window_part_list as unknown[]).length > 0;
+    const hasIssue = (keys: readonly string[], value: unknown) => keys.some((key) => !!ctx.getFieldValidationState(key, value));
+    const showMid = opensHere && !state.fixed && !hidden('mid_height')
+      // A mid height with a message stays, so the message has its field.
+      && !(statesLegacyParts && !hasIssue(['midHeight', 'mid_height'], state.midHeightInput.value));
+    const showOpen = opensHere && !state.fixed && !hidden('max_window_open_area');
+    const labels = [...(showMid ? ['mid height'] : []), ...(showOpen ? ['open area'] : []), ...(frameHasSource ? ['frame area fraction'] : [])];
+    const more: ElementFormMore | null = labels.length ? {
+      fields: (
+        <>
+          {showMid && <>
+          {renderFieldLabel(
+            'Mid height (m)',
+            elementType,
+            undefined,
+            <DerivedSource
+              derived={state.derivedWindowMidHeight > 0 ? state.derivedWindowMidHeight : null}
+              current={state.midHeightInput.value}
+              info={<SourceNote>from {state.midHeightSource}</SourceNote>}
+              useLabel={`Use ${state.midHeightSource}`}
+              unit="m"
+              fieldLabel="Mid height"
+              onUse={(value) => {
+                state.midHeightInput.setValue(value);
+                state.commitOpeningField('mid_height')(value);
+              }}
+            />,
+          )}
+          <div
+            className="element-input"
+            style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+            ref={registerBaseFieldRef('midHeight')}
+          >
+            <StandardInput
+              {...decimalInputProps(state.midHeightInput)}
+              unit={fieldUnit('mid_height')}
+              step="0.01"
+              min="0"
+              variant="ghost"
+              size="md"
+              className={state.derivedWindowMidHeight > 0 && !isOverridden(state.derivedWindowMidHeight, state.midHeightInput.value) ? 'flex-1 field-value--source' : 'flex-1'}
+              placeholder={state.derivedWindowMidHeight > 0 ? String(state.derivedWindowMidHeight) : undefined}
+            />
+            <FieldValidationIndicator
+              hasIssue={!!getFieldValidationIssue('midHeight', state.midHeightInput.value)}
+              issue={getFieldValidationIssue('midHeight', state.midHeightInput.value) || undefined}
+            />
+          </div>
+          </>}
+          {showOpen && <>
+          {renderFieldLabel(
+            'Open area (m²)',
+            elementType,
+            undefined,
+            state.freeAreaHeightInput.value !== '' || presetFree !== undefined ? (
+              <DerivedSource
+                derived={state.derivedWindowMaxOpenArea}
+                current={state.maxWindowOpenAreaInput.value}
+                info={<SourceNote>from width × free height</SourceNote>}
+                useLabel="Use width × free height"
+                unit="m²"
+                fieldLabel="Open area"
+                onUse={(value) => {
+                  // Following the preset's free height, the run works the open area out: none is stored.
+                  if (state.freeAreaHeightInput.value === '' && presetFree !== undefined) {
+                    state.maxWindowOpenAreaInput.setValue('');
+                    commitExistingElementDraft({ max_window_open_area: undefined } as Partial<Element>);
+                    return;
+                  }
+                  state.maxWindowOpenAreaInput.setValue(value);
+                  state.commitOpeningField('max_window_open_area')(value);
+                }}
+              />
+            ) : undefined,
+          )}
+          <div
+            className="element-input"
+            style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+            ref={registerBaseFieldRef('maxWindowOpenArea')}
+          >
+            <StandardInput
+              {...decimalInputProps(state.maxWindowOpenAreaInput)}
+              unit={fieldUnit('max_window_open_area')}
+              step="0.01"
+              min="0"
+              variant="ghost"
+              size="md"
+              className={(state.freeAreaHeightInput.value !== '' || presetFree !== undefined) && !isOverridden(state.derivedWindowMaxOpenArea, state.maxWindowOpenAreaInput.value) ? 'flex-1 field-value--source' : 'flex-1'}
+              placeholder={state.freeAreaHeightInput.value === '' && presetFree !== undefined ? String(state.derivedWindowMaxOpenArea) : undefined}
+            />
+            <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('maxWindowOpenArea', state.maxWindowOpenAreaInput.value)} issue={getFieldValidationIssue('maxWindowOpenArea', state.maxWindowOpenAreaInput.value) || undefined} />
+          </div>
+          </>}
+          {frameHasSource ? frameField : null}
+        </>
+      ),
+      labels,
+      keys: ['midHeight', 'mid_height', 'maxWindowOpenArea', 'max_window_open_area', 'frame_area_fraction'],
+      // Open while the window states one of them: a stated value is never folded away.
+      stated: (showMid && state.midHeightInput.value !== '') || (showOpen && state.maxWindowOpenAreaInput.value !== '')
+        || (frameHasSource && state.freeAreaFractionInput.value !== ''),
+      // A field with a message opens it too: the message shows at its field.
+      reveal: [
+        ...(showMid && hasIssue(['midHeight', 'mid_height'], state.midHeightInput.value) ? ['mid_height'] : []),
+        ...(showOpen && hasIssue(['maxWindowOpenArea', 'max_window_open_area'], state.maxWindowOpenAreaInput.value) ? ['max_window_open_area'] : []),
+        ...(frameHasSource && hasIssue(['frame_area_fraction'], state.freeAreaFractionInput.value) ? ['frame_area_fraction'] : []),
+      ].join(' ') || undefined,
+    } : null;
+    return { main, more };
+}
+
+export const buildingElementTransparentFormModule: ElementFormModule<BuildingElementTransparentFormState> = {
+  type: 'BuildingElementTransparent',
+  useFormState,
+
+  hydrate(state, element) {
+    if (element.type !== 'BuildingElementTransparent') return;
+    // Shared Opaque/Transparent prefix, factored once — see wallShared.tsx's
+    // hydrateWallSharedFields header for the full "risky seam" writeup.
+    hydrateWallSharedFields(state, element, state.getCurrentOrientation);
+
+    // Window-specific fields.
+    const opening = displayedOpeningValues(element, state.windowPartsPhysical);
+
+    state.freeAreaFractionInput.setValue(element.frame_area_fraction ?? '');
+    state.freeAreaHeightInput.setValue(opening.free_area_height);
+    state.midHeightInput.setValue(opening.mid_height);
+    state.maxWindowOpenAreaInput.setValue(opening.max_window_open_area);
+
+    // On a8/a9 the baseline must match the rounded inputs, or rounding reads as a geometry edit.
+    const transparentDerived = state.getTransparentOpeningDerivedValues(state.windowPartsPhysical
+      ? {
+          ...element,
+          width: typeof element.width === 'number' ? roundToTwoDecimals(element.width) : element.width,
+          height: typeof element.height === 'number' ? roundToTwoDecimals(element.height) : element.height,
+          base_height: typeof element.base_height === 'number' ? roundToTwoDecimals(element.base_height) : element.base_height,
+          free_area_height: opening.free_area_height === '' ? undefined : opening.free_area_height,
+        } as typeof element
+      : element);
+    state.prevDerivedWindowMidHeightRef.current = transparentDerived.midHeight;
+    state.prevDerivedWindowMaxOpenAreaRef.current = transparentDerived.maxWindowOpenArea;
+  },
+
+  reset(state) {
+    state.freeAreaFractionInput.setValue('');
+    state.freeAreaHeightInput.setValue('');
+    state.midHeightInput.setValue('');
+    state.maxWindowOpenAreaInput.setValue('');
+  },
+
+  renderPanel(state, ctx) {
+    return windowView(state, ctx).main;
+  },
+
+  renderMore(state, ctx) {
+    return windowView(state, ctx).more;
   },
 };

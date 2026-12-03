@@ -73,14 +73,23 @@ export type RepeatingBridgeDefinition =
   | { mode: 'framing_fraction'; framingFraction: number }
   | { mode: 'spacing_width'; spacing_m: number; width_m: number };
 
-export interface RepeatingBridgeRow {
+/**
+ * The thermal properties of a layer's (or a bridge's) material as applied, stored with it in
+ * the build-up so the model carries them: the converter computes U, R and heat capacity from
+ * them without the workspace library (`vulcan-model-transform` `assembly_u_value.rs`).
+ */
+export type LayerMaterialProperties = Partial<
+  Pick<MaterialRow, 'lambda_W_mK' | 'density_kg_m3' | 'specific_heat_J_kg_K' | 'volumetric_heat_capacity_MJ_m3K'>
+>;
+
+export interface RepeatingBridgeRow extends LayerMaterialProperties {
   /** Stable id for React keys / editing (not persisted in HEM). */
   id: string;
   bridgeMaterialId: string;
   definition: RepeatingBridgeDefinition;
 }
 
-export interface AssemblyLayerSolid {
+export interface AssemblyLayerSolid extends LayerMaterialProperties {
   kind: 'solid';
   materialId: string;
   thickness_m: number;
@@ -141,20 +150,22 @@ export interface AssemblyExample {
   externalDetailProfile?: ExternalDetailProfileLink;
 }
 
-/** Audit snapshot of BS EN ISO 6946 Annex F inputs and computed ΔU (under `vulcan_assembly_v1` only). */
+/** BS EN ISO 6946 Annex F inputs a build-up states (under `vulcan_assembly_v1` only). */
 export interface Iso6946AnnexFEnvelopeV1 {
-  airVoidLevel: 0 | 1 | 2;
-  airVoidLayerIndex: number;
+  /** The main cavity's air-void level and its layer; absent with no cavity. */
+  airVoidLevel?: 0 | 1 | 2;
+  airVoidLayerIndex?: number;
   fastenerNf_per_m2: number;
   fastenerChi_W_per_m2K: number;
   invertedRoof: boolean;
   p_mm_per_day: number;
   f_times_x: number;
-  deltaU_g_W_m2K: number;
-  deltaU_f_W_m2K: number;
-  deltaU_r_W_m2K: number;
-  uBeforeAnnexF_W_m2K: number;
-  uAfterAnnexF_beforeRounding_W_m2K: number;
+  /** Legacy audit values (files from before the U-value was derived in Rust). */
+  deltaU_g_W_m2K?: number;
+  deltaU_f_W_m2K?: number;
+  deltaU_r_W_m2K?: number;
+  uBeforeAnnexF_W_m2K?: number;
+  uAfterAnnexF_beforeRounding_W_m2K?: number;
 }
 
 /** Persisted under extra_json.vulcan_assembly_v1 (audit / round-trip). */
@@ -179,19 +190,22 @@ export interface VulcanAssemblyV1Envelope {
     externalDetailProfile?: ExternalDetailProfileLink;
   };
   appliedAt: string;
-  uncorrectedU_W_m2K: number;
-  /**
-   * Final U for HEM (BS EN ISO 6946 Annex F when corrections applied): U_c = U + ΣΔU, rounded to
-   * two significant figures. Same value written to `extra_json.u_value` for fabric elements.
-   */
-  correctedU_W_m2K: number;
-  /** Combined-method U (§6.7) before Annex F corrections — audit only. */
-  combinedMethodU_W_m2K?: number;
-  /** Annex F inputs + intermediate ΔU terms — omitted when all corrections are zero. */
+  /** Annex F inputs; omitted when all are at their defaults. */
   annexF_v1?: Iso6946AnnexFEnvelopeV1;
-  /** Omitted when ground floor U is not overwritten (construction R only). */
+  /**
+   * Ground floor: the layers' `thermal_resistance_floor_construction`, as written to the element.
+   * Other elements' U-value and resistance are derived from the layers (`lib/assemblyFabric.ts`),
+   * not stored; files from before carry them here.
+   */
+  thermalResistanceConstruction_m2K_W?: number;
+  /** Legacy derived values (files from before the U-value was derived in Rust); not written. */
+  uncorrectedU_W_m2K?: number;
+  correctedU_W_m2K?: number;
+  combinedMethodU_W_m2K?: number;
   uValueWrittenToElement_W_m2K?: number;
-  thermalResistanceConstruction_m2K_W: number;
+  rConstructionLowerLimit_m2K_W?: number;
+  rConstructionUpperLimit_m2K_W?: number;
+  calculationEngineVersion?: string;
   /** Ground floor: ISO 6946 mean R for insulation on base of underfloor space (HEM `thermal_resist_insul`). */
   thermalResistanceGroundInsulation_m2K_W?: number;
   /**
@@ -199,10 +213,6 @@ export interface VulcanAssemblyV1Envelope {
    * from a ventilated cavity in the applied assembly. Used for “Reset to assembly” in Advanced Fields.
    */
   suspendedHeightUpperSurfaceM?: number;
-  /** ISO 6946 lower-limit construction R (m²K/W) before mean; optional audit field. */
-  rConstructionLowerLimit_m2K_W?: number;
-  /** ISO 6946 upper-limit construction R (m²K/W) before mean; optional audit field. */
-  rConstructionUpperLimit_m2K_W?: number;
   /** FHS `MassDistributionClass` enum string (same as element `mass_distribution_class`). */
   massDistributionClass?: FhsMassDistributionClass;
   /**
@@ -213,5 +223,4 @@ export interface VulcanAssemblyV1Envelope {
   arealHeatCapacity_J_m2K?: number;
   /** Numeric J/(m².K) counterpart of the last-applied element value (for FHS labels, this is the matching band value). */
   arealHeatCapacityWrittenToElement_J_m2K?: number;
-  calculationEngineVersion: string;
 }
