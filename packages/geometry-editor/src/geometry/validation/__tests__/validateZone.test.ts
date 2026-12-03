@@ -68,11 +68,13 @@ describe('validateZone living area split', () => {
     .issues.filter((i) => i.fieldKey === 'livingroom_area' || i.fieldKey === 'restofdwelling_area').map((i) => i.message);
 
   it('says what is wrong and what to do, in the field\'s words, with no internal key (UI_Conventions §5)', () => {
-    expect(primary({})).toEqual(['Enter the living area on the first zone.', 'Enter the rest of dwelling area on the first zone.']);
-    expect(primary({ livingroom_area: -1, restofdwelling_area: 31 } as Partial<Zone>)).toContain('Living area cannot be negative. Enter 0 or more.');
-    expect(primary({ livingroom_area: 10, restofdwelling_area: 10 } as Partial<Zone>))
-      .toEqual(['Living and rest of dwelling add up to 20.00 m², but the treated floor is 30.00 m². Make them add up to it.']);
-    for (const message of [...primary({}), ...primary({ livingroom_area: 10, restofdwelling_area: 10 } as Partial<Zone>)]) {
+    // One fault, one message: the rest of the dwelling follows from the living room area.
+    expect(primary({})).toEqual(['Enter the living room area, or label the living room.']);
+    expect(primary({ livingroom_area: -1, restofdwelling_area: 31 } as Partial<Zone>)).toEqual(['Enter a living room area more than 0.']);
+    expect(primary({ livingroom_area: 0, restofdwelling_area: 30 } as Partial<Zone>)).toEqual(['Enter a living room area more than 0.']);
+    expect(primary({ livingroom_area: 40, restofdwelling_area: -10 } as Partial<Zone>))
+      .toEqual(['The living room area is more than the treated floor area of 30 m². Enter a smaller area.']);
+    for (const message of [...primary({}), ...primary({ livingroom_area: 40 } as Partial<Zone>)]) {
       expect(message).not.toMatch(/_area|FHS:/);
     }
   });

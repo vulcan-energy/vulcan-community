@@ -3387,7 +3387,7 @@ impl JSONBuilder {
                     && !element.contains_key("thermal_resistance_floor_construction");
                 if ground_unset {
                     self.push_non_fatal(
-                        "E_EPC_REQUIRED_INPUT",
+                        "E_REQUIRED_INPUT",
                         &crate::json_pointer(&["Zone", zone, "BuildingElement", name, "u_value"]),
                         &format!("'{name}' has no floor construction resistance or U-value. Enter one on the element."),
                     );
@@ -3418,7 +3418,7 @@ impl JSONBuilder {
                         continue;
                     }
                     self.push_non_fatal(
-                        "E_EPC_REQUIRED_INPUT",
+                        "E_REQUIRED_INPUT",
                         &crate::json_pointer(&["Zone", zone, "BuildingElement", name, field]),
                         &format!("'{name}' has no {}. Enter it on the element.", label(field)),
                     );
@@ -4063,7 +4063,7 @@ impl JSONBuilder {
             // Emitters with no circuit row (an older file): one fault, the missing circuit.
             if !authored.contains(name.as_str()) && !circuit.contains_key("design_flow_temp") {
                 self.push_non_fatal(
-                    "E_EPC_REQUIRED_INPUT",
+                    "E_REQUIRED_INPUT",
                     &format!("{path}/design_flow_temp"),
                     &format!("The emitters of '{name}' have no heating circuit. Link them to a heating circuit, and enter its design flow temperature."),
                 );
@@ -4071,7 +4071,7 @@ impl JSONBuilder {
             let ask = |field: &str, what: &str| {
                 if authored.contains(name.as_str()) {
                     self.push_non_fatal(
-                        "E_EPC_REQUIRED_INPUT",
+                        "E_REQUIRED_INPUT",
                         &format!("{path}/{field}"),
                         &format!(
                             "Heating circuit '{name}' has no {what}. Enter it on the circuit."
@@ -4712,7 +4712,7 @@ impl JSONBuilder {
         let mut errors = Vec::new();
         let mut notices = Vec::new();
         // Read before an existing building's HEMIE Geometry replaces the zones; reported after it.
-        let unlabelled: Vec<String> = if self.profile.asks_for_space_labels() {
+        let no_living_room_area: Vec<String> = if self.profile.asks_for_living_room_area() {
             result["Zone"]
                 .as_object()
                 .into_iter()
@@ -4963,12 +4963,12 @@ impl JSONBuilder {
                 *self.provenance.borrow_mut() = provenance;
             }
         }
-        for zone in unlabelled {
+        for zone in no_living_room_area {
             errors.push(ValidationError {
                 code: "E_EPC_SPACE_LABELS".into(),
                 path: crate::json_pointer(&["Zone", &zone, "livingroom_area"]),
                 message: format!(
-                    "Label the spaces in '{zone}'. Select the zone, then open the Space Labeller."
+                    "'{zone}' has no living room area. Enter it on the zone, or label the living room."
                 ),
                 schema_path: None,
                 keyword: None,
@@ -6947,7 +6947,7 @@ impl JSONBuilder {
                         serde_json::json!((height * 1000.0).round() / 1000.0);
                 }
                 (false, None) => self.push_non_fatal(
-                    "E_EPC_REQUIRED_INPUT",
+                    "E_REQUIRED_INPUT",
                     "/Metadata/AirPermeability_ventilation_zone_height",
                     "The ventilation zone height is not stated, and the model has no walls to give it. Enter it in Global Settings.",
                 ),
@@ -7944,7 +7944,7 @@ impl JSONBuilder {
                                     let (ask, given) = duct_facts(&duct_obj, takes_perimeter);
                                     for (field, words) in ask {
                                         self.push_non_fatal(
-                                            "E_EPC_REQUIRED_INPUT",
+                                            "E_REQUIRED_INPUT",
                                             &crate::json_pointer(&["Ventilation Systems", duct_name, field]),
                                             &service_line_ask("Duct", "duct", duct_name, words),
                                         );
@@ -8362,7 +8362,7 @@ impl JSONBuilder {
                     ask.extend(insulation);
                     for (field, words) in ask {
                         self.push_non_fatal(
-                            "E_EPC_REQUIRED_INPUT",
+                            "E_REQUIRED_INPUT",
                             &crate::json_pointer(&["Water Pipework", name, field]),
                             &service_line_ask("Primary pipe", "pipe", name, words),
                         );
@@ -8967,7 +8967,7 @@ impl JSONBuilder {
         // One error per input, on its own row, so the editor names the field and opens it.
         for name in missing {
             self.push_non_fatal(
-                "E_EPC_REQUIRED_INPUT",
+                "E_REQUIRED_INPUT",
                 &format!("/Metadata/{name}"),
                 &format!("{name} is not stated. Enter it in Global Settings."),
             );
@@ -19288,7 +19288,7 @@ Name,Type,floor_id,length,duct_type,terminal_type,parent_element,host_element,mi
         let asked: Vec<&str> = errors
             .iter()
             .filter(|e| {
-                e.code == "E_EPC_REQUIRED_INPUT"
+                e.code == "E_REQUIRED_INPUT"
                     && e.path.starts_with("/Ventilation Systems/supply_duct/")
             })
             .map(|e| e.path.rsplit('/').next().unwrap())

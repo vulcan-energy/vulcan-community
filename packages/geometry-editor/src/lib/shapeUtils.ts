@@ -53,6 +53,11 @@ export function withCanvasAlpha(color: string | undefined, fallback: string, alp
   return /^#[0-9a-f]{6}$/i.test(base) ? `${base}${alphaHex}` : `${fallback}${alphaHex}`;
 }
 
+/** The one pitch test for a sloped surface: above 0° and facing up. `notPitchedRoofPatch` and the dormer's Space below use it. */
+export function isSlopedPitch(pitch: unknown): boolean {
+  return typeof pitch === 'number' && pitch > 0 && pitchFacing(pitch) === 'up';
+}
+
 // Determine canonical canvas shape for an element from its coordinates and fields
 export function getElementShape(element: Element | undefined | null): CanvasShape {
   if (!element || !Array.isArray((element as any).coordinates)) return 'point';
@@ -61,8 +66,7 @@ export function getElementShape(element: Element | undefined | null): CanvasShap
   if (coordCount === 2) return 'line';
 
   // Check for sloped polygon: pitch > 0 && pitch < 90
-  const pitch = (element as any).pitch;
-  if (pitch !== undefined && pitch > 0 && pitchFacing(pitch) === 'up') {
+  if (isSlopedPitch((element as any).pitch)) {
     return 'sloped-polygon';
   }
 

@@ -477,7 +477,7 @@ describe('unset row severity', () => {
 
   it('is a warning only for an absent row the converter fills from the template; the run goes ahead', () => {
     expect(altitude({ absentMetadataRows: ['Ventilation_altitude'] }, [])).toBe('warning');
-    // A blank row is the converter's E066, and a required row E_EPC_REQUIRED_INPUT: both stop the run.
+    // A blank row is the converter's E066, and a required row E_REQUIRED_INPUT: both stop the run.
     expect(altitude({ unreadMetadataRows: { Ventilation_altitude: '' } })).toBe('error');
     expect(altitude({}, ['Ventilation_altitude'])).toBe('error');
   });

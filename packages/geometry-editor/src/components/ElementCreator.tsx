@@ -476,7 +476,9 @@ import { StandardInput } from './StandardInput';
 import { readNumberText } from './numericDraftInput';
 import { DerivedSource, FieldLabelRow, Readout, SourceNote } from './FieldSource';
 import { YesNoControl } from './WindowDetailControls';
-import { formatTreatedFloorAreaMismatch, getTreatedFloorAreaLabelMismatch } from '../lib/spaceLabelDerivation';
+import { aggregateSpaceLabelsForZone, formatTreatedFloorAreaMismatch, getTreatedFloorAreaLabelMismatch } from '../lib/spaceLabelDerivation';
+import { ZoneLivingRoomAreaInput } from './ZoneLivingRoomAreaInput';
+import { formatSourceValue } from '../lib/fieldSource';
 import { analyzeZoneSpaceLabels } from '../lib/spaceLabelGeometry';
 import { StandardDropdown } from './StandardDropdown';
 import { ElementTypePicker } from './ElementTypePicker';
@@ -1197,6 +1199,19 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     const elements = Object.values(elementsById) as import('../geometry/types').Element[];
     return getTreatedFloorAreaLabelMismatch(zone, list, analyzeZoneSpaceLabels(zone.id, list, elements));
   }, [selection, showFhsAreaSplit, getZoneById, spaceLabelIds, spaceLabelsById, elementsById]);
+  // A space labelled living room gives the zone's living room area; else the assessor enters it.
+  const livingRoomAreaFromLabels = useMemo(() => {
+    if (selection?.type !== 'zone' || !showFhsAreaSplit) return false;
+    const list: SpaceLabel[] = [];
+    for (const id of spaceLabelIds) {
+      const sl = spaceLabelsById[id];
+      if (sl?.zoneId === selection.id) list.push(sl);
+    }
+    if (list.length === 0) return false;
+    // Measured on the drawn floors, as the store measures them.
+    const analysis = analyzeZoneSpaceLabels(selection.id, list, Object.values(elementsById) as import('../geometry/types').Element[]);
+    return aggregateSpaceLabelsForZone(list, selection.id, undefined, analysis).livingLabelled;
+  }, [selection, showFhsAreaSplit, spaceLabelIds, spaceLabelsById, elementsById]);
 
   const isExistingZoneSelection = useCallback((target: Selection = selection): target is NonNullable<Selection> & { type: 'zone' } => {
     return !!target && target.type === 'zone' && !target.isPlaceholder;
@@ -4720,33 +4735,29 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                 {showFhsAreaSplit ? (
                   (() => {
                     const zone = selection?.type === 'zone' ? getZoneById(selection.id) : undefined;
-                    const t = zone?.floorArea ?? 0;
-                    const liv = zone?.livingroom_area ?? 0;
-                    const rest = zone?.restofdwelling_area ?? 0;
-                    const hasSplit = zone?.livingroom_area != null && zone?.restofdwelling_area != null;
+                    const caption = { fontSize: 10, color: 'var(--text-secondary)', marginBottom: 2 } as const;
+                    const area = (value: number | undefined) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? formatSourceValue(value) : null);
                     return (
                   <>
                 <div className="element-label">Treated floor split</div>
                 <div className="element-input element-editor-full-row">
                   <div className="element-editor-stack">
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, alignItems: 'center' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, alignItems: 'end' }}>
                       <div>
-                        <div style={{ fontSize: 10, color: 'var(--text-secondary)', marginBottom: 2 }}>Treated floor (m²)</div>
-                        <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
-                          {hasSplit ? t.toFixed(1) : '—'}
+                        <div style={caption}>Treated floor</div>
+                        <Readout label="Treated floor" value={zone?.floorArea ? area(zone.floorArea) : null} unit="m²" />
+                      </div>
+                      <div ref={registerBaseFieldRefs(['livingroom_area', 'restofdwelling_area'])}>
+                        <div style={caption}>
+                          <FieldLabelRow label="Living room" labelExtra={livingRoomAreaFromLabels ? <SourceNote>from the space labels</SourceNote> : undefined} />
                         </div>
+                        {livingRoomAreaFromLabels || !zone
+                          ? <Readout label="Living room area" value={area(zone?.livingroom_area)} unit="m²" />
+                          : <ZoneLivingRoomAreaInput zoneId={zone.id} />}
                       </div>
                       <div>
-                        <div style={{ fontSize: 10, color: 'var(--text-secondary)', marginBottom: 2 }}>Living (m²)</div>
-                        <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
-                          {hasSplit ? liv.toFixed(1) : '—'}
-                        </div>
-                      </div>
-                      <div>
-                        <div style={{ fontSize: 10, color: 'var(--text-secondary)', marginBottom: 2 }}>Rest of dwelling (m²)</div>
-                        <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
-                          {hasSplit ? rest.toFixed(1) : '—'}
-                        </div>
+                        <div style={caption}>Rest of dwelling</div>
+                        <Readout label="Rest of dwelling area" value={area(zone?.restofdwelling_area)} unit="m²" />
                       </div>
                     </div>
                     {onOpenSpaceLabeller && isExistingZoneSelection() ? (
@@ -4787,12 +4798,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                     ) : null}
                     {(() => {
                       const splitIssueMsgs = (selectedZoneValidation?.issues || [])
-                        .filter(
-                          (issue) =>
-                            issue.fieldKey === 'floorArea' ||
-                            issue.fieldKey === 'livingroom_area' ||
-                            issue.fieldKey === 'restofdwelling_area',
-                        )
+                        // The living room area's messages show under its own row (FieldIssueMessages).
+                        .filter((issue) => issue.fieldKey === 'floorArea')
                         .map((issue) => issue.message)
                         .filter((m): m is string => !!m);
                       if (splitIssueMsgs.length === 0) return null;
@@ -5278,7 +5285,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                       </fieldset>
                     )}
                     {/* The values this target does not use, after the fields and outside More, with Clear. */}
-                    <ElementKeptValues elements={keptElements} />
+                    <ElementKeptValues elements={keptElements} unusedKeys={inspectorContributions.unusedKeys} />
                     {/* The result last, after every input of a heat source, cylinder, space heating or emitter. */}
                     <HeatingSizingBlock element={selectedElement} elements={Object.values(elementsById)} />
                   </div>

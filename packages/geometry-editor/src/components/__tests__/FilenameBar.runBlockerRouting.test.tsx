@@ -45,7 +45,7 @@ function openListWith(item: BuildErrorItem, addMissingElement = vi.fn()) {
   );
   fireEvent.click(screen.getByRole('button', { name: /^Build Error/ }));
   fireEvent.click(screen.getByTitle('Go to this input'));
-  return { addMissingElement, openSpaceLabeller, onDrawWalls };
+  return { addMissingElement, openSpaceLabeller, onDrawWalls, store };
 }
 
 describe('FilenameBar Run blockers rows go where the Elements panel puts them', () => {
@@ -62,11 +62,17 @@ describe('FilenameBar Run blockers rows go where the Elements panel puts them', 
     expect(openListWith({ source: 'converter', code: 'E_EPC_NO_ZONE', path: '/Zone', message: 'The model has no rooms yet.' }).onDrawWalls).toHaveBeenCalled();
   });
 
-  it.each([
-    ['space labels', { source: 'converter', code: 'E_EPC_SPACE_LABELS', path: '/Zone/z1/livingroom_area', message: 'Label the living room.' }],
-    ['a room count the save derives from the labels', { source: 'converter', code: 'E_FHS_MISSING_ROOM_COUNT', path: '/NumberOfBedrooms', message: 'Set the number of bedrooms.' }],
-  ] as const)('opens the Space Labeller for %s', (_name, item) => {
-    expect(openListWith(item as BuildErrorItem).openSpaceLabeller).toHaveBeenCalledWith('z1');
+  it('opens the Space Labeller for a room count the save derives from the labels', () => {
+    const item = { source: 'converter', code: 'E_FHS_MISSING_ROOM_COUNT', path: '/NumberOfBedrooms', message: 'Set the number of bedrooms.' } as BuildErrorItem;
+    expect(openListWith(item).openSpaceLabeller).toHaveBeenCalledWith('z1');
+  });
+
+  // The zone has the living room area field and the Open Space Labeller button: both fixes are there.
+  it('selects the zone for a zone with no living room area', () => {
+    const { openSpaceLabeller, store } = openListWith({ source: 'converter', code: 'E_EPC_SPACE_LABELS', path: '/Zone/Zone 1/livingroom_area',
+      message: "'Zone 1' has no living room area. Enter it on the zone, or label the living room." });
+    expect(openSpaceLabeller).not.toHaveBeenCalled();
+    expect(store.getState().selection).toMatchObject({ type: 'zone', id: 'z1' });
   });
 
   it('shows a failed add as the Elements panel does', () => {

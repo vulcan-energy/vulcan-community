@@ -142,7 +142,7 @@ import {
   defaultsReadPathAttempts,
   normalizeDefaultsPathForMetadata,
 } from '../../../lib/workspacePaths';
-import { FLOOR_AREA_MATCH_EPSILON_M2, applySpaceLabelsToZonesAndCompliance } from '../../../lib/spaceLabelDerivation';
+import { FLOOR_AREA_MATCH_EPSILON_M2, applySpaceLabelsToZonesAndCompliance, isLegacyLabelLivingArea } from '../../../lib/spaceLabelDerivation';
 import { analyzeZoneSpaceLabels } from '../../../lib/spaceLabelGeometry';
 import { isContextGeneratedElement, projectShadingOnOpen, type ProjectShadingOnOpen } from '../../../lib/developmentContextShading';
 import {
@@ -1001,18 +1001,22 @@ const openNoticeKinds = (counts: Readonly<Record<OpenNoticeKind, number>>): Open
   (Object.keys(counts) as OpenNoticeKind[]).filter((kind) => counts[kind] > 0);
 
 
+/** Why open cleared a zone's living room area (and its rest of dwelling area) that labels with no living room wrote. */
+const NO_LIVING_ROOM_LABEL_REASON = 'no space is labelled living room, so enter the living room area on the zone';
+
 /** Why open changed a Zone row's value, by column. */
 const ZONE_REASONS: Readonly<Record<string, string>> = {
   volume: 'the floors and storey heights of its drawing give it',
   height: 'the floors and storey heights of its drawing give it',
   floor_area: 'the floors of its drawing give it',
   livingroom_area: 'the rooms labelled in its drawing give it',
-  restofdwelling_area: 'the rooms labelled in its drawing give it',
+  restofdwelling_area: 'its floor area less its living room area gives it',
 };
 
 /** Why open changed a Zone row's value: a zone's floor area comes from its labelled rooms when they give it (`_areaSource`). */
-const zoneReason = (column: string, labelledAreaZones: ReadonlySet<string>, zone: string): string =>
-  column === 'floor_area' && labelledAreaZones.has(zone) ? 'the rooms labelled in its drawing give it'
+const zoneReason = (column: string, labelledAreaZones: ReadonlySet<string>, zone: string, after?: string): string =>
+  after === '' && (column === 'livingroom_area' || column === 'restofdwelling_area') ? NO_LIVING_ROOM_LABEL_REASON
+    : column === 'floor_area' && labelledAreaZones.has(zone) ? 'the rooms labelled in its drawing give it'
     : ZONE_REASONS[column] ?? 'the floors and rooms of its drawing give it';
 
 /** What open did to a row's storey, for the lines it changed in the placement pass (the change site owns the reason). */
@@ -1094,6 +1098,8 @@ const leftOutReason = (section: string, column: string, saved: Record<string, st
   if (outlet) return `Vulcan saves no flow rate for ${outlet}`;
   // A Space label keeps no text in its number cells (ingestGeometryTabularSections).
   if (section === 'Space Labels' && (column === 'height_override' || column === 'storey')) return 'Vulcan cannot read it as a number';
+  // Labels with no living room wrote one (isLegacyLabelLivingArea).
+  if (section === 'Zone' && (column === 'livingroom_area' || column === 'restofdwelling_area') && saved.livingroom_area?.trim() === '0') return NO_LIVING_ROOM_LABEL_REASON;
   return 'Vulcan does not read this value for this kind of row';
 };
 
@@ -1213,7 +1219,7 @@ const replacedValuesNotice = (authoredCsv: string, loadedCsv: string, renamed: R
         const coordsPitch = column === 'pitch' && !key.startsWith('On-Site Generation|') && authored.coords?.trim();
         if (after !== '' && !coordsPitch) {
           columns.add(column);
-          replaced.push(openNoticeLine({ what: `${authored.Name} ${columnWords(column, authored.Type)}`, after, why: section === 'Zone' ? zoneReason(column, labelledAreaZones, authored.Name) : DRAWN_COLUMNS.has(column) ? 'the drawing gives it' : 'the file leaves it blank and Vulcan saves the value it uses' }));
+          replaced.push(openNoticeLine({ what: `${authored.Name} ${columnWords(column, authored.Type)}`, after, why: section === 'Zone' ? zoneReason(column, labelledAreaZones, authored.Name, after) : DRAWN_COLUMNS.has(column) ? 'the drawing gives it' : 'the file leaves it blank and Vulcan saves the value it uses' }));
         }
         continue;
       }
@@ -1236,7 +1242,7 @@ const replacedValuesNotice = (authoredCsv: string, loadedCsv: string, renamed: R
         continue;
       }
       if (!same && lostValue) lost.push(openNoticeLeftOut({ what: `${authored.Name} ${columnWords(column, authored.Type)}`, before, why: leftOutReason(section, column, saved) }));
-      else if (!same) replaced.push(changeLine(`${authored.Name} ${columnWords(column, authored.Type)}`, column, before, after, { hostsOpenings: section === 'Exposed Elements' && hosts.has(authored.Name), zoneWhy: section === 'Zone' ? zoneReason(column, labelledAreaZones, authored.Name) : undefined, hostedHeightOf: section === 'Ventilation Systems' ? hostWordsForRow(section, saved) : undefined, placement, centredRoofWindow: column === 'mid_height' && section === 'Window Elements' && centredRoofWindows.has(authored.Name), rowKey: zoneRowKey(authored.Zone, authored.Name) }));
+      else if (!same) replaced.push(changeLine(`${authored.Name} ${columnWords(column, authored.Type)}`, column, before, after, { hostsOpenings: section === 'Exposed Elements' && hosts.has(authored.Name), zoneWhy: section === 'Zone' ? zoneReason(column, labelledAreaZones, authored.Name, after) : undefined, hostedHeightOf: section === 'Ventilation Systems' ? hostWordsForRow(section, saved) : undefined, placement, centredRoofWindow: column === 'mid_height' && section === 'Window Elements' && centredRoofWindows.has(authored.Name), rowKey: zoneRowKey(authored.Zone, authored.Name) }));
     }
   }
   const metadata = (csv: string) => new Map(csv.split(/\r?\n/).map(parseCsvLine)
@@ -2983,7 +2989,9 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       const applied = applySpaceLabelsToZonesAndCompliance(zonesForStore, labelList, geometryAnalysis, {
         preserveManualFloorAreaOverride: true,
       });
-      zonesForStore = applied.zones;
+      // A 0 saved by labels with no living room is not an area, so the zone asks for one.
+      zonesForStore = applied.zones.map((zone) => (zone.id === primaryForLabels?.id && isLegacyLabelLivingArea(zone, labelList, geometryAnalysis)
+        ? { ...zone, livingroom_area: undefined, restofdwelling_area: undefined } : zone));
     }
 
     set({

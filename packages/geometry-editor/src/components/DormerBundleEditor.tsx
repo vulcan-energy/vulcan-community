@@ -128,6 +128,7 @@
 import { plainMessageError, shownErrorText } from '../lib/jsonTypes';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { roundToTwoDecimals, pitchFacing } from '../geometry/constants';
+import { isSlopedPitch } from '../lib/shapeUtils';
 import type { Element, ElementType, Floor } from '../geometry/types';
 import type { GeometryStoreApi } from '../stores/geometryStore';
 import { collectDeletedWithHosts } from '../lib/hostedDescendantCascade';
@@ -741,10 +742,12 @@ export function useDormerBundleEditor(args: {
   // The part editor's slots (as the roof, bay and conservatory): the host, the shape, the
   // measurements in HEM:EPC's terms and the window, each a labelled field.
   const pitchInput = selectedDormerType === 'mono-pitch' ? dormerRoofPitchInput : gableRoofPitchInput;
+  // Only a sloped roof can be an unheated pitched roof (`isSlopedPitch`, as `notPitchedRoofPatch`): a level roof is not asked.
+  const roofIsSloped = selectedDormerType !== 'flat' && isSlopedPitch(selectedDormerType === 'mono-pitch' ? dormerRoofPitch : gableRoofPitch);
   const roofSummary = [
     DORMER_SHAPES.find((shape) => shape.value === selectedDormerType)?.label,
     selectedDormerType === 'flat' ? null : `${roundToTwoDecimals(selectedDormerType === 'mono-pitch' ? dormerRoofPitch : gableRoofPitch)}°`,
-    dormerRoofIsUnheatedPitchedRoof ? 'unheated' : 'heated',
+    roofIsSloped && dormerRoofIsUnheatedPitchedRoof ? 'unheated' : 'heated',
   ].filter(Boolean).join(' · ');
   const renderDormerBundleEditor = (): ReactNode => (
     <div className="part-editor__body">
@@ -793,8 +796,7 @@ export function useDormerBundleEditor(args: {
               {field('Roof pitch', 'roofPitch', <StandardInput {...numericInputProps(pitchInput)} unit="°" step="1" min="0" max="89" variant="ghost" size="md" />)}
             </div>
           )}
-          {/* A level roof is never an unheated pitched roof: a flat dormer is not asked. */}
-          {selectedDormerType === 'flat' ? null : field('Space below', 'roofSpace', (
+          {roofIsSloped ? field('Space below', 'roofSpace', (
             <CompactSegmentedControl
               ariaLabel="Dormer roof"
               value={dormerRoofIsUnheatedPitchedRoof ? 'unheated' : 'heated'}
@@ -804,7 +806,7 @@ export function useDormerBundleEditor(args: {
                 commitDormerAnchorChanges({ parameters: { isUnheatedPitchedRoof: value === 'unheated' } });
               }}
             />
-          ))}
+          )) : null}
         </>
       ) : null}
       {/* A shape or size the slope cannot take says why here. */}

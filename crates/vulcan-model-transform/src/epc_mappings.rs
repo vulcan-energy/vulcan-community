@@ -1411,7 +1411,7 @@ pub(crate) fn new_build_solar_loop_defaults(
                         None
                     }
                     None => {
-                        errors.push(error("E_EPC_REQUIRED_INPUT", format!("{path}/solar_loop_piping_hlc"), format!("'{}' (solar thermal): state its solar loop piping hlc. Vulcan has no aperture ratio for the product's collector type '{collector}'.", segments.last().map_or("", String::as_str))));
+                        errors.push(error("E_REQUIRED_INPUT", format!("{path}/solar_loop_piping_hlc"), format!("'{}' (solar thermal): state its solar loop piping hlc. Vulcan has no aperture ratio for the product's collector type '{collector}'.", segments.last().map_or("", String::as_str))));
                         None
                     }
                 },
@@ -1501,7 +1501,7 @@ pub(crate) fn apply_input_defaults(
                 (false, None) => {
                     // A blank value, so the schema adds no second error for it.
                     system.remove(field);
-                    errors.push(error("E_EPC_REQUIRED_INPUT", format!("{path}/{field}"), format!("'{name}' ({}) needs its {words}. A new build states it: there is no default.", match kind { "" => "buffer tank", "StorageTank" => "storage tank", "SmartHotWaterTank" => "smart hot water tank", "HeatPump_HWOnly" => "hot water heat pump", _ => kind })));
+                    errors.push(error("E_REQUIRED_INPUT", format!("{path}/{field}"), format!("'{name}' ({}) needs its {words}. A new build states it: there is no default.", match kind { "" => "buffer tank", "StorageTank" => "storage tank", "SmartHotWaterTank" => "smart hot water tank", "HeatPump_HWOnly" => "hot water heat pump", _ => kind })));
                 }
             }
         }
@@ -1904,7 +1904,7 @@ pub(crate) fn apply_desnz_defaults(
         // naming the system, before the run fails on it.
         let path = json_pointer(&["SpaceHeatSystem", name]);
         let mut need = |field: &str, why: String| {
-            errors.push(error("E_EPC_REQUIRED_INPUT", format!("{path}/{field}"), format!("Space heating '{name}': state its {} on the system. There is no default {why}.", field.replace('_', " "))));
+            errors.push(error("E_REQUIRED_INPUT", format!("{path}/{field}"), format!("Space heating '{name}': state its {} on the system. There is no default {why}.", field.replace('_', " "))));
         };
         if !system.contains_key("design_flow_temp") {
             need(
@@ -1972,7 +1972,7 @@ pub(crate) fn apply_desnz_defaults(
                 system["design_outdoor_air_flow_rate"] = json!(flow);
                 derive(path.clone(), "design_outdoor_air_flow_rate", json!(flow));
             }
-            None => errors.push(error("E_EPC_REQUIRED_INPUT", path, format!("'{name}' does not state its design outdoor air flow rate, and the model states no number of bedrooms to estimate it from. State the flow rate on the system, or the number of bedrooms in Global Settings > Rooms and services."))),
+            None => errors.push(error("E_REQUIRED_INPUT", path, format!("'{name}' does not state its design outdoor air flow rate, and the model states no number of bedrooms to estimate it from. State the flow rate on the system, or the number of bedrooms in Global Settings > Rooms and services."))),
         }
     }
     // method-note: epc-studio-one-bedroom. The EPC wrapper's
@@ -2073,7 +2073,7 @@ pub(crate) fn apply_desnz_defaults(
             } else {
                 ""
             };
-            errors.push(error("E_EPC_REQUIRED_INPUT", json_pointer(&["HeatSourceWet", name, "building_level_distribution_losses"]), format!("Heat interface unit '{name}': state its building level distribution losses (W){alternative} on the system. A {build_type} has no default.")));
+            errors.push(error("E_REQUIRED_INPUT", json_pointer(&["HeatSourceWet", name, "building_level_distribution_losses"]), format!("Heat interface unit '{name}': state its building level distribution losses (W){alternative} on the system. A {build_type} has no default.")));
         }
     }
     // DESNZ-defined: an existing building may give its base storey instead, and
@@ -2109,7 +2109,7 @@ pub(crate) fn apply_desnz_defaults(
             } else if let Some(storey) = base_storey {
                 notices.push(notice(path, format!("No ventilation zone base height is given, so the existing-building EPC estimates it from the storey of dwelling, {}.", storey + 1)));
             } else {
-                errors.push(error("E_EPC_REQUIRED_INPUT", path.into(), format!("A {} must state its ventilation zone base height: give it in Global Settings > Site. An existing building may give its storey of dwelling instead, in Property.", if build_type.is_empty() { "dwelling with no built form" } else { &build_type })));
+                errors.push(error("E_REQUIRED_INPUT", path.into(), format!("A {} must state its ventilation zone base height: give it in Global Settings > Site. An existing building may give its storey of dwelling instead, in Property.", if build_type.is_empty() { "dwelling with no built form" } else { &build_type })));
             }
         }
         // Absent: the builder removed the template's value (`desnz_default_rows`). HEMIE
@@ -2182,7 +2182,7 @@ pub(crate) fn check_element_fields(
                 let field = path.rsplit('/').next().unwrap_or_default();
                 let words = field_words(&[field]);
                 errors.push(error(
-                    "E_EPC_REQUIRED_INPUT",
+                    "E_REQUIRED_INPUT",
                     path,
                     format!("Element '{name}' needs its {words}. HEM:EPC has no default for it."),
                 ));
@@ -2234,13 +2234,13 @@ pub(crate) fn check_element_fields(
                                     "thermal_resistance_construction".into(),
                                 ],
                                 ..error(
-                                    "E_EPC_REQUIRED_INPUT",
+                                    "E_REQUIRED_INPUT",
                                     element_path + crate::finalization::U_VALUE_OR_RESISTANCE_FIELD,
                                     message,
                                 )
                             }
                         } else {
-                            error("E_EPC_REQUIRED_INPUT", element_path, message)
+                            error("E_REQUIRED_INPUT", element_path, message)
                         });
                     }
                 }
@@ -2470,7 +2470,7 @@ pub(crate) fn check_primary_pipework(
             if !missing.is_empty() {
                 let it = if missing.len() == 1 { "it" } else { "them" };
                 errors.push(error(
-                    "E_EPC_REQUIRED_INPUT",
+                    "E_REQUIRED_INPUT",
                     json_pointer(&["HotWaterSource", cylinder, "primary_pipework", &i.to_string()]),
                     format!("This primary pipe of cylinder '{cylinder}' needs its {}. HEM:EPC has no default for {it}.", and_list(&missing)),
                 ));
@@ -2690,7 +2690,7 @@ pub(crate) fn check_system_catalogue(
         if aux_fields && heater["EnergySupply_aux"].as_str().is_none() {
             let name = segments[1];
             errors.push(error(
-                "E_EPC_REQUIRED_INPUT",
+                "E_REQUIRED_INPUT",
                 format!("{}/EnergySupply_aux", json_pointer(&segments)),
                 format!("Room heater '{name}': its product gives auxiliary power fields, so choose its auxiliary energy supply."),
             ));
@@ -4679,7 +4679,7 @@ mod tests {
         let asked: Vec<&str> = errors
             .iter()
             .filter(|e| {
-                e.code == "E_EPC_REQUIRED_INPUT" && !e.path.starts_with("/InfiltrationVentilation")
+                e.code == "E_REQUIRED_INPUT" && !e.path.starts_with("/InfiltrationVentilation")
             })
             .map(|e| e.path.as_str())
             .collect();
@@ -4829,7 +4829,7 @@ mod tests {
             all_defaults(&mut model, &mut errors, &mut Vec::new(), &mut Vec::new());
             let mut found: Vec<&str> = errors
                 .iter()
-                .filter(|e| e.code == "E_EPC_REQUIRED_INPUT")
+                .filter(|e| e.code == "E_REQUIRED_INPUT")
                 .map(|e| e.path.as_str())
                 .filter(|p| p.ends_with("_position"))
                 .collect();

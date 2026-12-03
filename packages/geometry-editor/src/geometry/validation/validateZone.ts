@@ -6,6 +6,7 @@ import type { ValidationIssue, ValidationResult } from './types';
 import { zoneHasDetailedThermalBridging } from './detectMissingElements';
 import { getZoneFloorLevelsMissingTfa } from '../../lib/zoneDerivation';
 import { fhsFloorCodeForCanvasFloor } from '../../lib/storeySemantics';
+import { formatSourceValue } from '../../lib/fieldSource';
 
 export type ZoneValidationContext = {
   elementsById?: Record<string, Element>;
@@ -62,37 +63,20 @@ export const validateZone = (zone: Zone, context: ZoneValidationContext): Valida
     issues.push(issue('Volume cannot be 0', 'volume'));
   }
 
-  if (isPrimaryFhsZone) {
-    const livingroomArea = zone.livingroom_area;
-    const restOfDwellingArea = zone.restofdwelling_area;
-    const hasLivingroomArea = typeof livingroomArea === 'number' && Number.isFinite(livingroomArea);
-    const hasRestOfDwellingArea =
-      typeof restOfDwellingArea === 'number' && Number.isFinite(restOfDwellingArea);
-
-    // In the field's words (the zone's "Living" and "Rest of dwelling"), saying what to do (UI_Conventions §5).
-    if (!hasLivingroomArea) {
-      issues.push(fhsIssue('Enter the living area on the first zone.', 'livingroom_area'));
-    }
-    if (!hasRestOfDwellingArea) {
-      issues.push(fhsIssue('Enter the rest of dwelling area on the first zone.', 'restofdwelling_area'));
-    }
-    if (hasLivingroomArea && livingroomArea! < 0) {
-      issues.push(fhsIssue('Living area cannot be negative. Enter 0 or more.', 'livingroom_area'));
-    }
-    if (hasRestOfDwellingArea && restOfDwellingArea! < 0) {
-      issues.push(fhsIssue('Rest of dwelling area cannot be negative. Enter 0 or more.', 'restofdwelling_area'));
-    }
-    if (hasLivingroomArea && hasRestOfDwellingArea) {
-      const splitTotal = livingroomArea! + restOfDwellingArea!;
-      if (typeof zone.floorArea === 'number' && Number.isFinite(zone.floorArea) && Math.abs(splitTotal - zone.floorArea) > 0.005) {
-        issues.push(
-          fhsIssue(
-            `Living and rest of dwelling add up to ${splitTotal.toFixed(2)} m², but the treated floor is ${zone.floorArea.toFixed(2)} m². Make them add up to it.`,
-            'restofdwelling_area',
-          ),
-        );
-      }
-    }
+  // The rest of the dwelling is the treated floor less the living room area (`restOfDwellingArea`): only the
+  // living room area is asked for, entered on the zone or given by a living room label.
+  const livingroomArea = zone.livingroom_area;
+  const hasLivingroomArea = typeof livingroomArea === 'number' && Number.isFinite(livingroomArea);
+  if (isPrimaryFhsZone && !hasLivingroomArea) {
+    issues.push(fhsIssue('Enter the living room area, or label the living room.', 'livingroom_area'));
+  }
+  // The primary zone's areas are the ones the run reads (the export writes another zone's rest as its floor area).
+  const isPrimaryZone = primaryFhsZoneId !== undefined && zone.id === primaryFhsZoneId;
+  if (isPrimaryZone && hasLivingroomArea && livingroomArea <= 0) {
+    // A dwelling has a living room, so its area is more than 0.
+    issues.push(issue('Enter a living room area more than 0.', 'livingroom_area'));
+  } else if (isPrimaryZone && hasLivingroomArea && isPositiveFinite(zone.floorArea) && livingroomArea - zone.floorArea > 0.005) {
+    issues.push(issue(`The living room area is more than the treated floor area of ${formatSourceValue(zone.floorArea)} m². Enter a smaller area.`, 'livingroom_area'));
   }
 
   // In FHS mode the labels own this value, and validateSpaceLabels compares against them.

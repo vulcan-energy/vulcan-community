@@ -507,7 +507,7 @@ fn a_missing_epc_ventilation_row_is_named_once() {
     let errors = epc_errors(&csv);
     let required = only_at_code(
         &errors,
-        "E_EPC_REQUIRED_INPUT",
+        "E_REQUIRED_INPUT",
         "/Metadata/Ventilation_terrain_class",
     );
     assert!(

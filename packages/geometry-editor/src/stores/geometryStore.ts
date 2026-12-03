@@ -106,6 +106,7 @@ import { validateSpaceLabels } from '../geometry/validation/validateSpaceLabels'
 import { selectPartFData } from '../geometry/validation/partF';
 import {
   aggregateDwellingCounts,
+  labelsStopGivingLivingArea,
   applySpaceLabelsToZonesAndCompliance,
   canSpaceLabelBeMarkedOpenToLivingRoom,
   dwellingCountZoneIds,
@@ -1782,9 +1783,9 @@ export interface GeometryState extends
   /**
    * "Add F3: Copy of F2": copies storey `fromZ`'s walls, doors, windows, internal walls, emitters,
    * lights and vents in place onto storey `toZ` (with its typed height) and shows it. An auto-named
-   * copy keeps an auto name; a manual name takes the new storey's code. One undo step.
+   * copy keeps an auto name; a manual name takes the new storey's code. One undo step. Returns the
+   * names it left out (a part's walls and the windows and doors in them).
    */
-  /** Copies storey `fromZ` onto `toZ`; returns the names it left out (a part's walls and the windows and doors in them). */
   copyStorey: (fromZ: number, toZ: number) => string[];
   /** See `GroundFabricFollower`: installed per store by `createGeometryStore`. */
   withCopySources: GroundFabricFollower['withCopySources'];
@@ -3378,10 +3379,14 @@ const createGeometryState = (
     const state = get();
     const labels = spaceLabelsOf(state);
     const primary = state.zones.find((z) => !z.isPlaceholder);
-    const geometryAnalysis = primary
-      ? analyzeZoneSpaceLabels(primary.id, labels, Object.values(state.elementsById).filter(Boolean))
-      : undefined;
-    const { zones: nextZones } = applySpaceLabelsToZonesAndCompliance(state.zones, labels, geometryAnalysis);
+    const elements = Object.values(state.elementsById).filter(Boolean);
+    const geometryAnalysis = primary ? analyzeZoneSpaceLabels(primary.id, labels, elements) : undefined;
+    const applied = applySpaceLabelsToZonesAndCompliance(state.zones, labels, geometryAnalysis).zones;
+    // An area the labels gave goes with them (an early return of the apply included: the last label deleted).
+    const stops = primary && labelsStopGivingLivingArea(before, labels, primary.id, (list) => analyzeZoneSpaceLabels(primary.id, list, elements));
+    const nextZones = stops
+      ? applied.map((zone) => (zone.id === primary.id ? { ...zone, livingroom_area: undefined, restofdwelling_area: undefined } : zone))
+      : applied;
     set({ zones: nextZones });
 
     if (labels.length > 0) {

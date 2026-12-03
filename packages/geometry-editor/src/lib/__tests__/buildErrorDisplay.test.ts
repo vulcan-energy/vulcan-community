@@ -209,13 +209,22 @@ describe('displayBuildErrorRows', () => {
 
   it('words an unstated input mid-sentence, keeps proper names, and asks yes/no rows as a choice', () => {
     const message = (row: string) => displayBuildErrorRows(
-      [{ source: 'schema', code: 'E_EPC_REQUIRED_INPUT', path: `/Metadata/${row}`, message: `${row} is not stated.` }],
+      [{ source: 'schema', code: 'E_REQUIRED_INPUT', path: `/Metadata/${row}`, message: `${row} is not stated.` }],
       (path) => resolveIssueTarget(path, model),
     )[0]?.userMessage;
     expect(message('NumberOfBedrooms')).toBe('Label the spaces to give the number of bedrooms.');
     expect(message('PartGcompliance')).toBe('Choose yes or no for Part G compliance.');
     expect(message('IsExistingBuilding')).toBe('Choose yes or no for existing building.');
     expect(message('HasElectricitySmartMeter')).toBe('Choose yes or no for electricity smart meter.');
+  });
+
+  it('reads the code HEM:EPC raised before every target did (a saved item) as the required-input code', () => {
+    const row = (code: string) => displayBuildErrorRows(
+      [{ source: 'schema', code, path: '/Metadata/NumberOfBedrooms', message: 'NumberOfBedrooms is not stated.' }],
+      (path) => resolveIssueTarget(path, model),
+    )[0]?.userMessage;
+    expect(row('E_EPC_REQUIRED_INPUT')).toBe('Label the spaces to give the number of bedrooms.');
+    expect(row('E_EPC_REQUIRED_INPUT')).toBe(row('E_REQUIRED_INPUT'));
   });
 
   it("words the U-value-or-resistance error as the form does, on the U-value, by the schema keyword or HEM:EPC's marker", () => {
@@ -225,7 +234,7 @@ describe('displayBuildErrorRows', () => {
     const words = (error: BuildErrorItem) => [row(error)?.userMessage, row(error)?.target.fieldKey];
     const uOrR = ['Enter the U-value or the thermal resistance.', 'u_value'];
     // HEM:EPC's own error: no schema keyword, its alternatives as a field.
-    const epc: BuildErrorItem = { source: 'build', code: 'E_EPC_REQUIRED_INPUT', alternatives: ['u_value', 'thermal_resistance_construction'], path: `${element}/u_value`, message: "Element 'Party Wall' needs a U-value or a thermal resistance. HEM:EPC has no default for it." };
+    const epc: BuildErrorItem = { source: 'build', code: 'E_REQUIRED_INPUT', alternatives: ['u_value', 'thermal_resistance_construction'], path: `${element}/u_value`, message: "Element 'Party Wall' needs a U-value or a thermal resistance. HEM:EPC has no default for it." };
     expect(words(epc)).toEqual(uOrR);
     // The schema's alternatives (FHS writes oneOf; anyOf reads the same).
     const schema: BuildErrorItem = { source: 'schema', code: 'E026', keyword: 'oneOf', path: `${element}/u_value`, message: '{"type":"BuildingElementPartyWall"} is not valid under any of the schemas listed in the \'oneOf\' keyword' };
@@ -236,7 +245,7 @@ describe('displayBuildErrorRows', () => {
     expect(row(forms)?.userMessage).not.toBe(uOrR[0]);
     // A new HEM:EPC wall without its pitch and its U-value: two rows, neither hidden in the other's Details;
     // the schema's own U-or-R error is the same fault, so it adds no row.
-    const pitch: BuildErrorItem = { source: 'build', code: 'E_EPC_REQUIRED_INPUT', path: `${element}/pitch`, message: "Element 'Party Wall' needs its pitch. HEM:EPC has no default for it." };
+    const pitch: BuildErrorItem = { source: 'build', code: 'E_REQUIRED_INPUT', path: `${element}/pitch`, message: "Element 'Party Wall' needs its pitch. HEM:EPC has no default for it." };
     const rows = displayBuildErrorRows([pitch, epc, schema], resolve);
     expect(rows.map((r) => [r.userMessage, r.target.fieldKey])).toEqual([[expect.any(String), 'pitch'], uOrR]);
   });
@@ -262,7 +271,7 @@ describe('displayBuildErrorRows', () => {
   it('shows an independent section fault beside a converter error elsewhere, not after it is fixed', () => {
     const rows = displayBuildErrorRows([
       { source: 'schema', code: 'E_EPC_COOKING_SUPPLY', path: '/Appliances/Oven', message: 'Add the Oven appliance and choose its energy supply.' },
-      { source: 'schema', code: 'E_EPC_SPACE_LABELS', path: '/Zone/Zone 1/livingroom_area', message: "Label the spaces in 'Zone 1'." },
+      { source: 'schema', code: 'E_EPC_SPACE_LABELS', path: '/Zone/Zone 1/livingroom_area', message: "'Zone 1' has no living room area. Enter it on the zone, or label the living room." },
       { source: 'schema', code: 'E026', keyword: 'anyOf', path: '/HotWaterDemand', message: 'not valid under any of the given schemas' },
       // An existing building's converted zone: its conversion's error explains it.
       { source: 'schema', code: 'E_EPC_HEMIE_SETTINGS', path: '/Metadata/HEMIE_construction_window', message: 'The window fabric default states no glazing gap.' },
@@ -364,7 +373,7 @@ describe('displayBuildErrorRows', () => {
 
   it('names the HEM:EPC form groups for the same rows', () => {
     const location = (path: string) => displayBuildErrorRows(
-      [{ source: 'schema', code: 'E_EPC_REQUIRED_INPUT', path, message: 'm' }],
+      [{ source: 'schema', code: 'E_REQUIRED_INPUT', path, message: 'm' }],
       (p) => resolveIssueTarget(p, model),
       { epcForm: true },
     )[0]?.location;
@@ -390,7 +399,7 @@ describe('displayBuildErrorRows', () => {
 
   it('names an unstated HEM:EPC input by its label, where the form asks it', () => {
     const [row] = displayBuildErrorRows(
-      [{ source: 'schema', code: 'E_EPC_REQUIRED_INPUT', path: '/Metadata/ColdWaterSource', message: 'ColdWaterSource is not stated. Enter it in Global Settings.' }],
+      [{ source: 'schema', code: 'E_REQUIRED_INPUT', path: '/Metadata/ColdWaterSource', message: 'ColdWaterSource is not stated. Enter it in Global Settings.' }],
       (p) => resolveIssueTarget(p, model),
       { epcForm: true },
     );
@@ -398,7 +407,7 @@ describe('displayBuildErrorRows', () => {
   });
 
   it('names a building element field HEM:EPC requires as the form labels it, on that field', () => {
-    const validation = { hemVersion: '2.0.0a4', items: [{ source: 'schema' as const, code: 'E_EPC_REQUIRED_INPUT',
+    const validation = { hemVersion: '2.0.0a4', items: [{ source: 'schema' as const, code: 'E_REQUIRED_INPUT',
       path: '/Zone/Zone 1/BuildingElement/Party Wall/psi_wall_floor_junc', message: "Element 'Party Wall' needs its psi wall floor junc. HEM:EPC has no default for it." }] };
     expect(targetValidationIssues(validation, model).elements.get('pw')).toEqual([
       { message: 'Enter the wall-floor junction psi.', fieldKey: 'psi_wall_floor_junc', source: 'schema' },
@@ -445,7 +454,7 @@ describe('displayBuildErrorRows', () => {
 
   it('uses the HEM:EPC form label of each field it asks for', () => {
     const message = (path: string) => displayBuildErrorRows(
-      [{ source: 'schema', code: 'E_EPC_REQUIRED_INPUT', path, message: 'm' }],
+      [{ source: 'schema', code: 'E_REQUIRED_INPUT', path, message: 'm' }],
       (p) => resolveIssueTarget(p, model),
       { epcForm: true },
     )[0]?.userMessage;
@@ -588,12 +597,14 @@ describe('Run blockers wording', () => {
   const rowsOf = (items: BuildErrorItem[], options = {}) => displayBuildErrorRows(items, (p) => resolveIssueTarget(p, model), options);
   const required = (path: string, field: string): BuildErrorItem => ({ source: 'schema', code: 'E026', keyword: 'required', path, message: `"${field}" is a required property` });
 
-  it('words a run-together model key in plain words, and asks a value the space labels give by the labels', () => {
+  it('asks a zone with neither area for its living room area once: the rest of the dwelling follows from it', () => {
     const rows = rowsOf([required('/Zone/Zone 1', 'livingroom_area'), required('/Zone/Zone 1', 'restofdwelling_area')]);
-    expect(rows.map((row) => row.userMessage))
-      .toEqual(['Label the spaces to give the living room area.', 'Label the spaces to give the rest of dwelling area.']);
-    expect(rows.every((row) => fixedBySpaceLabels(row.item))).toBe(true);
+    expect(rows.map((row) => row.userMessage)).toEqual(['Enter the living room area.']);
+    expect(rows.some((row) => fixedBySpaceLabels(row.item))).toBe(false);
     expect(runBlockerLines(rows)[0]?.[1]).toHaveLength(1);
+    // With the living room area given, the rest is missing only while no floor is drawn.
+    expect(rowsOf([required('/Zone/Zone 1', 'restofdwelling_area')]).map((row) => row.userMessage))
+      .toEqual(['Draw the floors to give the rest of dwelling area.']);
   });
 
   it('asks for a missing system the model lacks, as its To add row does', () => {
@@ -614,7 +625,7 @@ describe('Run blockers wording', () => {
   });
 
   it('leaves the unit out of a Global Settings field it asks for', () => {
-    const [row] = rowsOf([{ source: 'schema', code: 'E_EPC_REQUIRED_INPUT', path: '/Metadata/BuildingLength', message: 'm' }]);
+    const [row] = rowsOf([{ source: 'schema', code: 'E_REQUIRED_INPUT', path: '/Metadata/BuildingLength', message: 'm' }]);
     expect(row?.userMessage).toBe('Enter the building length.');
   });
 
@@ -632,10 +643,10 @@ describe('Run blockers wording', () => {
 
   it('asks for the missing values of one place in one line, each value its own link', () => {
     const rows = rowsOf([
-      { source: 'schema', code: 'E_EPC_REQUIRED_INPUT', path: '/Metadata/BuildingLength', message: 'm' },
-      { source: 'schema', code: 'E_EPC_REQUIRED_INPUT', path: '/Metadata/BuildingWidth', message: 'm' },
-      { source: 'schema', code: 'E_EPC_REQUIRED_INPUT', path: '/Metadata/NumberOfHotTappedRooms', message: 'm' },
-      { source: 'schema', code: 'E_EPC_REQUIRED_INPUT', path: '/Metadata/NumberOfBathrooms', message: 'm' },
+      { source: 'schema', code: 'E_REQUIRED_INPUT', path: '/Metadata/BuildingLength', message: 'm' },
+      { source: 'schema', code: 'E_REQUIRED_INPUT', path: '/Metadata/BuildingWidth', message: 'm' },
+      { source: 'schema', code: 'E_REQUIRED_INPUT', path: '/Metadata/NumberOfHotTappedRooms', message: 'm' },
+      { source: 'schema', code: 'E_REQUIRED_INPUT', path: '/Metadata/NumberOfBathrooms', message: 'm' },
       { source: 'schema', code: 'E066', keyword: 'minimum', path: '/NumberOfHabitableRooms', message: '0 is less than the minimum of 1' },
     ]);
     expect(runBlockerLines(rows).map(([place]) => place)).toEqual(['Global Settings > Dwelling details']);

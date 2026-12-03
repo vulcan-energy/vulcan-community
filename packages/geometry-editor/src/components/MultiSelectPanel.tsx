@@ -3845,7 +3845,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         )}
 
         {/* The values this target does not use that any selected element holds, with Clear for all of them. */}
-        <ElementKeptValues elements={selectedElements} />
+        <ElementKeptValues elements={selectedElements} unusedKeys={inspectorContributions?.unusedKeys} />
       </div>
 
       {/* Sticky footer: geometry operations row + actions row */}

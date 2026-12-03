@@ -230,6 +230,6 @@ fn a_stated_ground_u_value_wins_over_the_layers_and_the_floor_calculation() {
     );
     assert_eq!(
         errors_at(&neither, "Main floor"),
-        ["E_EPC_REQUIRED_INPUT /Zone/Zone 1/BuildingElement/Main floor/u_value: 'Main floor' has no floor construction resistance or U-value. Enter one on the element."]
+        ["E_REQUIRED_INPUT /Zone/Zone 1/BuildingElement/Main floor/u_value: 'Main floor' has no floor construction resistance or U-value. Enter one on the element."]
     );
 }

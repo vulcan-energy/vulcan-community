@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { GeometryUnusedKeysContribution } from '../../../geometry-editor-host/src/inspectorContributions';
 import type { TargetRules } from '../../../geometry-editor-host/src/schemaPort';
 import type { Element } from '../geometry/types';
 import type { UnusedInput } from '../types/buildErrors';
@@ -108,6 +109,18 @@ export function unusedByElement(
   return byElement;
 }
 
+/**
+ * The host's own values `element` states while the host does not use them (`unusedKeys`): its extra_json keys. They
+ * start with `_`, so `keptPlaces` skips them; nothing else on the panel shows them, as the host says.
+ */
+export function hostKeptPlaces(element: Element, host: GeometryUnusedKeysContribution | null | undefined): Place[] {
+  const extra = record(element.extra_json);
+  return (host?.keys ?? []).flatMap(({ key }) => stated(extra?.[key]) ? [{ field: key, at: ['extra_json', key] }] : []);
+}
+
+/** A number with its unit: a space before it, except ° and % (UI conventions §7). */
+const withUnit = (value: number, unit: string | undefined): string => !unit ? String(value) : `${value}${unit === '°' || unit === '%' ? '' : ' '}${unit}`;
+
 const HEMIE_KEYS: ReadonlySet<string> = new Set(HEMIE_ELEMENT_KEYS);
 
 /** A field's label in running text. */
@@ -123,7 +136,7 @@ function keptValueText(field: string, value: unknown, elementType: string): stri
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (typeof value === 'number') {
     const unit = fieldUnitForAdornment(resolveFieldPresentation({ mode: 'fhs', propertyKey: field, elementType }));
-    return unit ? `${value} ${unit}` : String(value);
+    return withUnit(value, unit);
   }
   return typeof value === 'string' ? valueLabel(value) : undefined;
 }
@@ -132,17 +145,24 @@ function keptValueText(field: string, value: unknown, elementType: string): stri
  * The kept-values line's items for the selected elements: each value any of them states that the target does not
  * use. A value they share shows; values that differ (or a value only some state) show "Mixed", with the breakdown.
  */
-export function keptItems(elements: readonly Element[], placesById: ReadonlyMap<string, readonly Place[]>): KeptItem[] {
+export function keptItems(
+  elements: readonly Element[],
+  placesById: ReadonlyMap<string, readonly Place[]>,
+  host?: GeometryUnusedKeysContribution | null,
+): KeptItem[] {
   const fields: string[] = [];
   for (const element of elements) for (const { field } of placesById.get(element.id) ?? []) if (!fields.includes(field)) fields.push(field);
   return fields.map((field) => {
     const type = elements.find((element) => placesById.get(element.id)?.some((place) => place.field === field))!.type;
+    const hostKey = host?.keys.find((candidate) => candidate.key === field);
     const texts = elements.map((element) => {
       const place = placesById.get(element.id)?.find((candidate) => candidate.field === field);
       if (!place) return 'not stated';
-      return keptValueText(field, valueAt(element, place.at), element.type) ?? 'stated';
+      const value = valueAt(element, place.at);
+      if (hostKey) return typeof value === 'number' ? withUnit(value, hostKey.unit) : typeof value === 'boolean' ? (value ? 'Yes' : 'No') : typeof value === 'string' ? valueLabel(value) : 'stated';
+      return keptValueText(field, value, element.type) ?? 'stated';
     });
-    const label = keptLabel(field, type);
+    const label = hostKey?.label ?? keptLabel(field, type);
     if (new Set(texts).size > 1) return { key: field, label, mixed: mixedTitle(texts) };
     return { key: field, label, ...(texts[0] !== 'stated' ? { value: texts[0] } : {}) };
   });
