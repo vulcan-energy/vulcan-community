@@ -5,7 +5,9 @@ import { expect, it } from 'vitest';
 import { createGeometryStore } from '../geometryStore';
 import { canonicalGeometrySchemaPort } from '../../lib/geometrySchemaPort';
 import { unsetMetadataInputIssues } from '../../lib/globalSettingsValidation';
-import { A7_AREAL_HEAT_CAPACITY_INPUT, type ArealHeatCapacityInput } from '../../../../geometry-editor-host/src/schemaPort';
+import { setFabricPresetRules } from '../../lib/fabricPreset';
+import { fakeFabricPresetRules } from '../../lib/__tests__/fakeFabricPresets';
+import { A7_AREAL_HEAT_CAPACITY_INPUT, A7_TARGET_BUNDLE_ID, type ArealHeatCapacityInput } from '../../../../geometry-editor-host/src/schemaPort';
 
 it('never writes a model-input metadata row with a blank value', () => {
   const store = createGeometryStore({ defaultDefaultsPath: null });
@@ -23,7 +25,24 @@ it('reads the pin from the Metadata rows only, and identical repeats are not a c
   };
   expect(pinOf(`Metadata,,\nTargetBundleId,${id},\nTargetBundleId,${id},\n`)).toBe(id);
   expect(pinOf('Metadata,,\nVulcanCsvVersion,3\n\nZone,,\nName,Type,volume,floor_area,height,simplified thermal bridging\nZone 1,Zone,10,4,2.5,FALSE\n\nLighting,,\nName,Zone,efficacy,count,power,base_height,coords,extra_json\nTargetBundleId,Zone 1,,,,,,\n')).toBeUndefined();
-  expect(() => pinOf(`Metadata,,\nTargetBundleId,${id},\nTargetBundleId,other,\n`)).toThrow('conflicting TargetBundleId');
+  expect(() => pinOf(`Metadata,,\nTargetBundleId,${id},\nTargetBundleId,other,\n`)).toThrow('different TargetBundleId values');
+});
+
+it('a document with no pin saves the a7 pin, except the core mode, and reads back the same', () => {
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  const unpinned = 'Metadata,,\nVulcanCsvVersion,4\n\nWalls,,\nName,Zone,Type,orientation360,pitch,area,u_value,coords,extra_json\nW,Zone 1,BuildingElementOpaque,0,90,10,0.3,"0,0,0|4,0,0|4,0,2.5|0,0,2.5","{""areal_heat_capacity"":""Medium""}"\n';
+  store.getState().loadFromCSV(unpinned);
+  const csv = store.getState().generateCSV({ allowUnresolvedMigration: true });
+  expect(csv).toMatch(new RegExp(`^TargetBundleId,${A7_TARGET_BUNDLE_ID},`, 'm'));
+  const reread = createGeometryStore({ defaultDefaultsPath: null });
+  const result = reread.getState().loadFromCSV(csv);
+  expect(result.upgraded).toBe(false);
+  expect(result.notices).toEqual([]);
+  expect(result.warnings.join('\n')).not.toMatch(/does not know the target/);
+  expect(reread.getState().targetBundleId).toBe(A7_TARGET_BUNDLE_ID);
+  expect(reread.getState().generateCSV({ allowUnresolvedMigration: true })).toBe(csv);
+  store.getState().loadFromCSV('Metadata,,\nComplianceValidationEnabled,FALSE,\n');
+  expect(store.getState().generateCSV({ allowUnresolvedMigration: true })).not.toMatch(/^TargetBundleId,/m);
 });
 
 it('keeps the product settings rows as typed through load and save', () => {
@@ -131,6 +150,75 @@ Partition,Living,BuildingElementAdjacentConditionedSpace,10,90,4,2.5,90,0,FALSE,
   expect(extra('Partition').vulcan_assembly_v1.arealHeatCapacityWrittenToElement_J_m2K).toBe(75000);
 });
 
+// A target switch never changes what the user typed: a number where the new target takes a class
+// is fitted as the class, and the number comes back with the target that takes it.
+it('a number typed for areal heat capacity survives a switch to a class-only target and back', () => {
+  const csv = `Metadata,,
+TargetBundleId,epc
+
+Zone,,
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Living,Zone,60,25,2.4,FALSE
+
+Exposed Elements,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Door,Living,BuildingElementOpaque,2,90,1,2,180,0,FALSE,FALSE,,"0,0,0|1,0,0","{""areal_heat_capacity"":50000}"
+Mid,Living,BuildingElementOpaque,10,90,4,2.5,0,0,FALSE,FALSE,,"0,4,0|4,4,0","{""areal_heat_capacity"":303000}"
+Typed,Living,BuildingElementOpaque,10,90,4,2.5,90,0,FALSE,FALSE,,"0,0,0|0,4,0","{""areal_heat_capacity"":""Heavy""}"
+Picked,Living,BuildingElementOpaque,10,90,4,2.5,270,0,FALSE,FALSE,,"0,0,0|4,0,0","{""areal_heat_capacity"":150000}"
+`;
+  const targets: Record<string, ArealHeatCapacityInput> = {
+    a9: { classes: 'full_depth', numberTypes: [] },
+    epc: { classes: 'full_depth', numberTypes: 'all' },
+  };
+  const store = createGeometryStore({ defaultDefaultsPath: null, arealHeatCapacityForPin: (id) => targets[id] });
+  store.getState().loadFromCSV(csv);
+  const value = (name: string) => (Object.values(store.getState().elementsById).find((e) => e.name === name)!.extra_json as Record<string, unknown>).areal_heat_capacity;
+  const all = () => [value('Door'), value('Mid'), value('Typed')];
+  expect(all()).toEqual([50000, 303000, 'Heavy']);
+  store.getState().setTargetBundleId('a9');
+  expect(all()).toEqual(['Very light', 'Very light', 'Heavy']);
+  // A save and open on the class-only target keeps what is set aside.
+  store.getState().loadFromCSV(store.getState().generateCSV({ allowUnresolvedMigration: true }));
+  store.getState().setTargetBundleId('epc');
+  expect(all()).toEqual([50000, 303000, 'Heavy']);
+  // A class the user picks on the class-only target replaces the number for good.
+  store.getState().setTargetBundleId('a9');
+  const door = Object.values(store.getState().elementsById).find((e) => e.name === 'Door')!;
+  store.getState().updateElement(door.id, { extra_json: { ...(door.extra_json as object), areal_heat_capacity: 'Medium' } });
+  store.getState().setTargetBundleId('epc');
+  expect(value('Door')).toBe('Medium');
+  // 150000 is Very light on a9. A user's Heavy stays Heavy on HEM:EPC, whatever scale it matches.
+  const picked = Object.values(store.getState().elementsById).find((e) => e.name === 'Picked')!;
+  expect(value('Picked')).toBe(150000);
+  store.getState().setTargetBundleId('a9');
+  expect(value('Picked')).toBe('Very light');
+  store.getState().updateElement(picked.id, { extra_json: { ...(store.getState().elementsById[picked.id]!.extra_json as object), areal_heat_capacity: 'Heavy' } });
+  // The pick deletes the set-aside number from the element and the saved file.
+  expect(store.getState().generateCSV({ allowUnresolvedMigration: true })).not.toContain('_vulcan_typed_areal_heat_capacity"":{""value"":150000');
+  expect((store.getState().elementsById[picked.id]!.extra_json as Record<string, unknown>)._vulcan_typed_areal_heat_capacity).toBeUndefined();
+  store.getState().setTargetBundleId('epc');
+  expect(value('Picked')).toBe('Heavy');
+});
+
+// Open and save fit a number to a class on a class-only target without setting it aside: a file
+// that never switched target stays as it is.
+it('opening on a class-only target writes no set-aside number', () => {
+  const store = createGeometryStore({ defaultDefaultsPath: null, arealHeatCapacityForPin: () => ({ classes: 'full_depth', numberTypes: [] }) });
+  store.getState().loadFromCSV(`Metadata,,
+TargetBundleId,a9
+
+Zone,,
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Living,Zone,60,25,2.4,FALSE
+
+Exposed Elements,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Slab,Living,BuildingElementOpaque,10,90,4,2.5,0,0,FALSE,FALSE,,"0,4,0|4,4,0","{""areal_heat_capacity"":110000}"
+`);
+  expect(store.getState().generateCSV({ allowUnresolvedMigration: true })).not.toContain('_vulcan_typed');
+});
+
 it('keeps an existing wall\'s build-up through save and load: the converter sends it as layers', () => {
   const envelope = {
     schemaVersion: 1, assemblyId: 'calculator:layered', appliedAt: '2026-11-16T00:00:00Z',
@@ -225,4 +313,87 @@ it('leaves storeys in dwelling to an existing building\'s conversion, which coun
   expect(issues.join('|')).not.toMatch(/Storeys in dwelling/);
   // A flag left from an EPC target does not change an FHS save.
   expect(storeysRow(canonicalGeometrySchemaPort, undefined, true)).toMatch(/^General_storeys_in_dwelling,1,/);
+});
+
+it("gives a saved existing building's blank loft insulation location 'unknown' on open, and keeps a stated one", () => {
+  const epc = { ...canonicalGeometrySchemaPort, targetRules: (settings: Record<string, unknown>) => ({ constructionBands: settings.IsExistingBuilding === true }) };
+  const open = (row: string, own = '') => {
+    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: epc });
+    const result = store.getState().loadFromCSV(`Metadata,,
+IsExistingBuilding,TRUE
+HEMIE_construction_unheated_pitched_roof,"${row}"
+
+Zone,,
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Living,Zone,60,25,2.4,FALSE
+
+Exposed Elements,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Loft,Living,BuildingElementOpaque,14,45,5,2.8,180,2.4,TRUE,FALSE,,"0,0,2.4|5,0,2.4|5,2,4.4|0,2,4.4","${own}"
+`);
+    return { result, row: JSON.parse(store.getState().complianceSettings.hemieSettings!.HEMIE_construction_unheated_pitched_roof!), csv: store.getState().generateCSV({ allowUnresolvedMigration: true }) };
+  };
+  // The old saved blank: the run took no insulation.
+  const blank = open('{""joist_depth"":100}');
+  expect(blank.row).toEqual({ joist_depth: 100, insulation_location: 'unknown' });
+  expect(blank.result.notices.join('\n')).toMatch(/Loft insulation location is now unknown, because the file states no insulation location, U-value or build-up for the loft/);
+  expect(blank.csv).toMatch(/^HEMIE_construction_unheated_pitched_roof,.*""insulation_location"":""unknown""/m);
+  // A location the user chose, on the setting or the loft, stays.
+  expect(open('{""insulation_location"":""at_rafters""}').row).toEqual({ insulation_location: 'at_rafters' });
+  // A stated U-value needs no location, on the setting or the loft.
+  expect(open('{""u_value"":0.2}').row).toEqual({ u_value: 0.2 });
+  const ownU = open('{""joist_depth"":100}', '{""u_value"":0.2}');
+  expect(ownU.row).toEqual({ joist_depth: 100 });
+  expect(ownU.result.notices.join('\n')).not.toMatch(/Loft insulation/);
+  const ownLocation = open('{""joist_depth"":100}', '{""insulation_location"":""at_joists""}');
+  expect(ownLocation.row).toEqual({ joist_depth: 100 });
+  expect(ownLocation.result.notices.join('\n')).not.toMatch(/Loft insulation/);
+});
+
+it("moves a saved roof insulation location that does not describe the roof to its equivalent on open, now or when the rules arrive", () => {
+  const saved = `Metadata,,
+IsExistingBuilding,TRUE
+HEMIE_construction_unheated_pitched_roof,"{""insulation_location"":""above_joists""}"
+HEMIE_construction_flat_roof,"{""insulation_location"":""at_rafters"",""joist_depth"":100}"
+
+Zone,,
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Living,Zone,60,25,2.4,FALSE
+
+Exposed Elements,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Loft,Living,BuildingElementOpaque,14,45,5,2.8,180,2.4,TRUE,FALSE,,"0,0,2.4|5,0,2.4|5,2,4.4|0,2,4.4","{""insulation_location"":""above_joists""}"
+`;
+  const corrected = (store: ReturnType<typeof createGeometryStore>) => {
+    const settings = store.getState().complianceSettings.hemieSettings!;
+    const loft = Object.values(store.getState().elementsById).find((element) => element.name === 'Loft')!;
+    return [JSON.parse(settings.HEMIE_construction_unheated_pitched_roof!), JSON.parse(settings.HEMIE_construction_flat_roof!), loft.extra_json?.insulation_location];
+  };
+  const expected = [{ insulation_location: 'at_rafters' }, { insulation_location: 'above_joists', joist_depth: 100 }, 'at_rafters'];
+  setFabricPresetRules(fakeFabricPresetRules);
+  try {
+    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+    const result = store.getState().loadFromCSV(saved);
+    expect(corrected(store)).toEqual(expected);
+    const notices = result.notices.join('\n');
+    expect(notices).toMatch(/Unheated pitched roof fabric default insulation location changed from Above joists to At rafters/);
+    expect(notices).toMatch(/Flat roof fabric default insulation location changed from At rafters to Above joists \(warm roof\)/);
+    expect(notices).toMatch(/Loft insulation location changed from Above joists to At rafters, because Above joists is not a location for a pitched roof/);
+    expect(result.upgraded).toBe(true);
+    // Save writes the corrected values.
+    const csv = store.getState().generateCSV({ allowUnresolvedMigration: true });
+    expect(csv).toMatch(/^HEMIE_construction_unheated_pitched_roof,.*""at_rafters""/m);
+    expect(csv).toMatch(/^HEMIE_construction_flat_roof,.*""above_joists""/m);
+    expect(csv).toMatch(/^Loft,.*""at_rafters""/m);
+    // Opened before the rules: corrected when they arrive, with the notice.
+    setFabricPresetRules(null);
+    const early = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+    early.getState().loadFromCSV(saved);
+    expect(corrected(early)[2]).toBe('above_joists');
+    setFabricPresetRules(fakeFabricPresetRules);
+    expect(corrected(early)).toEqual(expected);
+    expect(String(early.getState().lateLoadNotice)).toMatch(/Loft insulation location changed from Above joists to At rafters/);
+  } finally {
+    setFabricPresetRules(null);
+  }
 });

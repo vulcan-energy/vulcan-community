@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { errorMessageFromUnknown } from '../../../lib/jsonTypes';
 import { survivingSelection } from './historySlice';
 import type { StateCreator } from 'zustand';
 import {
   deriveZoneProperties,
   calculateDerivedFloorArea,
+  calculateLegacyDerivedFloorArea,
   calculateDerivedHeight,
   calculateLegacyMeanZoneHeight,
+  calculateLegacyStoreyWeightedHeight,
   calculateGroundFloorArea,
   calculateDwellingDetailsSuggestion,
   calculateSuggestedVentilationBaseHeight,
@@ -15,11 +18,14 @@ import {
   calculateSuggestedVentilationHeight,
   withEffectiveStoreyHeights,
   ZONE_OVERRIDE_EPSILON,
-  calculateDerivedWindowMidHeight,
+  calculateDerivedWindowMidHeight, windowRise,
+  correctTallestWallStoreyBases,
+  raiseWallsBelowTheirStorey,
+  type StoreyBaseCorrection,
 } from '../../../lib/zoneDerivation';
-import { windowOpeningFreeHeight, windowOpeningPart, type WindowOpeningSource } from '../../../lib/windowOpenings';
+import { syncWindowPartListToMidHeight, windowOpeningFreeHeight, windowOpeningPart, type WindowOpeningSource } from '../../../lib/windowOpenings';
 import { calculateDwellingLengthWidthFromGroundElements } from '../../../lib/buildingFootprintDimensions';
-import { statedBuildType } from '../../../lib/hemieFabric';
+import { roofLocationsOnOpen, statedBuildType, unknownLoftLocation } from '../../../lib/hemieFabric';
 import { aggregateDwellingCounts, dwellingCountZoneIds } from '../../../lib/spaceLabelDerivation';
 import { resolveEffectiveVentilationBaseHeight, systemsRowVentilationBaseHeight, ventilationZoneBaseDrawingZ } from '../../../lib/effectiveDwellingDetails';
 import { coerceElementToStrictestNumericTyping } from '../../../lib/schemaCoercion';
@@ -27,13 +33,18 @@ import {
   CURRENT_VULCAN_CSV_VERSION,
   convertGroundRelativeWindowExtraJsonForCsv,
   parseCsvToGeometry,
+  extraJsonAsOpened,
+  tankControlsOnHeaters,
+  STATED_DESIGN_FACTS_CSV_VERSION,
+  DESIGN_FACTS_STATED_METADATA_KEY,
   VULCAN_CSV_VERSION_METADATA_KEY,
 } from '../../../geometry/io/parseCsvToGeometry';
+import { formatGeometryCsvField } from '../../../../../geometry-document/src/geometryCsvSections';
 import { parseCsvLine, parseCsvSections } from '../../../geometry/io/csvSectionRows';
 import { derivePvDimensionsFromCoords } from '../../../lib/pvPanelFootprint';
 import { BUILDING_ALIASES } from '../../../geometry/io/ingestGeometryTabularSections';
 import { ADJACENT_UNCONDITIONED_ZONE_TYPE, adjacentUnconditionedZone } from '../../../lib/unconditionedZones';
-import { absentMetadataRowFill, METADATA_INPUT_LABELS, metadataRowValues, withoutTargetInitialValues } from '../../../lib/globalSettingsValidation';
+import { absentMetadataRowFill, METADATA_INPUT_LABELS, metadataRowValues, savedMetadataReason, templateRowsOnOpen, withoutTargetInitialValues } from '../../../lib/globalSettingsValidation';
 import { csvModelProfile } from '../../../geometry/io/modelSchemaProfile';
 import {
   encodeGuideOverlayMetadataValue,
@@ -45,26 +56,36 @@ import {
 } from '../../../geometry/guideOverlayByFloor';
 import { resolveBuildingElementPitch } from '../../../geometry/derivePitchFromGeometry';
 import { formatCoords } from '../../../geometry/coords';
-import { MIN_WALL_SEGMENT, roundFloatNoise, roundToTwoDecimals } from '../../../geometry/constants';
+import { roundFloatNoise, roundToTwoDecimals, pitchFacing } from '../../../geometry/constants';
 import {
   deriveSlopedPolygonOrientation360,
-  deriveWallProperties,
+  drawnBearingToleranceDeg,
+  drawnLineBearing360,
   isSlopedFabricEnvelopePolygon,
   isWallLikeLineElement,
 } from '../../../lib/openingSegmentOutward';
-import { getParentOrientation360 } from '../../../lib/parentOrientation';
+import { facingHost, getParentByName, getParentOrientation360, hostFacing, isFanHost, ownFacingPatch, roofFanMidHeight, takesHostFacing } from '../../../lib/parentOrientation';
+import { polygonAreaCentroid } from '../../../lib/roofPartSpace';
 import { CONTEXT_SHADING_JOIN_PARTS_METADATA_KEY, rederiveContextShadingFromDrawing } from '../../../lib/contextShadingGeometry';
+import { bayFloorConstructionOnOpen, redrawBayFloorsOnOpen, windowsOnOpen } from '../../../lib/hemieBundles';
+import { conservatoryRoofGlazingOnOpen, partRoofsOnOpen } from '../../../lib/roofPart';
 import {
   acceptsSuspendedShieldLocation,
   fillSuspendedFloorDefaults,
+  groundFloorsOnOpen,
   missingSuspendedShieldLocations,
 } from '../../../lib/groundSuspendedFabricSync';
 import { deriveForExport } from '../../../lib/deriveForExport';
 import type { BuildingElementOpaque, BuildingElementTransparent, ContextShading, Element, Floor, OnSiteGeneration, SpaceLabel, Zone } from '../../../geometry/types';
 import { alignedArealHeatCapacity } from '../../../lib/assemblyAppliedUi';
+import { openNoticeLeftOut, openNoticeLine } from '../../../lib/openNoticeLine';
+import { resolveFieldLabelContent } from '../../../lib/schemaDescriptionOverrides';
+import { fillLayerMaterialProperties } from '../../../lib/assemblyUserLibrary';
+import { refitDerivedFabricValues } from '../../../lib/assemblyFabric';
+import { groundUWholeBasement } from '../../../lib/groundFloor';
 import type { GeometryState } from '../../geometryStore';
 import type { GeometryModelSchemaProfilePort } from '../../../../../geometry-editor-host/src/modelSchemaProfilePort';
-import { documentArealHeatCapacity, targetRules, targetSchemaMode, type GeometrySchemaPort, type PinnedArealHeatCapacity } from '../../../../../geometry-editor-host/src/schemaPort';
+import { A7_TARGET_BUNDLE_ID, documentArealHeatCapacity, targetRules, targetSchemaMode, type GeometrySchemaPort, type PinnedArealHeatCapacity } from '../../../../../geometry-editor-host/src/schemaPort';
 import type { GeometryWorkspaceResourcePort } from '../../../../../geometry-editor-host/src/workspaceResourcePort';
 import {
   alignHostedSlopedPanelToHostOrientation,
@@ -78,7 +99,12 @@ import {
   getAreaBasedElementExportGeometry,
   exposedOpaqueCsvBaseHeight,
   getElementGrossArea,
+  getDrawnStoredArea,
+  hasStoredGeometryFace,
+  getWallAboveStoreyCeiling,
   getOpaqueElementExportGeometry,
+  WALL_DRAWN_HEIGHT_EXTRA_JSON_KEY,
+  WALL_EXPORTED_HEIGHT_EXTRA_JSON_KEY,
 } from '../../../lib/elementArea';
 import {
   deriveLegacySlopedElementDimensions,
@@ -114,6 +140,8 @@ import { FLOOR_AREA_MATCH_EPSILON_M2, applySpaceLabelsToZonesAndCompliance } fro
 import { analyzeZoneSpaceLabels } from '../../../lib/spaceLabelGeometry';
 import { isContextGeneratedElement, normalizeDevelopmentContextShadingExtraJsonForCsv } from '../../../lib/developmentContextShading';
 import {
+  applyMechanicalVentilationCsvPositionColumns,
+  canMechanicalVentilationInheritHostPlacement,
   getMechanicalVentilationCsvFlatPositionValues,
   getMechanicalVentilationExtraJsonForCsv,
 } from '../../../lib/mechanicalVentilationBranches';
@@ -148,8 +176,14 @@ export { DEFAULT_DEFAULTS_PATH } from '../../../lib/workspacePaths';
 
 import { internalAdjacentConditionedAreaMultiplier } from '../../../lib/elementArea';
 import { lineFaceEnvelope } from '../../../lib/profileLineFace';
-import { assertCsvMigrationResolved, csvMigrationIssues, markAssemblyGroundUValuesStated, liftStoreyIndexDuctsToMetres, resolveCsvUValueMeaning, upgradePcdbProductReferences, type UValueInterpretation, type CsvMigrationIssue } from '../../../geometry/io/csvSemanticMigration';
-import { parseFabricPreset } from '../../../lib/fabricPreset';
+import { assertCsvMigrationResolved, csvMigrationIssues, clearOldCircuitPresetValues, clearOldWallPresetHeatCapacity, clearTemplateCircuitThermalMass, templateFabricFill, markAddedEmitterLines, markWallPresetHeatCapacityChecked, markAssemblyGroundUValuesStated, liftStoreyIndexDuctsToMetres, resolveCsvUValueMeaning, upgradePcdbProductReferences, type UValueInterpretation, type CsvMigrationIssue } from '../../../geometry/io/csvSemanticMigration';
+import { hasFabricPresetRules, openedFabricPreset, renamedBuiltInFabricPreset, subscribeFabricPresetRules } from '../../../lib/fabricPreset';
+
+/** The open notice line of a built-in fabric preset a release renamed. */
+const renamedPresetLine = (before: string, after: string) => openNoticeLine({
+  what: 'Fabric preset', before, after,
+  why: 'the preset now uses the limits in Approved Document L 2026 and gives party walls a whole-wall U-value of 0.20 W/m²·K',
+});
 
 export interface IoSlice {
   sourceCsvVersion: number;
@@ -157,7 +191,8 @@ export interface IoSlice {
   csvUpgradeRequested: boolean;
   requestCsvUpgrade: () => void;
   targetBundleId?: string;
-  setTargetBundleId: (id: string) => void;
+  /** `implied`: the host records the target an unpinned file already runs on; no other setting changes. */
+  setTargetBundleId: (id: string, options?: { implied?: boolean }) => void;
   /** The defaults file the model runs with on a host that pins targets (`defaultsPathForTarget`); undefined on a host that pins none. */
   pinnedDefaultsPath: (targetBundleId: string | undefined) => string | undefined;
   getCsvMigrationIssues: () => CsvMigrationIssue[];
@@ -172,7 +207,7 @@ export interface IoSlice {
     loadOptions?: { keepUnchangedDefaults?: boolean },
   ) => { warnings: string[]; notices: string[]; upgraded: boolean };
   /**
-   * Internal (Undo/Redo): make `csvContent` the document without resetting history,
+   * Undo/Redo, and a version that replaces the open model (a colleague's revision, an older version): make `csvContent` the document without resetting history,
    * the saved baseline or the viewport; surviving element and zone ids, the selection and the
    * shared-model identity (`modelId`, `modelVersion`) stay. It runs as a document load and adds no
    * undo step: a caller outside undo/redo seeds history or follows with a user write, or a later
@@ -180,7 +215,8 @@ export interface IoSlice {
    */
   replaceDocumentFromCsv: (
     csvContent: string,
-    options: { currentFloorId: string | null; floors: Floor[] },
+    /** `history`: an undo or redo entry, which takes none of the open fixes (templateValuesOnOpen). */
+    options: { currentFloorId: string | null; floors: Floor[]; history?: boolean },
   ) => void;
   /** CSV at the moment of the last successful save or load; null until either occurs. */
   lastSavedCsv: string | null;
@@ -375,22 +411,13 @@ function resolveMechanicalVentilationTerminalStoreyForCsvLoad(
 }
 
 function isWorkspaceUnavailableError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessageFromUnknown(error);
   return message.includes('Workspace folder not selected')
     || message.includes('Geometry workspace resource read is unavailable');
 }
 
-const escapeCSV = (value: unknown): string => {
-  if (value === null || value === undefined) return '';
-  const stringValue = String(value);
-  if (stringValue.includes('"')) {
-    return `"${stringValue.replace(/"/g, '""')}"`;
-  }
-  if (stringValue.includes(',')) {
-    return `"${stringValue}"`;
-  }
-  return stringValue;
-};
+const escapeCSV = (value: unknown): string =>
+  value === null || value === undefined ? '' : formatGeometryCsvField(String(value));
 
 const escapeCSVJson = (value: string): string => {
   if (!value) return '';
@@ -583,7 +610,7 @@ const matchesDerivedAcrossPitchRounding = (
   const values: number[] = [];
   for (const dp of pitchRoundingSteps) {
     const candidatePitch = pitch + dp;
-    if (candidatePitch <= 0 || candidatePitch >= 90) continue;
+    if (candidatePitch <= 0 || pitchFacing(candidatePitch) !== 'up') continue;
     const derived = derive({ ...element, coordinates, pitch: candidatePitch }, globalOrientationOffset);
     if (derived) values.push(derived[key]);
   }
@@ -618,10 +645,7 @@ const reconstructSlopedDimensionOverrideFlags = (
 ): void => {
   for (const element of elements) {
     if (!SLOPED_OVERRIDE_ELIGIBLE_TYPES.has(element.type)) continue;
-    const extraJson = (element as { extra_json?: unknown }).extra_json;
-    if (extraJson && typeof extraJson === 'object' && 'geometry_face' in (extraJson as Record<string, unknown>)) {
-      continue;
-    }
+    if (hasStoredGeometryFace(element)) continue;
     const derivedNew = deriveSlopedElementDimensions(element, globalOrientationOffset);
     if (!derivedNew) continue;
     const record = element as unknown as {
@@ -691,6 +715,16 @@ const reconstructSlopedDimensionOverrideFlags = (
  * coordinate change (`findHostRoofId`). With no host, persisted positive markers are promoted but
  * absent flags remain undefined so first-attach inference stays live.
  */
+/** A stored bearing within this of the drawing's is the drawing's (rounding). */
+const BEARING_TOLERANCE_DEG = 1;
+/** Editors before the one bearing rule gave a wall shorter than this (m) no bearing from its drawing. */
+const LEGACY_NO_BEARING_WALL_M = 0.2;
+/** The smaller angle between two bearings, in degrees. */
+const angleApart = (a: number, b: number): number => {
+  const d = (((a - b) % 360) + 360) % 360;
+  return Math.min(d, 360 - d);
+};
+
 const reconstructPvHostLinkAndOverrideFlags = (
   elements: readonly Element[],
   elementsById: Record<string, Element>,
@@ -723,12 +757,32 @@ const reconstructPvHostLinkAndOverrideFlags = (
       PV_HOST_OVERRIDE_DESCRIPTORS,
       provenanceMarkersVersion,
     );
+    // A legacy panel saved on its own first edge's bearing, not its sloped roof's, took the value a
+    // compass turn once derived from the edge drawn first: it was never typed, so the roof's bearing
+    // wins. A flat roof's bearing says nothing about the panel's, so a typed one stays.
+    const roofPitch = (hostRoof as BuildingElementOpaque).pitch;
+    const slopedRoof = typeof roofPitch === 'number' && roofPitch > 0 && pitchFacing(roofPitch) === 'up';
+    const firstEdgeBearing = slopedRoof ? deriveSlopedPolygonOrientation360(panel, globalOrientationOffset) : null;
+    if (
+      panel._orientationUserOverride === undefined &&
+      typeof panel.orientation360 === 'number' &&
+      typeof derived.orientation360 === 'number' &&
+      firstEdgeBearing !== null &&
+      angleApart(panel.orientation360, firstEdgeBearing) <= BEARING_TOLERANCE_DEG &&
+      angleApart(panel.orientation360, derived.orientation360) > BEARING_TOLERANCE_DEG
+    ) {
+      panel._orientationUserOverride = false;
+    }
     Object.assign(panel, inferPvHostOverrideFlags(panel, derived));
     // A blank base_height stays blank and blocks, as in the converter; the host gives no value on load.
     Object.assign(panel, buildHostDerivedPatch(panel, panel.base_height === undefined ? { ...derived, base_height: undefined } : derived));
     // A legacy row without size columns or pitch takes its slope size from the host's pitch.
     if ((panel.width === undefined || panel.height === undefined) && panel.pitch !== undefined) {
-      const size = derivePvDimensionsFromCoords(panel.coordinates, panel.pitch);
+      const size = derivePvDimensionsFromCoords(
+        panel.coordinates,
+        panel.pitch,
+        panel.orientation360 === undefined ? undefined : panel.orientation360 + globalOrientationOffset,
+      );
       if (size) {
         panel.width ??= roundToTwoDecimals(size.width);
         panel.height ??= roundToTwoDecimals(size.height);
@@ -756,6 +810,19 @@ const migrateElementsToNormalized = (
   return { elementsById, elementIds };
 };
 
+/** Every element with its extra_json as open reads it (extraJsonAsOpened); the map itself when none changes. */
+const withExtraJsonAsOpened = (
+  elementsById: Record<string, Element>,
+  arealInput: Parameters<typeof extraJsonAsOpened>[1],
+): Record<string, Element> => {
+  let changed: Record<string, Element> | undefined;
+  for (const [id, element] of Object.entries(elementsById)) {
+    const opened = extraJsonAsOpened(element, arealInput);
+    if (opened !== element.extra_json) (changed ??= { ...elementsById })[id] = { ...element, extra_json: opened } as Element;
+  }
+  return changed ?? elementsById;
+};
+
 const NOT_REPLACEABLE_COLUMNS = new Set(['Name', 'Zone', 'coords', 'extra_json']);
 /**
  * How the converter reads a row's Type (and, in Systems, the cells that route the row): rows that
@@ -780,35 +847,99 @@ const extraJsonField = (cell: string, field: string): string | undefined => {
     return undefined;
   }
 };
+/** A cell's extra_json object, or an empty one when the cell holds none. */
+const extraJsonObject = (cell: string): Record<string, unknown> => {
+  try {
+    const value: unknown = JSON.parse(cell);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+};
 const LEGACY_COLUMN: Readonly<Record<string, string>> = { shading_type: 'Type', start_angle: 'start angle', end_angle: 'end angle' };
-const COLUMN_WORDS: Readonly<Record<string, string>> = { livingroom_area: 'living room area', restofdwelling_area: 'rest of dwelling area', orientation360: 'orientation' };
-/** A CSV column in the words a load notice uses. */
-const columnWords = (column: string): string => COLUMN_WORDS[column] ?? column.replace(/_/g, ' ');
+const COLUMN_WORDS: Readonly<Record<string, string>> = { floor_area: 'floor area', livingroom_area: 'living room area', restofdwelling_area: 'rest of dwelling area', orientation360: 'orientation', mid_height_air_flow_path: 'air flow path height', height_override: 'height override' };
+/** A CSV column in the words a load notice uses: the field's label in the editor. */
+const columnWords = (column: string, elementType?: string): string =>
+  COLUMN_WORDS[column] ?? resolveFieldLabelContent(column, undefined, elementType).replace(/^[A-Z](?=[a-z ])/, (c) => c.toLowerCase());
 /**
- * One load notice naming every External shading object whose stored values its drawing changed on
- * open (rederiveContextShadingFromDrawing), with what changed, so no result moves silently.
+ * Every External shading object whose stored values its drawing changed on open
+ * (rederiveContextShadingFromDrawing), with what changed, so no result moves silently.
  */
-const rederivedShadingNotice = (before: readonly Element[], after: readonly Element[]): string[] => {
+const rederivedShadingChanges = (before: readonly Element[], after: readonly Element[]): string[] => {
   const value = (v: unknown, unit: string) => (typeof v === 'number' && Number.isFinite(v) ? `${v}${unit}` : 'blank');
   const count = (shading: ContextShading) => shading.parts?.length ?? 1;
-  const changes = after.flatMap((element, index) => {
+  const why = 'its drawing gives it';
+  return after.flatMap((element, index) => {
     if (element === before[index] || element.type !== 'ContextShading') return [];
     const was = before[index] as ContextShading;
     const now = element as ContextShading;
     const changed: string[] = [];
     if (was.start_angle !== now.start_angle || was.end_angle !== now.end_angle) {
-      changed.push(`directions ${value(was.start_angle, '°')}–${value(was.end_angle, '°')} → ${value(now.start_angle, '°')}–${value(now.end_angle, '°')}`);
+      changed.push(openNoticeLine({ what: `${now.name} directions`, before: `${value(was.start_angle, '°')}–${value(was.end_angle, '°')}`, after: `${value(now.start_angle, '°')}–${value(now.end_angle, '°')}`, why }));
     }
-    if (was.distance !== now.distance) changed.push(`distance ${value(was.distance, ' m')} → ${value(now.distance, ' m')}`);
+    if (was.distance !== now.distance) changed.push(openNoticeLine({ what: `${now.name} distance`, before: value(was.distance, ' m'), after: value(now.distance, ' m'), why }));
     if (JSON.stringify(was.parts ?? null) !== JSON.stringify(now.parts ?? null)) {
-      changed.push(count(was) === count(now) ? 'parts updated' : `parts ${count(was)} → ${count(now)}`);
+      changed.push(openNoticeLine({ what: `${now.name} parts`, before: count(was), after: count(now), why }));
     }
-    return changed.length ? [`${now.name}: ${changed.join(', ')}`] : [];
+    return changed.length ? [changed.join('; ')] : [];
   });
-  const one = changes.length === 1;
-  return changes.length
-    ? [`Opening the model updated ${one ? '1 External shading object from its drawing' : `${changes.length} External shading objects from their drawings`}. Save to keep ${one ? 'it' : 'them'}.\n${changes.join('; ')}.`]
-    : [];
+};
+
+/**
+ * Before 25 Nov 2026 the editor gave a roof window the mid height base + height ÷ 2, as if its height (up the slope)
+ * were upright. HEM reads the mid height as a height above ground, so a mid height that still follows that rule moves
+ * to the window's vertical centre (calculateDerivedWindowMidHeight), with the part list that follows it. A mid height
+ * that differs from the rule is the user's (the save's own test, slopedDimensionDiffers) and stays.
+ */
+const correctRoofWindowMidHeight = (window: BuildingElementTransparent): boolean => {
+  const { mid_height: mid, height, pitch } = window;
+  if (windowRise(pitch) >= 1 || typeof mid !== 'number' || !Number.isFinite(mid) || typeof height !== 'number' || !(height > 0)) return false;
+  const source = window as unknown as WindowOpeningSource;
+  const base = (typeof window.base_height === 'number' && Number.isFinite(window.base_height) ? window.base_height : 0)
+    + lineFaceEnvelope(window).bottom;
+  const [part, free] = [windowOpeningPart(source), windowOpeningFreeHeight(source)];
+  const upright = calculateDerivedWindowMidHeight(base, height, part, free);
+  const vertical = calculateDerivedWindowMidHeight(base, height, part, free, pitch);
+  if (slopedDimensionDiffers(mid, upright) || !slopedDimensionDiffers(mid, vertical)) return false;
+  const parts = syncWindowPartListToMidHeight(source, mid, vertical);
+  window.mid_height = vertical;
+  if (parts) window.extra_json = parts as typeof window.extra_json;
+  return true;
+};
+
+/**
+ * The one notice of what opening the model updated: the values it saves differently and the
+ * External shading objects their drawings changed. The first line is the summary users see; the
+ * list shows under Details. `applied`: a version the editor applied in place of the open model (a
+ * colleague's revision, an older version), so the summary asks for no save: a colleague's revision shows as saved, and Save as… of an
+ * older version asks for its Save in the filename field.
+ */
+export const openedNotice = (
+  values: readonly string[],
+  shading: readonly string[],
+  storeyBases: readonly StoreyBaseCorrection[] = [],
+  { applied = false }: { applied?: boolean } = {},
+  // Values a saved model ran with from the defaults template that open wrote in: one reason, given once.
+  writeIns: { lines: readonly string[]; count: number } = { lines: [], count: 0 },
+): string[] => {
+  if (!values.length && !shading.length && !storeyBases.length && !writeIns.count) return [];
+  const parts = [
+    values.length ? (values.length === 1 ? '1 value' : `${values.length} values`) : '',
+    shading.length ? (shading.length === 1 ? '1 External shading object from its drawing' : `${shading.length} External shading objects from their drawings`) : '',
+  ].filter(Boolean);
+  const corrected = storeyBases.map(({ floorName, from, to }) => `the ${floorName} floor's base from ${from} m to ${to} m`);
+  const sentence = (list: string[]) => list.length <= 1 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
+  const summary = [
+    parts.length ? `updated ${parts.join(' and ')}` : '',
+    writeIns.count ? `wrote in ${writeIns.count === 1 ? '1 value' : `${writeIns.count} values`} the model ran with before Vulcan asked for them` : '',
+    // A storey a tallest wall below had lifted (correctTallestWallStoreyBases).
+    corrected.length ? `corrected ${sentence(corrected)}, which the tallest wall below had raised` : '',
+  ].filter(Boolean).join(', and ');
+  const one = values.length + shading.length + storeyBases.length + writeIns.count === 1;
+  const details = [...values, ...writeIns.lines, ...shading, ...storeyBases.map(({ floorName, from, to }) => openNoticeLine({ what: `${floorName} base`, before: `${from} m`, after: `${to} m`, why: 'the tallest wall below had raised it' }))];
+  const lead = applied ? `Vulcan ${summary} in this version of the model.` : `Opening the model ${summary}. Save to keep ${one ? 'it' : 'them'}.`;
+  // One item per line (the notice views keep line breaks).
+  return [`${lead}\n${details.join('\n')}`];
 };
 
 /**
@@ -820,24 +951,174 @@ const rederivedShadingNotice = (before: readonly Element[], after: readonly Elem
  * faces at twice a legacy single-face area keeps its meaning, so it is not listed. The converter
  * works out only a blank pitch from the row's coords, so that is the one filled blank not listed.
  */
-const replacedValuesNotice = (authoredCsv: string, loadedCsv: string, renamed: ReadonlyMap<string, string>): { lost: string[]; updated: string[] } => {
+/**
+ * What a hosted line window or door, vent or fan row faces when the save writes its host's
+ * orientation and pitch (hostFacing), as the converter takes them; undefined for any other row. A
+ * rooflight (a window drawn as a polygon) keeps its own values.
+ */
+const hostWordsForRow = (section: string, row: Record<string, string>): string | undefined => {
+  if (!row.parent_element?.trim() && !(section === 'Window Elements' && row.linked_wall?.trim())) return undefined;
+  if (section === 'Window Elements') return (row.coords?.split('|').length ?? 0) <= 2 ? 'its wall' : undefined;
+  if (section === 'Exposed Elements') return /^true$/i.test(row.is_external_door?.trim() ?? '') ? 'its wall' : undefined;
+  const ventType = row.vent_type?.trim() || extraJsonField(row.extra_json ?? '', 'vent_type');
+  return section === 'Ventilation Systems' && (row.Type === 'Vents' || canMechanicalVentilationInheritHostPlacement(ventType))
+    ? 'its host' : undefined;
+};
+
+/** An MEV fan the load moved off a window, rooflight or door: a fan goes on a wall or a roof. */
+const fanOffOpeningWords = (name: string, opening: string, noun: string, host: string): string => openNoticeLine({
+  what: `${name} host`,
+  before: opening,
+  after: host ? `${host}, at the ${noun}` : `none, facing as the ${noun} did`,
+  why: host ? `a fan goes on a wall or a roof, not on a ${noun}` : `a fan goes on a wall or a roof, and ${opening} is not in an outside wall or roof`,
+});
+
+/** Columns the drawing gives, as the save writes them. */
+const DRAWN_COLUMNS = new Set(['area', 'pitch', 'width', 'height', 'orientation360', 'base_height', 'perimeter']);
+
+/** Why open changed a Zone row's value, by column. */
+const ZONE_REASONS: Readonly<Record<string, string>> = {
+  volume: 'the floors and storey heights of its drawing give it',
+  height: 'the floors and storey heights of its drawing give it',
+  floor_area: 'the floors of its drawing give it',
+  livingroom_area: 'the rooms labelled in its drawing give it',
+  restofdwelling_area: 'the rooms labelled in its drawing give it',
+};
+
+/** Why open changed a Zone row's value: a zone's floor area comes from its labelled rooms when they give it (`_areaSource`). */
+const zoneReason = (column: string, labelledAreaZones: ReadonlySet<string>, zone: string): string =>
+  column === 'floor_area' && labelledAreaZones.has(zone) ? 'the rooms labelled in its drawing give it'
+    : ZONE_REASONS[column] ?? 'the floors and rooms of its drawing give it';
+
+/** What open did to a row's storey, for the lines it changed in the placement pass (the change site owns the reason). */
+export interface PlacementReasons {
+  /** The walls open raised to their storey, as `zone|name` (a name is unique only within its zone). */
+  raised: ReadonlySet<string>;
+  /** The windows, doors and vents that moved with a raised wall (`zone|name`), and that wall's name. */
+  movedWithHost: ReadonlyMap<string, string>;
+  /** Whether open also corrected a storey's base. */
+  basesCorrected: boolean;
+}
+
+/** A row's key across zones: `zone|name`. */
+const zoneRowKey = (zone: string | undefined, name: string) => `${zone ?? ''}|${name}`;
+
+/** A Hot Water Outlets kind the save writes no flow rate for (exportGeometryCsv). */
+const NO_FLOWRATE_OUTLETS: Readonly<Record<string, string>> = { Bath: 'a bath', InstantElecShower: 'an instant electric shower' };
+/** A blank cell the editor and the converter both read as FALSE (ingestGeometryTabularSections, hemie.rs `flag`). */
+const BLANK_IS_FALSE_COLUMNS = new Set(['is_external_door']);
+
+interface ChangeContext {
+  hostsOpenings: boolean;
+  /** The zone's own reason for a Zone row's value (zoneReason); undefined on other rows. */
+  zoneWhy?: string;
+  /** The host's words when the row follows its host's height (a hosted fan or vent). */
+  hostedHeightOf?: string;
+  placement?: PlacementReasons;
+  /** Whether the open moved this roof window's mid height off the old upright rule (`correctRoofWindowMidHeight`). */
+  centredRoofWindow?: boolean;
+  /** The row's `zone|name`. */
+  rowKey: string;
+}
+
+/** One line of the open notice for a stated value that open changed: what changed and why. */
+const changeLine = (what: string, column: string, before: string, after: string, context: ChangeContext): string => {
+  const host = context.placement?.movedWithHost.get(context.rowKey);
+  const why = context.centredRoofWindow ? 'a roof window\'s mid height is the height of its centre above ground, as HEM reads it'
+    : context.placement ? (context.placement.raised.has(context.rowKey) ? 'it stood below its storey, so open raised it to the storey'
+      : host ? `it moves with ${host}, which open raised to its storey`
+      : context.placement.basesCorrected ? 'open corrected the base of its storey'
+      : 'open moved it with its storey')
+    : context.zoneWhy !== undefined ? context.zoneWhy
+    : column === 'mid_height_air_flow_path' && context.hostedHeightOf ? `it takes its height from ${context.hostedHeightOf}`
+    : column === 'area' && context.hostsOpenings ? 'its area leaves out its windows and doors'
+    : column === 'Type' ? 'the editor now names this type differently'
+    : DRAWN_COLUMNS.has(column) ? (Number(before) === 0 ? 'the drawing gives the size' : 'the drawing gives a different value')
+    : 'Vulcan saves the value it uses, not the one in the file';
+  return openNoticeLine({ what, before, after: after || 'blank', why });
+};
+
+/**
+ * Which elements the placement pass raised (walls below their storey) and which moved with a raised wall
+ * (raiseWallsBelowTheirStorey moves a hosted window, door or vent with its wall), by `zone|name`.
+ */
+const placementReasons = (zones: readonly { id: string; name: string }[], before: readonly Element[], after: readonly Element[], basesCorrected: boolean): PlacementReasons => {
+  const zoneName = (el: Element) => zones.find((zone) => zone.id === el.zoneId)?.name;
+  const changed = after.filter((el, i) => el !== before[i]);
+  const changedKeys = new Set(changed.map((el) => zoneRowKey(zoneName(el), el.name)));
+  const movedWithHost = new Map(changed.flatMap((el): [string, string][] => {
+    const host = typeof el.parent_element === 'string' ? el.parent_element : undefined;
+    return host && changedKeys.has(zoneRowKey(zoneName(el), host)) ? [[zoneRowKey(zoneName(el), el.name), host]] : [];
+  }));
+  const raised = new Set([...changedKeys].filter((key) => !movedWithHost.has(key)));
+  return { raised, movedWithHost, basesCorrected };
+};
+
+/**
+ * Why a row the file has is missing from the loaded document: its section is not one the editor reads, or the
+ * editor read the section and not this row.
+ */
+const missingRowReason = (section: string, loadedSections: ReadonlySet<string>): string => (loadedSections.has(section)
+  ? 'Vulcan could not read this row'
+  : `Vulcan does not read the ${section} section`);
+
+/** Why a stated value is saved blank: the drawing gives it, the save writes none for this kind of row, or Vulcan cannot read it there. */
+const leftOutReason = (section: string, column: string, saved: Record<string, string>): string => {
+  if (DRAWN_COLUMNS.has(column) && saved.coords?.trim()) return 'the drawing gives it';
+  const outlet = section === 'Hot Water Outlets' && column === 'flowrate' ? NO_FLOWRATE_OUTLETS[saved.subcategory?.trim() ?? ''] : undefined;
+  if (outlet) return `Vulcan saves no flow rate for ${outlet}`;
+  // A Space label keeps no text in its number cells (ingestGeometryTabularSections).
+  if (section === 'Space Labels' && (column === 'height_override' || column === 'storey')) return 'Vulcan cannot read it as a number';
+  return 'Vulcan does not read this value for this kind of row';
+};
+
+/**
+ * `renamed`: each automatic name the load brought up to date, by the element's `zone|name` (zoneRowKey; a name is
+ * unique only within its zone). A row whose section has no Zone column takes the name's one rename, if it has one.
+ */
+const replacedValuesNotice = (authoredCsv: string, loadedCsv: string, renamed: ReadonlyMap<string, string>, metadataWhy: (key: string) => string,
+  placement?: PlacementReasons, centredRoofWindows: ReadonlySet<string> = new Set(), presetHeatCleared: ReadonlySet<string> = new Set(),
+  droppedValues: readonly string[] = [], labelledAreaZones: ReadonlySet<string> = new Set()): { lost: string[]; updated: string[] } => {
   const rows = (csv: string) => new Map(parseCsvSections(csv).flatMap((section) => section.rows
     .filter((row) => row.data.Name)
     .map((row): [string, Record<string, string>] => [`${section.name}|${row.data.Zone ?? ''}|${row.data.Name}`, row.data])));
   const loaded = rows(loadedCsv);
+  const loadedSections = new Set([...loaded.keys()].map((key) => key.split('|')[0]!));
+  // Each window, rooflight and door the file has, by name: a fan saved on one is moved on open.
+  const openingNouns = new Map(parseCsvSections(authoredCsv).flatMap((section) => section.rows.flatMap(({ data }): [string, string][] => {
+    if (section.name === 'Window Elements') return [[data.Name, (data.coords?.split('|').length ?? 0) > 2 ? 'rooflight' : 'window']];
+    return section.name === 'Exposed Elements' && /^true$/i.test(data.is_external_door?.trim() ?? '') ? [[data.Name, 'door']] : [];
+  })));
+  // The walls and roofs that carry a window, door or fan: their area leaves the openings out.
+  const hosts = new Set(parseCsvSections(authoredCsv).flatMap((section) => section.rows
+    .flatMap(({ data }) => [data.parent_element?.trim(), data.linked_wall?.trim()].filter((name): name is string => !!name))));
   // An auto-generated name the load brings up to date is a new key in the engine input.
-  const replaced = [...renamed].map(([before, after]) => `${before} name → ${after}`);
+  const nameOf = (key: string) => key.slice(key.indexOf('|') + 1);
+  const renamedTo = (zone: string | undefined, name: string): string | undefined => {
+    if (zone !== undefined) return renamed.get(zoneRowKey(zone, name));
+    const matches = [...renamed].filter(([key]) => nameOf(key) === name);
+    return matches.length === 1 ? matches[0]![1] : undefined;
+  };
+  const replaced = [...renamed].map(([before, after]) => openNoticeLine({ what: `${nameOf(before)} name`, after, why: 'its automatic name follows its type and place' }));
   // A row left out or a value made blank: Save deletes it, so it is data loss, not an update.
-  const lost: string[] = [];
+  // The Metadata values the parse dropped (ParsedCsvMetadata.droppedValues) come first.
+  const lost: string[] = [...droppedValues];
   for (const [key, authored] of rows(authoredCsv)) {
-    const newName = renamed.get(authored.Name);
+    const newName = renamedTo(authored.Zone, authored.Name);
     const saved = loaded.get(newName ? `${key.slice(0, -authored.Name.length)}${newName}` : key);
     if (!saved) {
-      lost.push(`${authored.Name} row in ${key.split('|')[0]} → left out`);
+      lost.push(openNoticeLeftOut({ what: `${authored.Name} row in ${key.split('|')[0]}`, why: missingRowReason(key.split('|')[0]!, loadedSections) }));
       continue;
     }
     const bothFaces = /both_faces/.test(saved.extra_json ?? '');
     const section = key.split('|')[0];
+    // The move is the one line for the fan: its facing and height follow from where it now is.
+    const savedOn = authored.parent_element?.trim() ?? '';
+    const opening = section === 'Ventilation Systems' && authored.Type === 'MechanicalVentilation' ? openingNouns.get(savedOn) : undefined;
+    if (opening && savedOn !== (saved.parent_element?.trim() ?? '')) {
+      replaced.push(fanOffOpeningWords(authored.Name, savedOn, opening, saved.parent_element?.trim() ?? ''));
+      continue;
+    }
     const type = convertedType(section, authored);
     // Cells that only route the row, when the converter reads the row's Type as before.
     const routingColumns = new Set(type !== undefined && type === convertedType(section, saved) ? TYPE_COLUMNS[section] ?? ['Type'] : []);
@@ -850,21 +1131,58 @@ const replacedValuesNotice = (authoredCsv: string, loadedCsv: string, renamed: R
         // The load fits areal_heat_capacity to the document's target (a class on its scale, a number
         // where it takes one, an applied assembly's value re-derived) and a legacy
         // mass_distribution_class code to its label (parseCsvToGeometry).
+        // A wall whose old Standard External Wall preset heat capacity the open cleared has its own
+        // line (clearOldWallPresetHeatCapacity), not a class fit. `presetHeatCleared` holds those walls' zone row keys.
         for (const field of ['areal_heat_capacity', 'mass_distribution_class']) {
+          if (field === 'areal_heat_capacity' && presetHeatCleared.has(zoneRowKey(saved.Zone, saved.Name ?? ''))) continue;
           const was = extraJsonField(before, field);
           const now = extraJsonField(after, field);
-          if (was !== undefined && now !== undefined && was !== now) replaced.push(`${authored.Name} ${columnWords(field)} ${was} → ${now}`);
+          if (was !== undefined && now !== undefined && was !== now) {
+            const wasNumber = !Number.isNaN(Number(was));
+            const nowNumber = !Number.isNaN(Number(now));
+            const why = field === 'mass_distribution_class' ? 'the file held a code and Vulcan writes its name'
+              : wasNumber && !nowNumber ? 'this HEM model version takes a class, not a number'
+              : !wasNumber && nowNumber ? 'this HEM model version takes a number, not a class'
+              : wasNumber ? 'Vulcan works it out again from the layers of its build-up'
+              : 'Vulcan fits the class again to this HEM model version';
+            replaced.push(openNoticeLine({ what: `${authored.Name} ${columnWords(field, authored.Type)}`, before: was, after: now, why }));
+          }
         }
+        // The load moves a cylinder's tank controls onto its heaters (tankControlsOnHeaters); the
+        // ones it leaves out, the save deletes.
+        const tankControls = tankControlsOnHeaters(extraJsonObject(before), authored.Name);
+        replaced.push(...tankControls.moved);
+        lost.push(...tankControls.dropped);
       }
       if (after === undefined || NOT_REPLACEABLE_COLUMNS.has(column)) continue;
+      const host = column === 'orientation360' || column === 'pitch' ? hostWordsForRow(section, saved) : undefined;
+      if (host) {
+        // A stated value its host's replaces (the converter takes the host's since #1309); a blank,
+        // or one within 1° of the orientation or 0.5° of the pitch, is the host's already.
+        const was = Number(before);
+        const now = Number(after);
+        if (!before || !after || !Number.isFinite(was) || !Number.isFinite(now)) continue;
+        if (column === 'orientation360' ? angleApart(was, now) > 1 : Math.abs(was - now) > 0.5) {
+          replaced.push(openNoticeLine({
+            what: `${authored.Name} ${column === 'orientation360' ? 'orientation' : 'pitch'}`,
+            before: `${before}°`,
+            after: `${after}°`,
+            why: `it takes ${host}'s ${column === 'orientation360' ? 'direction' : 'pitch'}`,
+          }));
+        }
+        continue;
+      }
       if (routingColumns.has(column)) continue;
+      // A reference that follows its host's new automatic name: the name line says it once.
+      if (renamedTo(authored.Zone, before) === after) continue;
       // A file without a newer column kept that value in the older one (Context Shading Type).
       if (Object.entries(LEGACY_COLUMN).some(([newer, older]) => older === column && !(newer in authored) && newer in saved)) continue;
       if (!before) {
+        if (BLANK_IS_FALSE_COLUMNS.has(column) && after.toUpperCase() === 'FALSE') continue;
         // A PV panel's pitch comes from its host roof, not its own coords.
         const coordsPitch = column === 'pitch' && !key.startsWith('On-Site Generation|') && authored.coords?.trim();
         if (after !== '' && !coordsPitch) {
-          replaced.push(`${authored.Name} ${columnWords(column)} blank → ${after}`);
+          replaced.push(openNoticeLine({ what: `${authored.Name} ${columnWords(column, authored.Type)}`, after, why: section === 'Zone' ? zoneReason(column, labelledAreaZones, authored.Name) : DRAWN_COLUMNS.has(column) ? 'the drawing gives it' : 'the file leaves it blank and Vulcan saves the value it uses' }));
         }
         continue;
       }
@@ -874,7 +1192,19 @@ const replacedValuesNotice = (authoredCsv: string, loadedCsv: string, renamed: R
         : before.toLowerCase() === after.toLowerCase();
       // A stated non-zero value saved blank is lost; a 0 saved blank is one the row's own geometry fixes.
       const lostValue = after === '' && !(Number.isFinite(a) && a === 0);
-      if (!same) (lostValue ? lost : replaced).push(`${authored.Name} ${columnWords(column)} ${before} → ${after || 'blank'}`);
+      if (!same && !lostValue && column === 'orientation360') {
+        // An array's bearing changes on open only when it takes its roof's; a drawn wall's or roof's
+        // only when it takes its drawing's.
+        replaced.push(openNoticeLine({
+          what: `${authored.Name} orientation`,
+          before: `${before}°`,
+          after: `${after}°`,
+          why: section === 'On-Site Generation' ? "it takes its roof's direction" : 'it takes the direction of its drawing',
+        }));
+        continue;
+      }
+      if (!same && lostValue) lost.push(openNoticeLeftOut({ what: `${authored.Name} ${columnWords(column, authored.Type)}`, before, why: leftOutReason(section, column, saved) }));
+      else if (!same) replaced.push(changeLine(`${authored.Name} ${columnWords(column, authored.Type)}`, column, before, after, { hostsOpenings: section === 'Exposed Elements' && hosts.has(authored.Name), zoneWhy: section === 'Zone' ? zoneReason(column, labelledAreaZones, authored.Name) : undefined, hostedHeightOf: section === 'Ventilation Systems' ? hostWordsForRow(section, saved) : undefined, placement, centredRoofWindow: column === 'mid_height' && section === 'Window Elements' && centredRoofWindows.has(authored.Name), rowKey: zoneRowKey(authored.Zone, authored.Name) }));
     }
   }
   const metadata = (csv: string) => new Map(csv.split(/\r?\n/).map(parseCsvLine)
@@ -884,19 +1214,17 @@ const replacedValuesNotice = (authoredCsv: string, loadedCsv: string, renamed: R
   const authoredMetadata = metadata(authoredCsv);
   for (const [key, before] of authoredMetadata) {
     const after = savedMetadata.get(key);
-    if (!before && after) replaced.push(`${METADATA_INPUT_LABELS[key]} blank → ${after}`);
+    if (!before && after) replaced.push(openNoticeLine({ what: METADATA_INPUT_LABELS[key], after, why: metadataWhy(key) }));
   }
   // A row the file lacks is listed by lateLoadNotice (absentMetadataRowFill).
-  const one = replaced.length === 1;
   const oneLost = lost.length === 1;
   return {
     // The first line is the summary users see; the list shows under Details.
     lost: lost.length
       ? [`Saving the model will delete ${oneLost ? '1 value' : `${lost.length} values`} this file holds. Check ${oneLost ? 'it' : 'them'} before you save.\n${lost.join('; ')}.`]
       : [],
-    updated: replaced.length
-      ? [`Opening the model updated ${one ? '1 value' : `${replaced.length} values`}. Save to keep ${one ? 'it' : 'them'}.\n${replaced.join('; ')}.`]
-      : [],
+    // The values themselves: openedNotice says them with the External shading objects.
+    updated: replaced,
   };
 };
 
@@ -932,7 +1260,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     if (get().sourceCsvVersion < CURRENT_VULCAN_CSV_VERSION) set({ csvUpgradeRequested: true });
   },
   targetBundleId: undefined,
-  setTargetBundleId: (targetBundleId) => {
+  setTargetBundleId: (targetBundleId, { implied = false } = {}) => {
     const state = get();
     if (state.targetBundleId === targetBundleId) return;
     const standard = (id: string | undefined) => {
@@ -948,14 +1276,15 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       targetValidation: null,
       // The new target may take a defaults value the old one did not.
       loadAwaitsDefaults: true,
-      complianceSettings: { ...state.complianceSettings, scenariosBaseModelEnabled: false },
+      // A user's target change invalidates Scenarios eligibility; recording the implied pin does not.
+      ...(implied ? {} : { complianceSettings: { ...state.complianceSettings, scenariosBaseModelEnabled: false } }),
     });
     // An applied assembly's areal heat capacity follows the new target's scale; a pin the host
     // cannot resolve keeps every value.
     const arealInput = documentArealHeatCapacity(targetBundleId, options.arealHeatCapacityForPin);
     if (arealInput) {
       const aligned = Object.values(get().elementsById).flatMap((element) => {
-        const extra = alignedArealHeatCapacity(element, arealInput);
+        const extra = alignedArealHeatCapacity(element, arealInput, { setAside: true });
         return extra ? [[element.id, { ...element, extra_json: extra } as Element] as const] : [];
       });
       if (aligned.length > 0) {
@@ -990,12 +1319,13 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     const exportVersion = upgrading && !exportOptions?.allowUnresolvedMigration && migrationIssues.length === 0
       ? CURRENT_VULCAN_CSV_VERSION : rawState.sourceCsvVersion;
     // Project authored override flags onto `extra_json` once, up front, so every section sees a
-    // current marker set and re-enabled automatic fields cannot leak stale markers.
+    // current marker set and re-enabled automatic fields cannot leak stale markers. extra_json is
+    // written as open reads it (extraJsonAsOpened), whoever wrote the value, so open is idempotent.
     const state: GeometryState = {
       ...rawState,
       elementsById: projectOverrideMarkersForExport(
         deriveForExport(
-          rawState.elementsById,
+          withExtraJsonAsOpened(markWallPresetHeatCapacityChecked(rawState.elementsById), documentArealHeatCapacity(rawState.targetBundleId, options.arealHeatCapacityForPin)),
           options.hemDatabaseProductsForTarget
             ? options.hemDatabaseProductsForTarget(rawState.targetBundleId)
             : targetRules(options.schemaPort, rawState.complianceSettings).hemDatabaseProducts,
@@ -1008,7 +1338,27 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       ),
     };
     const exportElements = elementsInLoadOrder(state);
+    // A hosted window, door, vent or fan writes the orientation and pitch it faces: its host's.
+    const faced = <T extends Element>(element: T): T => takesHostFacing(element)
+      ? { ...element, ...ownFacingPatch(element, hostFacing(element, state.elementsById, state.globalOrientationOffset)) }
+      : element;
     const lines: string[] = [];
+    // A wall stops at the slab of a storey above that has walls of its own (getWallAboveStoreyCeiling).
+    // The height as drawn goes in a UI-only extra_json key, so reopening (and undo) keep the drawing.
+    const heightBelowStoreyAbove = (element: Element, geometry: { width: number; height: number }): number => {
+      const above = getWallAboveStoreyCeiling(element, state.elementsById, state.floors);
+      return above && geometry.width > 0 ? roundToTwoDecimals(geometry.height - above.areaAboveM2 / geometry.width) : geometry.height;
+    };
+    const withDrawnHeight = (element: Element, extra: Record<string, unknown> | undefined): Record<string, unknown> | undefined => {
+      const height = (element as { height?: unknown }).height;
+      const width = (element as { width?: unknown }).width;
+      const above = typeof height === 'number' ? getWallAboveStoreyCeiling(element, state.elementsById, state.floors) : null;
+      if (!above || typeof height !== 'number') return extra;
+      const exported = element.type === 'BuildingElementOpaque'
+        ? heightBelowStoreyAbove(element, getOpaqueElementExportGeometry(element as BuildingElementOpaque, state.globalOrientationOffset))
+        : heightBelowStoreyAbove(element, { width: typeof width === 'number' ? width : 0, height });
+      return { ...extra, [WALL_DRAWN_HEIGHT_EXTRA_JSON_KEY]: height, [WALL_EXPORTED_HEIGHT_EXTRA_JSON_KEY]: exported };
+    };
 
     // `header` and `textCells` write back, as typed, the text a numeric cell held on load (see `nonNumericCells`).
     const ensureColumnCount = (
@@ -1043,7 +1393,14 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     lines.push(
       `${VULCAN_CSV_VERSION_METADATA_KEY},${exportVersion},,,,,,,,,,,,,`,
     );
-    if (state.targetBundleId) lines.push(`TargetBundleId,${escapeCSV(state.targetBundleId)},,,,,,,,,,,,,`);
+    // An older document here has had its open write-ins (templateValuesOnOpen): a run or a later
+    // open asks for a blank design fact, and never fills it again.
+    if (exportVersion < STATED_DESIGN_FACTS_CSV_VERSION) lines.push(`${DESIGN_FACTS_STATED_METADATA_KEY},TRUE,,,,,,,,,,,,,`);
+    // A document with no pin is a7, as every reader takes it: say so in the file. The community
+    // CLI's core mode (an unpinned FALSE ComplianceValidationEnabled row) has no target, so stays unpinned.
+    const pin = state.targetBundleId
+      || (csvModelProfile(undefined, state.complianceSettings.complianceValidationCell) === 'core' ? undefined : A7_TARGET_BUNDLE_ID);
+    if (pin) lines.push(`TargetBundleId,${escapeCSV(pin)},,,,,,,,,,,,,`);
     if (state.modelId) lines.push(`ModelId,${escapeCSV(state.modelId)},,,,,,,,,,,,,`);
     if (state.modelVersion !== undefined) lines.push(`ModelVersion,${state.modelVersion},,,,,,,,,,,,,`);
     if (options.modelSchemaProfilePort.availability === 'available') {
@@ -1064,7 +1421,8 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     lines.push(`DefaultAssemblyWall,${escapeCSV(asmIds.wall ?? '')},,,,,,,,,,,,,`);
     lines.push(`DefaultAssemblyRoof,${escapeCSV(asmIds.roof ?? '')},,,,,,,,,,,,,`);
     lines.push(`DefaultAssemblyGroundFloor,${escapeCSV(asmIds.ground_floor ?? '')},,,,,,,,,,,,,`);
-    if (state.fabricPreset) lines.push(`FabricPreset,${escapeCSV(JSON.stringify(state.fabricPreset))},,,,,,,,,,,,,`);
+    const fabricPresetText = state.fabricPreset ? JSON.stringify(state.fabricPreset) : state.fabricPresetUnusable?.text;
+    if (fabricPresetText) lines.push(`FabricPreset,${escapeCSV(fabricPresetText)},,,,,,,,,,,,,`);
     for (const key of options.hostDocumentMetadataKeys) {
       const value = state.hostDocumentMetadata[key]?.trim();
       if (value) lines.push(`${escapeCSV(key)},${escapeCSV(value)},,,,,,,,,,,,,`);
@@ -1183,7 +1541,9 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       lines.push(`${CONTEXT_SHADING_JOIN_PARTS_METADATA_KEY},${compliance.ContextShadingJoinParts ? 'TRUE' : 'FALSE'},,,,,,,,,,,,,`);
     }
     // The air test report's envelope area, only when stated: the converter otherwise sums the drawing.
-    if (compliance.AirPermeability_env_area !== undefined) lines.push(`AirPermeability_env_area,${compliance.AirPermeability_env_area},,,,,,,,,,,,,`);
+    // Text the editor cannot read is written as typed, which the converter blocks.
+    const envelopeArea = compliance.AirPermeability_env_area ?? unreadRows.AirPermeability_env_area;
+    if (envelopeArea !== undefined) lines.push(`AirPermeability_env_area,${escapeCSV(envelopeArea)},,,,,,,,,,,,,`);
     for (const [key, cell] of [...Object.entries(compliance.productSettings ?? {}), ...Object.entries(compliance.hemieSettings ?? {})]) {
       lines.push(`${key},${escapeCSV(cell)},,,,,,,,,,,,,`);
     }
@@ -1299,18 +1659,19 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
             escapeCSV(element.name),
             escapeCSV(zone.name),
             escapeCSV(element.type),
-            escapeCSV(formatPositiveFiniteNumberForCsv(exportedArea)),
-            escapeCSV(formatBuildingElementPitchForCsv(resolveBuildingElementPitch(element))),
+            // Net of its openings: 0, not blank, when they cover it (a fully glazed roof slope).
+            escapeCSV(exportedArea === 0 && getElementGrossArea(element, state.globalOrientationOffset) > 0 ? '0' : formatPositiveFiniteNumberForCsv(exportedArea)),
+            escapeCSV(formatBuildingElementPitchForCsv(resolveBuildingElementPitch(faced(element)))),
             escapeCSV(formatPositiveFiniteNumberForCsv(exportedGeometry.width)),
-            escapeCSV(formatPositiveFiniteNumberForCsv(exportedGeometry.height)),
-            escapeCSV(roundOrientation360ForCsv(element.orientation360)),
+            escapeCSV(formatPositiveFiniteNumberForCsv(heightBelowStoreyAbove(element, exportedGeometry))),
+            escapeCSV(roundOrientation360ForCsv(faced(element).orientation360)),
             // The value the ventilation zone base frame reads (ventilationZoneBaseFrame).
             escapeCSV(formatOptionalFiniteNumberForCsv(exposedOpaqueCsvBaseHeight(element))),
             element.is_unheated_pitched_roof === undefined ? '' : element.is_unheated_pitched_roof ? 'TRUE' : 'FALSE',
             element.is_external_door ? 'TRUE' : 'FALSE',
             escapeCSV(element.parent_element || ''),
             formatElementCoordsForCsv(element),
-            escapeCSVJson(element.extra_json ? JSON.stringify(element.extra_json) : '')
+            escapeCSVJson((() => { const extra = withDrawnHeight(element, element.extra_json as Record<string, unknown> | undefined); return extra ? JSON.stringify(extra) : ''; })())
           ];
           lines.push(ensureColumnCount(exposedRow, exposedColumnCount, exposedHeader, element.nonNumericCells));
         }
@@ -1356,6 +1717,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
                   element.height,
                   openingPart,
                   openingFreeHeight,
+                  element.pitch,
                 )
               : undefined;
           const midHeightIsCustom =
@@ -1372,17 +1734,17 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
           const exportedMidHeight = typeof element.mid_height !== 'number' || !Number.isFinite(element.mid_height)
             ? undefined
             : !midHeightIsCustom && exportedHeight !== undefined && exportedBaseHeight !== undefined
-              ? calculateDerivedWindowMidHeight(exportedBaseHeight - windowHeightOffset, exportedHeight, openingPart, openingFreeHeight)
+              ? calculateDerivedWindowMidHeight(exportedBaseHeight - windowHeightOffset, exportedHeight, openingPart, openingFreeHeight, element.pitch)
               : roundFloatNoise(element.mid_height - windowHeightOffset);
           const windowRow = [
             escapeCSV(element.name),
             escapeCSV(zone.name),
             escapeCSV(element.type),
             escapeCSV(formatPositiveFiniteNumberForCsv(exportedArea)),
-            escapeCSV(formatBuildingElementPitchForCsv(resolveBuildingElementPitch(element))),
+            escapeCSV(formatBuildingElementPitchForCsv(resolveBuildingElementPitch(faced(element)))),
             escapeCSV(formatPositiveFiniteNumberForCsv(exportedWidth)),
             escapeCSV(formatPositiveFiniteNumberForCsv(exportedHeight)),
-            escapeCSV(roundOrientation360ForCsv(element.orientation360)),
+            escapeCSV(roundOrientation360ForCsv(faced(element).orientation360)),
             escapeCSV(formatOptionalFiniteNumberForCsv(exportedBaseHeight)),
             escapeCSV(element.parent_element || ''),
             escapeCSV(formatOptionalFiniteNumberForCsv(element.frame_area_fraction)),
@@ -1529,14 +1891,19 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
             escapeCSV(element.name),
             escapeCSV(zone.name),
             escapeCSV(element.type === 'BuildingElementAdjacentUnconditionedSpace_Simple' && adjacentUnconditionedZone(element) ? ADJACENT_UNCONDITIONED_ZONE_TYPE : element.type),
-            escapeCSV(formatPositiveFiniteNumberForCsv(getElementGrossArea(element))),
+            // A party or sheltered wall nets its doors and stops at the storey above, as an external wall does.
+            escapeCSV(formatPositiveFiniteNumberForCsv(element.type === 'BuildingElementAdjacentConditionedSpace'
+              ? getElementGrossArea(element)
+              : currentState.getEffectiveArea(element.id))),
             escapeCSV(formatBuildingElementPitchForCsv(resolveBuildingElementPitch(element))),
             escapeCSV(formatPositiveFiniteNumberForCsv(element.width)),
-            escapeCSV(formatPositiveFiniteNumberForCsv(element.height)),
+            escapeCSV(formatPositiveFiniteNumberForCsv(typeof element.height === 'number' && typeof element.width === 'number'
+              ? heightBelowStoreyAbove(element, { width: element.width, height: element.height })
+              : element.height)),
             escapeCSV(formatViewerBaseHeightForCsv(element)),
             escapeCSV(element.parent_element || ''),
             formatElementCoordsForCsv(element),
-            escapeCSVJson(JSON.stringify({ ...element.extra_json,
+            escapeCSVJson(JSON.stringify({ ...withDrawnHeight(element, element.extra_json as Record<string, unknown> | undefined),
               ...(element.type === 'BuildingElementAdjacentConditionedSpace' ? {
                 internal_partition_area_basis: internalAdjacentConditionedAreaMultiplier(element) === 2 ? 'both_faces' : 'single_face',
               } : {}),
@@ -1597,7 +1964,16 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       const ventHeightOffset = exportVersion >= 4 ? zoneBaseDrawingZ : 0;
       lines.push('Ventilation Systems,,,,,,,,,,,,,,');
       lines.push(ensureColumnCount(ventilationHeader, ventilationColumnCount));
-      ventilationElements.forEach(element => {
+      const floorsForRoofFans = withEffectiveStoreyHeights(state.floors, Object.values(state.elementsById));
+      ventilationElements.forEach(hostedOrNot => {
+        // A fan on a roof is at the roof's height at its plan point (roofFanMidHeight).
+        const roofMidHeight = roofFanMidHeight(hostedOrNot, state.elementsById, floorsForRoofFans, state.globalOrientationOffset, zoneBaseDrawingZ);
+        const facedElement = faced(hostedOrNot);
+        // Off the roof it has none (validateElement names it), so none is written.
+        const element = roofMidHeight === undefined || facedElement.type !== 'MechanicalVentilation' ? facedElement : {
+          ...facedElement,
+          extra_json: applyMechanicalVentilationCsvPositionColumns(facedElement.extra_json, facedElement.vent_type, { mid_height_air_flow_path: roofMidHeight ?? undefined }, { preservePositionMode: true }),
+        };
         const mechanicalVentilationFlatPosition =
           element.type === 'MechanicalVentilation'
             ? getMechanicalVentilationCsvFlatPositionValues(element.extra_json, element.vent_type)
@@ -1914,8 +2290,8 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
   },
 
   loadFromCSV: (csvContent, loadOptions) => get().asDocumentLoad(() => applyCsvDocument(csvContent, loadOptions)),
-  replaceDocumentFromCsv: (csvContent, { currentFloorId, floors }) => {
-    get().asDocumentLoad(() => applyCsvDocument(csvContent, { keepUnchangedDefaults: true }, { currentFloorId, floors }));
+  replaceDocumentFromCsv: (csvContent, replace) => {
+    get().asDocumentLoad(() => applyCsvDocument(csvContent, { keepUnchangedDefaults: true }, replace));
   },
   };
 
@@ -1927,7 +2303,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
   function applyCsvDocument(
     csvContent: string,
     loadOptions: { keepUnchangedDefaults?: boolean } | undefined,
-    replace?: { currentFloorId: string | null; floors: Floor[] },
+    replace?: { currentFloorId: string | null; floors: Floor[]; history?: boolean },
   ): { warnings: string[]; notices: string[]; upgraded: boolean } {
     const { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, metadata, warnings: parseWarnings } =
       parseCsvToGeometry(csvContent, {
@@ -1945,6 +2321,11 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       knownIds = emptyKnownIds();
     }
     const duplicateNameWarnings = collectDuplicateElementNameWarnings(newElements, newZones);
+    // The bearing a file saved for a wall under 0.2 m that the open turns to face as drawn: editors
+    // before the one bearing rule gave such a wall no bearing from its drawing (0, or its old value),
+    // and its automatic name came from that. Its name stays automatic, so the open renames it (the
+    // name check below). Any other name keeps what it is: rows and outside tools refer to it.
+    const shortWallSavedBearingById = new Map<string, number>();
 
     const spaceLabelsById: Record<string, SpaceLabel> = {};
     const spaceLabelIds: string[] = [];
@@ -1975,7 +2356,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         stateBeforeDefaults.defaultsJson != null &&
         stateBeforeDefaults.defaultsPath === defaultsPathForStore;
       if (keepDefaults) {
-        set({ creationDefaultAssemblyIds: metadata.creationDefaultAssemblyIds ?? {}, fabricPreset: parseFabricPreset(metadata.fabricPreset) ?? null });
+        set({ creationDefaultAssemblyIds: metadata.creationDefaultAssemblyIds ?? {}, ...openedFabricPreset(metadata.fabricPreset) });
       } else {
         const defaultsLoadVersion = invalidatePendingDefaultsWork(loadedCsvWorkScheduler);
         set({
@@ -1983,7 +2364,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
           defaultsJson: null,
           defaultsLoading: pathsToTry.length > 0,
           creationDefaultAssemblyIds: metadata.creationDefaultAssemblyIds ?? {},
-          fabricPreset: parseFabricPreset(metadata.fabricPreset) ?? null,
+          ...openedFabricPreset(metadata.fabricPreset),
         });
         if (pathsToTry.length > 0) {
           // Clear any previous defaults and load per-CSV defaults asynchronously.
@@ -2063,7 +2444,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       });
     }
     {
-      // Same light-reload rule for a junction psi table that loaded cleanly.
+      // Same light-reload rule for a junction psi table that Vulcan could read.
       const state = get();
       const keepJunctionPsiDefaults =
         loadOptions?.keepUnchangedDefaults === true &&
@@ -2093,15 +2474,16 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       }
       // AirPermeability_ventilation_zone_height. Floors are not built yet, so the storey heights
       // typed in the file stand in for them. A value matching the earlier suggestion is derived too.
-      const derivedVent = calculateSuggestedVentilationHeight(
-        newElements,
-        applyFloorHeightOverrides(deriveFloorsFromElements(newElements), metadata.floorHeightOverrides),
-      );
+      const ventFloors = applyFloorHeightOverrides(deriveFloorsFromElements(newElements), metadata.floorHeightOverrides);
+      const derivedVent = calculateSuggestedVentilationHeight(newElements, ventFloors);
       if (importedSettings.AirPermeability_ventilation_zone_height !== undefined) {
         const typedVent = importedSettings.AirPermeability_ventilation_zone_height;
         const legacyVent = calculateLegacySuggestedVentilationHeight(newElements);
+        // Saved before a room in the roof counted: the storeys alone.
+        const withoutRoomVent = calculateSuggestedVentilationHeight(newElements, ventFloors, { roofRooms: false });
         if ((derivedVent > 0 && numericClose(typedVent, derivedVent))
-            || (legacyVent > 0 && numericClose(typedVent, legacyVent))) {
+            || (legacyVent > 0 && numericClose(typedVent, legacyVent))
+            || (withoutRoomVent > 0 && numericClose(typedVent, withoutRoomVent))) {
           importedSettings.AirPermeability_ventilation_zone_height = undefined;
         }
       }
@@ -2120,7 +2502,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       // A converter that works out the build type (HEM:EPC) saves only a stated one (a pick or the
       // file's, such as a maisonette), so the file's is kept and the floors' is not used.
       const derivesBuildType = targetRules(options.schemaPort, importedSettings).derivedMetadataRows.includes('General_build_type');
-      const loadedBuildType = derivesBuildType ? statedBuildType(importedSettings) : importedSettings.build_type ?? dd.buildType;
+      const loadedBuildType = derivesBuildType ? statedBuildType(importedSettings) : importedSettings.build_type;
       if (
         importedSettings.storey_of_dwelling !== undefined &&
         dd.storeyOfDwelling !== undefined &&
@@ -2134,12 +2516,6 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         ) {
           importedSettings.storey_of_dwelling = dd.storeyOfDwelling;
         }
-      }
-      if (importedSettings.build_type !== undefined
-          && dd.buildType !== undefined
-          && importedSettings.build_type === dd.buildType
-          && !derivesBuildType) {
-        importedSettings.build_type = undefined;
       }
       if (importedSettings.storeys_in_dwelling !== undefined
           && dd.storeysInDwelling !== undefined
@@ -2161,7 +2537,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         const effectiveVentForBase = importedSettings.AirPermeability_ventilation_zone_height
           ?? (derivedVent > 0 ? derivedVent : undefined);
         const derivedVentBase = calculateSuggestedVentilationBaseHeight(newElements, undefined, {
-          buildType: importedSettings.build_type ?? dd.buildType,
+          buildType: importedSettings.build_type,
           storeysInDwelling: importedSettings.storeys_in_dwelling ?? dd.storeysInDwelling,
           storeyOfDwelling: importedSettings.storey_of_dwelling ?? dd.storeyOfDwelling,
           ventilationZoneHeight: effectiveVentForBase,
@@ -2337,13 +2713,16 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       if (typeof opening.base_height === 'number' && Number.isFinite(opening.base_height)) delete patch.base_height;
       Object.assign(opening, patch);
     }
+    // The roof windows whose mid height the open moved, so the notice says why for those only.
+    const centredRoofWindows = new Set(newElements.flatMap((element) => element.type === 'BuildingElementTransparent'
+      && correctRoofWindowMidHeight(element as BuildingElementTransparent) ? [element.name] : []));
 
-    // A blank orientation360 takes the bearing the editor derives from the coordinates. A hosted
-    // opening takes its host's bearing, as hosting it does. Authored values stay.
+    // A drawn line faces as drawn: typing its bearing in the editor turns its points, and the
+    // overheating run reads the drawing. A blank orientation360 takes the drawn bearing (a line's or a
+    // sloped polygon's), and so does a line's stored one more than 1° off the drawing (a hand-written
+    // file); the open notice lists a changed one. A rooflight on a polygon host takes its roof's; a hosted line opening has none
+    // (hostFacing).
     const offset = metadata.globalOrientationOffset;
-    const blankOrientation = newElements.filter(
-      (element) => !Number.isFinite((element as { orientation360?: unknown }).orientation360),
-    );
     const hostOf = (element: Element) =>
       (element.type === 'BuildingElementTransparent' || (element.type === 'BuildingElementOpaque' && element.is_external_door))
       && element.parent_element
@@ -2351,25 +2730,68 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         : undefined;
     const ownBearing = (element: Element): number | null => {
       if (isWallLikeLineElement(element)) {
-        const wall = deriveWallProperties(element, offset);
-        return wall.width >= MIN_WALL_SEGMENT ? wall.orientation360 : null;
+        // As the converter derives it (drawn_bearings.json).
+        const [a, b] = element.coordinates ?? [];
+        return a && b ? drawnLineBearing360(a, b, offset) : null;
       }
       if (isSlopedFabricEnvelopePolygon(element) && !isOrientationPitchAxis(element)) {
         return deriveSlopedPolygonOrientation360(element, offset);
       }
       return null;
     };
+    const stored = (element: Element) => (element as { orientation360?: unknown }).orientation360;
+    const blank = newElements.filter((element) => !Number.isFinite(stored(element)));
     const setBearing = (element: Element, bearing: number | null | undefined) => {
       if (typeof bearing === 'number') (element as { orientation360?: number }).orientation360 = bearing;
     };
     // Hosts first, so a hosted opening reads its host's bearing.
-    for (const element of blankOrientation) if (!hostOf(element)) setBearing(element, ownBearing(element));
-    for (const element of blankOrientation) {
+    // A stated bearing is replaced only on a drawn line whose bearing HEM reads (an outside wall, door
+    // or window; not a party or internal wall), as the converter does (derive_drawn_orientation). A
+    // sloped polygon's drawn bearing comes from its first edge, which older saves did not keep to.
+    const facesOutside = (element: Element) => element.type === 'BuildingElementOpaque' || element.type === 'BuildingElementTransparent';
+    for (const element of newElements) {
+      if (hostOf(element)) continue;
+      const drawn = ownBearing(element);
+      const was = stored(element);
+      const blankBearing = typeof was !== 'number' || !Number.isFinite(was);
+      if (drawn !== null && (blankBearing || (isWallLikeLineElement(element) && facesOutside(element)
+        && angleApart(was as number, drawn) > drawnBearingToleranceDeg(element.coordinates[0]!, element.coordinates[1]!)))) {
+        const [a, b] = element.coordinates ?? [];
+        if (!blankBearing && isWallLikeLineElement(element) && a && b && Math.hypot(b.x - a.x, b.y - a.y) < LEGACY_NO_BEARING_WALL_M) {
+          shortWallSavedBearingById.set(element.id, was as number);
+        }
+        setBearing(element, drawn);
+      }
+    }
+    for (const element of blank) {
       const host = hostOf(element);
-      if (host) setBearing(element, getParentOrientation360(host, offset));
+      if (host && host.coordinates?.length !== 2 && !takesHostFacing(element)) setBearing(element, getParentOrientation360(host, offset));
     }
 
     const { elementsById, elementIds } = migrateElementsToNormalized(newElements);
+    // An MEV fan goes on a wall or a roof (isFanHost). One saved on a window, rooflight or door moves
+    // to the wall or roof that is in, at its centre; with no such host it keeps the opening's facing
+    // with no host. The notice lists it (fanOffOpeningWords).
+    for (const element of Object.values(elementsById)) {
+      const opening = element.type === 'MechanicalVentilation' ? facingHost(element, elementsById) : undefined;
+      if (!opening || !(opening.type === 'BuildingElementTransparent' || (opening.type === 'BuildingElementOpaque' && opening.is_external_door))) continue;
+      const host = getParentByName(elementsById, elementIds, opening.parent_element ?? '', opening.zoneId);
+      const ring = opening.coordinates ?? [];
+      if (isFanHost(host) && ring.length >= 2) {
+        const [a, b] = ring as [typeof ring[number], typeof ring[number]];
+        const centre = ring.length === 2 ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : polygonAreaCentroid(ring);
+        element.parent_element = host!.name;
+        element.coordinates = [{ ...centre, z: element.coordinates?.[0]?.z ?? a.z }];
+      } else {
+        Object.assign(element, ownFacingPatch(element, hostFacing(element, elementsById, offset)));
+        element.parent_element = null;
+      }
+    }
+    // A hosted window, door, vent or fan faces its host (hostFacing): a stored copy is dropped. The
+    // save writes the host's values; one that differs from the file's is listed (hostWordsForRow).
+    for (const element of Object.values(elementsById)) {
+      if (facingHost(element, elementsById)) Object.assign(element, ownFacingPatch(element, {}));
+    }
 
     const allElements = Object.values(elementsById) as Element[];
 
@@ -2378,6 +2800,12 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       metadata.globalOrientationOffset,
       metadata.provenanceMarkersVersion,
     );
+    // A drawn element's area comes from its drawing, as the save writes it: a stored copy (such as
+    // an unheated pitched roof saved at its slope area) is replaced. The notice lists the change.
+    for (const element of allElements) {
+      const area = getDrawnStoredArea(element, metadata.globalOrientationOffset);
+      if (area !== null) (element as { area?: number }).area = area;
+    }
     // Legacy CSVs predate the security-risk provenance marker. Preserve values that diverge from
     // the storey default before the first version-3 save makes the distinction authoritative.
     if (!isOverrideDescriptorAuthoritative(WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR, metadata.provenanceMarkersVersion)) {
@@ -2414,8 +2842,24 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         )
       ) {
         const { floorArea: derivedArea } = calculateDerivedFloorArea(zone.id, allElements);
-        if (derivedArea > 0 && Math.abs(csvFloorArea - derivedArea) > FLOOR_AREA_MATCH_EPSILON_M2) {
+        // A file saved before a room in the roof counted holds the area without it: derived, not typed.
+        const legacyArea = calculateLegacyDerivedFloorArea(zone.id, allElements);
+        if (derivedArea > 0 && Math.abs(csvFloorArea - derivedArea) > FLOOR_AREA_MATCH_EPSILON_M2
+          && Math.abs(csvFloorArea - legacyArea) > FLOOR_AREA_MATCH_EPSILON_M2) {
           flags._floorAreaUserOverride = true;
+        }
+      }
+      // The room in the roof now counts: a split that summed to the area without it gives the room
+      // to the rest of the dwelling, so living + rest still sum to the floor area.
+      if (csvFloorArea > 0 && !flags._floorAreaUserOverride && !zone._floorAreaUserOverride) {
+        const { floorArea: derivedArea } = calculateDerivedFloorArea(zone.id, allElements);
+        const legacyArea = calculateLegacyDerivedFloorArea(zone.id, allElements);
+        const [living, rest] = [zone.livingroom_area, zone.restofdwelling_area];
+        if (typeof living === 'number' && typeof rest === 'number'
+          && Math.abs(csvFloorArea - legacyArea) <= FLOOR_AREA_MATCH_EPSILON_M2
+          && derivedArea - legacyArea > FLOOR_AREA_MATCH_EPSILON_M2
+          && Math.abs(living + rest - legacyArea) <= FLOOR_AREA_MATCH_EPSILON_M2) {
+          flags.restofdwelling_area = roundToTwoDecimals(rest + derivedArea - legacyArea);
         }
       }
       const csvHeight = zone.height || 0;
@@ -2427,7 +2871,11 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         )
       ) {
         const derivedH = calculateDerivedHeight(zone.id, allElements, get().floors);
-        const matchesLegacyDerivation = Math.abs(csvHeight - calculateLegacyMeanZoneHeight(zone.id, allElements)) <= ZONE_OVERRIDE_EPSILON;
+        const matchesLegacyDerivation = [
+          calculateLegacyMeanZoneHeight(zone.id, allElements),
+          // Saved while a part of a storey took the storey's height, not its own walls'.
+          calculateLegacyStoreyWeightedHeight(zone.id, allElements, get().floors),
+        ].some((legacy) => Math.abs(csvHeight - legacy) <= ZONE_OVERRIDE_EPSILON);
         if (derivedH > 0 && !matchesLegacyDerivation && Math.abs(csvHeight - derivedH) > ZONE_OVERRIDE_EPSILON) {
           flags._heightUserOverride = true;
         }
@@ -2477,9 +2925,11 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       for (const id of state.elementIds) {
         const element = state.elementsById[id];
         if (!element || element._nameAutoSync !== undefined) continue;
+        const saved = shortWallSavedBearingById.get(id);
         nextElementsById[id] = {
           ...element,
-          _nameAutoSync: state.wouldElementNameLookAutoGenerated(id),
+          _nameAutoSync: state.wouldElementNameLookAutoGenerated(id)
+            || (saved !== undefined && state.wouldElementNameLookAutoGenerated(id, { orientation360: saved } as Partial<Element>)),
         } as Element;
         changed = true;
       }
@@ -2510,8 +2960,10 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     void get().syncAutoGeneratedElementNames();
     const renamed = new Map(get().elementIds.flatMap((id) => {
       const before = namesBeforeSync.get(id);
-      const after = get().elementsById[id]?.name;
-      return before && after && before !== after ? [[before, after] as const] : [];
+      const element = get().elementsById[id];
+      const after = element?.name;
+      const zone = get().zones.find((z) => z.id === element?.zoneId)?.name;
+      return before && after && before !== after ? [[zoneRowKey(zone, before), after] as const] : [];
     }));
     // Blank suspended-floor defaults are filled as part of the load, before an open's baseline and
     // for a restore too: the model opens clean and the export carries them (the U-value reads a
@@ -2530,10 +2982,21 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         },
       }));
     }
+    // A bay or conservatory saved with its own roof reads it as a roof part (no value changes, no notice):
+    // before the baseline, so the model opens unchanged. Its roof glazed share, if saved before it
+    // was asked, is written after the baseline, with a notice.
+    const legacyRoofGlazing = partRoofsOnOpen(get());
     if (replace) {
       // Selection survives by id: reuseKnownIds kept the ids of surviving elements and zones.
       set((current) => survivingSelection(current));
-      return { warnings: [...parseWarnings, ...duplicateNameWarnings], notices: [], upgraded: false };
+      // An undo or redo entry is this session's own state: the open fixes ran when it opened.
+      if (replace.history) return { warnings: [...parseWarnings, ...duplicateNameWarnings], notices: [], upgraded: false };
+      // A colleague's revision or an older version takes the open fixes for old preset and template values.
+      const templateValues = templateValuesOnOpen(metadata.designFactsStated);
+      const appliedNotice = openedNotice(templateValues.lines, [], [], { applied: true }, templateValues.writeIns);
+      applyTemplateValues(templateValues);
+      if (templateValues.upgraded) set({ lateLoadNotice: appliedNotice[0] });
+      return { warnings: [...parseWarnings, ...duplicateNameWarnings], notices: appliedNotice, upgraded: templateValues.upgraded };
     }
 
     // Defaults kept from before the load (keepUnchangedDefaults) fill the rows this file lacks now;
@@ -2561,10 +3024,24 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     // Applied after the baseline so the upgrade leaves the model dirty and the next save writes it.
     const loadedElements = get().elementIds.map(id => get().elementsById[id]);
     const groundUMarked = markAssemblyGroundUValuesStated(loadedElements, targetRules(options.schemaPort, get().complianceSettings).constructionBands);
+    // Storeys a tallest wall below had lifted come down to the walls carrying them, before the
+    // storey-index ducts take metres from the bases.
+    const storeyBases = correctTallestWallStoreyBases(get().floors, groundUMarked);
+    // A wall standing wholly below its storey (drawn upstairs at base 0) goes up to the storey.
+    const placed = raiseWallsBelowTheirStorey(get().floors, storeyBases.elements);
+    // The values these corrections move (storeys' elements, a wall the lowered storey now clips) are listed.
+    const placementCorrected = storeyBases.corrections.length > 0 || placed !== storeyBases.elements;
+    if (placementCorrected) set({ elementsById: Object.fromEntries(placed.map((el) => [el.id, el])) });
+    const metadataWhy = (key: string) => savedMetadataReason(
+      { elements: get().elementIds.map(id => get().elementsById[id]), complianceSettings: get().complianceSettings }, key, metadataFillRoot(options.schemaPort));
+    const storeyBaseValues = placementCorrected
+      ? replacedValuesNotice(loadedCsvBaseline, get().generateCSV({ allowUnresolvedMigration: true }), new Map(), metadataWhy,
+          placementReasons(get().zones, storeyBases.elements, placed, storeyBases.corrections.length > 0)).updated
+      : [];
     const upgradedElements = rederiveContextShadingFromDrawing(
       liftStoreyIndexDuctsToMetres(
-        upgradePcdbProductReferences(groundUMarked),
-        withEffectiveStoreyHeights(get().floors, loadedElements),
+        upgradePcdbProductReferences(placed),
+        withEffectiveStoreyHeights(get().floors, placed),
       ),
       get().floors,
       get().globalOrientationOffset,
@@ -2573,22 +3050,178 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         : undefined,
       isContextGeneratedElement,
     );
-    const upgraded = upgradedElements !== loadedElements;
-    if (upgraded) {
+    const elementsUpgraded = upgradedElements !== loadedElements;
+    if (elementsUpgraded) {
       set({ elementsById: { ...get().elementsById, ...Object.fromEntries(upgradedElements.map(el => [el.id, el])) } });
     }
+    // Build-ups saved before they stored their materials' properties take them from the library;
+    // a library that loads later fills them then (setBundledAssemblyLibrary).
+    const library = get().bundledAssemblyLibrary;
+    const layerFill = library
+      ? fillLayerMaterialProperties(get().elementIds.map(id => get().elementsById[id]), library.materialsById)
+      : { changed: {}, lines: [] };
+    if (layerFill.lines.length > 0) set({ elementsById: { ...get().elementsById, ...layerFill.changed } });
+    // What the layers give an element (U and R, a floor's R_f, R_g and void height, heat capacity) is theirs.
+    const derivedFabric = refitDerivedFabricValues(
+      get().elementIds.map(id => get().elementsById[id]),
+      targetRules(options.schemaPort, get().complianceSettings).arealHeatCapacity,
+    );
+    const derivedFabricChanged = Object.keys(derivedFabric.changed).length > 0;
+    if (derivedFabricChanged) set({ elementsById: { ...get().elementsById, ...derivedFabric.changed } });
+    // A ground floor's perimeter or calculated U-value an earlier build derived wrongly.
+    const openRules = targetRules(options.schemaPort, get().complianceSettings);
+    const groundFloors = groundFloorsOnOpen(get().elementsById, {
+      constructionBands: openRules.constructionBands,
+      wholeBasement: groundUWholeBasement(openRules),
+    });
+    if (groundFloors.lines.length > 0) set({ elementsById: { ...get().elementsById, ...groundFloors.changed } });
+    // A bay over outside air saved before it took an exposed floor is drawn again with one.
+    const bayFloors = redrawBayFloorsOnOpen(get);
+    // A window with a derived open area over the window as saved, or a part's roof glazing moved off its slope's storey.
+    const { lines: partWindows, changed: windowsChanged } = windowsOnOpen(get());
+    if (partWindows.length > 0) set({ elementsById: { ...get().elementsById, ...windowsChanged } });
+    // A bay floor's copy of its ground floor's construction goes: it takes the ground floor's.
+    const { lines: bayFloorCopies, changed: bayFloorsChanged } = bayFloorConstructionOnOpen(get());
+    if (bayFloorCopies.length > 0) set({ elementsById: { ...get().elementsById, ...bayFloorsChanged } });
+    // A radiator or fan coil still on the line it was added with, or underfloor heating still on an old radiator strip, is not drawn.
+    const addedEmitters = markAddedEmitterLines(get().elementIds.map(id => get().elementsById[id]));
+    if (addedEmitters.lines.length > 0) set({ elementsById: { ...get().elementsById, ...addedEmitters.changed } });
+    // Values an old preset or the pinned defaults template gave the saved model (templateValuesOnOpen).
+    const templateValues = templateValuesOnOpen(metadata.designFactsStated);
+    applyTemplateValues(templateValues);
+    // A built-in fabric preset a release renamed (Part L 2021) takes the built-in it became. The
+    // rules come with the WASM: a model opened before them is renamed when they arrive.
+    const savedPreset = get().fabricPreset;
+    const renamedPreset = hasFabricPresetRules() ? renamedBuiltInFabricPreset(savedPreset) : undefined;
+    if (renamedPreset) set({ fabricPreset: renamedPreset });
+    const presetRename = renamedPreset && savedPreset ? [renamedPresetLine(savedPreset.name, renamedPreset.name)] : [];
+    if (!hasFabricPresetRules() && savedPreset) {
+      const unsubscribe = subscribeFabricPresetRules(() => {
+        // Any change of the rules calls this: wait for rules that arrived, not a failure to load them.
+        if (!hasFabricPresetRules()) return;
+        unsubscribe();
+        const later = get().fabricPreset === savedPreset ? renamedBuiltInFabricPreset(savedPreset) : undefined;
+        if (!later) return;
+        // As a library that loads after open (metadataSlice): the model is unsaved, and the notice lists it.
+        set({ fabricPreset: later, lateLoadNotice: openedNotice([renamedPresetLine(savedPreset.name, later.name)], [])[0] });
+      });
+    }
+    const { lines: roofGlazing, changed: roofGlazingChanged } = conservatoryRoofGlazingOnOpen(get(), legacyRoofGlazing);
+    if (roofGlazing.length > 0) set({ elementsById: { ...get().elementsById, ...roofGlazingChanged } });
+    // A roof insulation location that does not describe the roof takes its equivalent. The rules
+    // come with the WASM: a model opened before them is corrected when they arrive.
+    const roofLocations = roofLocationsOnOpen(get().complianceSettings.hemieSettings, get().elementIds.map(id => get().elementsById[id]), statedBuildType(get().complianceSettings));
+    const applyRoofLocations = (fix: NonNullable<typeof roofLocations>) => set({
+      complianceSettings: fix.settings ? { ...get().complianceSettings, hemieSettings: fix.settings } : get().complianceSettings,
+      elementsById: { ...get().elementsById, ...fix.changed },
+    });
+    if (roofLocations?.lines.length) applyRoofLocations(roofLocations);
+    if (!roofLocations) {
+      const unsubscribe = subscribeFabricPresetRules(() => {
+        if (!hasFabricPresetRules()) return;
+        unsubscribe();
+        const later = roofLocationsOnOpen(get().complianceSettings.hemieSettings, get().elementIds.map(id => get().elementsById[id]), statedBuildType(get().complianceSettings));
+        if (!later?.lines.length) return;
+        applyRoofLocations(later);
+        set({ lateLoadNotice: openedNotice(later.lines, [])[0] });
+      });
+    }
+    // An existing building's blank loft insulation location takes 'unknown', as a new model starts.
+    const compliance = get().complianceSettings;
+    const loftSettings = targetRules(options.schemaPort, compliance).constructionBands
+      ? unknownLoftLocation(compliance.hemieSettings, upgradedElements, statedBuildType(compliance))
+      : undefined;
+    if (loftSettings) set({ complianceSettings: { ...compliance, hemieSettings: loftSettings } });
+    const upgraded = elementsUpgraded || loftSettings !== undefined || Boolean(roofLocations?.lines.length) || bayFloors.length > 0 || partWindows.length > 0 || bayFloorCopies.length > 0 || addedEmitters.lines.length > 0 || templateValues.upgraded || presetRename.length > 0 || roofGlazing.length > 0 || layerFill.lines.length > 0 || derivedFabricChanged || groundFloors.lines.length > 0;
     // Load is a history boundary: the loaded document is the only entry.
     rememberIds(get(), knownIds);
     set({ lastSavedCsv: loadedCsvBaseline });
     get().seedHistory('loadFromCSV', upgraded ? undefined : loadedCsvBaseline);
 
     // Values the load updated are a notice; a value or row the save deletes is a data-loss warning.
-    const { lost, updated } = replacedValuesNotice(csvContent, loadedCsvBaseline, renamed);
+    const { lost, updated } = replacedValuesNotice(csvContent, loadedCsvBaseline, renamed, metadataWhy, undefined, centredRoofWindows,
+      new Set(templateValues.clearedWalls.map((element) => zoneRowKey(get().zones.find((zone) => zone.id === element.zoneId)?.name, element.name))),
+      metadata.droppedValues, new Set(get().zones.flatMap((zone) => zone._areaSource === 'Space labels' ? [zone.name] : [])));
     return {
       warnings: [...parseWarnings, ...duplicateNameWarnings, ...lost],
-      notices: [...updated, ...rederivedShadingNotice(loadedElements, upgradedElements)],
+      notices: openedNotice([...updated, ...(roofLocations?.lines ?? []), ...(loftSettings ? [openNoticeLine({ what: 'Loft insulation location', after: 'unknown', why: 'the file states no insulation location, U-value or build-up for the loft' })] : []), ...bayFloors, ...partWindows, ...bayFloorCopies, ...addedEmitters.lines, ...templateValues.lines, ...presetRename, ...roofGlazing, ...layerFill.lines, ...derivedFabric.lines, ...groundFloors.lines, ...storeyBaseValues], rederivedShadingChanges(loadedElements, upgradedElements), storeyBases.corrections, {}, templateValues.writeIns),
       upgraded,
     };
+  }
+
+  /**
+   * The open fixes for values an old preset or the pinned defaults template gave a saved model: the
+   * old Standard External Wall preset's heat capacity, a circuit's copied radiator thermal mass, the
+   * old circuit preset's demo values, and, for a HEM:FHS file saved before Vulcan asked for them
+   * (`designFactsStated` false: ParsedCsvMetadata), the template values it ran with. Every
+   * document from outside this session runs it: an open and a version that replaces the open model.
+   * It reads the store and changes nothing: applyTemplateValues writes the result.
+   */
+  function templateValuesOnOpen(designFactsStated: boolean): {
+    changed: Record<string, Element>;
+    settings: Record<string, unknown>;
+    lines: string[];
+    writeIns: { lines: string[]; count: number };
+    clearedWalls: Element[];
+    upgraded: boolean;
+    /** The fabric write-ins wait for the fabric preset rules (templateFabricFill). */
+    awaitsPresetRules: boolean;
+  } {
+    const state = get();
+    const rules = targetRules(options.schemaPort, state.complianceSettings);
+    const changed: Record<string, Element> = {};
+    const elements = () => state.elementIds.map((id) => changed[id] ?? state.elementsById[id]);
+    const take = <T extends { changed: Record<string, Element> }>(fix: T): T => { Object.assign(changed, fix.changed); return fix; };
+    // A wall drawn from the old Standard External Wall preset loses the preset's heat capacity.
+    const wallPresetHeat = take(clearOldWallPresetHeatCapacity(elements()));
+    // A radiator circuit's copy of the old defaults template's thermal mass goes: HEM would count the radiators twice.
+    const circuitMass = take(clearTemplateCircuitThermalMass(elements(), state.provenance));
+    // HEM:FHS: a circuit holding the old library preset's demo values loses them.
+    const fhsTarget = rules.modelProfile === 'fhs';
+    const oldCircuitPreset = take(fhsTarget ? clearOldCircuitPresetValues(elements(), state.provenance) : { changed: {}, lines: [] });
+    // Only a file saved before Vulcan asked for them: a newer file's blank value is asked, never filled.
+    const ranWithTemplate = fhsTarget && !designFactsStated;
+    const templateFabric = take(ranWithTemplate
+      ? templateFabricFill(elements(), state.fabricPreset, rules.arealHeatCapacity, rules.partyWallUByCavity)
+      : { changed: {}, lines: [], count: 0 });
+    const templateRows = ranWithTemplate
+      ? templateRowsOnOpen({ ...state, elementsById: { ...state.elementsById, ...changed }, elements: Object.values({ ...state.elementsById, ...changed }) },
+        rules, metadataFillRoot(options.schemaPort))
+      : { patch: {}, rows: [], lines: [], count: 0 };
+    const writeIns = { lines: [...templateFabric.lines, ...templateRows.lines], count: templateFabric.count + templateRows.count };
+    // One change per field: a wall whose old preset value the write-in replaces lists only the value
+    // it now has (its write-in line), not the clear.
+    const wallPresetLines = Object.entries(wallPresetHeat.lineOf)
+      .filter(([id]) => (templateFabric.changed[id]?.extra_json as Record<string, unknown> | undefined)?.areal_heat_capacity === undefined)
+      .map(([, line]) => line);
+    const lines = [...wallPresetLines, ...circuitMass.lines, ...oldCircuitPreset.lines];
+    return {
+      changed,
+      settings: templateRows.patch,
+      lines,
+      writeIns,
+      clearedWalls: Object.values(wallPresetHeat.changed),
+      upgraded: Object.keys(changed).length > 0 || writeIns.count > 0,
+      awaitsPresetRules: ranWithTemplate && state.fabricPreset !== null && !hasFabricPresetRules(),
+    };
+  }
+
+  function applyTemplateValues({ changed, settings, awaitsPresetRules }: ReturnType<typeof templateValuesOnOpen>): void {
+    if (Object.keys(changed).length > 0) set({ elementsById: { ...get().elementsById, ...changed } });
+    if (Object.keys(settings).length > 0) set({ complianceSettings: { ...get().complianceSettings, ...settings } });
+    // A fabric preset model opened before its preset rules (the WASM): its fabric write-ins come with them.
+    const preset = awaitsPresetRules ? get().fabricPreset : null;
+    if (!preset) return;
+    const unsubscribe = subscribeFabricPresetRules(() => {
+      if (!hasFabricPresetRules()) return;
+      unsubscribe();
+      if (get().fabricPreset !== preset) return;
+      const rules = targetRules(options.schemaPort, get().complianceSettings);
+      const later = templateFabricFill(get().elementIds.map(id => get().elementsById[id]), preset, rules.arealHeatCapacity, rules.partyWallUByCavity);
+      if (!later.count) return;
+      // As a library that loads after open (metadataSlice): the model is unsaved, and the notice lists it.
+      set({ elementsById: { ...get().elementsById, ...later.changed }, lateLoadNotice: openedNotice([], [], [], {}, later)[0] });
+    });
   }
 
   /**

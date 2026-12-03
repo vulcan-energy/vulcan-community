@@ -1,0 +1,43 @@
+Metadata
+TargetBundleId,rust-fhs-a9-9e41af89-f2c2425f-v2
+DefaultsPath,input/defaults/defaults_template.json
+SchemaProfile,input_fhs
+PartO_active_cooling_required,FALSE
+NumberOfBedrooms,3
+NumberOfWetRooms,1
+NumberOfHotTappedRooms,2
+NumberOfUtilityRooms,0
+NumberOfBathrooms,1
+NumberOfSanitaryAccommodations,1
+NumberOfHabitableRooms,5
+GroundFloorArea,50
+BuildingLength,10
+BuildingWidth,5
+HeatingControlType,SeparateTempControl
+KitchenExtractorHoodExternal,FALSE
+PartGcompliance,TRUE
+
+Zone
+Name,Type,volume,floor_area,livingroom_area,restofdwelling_area,height,simplified thermal bridging
+Living,Zone,100,50,20,30,2.5,FALSE
+
+Exposed Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Wall1,Living,BuildingElementOpaque,20,90,8,2.5,180,0,FALSE,FALSE,,"0,0,0|8,0,0","{""u_value"":2.05,""thermal_resistance_construction"":0.48}"
+
+Ground Elements
+Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,parent_element,coords,extra_json
+Floor1,Living,BuildingElementGround,50,0,0,28,Slab_no_edge_insulation,,,,"0,0,0|8,0,0|8,6,0|0,6,0","{""u_value"":0.15,""thermal_resistance_floor_construction"":3.6}"
+
+Appliances
+Name,Type,appliancekey,coords
+Washer,Appliance,Clothes_washing,"1,1,0"
+Fridge,Appliance,Fridge-Freezer,"1.2,1,0"
+
+Hot Water Outlets
+Name,Type,subcategory,flowrate,size,rated_power,allow_low_flowrate,coords
+Kitchen Tap,HotWaterDemand,OtherWaterUseDetails,6,,,,"1.4,1,1"
+
+Lighting
+Name,Zone,efficacy,count,power,coords,extra_json
+L1,Living,80,1,10,"0,0,2.6","{}"

@@ -78,7 +78,7 @@ export function CloseShadingFields({ windowName, kinds, elementsById, updateElem
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-xs)', minWidth: 0 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <StandardDropdown aria-label={`${windowName} ${label.toLowerCase()}`} value={stated}
-            placeholder={drawnFeature ? `Drawn${depth === undefined ? '' : ` ${depth} m`}: choose what it is` : 'Choose…'}
+            placeholder={drawnFeature ? `Drawn${depth === undefined ? '' : ` ${depth} m`}: choose what it is` : 'Choose'}
             options={closeShadingOptions(kind, depth)} onChange={(value) => write(kind, value)} variant="ghost" size="md" />
         </div>
         {(stated || !drawnFeature) && (

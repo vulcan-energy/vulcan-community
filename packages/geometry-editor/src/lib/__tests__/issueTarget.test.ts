@@ -49,12 +49,21 @@ describe('resolveIssueTarget', () => {
     const withCircuit = { ...model, elements: [...model.elements, tank, circuit, rad] };
     // The row the message names wins over the system holding it.
     expect(resolveIssueTarget('/SpaceHeatSystem/Zone 1 circuit/emitters/0/n', withCircuit, "Emitter 'Rad 1' on 'Zone 1 circuit': n is required."))
-      .toMatchObject({ elementId: 'rad' });
+      .toMatchObject({ elementId: 'rad', fieldKey: 'n' });
     expect(resolveIssueTarget('/SpaceHeatSystem/Zone 1 circuit/emitters/0/n', withCircuit)).toMatchObject({ elementId: 'circuit', fieldKey: undefined });
     // Only the section the plant is in, and only one holder.
     expect(resolveIssueTarget('/HeatSourceWet/hw cylinder/location', withCircuit).elementId).toBeUndefined();
     const twoTanks = { ...model, elements: [tank, { ...tank, id: 'tank2', name: 'Tank 2' }] };
     expect(resolveIssueTarget('/HotWaterSource/hw cylinder/location', twoTanks).elementId).toBeUndefined();
+  });
+
+  it("lands a cylinder heater's field on that field, so Select opens More at it", () => {
+    const tank = { id: 'tank', name: 'Storage Tank', zoneId: 'z1',
+      extra_json: { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', HeatSource: { immersion: { type: 'ImmersionHeater' } } } } } };
+    const withTank = { ...model, elements: [...model.elements, tank] };
+    expect(resolveIssueTarget('/HotWaterSource/hw cylinder/HeatSource/immersion/thermostat_position', withTank,
+      "Cylinder 'hw cylinder': enter its immersion heater's thermostat position (how far up the cylinder the thermostat sits, as a fraction of its height). There is no default."))
+      .toMatchObject({ elementId: 'tank', fieldKey: 'thermostat_position' });
   });
 
   it('maps zone-level keys to the zone panel and gives each object its own owner', () => {

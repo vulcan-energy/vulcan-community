@@ -36,7 +36,7 @@ import type { WindowVentilation3D } from '../../lib/geometry3dPrimitivesTypes';
 import { computeElement3DFrameTarget } from '../../lib/geometry3dFrame';
 import { buildClosedPrismGeometry, buildSlopedPolygonBufferGeometry, elevationAtSlopedVertexM } from '../../lib/geometry3dSloped';
 import { modelXYToThreeXZ, modelSegmentToThreeYaw, modelXYToExtrudeShapeXY } from '../../lib/geometryTransform';
-import { roundToTwoDecimals } from '../../geometry/constants';
+import { roundToTwoDecimals, pitchFacing } from '../../geometry/constants';
 import { frameInsetFromFrameAreaFraction, rectSizeForMaxOpenArea } from '../../lib/geometryVentilationOverlay';
 import { deriveDormerHostBasis, getDormerBundleInfo, getDormerHostBaseElevationM } from '../../lib/dormerGeometry';
 import { bottomEdgeRoofRuns, deriveRoofCutout, effectiveFloorsOf, elementsOf, isFootprintWall, modelMayHaveRoofCutouts, roofsWallsStandOn } from '../../lib/roofCutouts';
@@ -44,6 +44,8 @@ import { isOrientationPitchAxis } from '../../lib/slopePitchAxis';
 import {
   floorDimmedMeshColor,
   floorDimmingOverlayScale,
+  glassFloorDimmingProps,
+  lineMeshFloorDimmingProps,
   meshRenderOrderForFloor,
   meshStandardFloorDimmingProps,
   meshStandardFloorDimmingPropsWithBaseOpacity,
@@ -79,7 +81,6 @@ const SELECTION_OVERLAY_OPACITY = 0.36;
 const HOVER_OVERLAY_OPACITY = 0.24;
 const SELECTION_OVERLAY_POLYGON_OFFSET = { factor: -1, units: -8 } as const;
 const DORMER_CUTOUT_OUTLINE_ELEVATION_M = 0.02;
-const FALLBACK_HEIGHT_WALL_OPACITY = 0.44;
 
 /** Linear service runs (thermal bridges, pipework, ductwork): shared cylinder radius. */
 const THERMAL_LINEAR_CYLINDER_RADIUS_M = 0.04;
@@ -105,6 +106,22 @@ function openingEdgeColor(kind: 'window' | 'door'): string {
     : readRootCssVar('--canvas-3d-door-edge', '#ffb366');
 }
 
+/** The edge colour of roof planes: the canvas background, read once per mesh and again when the theme changes. */
+const useRoofEdgeColor = (isCurrentFloor: boolean): string => {
+  const themeId = useThemeStore((state) => state.themeId);
+  const customTheme = useThemeStore((state) => state.customTheme);
+  return useMemo(() => {
+    void themeId;
+    void customTheme;
+    return floorDimmedMeshColor(readRootCssVar('--canvas-3d-bg', '#0d1417'), isCurrentFloor);
+  }, [isCurrentFloor, themeId, customTheme]);
+};
+
+/** A roof plane's ridges, hips, valleys and eaves, drawn as lines so the planes of a roof read apart. */
+const RoofPlaneEdges: React.FC<{ isCurrentFloor: boolean }> = ({ isCurrentFloor }) => (
+  <Edges color={useRoofEdgeColor(isCurrentFloor)} threshold={12} lineWidth={1} />
+);
+
 function openingEmissive(
   kind: 'window' | 'door',
   isCurrentFloor: boolean,
@@ -117,7 +134,7 @@ function openingEmissive(
       : floorDimmedMeshColor(doorEmissive, false);
     return { emissive: muted, emissiveIntensity: 0.12 };
   }
-  if (kind === 'window') return { emissive: windowEmissive, emissiveIntensity: 0.5 };
+  if (kind === 'window') return { emissive: windowEmissive, emissiveIntensity: 0.2 };
   return { emissive: doorEmissive, emissiveIntensity: 0.45 };
 }
 
@@ -258,13 +275,14 @@ function getDormerCutoutOutlinePoints(
   hostElement: Element,
   cutoutPolygon: Array<{ x: number; y: number; z: number }>,
   floors: Floor[],
+  elements: Element[],
   globalOrientationOffset?: number,
 ): Array<[number, number, number]> {
   if (hostElement.type !== 'BuildingElementOpaque' || cutoutPolygon.length < 3) return [];
-  const hostBaseElevationM = getDormerHostBaseElevationM(hostElement, floors);
+  const hostBaseElevationM = getDormerHostBaseElevationM(hostElement, floors, elements);
 
   const hostPitch = hostElement.pitch;
-  if (typeof hostPitch === 'number' && Number.isFinite(hostPitch) && hostPitch > 0 && hostPitch < 90) {
+  if (typeof hostPitch === 'number' && Number.isFinite(hostPitch) && hostPitch > 0 && pitchFacing(hostPitch) === 'up') {
     const hostBasis = deriveDormerHostBasis(hostElement, globalOrientationOffset);
     if (hostBasis) {
       return cutoutPolygon.map((point) => {
@@ -306,9 +324,8 @@ function collectDormerCutoutOverlays(
   );
   // Pre-compute effective storey heights so downstream getDormerHostBaseElevationM sees the
   // same slab elevations as the dropdown / cascade / 3D renderer.
-  const effectiveFloors = floors.length > 0
-    ? effectiveFloorsOf(floors, elementsOf(elementsById))
-    : floors;
+  const modelElements = elementsOf(elementsById);
+  const effectiveFloors = effectiveFloorsOf(floors, modelElements);
 
   const maybeAddOverlay = (element: Element) => {
     const bundleInfo = getDormerBundleInfo(element);
@@ -324,6 +341,7 @@ function collectDormerCutoutOverlays(
       hostElement,
       bundleInfo.cutout_polygon,
       effectiveFloors,
+      modelElements,
       globalOrientationOffset,
     );
     if (points.length < 3) return;
@@ -355,7 +373,7 @@ function collectDormerCutoutOverlays(
       for (const roof of roofs) {
         // Outer rings only: a hole in a cut-out is roof, not cut-out.
         for (const [ring] of deriveRoofCutout(roof, elements, effectiveFloors, globalOrientationOffset)?.polygons ?? []) {
-          const points = getDormerCutoutOutlinePoints(roof, ring.map(([x, y]) => ({ x, y, z: 0 })), effectiveFloors, globalOrientationOffset);
+          const points = getDormerCutoutOutlinePoints(roof, ring.map(([x, y]) => ({ x, y, z: 0 })), effectiveFloors, modelElements, globalOrientationOffset);
           if (points.length >= 3) overlays.push({ hostElementId: roof.id, points });
         }
       }
@@ -1876,13 +1894,7 @@ const PolygonPrismMesh: React.FC<{
     primitive.isCurrentFloor,
   );
   const matDim = materialDimForCategoryGhost(
-    primitive.usesFallbackHeight
-      ? meshStandardFloorDimmingPropsWithBaseOpacity(
-        primitive.isCurrentFloor,
-        FALLBACK_HEIGHT_WALL_OPACITY,
-        isAboveCurrentFloor,
-      )
-      : meshStandardFloorDimmingProps(primitive.isCurrentFloor, isAboveCurrentFloor),
+    lineMeshFloorDimmingProps(isWindow, !!primitive.usesFallbackHeight, primitive.isCurrentFloor, isAboveCurrentFloor),
     categoryGhost,
   );
   const openingKind: 'window' | 'door' | null = isOpening
@@ -1929,7 +1941,7 @@ const PolygonPrismMesh: React.FC<{
         }) : undefined}
         {...(previewActive ? EMPTY_HOVER_HANDLERS : hoverHandlers)}
         raycast={meshRaycastForInteractivity(canPick)}
-        castShadow={!isAboveCurrentFloor}
+        castShadow={!isAboveCurrentFloor && !isWindow}
         receiveShadow={!isAboveCurrentFloor}
         renderOrder={renderOrder}
       >
@@ -2070,6 +2082,7 @@ const PolygonSlopedMesh: React.FC<{
         {...matDim}
         depthWrite={hasExplicitTransparency ? false : matDim.depthWrite}
       />
+      {primitive.isRoofPlane && !hasExplicitTransparency && !isAboveCurrentFloor && !categoryGhost ? <RoofPlaneEdges isCurrentFloor={primitive.isCurrentFloor} /> : null}
       {selected && !categoryGhost ? (
         <mesh
           geometry={geometry}
@@ -2129,8 +2142,11 @@ const PlanarFaceMesh: React.FC<{
   const renderOrder = meshRenderOrderForFloor(primitive.isCurrentFloor, isOpening);
   const opacity = primitive.opacity ?? (isOpening ? (primitive.isCurrentFloor ? 0.72 : 0.28) : 1);
   const hasExplicitTransparency = !isSolidWallFace && primitive.opacity !== undefined && opacity < 1;
+  const isGlass = primitive.elementType === 'BuildingElementTransparent';
   const dim = materialDimForCategoryGhost(
-    planarFaceFloorDimmingProps(isSolidWallFace, primitive.isCurrentFloor, opacity, isAboveCurrentFloor),
+    isGlass
+      ? glassFloorDimmingProps(isAboveCurrentFloor)
+      : planarFaceFloorDimmingProps(isSolidWallFace, primitive.isCurrentFloor, opacity, isAboveCurrentFloor),
     categoryGhost,
   );
 
@@ -2164,6 +2180,11 @@ const PlanarFaceMesh: React.FC<{
         depthWrite={isOpening || hasExplicitTransparency ? false : dim.depthWrite}
         wireframe={dim.wireframe}
       />
+      {primitive.isRoofPlane && !hasThickness && (isOpening || !hasExplicitTransparency) && !dim.wireframe && !categoryGhost ? <RoofPlaneEdges isCurrentFloor={primitive.isCurrentFloor} /> : null}
+      {/* Glass that is not on a roof (a profiled wall glazing) shows its frame, as a window drawn on a line does. */}
+      {isGlass && !primitive.isRoofPlane && !dim.wireframe && !categoryGhost ? (
+        <Edges color={floorDimmedMeshColor(openingEdgeColor('window'), primitive.isCurrentFloor)} threshold={12} lineWidth={1} />
+      ) : null}
       {selected && !categoryGhost ? (
         <mesh
           geometry={geometry}
@@ -2432,13 +2453,7 @@ const WallSegmentMesh: React.FC<{
   const [hovered, hoverHandlers] = useHoverHalo(isInteractive);
   const showHoverHalo = hovered && !selected && !categoryGhost;
   const wallMatDim = materialDimForCategoryGhost(
-    primitive.usesFallbackHeight
-      ? meshStandardFloorDimmingPropsWithBaseOpacity(
-        primitive.isCurrentFloor,
-        FALLBACK_HEIGHT_WALL_OPACITY,
-        isAboveCurrentFloor,
-      )
-      : meshStandardFloorDimmingProps(primitive.isCurrentFloor, isAboveCurrentFloor),
+    lineMeshFloorDimmingProps(isWindow, !!primitive.usesFallbackHeight, primitive.isCurrentFloor, isAboveCurrentFloor),
     categoryGhost,
   );
   const displayColor = floorDimmedMeshColor(
@@ -2493,7 +2508,7 @@ const WallSegmentMesh: React.FC<{
         }) : undefined}
         {...(previewActive ? EMPTY_HOVER_HANDLERS : hoverHandlers)}
         raycast={meshRaycastForInteractivity(canPick)}
-        castShadow={!isAboveCurrentFloor}
+        castShadow={!isAboveCurrentFloor && !isWindow}
         receiveShadow={!isAboveCurrentFloor}
         renderOrder={renderOrder}
       >

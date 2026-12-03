@@ -190,7 +190,7 @@ describe('auto thermal bridge preview host visibility regressions', () => {
 });
 
 describe('auto duct canvas preview', () => {
-  const floor = { id: 'f0', zIndex: 0, name: '0', height: 2.5, isRoofSpace: false };
+  const floor = { id: 'f0', zIndex: 0, name: '0', height: 2.5, isRoofSpace: false, wallBase: undefined };
   const unit = { id: 'mv', name: 'MV', type: 'MechanicalVentilation', vent_type: 'MVHR', parent_element: null,
     floorId: 'f0', zoneId: 'zone', coordinates: [{ x: 0, y: 0, z: 0 }] } as unknown as MechanicalVentilation;
   const hosts = [['Wall N', 'BuildingElementOpaque', -5, -2, 5, -2], ['Win E', 'BuildingElementTransparent', 7, -5, 7, 5]]

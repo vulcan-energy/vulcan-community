@@ -6,7 +6,7 @@ import { JUNCTION_TYPE_ENUM } from '../../lib/simplifiedFabricMap';
 /**
  * Junction codes the auto thermal-bridge preview may assign (per-edge dropdowns).
  * Includes façade E-series, E7 party floor/ceiling, E10–E19, E22 basement, sloped eaves/gable/ridge, flat roof, roof R1–R3/R10/R11, party P1–P8 (incl. party wall × pitched or flat roof), E18, etc.
- * Excluded: E8/E9/E23 balcony details, E24 inverted eaves, E25 staggered party wall, and R6/R7 roof catch-alls — no geometry-only auto row.
+ * Excluded: E8/E9/E23 balcony details, E25 staggered party wall, and R7 — no geometry-only auto row.
  */
 const FACADE_PREVIEW_JUNCTION_CODES = new Set<string>([
   'E1',
@@ -29,11 +29,13 @@ const FACADE_PREVIEW_JUNCTION_CODES = new Set<string>([
   'E20',
   'E21',
   'E22',
+  'E24',
   'R1',
   'R2',
   'R3',
   'R4',
   'R5',
+  'R6',
   'R8',
   'R9',
   'R10',

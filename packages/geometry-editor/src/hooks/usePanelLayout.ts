@@ -19,7 +19,8 @@ export const DETAILS_PANEL_MIN_H = 240;
 export const DETAILS_PANEL_DEFAULT_W = 340;
 export const DETAILS_PANEL_DEFAULT_H = 360;
 export const GEOMETRY_CANVAS_PANEL_INSET_PX = 12;
-export type InitialElementsPanelPlacement = 'left' | 'right';
+// A one-line notice with its button.
+const NOTICE_MIN_H = 64;
 const DOCK_GAP_PX = 12;
 
 export function getGeometryCanvasOverlaySafeTopPx(canvasEl: HTMLElement | null): number {
@@ -42,18 +43,24 @@ export function getGeometryCanvasOverlaySafeTopPx(canvasEl: HTMLElement | null):
   return GEOMETRY_CANVAS_PANEL_INSET_PX;
 }
 
-/** Where panels open: under the File bar while it is at the top, so it never covers them. */
-export function getGeometryCanvasPanelTopPx(canvasEl: HTMLElement | null): number {
+/**
+ * Where panels open: under the File bar while it is at the top, so it never covers them. A panel
+ * that starts right of the File bar (`x`) opens level with the bar's top.
+ */
+// Also the lowest a panel at `x` (and `width`) may sit: the clamps and a File bar resize re-check it,
+// so a bar that grows into the panel's column (a long run result) pushes the panel under it.
+export function getGeometryCanvasPanelTopPx(canvasEl: HTMLElement | null, x?: number, width?: number): number {
   const safeTop = getGeometryCanvasOverlaySafeTopPx(canvasEl);
   const filebar = canvasEl?.querySelector('.overlay-filebar') as HTMLElement | null;
   if (!filebar || filebar.offsetHeight <= 0 || filebar.offsetTop > safeTop + 1) return safeTop;
+  if (x !== undefined && x >= filebar.offsetLeft + filebar.offsetWidth + DOCK_GAP_PX) return safeTop;
+  if (x !== undefined && width !== undefined && x + width <= filebar.offsetLeft) return safeTop;
   return safeTop + filebar.offsetHeight + DOCK_GAP_PX;
 }
 
 export function usePanelLayout(
   stageSize: { width: number; height: number },
   containerRef: React.RefObject<HTMLDivElement | null>,
-  initialElementsPanelPlacement: InitialElementsPanelPlacement = 'right',
 ) {
   const getCanvasEl = useCallback(() => {
     return (containerRef.current?.closest('.geometry-canvas') as HTMLElement | null) ?? null;
@@ -73,9 +80,8 @@ export function usePanelLayout(
       const canvasRect = canvasEl.getBoundingClientRect();
       const w = Math.max(ELEMENTS_PANEL_MIN_W, Math.min(rect.width, Math.max(ELEMENTS_PANEL_MIN_W, canvasRect.width)));
       const h = Math.max(ELEMENTS_PANEL_MIN_H, Math.min(rect.height, Math.max(ELEMENTS_PANEL_MIN_H, canvasRect.height)));
-      const safeTop = getGeometryCanvasOverlaySafeTopPx(canvasEl);
       const x = Math.max(0, Math.min(rect.x, canvasRect.width - w));
-      const y = Math.max(safeTop, Math.min(rect.y, canvasRect.height - h));
+      const y = Math.max(getGeometryCanvasPanelTopPx(canvasEl, x, w), Math.min(rect.y, canvasRect.height - h));
       return { x, y, width: w, height: h };
     },
     [getCanvasEl, stageSize.width, stageSize.height]
@@ -95,9 +101,8 @@ export function usePanelLayout(
       const canvasRect = canvasEl.getBoundingClientRect();
       const w = Math.max(DETAILS_PANEL_MIN_W, Math.min(rect.width, Math.max(DETAILS_PANEL_MIN_W, canvasRect.width)));
       const h = Math.max(DETAILS_PANEL_MIN_H, Math.min(rect.height, Math.max(DETAILS_PANEL_MIN_H, canvasRect.height)));
-      const safeTop = getGeometryCanvasOverlaySafeTopPx(canvasEl);
       const x = Math.max(0, Math.min(rect.x, canvasRect.width - w));
-      const y = Math.max(safeTop, Math.min(rect.y, canvasRect.height - h));
+      const y = Math.max(getGeometryCanvasPanelTopPx(canvasEl, x, w), Math.min(rect.y, canvasRect.height - h));
       return { x, y, width: w, height: h };
     },
     [getCanvasEl, stageSize.width, stageSize.height]
@@ -112,7 +117,7 @@ export function usePanelLayout(
       0,
       (canvasRect?.width ?? stageSize.width) - GEOMETRY_CANVAS_PANEL_INSET_PX - w,
     );
-    const y = getGeometryCanvasPanelTopPx(canvasEl);
+    const y = getGeometryCanvasPanelTopPx(canvasEl, x);
     return clampElementsRectToCanvas({ x, y, width: w, height: h });
   }, [clampElementsRectToCanvas, getCanvasEl, stageSize.width]);
 
@@ -129,7 +134,7 @@ export function usePanelLayout(
     // Under the Elements panel only while that leaves room for the panel's minimum height.
     const y = sharesColumn && canvasHeight - GEOMETRY_CANVAS_PANEL_INSET_PX - below >= DETAILS_PANEL_MIN_H
       ? below
-      : getGeometryCanvasPanelTopPx(canvasEl);
+      : getGeometryCanvasPanelTopPx(canvasEl, x);
     const height = Math.max(DETAILS_PANEL_DEFAULT_H, canvasHeight - GEOMETRY_CANVAS_PANEL_INSET_PX - y);
     return clampRectToCanvas({ x, y, width, height });
   }, [clampRectToCanvas, getCanvasEl, stageSize.width, stageSize.height]);
@@ -213,6 +218,19 @@ export function usePanelLayout(
     } catch { /* swallow: best-effort */ }
   }, []);
 
+  // A File bar that grows or shrinks (a run result appears) re-clamps the panels (the layout effect below) against it.
+  const [fileBarSize, setFileBarSize] = useState('');
+  useEffect(() => {
+    if (!panelLayoutReady || typeof ResizeObserver === 'undefined') return;
+    const filebar = getCanvasEl()?.querySelector('.overlay-filebar');
+    if (!filebar) return;
+    const observer = new ResizeObserver(() => {
+      setFileBarSize(`${(filebar as HTMLElement).offsetWidth}x${(filebar as HTMLElement).offsetHeight}`);
+    });
+    observer.observe(filebar);
+    return () => observer.disconnect();
+  }, [getCanvasEl, panelLayoutReady]);
+
   // Resolve the first layout only after the portalled canvas and its composition
   // inset exist. Stored layouts are preserved and clamped; fresh layouts start
   // at exactly the same rects used by double-click reset.
@@ -221,16 +239,18 @@ export function usePanelLayout(
       if (!getCanvasEl()) return;
 
       if (!panelLayoutReady) {
-        const elements = initialElementsPanelState === null
-          ? initialElementsPanelPlacement === 'left'
-            ? clampElementsRectToCanvas({
-                x: 0,
-                y: getGeometryCanvasPanelTopPx(getCanvasEl()),
-                width: ELEMENTS_PANEL_DEFAULT_W,
-                height: ELEMENTS_PANEL_DEFAULT_H,
-              })
-            : getElementsDefaultRect()
-          : clampElementsRectToCanvas(initialElementsPanelState.rect);
+        // A saved rect at a former automatic default (default size under the File bar, at the left
+        // or at today's right-hand x) was never placed by the user: it takes the default. Any rect
+        // the user moved or resized is kept.
+        const saved = initialElementsPanelState?.rect;
+        const fresh = getElementsDefaultRect();
+        const near = (a: number, b: number) => Math.abs(a - b) <= 2;
+        const formerDefault = !!saved && (near(saved.x, 0) || near(saved.x, fresh.x))
+          && near(saved.y, getGeometryCanvasPanelTopPx(getCanvasEl()))
+          && near(saved.width, ELEMENTS_PANEL_DEFAULT_W) && near(saved.height, ELEMENTS_PANEL_DEFAULT_H);
+        const elements = !saved || formerDefault
+          ? fresh
+          : clampElementsRectToCanvas(saved);
         setElementsRect(elements);
         setDetailsRect(
           initialDetailsPanelState === null
@@ -254,11 +274,11 @@ export function usePanelLayout(
     clampElementsRectToCanvas,
     clampRectToCanvas,
     detailsMode,
+    fileBarSize,
     getCanvasEl,
     getDockedDetailsRect,
     getElementsDefaultRect,
     initialDetailsPanelState,
-    initialElementsPanelPlacement,
     initialElementsPanelState,
     panelLayoutReady,
   ]);
@@ -293,6 +313,7 @@ export function usePanelLayout(
     detailsMode,
     detailsRect.width,
     elementsRect,
+    fileBarSize,
     getDockedDetailsRect,
     getCanvasEl,
     panelLayoutReady,
@@ -319,9 +340,21 @@ export function usePanelLayout(
     } catch { /* swallow: best-effort */ }
   }, [elementsRect, panelLayoutReady]);
 
+  // The canvas's notice stands in the editor's place (`UndoToast`). Docked, it goes under the Elements
+  // panel wherever a notice fits there, even when the editor itself has no room and starts higher.
+  const elementsBottom = elementsRect.y + elementsRect.height + DOCK_GAP_PX;
+  const noticeUnderElements = detailsMode === 'docked'
+    && elementsBottom > detailsRect.y
+    && elementsRect.x < detailsRect.x + detailsRect.width && elementsRect.x + elementsRect.width > detailsRect.x
+    && stageSize.height - GEOMETRY_CANVAS_PANEL_INSET_PX - elementsBottom >= NOTICE_MIN_H;
+  const noticeY = noticeUnderElements ? elementsBottom : detailsRect.y;
+  // Its height is the most it may take: the room down to the canvas's bottom inset.
+  const noticeRect = { x: detailsRect.x, y: noticeY, width: detailsRect.width, height: stageSize.height - GEOMETRY_CANVAS_PANEL_INSET_PX - noticeY };
+
   return {
     detailsMode,
     setDetailsMode,
+    noticeRect,
     detailsRect,
     setDetailsRect,
     elementsRect,

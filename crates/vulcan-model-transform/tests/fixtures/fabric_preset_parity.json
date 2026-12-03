@@ -1,0 +1,6163 @@
+{
+  "elements": [
+    {
+      "id": "element 1 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 1 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 1 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 1 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 2 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.16
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 2 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.1
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 2 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.11
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 2 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 3 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": "40"
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.16
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 3 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": "40"
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.1
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 3 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": "40"
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.11
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 3 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": "40"
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 4 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 0
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.16
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 4 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 0
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.1
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 4 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 0
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.11
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 4 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 0
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 5 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 180
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 5 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 180
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 5 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 180
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 5 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 180
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 6 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90.0005
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 6 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90.0005
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 6 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90.0005
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 6 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90.0005
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 7 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 179.9995
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 7 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 179.9995
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 7 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 179.9995
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 7 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 179.9995
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 8 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": -1
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 8 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": -1
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 8 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": -1
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 8 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": -1
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 9 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 200
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 9 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 200
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 9 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 200
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 9 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 200
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 10 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {},
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 10 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {},
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 10 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {},
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 10 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {},
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 11 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": " 45 "
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.16
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 11 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": " 45 "
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.1
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 11 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": " 45 "
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.11
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 11 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": " 45 "
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 12 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": "steep"
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 12 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": "steep"
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 12 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": "steep"
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 12 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": "steep"
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 13 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {
+          "u_value": 1.6
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 13 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 13 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {
+          "u_value": 1
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 13 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 14 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40,
+        "is_external_door": "TRUE"
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {
+          "u_value": 1.6
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 14 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40,
+        "is_external_door": "TRUE"
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 14 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40,
+        "is_external_door": "TRUE"
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {
+          "u_value": 1
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 14 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40,
+        "is_external_door": "TRUE"
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 15 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": " yes "
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {
+          "u_value": 1.6
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 15 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": " yes "
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 15 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": " yes "
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {
+          "u_value": 1
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 15 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": " yes "
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 16 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": 1
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {
+          "u_value": 1.6
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 16 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": 1
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 16 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": 1
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {
+          "u_value": 1
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 16 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": 1
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 17 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": false
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 17 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": false
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 17 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": false
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 17 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": false
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 18 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": "FALSE"
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 18 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": "FALSE"
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 18 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": "FALSE"
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 18 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": "FALSE"
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 19 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "is_external_door": true,
+          "pitch": 40
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 19 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "is_external_door": true,
+          "pitch": 40
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 19 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "is_external_door": true,
+          "pitch": 40
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 19 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "is_external_door": true,
+          "pitch": 40
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 20 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": 0.3
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 20 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": 0.3
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 20 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": 0.3
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 20 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": 0.3
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 21 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "u_value": 0.3
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 21 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "u_value": 0.3
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 21 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "u_value": 0.3
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 21 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "u_value": 0.3
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 22 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40,
+        "extra_json": {
+          "thermal_resistance_construction": 2
+        }
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 22 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40,
+        "extra_json": {
+          "thermal_resistance_construction": 2
+        }
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 22 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40,
+        "extra_json": {
+          "thermal_resistance_construction": 2
+        }
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 22 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40,
+        "extra_json": {
+          "thermal_resistance_construction": 2
+        }
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 23 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true,
+        "extra_json": {
+          "vulcan_assembly_v1": {
+            "assemblyId": "x"
+          }
+        }
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 23 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true,
+        "extra_json": {
+          "vulcan_assembly_v1": {
+            "assemblyId": "x"
+          }
+        }
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 23 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true,
+        "extra_json": {
+          "vulcan_assembly_v1": {
+            "assemblyId": "x"
+          }
+        }
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 23 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true,
+        "extra_json": {
+          "vulcan_assembly_v1": {
+            "assemblyId": "x"
+          }
+        }
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 24 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": ""
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 24 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": ""
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 24 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": ""
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 24 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": ""
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 25 BuildingElementOpaque AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": null,
+        "extra_json": {
+          "u_value": ""
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 25 BuildingElementOpaque HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": null,
+        "extra_json": {
+          "u_value": ""
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 25 BuildingElementOpaque FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": null,
+        "extra_json": {
+          "u_value": ""
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 25 BuildingElementOpaque no preset",
+      "preset": null,
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "u_value": null,
+        "extra_json": {
+          "u_value": ""
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 26 BuildingElementTransparent AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementTransparent",
+      "element": {},
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "u_value": 1.6,
+          "g_value": 0.63
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 26 BuildingElementTransparent HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementTransparent",
+      "element": {},
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "g_value": 0.45
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 26 BuildingElementTransparent FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementTransparent",
+      "element": {},
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "u_value": 1.2,
+          "g_value": 0.75
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 26 BuildingElementTransparent no preset",
+      "preset": null,
+      "type": "BuildingElementTransparent",
+      "element": {},
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 27 BuildingElementTransparent AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementTransparent",
+      "element": {
+        "extra_json": {
+          "g_value": 0.7
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "u_value": 1.6
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 27 BuildingElementTransparent HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementTransparent",
+      "element": {
+        "extra_json": {
+          "g_value": 0.7
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 27 BuildingElementTransparent FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementTransparent",
+      "element": {
+        "extra_json": {
+          "g_value": 0.7
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "u_value": 1.2
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 27 BuildingElementTransparent no preset",
+      "preset": null,
+      "type": "BuildingElementTransparent",
+      "element": {
+        "extra_json": {
+          "g_value": 0.7
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 28 BuildingElementTransparent AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementTransparent",
+      "element": {
+        "u_value": 1.4
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "g_value": 0.63
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 28 BuildingElementTransparent HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementTransparent",
+      "element": {
+        "u_value": 1.4
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "g_value": 0.45
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 28 BuildingElementTransparent FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementTransparent",
+      "element": {
+        "u_value": 1.4
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "g_value": 0.75
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 28 BuildingElementTransparent no preset",
+      "preset": null,
+      "type": "BuildingElementTransparent",
+      "element": {
+        "u_value": 1.4
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 29 BuildingElementTransparent AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementTransparent",
+      "element": {
+        "u_value": 1.4,
+        "extra_json": {
+          "g_value": 0.7
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 29 BuildingElementTransparent HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementTransparent",
+      "element": {
+        "u_value": 1.4,
+        "extra_json": {
+          "g_value": 0.7
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 29 BuildingElementTransparent FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementTransparent",
+      "element": {
+        "u_value": 1.4,
+        "extra_json": {
+          "g_value": 0.7
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 29 BuildingElementTransparent no preset",
+      "preset": null,
+      "type": "BuildingElementTransparent",
+      "element": {
+        "u_value": 1.4,
+        "extra_json": {
+          "g_value": 0.7
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 30 BuildingElementGround AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementGround",
+      "element": {},
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {
+          "thermal_resistance_floor_construction": 4.5
+        },
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 30 BuildingElementGround HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementGround",
+      "element": {},
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {
+          "thermal_resistance_floor_construction": 5.5
+        },
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 30 BuildingElementGround FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementGround",
+      "element": {},
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {
+          "thermal_resistance_floor_construction": 6.12
+        },
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 30 BuildingElementGround no preset",
+      "preset": null,
+      "type": "BuildingElementGround",
+      "element": {},
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 31 BuildingElementGround AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementGround",
+      "element": {
+        "extra_json": {
+          "u_value": 0.2
+        }
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {
+          "thermal_resistance_floor_construction": 4.5
+        },
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 31 BuildingElementGround HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementGround",
+      "element": {
+        "extra_json": {
+          "u_value": 0.2
+        }
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {
+          "thermal_resistance_floor_construction": 5.5
+        },
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 31 BuildingElementGround FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementGround",
+      "element": {
+        "extra_json": {
+          "u_value": 0.2
+        }
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {
+          "thermal_resistance_floor_construction": 6.12
+        },
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 31 BuildingElementGround no preset",
+      "preset": null,
+      "type": "BuildingElementGround",
+      "element": {
+        "extra_json": {
+          "u_value": 0.2
+        }
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 32 BuildingElementGround AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementGround",
+      "element": {
+        "thermal_resistance_floor_construction": 3
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 32 BuildingElementGround HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementGround",
+      "element": {
+        "thermal_resistance_floor_construction": 3
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 32 BuildingElementGround FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementGround",
+      "element": {
+        "thermal_resistance_floor_construction": 3
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 32 BuildingElementGround no preset",
+      "preset": null,
+      "type": "BuildingElementGround",
+      "element": {
+        "thermal_resistance_floor_construction": 3
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 33 BuildingElementGround AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementGround",
+      "element": {
+        "extra_json": {
+          "vulcan_assembly_v1": {
+            "assemblyId": "x"
+          }
+        }
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 33 BuildingElementGround HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementGround",
+      "element": {
+        "extra_json": {
+          "vulcan_assembly_v1": {
+            "assemblyId": "x"
+          }
+        }
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 33 BuildingElementGround FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementGround",
+      "element": {
+        "extra_json": {
+          "vulcan_assembly_v1": {
+            "assemblyId": "x"
+          }
+        }
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 33 BuildingElementGround no preset",
+      "preset": null,
+      "type": "BuildingElementGround",
+      "element": {
+        "extra_json": {
+          "vulcan_assembly_v1": {
+            "assemblyId": "x"
+          }
+        }
+      },
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 34 BuildingElementAdjacentConditionedSpace AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 34 BuildingElementAdjacentConditionedSpace HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 34 BuildingElementAdjacentConditionedSpace FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 34 BuildingElementAdjacentConditionedSpace no preset",
+      "preset": null,
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 35 BuildingElementAdjacentUnconditionedSpace_Simple AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementAdjacentUnconditionedSpace_Simple",
+      "element": {
+        "u_value": 0.5
+      },
+      "expected": {
+        "row": "adjacent_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 35 BuildingElementAdjacentUnconditionedSpace_Simple HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementAdjacentUnconditionedSpace_Simple",
+      "element": {
+        "u_value": 0.5
+      },
+      "expected": {
+        "row": "adjacent_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 35 BuildingElementAdjacentUnconditionedSpace_Simple FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementAdjacentUnconditionedSpace_Simple",
+      "element": {
+        "u_value": 0.5
+      },
+      "expected": {
+        "row": "adjacent_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 35 BuildingElementAdjacentUnconditionedSpace_Simple no preset",
+      "preset": null,
+      "type": "BuildingElementAdjacentUnconditionedSpace_Simple",
+      "element": {
+        "u_value": 0.5
+      },
+      "expected": {
+        "row": "adjacent_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 36 BuildingElementAdjacentUnconditionedSpace_Simple AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementAdjacentUnconditionedSpace_Simple",
+      "element": {
+        "extra_json": {
+          "thermal_resistance_construction": 1.5
+        }
+      },
+      "expected": {
+        "row": "adjacent_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 36 BuildingElementAdjacentUnconditionedSpace_Simple HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementAdjacentUnconditionedSpace_Simple",
+      "element": {
+        "extra_json": {
+          "thermal_resistance_construction": 1.5
+        }
+      },
+      "expected": {
+        "row": "adjacent_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 36 BuildingElementAdjacentUnconditionedSpace_Simple FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementAdjacentUnconditionedSpace_Simple",
+      "element": {
+        "extra_json": {
+          "thermal_resistance_construction": 1.5
+        }
+      },
+      "expected": {
+        "row": "adjacent_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 36 BuildingElementAdjacentUnconditionedSpace_Simple no preset",
+      "preset": null,
+      "type": "BuildingElementAdjacentUnconditionedSpace_Simple",
+      "element": {
+        "extra_json": {
+          "thermal_resistance_construction": 1.5
+        }
+      },
+      "expected": {
+        "row": "adjacent_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 37 BuildingElementPartyWall AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementPartyWall",
+      "element": {},
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {
+          "u_value_whole_wall": 0.2
+        },
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 37 BuildingElementPartyWall HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementPartyWall",
+      "element": {},
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 37 BuildingElementPartyWall FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementPartyWall",
+      "element": {},
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 37 BuildingElementPartyWall no preset",
+      "preset": null,
+      "type": "BuildingElementPartyWall",
+      "element": {},
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 38 Wall AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "Wall",
+      "element": {
+        "pitch": 90
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 38 Wall HEM case study",
+      "preset": "HEM case study",
+      "type": "Wall",
+      "element": {
+        "pitch": 90
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 38 Wall FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "Wall",
+      "element": {
+        "pitch": 90
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 38 Wall no preset",
+      "preset": null,
+      "type": "Wall",
+      "element": {
+        "pitch": 90
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 39 Roof AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "Roof",
+      "element": {
+        "pitch": 30
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.16
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 39 Roof HEM case study",
+      "preset": "HEM case study",
+      "type": "Roof",
+      "element": {
+        "pitch": 30
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.1
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 39 Roof FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "Roof",
+      "element": {
+        "pitch": 30
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.11
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 39 Roof no preset",
+      "preset": null,
+      "type": "Roof",
+      "element": {
+        "pitch": 30
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 40 Door AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "Door",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {
+          "u_value": 1.6
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 40 Door HEM case study",
+      "preset": "HEM case study",
+      "type": "Door",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 40 Door FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "Door",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {
+          "u_value": 1
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 40 Door no preset",
+      "preset": null,
+      "type": "Door",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true
+      },
+      "expected": {
+        "row": "door",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 41 Window AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "Window",
+      "element": {},
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "u_value": 1.6,
+          "g_value": 0.63
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 41 Window HEM case study",
+      "preset": "HEM case study",
+      "type": "Window",
+      "element": {},
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "g_value": 0.45
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 41 Window FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "Window",
+      "element": {},
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "u_value": 1.2,
+          "g_value": 0.75
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 41 Window no preset",
+      "preset": null,
+      "type": "Window",
+      "element": {},
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "element 42 Floor AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "Floor",
+      "element": {},
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {
+          "thermal_resistance_floor_construction": 4.5
+        },
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 42 Floor HEM case study",
+      "preset": "HEM case study",
+      "type": "Floor",
+      "element": {},
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {
+          "thermal_resistance_floor_construction": 5.5
+        },
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 42 Floor FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "Floor",
+      "element": {},
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {
+          "thermal_resistance_floor_construction": 6.12
+        },
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 42 Floor no preset",
+      "preset": null,
+      "type": "Floor",
+      "element": {},
+      "expected": {
+        "row": "ground_floor",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "thermal_resistance_floor_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 43 Party AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "Party",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 43 Party HEM case study",
+      "preset": "HEM case study",
+      "type": "Party",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 43 Party FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "Party",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.18
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 43 Party no preset",
+      "preset": null,
+      "type": "Party",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "element 44 System AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "System",
+      "element": {},
+      "expected": null
+    },
+    {
+      "id": "element 44 System HEM case study",
+      "preset": "HEM case study",
+      "type": "System",
+      "element": {},
+      "expected": null
+    },
+    {
+      "id": "element 44 System FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "System",
+      "element": {},
+      "expected": null
+    },
+    {
+      "id": "element 44 System no preset",
+      "preset": null,
+      "type": "System",
+      "element": {},
+      "expected": null
+    },
+    {
+      "id": "element under an invalid preset",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "values": {
+          "wall": {
+            "u_value": 99
+          }
+        }
+      },
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90
+      },
+      "expected": {
+        "error": "Fabric preset \"Spec\": the external wall U-value 99 is outside 0 to 10 W/m²·K."
+      }
+    },
+    {
+      "id": "element under a preset with no family",
+      "preset": {
+        "name": "Spec",
+        "values": {}
+      },
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90
+      },
+      "expected": {
+        "error": "Fabric preset \"Spec\": family must be \"fhs\" or \"epc\"."
+      }
+    },
+    {
+      "id": "element 45 BuildingElementPartyWall AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "u_value_whole_wall": 0
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 45 BuildingElementPartyWall HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "u_value_whole_wall": 0
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 45 BuildingElementPartyWall FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "u_value_whole_wall": 0
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 45 BuildingElementPartyWall no preset",
+      "preset": null,
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "u_value_whole_wall": 0
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 46 BuildingElementPartyWall AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "u_value_whole_wall": 0.5,
+          "thermal_resistance_construction": 1.3
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 46 BuildingElementPartyWall HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "u_value_whole_wall": 0.5,
+          "thermal_resistance_construction": 1.3
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 46 BuildingElementPartyWall FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "u_value_whole_wall": 0.5,
+          "thermal_resistance_construction": 1.3
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 46 BuildingElementPartyWall no preset",
+      "preset": null,
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "u_value_whole_wall": 0.5,
+          "thermal_resistance_construction": 1.3
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 47 BuildingElementPartyWall AD L 2026 limiting values",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "vulcan_assembly_v1": {}
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {
+          "u_value_whole_wall": 0.2
+        },
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 47 BuildingElementPartyWall HEM case study",
+      "preset": "HEM case study",
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "vulcan_assembly_v1": {}
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 47 BuildingElementPartyWall FHS notional (walls, roofs, doors, windows)",
+      "preset": "FHS notional (walls, roofs, doors, windows)",
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "vulcan_assembly_v1": {}
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 47 BuildingElementPartyWall no preset",
+      "preset": null,
+      "type": "BuildingElementPartyWall",
+      "element": {
+        "extra_json": {
+          "vulcan_assembly_v1": {}
+        }
+      },
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "element 48 BuildingElementPartyWall the old Part L 2021 built-in",
+      "preset": {
+        "name": "Part L 2021",
+        "family": "fhs",
+        "values": {
+          "wall": {
+            "u_value": 0.26
+          },
+          "adjacent_wall": {
+            "u_value": 0.26
+          },
+          "roof": {
+            "u_value": 0.16
+          },
+          "door": {
+            "u_value": 1.6
+          },
+          "ground_floor": {
+            "thermal_resistance_floor_construction": 4.5
+          },
+          "window": {
+            "u_value": 1.6,
+            "g_value": 0.63
+          }
+        }
+      },
+      "type": "BuildingElementPartyWall",
+      "element": {},
+      "expected": {
+        "row": "party_wall",
+        "preset": null,
+        "takes": {
+          "u_value_whole_wall": 0.2
+        },
+        "own_keys": [
+          "u_value_whole_wall"
+        ]
+      }
+    },
+    {
+      "id": "preset list 1 BuildingElementTransparent",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementTransparent",
+      "element": {},
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "u_value": 1.4,
+          "g_value": 0.6
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "preset list 2 BuildingElementTransparent",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementTransparent",
+      "element": {
+        "extra_json": {
+          "preset_id": "a1"
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": "a1",
+        "takes": {
+          "u_value": 2.0,
+          "free_area_height": 1.5,
+          "frame_area_fraction": 0.2,
+          "treatment": [],
+          "window_sections": [
+            {
+              "window_type": "top_hung"
+            }
+          ]
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "preset list 3 BuildingElementTransparent",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementTransparent",
+      "element": {
+        "height": 1.2,
+        "extra_json": {
+          "preset_id": "a1"
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": "a1",
+        "takes": {
+          "u_value": 2.0,
+          "free_area_height": 1.2,
+          "frame_area_fraction": 0.2,
+          "treatment": [],
+          "window_sections": [
+            {
+              "window_type": "top_hung"
+            }
+          ]
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "preset list 4 BuildingElementTransparent",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementTransparent",
+      "element": {
+        "height": "1",
+        "extra_json": {
+          "preset_id": "a1",
+          "u_value": 1.1
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": "a1",
+        "takes": {
+          "free_area_height": 1.0,
+          "frame_area_fraction": 0.2,
+          "treatment": [],
+          "window_sections": [
+            {
+              "window_type": "top_hung"
+            }
+          ]
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "preset list 5 BuildingElementTransparent",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementTransparent",
+      "element": {
+        "height": 2,
+        "free_area_height": 0.4,
+        "extra_json": {
+          "preset_id": "a1",
+          "thermal_resistance_construction": 0.4
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": "a1",
+        "takes": {
+          "frame_area_fraction": 0.2,
+          "treatment": [],
+          "window_sections": [
+            {
+              "window_type": "top_hung"
+            }
+          ]
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "preset list 6 BuildingElementTransparent",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementTransparent",
+      "element": {
+        "extra_json": {
+          "preset_id": "a1",
+          "window_part_list": [
+            {
+              "free_area_height": 0.5
+            }
+          ],
+          "treatment": [
+            {
+              "type": "curtains"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": "a1",
+        "takes": {
+          "u_value": 2.0,
+          "frame_area_fraction": 0.2,
+          "window_sections": [
+            {
+              "window_type": "top_hung"
+            }
+          ]
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "preset list 7 BuildingElementTransparent",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementTransparent",
+      "element": {
+        "name": "Window 3",
+        "extra_json": {
+          "preset_id": "zz"
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": "zz",
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ],
+        "missing": "Window 3 uses a preset that this model does not have. In the Fabric tab, click Use the first preset."
+      }
+    },
+    {
+      "id": "preset list 8 BuildingElementTransparent",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementTransparent",
+      "element": {
+        "name": "Window 4",
+        "extra_json": {
+          "preset_id": "b2"
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": "b2",
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ],
+        "missing": "Window 4 uses the preset Timber-clad wall, which is for external walls, not windows. In the Fabric tab, click Use the first preset."
+      }
+    },
+    {
+      "id": "preset list 9 BuildingElementTransparent",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementTransparent",
+      "element": {
+        "extra_json": {
+          "preset_id": ""
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {
+          "u_value": 1.4,
+          "g_value": 0.6
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "preset list 10 BuildingElementOpaque",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.2,
+          "colour": "Light",
+          "areal_heat_capacity": "Medium"
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "preset list 11 BuildingElementOpaque",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "solar_absorption_coeff": 0.3
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.2,
+          "areal_heat_capacity": "Medium"
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "preset list 12 BuildingElementOpaque",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "vulcan_assembly_v1": {}
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": null,
+        "takes": {
+          "colour": "Light"
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "preset list 13 BuildingElementOpaque",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "preset_id": "b2"
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": "b2",
+        "takes": {
+          "u_value": 0.22,
+          "colour": "Dark",
+          "solar_absorption_coeff": 0.7,
+          "mass_distribution_class": "IE: Mass divided over internal and external side"
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "preset list 14 BuildingElementOpaque",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "extra_json": {
+          "preset_id": "b2",
+          "colour": "Light",
+          "u_value": 0.3
+        }
+      },
+      "expected": {
+        "row": "wall",
+        "preset": "b2",
+        "takes": {
+          "mass_distribution_class": "IE: Mass divided over internal and external side"
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "preset list 15 BuildingElementOpaque",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.12
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "preset list 16 BuildingElementOpaque",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 40,
+        "is_unheated_pitched_roof": "FALSE"
+      },
+      "expected": {
+        "row": "roof",
+        "preset": null,
+        "takes": {
+          "u_value": 0.12
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "preset list 17 BuildingElementOpaque",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementOpaque",
+      "element": {
+        "Name": "Roof 2",
+        "pitch": 40,
+        "extra_json": {
+          "preset_id": "b2"
+        }
+      },
+      "expected": {
+        "row": "roof",
+        "preset": "b2",
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ],
+        "missing": "Roof 2 uses the preset Timber-clad wall, which is for external walls, not roofs. In the Fabric tab, click Use the first preset."
+      }
+    },
+    {
+      "id": "preset list 18 BuildingElementOpaque",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "version": 2,
+        "values": {
+          "window": {
+            "u_value": 1.4,
+            "g_value": 0.6
+          },
+          "wall": {
+            "u_value": 0.2,
+            "colour": "Light",
+            "areal_heat_capacity": "Medium"
+          },
+          "roof": {
+            "u_value": 0.12
+          }
+        },
+        "presets": [
+          {
+            "id": "a1",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.0,
+              "free_area_height": 1.5,
+              "frame_area_fraction": 0.2,
+              "treatment": [],
+              "window_sections": [
+                {
+                  "window_type": "top_hung"
+                }
+              ]
+            }
+          },
+          {
+            "id": "b2",
+            "row": "wall",
+            "name": "Timber-clad wall",
+            "values": {
+              "u_value": 0.22,
+              "colour": "Dark",
+              "solar_absorption_coeff": 0.7,
+              "mass_distribution_class": "IE: Mass divided over internal and external side"
+            },
+            "buildUp": "a"
+          }
+        ]
+      },
+      "type": "BuildingElementOpaque",
+      "element": {
+        "pitch": 90,
+        "is_external_door": true,
+        "extra_json": {
+          "preset_id": "b2"
+        }
+      },
+      "expected": {
+        "row": "door",
+        "preset": "b2",
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ],
+        "missing": "The element uses the preset Timber-clad wall, which is for external walls, not doors. In the Fabric tab, click Use the first preset."
+      }
+    },
+    {
+      "id": "no preset names one",
+      "preset": null,
+      "type": "BuildingElementTransparent",
+      "element": {
+        "extra_json": {
+          "preset_id": "a1"
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "partition half 1",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "values": {
+          "adjacent_wall": {
+            "u_value": 0.3
+          }
+        }
+      },
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {
+        "extra_json": {
+          "areal_heat_capacity": 20000
+        }
+      },
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "partition half 2",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "values": {
+          "adjacent_wall": {
+            "u_value": 0.3
+          }
+        }
+      },
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {
+        "extra_json": {
+          "areal_heat_capacity": "Medium"
+        }
+      },
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.3
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "partition half 3",
+      "preset": {
+        "name": "Spec",
+        "family": "fhs",
+        "values": {
+          "adjacent_wall": {
+            "u_value": 0.3
+          }
+        }
+      },
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {
+        "extra_json": {
+          "areal_heat_capacity": 20000,
+          "construction_basis": "full"
+        }
+      },
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.3
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "split 1 BuildingElementAdjacentConditionedSpace",
+      "preset": {
+        "name": "Old",
+        "family": "fhs",
+        "values": {
+          "adjacent_wall": {
+            "u_value": 0.3
+          }
+        }
+      },
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.3
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "split 2 BuildingElementAdjacentUnconditionedSpace_Simple",
+      "preset": {
+        "name": "Old",
+        "family": "fhs",
+        "values": {
+          "adjacent_wall": {
+            "u_value": 0.3
+          }
+        }
+      },
+      "type": "BuildingElementAdjacentUnconditionedSpace_Simple",
+      "element": {},
+      "expected": {
+        "row": "adjacent_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.3
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "split 3 BuildingElementAdjacentConditionedSpace",
+      "preset": {
+        "name": "New",
+        "family": "fhs",
+        "version": 3,
+        "values": {
+          "adjacent_wall": {
+            "u_value": 0.3
+          }
+        }
+      },
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "split 4 BuildingElementAdjacentConditionedSpace",
+      "preset": {
+        "name": "Split",
+        "family": "fhs",
+        "version": 3,
+        "values": {
+          "adjacent_wall": {
+            "u_value": 0.3
+          },
+          "internal_wall": {
+            "u_value": 0.5
+          }
+        }
+      },
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.5
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "split 5 BuildingElementAdjacentUnconditionedSpace_Simple",
+      "preset": {
+        "name": "Split",
+        "family": "fhs",
+        "version": 3,
+        "values": {
+          "adjacent_wall": {
+            "u_value": 0.3
+          },
+          "internal_wall": {
+            "u_value": 0.5
+          }
+        }
+      },
+      "type": "BuildingElementAdjacentUnconditionedSpace_Simple",
+      "element": {},
+      "expected": {
+        "row": "adjacent_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.3
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "split 6 BuildingElementTransparent",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementTransparent",
+      "element": {
+        "extra_json": {
+          "preset_id": "ad-l-2026-rooflight"
+        }
+      },
+      "expected": {
+        "row": "window",
+        "preset": "ad-l-2026-rooflight",
+        "takes": {
+          "u_value": 2.2,
+          "g_value": 0.63
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "g_value"
+        ]
+      }
+    },
+    {
+      "id": "split 7 BuildingElementAdjacentConditionedSpace",
+      "preset": "AD L 2026 limiting values",
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {},
+      "expected": {
+        "row": "internal_wall",
+        "preset": null,
+        "takes": {
+          "u_value": 0.26
+        },
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ]
+      }
+    },
+    {
+      "id": "split 8 BuildingElementAdjacentConditionedSpace",
+      "preset": {
+        "name": "W",
+        "family": "fhs",
+        "version": 3,
+        "values": {},
+        "presets": [
+          {
+            "id": "a",
+            "row": "adjacent_wall",
+            "name": "Loft wall",
+            "values": {
+              "u_value": 0.2
+            }
+          }
+        ]
+      },
+      "type": "BuildingElementAdjacentConditionedSpace",
+      "element": {
+        "Name": "Wall 3",
+        "extra_json": {
+          "preset_id": "a"
+        }
+      },
+      "expected": {
+        "row": "internal_wall",
+        "preset": "a",
+        "takes": {},
+        "own_keys": [
+          "u_value",
+          "thermal_resistance_construction",
+          "vulcan_assembly_v1"
+        ],
+        "missing": "Wall 3 uses the preset Loft wall, which is for walls to unheated space, not internal walls. In the Fabric tab, click Use the first preset."
+      }
+    }
+  ],
+  "checks": [
+    {
+      "id": "check 1",
+      "text": "{",
+      "expected": {
+        "message": "Not a fabric preset: the text is not JSON.",
+        "reason": "the text is not JSON"
+      }
+    },
+    {
+      "id": "check 2",
+      "text": "[]",
+      "expected": {
+        "message": "Not a fabric preset: it has no name.",
+        "reason": "it has no name"
+      }
+    },
+    {
+      "id": "check 3",
+      "text": "{}",
+      "expected": {
+        "message": "Not a fabric preset: it has no name.",
+        "reason": "it has no name"
+      }
+    },
+    {
+      "id": "check 4",
+      "text": "{\"name\":\"  \",\"family\":\"fhs\",\"values\":{}}",
+      "expected": {
+        "message": "Not a fabric preset: it has no name.",
+        "reason": "it has no name"
+      }
+    },
+    {
+      "id": "check 5",
+      "text": "{\"name\":\"Spec\",\"values\":{}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": family must be \"fhs\" or \"epc\".",
+        "reason": "family must be \"fhs\" or \"epc\""
+      }
+    },
+    {
+      "id": "check 6",
+      "text": "{\"name\":\"Spec\",\"family\":\"sap\",\"values\":{}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": family must be \"fhs\" or \"epc\".",
+        "reason": "family must be \"fhs\" or \"epc\""
+      }
+    },
+    {
+      "id": "check 7",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\"}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": it has no values.",
+        "reason": "it has no values"
+      }
+    },
+    {
+      "id": "check 8",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":[]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": it has no values.",
+        "reason": "it has no values"
+      }
+    },
+    {
+      "id": "check 9",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{}}",
+      "expected": null
+    },
+    {
+      "id": "check 10",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"floor\":{\"u_value\":0.2}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": \"floor\" is not a construction type.",
+        "reason": "\"floor\" is not a construction type"
+      }
+    },
+    {
+      "id": "check 11",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"wall\":0.2}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the external wall values are not a list of values.",
+        "reason": "the external wall values are not a list of values"
+      }
+    },
+    {
+      "id": "check 12",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"wall\":{\"g_value\":0.5}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the external wall values do not take the g-value.",
+        "reason": "the external wall values do not take the g-value"
+      }
+    },
+    {
+      "id": "check 13",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"ground_floor\":{\"u_value\":0.2}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the ground floor values do not take the U-value.",
+        "reason": "the ground floor values do not take the U-value"
+      }
+    },
+    {
+      "id": "check 14",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"wall\":{\"u_value\":\"0.2\"}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the external wall U-value is not a number.",
+        "reason": "the external wall U-value is not a number"
+      }
+    },
+    {
+      "id": "check 15",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"wall\":{\"u_value\":null}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the external wall U-value is not a number.",
+        "reason": "the external wall U-value is not a number"
+      }
+    },
+    {
+      "id": "check 16",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"wall\":{\"u_value\":0}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the external wall U-value 0 is outside 0 to 10 W/m²·K.",
+        "reason": "the external wall U-value 0 is outside 0 to 10 W/m²·K"
+      }
+    },
+    {
+      "id": "check 17",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"wall\":{\"u_value\":10}}}",
+      "expected": null
+    },
+    {
+      "id": "check 18",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"wall\":{\"u_value\":10.01}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the external wall U-value 10.01 is outside 0 to 10 W/m²·K.",
+        "reason": "the external wall U-value 10.01 is outside 0 to 10 W/m²·K"
+      }
+    },
+    {
+      "id": "check 19",
+      "text": "{\"name\":\"Spec\",\"family\":\"epc\",\"values\":{\"window\":{\"u_value\":1.2,\"g_value\":0}}}",
+      "expected": null
+    },
+    {
+      "id": "check 20",
+      "text": "{\"name\":\"Spec\",\"family\":\"epc\",\"values\":{\"window\":{\"g_value\":1}}}",
+      "expected": null
+    },
+    {
+      "id": "check 21",
+      "text": "{\"name\":\"Spec\",\"family\":\"epc\",\"values\":{\"window\":{\"g_value\":1.2}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the window g-value 1.2 is outside 0 to 1.",
+        "reason": "the window g-value 1.2 is outside 0 to 1"
+      }
+    },
+    {
+      "id": "check 22",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"ground_floor\":{\"thermal_resistance_floor_construction\":0}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the ground floor construction resistance 0 is outside 0 to 20 m²·K/W.",
+        "reason": "the ground floor construction resistance 0 is outside 0 to 20 m²·K/W"
+      }
+    },
+    {
+      "id": "check 23",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"ground_floor\":{\"thermal_resistance_floor_construction\":20}}}",
+      "expected": null
+    },
+    {
+      "id": "check 24",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"ground_floor\":{\"thermal_resistance_floor_construction\":20.5}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the ground floor construction resistance 20.5 is outside 0 to 20 m²·K/W.",
+        "reason": "the ground floor construction resistance 20.5 is outside 0 to 20 m²·K/W"
+      }
+    },
+    {
+      "id": "check 25",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"door\":{\"u_value\":1.2}},\"buildUps\":{\"wall\":\"a\"}}",
+      "expected": null
+    },
+    {
+      "id": "check 26",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"party_wall\":{\"u_value_whole_wall\":0}}}",
+      "expected": null
+    },
+    {
+      "id": "check 27",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"party_wall\":{\"u_value\":0.2}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the party wall values do not take the U-value.",
+        "reason": "the party wall values do not take the U-value"
+      }
+    },
+    {
+      "id": "check 28",
+      "text": "{\"name\":\"Spec\",\"family\":\"fhs\",\"values\":{\"party_wall\":{\"u_value_whole_wall\":-0.1}}}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the party wall whole-wall U-value -0.1 is outside 0 to 10 W/m²·K.",
+        "reason": "the party wall whole-wall U-value -0.1 is outside 0 to 10 W/m²·K"
+      }
+    },
+    {
+      "id": "preset list valid",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": null
+    },
+    {
+      "id": "newer version",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 3, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": null
+    },
+    {
+      "id": "version not a number",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": \"2\", \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": its version must be 1, 2 or 3.",
+        "reason": "its version must be 1, 2 or 3"
+      }
+    },
+    {
+      "id": "version 0",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 0, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": its version must be 1, 2 or 3.",
+        "reason": "its version must be 1, 2 or 3"
+      }
+    },
+    {
+      "id": "unknown top-level key",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}], \"types\": []}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": it does not take \"types\".",
+        "reason": "it does not take \"types\""
+      }
+    },
+    {
+      "id": "presets without version 2",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": its presets list needs version 2 or 3.",
+        "reason": "its presets list needs version 2 or 3"
+      }
+    },
+    {
+      "id": "version 1 with no presets",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 1, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}}",
+      "expected": null
+    },
+    {
+      "id": "entry not an object",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [1, {\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": preset 1 in its list is not a preset.",
+        "reason": "preset 1 in its list is not a preset"
+      }
+    },
+    {
+      "id": "entry no name",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"x\", \"row\": \"wall\", \"values\": {}}, {\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": preset 1 in its list has no name.",
+        "reason": "preset 1 in its list has no name"
+      }
+    },
+    {
+      "id": "entry no id",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"name\": \"A\", \"row\": \"wall\", \"values\": {}}, {\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the preset A has no id.",
+        "reason": "the preset A has no id"
+      }
+    },
+    {
+      "id": "entry unknown row",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"x\", \"name\": \"A\", \"row\": \"attic\", \"values\": {}}, {\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the preset A is for \"attic\", which is not a construction type.",
+        "reason": "the preset A is for \"attic\", which is not a construction type"
+      }
+    },
+    {
+      "id": "entry no values",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"x\", \"name\": \"A\", \"row\": \"wall\"}, {\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the external wall preset A has no values.",
+        "reason": "the external wall preset A has no values"
+      }
+    },
+    {
+      "id": "entry unknown key",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"x\", \"name\": \"A\", \"row\": \"wall\", \"values\": {}, \"colour\": \"Dark\"}, {\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": preset 1 in its list does not take \"colour\".",
+        "reason": "preset 1 in its list does not take \"colour\""
+      }
+    },
+    {
+      "id": "entry value of another type",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"x\", \"name\": \"A\", \"row\": \"wall\", \"values\": {\"g_value\": 0.5}}, {\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the external wall preset A values do not take the g-value.",
+        "reason": "the external wall preset A values do not take the g-value"
+      }
+    },
+    {
+      "id": "entry build-up not text",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"x\", \"name\": \"A\", \"row\": \"wall\", \"values\": {}, \"buildUp\": 3}, {\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the build-up of the external wall preset A is not an assembly id.",
+        "reason": "the build-up of the external wall preset A is not an assembly id"
+      }
+    },
+    {
+      "id": "entry value out of range",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"x\", \"name\": \"A\", \"row\": \"window\", \"values\": {\"frame_area_fraction\": 1.5}}, {\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the window preset A frame area fraction 1.5 is outside 0 to 1.",
+        "reason": "the window preset A frame area fraction 1.5 is outside 0 to 1"
+      }
+    },
+    {
+      "id": "entries share an id",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}, {\"id\": \"a1\", \"name\": \"Other\", \"row\": \"wall\", \"values\": {}}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": the presets Other and Rooflight have the same id.",
+        "reason": "the presets Other and Rooflight have the same id"
+      }
+    },
+    {
+      "id": "entries share a name",
+      "text": "{\"name\": \"Spec\", \"family\": \"fhs\", \"version\": 2, \"values\": {\"window\": {\"u_value\": 1.4, \"g_value\": 0.6}, \"wall\": {\"u_value\": 0.2, \"colour\": \"Light\", \"areal_heat_capacity\": \"Medium\"}, \"roof\": {\"u_value\": 0.12}}, \"presets\": [{\"id\": \"a1\", \"row\": \"window\", \"name\": \"Rooflight\", \"values\": {\"u_value\": 2.0, \"free_area_height\": 1.5, \"frame_area_fraction\": 0.2, \"treatment\": [], \"window_sections\": [{\"window_type\": \"top_hung\"}]}}, {\"id\": \"b2\", \"row\": \"wall\", \"name\": \"Timber-clad wall\", \"values\": {\"u_value\": 0.22, \"colour\": \"Dark\", \"solar_absorption_coeff\": 0.7, \"mass_distribution_class\": \"IE: Mass divided over internal and external side\"}, \"buildUp\": \"a\"}, {\"id\": \"c3\", \"name\": \"Rooflight\", \"row\": \"window\", \"values\": {}}]}",
+      "expected": {
+        "message": "Fabric preset \"Spec\": two window presets are named Rooflight.",
+        "reason": "two window presets are named Rooflight"
+      }
+    },
+    {
+      "id": "wall U and R",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"values\": {\"wall\": {\"u_value\": 0.2, \"thermal_resistance_construction\": 3}}}",
+      "expected": {
+        "message": "Fabric preset \"S\": the external wall values take a U-value or a thermal resistance, not both.",
+        "reason": "the external wall values take a U-value or a thermal resistance, not both"
+      }
+    },
+    {
+      "id": "colour empty",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"values\": {\"wall\": {\"colour\": \"\"}}}",
+      "expected": {
+        "message": "Fabric preset \"S\": the external wall colour is not Light, Intermediate or Dark.",
+        "reason": "the external wall colour is not Light, Intermediate or Dark"
+      }
+    },
+    {
+      "id": "roof flag in a preset",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"values\": {\"roof\": {\"is_unheated_pitched_roof\": true}}}",
+      "expected": {
+        "message": "Fabric preset \"S\": the roof values do not take \"is_unheated_pitched_roof\".",
+        "reason": "the roof values do not take \"is_unheated_pitched_roof\""
+      }
+    },
+    {
+      "id": "treatment not a list",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"values\": {\"window\": {\"treatment\": {}}}}",
+      "expected": {
+        "message": "Fabric preset \"S\": the window blinds or curtains is not a list.",
+        "reason": "the window blinds or curtains is not a list"
+      }
+    },
+    {
+      "id": "heat capacity negative",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"values\": {\"door\": {\"areal_heat_capacity\": -1}}}",
+      "expected": {
+        "message": "Fabric preset \"S\": the door heat capacity per area is not a value.",
+        "reason": "the door heat capacity per area is not a value"
+      }
+    },
+    {
+      "id": "wall takes no roof flag",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"values\": {\"wall\": {\"is_unheated_pitched_roof\": true}}}",
+      "expected": {
+        "message": "Fabric preset \"S\": the external wall values do not take \"is_unheated_pitched_roof\".",
+        "reason": "the external wall values do not take \"is_unheated_pitched_roof\""
+      }
+    },
+    {
+      "id": "every followed field",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"values\": {\"window\": {\"thermal_resistance_construction\": 0.5, \"g_value\": 0.5, \"free_area_height\": 1, \"frame_area_fraction\": 0.3, \"treatment\": [], \"window_sections\": []}}}",
+      "expected": null
+    },
+    {
+      "id": "split check 1",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"version\": 3, \"values\": {}, \"presets\": [{\"id\": \"w\", \"row\": \"window\", \"name\": \"P7\", \"values\": {}, \"copied\": {\"width\": 1.2}, \"file\": \"p7.json\"}]}",
+      "expected": null
+    },
+    {
+      "id": "split check 2",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"version\": 3, \"values\": {}, \"presets\": [{\"id\": \"w\", \"row\": \"window\", \"name\": \"P7\", \"values\": {}, \"copied\": [1]}]}",
+      "expected": {
+        "message": "Fabric preset \"S\": the values copied once of the window preset P7 are not a list of values.",
+        "reason": "the values copied once of the window preset P7 are not a list of values"
+      }
+    },
+    {
+      "id": "split check 3",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"version\": 3, \"values\": {}, \"presets\": [{\"id\": \"w\", \"row\": \"window\", \"name\": \"P7\", \"values\": {}, \"file\": 3}]}",
+      "expected": {
+        "message": "Fabric preset \"S\": the file of the window preset P7 is not a file name.",
+        "reason": "the file of the window preset P7 is not a file name"
+      }
+    },
+    {
+      "id": "split check 4",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"version\": 4, \"values\": {}}",
+      "expected": {
+        "message": "Fabric preset \"S\": it is version 4, and this Vulcan reads versions 1 to 3. Update Vulcan.",
+        "reason": "it is version 4, and this Vulcan reads versions 1 to 3. Update Vulcan"
+      }
+    },
+    {
+      "id": "split check 5",
+      "text": "{\"name\": \"S\", \"family\": \"fhs\", \"values\": {\"internal_wall\": {\"g_value\": 0.5}}}",
+      "expected": {
+        "message": "Fabric preset \"S\": the internal wall values do not take the g-value.",
+        "reason": "the internal wall values do not take the g-value"
+      }
+    }
+  ],
+  "catalogue": {
+    "built_in": [
+      {
+        "version": 3,
+        "name": "AD L 2026 limiting values",
+        "family": "fhs",
+        "values": {
+          "wall": {
+            "u_value": 0.26
+          },
+          "party_wall": {
+            "u_value_whole_wall": 0.2
+          },
+          "adjacent_wall": {
+            "u_value": 0.26
+          },
+          "internal_wall": {
+            "u_value": 0.26
+          },
+          "roof": {
+            "u_value": 0.16
+          },
+          "door": {
+            "u_value": 1.6
+          },
+          "ground_floor": {
+            "thermal_resistance_floor_construction": 4.5
+          },
+          "window": {
+            "u_value": 1.6,
+            "g_value": 0.63
+          }
+        },
+        "presets": [
+          {
+            "id": "ad-l-2026-rooflight",
+            "row": "window",
+            "name": "Rooflight",
+            "values": {
+              "u_value": 2.2,
+              "g_value": 0.63
+            }
+          }
+        ]
+      },
+      {
+        "version": 3,
+        "name": "HEM case study",
+        "family": "fhs",
+        "values": {
+          "adjacent_wall": {
+            "u_value": 0.18
+          },
+          "internal_wall": {
+            "u_value": 0.18
+          },
+          "roof": {
+            "u_value": 0.1
+          },
+          "ground_floor": {
+            "thermal_resistance_floor_construction": 5.5
+          },
+          "window": {
+            "g_value": 0.45
+          }
+        }
+      },
+      {
+        "version": 3,
+        "name": "FHS notional (walls, roofs, doors, windows)",
+        "family": "epc",
+        "values": {
+          "wall": {
+            "u_value": 0.18
+          },
+          "adjacent_wall": {
+            "u_value": 0.18
+          },
+          "internal_wall": {
+            "u_value": 0.18
+          },
+          "roof": {
+            "u_value": 0.11
+          },
+          "door": {
+            "u_value": 1
+          },
+          "ground_floor": {
+            "thermal_resistance_floor_construction": 6.12
+          },
+          "window": {
+            "u_value": 1.2,
+            "g_value": 0.75
+          }
+        }
+      }
+    ],
+    "keys": {
+      "wall": [
+        "u_value"
+      ],
+      "party_wall": [
+        "u_value_whole_wall"
+      ],
+      "adjacent_wall": [
+        "u_value"
+      ],
+      "internal_wall": [
+        "u_value"
+      ],
+      "roof": [
+        "u_value"
+      ],
+      "ground_floor": [
+        "thermal_resistance_floor_construction"
+      ],
+      "window": [
+        "u_value",
+        "g_value"
+      ],
+      "door": [
+        "u_value"
+      ]
+    },
+    "fields": {
+      "wall": [
+        {
+          "key": "u_value",
+          "at": "extra"
+        },
+        {
+          "key": "thermal_resistance_construction",
+          "at": "extra"
+        },
+        {
+          "key": "colour",
+          "at": "extra"
+        },
+        {
+          "key": "solar_absorption_coeff",
+          "at": "extra"
+        },
+        {
+          "key": "areal_heat_capacity",
+          "at": "extra"
+        },
+        {
+          "key": "mass_distribution_class",
+          "at": "extra"
+        }
+      ],
+      "party_wall": [
+        {
+          "key": "u_value_whole_wall",
+          "at": "extra"
+        }
+      ],
+      "adjacent_wall": [
+        {
+          "key": "u_value",
+          "at": "extra"
+        }
+      ],
+      "internal_wall": [
+        {
+          "key": "u_value",
+          "at": "extra"
+        }
+      ],
+      "roof": [
+        {
+          "key": "u_value",
+          "at": "extra"
+        },
+        {
+          "key": "thermal_resistance_construction",
+          "at": "extra"
+        },
+        {
+          "key": "colour",
+          "at": "extra"
+        },
+        {
+          "key": "solar_absorption_coeff",
+          "at": "extra"
+        },
+        {
+          "key": "areal_heat_capacity",
+          "at": "extra"
+        },
+        {
+          "key": "mass_distribution_class",
+          "at": "extra"
+        }
+      ],
+      "ground_floor": [
+        {
+          "key": "thermal_resistance_floor_construction",
+          "at": "extra"
+        }
+      ],
+      "window": [
+        {
+          "key": "u_value",
+          "at": "extra"
+        },
+        {
+          "key": "thermal_resistance_construction",
+          "at": "extra"
+        },
+        {
+          "key": "g_value",
+          "at": "extra"
+        },
+        {
+          "key": "free_area_height",
+          "at": "column"
+        },
+        {
+          "key": "frame_area_fraction",
+          "at": "column"
+        },
+        {
+          "key": "treatment",
+          "at": "extra"
+        },
+        {
+          "key": "window_sections",
+          "at": "extra"
+        }
+      ],
+      "door": [
+        {
+          "key": "u_value",
+          "at": "extra"
+        },
+        {
+          "key": "thermal_resistance_construction",
+          "at": "extra"
+        },
+        {
+          "key": "colour",
+          "at": "extra"
+        },
+        {
+          "key": "solar_absorption_coeff",
+          "at": "extra"
+        },
+        {
+          "key": "areal_heat_capacity",
+          "at": "extra"
+        },
+        {
+          "key": "mass_distribution_class",
+          "at": "extra"
+        }
+      ]
+    },
+    "labels": {
+      "u_value": "U-value",
+      "thermal_resistance_construction": "thermal resistance",
+      "colour": "colour",
+      "solar_absorption_coeff": "solar absorption",
+      "areal_heat_capacity": "heat capacity per area",
+      "mass_distribution_class": "mass distribution",
+      "u_value_whole_wall": "whole-wall U-value",
+      "thermal_resistance_floor_construction": "construction resistance",
+      "g_value": "g-value",
+      "free_area_height": "free area height",
+      "frame_area_fraction": "frame area fraction",
+      "treatment": "blinds or curtains",
+      "window_sections": "part that opens"
+    },
+    "renamed": [
+      {
+        "from": {
+          "name": "Part L 2021",
+          "family": "fhs",
+          "values": {
+            "wall": {
+              "u_value": 0.26
+            },
+            "adjacent_wall": {
+              "u_value": 0.26
+            },
+            "roof": {
+              "u_value": 0.16
+            },
+            "door": {
+              "u_value": 1.6
+            },
+            "ground_floor": {
+              "thermal_resistance_floor_construction": 4.5
+            },
+            "window": {
+              "u_value": 1.6,
+              "g_value": 0.63
+            }
+          }
+        },
+        "to": "AD L 2026 limiting values"
+      }
+    ],
+    "hemie_band_defaults": {
+      "roof_insulation_mm": {
+        "cold_pitched": [
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          100,
+          150,
+          170,
+          270,
+          270,
+          270,
+          300
+        ],
+        "warm_pitched": [
+          0,
+          0,
+          0,
+          0,
+          19,
+          74,
+          146,
+          164,
+          164,
+          285,
+          285,
+          317,
+          375
+        ],
+        "flat": [
+          0,
+          0,
+          0,
+          0,
+          12,
+          50,
+          100,
+          125,
+          125,
+          175,
+          175,
+          238,
+          285
+        ]
+      },
+      "floor_insulation_mm": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        25,
+        75,
+        100,
+        100,
+        140
+      ],
+      "beam_depth_mm": [
+        100,
+        100,
+        100,
+        100,
+        100,
+        100,
+        100,
+        150,
+        150,
+        150,
+        150,
+        150,
+        150
+      ],
+      "timber_area_percent": 13,
+      "cold_roof_locations": {
+        "flat": [
+          "at_joists",
+          "unknown"
+        ],
+        "pitched": [
+          "at_joists",
+          "at_joists_and_rafters",
+          "unknown"
+        ]
+      },
+      "warm_roof_location": {
+        "flat": "above_joists",
+        "pitched": "at_rafters"
+      },
+      "roof_insulation_column": {
+        "cold_flat": "flat",
+        "warm_flat": "flat",
+        "cold_pitched": "cold_pitched",
+        "warm_pitched": "warm_pitched",
+        "heated_pitched": "flat"
+      },
+      "default_mass_distribution_class": {
+        "external_wall": "D: Mass equally distributed",
+        "sheltered_wall": "D: Mass equally distributed",
+        "party_wall": "D: Mass equally distributed",
+        "park_home_wall": "D: Mass equally distributed",
+        "external_door": "D: Mass equally distributed",
+        "party_or_sheltered_door": "D: Mass equally distributed",
+        "window": "D: Mass equally distributed",
+        "heated_basement_floor": "IE: Mass divided over internal and external side",
+        "unheated_basement_floor": "IE: Mass divided over internal and external side",
+        "not_edge_insulated_ground_attached_floor": "D: Mass equally distributed",
+        "edge_insulated_ground_attached_floor": "D: Mass equally distributed",
+        "suspended_floor": "D: Mass equally distributed",
+        "above_internal_unconditioned_area_floor": "D: Mass equally distributed",
+        "above_external_area_floor": "D: Mass equally distributed",
+        "park_home_floor": "D: Mass equally distributed",
+        "flat_roof": "D: Mass equally distributed",
+        "mini_flat_roof": "D: Mass equally distributed",
+        "park_home_flat_roof": "D: Mass equally distributed",
+        "park_home_pitched_roof": "IE: Mass divided over internal and external side",
+        "thatched_roof": "E: Mass concentrated at external side"
+      }
+    }
+  }
+}

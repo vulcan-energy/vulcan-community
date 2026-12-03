@@ -33,7 +33,7 @@ import {
 import { createCommunityModelWorkerBuilder } from './communityModelWorkerClient';
 import { loadCommunitySchemaText } from './communitySchemaAssets';
 
-export type CommunityGeometryEditorRuntimeOptions =
+type CommunityGeometryEditorRuntimeOptions =
   CommunityGeometryFilesControllerOptions & Readonly<{
     store: GeometryStoreApi;
     workspaceResources: CommunityGeometryWorkspaceResources;

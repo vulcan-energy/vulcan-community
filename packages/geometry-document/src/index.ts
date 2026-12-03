@@ -18,6 +18,7 @@ export type {
 export { toPortableGeometryDocument } from './documentContents';
 export {
   findTabularGeometryCsvStart,
+  formatGeometryCsvField,
   isGeometryCsvSectionHeaderLine,
   isTabularGeometryCsvSectionHeaderLine,
   KNOWN_GEOMETRY_CSV_SECTIONS,

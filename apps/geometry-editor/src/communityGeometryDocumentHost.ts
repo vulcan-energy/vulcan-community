@@ -18,7 +18,7 @@ import {
   type GeometryDocumentSession,
 } from '../../../packages/geometry-document/src';
 
-export type CommunityGeometryDocumentHostOptions = Readonly<{
+type CommunityGeometryDocumentHostOptions = Readonly<{
   controller: CommunityGeometryFilesController;
   session: GeometryDocumentSession;
 }>;

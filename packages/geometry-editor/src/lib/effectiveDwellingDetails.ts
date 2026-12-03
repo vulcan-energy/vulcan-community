@@ -31,6 +31,7 @@ import {
 } from './spaceLabelDerivation';
 import type { Element, Floor, SpaceLabel, Zone } from '../geometry/types';
 import { exposedOpaqueCsvBaseHeight } from './elementArea';
+import { resolveBuildingElementPitch } from '../geometry/derivePitchFromGeometry';
 
 export interface EffectiveDwellingDetailsInputs {
   zones: Zone[];
@@ -120,16 +121,20 @@ export function resolveEffectiveVentilationBaseHeight(
 /** Within this a drawn height is "at" 0 or at the base. */
 export const DRAWN_AT_ZERO_TOLERANCE_M = 0.25;
 
-/** Where the ventilation zone base sits in the drawing; `problem` when the walls cannot place it (drawingZ is then the base). */
-export type VentilationZoneBaseFrame = Readonly<{ drawingZ: number; problem?: string; problemElementIds?: readonly string[] }>;
+/**
+ * Where the ventilation zone base sits in the drawing; `problem` when the walls cannot place it (drawingZ is then the
+ * base), with `problemAction`, what to change in the drawing. A printed report gives the problem only.
+ */
+export type VentilationZoneBaseFrame = Readonly<{ drawingZ: number } & ({ problem?: undefined } | { problem: string; problemAction: string; problemElementIds: readonly string[] })>;
 
 /**
  * Where the ventilation zone base sits in the drawing. HEM measures window, vent and terminal mid-heights from the
  * ventilation zone and the base, a building element's and a PV array's base_height from ground (ventilation.rs,
  * building_element.rs), so a drawn height z is `z - drawingZ` above the base and `z - drawingZ + base` above ground.
  *
- * The dwelling's level is its lowest opaque element's base height as the CSV writes it (Exposed Elements base_height,
- * blank as 0). With a base within 0.25 m of 0, or no such element, the drawing is in ground coordinates (drawingZ = base).
+ * The dwelling's level is the lowest base height of its opaque elements other than roofs, as the CSV writes it
+ * (Exposed Elements base_height, blank as 0). A roof (pitch below 60°) is not where the drawing starts: a flat roof
+ * saved with a blank or 0 base sits on the walls. With a base within 0.25 m of 0, or no such element, the drawing is in ground coordinates (drawingZ = base).
  * Otherwise a level within 0.25 m of 0 (and not of the base) is a dwelling drawn from its own floor, the base
  * (drawingZ = level); a level within 0.25 m of the base (and not of 0) is in ground coordinates. A level near both, or
  * near neither, cannot be placed. The converter resolves it the same way (ventilation_zone_base_drawing_z, E069).
@@ -138,6 +143,8 @@ export function ventilationZoneBaseFrame(elements: Iterable<Element>, base: numb
   const walls: Array<{ id: string; name: string; z: number }> = [];
   for (const element of elements) {
     if (element.type !== 'BuildingElementOpaque') continue;
+    const pitch = resolveBuildingElementPitch(element);
+    if (pitch !== undefined && pitch < 60) continue;
     walls.push({ id: element.id, name: element.name, z: exposedOpaqueCsvBaseHeight(element) ?? 0 });
   }
   if (!walls.length || Math.abs(base) <= DRAWN_AT_ZERO_TOLERANCE_M) return { drawingZ: base };
@@ -153,8 +160,9 @@ export function ventilationZoneBaseFrame(elements: Iterable<Element>, base: numb
     drawingZ: base,
     problemElementIds: lowest.map((wall) => wall.id),
     problem: atZero
-      ? `The lowest walls (${names}) are drawn at ${drawnAt} m, near both 0 and the ventilation zone base height (${base} m), so heights cannot be measured. Draw the dwelling at 0 or at its base height.`
-      : `The lowest walls (${names}) are drawn at ${drawnAt} m, but the ventilation zone base height is ${base} m. Draw the dwelling at 0 or at its base height.`,
+      ? `The lowest walls (${names}) are drawn at ${drawnAt} m, near both 0 and the ventilation zone base height (${base} m), so heights cannot be measured.`
+      : `The lowest walls (${names}) are drawn at ${drawnAt} m, but the ventilation zone base height is ${base} m.`,
+    problemAction: 'Draw the dwelling at 0 or at its base height.',
   };
 }
 
@@ -194,6 +202,8 @@ export interface EffectiveDwellingDetails {
   bedrooms: number | undefined;
   habitableRooms: number | undefined;
   wetRooms: number | undefined;
+  /** Wet rooms the space labels give, whatever count is typed: 0 when no label is a wet room. */
+  labelledWetRooms: number;
   hotTappedRooms: number | undefined;
   bathrooms: number | undefined;
   utilityRooms: number | undefined;
@@ -279,6 +289,7 @@ export function resolveEffectiveDwellingDetails(
     bedrooms: pickNumber(cs.NumberOfBedrooms, counts?.NumberOfBedrooms),
     habitableRooms: pickNumber(cs.NumberOfHabitableRooms, counts?.NumberOfHabitableRooms),
     wetRooms: pickNumber(cs.NumberOfWetRooms, counts?.NumberOfWetRooms),
+    labelledWetRooms: counts?.NumberOfWetRooms ?? 0,
     hotTappedRooms: pickNumber(cs.NumberOfHotTappedRooms, counts?.NumberOfHotTappedRooms),
     bathrooms: pickNumber(cs.NumberOfBathrooms, counts?.NumberOfBathrooms),
     utilityRooms: pickNumber(cs.NumberOfUtilityRooms, counts?.NumberOfUtilityRooms),
@@ -289,7 +300,7 @@ export function resolveEffectiveDwellingDetails(
 
     storeysInDwelling: pickNumber(cs.storeys_in_dwelling, derivedDD.storeysInDwelling),
     storeyOfDwelling: pickNumber(cs.storey_of_dwelling, derivedDD.storeyOfDwelling),
-    buildType: cs.build_type ?? derivedDD.buildType,
+    buildType: cs.build_type,
     groundFloorAreaM2: pickNumber(cs.GroundFloorArea, derivedGFA > 0 ? derivedGFA : undefined),
     // BuildingLength/Width: derivation returns 0 when no ground elements exist; treat that
     // as "not derivable" (legacy ioSlice shape). pickNumber lets explicit `0` overrides through

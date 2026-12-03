@@ -124,7 +124,8 @@ describe('resolveEffectiveDwellingDetails', () => {
       complianceSettings: {},
     });
     expect(result.storeysInDwelling).toBe(1);
-    expect(result.buildType).toBe('house'); // ground element present → house
+    // The floors give no build type: the user states it.
+    expect(result.buildType).toBeUndefined();
   });
 
   it('build_type override takes precedence over derivation', () => {
@@ -199,6 +200,8 @@ describe('ventilationZoneBaseFrame', () => {
     id, name: id, type: 'BuildingElementOpaque', width: 4, height: 2.8, base_height: z,
     coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
   }) as unknown as Element;
+  // A flat roof, at the pitch the exporter writes for one.
+  const roof = (z: number | undefined) => ({ ...wall('roof', z), pitch: 0 }) as unknown as Element;
 
   it.each([
     ['no wall, base 9', [], 9, 9],
@@ -209,6 +212,9 @@ describe('ventilationZoneBaseFrame', () => {
     ['drawn at its 9 m base', [wall('a', 9.1), wall('b', 11.8)], 9, 9],
     ['a basement drawn at zero, base -2.5', [wall('a', 0)], -2.5, 0],
     ['a basement drawn at its base', [wall('a', -2.5)], -2.5, -2.5],
+    // The converter's a_roof_base_never_places_the_drawing: a roof never places the drawing.
+    ['a roof at base 0 over walls at the 3 m base', [wall('a', 3), roof(0)], 3, 3],
+    ['a roof with no base over walls at the 3 m base', [wall('a', 3), roof(undefined)], 3, 3],
   ])('%s', (_, elements, base, drawingZ) => {
     expect(ventilationZoneBaseFrame(elements as Element[], base)).toEqual({ drawingZ });
   });
@@ -216,11 +222,13 @@ describe('ventilationZoneBaseFrame', () => {
   it('cannot place a base near both 0 and the walls, or near neither', () => {
     expect(ventilationZoneBaseFrame([wall('a', 0.2), wall('b', 3)], 0.4)).toEqual({
       drawingZ: 0.4, problemElementIds: ['a'],
-      problem: 'The lowest walls (a) are drawn at 0.2 m, near both 0 and the ventilation zone base height (0.4 m), so heights cannot be measured. Draw the dwelling at 0 or at its base height.',
+      problem: 'The lowest walls (a) are drawn at 0.2 m, near both 0 and the ventilation zone base height (0.4 m), so heights cannot be measured.',
+      problemAction: 'Draw the dwelling at 0 or at its base height.',
     });
     expect(ventilationZoneBaseFrame([wall('a', 3), wall('b', 3.1)], 9)).toEqual({
       drawingZ: 9, problemElementIds: ['a', 'b'],
-      problem: 'The lowest walls (a, b) are drawn at 3 m, but the ventilation zone base height is 9 m. Draw the dwelling at 0 or at its base height.',
+      problem: 'The lowest walls (a, b) are drawn at 3 m, but the ventilation zone base height is 9 m.',
+      problemAction: 'Draw the dwelling at 0 or at its base height.',
     });
   });
 });

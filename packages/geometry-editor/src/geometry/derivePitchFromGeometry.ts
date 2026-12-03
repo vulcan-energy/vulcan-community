@@ -6,6 +6,7 @@ import {
   HORIZONTAL_ADJACENT_POLYGON_Z_SPAN_M,
   normalizeHorizontalAdjacentPlanPitch,
 } from './adjacentPlanPitch';
+import { polygonAreaVector3D } from '../lib/planarPolygonArea';
 
 type Coord = { x: number; y: number; z: number };
 
@@ -23,16 +24,7 @@ function computePolygonUnitNormal(
   coords: ReadonlyArray<Coord>,
 ): { x: number; y: number; z: number } | null {
   if (!coords || coords.length < 3) return null;
-  let nx = 0;
-  let ny = 0;
-  let nz = 0;
-  for (let i = 0; i < coords.length; i++) {
-    const cur = coords[i];
-    const next = coords[(i + 1) % coords.length];
-    nx += (cur.y - next.y) * (cur.z + next.z);
-    ny += (cur.z - next.z) * (cur.x + next.x);
-    nz += (cur.x - next.x) * (cur.y + next.y);
-  }
+  const { x: nx, y: ny, z: nz } = polygonAreaVector3D(coords);
   const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
   if (!Number.isFinite(len) || len === 0) return null;
   return { x: nx / len, y: ny / len, z: nz / len };

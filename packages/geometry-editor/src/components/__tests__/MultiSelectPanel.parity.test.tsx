@@ -12,6 +12,7 @@ import type { GeometryWorkspaceResourcePort } from '../../../../geometry-editor-
 import type { Element } from '../../geometry/types';
 import { MultiSelectPanel } from '../MultiSelectPanel';
 import { createGeometryStore, GeometryStoreProvider, type GeometryStoreApi } from '../../stores/geometryStore';
+import { registerFakeAssemblyFabric } from '../../lib/__tests__/fakeAssemblyFabric';
 
 const schemaPort: GeometrySchemaPort = Object.freeze({
   availability: 'unavailable', preload: async () => undefined,
@@ -148,11 +149,11 @@ afterEach(() => {
 });
 
 describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
-  it('keeps window base-height bounds and commits only valid drafts', () => {
+  it('keeps window sill bounds and commits only valid drafts', () => {
     const window = transparentWindow([{ x: 0, y: 0, z: 0 }, { x: 10, y: 0, z: 0 }]);
     const { store } = mount([window]);
     const before = json(store, window.id);
-    const field = input('Base height (m)');
+    const field = input('Sill (m)');
     for (const value of ['-1', '501']) {
       fireEvent.change(field, { target: { value } });
       expect(json(store, window.id)).toBe(before);
@@ -167,14 +168,14 @@ describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
       lighting('direct', { efficacy: 90, count: 4, power: 8 }),
       lighting('nested', { bulbs: { led: { efficacy: 80, count: 2, power: 6 } } }),
     ]);
-    expect(fieldLabels()).toEqual(['Efficacy', 'Count', 'Power']);
-    expect(['Efficacy', 'Count', 'Power (W)'].map((name) => input(name).getAttribute('aria-label')))
-      .toEqual(['Efficacy', 'Count', 'Power (W)']);
-    expect(input('Efficacy')).toHaveAttribute('placeholder', 'Mixed: 80 (1), 90 (1)');
-    expect(input('Count')).toHaveAttribute('placeholder', 'Mixed: 2 (1), 4 (1)');
-    expect(input('Power (W)')).toHaveAttribute('placeholder', 'Mixed: 6 (1), 8 (1)');
+    expect(fieldLabels()).toEqual(['Efficacy', 'Number of lamps', 'Power']);
+    expect(['Efficacy', 'Number of lamps', 'Power (W)'].map((name) => input(name).getAttribute('aria-label')))
+      .toEqual(['Efficacy', 'Number of lamps', 'Power (W)']);
+    expect(input('Efficacy')).toHaveAttribute('placeholder', 'Mixed');
+    expect(input('Number of lamps')).toHaveAttribute('placeholder', 'Mixed');
+    expect(input('Power (W)')).toHaveAttribute('placeholder', 'Mixed');
     expect(input('Efficacy')).toHaveAttribute('min', '0');
-    expect(input('Count')).toHaveAttribute('min', '1');
+    expect(input('Number of lamps')).toHaveAttribute('min', '1');
     expect(input('Power (W)')).toHaveAttribute('min', '0');
     expect(input('Efficacy')).toHaveAttribute('inputmode', 'decimal');
 
@@ -210,12 +211,12 @@ describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
     expect(Array.from(screen.getByRole('combobox', { name: 'Linked Window' }).querySelectorAll('option'))
       .map((option) => [option.value, option.textContent]))
       .toEqual([
-        ['__placeholder__', 'Set value...'], ['', 'None'], ['Window', 'Window'],
+        ['__placeholder__', 'Choose'], ['', 'None'], ['Window', 'Window'],
       ]);
     expect(Array.from(screen.getByRole('combobox', { name: 'Shading Type' }).querySelectorAll('option'))
       .map((option) => [option.value, option.textContent]))
       .toEqual([
-        ['__placeholder__', 'Set value...'],
+        ['__placeholder__', 'Choose'],
         ['object', 'Obstacle'], ['overhang', 'Overhang'], ['sidefinleft', 'Left fin'],
         ['sidefinright', 'Right fin'], ['reveal', 'Reveal'],
       ]);
@@ -452,7 +453,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     });
     expect(json(store, 'direct')).toBe('{"id":"direct","type":"Lighting","name":"direct","coordinates":[{"x":0,"y":0,"z":0}],"efficacy":110,"count":4,"power":8,"extra_json":{"retained":"yes","_lighting_entry_mode":"detailed"},"bulbs":{"led":{"count":4,"power":8,"efficacy":110}},"_v":1}');
     expect(json(store, 'nested')).toBe('{"id":"nested","type":"Lighting","name":"nested","coordinates":[{"x":0,"y":0,"z":0}],"bulbs":{"led":{"count":2,"power":6,"efficacy":110}},"extra_json":{"retained":"nested","_lighting_entry_mode":"detailed"},"efficacy":110,"count":2,"power":6,"_v":1}');
-    fireEvent.change(input('Count'), { target: { value: '5' } });
+    fireEvent.change(input('Number of lamps'), { target: { value: '5' } });
     expect(store.getState().elementsById.direct?.count).toBe(5);
     expect(store.getState().elementsById.direct?.extra_json?._lighting_entry_mode).toBe('detailed');
   });
@@ -461,7 +462,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const countMount = mount([
       lighting('count-only', { efficacy: 90, count: 4, power: 8, extra_json: { retained: true } }),
     ]);
-    fireEvent.change(input('Count'), { target: { value: '5' } });
+    fireEvent.change(input('Number of lamps'), { target: { value: '5' } });
     expect(countMount.store.getState().elementsById['count-only']?.extra_json)
       .toEqual({ retained: true });
 
@@ -493,7 +494,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const countOriginal = countMount.store.getState().updateElement;
     const countUpdate = vi.fn((...args: Parameters<typeof countOriginal>) => countOriginal(...args));
     act(() => countMount.store.setState({ updateElement: countUpdate }));
-    fireEvent.change(input('Count'), { target: { value: '5.4' } });
+    fireEvent.change(input('Number of lamps'), { target: { value: '5.4' } });
     expect(countUpdate).toHaveBeenCalledExactlyOnceWith('count', {
       count: 5,
       efficacy: 80,
@@ -560,7 +561,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
         metadata: { _lighting_entry_mode: 'detailed' },
       },
       {
-        field: 'Count', raw: '5.4',
+        field: 'Number of lamps', raw: '5.4',
         aPatch: {
           count: 5, efficacy: 90, power: 8,
           bulbs: { led: { count: 5, power: 8, efficacy: 90 } },
@@ -672,7 +673,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
 
   it.each([
     ['efficacy', 'Efficacy'],
-    ['count', 'Count'],
+    ['count', 'Number of lamps'],
     ['power', 'Power (W)'],
   ] as const)('keeps exact %s direct/LED precedence without incandescent fall-through', (field, label) => {
     const cases: Array<[
@@ -755,6 +756,8 @@ describe('host opening fields on several windows', () => {
 });
 
 describe('R6 MultiSelect parity fence — assembly seam', () => {
+  registerFakeAssemblyFabric();
+
   it('loads a host assembly and applies its exact envelope to every selected fabric element', async () => {
     const user = userEvent.setup();
     const { store } = mount(
@@ -766,7 +769,7 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
       resolvedAssemblyResources,
     );
 
-    const trigger = await screen.findByRole('button', { name: 'Search assemblies…' });
+    const trigger = await screen.findByRole('button', { name: 'Search assemblies' });
     expect(trigger).not.toBeDisabled();
     await user.click(trigger);
     expect(screen.getByRole('option', { name: /200mm test board/ })).toBeInTheDocument();
@@ -784,8 +787,10 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
       expect(new Date(envelope?.appliedAt as string).toISOString()).toBe(envelope?.appliedAt);
       expect(extraJson).toStrictEqual({
         retained,
-        u_value: 1.5,
-        thermal_resistance_construction: 0.5,
+        // Derived from the layers, not stored: the apply clears stored ones.
+        u_value: undefined,
+        thermal_resistance_construction: undefined,
+        construction_basis: 'full',
         mass_distribution_class: 'D: Mass equally distributed',
         areal_heat_capacity: 'Light',
         wall_layers: undefined, // an existing wall's edited layers: the build-up replaces them
@@ -800,20 +805,16 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
               materialId: 'test.board',
               thickness_m: 0.1,
               repeatingBridges: undefined,
+              // The applied layer stores its material's properties, so the model carries them.
+              lambda_W_mK: 0.2,
+              density_kg_m3: 800,
+              specific_heat_J_kg_K: 1000,
             }],
           },
           appliedAt: envelope?.appliedAt,
-          uncorrectedU_W_m2K: 1.5,
-          correctedU_W_m2K: 1.5,
-          combinedMethodU_W_m2K: 1.49,
-          thermalResistanceConstruction_m2K_W: 0.5,
-          rConstructionLowerLimit_m2K_W: 0.5,
-          rConstructionUpperLimit_m2K_W: 0.5,
           massDistributionClass: 'D: Mass equally distributed',
-          calculationEngineVersion: 'vulcan-assembly-calc/0.6.0',
           arealHeatCapacity_J_m2K: 80000,
           arealHeatCapacityWrittenToElement_J_m2K: 75000,
-          uValueWrittenToElement_W_m2K: 1.5,
         },
       });
       const layers = (envelope as {
@@ -828,14 +829,12 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
     const { store } = mount(walls, undefined, resolvedAssemblyResources);
     act(() => store.getState().saveToHistory('fixture baseline'));
     expect(fieldLabels()).toContain('Layers');
-    fireEvent.click(await screen.findByRole('button', { name: 'Search assemblies…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Search assemblies' }));
     const option = screen.getByRole('option', { name: /100mm test board/ });
     expect(within(option).getByText('1.50')).toBeInTheDocument();
     fireEvent.click(option);
     for (const wall of walls) {
-      expect(store.getState().elementsById[wall.id]?.extra_json).toMatchObject({
-        u_value: 1.5, vulcan_assembly_v1: { assemblyId: 'test.wall' },
-      });
+      expect(store.getState().elementsById[wall.id]?.extra_json).toMatchObject({ vulcan_assembly_v1: { assemblyId: 'test.wall' } });
     }
     expect(screen.getByRole('button', { name: '100mm test board' })).toBeInTheDocument();
     await waitFor(() => expect(store.getState().history).toHaveLength(2));
@@ -854,13 +853,23 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
     } as Element;
     const plain = { ...fabric('plain'), zoneId: 'zone' } as Element;
     const { store } = mount([typed, plain], undefined, resolvedAssemblyResources);
-    fireEvent.click(await screen.findByRole('button', { name: 'Search assemblies…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Search assemblies' }));
     fireEvent.click(screen.getByRole('option', { name: /100mm test board/ }));
     const typedExtra = store.getState().elementsById.typed?.extra_json as Record<string, unknown>;
     expect(typedExtra.u_value).toBe(0.3);
     expect(typedExtra.vulcan_assembly_v1).toBeUndefined();
     expect(typedExtra._vulcan_assembly_v1_overridden).toMatchObject({ assemblyId: 'test.wall' });
-    expect(store.getState().elementsById.plain?.extra_json).toMatchObject({ u_value: 1.5, vulcan_assembly_v1: { assemblyId: 'test.wall' } });
+    expect(store.getState().elementsById.plain?.extra_json).toMatchObject({ vulcan_assembly_v1: { assemblyId: 'test.wall' } });
+  });
+
+  it('a pick on new-build walls with a typed U applies the build-up: an explicit pick replaces the U', async () => {
+    const typed = { ...fabric('typed'), zoneId: 'zone', extra_json: { u_value: 0.3 } } as Element;
+    const { store } = mount([typed, { ...fabric('plain'), zoneId: 'zone' } as Element], undefined, resolvedAssemblyResources);
+    fireEvent.click(await screen.findByRole('button', { name: 'Search assemblies' }));
+    fireEvent.click(screen.getByRole('option', { name: /100mm test board/ }));
+    expect(store.getState().elementsById.typed?.extra_json).toMatchObject({ vulcan_assembly_v1: { assemblyId: 'test.wall' } });
+    expect((store.getState().elementsById.typed?.extra_json as Record<string, unknown>).u_value).toBeUndefined();
+    expect((store.getState().elementsById.typed?.extra_json as Record<string, unknown>)._vulcan_assembly_v1_overridden).toBeUndefined();
   });
 
   it('offers only layers that fit every selected element, and no picker when none fits', async () => {
@@ -870,8 +879,8 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
     mount([roof, mansard], undefined, resolvedAssemblyResources);
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(fieldLabels()).not.toContain('Layers');
-    expect(screen.queryByRole('button', { name: 'Search assemblies…' })).not.toBeInTheDocument();
-    expect(input('U-Value')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Search assemblies' })).not.toBeInTheDocument();
+    expect(input('U-value')).toBeInTheDocument();
   });
 
   it('reads Mixed when the selected elements carry different layers', async () => {
@@ -886,11 +895,11 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
   it('surfaces a host assembly load failure without hiding the fabric controls', async () => {
     mount([fabric('wall')], undefined, rejectedAssemblyResources);
 
-    expect(await screen.findByText('assembly fixture unavailable')).toBeInTheDocument();
+    expect(await screen.findByText('The build-up library did not load: Vulcan could not read it. Try again.')).toBeInTheDocument();
     expect(screen.getByText('Layers')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Loading assemblies…' })).toBeDisabled();
-    expect(input('U-Value')).not.toBeDisabled();
-    expect(input('U-Value')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Loading assemblies' })).toBeDisabled();
+    expect(input('U-value')).not.toBeDisabled();
+    expect(input('U-value')).toHaveValue('');
     expect(input('Construction thermal resistance')).not.toBeDisabled();
     expect(input('Construction thermal resistance')).toHaveValue('');
     expect(screen.getByRole('combobox', { name: 'Mass distribution' }))

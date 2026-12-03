@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { createGeometryStore } from '../../stores/geometryStore';
 import type {
   BuildingElementAdjacentConditionedSpace,
   BuildingElementPartyWall,
@@ -216,5 +219,35 @@ describe('getPApportionedLinearPsiForEditor / UI adjacent id', () => {
     } as Element;
     const ex = { [VULCAN_UI_TB_ADJACENT_ELEMENT_ID_KEY]: 'u1' };
     expect(getPApportionedLinearPsiForEditor('P2', null, { u1: u }, ex)).toBeUndefined();
+  });
+
+  it('reads the party share from the row\'s hosts when no adjacent id is stored (a saved model\'s rows)', () => {
+    const party = partyWall('party');
+    const wall = { ...partyWall('wall'), type: 'BuildingElementOpaque' } as unknown as Element;
+    const ex = { thermal_bridge_source: { host_wall_id: 'wall', host_wall_b_id: 'party' } };
+    const p = getPApportionedLinearPsiForEditor('E18', null, { wall, party }, ex);
+    expect(p).toBeCloseTo(baseLinearPsiForJunction('E18', null) / 2, 6);
+    // One host only: that host alone says whether the junction is shared.
+    expect(getPApportionedLinearPsiForEditor('P4', null, { party }, { thermal_bridge_source: { host_wall_id: 'party' } }))
+      .toBeCloseTo(baseLinearPsiForJunction('P4', null) / 2, 6);
+    expect(getPApportionedLinearPsiForEditor('E18', null, { wall }, { thermal_bridge_source: { host_wall_id: 'wall' } })).toBeUndefined();
+  });
+});
+
+describe('a saved semi-detached house opens with no ψ notice on its own party junctions', () => {
+  it('its E18 and P4 rows carry half the table value, and validation does not call that a change', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().loadFromCSV(readFileSync(join(import.meta.dirname, '../__fixtures__/example_semi_detached.csv'), 'utf8'));
+    const state = store.getState();
+    const bridges = Object.values(state.elementsById).filter((element) => element.type === 'ThermalBridgeLinear');
+    expect(bridges.some((bridge) => (bridge.extra_json as { junction_type?: string })?.junction_type === 'E18')).toBe(true);
+    const notices = bridges.flatMap((bridge) => state.validateElement(bridge).warnings)
+      .filter((warning) => warning.message.includes('Table 3.7'));
+    expect(notices.map((warning) => warning.message)).toEqual([]);
+    // A value the user changed still gets the notice.
+    const e18 = bridges.find((bridge) => (bridge.extra_json as { junction_type?: string })?.junction_type === 'E18')!;
+    state.updateElement(e18.id, { linear_thermal_transmittance: 0.13 } as Partial<typeof e18>);
+    const changed = store.getState().validateElement(store.getState().elementsById[e18.id]!).warnings;
+    expect(changed.some((warning) => warning.message.includes('Table 3.7'))).toBe(true);
   });
 });

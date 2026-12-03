@@ -47,13 +47,9 @@
 // ElementFormStateCtx/ElementFormSharedCtx fields were needed for this.
 //
 // Two small, genuinely new ElementFormRenderCtx fields WERE needed, both for
-// things only reachable at render time and only used inside Ground's own
-// panel:
-// - `setSelection`: the "From assemblies" breakdown lets the user click a
-//   source wall's name to jump selection to it (legacy `onClick={() =>
-//   setSelection({ type: 'element', id: source.elementId })}`). No prior
-//   module needed this, so it's new — a plain, generic "change the current
-//   selection" capability, not assembly-calculator-specific.
+// things only reachable at render time:
+// - `setSelection`: the wall thickness tag names its source walls, each a
+//   link that selects it.
 // - `elementElevationInput`: the floor-type dropdown clears the *shared*
 //   generic elevation input's draft value when the newly-picked floor type
 //   no longer supports a viewer elevation. This input is orchestrator-wide
@@ -93,7 +89,9 @@
 // stored callbacks avoid a stale closure, but useFormState already reruns
 // with a fresh ctx every render, so ctx.elementsById is exactly as current.
 
+import { readFiniteNumber } from '../../lib/jsonTypes';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatSourceValue } from '../../lib/fieldSource';
 import { roundToTwoDecimals } from '../../geometry/constants';
 import { calculatePolygonArea } from '../../lib/polygonSync';
 import { getElementShape } from '../../lib/shapeUtils';
@@ -119,6 +117,7 @@ import {
   type GroundExposedPerimeterDetails,
 } from '../../lib/groundExposedPerimeter';
 import { groundFloorTypeSupportsViewerElevation } from '../../lib/groundFloorSubtype';
+import { bayFloorConstruction } from '../../lib/hemieBundles';
 import type { BuildingElementGround, Element } from '../../geometry/types';
 import { ResetFieldButton } from '../ResetFieldButton';
 import { Readout, SourceNote } from '../FieldSource';
@@ -130,13 +129,11 @@ import {
   formatConditionalDecimals,
   readExtraJsonRecord,
   useDecimalInput,
-  readFiniteNumber,
   parseLiveDecimalInput,
   formatToTwoDecimals,
   type NumericDraftInputBinding,
 } from './formPrimitives';
 import type { ElementFormModule, ElementFormSelection, ElementFormStateCtx } from './types';
-import { useTargetRules } from '../../hooks/useTargetRules';
 
 const GROUND_LINE_HEIGHT_EXTRA_KEY = '_ground_line_height_m';
 
@@ -162,6 +159,13 @@ function hasReliableGroundExposedPerimeter(
   return details.shapePerimeterM > 0 && details.linkedBoundaryPerimeterM >= Math.max(0, details.shapePerimeterM - 0.05);
 }
 
+/** The walls a ground floor's wall thickness comes from, grouped by thickness, for the tag's tooltip: "Wall 1, Wall 2: 0.3 m". */
+const groundWallThicknessSourcesText = (sources: SuspendedWallThicknessAutofillResult['sources']) => {
+  const byThickness = new Map<number, string[]>();
+  for (const source of sources) byThickness.set(source.thicknessM, [...(byThickness.get(source.thicknessM) ?? []), source.label]);
+  return [...byThickness].map(([thicknessM, labels]) => `${labels.join(', ')}: ${formatSourceValue(thicknessM)} m`).join(' · ') || undefined;
+};
+
 const EMPTY_WALL_THICKNESS_AUTOFILL: SuspendedWallThicknessAutofillResult = {
   valueM: null,
   areaTotalM2: 0,
@@ -174,8 +178,6 @@ export interface BuildingElementGroundFormState {
   setFloorType: (value: GroundFloorType) => void;
   totalAreaInput: NumericDraftInputBinding;
   perimeterInput: NumericDraftInputBinding;
-  /** Fields the target does not read (an existing-building EPC derives them): not shown. */
-  hiddenFields: readonly string[];
   depthBasementFloorInput: NumericDraftInputBinding;
   thicknessWallsInput: NumericDraftInputBinding;
   groundLineHeightInput: NumericDraftInputBinding;
@@ -304,6 +306,20 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
         : '';
     thicknessWallsSetValueRef.current(tw);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (see ElementCreator.tsx's elementFormStateCtx); depending on the whole object would defeat memoization for no benefit (same idiom as system.tsx/thermalBridgeLinear.tsx's ctx.* dep arrays).
+  }, [ctx.selection?.id, ctx.selection?.type, ctx.selectedElementV, ctx.getElementById]);
+
+  // The perimeter follows the walls in the store (`followGroundFabricOnEdit`): mirror it into the
+  // field, as for `thickness_walls`, so a resized room shows its new perimeter at once.
+  const perimeterSetValueRef = useRef(perimeterInput.syncValue);
+  useEffect(() => {
+    perimeterSetValueRef.current = perimeterInput.syncValue;
+  }, [perimeterInput.syncValue]);
+  useEffect(() => {
+    if (ctx.selection?.type !== 'element' || !ctx.selection.id) return;
+    const el = ctx.getElementById(ctx.selection.id);
+    if (!el || el.type !== 'BuildingElementGround') return;
+    perimeterSetValueRef.current(typeof el.perimeter === 'number' && Number.isFinite(el.perimeter) ? roundToTwoDecimals(el.perimeter) : '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (same idiom as the thickness_walls mirror above).
   }, [ctx.selection?.id, ctx.selection?.type, ctx.selectedElementV, ctx.getElementById]);
 
   // Split out of ElementCreator's combined widthInput/heightInput/areaInput
@@ -487,7 +503,7 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
     if (ctx.selection?.type !== 'element') return;
     const current = ctx.getElementById(ctx.selection.id);
     if (!current || current.type !== 'BuildingElementGround') return;
-    const th = computeWeightedExternalWallAssemblyThicknessForGroundElement(ctx.elementsById, current);
+    const th = computeWeightedExternalWallAssemblyThicknessForGroundElement(ctx.elementsById, ctx.floors, current);
     if (th == null) return;
     const ex = readExtraJsonRecord(current.extra_json);
     const rest = { ...ex };
@@ -497,7 +513,7 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
       extra_json: rest,
     } as Partial<Element>);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (see ElementCreator.tsx's elementFormStateCtx); depending on the whole object would defeat memoization for no benefit (same idiom as system.tsx/thermalBridgeLinear.tsx's ctx.* dep arrays).
-  }, [ctx.selection, ctx.getElementById, ctx.elementsById, ctx.updateElement]);
+  }, [ctx.selection, ctx.getElementById, ctx.elementsById, ctx.floors, ctx.updateElement]);
 
   const groundWallThicknessAutofill = useMemo((): SuspendedWallThicknessAutofillResult => {
     if (ctx.selection?.type !== 'element') return EMPTY_WALL_THICKNESS_AUTOFILL;
@@ -505,9 +521,9 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
     if (!current || current.type !== 'BuildingElementGround') {
       return EMPTY_WALL_THICKNESS_AUTOFILL;
     }
-    return computeWeightedExternalWallAssemblyThicknessDetailsForGroundElement(ctx.elementsById, current);
+    return computeWeightedExternalWallAssemblyThicknessDetailsForGroundElement(ctx.elementsById, ctx.floors, current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (see ElementCreator.tsx's elementFormStateCtx); depending on the whole object would defeat memoization for no benefit (same idiom as system.tsx/thermalBridgeLinear.tsx's ctx.* dep arrays).
-  }, [ctx.selection, ctx.getElementById, ctx.elementsById]);
+  }, [ctx.selection, ctx.getElementById, ctx.elementsById, ctx.floors]);
 
   const liveThicknessWallsValue = (() => {
     const raw = thicknessWallsInput.inputValue.trim();
@@ -524,14 +540,11 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
       : undefined;
   };
 
-  const hiddenFields = useTargetRules().hiddenFields.BuildingElementGround ?? [];
-
   return {
     floorType,
     setFloorType,
     totalAreaInput,
     perimeterInput,
-    hiddenFields,
     depthBasementFloorInput,
     thicknessWallsInput,
     groundLineHeightInput,
@@ -600,7 +613,6 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
     const {
       derivedGroundEffectiveArea,
       totalAreaInput,
-      hiddenFields,
       autoDerivedTotalArea,
       groundTotalAreaManual,
       perimeterInput,
@@ -633,6 +645,10 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
       setSelection,
     } = ctx;
 
+    // A bay floor's type is the ground floor's it extends, unless typed: shown as the placeholder.
+    const selected = ctx.selection?.type === 'element' ? ctx.getElementById(ctx.selection.id) : undefined;
+    const extendedType = selected && selected.type === 'BuildingElementGround' && !selected.floor_type
+      ? bayFloorConstruction(selected, Object.values(ctx.elementsById)).floor_type : undefined;
     const thicknessFollowsWalls =
       groundWallThicknessAutofill.valueM != null &&
       liveThicknessWallsValue != null &&
@@ -640,11 +656,53 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
 
     return (
       <>
+        {renderFieldLabel('Floor Type:', elementType)}
+        <div className="element-input" ref={registerBaseFieldRefs(['floorType', 'floor_type'])}>
+          <StandardDropdown
+            value={floorType}
+            onChange={(value) => {
+              const nextValue = value as GroundFloorType;
+              setFloorType(nextValue);
+              const patch = {
+                floor_type: nextValue || undefined,
+                ...(!groundFloorTypeSupportsViewerElevation(nextValue) ? { _base_height: undefined } : {}),
+              } as Partial<Element>;
+              if (!groundFloorTypeSupportsViewerElevation(nextValue)) {
+                elementElevationInput.setValue('');
+              }
+              commitExistingElementDraft(patch);
+            }}
+            options={Object.entries(GROUND_FLOOR_TYPE_LABELS).map(([value, label]) => ({ value, label }))}
+            placeholder={extendedType ? `${(GROUND_FLOOR_TYPE_LABELS as Readonly<Record<string, string>>)[extendedType] ?? extendedType} (ground floor)` : undefined}
+            variant="ghost"
+            size="md"
+          />
+        </div>
+        {/* Only show depth_basement_floor for Heated_basement and Unheated_basement */}
+        {(floorType === 'Heated_basement' || floorType === 'Unheated_basement') && (
+          <>
+        {renderFieldLabel('Basement floor depth (m):', elementType)}
+        <div className="element-input" ref={registerBaseFieldRefs(['depthBasementFloor', 'depth_basement_floor'])}>
+          <StandardInput
+            {...decimalInputProps(depthBasementFloorInput)}
+            unit={fieldUnit('depth_basement_floor')}
+            step="0.01"
+            min="0"
+            variant="ghost"
+            size="md"
+          />
+        </div>
+          </>
+        )}
+        {/* Where Total area is the same number (shown as its placeholder), the Area readout repeats it: shown only when it differs or the total is its own value. */}
+        {(ctx.hidden('total_area') || groundTotalAreaManual
+          || roundToTwoDecimals(autoDerivedTotalArea) !== roundToTwoDecimals(derivedGroundEffectiveArea)) && <>
         {renderFieldLabelWithComparisonIndicator('Area (m²):', elementType, comparisonFieldIndicators.area, 'area', <SourceNote>from the drawing</SourceNote>)}
         <div className="element-input" ref={registerBaseFieldRef('area')}>
           <Readout value={formatToTwoDecimals(derivedGroundEffectiveArea)} unit={fieldUnit('area')} label="Area" />
         </div>
-        {!hiddenFields.includes('total_area') && <>
+        </>}
+        {!ctx.hidden('total_area') && <>
         {renderFieldLabel(
           'Total Area (m²):',
           elementType,
@@ -679,7 +737,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
           <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('totalArea', totalAreaInput.value)} issue={getFieldValidationIssue('totalArea', totalAreaInput.value) || undefined} />
         </div>
         </>}
-        {!hiddenFields.includes('perimeter') && <>
+        {!ctx.hidden('perimeter') && <>
         {renderFieldLabel(
           'Perimeter (m):',
           elementType,
@@ -727,58 +785,29 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
                 size="md"
               />
             </div>
-            <div className="field-source-note">
-              Ground wall area is derived as line length x height.
-            </div>
           </>
         )}
-        {renderFieldLabel('Floor Type:', elementType)}
-        <div className="element-input" ref={registerBaseFieldRefs(['floorType', 'floor_type'])}>
-          <StandardDropdown
-            value={floorType}
-            onChange={(value) => {
-              const nextValue = value as GroundFloorType;
-              setFloorType(nextValue);
-              const patch = {
-                floor_type: nextValue || undefined,
-                ...(!groundFloorTypeSupportsViewerElevation(nextValue) ? { _base_height: undefined } : {}),
-              } as Partial<Element>;
-              if (!groundFloorTypeSupportsViewerElevation(nextValue)) {
-                elementElevationInput.setValue('');
-              }
-              commitExistingElementDraft(patch);
-            }}
-            options={Object.entries(GROUND_FLOOR_TYPE_LABELS).map(([value, label]) => ({ value, label }))}
-            variant="ghost"
-            size="md"
-          />
-        </div>
-        {/* Only show depth_basement_floor for Heated_basement and Unheated_basement */}
-        {(floorType === 'Heated_basement' || floorType === 'Unheated_basement') && (
-          <>
-        {renderFieldLabel('Depth Basement Floor (m):', elementType)}
-        <div className="element-input" ref={registerBaseFieldRefs(['depthBasementFloor', 'depth_basement_floor'])}>
-          <StandardInput
-            {...decimalInputProps(depthBasementFloorInput)}
-            unit={fieldUnit('depth_basement_floor')}
-            step="0.01"
-            min="0"
-            variant="ghost"
-            size="md"
-          />
-        </div>
-          </>
-        )}
+        {!ctx.hidden('thickness_walls') && <>
         {renderFieldLabel(
           'Wall thickness:',
           elementType,
           undefined,
           groundWallThicknessAutofill.valueM == null ? undefined : thicknessFollowsWalls ? (
-            <SourceNote>from the wall assemblies</SourceNote>
+            // The walls it comes from, each a link that selects it; their thicknesses are the hover text.
+            <SourceNote title={groundWallThicknessSourcesText(groundWallThicknessAutofill.sources)}>
+              from {groundWallThicknessAutofill.sources.length === 0 ? 'the wall assemblies' : groundWallThicknessAutofill.sources.map((source, index) => (
+                <Fragment key={source.elementId}>
+                  {index > 0 ? ', ' : null}
+                  <button type="button" className="field-source-note__link" onClick={() => setSelection({ type: 'element', id: source.elementId })}>
+                    {source.label}
+                  </button>
+                </Fragment>
+              ))}
+            </SourceNote>
           ) : (
             <ResetFieldButton
               align="note"
-              title={`Use the wall assemblies: ${groundWallThicknessAutofill.valueM} m`}
+              title={`Use the wall assemblies: ${groundWallThicknessAutofill.valueM} m (${groundWallThicknessSourcesText(groundWallThicknessAutofill.sources) ?? ''})`}
               ariaLabel={`Wall thickness: use the wall assemblies, ${groundWallThicknessAutofill.valueM} m`}
               label={`Use the wall assemblies: ${groundWallThicknessAutofill.valueM} m`}
               onClick={resyncGroundThicknessWallsFromAssemblies}
@@ -804,65 +833,9 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
             size="md"
             className={thicknessFollowsWalls ? 'field-value--source' : undefined}
           />
-          {groundWallThicknessAutofill.sources.length > 0 ? (
-              <div
-                style={{
-                  color: 'var(--text-secondary)',
-                  fontSize: 12,
-                  lineHeight: 1.45,
-                  minWidth: 0,
-                  overflowWrap: 'anywhere',
-                  wordBreak: 'break-word',
-                }}
-              >
-                From{' '}
-                {Array.from(
-                  groundWallThicknessAutofill.sources.reduce((groups, source) => {
-                    const key = source.thicknessM.toFixed(2);
-                    const existing = groups.get(key);
-                    if (existing) existing.push(source);
-                    else groups.set(key, [source]);
-                    return groups;
-                  }, new Map<string, typeof groundWallThicknessAutofill.sources>()),
-                ).map(([thicknessKey, group], groupIndex) => (
-                  <Fragment key={thicknessKey}>
-                    {groupIndex > 0 ? ' · ' : null}
-                    {group.map((source, index) => (
-                      <Fragment key={source.elementId}>
-                        {index > 0 ? ', ' : null}
-                        <button
-                          type="button"
-                          onClick={() => setSelection({ type: 'element', id: source.elementId })}
-                          style={{
-                            border: 'none',
-                            background: 'none',
-                            padding: 0,
-                            color: 'var(--accent-blue)',
-                            cursor: 'pointer',
-                            font: 'inherit',
-                            textDecoration: 'underline',
-                          }}
-                          title={`${source.label}: ${source.areaM2.toFixed(2)} m², assembly solid thickness ${source.thicknessM.toFixed(2)} m`}
-                        >
-                          {source.label}
-                        </button>
-                      </Fragment>
-                    ))}
-                    {': '}
-                    {thicknessKey} m
-                  </Fragment>
-                ))}
-              </div>
-            ) : groundWallThicknessAutofill.candidateCount > 0 ? (
-              <div className="field-source-note">
-                No wall on this storey has an assembly with a thickness, so enter it.
-              </div>
-            ) : (
-              <div className="field-source-note">
-                No wall on this storey has an assembly with a thickness, so enter it.
-              </div>
-            )}
+            {/* No wall gives a thickness: the live check's message asks for it under the field (FieldIssueMessages). */}
         </div>
+        </>}
       </>
     );
   },

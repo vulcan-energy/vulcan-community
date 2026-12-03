@@ -74,18 +74,12 @@ fn csv(authored: Option<f64>, source: Option<&str>, preset: &str, drawn: Option<
     text
 }
 
-fn profiles() -> [(ModelProfile, ConversionProfile, &'static str, &'static str); 4] {
+fn profiles() -> [(ModelProfile, ConversionProfile, &'static str, &'static str); 3] {
     [
         (
             ModelProfile::Fhs,
             ConversionProfile::CurrentRustFhs,
             "1.0.0a7",
-            FHS_SCHEMA,
-        ),
-        (
-            ModelProfile::Fhs,
-            ConversionProfile::PythonFhsA8,
-            "1.0.0a8",
             FHS_SCHEMA,
         ),
         (

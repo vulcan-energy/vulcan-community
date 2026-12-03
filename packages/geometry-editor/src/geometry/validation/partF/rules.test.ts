@@ -9,6 +9,9 @@
 // Plus false-positive guards for cases unique to the panel UX (compliance off,
 // missing dwelling counts, placeholder-only models, etc.).
 
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import {
   evaluatePartF,
@@ -233,8 +236,11 @@ describe('Part F pathway parity', () => {
       vents: [makeVent(80)],
       mechanicalVentilation: [makeMv('MVHR', 133.2)],
     });
-    const rules = evaluatePartF(input).map((f) => f.rule);
-    expect(rules).toContain('mvhr_no_background_vents');
+    const finding = evaluatePartF(input).find((f) => f.rule === 'mvhr_no_background_vents');
+    expect(finding).toBeDefined();
+    // The engine check's line for the same failure says the same (preflight_diagnostics.rs).
+    const rust = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../crates/vulcan-model-transform/src/preflight_diagnostics.rs'), 'utf8');
+    expect(rust).toContain(`"${finding!.fullMessage}"`);
   });
 
   it('iMEV count below wet rooms triggers imev_count', () => {
@@ -249,6 +255,16 @@ describe('Part F pathway parity', () => {
     });
     const rules = evaluatePartF(input).map((f) => f.rule);
     expect(rules).toContain('imev_count');
+  });
+
+  it('says how rooms are made on the per-wet-room count only when no space is labelled as a wet room', () => {
+    const input = (labelledWetRooms: number) => baseInput({ bedrooms: 1, habitableRooms: 5, wetRooms: 3, bathrooms: 2, storeys: 2,
+      vents: Array.from({ length: 5 }, () => makeVent(150)), mechanicalVentilation: [makeMv('Intermittent MEV', 200)], labelledWetRooms });
+    const message = (labelled: number) => findRule(input(labelled), 'imev_count')!.fullMessage;
+    expect(message(0)).toBe('Part F: at least one intermittent MEV per wet room (3 wet rooms; current intermittent MEV count 1). '
+      + 'No space is labelled as a wet room: draw the internal walls to make rooms, then label them in the Space Labeller.');
+    // Labelled wet rooms that differ from the count are the count's own fault: no hint.
+    expect(message(1)).toBe('Part F: at least one intermittent MEV per wet room (3 wet rooms; current intermittent MEV count 1).');
   });
 
   it('iMEV count meets wet rooms but largest under kitchen threshold → large_imev', () => {
@@ -292,7 +308,8 @@ describe('Part F pathway parity', () => {
         makeMv('Decentralised continuous MEV', 50),
       ],
     });
-    expect(findRule(input, 'decentralised_cmev_count')).toBeTruthy();
+    // Named as the ventilation type is named in the editor.
+    expect(findRule(input, 'decentralised_cmev_count')?.shortLabel).toBe('Decentralised continuous MEV: 2 / 4');
   });
 
   it('decentralised + centralised mix: decentralised count not enforced', () => {

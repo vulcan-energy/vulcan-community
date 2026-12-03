@@ -3,6 +3,8 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  GLASS_OPACITY,
+  glassFloorDimmingProps,
   floorDimmedMeshColor,
   floorDimmingOverlayScale,
   meshRenderOrderForFloor,
@@ -123,5 +125,11 @@ describe('planarFaceFloorDimmingProps', () => {
       depthWrite: false,
       wireframe: true,
     });
+  });
+
+  it('glazing reads as glass on every storey: see-through, never hiding what is behind it; a wireframe above the active storey', () => {
+    expect(GLASS_OPACITY).toBeLessThan(0.5);
+    expect(glassFloorDimmingProps()).toEqual({ opacity: GLASS_OPACITY, transparent: true, depthWrite: false, wireframe: false });
+    expect(glassFloorDimmingProps(true)).toEqual({ opacity: 0.38, transparent: true, depthWrite: false, wireframe: true });
   });
 });

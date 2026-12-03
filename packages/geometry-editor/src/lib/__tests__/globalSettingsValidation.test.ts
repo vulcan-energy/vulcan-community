@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { templateRowsOnOpen } from '../globalSettingsValidation';
 import { describe, expect, it } from 'vitest';
 import type { Element, Floor, Zone } from '../../geometry/types';
-import { collectGlobalSettingsWarnings, drawnApplianceValue, metadataRowValues, unsetMetadataInputIssues } from '../globalSettingsValidation';
+import { absentMetadataRowFill, collectGlobalSettingsWarnings, drawnApplianceValue, metadataRowValues, oneBedroomCountWarning, unsetMetadataInputIssues, unsetMetadataInputRows } from '../globalSettingsValidation';
 
 const groundFloorElement = {
   id: 'ground',
@@ -191,6 +192,14 @@ describe('collectGlobalSettingsWarnings', () => {
     });
 
     expect(warnings).toContain('Storey of dwelling (2) plus storeys in dwelling (2) exceeds storeys in building (2).');
+  });
+
+  it('does not warn about storeys in building where the target does not read it (HEM:EPC)', () => {
+    const complianceSettings = { build_type: 'flat', storeys_in_dwelling: 2, storey_of_dwelling: 2, storeys_in_building: 2 };
+    const epcLike = { properties: { General: { properties: { build_type: {} } } } };
+    const fhsLike = { properties: { General: { properties: { build_type: {}, storeys_in_building: {} } } } };
+    expect(collectGlobalSettingsWarnings({ elements: [], floors, complianceSettings, targetRoot: epcLike })).toEqual([]);
+    expect(collectGlobalSettingsWarnings({ elements: [], floors, complianceSettings, targetRoot: fhsLike })).toContain('Storey of dwelling (2) plus storeys in dwelling (2) exceeds storeys in building (2).');
   });
 
   it('treats an apartment one floor above ground with matching base height as valid', () => {
@@ -422,5 +431,132 @@ describe('appliance rows from the drawing', () => {
     const blank = state([appliance('Dishwasher')], { unreadMetadataRows: { Appliances_has_dishwasher: '' } });
     expect(row(blank, 'Appliances_has_dishwasher')).toBe('TRUE');
     expect(unsetMetadataInputIssues(blank, epcRoot, {}, rules).filter((issue) => issue.includes('dishwasher'))).toEqual([]);
+  });
+});
+
+describe('rows the drawing gives', () => {
+  const state = (settings: Record<string, unknown>) => ({
+    zones: [], elementsById: { ground: groundFloorElement }, spaceLabelsById: {}, spaceLabelIds: [], floors: [], elements: [groundFloorElement], complianceSettings: settings,
+  }) as unknown as Parameters<typeof metadataRowValues>[0];
+  const row = (settings: Record<string, unknown>, key: string) => new Map(metadataRowValues(state(settings), null, { storeyBuildTypes: [] })).get(key);
+
+  it('saves the drawing\'s building length and width for a row the file has blank or lacks, so no issue asks to retype them', () => {
+    for (const settings of [{}, { unreadMetadataRows: { BuildingLength: '', BuildingWidth: '' } }, { absentMetadataRows: ['BuildingLength', 'BuildingWidth'] }]) {
+      expect(row(settings, 'BuildingLength')).toBe('4');
+      expect(row(settings, 'BuildingWidth')).toBe('4');
+      expect(unsetMetadataInputIssues(state(settings), null, {}, { storeyBuildTypes: [] }).filter((issue) => /building (length|width)/i.test(issue))).toEqual([]);
+    }
+    // A typed value wins.
+    expect(row({ BuildingLength: 5 }, 'BuildingLength')).toBe('5');
+  });
+
+  it('leaves a zone height a Systems row states to that row: the drawing does not write over it', () => {
+    const systems = { id: 'iv', name: 'Ventilation', type: 'System', subcategory: 'InfiltrationVentilation', coordinates: [],
+      extra_json: { InfiltrationVentilation: { Leaks: { ventilation_zone_height: 5 } } } } as unknown as Element;
+    const wall = { id: 'w', name: 'Wall', type: 'BuildingElementOpaque', zoneId: 'z', height: 2.4, base_height: 0, pitch: 90,
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }] } as unknown as Element;
+    const elements = [groundFloorElement, wall, systems];
+    const withSystems = (settings: Record<string, unknown>) => ({
+      zones: [], elementsById: Object.fromEntries(elements.map((e) => [e.id, e])), spaceLabelsById: {}, spaceLabelIds: [], floors: [], elements, complianceSettings: settings,
+    }) as unknown as Parameters<typeof metadataRowValues>[0];
+    for (const settings of [{}, { unreadMetadataRows: { AirPermeability_ventilation_zone_height: '' } }, { absentMetadataRows: ['AirPermeability_ventilation_zone_height'] }]) {
+      expect(new Map(metadataRowValues(withSystems(settings), null, { storeyBuildTypes: [] })).get('AirPermeability_ventilation_zone_height')).toBeUndefined();
+    }
+  });
+});
+
+describe('unset row severity', () => {
+  const state = (settings: Record<string, unknown>) => ({
+    zones: [], elementsById: {}, spaceLabelsById: {}, spaceLabelIds: [], floors: [], elements: [], complianceSettings: settings,
+  }) as unknown as Parameters<typeof unsetMetadataInputRows>[0];
+  const defaults = { InfiltrationVentilation: { altitude: 30 } };
+  // A loaded target schema that takes the altitude.
+  const schema = { properties: { General: { type: 'object' }, InfiltrationVentilation: { type: 'object', properties: { altitude: { type: 'number' } } } } };
+  const altitude = (settings: Record<string, unknown>, required: string[] = [], root: unknown = schema) =>
+    unsetMetadataInputRows(state(settings), root, defaults, { requiredMetadataRows: required, storeyBuildTypes: [] }).find((row) => row.key === 'Ventilation_altitude')?.severity;
+
+  it('is a warning only for an absent row the converter fills from the template; the run goes ahead', () => {
+    expect(altitude({ absentMetadataRows: ['Ventilation_altitude'] }, [])).toBe('warning');
+    // A blank row is the converter's E066, and a required row E_EPC_REQUIRED_INPUT: both stop the run.
+    expect(altitude({ unreadMetadataRows: { Ventilation_altitude: '' } })).toBe('error');
+    expect(altitude({}, ['Ventilation_altitude'])).toBe('error');
+  });
+
+  it('raises no row the template fills until the target schema is loaded (the first open downloads it)', () => {
+    expect(altitude({ absentMetadataRows: ['Ventilation_altitude'] }, [], null)).toBeUndefined();
+    // A blank row in the file is still the converter's E066.
+    expect(altitude({ unreadMetadataRows: { Ventilation_altitude: '' } }, [], null)).toBe('error');
+    // The base-height ask compares the file with the defaults, so it needs no schema.
+    const base = (height: number) => unsetMetadataInputRows(state({ absentMetadataRows: ['Ventilation_ventilation_zone_base_height'] }), null,
+      { InfiltrationVentilation: { ventilation_zone_base_height: height } }, { storeyBuildTypes: [] })
+      .find((row) => row.key === 'Ventilation_ventilation_zone_base_height')?.severity;
+    expect(base(2.8)).toBe('warning');
+    expect(base(0)).toBeUndefined();
+  });
+});
+
+describe('design facts the file does not state', () => {
+  const state = (settings: Record<string, unknown>) => ({
+    zones: [], elementsById: {}, spaceLabelsById: {}, spaceLabelIds: [], floors: [], elements: [], complianceSettings: settings,
+  }) as unknown as Parameters<typeof absentMetadataRowFill>[0];
+  // The FHS template seeds the HEM demo dwelling's 1 bedroom, 1 wet room and air test result 4.
+  const defaults = { NumberOfBedrooms: 1, NumberOfWetRooms: 1, InfiltrationVentilation: { Leaks: { test_result: 4 } } };
+  const required = ['NumberOfBedrooms', 'NumberOfWetRooms', 'AirPermeability_test_result'];
+
+  it('are not filled from the template on open; the open notice asks for them', () => {
+    const fill = absentMetadataRowFill(state({ absentMetadataRows: required }), defaults, { requiredMetadataRows: required, storeyBuildTypes: [] }, undefined)!;
+    for (const key of required) expect(fill.patch).not.toHaveProperty(key);
+    expect(fill.notice?.split('\n')[0]).toBe('The file does not state settings the run needs: Number of bedrooms, Number of wet rooms, Test result. Enter them in Global Settings.');
+    // A Systems row that states the air test result gives it: the notice does not ask for it.
+    const systems = { id: 's', name: 'Infiltration', type: 'System', subcategory: 'InfiltrationVentilation',
+      extra_json: { InfiltrationVentilation: { Leaks: { test_result: 3 } } } };
+    const withSystems = { ...state({ absentMetadataRows: required }), elementsById: { s: systems }, elements: [systems] } as unknown as Parameters<typeof absentMetadataRowFill>[0];
+    expect(absentMetadataRowFill(withSystems, defaults, { requiredMetadataRows: required, storeyBuildTypes: [] }, undefined)!.notice?.split('\n')[0])
+      .toBe('The file does not state settings the run needs: Number of bedrooms, Number of wet rooms. Enter them in Global Settings.');
+  });
+
+  it('a saved HEM:FHS file opens with the design facts it ran with from the pinned template; a new model is asked', () => {
+    const fhsRequired = [...required, 'Ventilation_shield_class', 'Ventilation_altitude', 'Ventilation_noise_nuisance'];
+    const rules = { requiredMetadataRows: fhsRequired, storeyBuildTypes: [] };
+    const { patch, lines, count } = templateRowsOnOpen(state({ absentMetadataRows: fhsRequired }), rules, undefined);
+    expect(patch).toEqual({ Ventilation_shield_class: 'Normal', Ventilation_altitude: 30, Ventilation_noise_nuisance: false,
+      absentMetadataRows: required });
+    expect(lines).toEqual(['Altitude 30 m', 'Shield class Normal', 'Noise nuisance No']);
+    expect(count).toBe(3);
+    // A new model has no file: nothing is absent, so it is asked.
+    expect(templateRowsOnOpen(state({}), rules, undefined).count).toBe(0);
+    // The template fill leaves them to this: it never fills a required row.
+    expect(absentMetadataRowFill(state({ absentMetadataRows: fhsRequired }), { InfiltrationVentilation: { shield_class: 'Normal' } }, rules, undefined)!.patch)
+      .not.toHaveProperty('Ventilation_shield_class');
+  });
+
+  it('warn at a stated 1 bedroom only in a home over 50 m² with no labelled rooms', () => {
+    expect(oneBedroomCountWarning(1, 60, false)).toBe('The home has 1 bedroom but more than 50 m² of floor area. Check the number of bedrooms.');
+    expect(oneBedroomCountWarning(1, 60, true)).toBeUndefined();
+    expect(oneBedroomCountWarning(1, 45, false)).toBeUndefined();
+    expect(oneBedroomCountWarning(2, 60, false)).toBeUndefined();
+  });
+});
+
+describe('numbers typed outside the target schema range', () => {
+  const state = (settings: Record<string, unknown>) => ({
+    zones: [], elementsById: {}, spaceLabelsById: {}, spaceLabelIds: [], floors: [], elements: [], complianceSettings: settings,
+  }) as unknown as Parameters<typeof unsetMetadataInputRows>[0];
+  const root = { properties: {
+    General: {},
+    NumberOfBedrooms: { type: 'integer', minimum: 0 },
+    InfiltrationVentilation: { properties: { Leaks: { properties: { test_result: { type: 'number', exclusiveMinimum: 0, maximum: 100 } } } } },
+  } };
+  const messages = (settings: Record<string, unknown>) =>
+    unsetMetadataInputRows(state(settings), root, {}, { requiredMetadataRows: [], storeyBuildTypes: [] })
+      .filter((row) => row.message.includes('must be')).map((row) => row.message);
+
+  it('gives the range, with the unit where the field has one', () => {
+    expect(messages({ NumberOfBedrooms: -2 })).toEqual(['Global Settings: Number of bedrooms must be at least 0.']);
+    for (const result of [-4, 0]) {
+      expect(messages({ AirPermeability_test_result: result })).toEqual(['Global Settings: Test result must be more than 0 and no more than 100 m³/(h·m²).']);
+    }
+    expect(messages({ AirPermeability_test_result: 5000 })).toEqual(['Global Settings: Test result must be more than 0 and no more than 100 m³/(h·m²).']);
+    expect(messages({ NumberOfBedrooms: 2, AirPermeability_test_result: 5 })).toEqual([]);
   });
 });

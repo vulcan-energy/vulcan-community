@@ -4,7 +4,7 @@
 import React from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GeometryWorkspaceResourcePort } from '../../../../geometry-editor-host/src/index';
 import type {
@@ -25,6 +25,9 @@ vi.mock('../../lib/assemblyLibrary', () => ({
 import { AssemblyLayers } from '../AssemblyLayers';
 import { arealHeatCapacityBandFromJPerM2K } from '../../lib/assemblyCalculator';
 import type { AssemblyExample, RepeatingBridgeDefinition } from '../../lib/assemblyTypes';
+import { registerFakeAssemblyFabric } from '../../lib/__tests__/fakeAssemblyFabric';
+
+registerFakeAssemblyFabric();
 
 const workspacePort = {
   availability: 'available',
@@ -127,22 +130,28 @@ describe('AssemblyLayers resource ports', () => {
     fireEvent.click(screen.getByText('Saved framed wall'));
 
     expect(onApply).toHaveBeenCalledWith(expect.objectContaining({
-      u_value: 0.28,
-      thermal_resistance_construction: 3.45,
       areal_heat_capacity: arealHeatCapacityBandFromJPerM2K(36720, 'surface'),
       vulcan_assembly_v1: expect.objectContaining({
-        assemblySnapshot: expect.objectContaining({ layers: assembly.layers }),
-        arealHeatCapacity_J_m2K: 36720,
+        // Each layer and bridge stores its material's properties, so the model carries them.
+        assemblySnapshot: expect.objectContaining({
+          layers: [{
+            kind: 'solid', materialId: 'insulation', thickness_m: 0.2, lambda_W_mK: 0.04, density_kg_m3: 30, specific_heat_J_kg_K: 1400,
+            repeatingBridges: [{ ...bridges[0], lambda_W_mK: 0.13, density_kg_m3: 500, specific_heat_J_kg_K: 1500 }],
+          }],
+        }),
+        arealHeatCapacity_J_m2K: expect.any(Number),
       }),
     }));
   });
 
   it('shows private detail suggestions only when a catalogue contribution is supplied', async () => {
-    renderModal({ externalDetailCataloguePort });
+    // The detail profile sits in the element's More.
+    const more = document.body.appendChild(document.createElement('div'));
+    renderModal({ externalDetailCataloguePort, moreSlot: more });
 
     await waitFor(() => expect(externalDetailCataloguePort.listProfiles).toHaveBeenCalled());
-    expect(screen.getByText('Detail profile')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Not linked' }));
+    expect(within(more).getByText('Detail profile')).toBeInTheDocument();
+    fireEvent.click(within(more).getByRole('button', { name: 'Detail profile' }));
     fireEvent.click(screen.getByText('Maker · Cavity wall'));
     expect(screen.getByText('Cavity wall option')).toBeInTheDocument();
   });

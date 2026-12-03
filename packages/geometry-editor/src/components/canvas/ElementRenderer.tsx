@@ -34,6 +34,7 @@ import {
 import { CANVAS_CONSTANTS } from '../../lib/canvasConstants';
 import { CATEGORY_GHOST_OPACITY_FACTOR } from '../../lib/elementCategoryVisibility';
 import { getDormerBundleInfo } from '../../lib/dormerGeometry';
+import { glazingBand, isGlassOfSelectedPart } from '../../lib/partCanvas';
 import { deriveRoofCutout, effectiveFloorsOf, elementsOf } from '../../lib/roofCutouts';
 import { isElementOnActiveCanvasFloor } from '../../lib/elementCanvasFloor';
 import { isDevelopmentContextGeneratedShading } from '../../lib/developmentContextShading';
@@ -610,6 +611,8 @@ export interface ElementRendererProps {
   vertexSnapMode?: boolean;
   commitVertexPositionUpdates?: CommitVertexPositionUpdates;
   selection?: { type: 'zone' | 'element' | 'global' | 'dormer'; id: string; isPlaceholder?: boolean } | null;
+  /** The parts (bay, conservatory, dormer) selected whole: their glazing keeps the glass colour. */
+  wholeSelectedPartKeys?: ReadonlySet<string>;
   floors: Floor[];
   snapCache: GeometrySnapCache;
   canvasElementPalette: CanvasElementRendererPalette;
@@ -661,6 +664,8 @@ function getDormerCutoutPolygonsForHost(
 }
 
 // Render element based on its coordinates - converted to component for React.memo optimization
+const NO_PART_KEYS: ReadonlySet<string> = new Set();
+
 const ElementRendererComponent: React.FC<ElementRendererProps> = ({
   element,
   scale,
@@ -685,6 +690,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
   vertexSnapMode = false,
   commitVertexPositionUpdates,
   selection,
+  wholeSelectedPartKeys = NO_PART_KEYS,
   floors,
   snapCache,
   canvasElementPalette,
@@ -1459,7 +1465,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
   // the overlap menu's hover also switches to the hover colour.
   const isHovered = elementHover === element.id;
   const isHoveredFromMenu = isHovered && overlapBadgeMenu !== null;
-  const typeColor = getElementColor(element as any, isSelected, canvasElementPalette);
+  const typeColor = getElementColor(element as any, isSelected && !isGlassOfSelectedPart(element, wholeSelectedPartKeys, selection?.id), canvasElementPalette);
   const elementColor = typeColor.stroke || CANVAS_CONSTANTS.COLORS.WALL;
   const hoverGlow = isHovered ? { shadowColor: elementColor, ...HOVER_GLOW } : undefined;
   const elementFill = typeColor.fill || elementColor;
@@ -1576,7 +1582,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           setElementHover?.(element.id);
         }) : undefined}
         onMouseLeave={isInteractive ? (() => {
-          if (isSelected) return;
+          // Always: the element may have been selected under the pointer, and its hover must not outlast it.
           setElementHover?.(null);
         }) : undefined}
       >
@@ -1888,7 +1894,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
             setElementHover?.(element.id);
           }) : undefined}
           onMouseLeave={isInteractive ? (() => {
-            if (isSelected) return;
+            // Always: the element may have been selected under the pointer, and its hover must not outlast it.
             setElementHover?.(null);
           }) : undefined}
         >
@@ -1903,6 +1909,13 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
               listening={false}
             />
           )}
+          {(() => {
+            const band = glazingBand(element);
+            return band ? (
+              <Line points={[start.x, start.y, end.x, end.y]} stroke={hoverStroke} strokeWidth={band.width}
+                opacity={band.opacity} lineCap="butt" listening={false} />
+            ) : null;
+          })()}
           {/* Main line */}
           <Line
             name={`shape-${element.id}`}
@@ -2424,7 +2437,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
             setElementHover?.(element.id);
           }) : undefined}
           onMouseLeave={isInteractive ? (() => {
-            if (isSelected) return;
+            // Always: the element may have been selected under the pointer, and its hover must not outlast it.
             setElementHover?.(null);
           }) : undefined}
         >
@@ -3176,6 +3189,13 @@ export const ElementRenderer = memo(ElementRendererComponent, (prevProps, nextPr
       prevProps.selection?.id !== nextProps.selection?.id
     ) &&
     dormerCutoutSelectionKey(prevProps) !== dormerCutoutSelectionKey(nextProps)
+  ) {
+    return false;
+  }
+  if (
+    nextProps.isSelected &&
+    isGlassOfSelectedPart(prevProps.element, prevProps.wholeSelectedPartKeys ?? NO_PART_KEYS, prevProps.selection?.id) !==
+      isGlassOfSelectedPart(nextProps.element, nextProps.wholeSelectedPartKeys ?? NO_PART_KEYS, nextProps.selection?.id)
   ) {
     return false;
   }

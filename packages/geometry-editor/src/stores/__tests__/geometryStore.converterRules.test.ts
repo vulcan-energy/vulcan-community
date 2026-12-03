@@ -47,6 +47,8 @@ type Case = {
   /** Text the load notices must contain, or must not contain. */
   notice?: string;
   noNotice?: string;
+  /** Each line, as many times as listed. */
+  notices?: string[];
   /** Load for a target whose rules require these Metadata rows (an EPC target). */
   requires?: readonly string[];
 };
@@ -105,7 +107,8 @@ const CASES: Case[] = [
   { name: 'battery grid charging saves as typed',
     edit: replace('Name,Zone,Type,subcategory,system_preset,base_height,coords,extra_json\n',
       'Name,Zone,Type,subcategory,system_preset,base_height,coords,extra_json\nBattery,Zone 1,ElectricBattery,ElectricBattery,,,"1,1,0","{""capacity"":5,""grid_charging_possible"":false,""battery_age"":2}"\n'),
-    saves: { 'Systems|Battery|extra_json': '{"grid_charging_possible":false,"battery_age":2,"_name_auto_sync":false,"capacity":5}' } },
+    // A file saved before Vulcan asked for them takes the template charge rates it ran with (templateBatterySeed).
+    saves: { 'Systems|Battery|extra_json': '{"grid_charging_possible":false,"battery_age":2,"minimum_charge_rate_one_way_trip":0.001,"maximum_charge_rate_one_way_trip":2,"maximum_discharge_rate_one_way_trip":1.8,"_name_auto_sync":false,"capacity":5}' } },
   { name: 'an EPC row set in the editor saves', requires: EPC_ROWS, edit: (csv) => csv,
     then: (store) => store.getState().setComplianceSettings({ HasElectricitySmartMeter: false, Appliances_has_dishwasher: true }),
     saves: { 'Metadata|HasElectricitySmartMeter': 'FALSE', 'Metadata|Appliances_has_dishwasher': 'TRUE', 'Metadata|IsExistingBuilding': null } },
@@ -124,6 +127,11 @@ const CASES: Case[] = [
     blocks: ['Wall (S)|area'], noNotice: 'Wall (S) area', saves: { 'Exposed Elements|Wall (S)|area': 'tbc' } },
   { name: 'text in an optional window cell', edit: replace('Wall (S),0.25,0.95,1.65,', 'Wall (S),n/a,0.95,1.65,'),
     blocks: ['Window|frame_area_fraction'], saves: { 'Window Elements|Window|frame_area_fraction': 'n/a' } },
+  // A coords point that is not three numbers is E055 in the converter: the cell stays as typed and blocks.
+  ...['-27.505,a,0.000', '-27.505,,0.000', '-27.505,-6.470', '-27.505,-6.470,1e400'].map((point) => ({ name: `a window point ${point}`,
+    edit: replace('"-27.505,-6.470,0.000|-26.265', `"${point}|-26.265`),
+    blocks: [`'Window' has the point '${point}' in its coordinates, which is not three numbers x,y,z.`],
+    saves: { 'Window Elements|Window|coords': `${point}|-26.265,-6.470,0.000` } })),
   { name: 'a number followed by text', edit: replace('Light,Zone 1,80,', 'Light,Zone 1,80lm,'),
     blocks: ['Light|efficacy'], saves: { 'Lighting|Light|efficacy': '80lm' } },
   { name: 'text in a zone cell', edit: replace('Zone 1,Zone,198.77,', 'Zone 1,Zone,big,'),
@@ -160,7 +168,8 @@ const CASES: Case[] = [
   { name: 'ufh area 0', edit: replace('Underfloor Heating,Zone 1,WetEmitter,ufh,8.89,', 'Underfloor Heating,Zone 1,WetEmitter,ufh,0,'), blocks: ['Underfloor Heating|area'] },
   // An absent Metadata row takes the converter's value: a Systems InfiltrationVentilation row
   // first, then the defaults template (which a load always reads after the file).
-  { name: 'absent rows take the defaults', edit: withoutShieldAndAltitude, defaults: true, notice: 'Shield class Normal (from the defaults file)',
+  // A current-format file: an older one writes in the template's values it ran with instead.
+  { name: 'absent rows take the defaults', edit: (csv) => replace('VulcanCsvVersion,1,', 'VulcanCsvVersion,5,')(withoutShieldAndAltitude(csv)), defaults: true, notice: 'Shield class is now Normal, because the defaults file gives it',
     saves: { 'Metadata|Ventilation_shield_class': 'Normal', 'Metadata|Ventilation_altitude': '30' } },
   // With no Systems row and no defaults value, the converter has nothing: the row stays absent and
   // blocks where the target requires it, with what the labels or geometry show as a hint.
@@ -173,8 +182,9 @@ const CASES: Case[] = [
     edit: replace('General_build_type,house,,,,,,,,,,,,,\n', 'General_build_type,flat,,,,,,,,,,,,,\nGeneral_storeys_in_building,4,,,,,,,,,,,,,\n'),
     allows: ['Storeys in building is not set'], saves: { 'Metadata|General_storeys_in_building': '4' } },
   { name: 'a house needs no storeys in building', defaults: true, edit: (csv) => csv, allows: ['Storeys in building is not set'] },
+  // A count the space labels give answers an absent row: the user never retypes it.
   { name: 'absent bathroom count with no defaults value', defaults: true, edit: replace('NumberOfBathrooms,1,,,,,,,,,,,,,\n', ''),
-    blocks: ['Number of bathrooms is not set. Enter it in Global Settings. Space labels show 1.'], saves: { 'Metadata|NumberOfBathrooms': null } },
+    allows: ['Number of bathrooms is not set'], saves: { 'Metadata|NumberOfBathrooms': '1' } },
   { name: 'a Systems row supplies the absent rows', edit: systemsVentilation, defaults: true, noNotice: 'Shield class',
     allows: ['Shield class', 'Altitude (m)'], saves: { 'Metadata|Ventilation_shield_class': null, 'Metadata|Ventilation_altitude': null, 'Metadata|Ventilation_ventilation_zone_base_height': null } },
   // The converter does not read Space Labels: every row loads and saves as it is, and none blocks.
@@ -183,11 +193,12 @@ const CASES: Case[] = [
   { name: 'label with unknown Zone', edit: kitchen('Zone 9', 'kitchen'), notice: 'Kitchen', saves: { 'Space Labels|Kitchen|Zone': 'Zone 9' } },
   { name: 'label with blank room_type', edit: kitchen('Zone 1', ''), notice: 'Kitchen', saves: { 'Space Labels|Kitchen|room_type': '' } },
   { name: 'label with blank coords', edit: kitchen('Zone 1', 'kitchen', false), notice: 'Kitchen', saves: { 'Space Labels|Kitchen|coords': '' } },
-  // A present Metadata row with no value is E066 in the converter: it stays blank and blocks.
+  // A present Metadata row with no value is E066 in the converter: it stays blank and blocks,
+  // unless the drawing or space labels give it (Global Settings shows that value "from the drawing").
   { name: 'blank NumberOfBathrooms row', edit: replace('NumberOfBathrooms,1,', 'NumberOfBathrooms,,'),
-    blocks: ['Number of bathrooms is not set. Enter it in Global Settings. Space labels show 1.'], saves: { 'Metadata|NumberOfBathrooms': '' } },
+    allows: ['Number of bathrooms is not set'], saves: { 'Metadata|NumberOfBathrooms': '1' } },
   { name: 'blank BuildingLength row', edit: replace('BuildingLength,8.9,', 'BuildingLength,,'),
-    blocks: ['Building length (m) is not set. Enter it in Global Settings. The geometry gives'], saves: { 'Metadata|BuildingLength': '' } },
+    allows: ['Building length (m) is not set'], saves: { 'Metadata|BuildingLength': '8.9' } },
   { name: 'blank HeatingControlType row', edit: replace('HeatingControlType,SeparateTempControl,', 'HeatingControlType,,'), defaults: true,
     blocks: ['Heating control type is not set'], saves: { 'Metadata|HeatingControlType': '' } },
   // The converter ignores ComplianceValidationEnabled: FALSE still takes false for an absent
@@ -202,7 +213,7 @@ const CASES: Case[] = [
   { name: 'a second zone with no split takes its floor area',
     edit: replace('simplified thermal bridging,livingroom_area,restofdwelling_area\nZone 1,Zone,198.77,70.99,2.8,FALSE,12.78,58.21\n',
       'simplified thermal bridging\nZone 1,Zone,198.77,70.99,2.8,FALSE\nZone 2,Zone,10,4,2.5,FALSE\n'),
-    notice: 'Zone 2 rest of dwelling area blank → 4', saves: { 'Zone|Zone 2|restofdwelling_area': '4' } },
+    notice: 'Zone 2 rest of dwelling area is now 4', saves: { 'Zone|Zone 2|restofdwelling_area': '4' } },
   { name: 'absent KitchenExtractorHoodExternal takes false', defaults: true, edit: (csv) => csv.replace(/^KitchenExtractorHoodExternal,.*\n/m, ''),
     saves: { 'Metadata|KitchenExtractorHoodExternal': 'FALSE' } },
   // A blank link in a table with the column is "linked to nothing" (E059); a table with no such
@@ -218,7 +229,7 @@ const CASES: Case[] = [
   { name: 'context shading kind from Type', allows: ['Tree|shading_type'],
     edit: appendSection('Context Shading,,,,,,\nName,Type,start_angle,end_angle,distance,height,coords\nTree,obstacle,0,30,10,5,"0,0,0"') },
   // The converter takes a blank wall area as width × height; the editor saves the net area and says so.
-  { name: 'blank wall area', edit: replace('Wall (S),Zone 1,BuildingElementOpaque,7.38,', 'Wall (S),Zone 1,BuildingElementOpaque,,'), notice: 'Wall (S) area blank →' },
+  { name: 'blank wall area', edit: replace('Wall (S),Zone 1,BuildingElementOpaque,7.38,', 'Wall (S),Zone 1,BuildingElementOpaque,,'), notice: 'Wall (S) area is now 7.38' },
   // A Metadata value the file gives is saved as given, whatever the geometry suggests.
   { name: 'build type house with no ground outline', saves: { 'Metadata|General_build_type': 'house' },
     edit: replace('Slab_no_edge_insulation,,0.2,,,"-29.700,-6.470,0.000|-25.700,-6.470,0.000|-25.700,2.430,0.000|-29.700,2.430,0.000"', 'Slab_no_edge_insulation,,0.2,,,""') },
@@ -234,13 +245,32 @@ const CASES: Case[] = [
   { name: 'metadata-only file', defaults: true, edit: (csv) => replace('BuildingLength,8.9,,,,,,,,,,,,,\n', '')(csv.slice(0, csv.indexOf('Zone,,'))),
     blocks: ['Building length (m) is not set'] },
   // Element names are keys in the engine input: a name the load brings up to date is named.
-  { name: 'an older auto name brought up to date', edit: (csv) => csv.replace(/Wall \(S\) 1,Zone 1,/, 'Wall 1,Zone 1,'), notice: 'Wall 1 name → Wall (S) 1' },
+  { name: 'an older auto name brought up to date', edit: (csv) => csv.replace(/Wall \(S\) 1,Zone 1,/, 'Wall 1,Zone 1,'), notice: 'Wall 1 name is now Wall (S) 1' },
   // A 0 the save writes blank reaches the converter as blank, so it is named.
   { name: 'a 0 width saved blank', edit: replace('Party Wall (E),Zone 1,BuildingElementPartyWall,24.92,90,8.9,', 'Party Wall (E),Zone 1,BuildingElementPartyWall,24.92,90,0,'),
-    notice: 'Party Wall (E) width 0 → blank' },
+    notice: 'Party Wall (E) width changed from 0 to blank, because the drawing gives the size' },
+  // A window's host follows its host's new name: the name line says it once.
+  { name: 'a reference to an older auto name', edit: (csv) => csv.replace(/Wall \(S\) 1,Zone 1,/, 'Wall 1,Zone 1,').replace('3.8,Wall (S) 1,', '3.8,Wall 1,'),
+    notice: 'Wall 1 name is now Wall (S) 1', noNotice: 'Window 2 linked' },
+  // Names are unique within a zone: the same older auto name in two zones gives a line for each.
+  { name: 'the same older auto name in two zones', edit: (csv) => csv
+    .replace('Zone 1,Zone,198.77,70.99,2.8,FALSE,12.78,58.21\n', 'Zone 1,Zone,198.77,70.99,2.8,FALSE,12.78,58.21\nZone 2,Zone,20,8,2.5,FALSE,,\n')
+    .replace(/^Wall \(S\) 1,Zone 1,(.*)$/m, 'Wall 1,Zone 1,$1\nWall 1,Zone 2,BuildingElementOpaque,10,90,4,2.5,180,0,FALSE,FALSE,,"0.000,0.000,0.000|4.000,0.000,0.000","{}"'),
+    notices: ['Wall 1 name is now Wall (S) 1, because', 'Wall 1 name is now Wall (S), because'] },
+  // A blank door flag reads as not a door, in the editor and the converter alike: no change to list.
+  { name: 'a blank external door flag', edit: replace('90,4,2.8,180,0,FALSE,FALSE,,', '90,4,2.8,180,0,FALSE,,,'), noNotice: 'external door' },
+  // The save writes no flow rate for a bath.
+  { name: 'a bath with a flow rate', edit: replace('Bath,HotWaterDemand,Bath,,100,', 'Bath,HotWaterDemand,Bath,6,100,'),
+    notice: 'Bath flowrate (6) is left out, because Vulcan saves no flow rate for a bath' },
+  // A wall of height 0 takes its area from the drawing.
+  { name: 'a drawn wall of height 0', edit: replace('Wall (S),Zone 1,BuildingElementOpaque,7.38,90,4,2.8,', 'Wall (S),Zone 1,BuildingElementOpaque,7.38,90,4,0,'),
+    notice: 'Wall (S) area (7.38) is left out, because the drawing gives it' },
+  // A blank Global Settings row the room labels answer says so.
+  { name: 'a blank bedroom count', edit: replace('NumberOfBedrooms,2,', 'NumberOfBedrooms,,'),
+    notice: 'Number of bedrooms is now 2, because the rooms labelled in the drawing give it' },
   // Only a blank pitch is worked out from coords by the converter; a filled width is named.
   { name: 'a blank wall width filled from coords', edit: replace('Wall (S),Zone 1,BuildingElementOpaque,7.38,90,4,', 'Wall (S),Zone 1,BuildingElementOpaque,7.38,90,,'),
-    notice: 'Wall (S) width blank → 4' },
+    notice: 'Wall (S) width is now 4' },
   // The converter reads a thermal bridge table with no point-bridge, link or coords column.
   { name: 'thermal bridges in the older layout', saves: { 'Thermal Bridging Elements|TB_E5|length': '8.9', 'Thermal Bridging Elements|TB_E5|linear_thermal_transmittance': '0.32' },
     edit: (csv) => csv.replace(/Name,Zone,Type,heat_transfer_coeff,length,linear_thermal_transmittance,parent_element,coords,extra_json\n(?:Auto_TB[^\n]*\n)+/,
@@ -273,7 +303,8 @@ const CASES: Case[] = [
   // Files saved by older editors carry a numeric areal heat capacity, which the converter rejects:
   // the load snaps it to its band and names the change.
   { name: 'a numeric areal heat capacity', edit: replace('"{}"\nWall (N),', '"{""areal_heat_capacity"":123456}"\nWall (N),'),
-    notice: 'Wall (S) areal heat capacity 123456 → Medium', saves: { 'Exposed Elements|Wall (S)|extra_json': '{"areal_heat_capacity":"Medium"}' } },
+    notice: 'Wall (S) heat capacity per area changed from 123456 to Medium, because this HEM model version takes a class, not a number', // The sample is an older file: open also writes in the template fabric values it ran with.
+    saves: { 'Exposed Elements|Wall (S)|extra_json': '{"areal_heat_capacity":"Medium","colour":"Intermediate","u_value":0.18,"mass_distribution_class":"IE: Mass divided over internal and external side"}' } },
   // The converter's older aliases and a SpaceHeatSystem row with its system in extra_json give it the
   // model their editor type gives, so they load as that type, unnamed.
   { name: 'a legacy Wall alias', edit: replace('Wall (N),Zone 1,BuildingElementOpaque,', 'Wall (N),Zone 1,Wall,'),
@@ -283,7 +314,7 @@ const CASES: Case[] = [
   { name: 'combustion appliance with another Type', saves: { 'Combustion Appliances|Fire|fuel_type': 'wood' },
     edit: appendSection('Combustion Appliances,,,,,,,,\nName,Type,appliance_type,exhaust_situation,fuel_type,supply_situation,base_height,coords,extra_json\nFire,Appliance,open_fireplace,into_room,wood,room_air,,"0,0,0",') },
   // A row the save leaves out is named.
-  { name: 'a row the editor does not keep', edit: appendSection('Test Section,\nName,Value\nProbe,1'), notice: 'Probe row in Test Section → left out' },
+  { name: 'a row the editor does not keep', edit: appendSection('Test Section,\nName,Value\nProbe,1'), notice: 'Probe row in Test Section is left out' },
   { name: 'a host with targets does not save ComplianceValidationEnabled FALSE', targetHost: true,
     edit: replace('ComplianceValidationEnabled,TRUE,', 'ComplianceValidationEnabled,FALSE,'), saves: { 'Metadata|ComplianceValidationEnabled': null } },
   // Any other ComplianceValidationEnabled cell is ignored and left out of the save.
@@ -302,7 +333,7 @@ const CASES: Case[] = [
   // The load takes the living-room split from the labels whatever the switch says, and names the change.
   { name: 'compliance validation off still takes the split from the labels',
     edit: (csv) => replace('ComplianceValidationEnabled,TRUE,', 'ComplianceValidationEnabled,FALSE,')(replace('FALSE,12.78,58.21', 'FALSE,20,50.99')(csv)),
-    notice: 'Zone 1 living room area 20 → 12.78', saves: { 'Zone|Zone 1|livingroom_area': '12.78' } },
+    notice: 'Zone 1 living room area changed from 20 to 12.78', saves: { 'Zone|Zone 1|livingroom_area': '12.78' } },
   // A point bridge's coefficient may sit in extra_json alone: the converter reads it there.
   { name: 'point bridge coefficient in extra_json', allows: ['PB1|heat_transfer_coeff'],
     edit: replace('linear_thermal_transmittance,parent_element,coords,extra_json\n', 'linear_thermal_transmittance,parent_element,coords,extra_json\nPB1,Zone 1,ThermalBridgePoint,,,,,"0,0,0","{""heat_transfer_coeff"":0.5}"\n') },
@@ -353,6 +384,7 @@ it.each(CASES)('$name', (c) => {
   const { issues, all, cells, notices } = load(c);
   if (c.notice) expect(notices).toContain(c.notice);
   if (c.noNotice) expect(notices).not.toContain(c.noNotice);
+  for (const line of new Set(c.notices)) expect(notices.split(line).length - 1, line).toBe((c.notices ?? []).filter((l) => l === line).length);
   // `|field` matches the field on any element (a type change can rename an auto-named element).
   const blocked = (key: string) => issues.has(key) || all.some((text) => text.includes(key))
     || (key.startsWith('|') && [...issues].some((issue) => issue.endsWith(key)));
@@ -414,7 +446,11 @@ it('drops the initial values a newly selected target requires, keeping what the 
   rules = undefined;
   store.getState().clearAll();
   store.getState().setTargetBundleId('fhs');
-  expect(store.getState().complianceSettings).toMatchObject({ PartGcompliance: true, HeatingControlType: 'SeparateTempControl', NumberOfBedrooms: 1 });
+  expect(store.getState().complianceSettings).toMatchObject({ ColdWaterSource: 'mains water' });
+  // A design fact: never an initial value.
+  for (const key of ['NumberOfBedrooms', 'PartGcompliance', 'HeatingControlType'] as const) {
+    expect(store.getState().complianceSettings[key], key).toBeUndefined();
+  }
 });
 
 // Defaults fill a row only where the target's schema takes the value: HEM:EPC has no Part O or
@@ -520,15 +556,15 @@ it('never refills a row the user cleared', () => {
   expect(store.getState().complianceSettings.PartO_active_cooling_required).toBe(true);
 });
 
-// The geometry gives `house`, which HEM:EPC does not take: the row stays empty and is asked for.
-it('derives the build type only where the target takes the derived value', () => {
+// The floors give no build type: a row the user clears stays empty on every target, and HEM:EPC asks for it.
+it('leaves a cleared build type unset: the floors do not give it', () => {
   const fhs = JSON.parse(fixture('hem_fhs_upstream/schema/input_fhs.schema.json'));
   const epc = structuredClone(fhs);
   epc.properties.General.properties.build_type = { enum: ['detached', 'flat'] };
   const check = (root: unknown) => {
     const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: { ...canonicalGeometrySchemaPort, getRootSchema: () => root as never } });
     store.getState().loadFromCSV(sample);
-    // Auto: the build type follows the geometry, as on a new model.
+    // Cleared: nothing fills it, not the floors and not the defaults.
     store.getState().setComplianceSettings({ build_type: undefined });
     store.setState({ defaultsJson: { General: { build_type: 'house', storeys_in_dwelling: 1 } }, defaultsLoading: false } as never);
     const state = store.getState();
@@ -537,20 +573,23 @@ it('derives the build type only where the target takes the derived value', () =>
       unset: state.collectAllGeometryWarnings().criticalIssues.some((text) => text.includes('Build type is not set')),
     };
   };
-  expect(check(fhs)).toEqual({ saved: 'house', unset: false });
+  expect(check(fhs).saved).toBeNull();
   expect(check(epc)).toEqual({ saved: null, unset: true });
 });
 
-// No ground-contact floor gives `flat`. HEM:EPC decides the built form itself (derivedMetadataRows)
-// and asks the user to choose flat or maisonette, so the save writes only a picked build type there.
-it('saves the floors\' flat only where the converter does not decide the build type', () => {
+// A dwelling with no ground-contact floor: the floors give no build type. FHS saves the file's row;
+// HEM:EPC decides the built form itself (derivedMetadataRows) and asks the user to choose flat or
+// maisonette, so the save writes only a picked build type there.
+it('saves the stated build type, never one the floors give', () => {
   const fhs = JSON.parse(fixture('hem_fhs_upstream/schema/input_fhs.schema.json'));
   const epc = structuredClone(fhs);
   epc.properties.General.properties.build_type = { enum: ['detached', 'flat', 'maisonette'] };
   const noGroundFloor = sample.replace(/^(Floor,[^,]*,)BuildingElementGround,/m, '$1BuildingElementAdjacentConditionedSpace,');
   const saved = (root: unknown, derivedMetadataRows: string[], picked?: string) => {
     const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: {
-      ...canonicalGeometrySchemaPort, getRootSchema: () => root as never, targetRules: () => ({ derivedMetadataRows }),
+      // A target that derives the build type is HEM:EPC, whose rules ask whether the building exists.
+      ...canonicalGeometrySchemaPort, getRootSchema: () => root as never,
+      targetRules: () => ({ derivedMetadataRows, ...(derivedMetadataRows.length ? { requiredMetadataRows: ['IsExistingBuilding'], modelProfile: 'epc' as const } : {}) }),
     } });
     store.getState().loadFromCSV(noGroundFloor);
     store.getState().setComplianceSettings({ build_type: picked });
@@ -558,7 +597,9 @@ it('saves the floors\' flat only where the converter does not decide the build t
     store.getState().loadFromCSV(store.getState().generateCSV({ allowUnresolvedMigration: true }));
     return /\nGeneral_build_type,([^,]*),/.exec(store.getState().generateCSV({ allowUnresolvedMigration: true }))?.[1] ?? null;
   };
-  expect(saved(fhs, [])).toBe('flat');
+  // FHS asks for the build type: a stated one is saved, a cleared one stays blank.
+  expect(saved(fhs, [], 'house')).toBe('house');
+  expect(saved(fhs, [])).toBeNull();
   expect(saved(epc, ['General_build_type'])).toBeNull();
   expect(saved(epc, ['General_build_type'], 'flat')).toBe('flat');
   expect(saved(epc, ['General_build_type'], 'maisonette')).toBe('maisonette');

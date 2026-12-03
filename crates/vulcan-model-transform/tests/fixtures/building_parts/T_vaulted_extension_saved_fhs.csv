@@ -1,0 +1,51 @@
+Metadata,,,,,,,,,,,,,
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+VulcanCsvVersion,4,,,,,,,,,,,,,
+DefaultAssemblyWall,,,,,,,,,,,,,,
+DefaultAssemblyRoof,,,,,,,,,,,,,,
+DefaultAssemblyGroundFloor,,,,,,,,,,,,,,
+NumberOfBedrooms,1,,,,,,,,,,,,,
+NumberOfWetRooms,1,,,,,,,,,,,,,
+GroundFloorArea,60,,,,,,,,,,,,,
+HeatingControlType,SeparateTempControl,,,,,,,,,,,,,
+PartGcompliance,TRUE,,,,,,,,,,,,,
+ColdWaterSource,mains water,,,,,,,,,,,,,
+AirPermeability_test_result,4,,,,,,,,,,,,,
+AirPermeability_ventilation_zone_height,5.3,,,,,,,,,,,,,
+Ventilation_ventilation_zone_base_height,0,,,,,,,,,,,,,
+BuildingLength,9,,,,,,,,,,,,,
+BuildingWidth,8,,,,,,,,,,,,,
+General_build_type,house,,,,,,,,,,,,,
+General_storeys_in_dwelling,2,,,,,,,,,,,,,
+,,,,,,,,,,,,
+Zone,,,,,,,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Zone 1,Zone,292.68,108,2.71,FALSE,,
+
+Exposed Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+House 0,Zone 1,BuildingElementOpaque,21.2,90,8,2.65,180,0,,FALSE,,"0.000,0.000,0.000|8.000,0.000,0.000","{""_name_auto_sync"":false}"
+House 1,Zone 1,BuildingElementOpaque,15.9,90,6,2.65,90,0,,FALSE,,"8.000,0.000,0.000|8.000,6.000,0.000","{""_name_auto_sync"":false}"
+House 2,Zone 1,BuildingElementOpaque,21.2,90,8,2.65,0,0,,FALSE,,"8.000,6.000,0.000|0.000,6.000,0.000","{""_name_auto_sync"":false}"
+House 3,Zone 1,BuildingElementOpaque,15.9,90,6,2.65,270,0,,FALSE,,"0.000,6.000,0.000|0.000,0.000,0.000","{""_name_auto_sync"":false}"
+Ext 0,Zone 1,BuildingElementOpaque,12.8,90,4,3.2,180,0,,FALSE,,"0.000,6.000,0.000|4.000,6.000,0.000","{""_name_auto_sync"":false}"
+Ext 1,Zone 1,BuildingElementOpaque,9.6,90,3,3.2,90,0,,FALSE,,"4.000,6.000,0.000|4.000,9.000,0.000","{""_name_auto_sync"":false}"
+Ext 2,Zone 1,BuildingElementOpaque,12.8,90,4,3.2,0,0,,FALSE,,"4.000,9.000,0.000|0.000,9.000,0.000","{""_name_auto_sync"":false}"
+Ext 3,Zone 1,BuildingElementOpaque,9.6,90,3,3.2,270,0,,FALSE,,"0.000,9.000,0.000|0.000,6.000,0.000","{""_name_auto_sync"":false}"
+Up 0,Zone 1,BuildingElementOpaque,18.8,90,8,2.65,180,3.2,,FALSE,,"0.000,0.000,1.000|8.000,0.000,1.000","{""_name_auto_sync"":false}"
+Up 1,Zone 1,BuildingElementOpaque,15.9,90,6,2.65,90,3.2,,FALSE,,"8.000,0.000,1.000|8.000,6.000,1.000","{""_name_auto_sync"":false}"
+Up 2,Zone 1,BuildingElementOpaque,21.2,90,8,2.65,0,3.2,,FALSE,,"8.000,6.000,1.000|0.000,6.000,1.000","{""_name_auto_sync"":false}"
+Up 3,Zone 1,BuildingElementOpaque,15.9,90,6,2.65,270,3.2,,FALSE,,"0.000,6.000,1.000|0.000,0.000,1.000","{""_name_auto_sync"":false}"
+
+Window Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json
+Up window,Zone 1,BuildingElementTransparent,2.4,90,2,1.2,180,4.1,Up 0,,,0.6,,"3.000,0.000,1.000|5.000,0.000,1.000","{""security_risk"":false,""_name_auto_sync"":false,""_window_security_risk_user_override"":true}"
+
+Ground Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
+House floor,Zone 1,BuildingElementGround,48,,,,24,,,,,,"0.000,0.000,0.000|8.000,0.000,0.000|8.000,6.000,0.000|0.000,6.000,0.000","{""_name_auto_sync"":false}"
+Ext floor,Zone 1,BuildingElementGround,12,,,,10,,,,,,"0.000,6.000,0.000|4.000,6.000,0.000|4.000,9.000,0.000|0.000,9.000,0.000","{""_name_auto_sync"":false}"
+
+Non-Exposed Elements,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
+Up floor,Zone 1,BuildingElementAdjacentConditionedSpace,96,180,9.8,9.8,2.65,,"0.000,0.000,1.000|8.000,0.000,1.000|8.000,6.000,1.000|0.000,6.000,1.000","{""_name_auto_sync"":false,""internal_partition_area_basis"":""both_faces""}"

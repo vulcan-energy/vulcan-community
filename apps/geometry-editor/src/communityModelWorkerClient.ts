@@ -7,7 +7,7 @@ import type {
   CommunityModelBuilder,
 } from './communityModelBuildDocumentHost';
 
-export type CommunityModelWorkerBuilderOptions = Readonly<{
+type CommunityModelWorkerBuilderOptions = Readonly<{
   createWorker?: () => Worker;
 }>;
 

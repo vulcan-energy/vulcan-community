@@ -93,25 +93,28 @@ const resolveNameArray = (value: unknown, renameMap: Map<string, string>): unkno
   return changed ? next : value;
 };
 
-/** A roof slope's role names the wall under its eaves: `slope:<wall>`, then `:upper` and `:<n>`. */
-const SLOPE_ROLE = /^slope:(.*?)((?::upper)?(?::\d+)?)$/;
+/**
+ * A roof part member's role names the wall it stands on: `<kind>:<wall>`, then `:upper` or
+ * `:set-in`, and `:<n>` (roofPart.ts).
+ */
+const WALL_ROLE = /^(slope|void|over|knee|gable):(.*?)((?::upper|:set-in)?(?::\d+)?)$/;
 
-/** The wall names a roof member refers to: its slope's wall and, on the anchor, the edge types' keys. */
+/** The wall names a roof member refers to: its role's wall and, on the anchor, the edge types' keys. */
 const roofWallNames = (hemie: Record<string, unknown>): string[] => {
   if (hemie.kind !== 'roof') return [];
-  const slope = typeof hemie.role === 'string' ? SLOPE_ROLE.exec(hemie.role)?.[1] : undefined;
+  const wall = typeof hemie.role === 'string' ? WALL_ROLE.exec(hemie.role)?.[2] : undefined;
   const edges = (hemie.parameters as { edges?: Record<string, unknown> } | undefined)?.edges;
-  return [...(slope ? [slope] : []), ...Object.keys(edges ?? {})];
+  return [...(wall ? [wall] : []), ...Object.keys(edges ?? {})];
 };
 
-/** A roof member with its slope role and edge-type keys renamed; the same object when none moves. */
+/** A roof member with its role's wall and edge-type keys renamed; the same object when none moves. */
 const remapRoofBundle = (hemie: Record<string, unknown>, renameMap: Map<string, string>): Record<string, unknown> => {
   if (hemie.kind !== 'roof' || !roofWallNames(hemie).some((name) => renameMap.has(name))) return hemie;
-  const match = typeof hemie.role === 'string' ? SLOPE_ROLE.exec(hemie.role) : null;
+  const match = typeof hemie.role === 'string' ? WALL_ROLE.exec(hemie.role) : null;
   const parameters = hemie.parameters as { edges?: Record<string, unknown> } | undefined;
   return {
     ...hemie,
-    ...(match ? { role: `slope:${renameMap.get(match[1]) ?? match[1]}${match[2]}` } : {}),
+    ...(match ? { role: `${match[1]}:${renameMap.get(match[2]) ?? match[2]}${match[3]}` } : {}),
     ...(parameters?.edges ? {
       parameters: { ...parameters, edges: Object.fromEntries(Object.entries(parameters.edges).map(([wall, type]) => [renameMap.get(wall) ?? wall, type])) },
     } : {}),

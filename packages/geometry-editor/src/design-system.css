@@ -19,6 +19,7 @@
   --accent-primary: #DDEE63;       /* Primary actions, highlights - softened yellow-green */
   --accent-secondary: var(--text-secondary);     /* Secondary text, subtle borders */
   --accent-hover: #C9DD55;         /* Hover state for accent buttons */
+  --accent-text: var(--accent-primary); /* Accent-coloured text; themeStore moves it toward the text colour where it reads under 4.5:1 */
 
   /* Text Colors */
   --text-primary: #FFFFFF;         /* Primary text - white */
@@ -234,7 +235,7 @@
   --text-overlay-primary: var(--text-primary);
   --text-overlay-secondary: var(--text-secondary);
   --text-overlay-muted: var(--text-muted);
-  --text-overlay-label: var(--accent-primary);
+  --text-overlay-label: var(--accent-text);
   --border-overlay: var(--border-medium);
   --shadow-overlay: 0 8px 28px rgba(0, 0, 0, 0.28);
   --shadow-canvas-panel: 0 1px 3px rgba(0, 0, 0, 0.22);
@@ -244,6 +245,7 @@
   --surface-control-hover: color-mix(in srgb, var(--text-primary) 8%, transparent);
   --surface-control-active: color-mix(in srgb, var(--text-primary) 12%, transparent);
   --surface-control-strong: color-mix(in srgb, var(--text-primary) 18%, transparent);
+  --scrollbar-thumb: color-mix(in srgb, var(--text-primary) 24%, transparent);
   --surface-scrim: rgba(0, 0, 0, 0.7);
   --surface-scrim-subtle: rgba(0, 0, 0, 0.5);
   --shadow-control: 0 2px 8px rgba(0, 0, 0, 0.3);
@@ -423,7 +425,7 @@
   --color-success-fg: var(--success-text);
   --color-surface-elevated: var(--bg-secondary);
   --color-text-muted: var(--text-muted);
-  --highlight: var(--accent-primary);
+  --highlight: var(--accent-text);
   --shadow-subtle: var(--shadow-sm);
   --shadow-medium: var(--shadow-md);
   --font-size-md: var(--font-size-base);
@@ -466,6 +468,33 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Editor scroll areas: a thin scrollbar in the theme's colours. */
+.element-creator .element-form,
+.details-form-scroll,
+.multi-select-panel__body,
+.selected-elements-list,
+.modal-body,
+.modal-content,
+.preset-dropdown-panel,
+.floor-picker-list,
+.hide-elements-dropdown__content,
+.files-dropdown-content,
+.element-type-picker__menu,
+.searchable-described-select__list {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+/* The panels that usually scroll keep a gutter for it, so it never covers content (a button at
+   the right edge stays whole). Short menus reserve no empty strip. */
+.element-creator .element-form,
+.details-form-scroll,
+.multi-select-panel__body,
+.modal-body,
+.modal-content {
+  scrollbar-gutter: stable;
+}
+
 /* === UTILITY CLASSES === */
 
 /* Text Colors */
@@ -473,7 +502,7 @@ body {
 .text-input { color: var(--text-input); }
 .text-secondary { color: var(--text-secondary); }
 .text-muted { color: var(--text-muted); }
-.text-accent { color: var(--accent-primary); }
+.text-accent { color: var(--accent-text); }
 
 /* Background Colors */
 .bg-primary { background-color: var(--bg-primary); }

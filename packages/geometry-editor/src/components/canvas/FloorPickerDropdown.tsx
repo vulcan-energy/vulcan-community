@@ -7,6 +7,7 @@ import { DeleteConfirmModal } from '../DeleteConfirmModal';
 import { DraftSafeNumberInput } from '../DraftSafeNumberInput';
 import { ValidationIndicator } from '../ValidationIndicator';
 import { getElementCanvasFloorZValue } from '../../lib/elementCanvasFloor';
+import { deletionSet } from '../../lib/deletionSet';
 import type { Element, Floor } from '../../geometry/types';
 import type { ValidationIssue, ValidationResult } from '../../geometry/validation/types';
 import {
@@ -18,7 +19,8 @@ import {
   getStoreyHeight,
   getStrictStoreyHeight,
 } from '../../lib/zoneDerivation';
-import { isStoreyCopyElement, isUnderRoof } from '../../lib/storeyCopy';
+import { isStoreyCopyElement, isUnderRoof, storeyCopyTakesDoors } from '../../lib/storeyCopy';
+import { DEFAULT_WALL_HEIGHT } from '../../geometry/constants';
 import {
   canvasFloorToFhsStorey,
   fhsFloorCodeForCanvasFloor,
@@ -32,6 +34,8 @@ interface FloorPickerDropdownProps {
   currentFloorZ: number;
   floors: Floor[];
   elementsById: Record<string, Element>;
+  /** The model's space labels: deleting a floor deletes the ones on it, which the confirmation says. */
+  spaceLabelsById?: Readonly<Record<string, { storey: number }>>;
   onSelectFloor: (z: number) => void;
   onAddFloor: (z: number) => void;
   /** "Copy of F2": copy storey `fromZ` onto the new storey `toZ`. */
@@ -78,6 +82,7 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
   currentFloorZ,
   floors,
   elementsById,
+  spaceLabelsById,
   onSelectFloor,
   onAddFloor,
   onCopyFloor,
@@ -152,6 +157,16 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
       };
     });
   }, [elementsById, floors, pickerFloors]);
+
+  // What deleting the pending floor removes: the same set the store's removeFloor takes, which can
+  // reach parts on another floor (a bay's, or what a wall hosts).
+  const pendingDeleteElements = useMemo(() => {
+    if (!pendingDeleteFloor) return [];
+    return deletionSet(elementsById, pendingDeleteFloor.childElements.map((child) => child.id)).ids.map((id) => ({
+      name: elementsById[id].name || 'Unnamed',
+      type: elementsById[id].type || 'Element',
+    }));
+  }, [elementsById, pendingDeleteFloor]);
 
   const floorStackWarningsByFloorId = useMemo(() => {
     const warningFloorIds = new Set<string>();
@@ -281,8 +296,9 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
   const copySourceFloor = sortedFloors.find((floor) => floor.zIndex === copySourceZ);
   const canCopy = useMemo(() => {
     if (!onCopyFloor || pendingAddExists || pendingAddTargetZ <= 0 || !copySourceFloor) return false;
+    const withDoors = storeyCopyTakesDoors(allElements, copySourceZ);
     const copyable = allElements.filter((element) =>
-      isStoreyCopyElement(element) && getElementCanvasFloorZValue(element, floors) === copySourceZ);
+      isStoreyCopyElement(element, withDoors) && getElementCanvasFloorZValue(element, floors) === copySourceZ);
     if (copyable.length === 0) return false;
     // The new storey's base as the floor stack places it.
     const sourceBase = baseHeightsByFloorId.get(copySourceFloor.id);
@@ -337,7 +353,7 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
               return (
                 <label
                   className="floor-picker-height-shell"
-                  title={`${name} of ${floorLabel(row.floor.zIndex)}, in metres`}
+                  title={`${name} of ${floorLabel(row.floor.zIndex)}, in metres${field === 'height' && storeyHeight <= 0 ? ' (default until typed or drawn)' : ''}`}
                   onClick={(event) => event.stopPropagation()}
                 >
                   <span className="floor-picker-metric-label">{name}</span>
@@ -392,7 +408,8 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
                 {onUpdateFloor ? (
                   <>
                     {metric('base', baseTyped, baseElevation)}
-                    {metric('height', heightTyped, storeyHeight)}
+                    {/* Before anything gives one, a storey's height is the default its first walls take. */}
+                    {metric('height', heightTyped, storeyHeight > 0 ? storeyHeight : DEFAULT_WALL_HEIGHT)}
                   </>
                 ) : null}
                 {!isPlaceholderFloor && <button
@@ -473,7 +490,7 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
         </div>
         {canCopy ? (
           <div className="floor-picker-note">
-            The copy takes the walls, windows and doors in place. Floors, ceilings and roofs are not copied.
+            Copies walls, windows and doors.
           </div>
         ) : null}
         {toastMessage && (
@@ -520,16 +537,21 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
         onClose={() => setPendingDeleteFloor(null)}
         onConfirm={handleDeleteConfirm}
         title="Delete Floor"
-        message={
-          pendingDeleteFloor && pendingDeleteFloor.elementCount > 0
-            ? `Are you sure you want to delete ${floorLabel(pendingDeleteFloor.floor.zIndex)}? This will also delete ${floorCountLabel(pendingDeleteFloor.elementCount)} on this floor.`
-            : `Are you sure you want to delete ${pendingDeleteFloor ? floorLabel(pendingDeleteFloor.floor.zIndex) : 'this floor'}?`
-        }
+        message={(() => {
+          if (!pendingDeleteFloor) return 'Are you sure you want to delete this floor?';
+          const labels = Object.values(spaceLabelsById ?? {}).filter((label) => label.storey === pendingDeleteFloor.floor.zIndex).length;
+          const also = [
+            pendingDeleteElements.length > 0 ? floorCountLabel(pendingDeleteElements.length) : '',
+            labels > 0 ? `${labels} room label${labels === 1 ? '' : 's'}` : '',
+          ].filter(Boolean).join(' and ');
+          return `Are you sure you want to delete ${floorLabel(pendingDeleteFloor.floor.zIndex)}?${also ? ` This will also delete ${also} on this floor.` : ''}`;
+        })()}
         itemName={pendingDeleteFloor ? floorLabel(pendingDeleteFloor.floor.zIndex) : ''}
         itemType="element"
         itemTypeLabel="floor"
-        childElements={pendingDeleteFloor?.childElements ?? []}
+        childElements={pendingDeleteElements}
         actionButtonText="Delete"
+        hideIrreversibleWarning
       />
     </>
   );

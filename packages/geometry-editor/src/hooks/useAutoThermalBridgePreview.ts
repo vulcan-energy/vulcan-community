@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { plainMessageError, shownErrorText } from '../lib/jsonTypes';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useKeyedState } from './useKeyedState';
@@ -97,12 +98,12 @@ export function useAutoThermalBridgePreview(options: {
     for (const finding of findings) {
       if (finding.severity === 'error') errorIds.add(finding.elementId);
     }
-    return buildThermalBridgeInventoryRows(elementsById, zones, findings).flatMap((row) =>
+    return buildThermalBridgeInventoryRows(elementsById, zones, findings, proposals).flatMap((row) =>
       row.bucket === 'problematic' && !isElementHidden(row.tb) &&
       isElementOnActiveCanvasFloor(row.tb, currentFloorZ, floors)
         ? [{ ...row, severity: errorIds.has(row.tb.id) ? 'error' as const : 'warning' as const }]
         : []);
-  }, [enabled, elementsById, zones, allElements, isElementHidden, currentFloorZ, floors]);
+  }, [enabled, elementsById, zones, allElements, isElementHidden, currentFloorZ, floors, proposals]);
 
   const highlightedHostIds = useMemo(() => {
     const ids = new Set<string>();
@@ -146,22 +147,22 @@ export function useAutoThermalBridgePreview(options: {
           defaultDetailProfile: current.detailedBridgePsiProfile,
         });
       const liveCandidate = enrichLiveCandidates().find((candidate) => candidate.proposalId === id);
-      if (!liveCandidate) throw new Error('This suggestion is no longer available.');
+      if (!liveCandidate) throw plainMessageError('This suggestion is no longer available.');
       if (junctionCode !== undefined && !liveCandidate.junctionOptions.includes(junctionCode)) {
-        throw new Error(`Junction type ${junctionCode} is not available for this suggestion.`);
+        throw plainMessageError(`Junction type ${junctionCode} is not available for this suggestion.`);
       }
       const fresh = junctionCode === undefined
         ? liveCandidate
         : enrichLiveCandidates({ [id]: junctionCode })
             .find((candidate) => candidate.proposalId === id);
       if (fresh?.status === 'duplicate') return;
-      if (!fresh) throw new Error('This suggestion is no longer available.');
+      if (!fresh) throw plainMessageError('This suggestion is no longer available.');
       if (junctionCode !== undefined && fresh.junctionCode !== junctionCode) {
-        throw new Error(`Junction type ${junctionCode} could not be applied to this suggestion.`);
+        throw plainMessageError(`Junction type ${junctionCode} could not be applied to this suggestion. Choose another junction type, or add the suggestion again.`);
       }
-      if (fresh.addabilityError) throw new Error(fresh.addabilityError);
+      if (fresh.addabilityError) throw plainMessageError(fresh.addabilityError);
       if (fresh.floorStoreyIndexForTb !== currentFloorZ) {
-        throw new Error('This suggestion is no longer on the current floor.');
+        throw plainMessageError('This suggestion is no longer on the current floor.');
       }
       current.addElements([createThermalBridgeLinearFromAutoProposal(fresh, current.elementsById, current.floors)]);
       setError(null);
@@ -171,7 +172,8 @@ export function useAutoThermalBridgePreview(options: {
         setMenu(null);
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      console.error(cause);
+      setError(shownErrorText(cause, 'The thermal bridge was not added. Try again.'));
     }
   }, [store, externalDetailSelection, externalDetailCatalogue, currentFloorZ, unpin, held, menu, setError, setHover, setMenu]);
   const closeMenu = useCallback(() => {
@@ -338,12 +340,13 @@ function useAutoRunPreview<Kind extends 'duct' | 'pipe'>(kind: Kind, options: {
       const current = store.getState();
       const onFloor = planRuns(current)?.runs.filter((run) => run.storey === currentFloorZ) ?? [];
       const chosen = ids ? onFloor.filter((run) => ids.includes(run.proposalId)) : onFloor;
-      if (chosen.length === 0) throw new Error('This suggestion is no longer available.');
+      if (chosen.length === 0) throw plainMessageError('This suggestion is no longer available.');
       current.addElements(chosen.flatMap((run) => run.drafts));
       setError(null);
       setHover(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      console.error(cause);
+      setError(shownErrorText(cause, 'The thermal bridge was not added. Try again.'));
     }
   }, [store, planRuns, currentFloorZ, setError, setHover]);
   const add = useCallback((id: string) => commit([id]), [commit]);

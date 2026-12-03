@@ -530,21 +530,13 @@
   cursor: default;
 }
 
-.roof-window-distance-editor--error {
+/* A typed size or distance the shape cannot take. */
+.draw-segment-editor--error {
   border-color: var(--validation-warning);
   background: var(--validation-warning);
 }
 
-.roof-window-distance-editor--error:focus-within {
-  background: var(--validation-warning-active);
-}
-
-.line-opening-distance-editor--error {
-  border-color: var(--validation-warning);
-  background: var(--validation-warning);
-}
-
-.line-opening-distance-editor--error:focus-within {
+.draw-segment-editor--error:focus-within {
   background: var(--validation-warning-active);
 }
 
@@ -926,6 +918,8 @@
 .overlay-drawtoolbar .guide-button { margin-left: 8px; }
 
 .overlay-drawtoolbar .standard-dropdown { font-size: var(--font-size-xs); max-width: 220px; min-width: 120px; }
+/* The Draw toolbar's preset list (PresetChooser): as wide as the other lists, not the editor's 150 px. */
+.overlay-drawtoolbar .draw-preset-chooser .preset-chooser { flex: 0 0 auto; max-width: none; }
 .overlay-drawtoolbar .mvhr-role-dropdown {
   width: 104px;
   min-width: 104px;
@@ -1200,6 +1194,12 @@
   margin-bottom: 10px;
 }
 
+/* A host's control above the rows (UI conventions §10: nothing when it has nothing to offer). */
+.space-labeller-panel__header-host:not(:empty) {
+  flex-shrink: 0;
+  margin-bottom: 10px;
+}
+
 .space-labeller-panel__zone-name {
   font-size: var(--font-size-xs);
   font-weight: 600;
@@ -1339,6 +1339,13 @@
 
 .space-labeller-panel__living-toggle input {
   accent-color: var(--accent-primary);
+}
+
+.space-labeller-panel__toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
 }
 
 .space-labeller-panel__living-toggle--on {
@@ -1655,9 +1662,29 @@
   min-width: 0;
 }
 
+/* With a preset chooser beside it, the name gives way: the chooser keeps about 150 px. */
+.element-editor-header__name:has(.preset-chooser) > :first-child {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .element-editor-name-input {
   width: 100%;
   font-weight: 650;
+}
+
+/* PV's preset files beside its name, as the other kinds' preset chooser (PresetChooser). */
+.element-editor-header__preset {
+  display: inline-flex;
+  flex: 0 1 150px;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.element-editor-header__preset-pick {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .element-editor-reset-name-button {
@@ -1808,30 +1835,6 @@
   gap: 8px;
 }
 
-/* Over `.details-panel .element-creator label`, which stacks a label's box under its checkbox. */
-.element-editor-checkbox-row,
-.details-panel .element-creator .element-editor-checkbox-row {
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
-  align-self: flex-start;
-  gap: 8px;
-  max-width: 100%;
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--font-size-xs);
-  line-height: 1.35;
-  cursor: pointer;
-}
-
-.element-editor-checkbox-row input,
-.details-panel .element-creator .element-editor-checkbox-row input {
-  flex-shrink: 0;
-  width: 14px;
-  height: 14px;
-  margin: 0;
-}
-
 .element-editor-section-spacer:empty {
   display: none;
 }
@@ -1856,43 +1859,12 @@
   color: var(--text-muted);
 }
 
-/* Same look as a form-row CompactSegmentedControl (WindowDetailControls.tsx): a field label,
-   then a full-width control with equal segments. */
+/* A field label over a form-row CompactSegmentedControl (WindowDetailControls.tsx). */
 .element-editor-segment__label {
   font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-primary);
   margin-bottom: 6px;
-}
-
-.element-editor-segment__control {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  min-height: 36px;
-  box-sizing: border-box;
-  border: var(--border-width-thin) solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-}
-
-.element-editor-segment__button {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 8px 6px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.2;
-}
-
-.element-editor-segment__button--active {
-  background: var(--row-highlight-bg);
-  box-shadow: inset 0 0 0 1px var(--row-highlight-border);
-  color: var(--text-primary);
 }
 
 .system-pcdb-applied-card {
@@ -2024,17 +1996,8 @@
   overflow: hidden;
 }
 
-.dormer-editor-section > summary {
-  cursor: pointer;
-  padding: 9px 10px;
-  font-size: var(--font-size-xs);
-  font-weight: 700;
-  color: var(--text-primary);
-  user-select: none;
-}
-
 .dormer-editor-section__body {
-  padding: 0 10px 10px;
+  padding: 10px;
 }
 
 .dormer-editor-section__description {
@@ -2051,7 +2014,8 @@
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 8px 10px;
+  /* Less at the right: the scrollbar's gutter is there. */
+  padding: 8px 4px 8px 10px;
   min-height: 0;
   min-width: 0;
   border: 1px solid var(--surface-control-hover);
@@ -2526,10 +2490,6 @@
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
-.elements-panel__status-chip:hover {
-  background-color: var(--surface-control-hover);
-}
-
 .elements-panel__status-chip--active {
   border-color: var(--semantic-on-color);
 }
@@ -2544,18 +2504,39 @@
 
 .elements-panel__status-chip--warning {
   background: var(--validation-warning);
+  /* Dark text on amber: white is about 2:1 (AA needs 4.5:1). */
+  color: var(--validation-warning-on-fill);
 }
 
 .elements-panel__status-chip--warning.elements-panel__status-chip--active {
-  background: var(--validation-warning-active);
+  /* The darker amber would take the dark count below AA: the active chip keeps its fill; its border marks it. */
+  background: var(--validation-warning);
 }
 
 .elements-panel__status-chip--info {
   background: var(--validation-info);
+  color: var(--validation-info-on-fill);
 }
 
 .elements-panel__status-chip--info.elements-panel__status-chip--active {
   background: var(--validation-info-active);
+}
+
+/* Hovered, a chip keeps its fill (darker), so its count stays readable. */
+.elements-panel__status-chip--critical:hover {
+  background: var(--validation-error-active);
+}
+
+.elements-panel__status-chip--warning:hover {
+  /* The darker amber would take the dark count below AA: keep the fill and mark the hover with a ring. */
+  background: var(--validation-warning);
+  box-shadow: inset 0 0 0 1px var(--validation-warning-on-fill);
+}
+
+.elements-panel__status-chip--info:hover {
+  /* As amber: the darker blue would take the dark count below AA. */
+  background: var(--validation-info);
+  box-shadow: inset 0 0 0 1px var(--validation-info-on-fill);
 }
 
 /* Compact circular icon button (not a full-height strip) */
@@ -2624,14 +2605,47 @@
   border-color: var(--accent-secondary);
 }
 
+/* A To add row the run needs: red, counted. */
+.element-pill--missing-blocking {
+  border-color: var(--validation-error-badge-border);
+  color: var(--validation-error-text);
+}
+
+/* A To add row the run does not need: recommended, amber, never counted red. */
+.element-pill--missing-recommended {
+  border-color: var(--validation-warning-badge-border);
+  color: var(--validation-warning-text);
+}
+
+.element-pill--missing-recommended:hover {
+  border-color: var(--validation-warning);
+}
+
 .element-pill--missing-required:hover {
   border-color: var(--accent-primary);
-  color: var(--accent-primary);
+  color: var(--accent-text);
 }
 
 .geometry-canvas .element-pill--with-visibility,
 .geometry-canvas .element-pill--missing-cta {
   min-height: 24px;
+}
+
+/* A group of the Elements list (To add, Drawn): its name, and how many rows it holds. */
+.elements-panel__group-heading {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 6px 2px;
+  font-size: var(--font-size-xxs);
+  color: var(--text-muted);
+}
+
+/* A Model row: a blocker with no field or tool of its own, so its message is the row. */
+.geometry-canvas .element-pill--note {
+  padding: 4px 6px !important;
+  white-space: normal;
+  line-height: 1.3;
+  cursor: default;
 }
 
 .geometry-canvas .element-pill--with-visibility {
@@ -2981,17 +2995,18 @@
 }
 
 .multi-select-row {
+  /* The label sits over its control, as in the element panel. */
   display: grid;
-  grid-template-columns: minmax(112px, 140px) minmax(0, 1fr);
-  gap: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
   align-items: start;
-  margin-bottom: 8px;
+  margin-bottom: 12px;
 }
 
 .multi-select-row__label {
-  padding-top: 4px;
-  color: var(--text-secondary);
+  color: var(--text-primary);
   font-size: var(--font-size-xs);
+  font-weight: 500;
   line-height: 1.25;
 }
 
@@ -3514,7 +3529,112 @@
   outline-offset: -2px;
 }
 
+/* The assembly picker's button reads at the size of the selects beside it. */
+.multi-select-row__control button.standard-dropdown {
+  font-size: var(--font-size-xs);
+}
+
 /* A long "Mixed: …" placeholder ends in an ellipsis rather than a cut character. */
 .multi-select-row__control input {
   text-overflow: ellipsis;
+}
+
+/* The editor's issue counts beside the element's name: the Elements panel's badges (`elements-panel__status-chip`). */
+.element-editor-header__issues {
+  display: inline-flex;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+/*
+ * An issue's message under its field (FieldIssueMessages): the severity's icon and colour, then the words. A helper
+ * line stays neutral (`field-source-note`); an error is red and a warning amber, in each theme's validation text
+ * colour (AA on the panel in every built-in theme).
+ */
+.field-issue-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex-basis: 100%;
+  width: 100%;
+  margin-top: 4px;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: 1.35;
+}
+
+.field-issue-message__icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.field-issue-message--error {
+  color: var(--validation-error-text);
+}
+
+.field-issue-message--warning {
+  color: var(--validation-warning-text);
+}
+
+[style*="flex-direction: column"] > .field-issue-message,
+.element-input--stacked > .field-issue-message {
+  flex-basis: auto;
+}
+
+/* A row's message takes its own line under the control (a stacked row has it there already). */
+.element-input:has(> .field-issue-message):not(.element-input--stacked):not([style*="flex-direction: column"]) {
+  flex-wrap: wrap;
+}
+
+/*
+ * The control of a field with an issue (`data-field-issue`, FieldIssueMessages) is outlined in the issue's colour (3:1
+ * against the panel), on hover too; on focus it keeps the focus ring's width, in the issue's colour.
+ */
+[data-field-issue="error"]:is(.standard-input, .standard-dropdown):not(:focus):not(:disabled),
+[data-field-issue="error"].standard-input:hover:not(:focus):not(:disabled):not(:read-only),
+[data-field-issue="error"].standard-dropdown:hover:not(:focus):not(:disabled) {
+  border-color: var(--validation-error-text);
+  box-shadow: 0 0 0 1px var(--validation-error-text);
+}
+
+[data-field-issue="warning"]:is(.standard-input, .standard-dropdown):not(:focus):not(:disabled),
+[data-field-issue="warning"].standard-input:hover:not(:focus):not(:disabled):not(:read-only),
+[data-field-issue="warning"].standard-dropdown:hover:not(:focus):not(:disabled) {
+  border-color: var(--validation-warning-text);
+  box-shadow: 0 0 0 1px var(--validation-warning-text);
+}
+
+/* A segmented control (a Yes/No answer) with an issue: the same outline round the whole control. */
+[data-field-issue="error"][data-segmented-control] { box-shadow: 0 0 0 1px var(--validation-error-text); }
+[data-field-issue="warning"][data-segmented-control] { box-shadow: 0 0 0 1px var(--validation-warning-text); }
+
+/* Focused, the issue outline stays and the focus ring shows outside it. */
+[data-field-issue="error"]:is(.standard-input, .standard-dropdown):focus {
+  border-color: var(--validation-error-text);
+  box-shadow: 0 0 0 1px var(--validation-error-text), 0 0 0 calc(1px + var(--focus-ring-width)) var(--accent-primary);
+}
+
+[data-field-issue="warning"]:is(.standard-input, .standard-dropdown):focus {
+  border-color: var(--validation-warning-text);
+  box-shadow: 0 0 0 1px var(--validation-warning-text), 0 0 0 calc(1px + var(--focus-ring-width)) var(--accent-primary);
+}
+
+/* Words for a screen reader only ("Error: ", a count read out as it changes). */
+.field-issue-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Messages with no field on show (the header row's fields, a field under a closed More), under the header row. */
+.field-issue-messages--rowless {
+  display: grid;
+  gap: 2px;
+  margin: 2px 0 6px;
 }

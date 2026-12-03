@@ -23,7 +23,8 @@ import type { Element } from '../../geometry/types';
 import { AdvancedFieldsEditor } from '../AdvancedFieldsEditor';
 import { MultiSelectPanel } from '../MultiSelectPanel';
 import { dormerThermalOverrideAfterEdit } from '../../lib/dormerGeometry';
-import { ASSEMBLY_SET_ASIDE_KEY } from '../../lib/assemblyAppliedUi';
+import { ASSEMBLY_SET_ASIDE_KEY, dropAssemblyEnvelopeOnFabricOverride, typedFabricOverride, WALL_LAYERS_SET_ASIDE_KEY } from '../../lib/assemblyAppliedUi';
+import { inferThermalMethod } from '../../lib/thermalMethod';
 import { A7_AREAL_HEAT_CAPACITY_INPUT } from '../../../../geometry-editor-host/src/schemaPort';
 
 beforeAll(async () => {
@@ -44,11 +45,6 @@ const envelope = {
     elementMode: 'BuildingElementOpaque',
   },
   appliedAt: '2026-01-01T00:00:00.000Z',
-  uncorrectedU_W_m2K: 0.18,
-  correctedU_W_m2K: 0.18,
-  uValueWrittenToElement_W_m2K: 0.18,
-  thermalResistanceConstruction_m2K_W: 5,
-  calculationEngineVersion: 'test',
 };
 
 function wall(): Element {
@@ -56,7 +52,8 @@ function wall(): Element {
     id: 'wall', type: 'BuildingElementOpaque', name: 'Wall', zoneId: 'zone',
     coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
     width: 4, height: 2.4, area: 9.6, pitch: 90,
-    extra_json: { u_value: 0.18, thermal_resistance_construction: 5, vulcan_assembly_v1: envelope },
+    // The layers give the U-value and resistance (derived, not stored).
+    extra_json: { vulcan_assembly_v1: envelope },
   } as Element;
 }
 
@@ -111,7 +108,7 @@ function editSingleElementU(store: GeometryStoreApi, value: string) {
 
 function editMultiSelectU(store: GeometryStoreApi, value: string) {
   render(providers(store, <MultiSelectPanel selectedElementIds={['wall']} onDelete={vi.fn()} />));
-  fireEvent.change(screen.getByLabelText('U-Value'), { target: { value } });
+  fireEvent.change(screen.getByLabelText('U-value'), { target: { value } });
 }
 
 describe('assembly versus U-value edits', () => {
@@ -128,31 +125,43 @@ describe('assembly versus U-value edits', () => {
     expect(extra(store).thermal_resistance_construction).toBeUndefined();
   });
 
-  it('the U-value back at the layers\' value, or blank, brings the layers back', () => {
-    for (const u of [0.18, undefined]) {
-      const store = storeWith(wall());
-      const { updateElement } = store.getState();
-      updateElement('wall', { extra_json: { ...extra(store), u_value: 0.3 } });
-      updateElement('wall', { extra_json: { ...extra(store), u_value: u } });
-      expect(extra(store), String(u)).toMatchObject({ u_value: 0.18, thermal_resistance_construction: 5, vulcan_assembly_v1: envelope });
-      expect(extra(store)[ASSEMBLY_SET_ASIDE_KEY], String(u)).toBeUndefined();
-    }
+  it('the U-value cleared brings the layers back; one typed at the layers\' value stays an override', () => {
+    const store = storeWith(wall());
+    const { updateElement } = store.getState();
+    updateElement('wall', { extra_json: { ...extra(store), u_value: 0.3 } });
+    updateElement('wall', { extra_json: { ...extra(store), u_value: undefined } });
+    expect(extra(store)).toMatchObject({ vulcan_assembly_v1: envelope });
+    expect(extra(store).u_value).toBeUndefined();
+    expect(extra(store)[ASSEMBLY_SET_ASIDE_KEY]).toBeUndefined();
+    updateElement('wall', { extra_json: { ...extra(store), u_value: 0.18 } });
+    expect(extra(store)).toMatchObject({ u_value: 0.18, [ASSEMBLY_SET_ASIDE_KEY]: envelope });
   });
 
   const massEnvelope = { ...envelope, arealHeatCapacityWrittenToElement_J_m2K: 110000, massDistributionClass: 'I: Mass concentrated at internal side' };
   const massWall = () => ({ ...wall(), extra_json: {
-    u_value: 0.18, thermal_resistance_construction: 5, areal_heat_capacity: 'Medium',
+    areal_heat_capacity: 'Medium',
     mass_distribution_class: 'I: Mass concentrated at internal side', vulcan_assembly_v1: massEnvelope,
   } } as Element);
   // The store's default target (HEM:FHS a7) takes a class, on the surface scale.
-  const edited = { ...massEnvelope, uValueWrittenToElement_W_m2K: 0.2, thermalResistanceConstruction_m2K_W: 4.8, arealHeatCapacityWrittenToElement_J_m2K: 175000 };
+  const edited = { ...massEnvelope, arealHeatCapacityWrittenToElement_J_m2K: 175000 };
+
+  it('a heat capacity or mass class the layers do not give is the element\'s own: an edit keeps the layers', () => {
+    const store = storeWith({ ...wall(), extra_json: { vulcan_assembly_v1: envelope } } as Element);
+    store.getState().updateElement('wall', { extra_json: { ...extra(store), areal_heat_capacity: 'Light', mass_distribution_class: 'D: Mass equally distributed' } });
+    expect(extra(store)).toMatchObject({ vulcan_assembly_v1: envelope, areal_heat_capacity: 'Light', mass_distribution_class: 'D: Mass equally distributed' });
+    expect(extra(store)[ASSEMBLY_SET_ASIDE_KEY]).toBeUndefined();
+    // A layer edit whose layers still give no heat capacity keeps it.
+    const edited = { ...envelope, assemblySnapshot: { ...envelope.assemblySnapshot, layers: [{ kind: 'solid', materialId: 'brick', thickness_m: 0.2 }] } };
+    store.getState().updateElement('wall', { extra_json: { ...extra(store), vulcan_assembly_v1: edited, areal_heat_capacity: undefined } });
+    expect(extra(store)).toMatchObject({ vulcan_assembly_v1: edited, areal_heat_capacity: 'Light' });
+  });
 
   it('a row edit while set aside moves the values that still follow the layers, not the typed one', () => {
     const store = storeWith(massWall());
     const { updateElement } = store.getState();
     updateElement('wall', { extra_json: { ...extra(store), areal_heat_capacity: 'Light' } });
     updateElement('wall', { extra_json: { ...extra(store), [ASSEMBLY_SET_ASIDE_KEY]: edited } });
-    expect(extra(store)).toMatchObject({ u_value: 0.2, thermal_resistance_construction: 4.8, areal_heat_capacity: 'Light', [ASSEMBLY_SET_ASIDE_KEY]: edited });
+    expect(extra(store)).toMatchObject({ areal_heat_capacity: 'Light', [ASSEMBLY_SET_ASIDE_KEY]: edited });
     // Under a typed U, the heat capacity and mass the layers give still follow them.
     const typed = storeWith(massWall());
     typed.getState().updateElement('wall', { extra_json: { ...extra(typed), u_value: 0.3 } });
@@ -161,18 +170,19 @@ describe('assembly versus U-value edits', () => {
     expect(extra(typed).thermal_resistance_construction).toBeUndefined();
   });
 
-  it('"Use the layers" on one field brings back every value the layers give, whatever the others say', () => {
+  it('"Use the layers" (a cleared U-value) brings back every value the layers give, whatever the others say', () => {
     for (const override of [{ areal_heat_capacity: 'Light' }, { thermal_resistance_construction: 4 }]) {
       const store = storeWith(massWall());
       const { updateElement } = store.getState();
       updateElement('wall', { extra_json: { ...extra(store), ...override } });
       updateElement('wall', { extra_json: { ...extra(store), u_value: 0.4, thermal_resistance_construction: 2 } });
       updateElement('wall', { extra_json: { ...extra(store), [ASSEMBLY_SET_ASIDE_KEY]: edited } });
-      updateElement('wall', { extra_json: { ...extra(store), u_value: 0.2 } });
+      updateElement('wall', { extra_json: { ...extra(store), u_value: undefined } });
       expect(extra(store), JSON.stringify(override)).toMatchObject({
-        u_value: 0.2, thermal_resistance_construction: 4.8, areal_heat_capacity: 'Heavy',
-        mass_distribution_class: 'I: Mass concentrated at internal side', vulcan_assembly_v1: edited,
+        areal_heat_capacity: 'Heavy', mass_distribution_class: 'I: Mass concentrated at internal side', vulcan_assembly_v1: edited,
       });
+      // The typed resistance goes too: the layers derive it.
+      expect(extra(store).thermal_resistance_construction).toBeUndefined();
       expect(extra(store)[ASSEMBLY_SET_ASIDE_KEY]).toBeUndefined();
     }
   });
@@ -185,11 +195,11 @@ describe('assembly versus U-value edits', () => {
     updateElement('wall', { extra_json: { ...extra(store), mass_distribution_class: 'I: Mass concentrated at internal side' } });
     expect(extra(store)).toMatchObject({ u_value: 0.3, mass_distribution_class: 'I: Mass concentrated at internal side', [ASSEMBLY_SET_ASIDE_KEY]: massEnvelope });
     expect(extra(store).vulcan_assembly_v1).toBeUndefined();
-    // With U and R at the layers' values (or blank), the same reset brings the layers back.
+    // With U and R blank, the same reset brings the layers back.
     const kappa = storeWith(massWall());
     kappa.getState().updateElement('wall', { extra_json: { ...extra(kappa), areal_heat_capacity: 'Light' } });
     kappa.getState().updateElement('wall', { extra_json: { ...extra(kappa), areal_heat_capacity: 'Medium' } });
-    expect(extra(kappa)).toMatchObject({ u_value: 0.18, areal_heat_capacity: 'Medium', vulcan_assembly_v1: massEnvelope });
+    expect(extra(kappa)).toMatchObject({ areal_heat_capacity: 'Medium', vulcan_assembly_v1: massEnvelope });
   });
 
   it('a fresh build-up replaces layers set aside', () => {
@@ -197,23 +207,88 @@ describe('assembly versus U-value edits', () => {
     const { updateElement } = store.getState();
     updateElement('wall', { extra_json: { ...extra(store), u_value: 0.3 } });
     const fresh = { ...envelope, assemblyId: 'other' };
-    updateElement('wall', { extra_json: { ...extra(store), u_value: 0.18, thermal_resistance_construction: 5, vulcan_assembly_v1: fresh } });
+    // An apply's patch: the build-up, and the stored U-value and resistance cleared.
+    updateElement('wall', { extra_json: { ...extra(store), u_value: undefined, thermal_resistance_construction: undefined, vulcan_assembly_v1: fresh } });
     expect(extra(store).vulcan_assembly_v1).toEqual(fresh);
     expect(extra(store)[ASSEMBLY_SET_ASIDE_KEY]).toBeUndefined();
   });
 
-  it('an R, whole-wall U or mass override keeps the other values as entered values', () => {
-    const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
-      ['BuildingElementOpaque', { thermal_resistance_construction: 4 }, { u_value: 0.18, thermal_resistance_construction: 4 }],
-      ['BuildingElementPartyWall', { u_value_whole_wall: 0.3 }, { u_value: 0.18, thermal_resistance_construction: 5 }],
-      ['BuildingElementOpaque', { mass_distribution_class: 'I: Mass concentrated at internal side' }, { u_value: 0.18, thermal_resistance_construction: 5 }],
+  it('an R or whole-wall U override keeps the other values as entered values', () => {
+    // A mass class the layers do not give is the element's own (the test above).
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['BuildingElementOpaque', { thermal_resistance_construction: 4 }],
+      ['BuildingElementPartyWall', { u_value_whole_wall: 0.3 }],
     ];
-    for (const [type, edit, kept] of cases) {
+    for (const [type, edit] of cases) {
+      const kept = edit;
       const store = storeWith({ ...wall(), type } as Element);
       store.getState().updateElement('wall', { extra_json: { ...extra(store), ...edit } });
       expect(extra(store).vulcan_assembly_v1, type).toBeUndefined();
       expect(extra(store), type).toMatchObject(kept);
     }
+  });
+
+  it('a build-up applied to an element with a typed U (several selected) goes aside: the typed U still wins', () => {
+    const typed = { ...wall(), extra_json: { u_value: 0.3 } } as Element;
+    // Layers send their edits to the set-aside key while a typed value stands with no layers applied.
+    expect(typedFabricOverride(typed)).toBe(true);
+    expect(typedFabricOverride(wall())).toBe(false);
+    expect(typedFabricOverride({ ...wall(), extra_json: {} } as Element)).toBe(false);
+    expect(typedFabricOverride({ ...wall(), type: 'BuildingElementPartyWall', extra_json: { u_value_whole_wall: 0.5 } } as Element)).toBe(true);
+    expect(typedFabricOverride({ ...wall(), type: 'BuildingElementGround', extra_json: { u_value: 0.2 } } as Element)).toBe(false);
+    const store = storeWith(typed);
+    store.getState().updateElement('wall', { extra_json: { ...extra(store), [ASSEMBLY_SET_ASIDE_KEY]: envelope } });
+    expect(extra(store)).toMatchObject({ u_value: 0.3, [ASSEMBLY_SET_ASIDE_KEY]: envelope });
+    expect(extra(store).vulcan_assembly_v1).toBeUndefined();
+    // Clearing the typed U then brings the picked layers in, with every value they give.
+    store.getState().updateElement('wall', { extra_json: { ...extra(store), u_value: undefined } });
+    expect(extra(store)).toMatchObject({ vulcan_assembly_v1: envelope });
+    expect(extra(store).u_value).toBeUndefined();
+  });
+
+  it('a party wall whose layers come back drops its whole-wall and interpreted U, so no stale U goes with the layers\' R', () => {
+    const party = { ...wall(), type: 'BuildingElementPartyWall', extra_json: {
+      u_value: 0.4, u_value_whole_wall: 0.2, u_value_interpretation: 'half_construction', u_value_interpreted_value: 0.4, [ASSEMBLY_SET_ASIDE_KEY]: envelope } } as Element;
+    const store = storeWith(party);
+    store.getState().updateElement('wall', { extra_json: { ...extra(store), u_value: undefined } });
+    expect(extra(store)).toMatchObject({ vulcan_assembly_v1: envelope });
+    expect(extra(store).u_value).toBeUndefined();
+    expect(extra(store).u_value_whole_wall).toBeUndefined();
+    expect(extra(store).u_value_interpreted_value).toBeUndefined();
+  });
+
+  it('an existing wall\'s edited rows set aside under a typed U come back when the U is cleared', () => {
+    const rows = [{ material: 'Brick', thickness_mm: 100 }];
+    expect(dropAssemblyEnvelopeOnFabricOverride('BuildingElementOpaque', { u_value: 0.3, [WALL_LAYERS_SET_ASIDE_KEY]: rows },
+      { [WALL_LAYERS_SET_ASIDE_KEY]: rows }, A7_AREAL_HEAT_CAPACITY_INPUT)).toEqual({ wall_layers: rows });
+    // While the U stands they stay aside.
+    const kept = { u_value: 0.35, [WALL_LAYERS_SET_ASIDE_KEY]: rows };
+    expect(dropAssemblyEnvelopeOnFabricOverride('BuildingElementOpaque', { u_value: 0.3, [WALL_LAYERS_SET_ASIDE_KEY]: rows }, kept, A7_AREAL_HEAT_CAPACITY_INPUT)).toEqual(kept);
+  });
+
+  it('rows aside, then a build-up picked under the typed U: clearing the U brings the build-up, not the rows', () => {
+    const rows = [{ material: 'Brick', thickness_mm: 100 }];
+    const store = storeWith({ ...wall(), extra_json: { u_value: 0.3, [WALL_LAYERS_SET_ASIDE_KEY]: rows } } as Element);
+    store.getState().updateElement('wall', { extra_json: { ...extra(store), [ASSEMBLY_SET_ASIDE_KEY]: envelope } });
+    expect(extra(store)[WALL_LAYERS_SET_ASIDE_KEY]).toBeUndefined();
+    store.getState().updateElement('wall', { extra_json: { ...extra(store), u_value: undefined } });
+    expect(extra(store)).toMatchObject({ vulcan_assembly_v1: envelope });
+    expect(extra(store).wall_layers).toBeUndefined();
+    expect(extra(store)[ASSEMBLY_SET_ASIDE_KEY]).toBeUndefined();
+  });
+
+  it('a wall with rows aside under a typed U reopens on U-value, the value the run takes, from its saved file', () => {
+    const rows = [{ material: 'Brick', thickness_mm: 100 }];
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Zone', floorArea: 16, height: 2.4, volume: 38.4 });
+    const zoneId = store.getState().zones[0]!.id;
+    store.getState().addElement({ name: 'Wall', type: 'BuildingElementOpaque', zoneId, pitch: 90, width: 4, height: 2.4,
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }], extra_json: { u_value: 0.3, [WALL_LAYERS_SET_ASIDE_KEY]: rows } } as never);
+    const reopened = createGeometryStore({ defaultDefaultsPath: null });
+    reopened.getState().loadFromCSV(store.getState().generateCSV({ allowUnresolvedMigration: true }));
+    const element = Object.values(reopened.getState().elementsById).find((el) => el.name === 'Wall')!;
+    expect(element.extra_json).toMatchObject({ u_value: 0.3, [WALL_LAYERS_SET_ASIDE_KEY]: rows });
+    expect(inferThermalMethod(element, true)).toBe('u_value');
   });
 
   it('a party-wall half U override removes the assembly R, so the converter derives R from the U', () => {
@@ -225,14 +300,9 @@ describe('assembly versus U-value edits', () => {
     expect(extra(store).vulcan_assembly_v1).toBeUndefined();
   });
 
-  it('writing the assembly value back, or a non-fabric edit, keeps the envelope', () => {
-    const element = wall();
-    element.extra_json = { ...element.extra_json, u_value: 0.2 };
-    const store = storeWith(element);
-    const { updateElement } = store.getState();
-    updateElement('wall', { extra_json: { ...extra(store), solar_absorption_coeff: 0.4 } });
-    expect(extra(store).vulcan_assembly_v1).toEqual(envelope);
-    updateElement('wall', { extra_json: { ...extra(store), u_value: 0.18 } });
+  it('a non-fabric edit keeps the envelope', () => {
+    const store = storeWith(wall());
+    store.getState().updateElement('wall', { extra_json: { ...extra(store), solar_absorption_coeff: 0.4 } });
     expect(extra(store).vulcan_assembly_v1).toEqual(envelope);
   });
 
@@ -248,33 +318,24 @@ describe('assembly versus U-value edits', () => {
     expect(extra(store).vulcan_assembly_v1).toBeUndefined();
   });
 
-  it('clearing U drops the envelope but keeps R as the source', () => {
-    const store = storeWith({ ...wall(), type: 'BuildingElementPartyWall' } as Element);
-    const withoutU = { ...extra(store) };
-    delete withoutU.u_value;
-    store.getState().updateElement('wall', { extra_json: withoutU });
-    expect(extra(store).vulcan_assembly_v1).toBeUndefined();
-    expect(extra(store).thermal_resistance_construction).toBe(5);
-  });
-
   it('changing construction_basis away from the assembly basis drops the envelope', () => {
     const halfEnvelope = { ...envelope, assemblySnapshot: { ...envelope.assemblySnapshot, elementMode: 'BuildingElementPartyWall' } };
     const store = storeWith({
       ...wall(), type: 'BuildingElementPartyWall',
-      extra_json: { u_value: 0.18, thermal_resistance_construction: 5, construction_basis: 'half', vulcan_assembly_v1: halfEnvelope },
+      extra_json: { construction_basis: 'half', vulcan_assembly_v1: halfEnvelope },
     } as Element);
     store.getState().updateElement('wall', { extra_json: { ...extra(store), construction_basis: 'full' } });
     expect(extra(store).vulcan_assembly_v1).toBeUndefined();
   });
 
   it('dormer: an unrelated edit compares against the representative values the section rendered', () => {
-    const representative = { u_value: 0.25, thermal_resistance_construction: 5, vulcan_assembly_v1: envelope };
+    const representative = { mass_distribution_class: 'D: Mass equally distributed', vulcan_assembly_v1: envelope };
     const next = dormerThermalOverrideAfterEdit('BuildingElementOpaque', undefined, representative, {
       ...representative, colour: 'Dark',
     }, A7_AREAL_HEAT_CAPACITY_INPUT);
-    expect(next).toMatchObject({ thermal_resistance_construction: 5, vulcan_assembly_v1: envelope });
+    expect(next).toMatchObject({ vulcan_assembly_v1: envelope });
     expect(dormerThermalOverrideAfterEdit('BuildingElementOpaque', undefined, representative, {
       ...representative, u_value: 0.3,
-    }, A7_AREAL_HEAT_CAPACITY_INPUT)).toEqual({ u_value: 0.3, [ASSEMBLY_SET_ASIDE_KEY]: envelope });
+    }, A7_AREAL_HEAT_CAPACITY_INPUT)).toEqual({ mass_distribution_class: 'D: Mass equally distributed', u_value: 0.3, [ASSEMBLY_SET_ASIDE_KEY]: envelope });
   });
 });

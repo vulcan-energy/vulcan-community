@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { StackFloor } from './elementCanvasFloor';
 import type Konva from 'konva';
 import type { DrawMode } from '../hooks/useDrawingMode';
-import type { Element, ElementType, Floor } from '../geometry/types';
+import type { Element, ElementType } from '../geometry/types';
 import {
   getExactSnappedVertices,
   getWallSupportedSnappedVertices,
@@ -11,6 +12,7 @@ import {
 } from './snapUtils';
 import { getElementShape } from './shapeUtils';
 import { getDormerBundleInfo } from './dormerGeometry';
+import { nextBayShape, type BayDraft } from './hemieBundles';
 import { looseDuctRunEndNearestUnit, primaryPipeRunGap } from './mvhrDuctwork';
 
 /** Horizontal padding inside the blue draw-mode tooltip pill (matches GeometryCanvas). */
@@ -104,7 +106,7 @@ export type VertexGuidance = { snapped: ReadonlySet<number>; looseEnd: { x: numb
 export function getSelectedVertexGuidance(
   element: Element,
   elementsById: Record<string, Element>,
-  effectiveFloors: Floor[],
+  effectiveFloors: StackFloor[],
 ): VertexGuidance {
   const isRegularWallOpaque =
     element.type === 'BuildingElementOpaque' && (element as { is_external_door?: unknown }).is_external_door !== true;
@@ -112,11 +114,19 @@ export function getSelectedVertexGuidance(
   const getSnappedVertices = shouldShowUnsnappedVertexGuidance(element, getElementShape(element))
     ? getWallSupportedSnappedVertices
     : getExactSnappedVertices;
-  const snapped = getSnappedVertices(
-    element,
-    elementsById,
-    isRegularWallOpaque ? { skipVertexMatchFromOtherTypes: ['BuildingElementTransparent'] } : { effectiveFloors },
-  );
+  // A bay's or conservatory's members meet their wall in the plan, so the wall check holds for them.
+  // A dormer's members stand on the roof, not on a wall in the plan: a vertex is snapped where it
+  // meets another member of its dormer (a vertex, or a point along its front wall or cheeks).
+  const dormer = getDormerBundleInfo(element);
+  const snapped = dormer
+    ? getWallSupportedSnappedVertices(element, Object.fromEntries(Object.entries(elementsById)
+      .filter(([, other]) => getDormerBundleInfo(other)?.bundle_id === dormer.bundle_id)),
+      isRegularWallOpaque ? { skipVertexMatchFromOtherTypes: ['BuildingElementTransparent'] } : undefined)
+    : getSnappedVertices(
+      element,
+      elementsById,
+      isRegularWallOpaque ? { skipVertexMatchFromOtherTypes: ['BuildingElementTransparent'] } : { effectiveFloors },
+    );
   // A run the topology check reports as loose: chip at the run end nearest the plant it misses.
   const all = Object.values(elementsById);
   const looseEnd = element.type === 'WaterPipework'
@@ -211,8 +221,21 @@ export type HoverHintTarget = {
   altHeld?: boolean;
 };
 
-/** Hint for a selected element's drag handle; null means native cursor only. */
-export function getHoverHintText(target: HoverHintTarget): string | null {
+/** The hint where S adds a point to the selected shape's edge, on its own and after a handle's hint. */
+export const ADD_POINT_HINT = 'S: add a point here';
+const ADD_POINT_HINT_CLAUSE = 'S: add a point';
+
+/**
+ * Hint for a selected element's drag handle; null means native cursor only. `addPoint`: the
+ * pointer is near the selected shape's edge, where S adds a point (the dotted marker).
+ */
+export function getHoverHintText(target: HoverHintTarget, addPoint = false): string | null {
+  const base = handleHintText(target);
+  if (!addPoint || target.dragging || target.kind !== 'body') return base;
+  return base ? `${base} · ${ADD_POINT_HINT_CLAUSE}` : ADD_POINT_HINT;
+}
+
+function handleHintText(target: HoverHintTarget): string | null {
   // Before a drag: the handle's base action, then its modifier. During one: only the modifier.
   if (target.kind === 'rotate-grip') return target.dragging ? null : 'Drag to rotate';
   if (target.kind === 'vertex') return target.dragging ? 'Shift: no snap' : 'Drag to reshape · Shift: no snap';
@@ -235,6 +258,10 @@ export function getDrawModeTooltipText(
   multiDrawModifierHeld: boolean,
   /** Duct/pipe plan tool only: a bent (Shift) route preview is showing. */
   bendPreviewActive = false,
+  /** Conservatory tool only: whether the next segment is a curve, its end once clicked, and its facets. */
+  conservatory: { arc: boolean; arcEnd: unknown; facets: number } | null = null,
+  /** Bay tool only: its shape and a bow's facets (`bayDrawKey`). */
+  bay: BayDraft | null = null,
 ): string | null {
   if (drawMode === 'none') return null;
 
@@ -250,10 +277,24 @@ export function getDrawModeTooltipText(
     return drawPoints.length === 0 ? 'Click where the door starts, on a wall' : 'Click where the door ends';
   }
 
-  if (drawMode === 'bay' || drawMode === 'conservatory') {
-    if (drawPoints.length === 0) return 'Click where the opening starts';
-    if (drawPoints.length === 1) return 'Click where the opening ends';
-    return 'Drag out, click to set the projection';
+  if (drawMode === 'split-wall') return 'Click a wall where it divides in two';
+
+  if (drawMode === 'conservatory') {
+    if (drawPoints.length === 0) return 'Click where it meets the wall';
+    // The keys change the next segment (`conservatoryDrawKey`), as F changes a duct's next bend.
+    if (conservatory?.arc) {
+      return `${conservatory.arcEnd ? 'Click a point on the curve' : 'Click the end of the curve'} · C: straight · 2–9: facets (${conservatory.facets})`;
+    }
+    return `${drawPoints.length < 3 ? 'Click the next corner' : 'Click the next corner, or back on the wall to close'} · C: curve`;
+  }
+
+  if (drawMode === 'bay') {
+    const step = drawPoints.length === 0 ? 'Click where the opening starts'
+      : drawPoints.length === 1 ? 'Click where the opening ends'
+        : 'Drag out, click to set the projection';
+    // C cycles the shape (`bayDrawKey`): the hint names the one it gives next.
+    const shape = bay?.shape ?? 'box';
+    return `${step} · C: ${nextBayShape(shape)}${shape === 'bow' ? ` · 3, 5, 7, 9: facets (${bay?.facets ?? 5})` : ''}`;
   }
 
   // Ducts and pipes skip the shape-switch clause: their dropdown already shows the keys.
@@ -317,9 +358,9 @@ export function getDrawModeTooltipText(
   }
 
   if (drawMode === 'orthogonal-room') {
-    if (!orthogonalRoomStart) return 'Click and drag to draw room';
+    if (!orthogonalRoomStart) return "Click and drag to draw the room's walls";
     if (orthogonalRoomEnd) return 'Release to finalize';
-    return 'Click and drag to draw room';
+    return "Click and drag to draw the room's walls";
   }
 
   return null;

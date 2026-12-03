@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { containsControlCharacter } from './documentNaming';
 import {
   BrowserDirectoryWorkspaceError,
   type BrowserDirectoryWorkspaceResourceAccess,
@@ -72,14 +73,6 @@ function resourceError(
   });
 }
 
-function isControlCharacter(character: string): boolean {
-  const codePoint = character.codePointAt(0);
-  return (
-    codePoint !== undefined &&
-    (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f))
-  );
-}
-
 function isReservedRootName(name: string): boolean {
   const lower = name.toLowerCase();
   return (
@@ -128,7 +121,7 @@ function captureResourcePath(
     value.includes('\\') ||
     /^[A-Za-z]:\//.test(value) ||
     Array.from(value).length > MAX_PATH_CODE_POINTS ||
-    Array.from(value).some(isControlCharacter)
+    containsControlCharacter(value)
   ) {
     throw invalidPath(handle, value);
   }
@@ -741,7 +734,7 @@ export function createBrowserDirectoryWorkspaceResourceAccess(
             name.includes('/') ||
             name.includes('\\') ||
             Array.from(name).length > MAX_SEGMENT_CODE_POINTS ||
-            Array.from(name).some(isControlCharacter) ||
+            containsControlCharacter(name) ||
             !isRecord(node) ||
             (node.kind !== 'file' && node.kind !== 'directory')
           ) {

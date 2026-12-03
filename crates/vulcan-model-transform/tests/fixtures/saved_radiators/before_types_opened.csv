@@ -1,0 +1,26 @@
+Metadata,,
+PartGcompliance,TRUE
+HeatingControlType,SeparateTempControl
+General_build_type,house
+General_storeys_in_dwelling,1
+Ventilation_altitude,30
+Ventilation_shield_class,Normal
+Ventilation_noise_nuisance,FALSE
+AirPermeability_test_pressure,Standard
+VulcanCsvVersion,4
+GlobalOrientationOffset,0
+
+Zone,,
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Zone 1,Zone,120,48,2.5,FALSE
+
+Wet Emitters,,,,,,,,
+Name,Zone,Type,subcategory,area,unit_number,coords,extra_json
+Blank,Zone 1,WetEmitter,radiator,,1,"0,1,0|1.44,1,0","{}"
+Sample,Zone 1,WetEmitter,radiator,,1,"0,2,0|1.44,2,0","{""n"":1.34,""c_per_m"":0.0112,""length"":1.44,""thermal_mass_per_m"":0.009992283950617284,""frac_convective"":0.92}"
+Sample n,Zone 1,WetEmitter,radiator,,1,"0,3,0|1.44,3,0","{""c_per_m"":0.0112,""length"":1.44,""thermal_mass_per_m"":0.009992283950617284,""frac_convective"":0.92,""n"":1.2}"
+Per metre,Zone 1,WetEmitter,radiator,,2,"0,4,0|1.44,4,0","{""n"":1.34,""frac_convective"":0.7,""thermal_mass_per_m"":0.009992283950617284,""c_per_m"":0.02,""length"":1.44}"
+Output,Zone 1,WetEmitter,radiator,,1,"0,5,0|1.44,5,0","{""n"":1.34,""frac_convective"":0.7,""thermal_mass"":0.014388888888888889,""heat_output_dt50"":1200}"
+Output text,Zone 1,WetEmitter,radiator,,1,"0,6,0|1.44,6,0","{""frac_convective"":0.7,""thermal_mass"":0.014388888888888889,""heat_output_dt50"":""1500"",""n"":1.3}"
+Lumped,Zone 1,WetEmitter,radiator,,3,"0,7,0|1.44,7,0","{""n"":1.34,""frac_convective"":0.7,""thermal_mass"":0.014388888888888889,""c"":0.05}"
+Typed mass,Zone 1,WetEmitter,radiator,,1,"0,8,0|1.44,8,0","{""n"":1.34,""frac_convective"":0.7,""c_per_m"":0.02,""length"":1.44,""thermal_mass_per_m"":0.019}"

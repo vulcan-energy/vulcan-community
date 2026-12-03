@@ -1,0 +1,275 @@
+{
+  "new_build": [
+    {
+      "on": "HeatSourceWet",
+      "field": "type",
+      "value": "BackBoiler",
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a back boiler, and there is no other way to enter one.",
+      "method_note": "epc-unsupported-heating"
+    },
+    {
+      "on": "CombustionAppliances",
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "HEM:EPC has no input for a combustion appliance. Enter the fire or stove as a room heater whose flue names a passive duct.",
+      "method_note": "epc-combustion-appliance"
+    },
+    {
+      "on": "ZoneUnconditioned",
+      "field": "method",
+      "value": "Direct",
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run an unconditioned zone by the direct method. Use the calculated method and state the zone's elements.",
+      "method_note": "epc-unconditioned-zone-direct"
+    },
+    {
+      "on": "HotWaterSource",
+      "field": "HeatSource/*/type",
+      "value": "HeatPump_HWOnly",
+      "when": {
+        "field": "type",
+        "values": [
+          "SmartHotWaterTank"
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a smart hot water tank. Heat a storage tank with it.",
+      "method_note": "epc-hot-water-heat-pump-store"
+    },
+    {
+      "on": "HeatSourceWet",
+      "field": "HeatSource/*/type",
+      "value": "HeatPump_HWOnly",
+      "when": {
+        "field": "type",
+        "values": [
+          "PrimaryThermalStore"
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a primary thermal store. Heat a storage tank with it.",
+      "method_note": "epc-hot-water-heat-pump-store"
+    },
+    {
+      "on": "BuildingElementTransparent",
+      "field": "treatment",
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a curtain or blind: it has no window treatment product, and HEM:EPC cannot take one yet.",
+      "method_note": "epc-curtains-blinds"
+    },
+    {
+      "on": "HeatSourceWet",
+      "field": "product_id",
+      "value": 693000,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run this product: it is an air-to-air heat pump that gives no heating circulation pump power.",
+      "method_note": "epc-unsupported-heating"
+    },
+    {
+      "on": "HeatSourceWarmAir",
+      "field": "type",
+      "value": "WarmAirElectric",
+      "code": "E_PRODUCT_REQUIRED",
+      "reason": "The HEM Database of this HEM:EPC version has no product for this choice, so it cannot run yet.",
+      "method_note": "epc-unsupported-heating"
+    },
+    {
+      "on": "BuildingElementGround",
+      "field": "has_smart_air_brick",
+      "value": true,
+      "code": "E_PRODUCT_REQUIRED",
+      "reason": "The HEM Database lists no smart air brick product, so Vulcan cannot give one.",
+      "method_note": "epc-smart-air-brick"
+    },
+    {
+      "on": "HeatSourceWet",
+      "field": "sink_type",
+      "value": "Air",
+      "when": {
+        "field": "source_type",
+        "values": [
+          "OutsideAir"
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run an air-to-air heat pump: its only HEM Database product gives no heating circulation pump power.",
+      "method_note": "epc-unsupported-heating"
+    }
+  ],
+  "existing": [
+    {
+      "on": "HeatSourceWet",
+      "field": "type",
+      "value": "BackBoiler",
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a back boiler, and there is no other way to enter one.",
+      "method_note": "epc-unsupported-heating"
+    },
+    {
+      "on": "CombustionAppliances",
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "HEM:EPC has no input for a combustion appliance. Enter the fire or stove as a room heater whose flue names a passive duct.",
+      "method_note": "epc-combustion-appliance"
+    },
+    {
+      "on": "BuildingElementAdjacentUnconditionedZone",
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "An existing building's EPC input has no element next to an unconditioned zone. Draw it as an element next to an unheated space, with that space's thermal resistance.",
+      "method_note": "epc-existing-unconditioned-zone"
+    },
+    {
+      "on": "HotWaterSource",
+      "field": "HeatSource/*/type",
+      "value": "HeatPump_HWOnly",
+      "when": {
+        "field": "type",
+        "values": [
+          "SmartHotWaterTank"
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a smart hot water tank. Heat a storage tank with it.",
+      "method_note": "epc-hot-water-heat-pump-store"
+    },
+    {
+      "on": "HeatSourceWet",
+      "field": "HeatSource/*/type",
+      "value": "HeatPump_HWOnly",
+      "when": {
+        "field": "type",
+        "values": [
+          "PrimaryThermalStore"
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a primary thermal store. Heat a storage tank with it.",
+      "method_note": "epc-hot-water-heat-pump-store"
+    },
+    {
+      "on": "Lighting",
+      "reason": "An existing building does not take this.",
+      "method_note": "epc-existing-left-out"
+    },
+    {
+      "on": "ThermalBridgeLinear",
+      "reason": "An existing building does not take this.",
+      "method_note": "epc-existing-left-out"
+    },
+    {
+      "on": "ThermalBridgePoint",
+      "reason": "An existing building does not take this.",
+      "method_note": "epc-existing-left-out"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "ecodesign_controller/weather_comp_a",
+      "when": {
+        "field": "ecodesign_controller/ecodesign_control_class",
+        "values": [
+          1,
+          4,
+          5,
+          8
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "An existing building's heating control of class I, IV, V or VIII takes no weather compensation curve.",
+      "method_note": "epc-weather-compensation-class"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "ecodesign_controller/weather_comp_b",
+      "when": {
+        "field": "ecodesign_controller/ecodesign_control_class",
+        "values": [
+          1,
+          4,
+          5,
+          8
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "An existing building's heating control of class I, IV, V or VIII takes no weather compensation curve.",
+      "method_note": "epc-weather-compensation-class"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "ecodesign_controller/weather_comp_c",
+      "when": {
+        "field": "ecodesign_controller/ecodesign_control_class",
+        "values": [
+          1,
+          4,
+          5,
+          8
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "An existing building's heating control of class I, IV, V or VIII takes no weather compensation curve.",
+      "method_note": "epc-weather-compensation-class"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "ecodesign_controller/weather_compensation_curve_id",
+      "when": {
+        "field": "ecodesign_controller/ecodesign_control_class",
+        "values": [
+          1,
+          4,
+          5,
+          8
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "An existing building's heating control of class I, IV, V or VIII takes no weather compensation curve.",
+      "method_note": "epc-weather-compensation-class"
+    },
+    {
+      "on": "park_home_wall",
+      "field": "surface_material",
+      "value": "Stucco / Aggregate paint",
+      "code": "E_EPC_HEMIE_CONSTRUCTION",
+      "reason": "The existing-building EPC rejects every finish of a stucco or aggregate paint park home wall. Describe the surface by its colour.",
+      "method_note": "epc-park-home-paint"
+    },
+    {
+      "on": "WetEmitter",
+      "field": "subcategory",
+      "value": "fancoil",
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a fan coil on an existing building: its existing-building input has no number of units, which HEM:EPC needs.",
+      "method_note": "epc-existing-fancoil"
+    },
+    {
+      "on": "HeatSourceWet",
+      "field": "product_id",
+      "value": 693000,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run this product: it is an air-to-air heat pump that gives no heating circulation pump power.",
+      "method_note": "epc-unsupported-heating"
+    },
+    {
+      "on": "HeatSourceWarmAir",
+      "field": "type",
+      "value": "WarmAirElectric",
+      "code": "E_PRODUCT_REQUIRED",
+      "reason": "The HEM Database of this HEM:EPC version has no product for this choice, so it cannot run yet.",
+      "method_note": "epc-unsupported-heating"
+    },
+    {
+      "on": "HeatSourceWet",
+      "field": "sink_type",
+      "value": "Air",
+      "when": {
+        "field": "source_type",
+        "values": [
+          "OutsideAir"
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run an air-to-air heat pump: its only HEM Database product gives no heating circulation pump power.",
+      "method_note": "epc-unsupported-heating"
+    }
+  ],
+  "direct": []
+}

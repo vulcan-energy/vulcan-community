@@ -20,6 +20,7 @@
 import { useState } from 'react';
 import type { Element } from '../../geometry/types';
 import { StandardDropdown } from '../StandardDropdown';
+import { CompactSegmentedControl } from '../WindowDetailControls';
 import {
   hydrateServiceLineFromElement,
   renderServiceLineCoreFields,
@@ -80,9 +81,11 @@ export const waterPipeworkFormModule: ElementFormModule<WaterPipeworkFormState> 
       <>
         {renderFieldLabel('Location:', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs('location')}>
-          <StandardDropdown
+          <CompactSegmentedControl<'' | 'internal' | 'external'>
+            ariaLabel="Location"
             value={location}
             onChange={(value) => {
+              if (value === location) return;
               const nextValue = value as ElementOfType<'WaterPipework'>['location'];
               setLocation(nextValue);
               commitExistingElementDraft({ location: nextValue });
@@ -91,8 +94,6 @@ export const waterPipeworkFormModule: ElementFormModule<WaterPipeworkFormState> 
               { value: 'internal', label: 'Internal' },
               { value: 'external', label: 'External' },
             ]}
-            variant="ghost"
-            size="md"
           />
         </div>
         {renderFieldLabel('Pipework Type:', elementType)}
@@ -105,7 +106,7 @@ export const waterPipeworkFormModule: ElementFormModule<WaterPipeworkFormState> 
               commitExistingElementDraft({ pipework_type: nextValue });
             }}
             options={[
-              { value: '', label: 'Select pipework type' },
+              { value: '', label: 'Choose' },
               { value: 'primary', label: 'Primary' },
               // A products target reads primary pipework only; distribution pipework is not read there.
               ...(hemDatabaseProducts && pipeworkType !== 'distribution' ? [] : [{ value: 'distribution', label: 'Distribution' }]),

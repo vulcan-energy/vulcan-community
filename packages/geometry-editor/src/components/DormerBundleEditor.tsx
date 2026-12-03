@@ -125,11 +125,11 @@
 // isn't centrally reset" gap) but it does not reach the specific mechanism
 // decision 8 hypothesized.
 
+import { plainMessageError, shownErrorText } from '../lib/jsonTypes';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { roundToTwoDecimals } from '../geometry/constants';
+import { roundToTwoDecimals, pitchFacing } from '../geometry/constants';
 import type { Element, ElementType, Floor } from '../geometry/types';
-import { useGeometryStore, type GeometryStoreApi } from '../stores/geometryStore';
-import { isExistingBuilding } from '../lib/windowOpenings';
+import type { GeometryStoreApi } from '../stores/geometryStore';
 import {
   buildDormerBundleDraft,
   getDormerBundleInfo,
@@ -151,6 +151,7 @@ import type { WallSharedFormGroup } from './elementForms/wallShared';
 import { ParentElementDropdown } from './ParentElementDropdown';
 import { useTargetRules } from '../hooks/useTargetRules';
 import { StandardInput } from './StandardInput';
+import { Labelled } from './PartFieldLabel';
 import { CompactSegmentedControl } from './WindowDetailControls';
 import './HemieBundleEditor.css';
 
@@ -192,14 +193,16 @@ export interface DormerBundleEditorApi {
   resetDormer: () => void;
 }
 
-/** A labelled field in the part editor's style. */
-function field(label: string, control: ReactNode, note?: ReactNode) {
-  return (
-    <div className="part-editor__field">
-      <div className="element-label part-editor__label"><span>{label}</span>{note ? <span className="part-editor__note">{note}</span> : null}</div>
-      {control}
-    </div>
-  );
+const DORMER_SHAPES: { value: DormerType; label: string }[] = [
+  { value: 'flat', label: 'Flat' },
+  { value: 'mono-pitch', label: 'Mono' },
+  { value: 'gable-front', label: 'Dual' },
+  { value: 'hip', label: 'Hip' },
+];
+
+/** A labelled field in the part editor's style, its label with its tooltip. */
+function field(label: string, tip: string, control: ReactNode) {
+  return <Labelled label={label} tip={tip} kind="Dormer">{control}</Labelled>;
 }
 
 export function useDormerBundleEditor(args: {
@@ -239,9 +242,7 @@ export function useDormerBundleEditor(args: {
     elementType,
     fieldUnit,
   } = args;
-  // A flat dormer is HEMIE's dormer roof type; elsewhere a dormer is plain geometry, where a
-  // mono-pitch dormer at 0° draws the same roof.
-  const { hemieBundles, constructionBands } = useTargetRules();
+  const { constructionBands } = useTargetRules();
 
   const selectedElement = selection.id ? getElementById(selection.id) ?? null : null;
   const selectedIsDormerAnchor = isDormerAnchorElement(selectedElement);
@@ -251,7 +252,8 @@ export function useDormerBundleEditor(args: {
   const [dormerRoofIsUnheatedPitchedRoof, setDormerRoofIsUnheatedPitchedRoof] = useState<boolean>(false);
   const [dormerSideWindows, setDormerSideWindows] = useState<boolean>(false);
   const [dormerError, setDormerError] = useState<string | null>(null);
-  const existingBuilding = useGeometryStore(isExistingBuilding);
+  // The roof's own fields, open under its row: closed for each dormer opened.
+  const [roofOpen, setRoofOpen] = useState(false);
 
   const mergeDormerExtraJson = (
     existingExtraJson: Record<string, unknown> | undefined,
@@ -316,7 +318,7 @@ export function useDormerBundleEditor(args: {
       (element) => element.type === 'BuildingElementOpaque' && element.name === targetHostName,
     );
     if (!host || !isValidDormerHost(host, geometryStore.getState().globalOrientationOffset)) {
-      throw new Error('Dormers must stay attached to a valid sloped roof polygon.');
+      throw plainMessageError('Put the dormer on a sloped roof.');
     }
 
     const nextParameters: DormerBundleParameters = {
@@ -352,12 +354,12 @@ export function useDormerBundleEditor(args: {
       || anchor.name
     ).trim();
     if (!bundleName) {
-      throw new Error('Dormer name is required.');
+      throw plainMessageError('Enter a name for the dormer.');
     }
     if (suppliedBundleName !== undefined) {
       const duplicateNameIssue = getDormerBundleNameIssue(bundleName, metadata.bundle_id);
       if (duplicateNameIssue) {
-        throw new Error(duplicateNameIssue);
+        throw plainMessageError(duplicateNameIssue);
       }
     }
 
@@ -383,11 +385,17 @@ export function useDormerBundleEditor(args: {
       floors,
       thermalOverrides: overrides.thermalOverrides ?? metadata.thermal_overrides,
       globalOrientationOffset: geometryStore.getState().globalOrientationOffset,
+      elements: Object.values(geometryStore.getState().elementsById),
       omitFrameAreaFraction: constructionBands,
     });
 
     if (!draft) {
-      throw new Error('Unable to regenerate this dormer from the current parameters.');
+      // A dual or hip roof keeps its pitch and lowers the front wall to fit (`resolveDormerGeometry`). It fails when its
+      // ridge rises too high for the slope, or too little to make a roof (a narrow or low-pitch dormer), so the advice
+      // names both ways to change it.
+      throw plainMessageError(nextParameters.dormerType === 'hip' || nextParameters.dormerType === 'gable-front'
+        ? `'${bundleName}' does not fit on '${host.name}' with a roof pitch of ${roundToTwoDecimals(nextParameters.gableRoofPitch)}°. Change the roof pitch or the dormer width, or move it down the slope.`
+        : `'${bundleName}' does not fit on '${host.name}' at these sizes. Make it narrower or lower, or move it down the slope.`);
     }
 
     const zoneId = host.zoneId || elementZoneId || anchor.zoneId;
@@ -463,7 +471,7 @@ export function useDormerBundleEditor(args: {
       (element) => element.type === 'BuildingElementOpaque' && element.name === hostName,
     );
     if (!host || !isValidDormerHost(host, geometryStore.getState().globalOrientationOffset)) {
-      throw new Error('Dormers must stay attached to a valid sloped roof polygon.');
+      throw plainMessageError('Put the dormer on a sloped roof.');
     }
 
     const existingNames = Object.values(elementsById)
@@ -517,12 +525,13 @@ export function useDormerBundleEditor(args: {
           thermalOverrides: metadata.thermal_overrides,
           globalOrientationOffset: geometryStore.getState().globalOrientationOffset,
           omitFrameAreaFraction: constructionBands,
+          elements: Object.values(geometryStore.getState().elementsById),
         }),
       )
       .find((draft): draft is NonNullable<typeof draft> => Boolean(draft));
 
     if (!duplicateDraft) {
-      throw new Error('Unable to place the duplicated dormer on the current host roof.');
+      throw plainMessageError('Vulcan cannot place a copy of the dormer on this roof. Move the dormer, then try again.');
     }
 
     const zoneId = host.zoneId || elementZoneId || anchor.zoneId;
@@ -560,9 +569,14 @@ export function useDormerBundleEditor(args: {
       regenerateDormerAnchor(selection.id, overrides);
       setDormerError(null);
     } catch (error) {
-      // Side windows that do not fit are named; the dormer stays as it was.
+      // The dormer stays as it was, and the panel says why. A choice it could not take goes back to
+      // the dormer's own; a typed size stays in its field with the reason, until the dormer fits.
       if (overrides.parameters?.sideWindows) setDormerSideWindows(false);
-      if (dormerSideWindows || overrides.parameters?.sideWindows) setDormerError(error instanceof Error ? error.message : String(error));
+      const stored = getDormerBundleMetadata(getElementById(selection.id) ?? null);
+      if (overrides.parameters?.dormerType && stored) setSelectedDormerType(stored.dormerType);
+      if (overrides.parameters?.isUnheatedPitchedRoof !== undefined && stored) setDormerRoofIsUnheatedPitchedRoof(!!stored.isUnheatedPitchedRoof);
+      console.error(error);
+      setDormerError(shownErrorText(error, 'Vulcan could not change the dormer. Try again.'));
     }
   };
 
@@ -654,12 +668,14 @@ export function useDormerBundleEditor(args: {
   const hydrateDormerMetadata = (element: Element) => {
     const dormerMetadata = getDormerBundleMetadata(element);
     if (!dormerMetadata) return;
+    setDormerError(null);
+    setRoofOpen(false);
     setSelectedDormerType(dormerMetadata.dormerType);
     dormerWidthInput.setValue(roundToTwoDecimals(dormerMetadata.dormerWidth));
     setDormerDepth(roundToTwoDecimals(dormerMetadata.dormerDepth));
     dormerFrontWallHeightInput.setValue(roundToTwoDecimals(dormerMetadata.frontWallHeight));
-    dormerRoofPitchInput.setValue(dormerMetadata.dormerRoofPitch);
-    gableRoofPitchInput.setValue(dormerMetadata.gableRoofPitch);
+    dormerRoofPitchInput.setValue(roundToTwoDecimals(dormerMetadata.dormerRoofPitch));
+    gableRoofPitchInput.setValue(roundToTwoDecimals(dormerMetadata.gableRoofPitch));
     setDormerRoofIsUnheatedPitchedRoof(!!dormerMetadata.isUnheatedPitchedRoof);
     setDormerSideWindows(!!dormerMetadata.sideWindows);
     dormerWindowWidthInput.setValue(roundToTwoDecimals(dormerMetadata.windowWidth));
@@ -678,9 +694,14 @@ export function useDormerBundleEditor(args: {
   // The part editor's slots (as the roof, bay and conservatory): the host, the shape, the
   // measurements in HEM:EPC's terms and the window, each a labelled field.
   const pitchInput = selectedDormerType === 'mono-pitch' ? dormerRoofPitchInput : gableRoofPitchInput;
+  const roofSummary = [
+    DORMER_SHAPES.find((shape) => shape.value === selectedDormerType)?.label,
+    selectedDormerType === 'flat' ? null : `${roundToTwoDecimals(selectedDormerType === 'mono-pitch' ? dormerRoofPitch : gableRoofPitch)}°`,
+    dormerRoofIsUnheatedPitchedRoof ? 'unheated' : 'heated',
+  ].filter(Boolean).join(' · ');
   const renderDormerBundleEditor = (): ReactNode => (
     <div className="part-editor__body">
-      {field('On', (
+      {field('On', 'on', (
         <ParentElementDropdown
           value={wallShared.parentElement}
           onChange={(value) => {
@@ -689,52 +710,69 @@ export function useDormerBundleEditor(args: {
           }}
           elementType={elementType}
           zoneId={elementZoneId}
-          placeholder="Select the roof"
-          only={(parent) => parent.type === 'BuildingElementOpaque' && typeof parent.pitch === 'number' && parent.pitch > 0 && parent.pitch < 90 && (!getDormerBundleInfo(parent) || getDormerBundleInfo(parent)?.bundle_id !== (selection.type === 'element' ? getDormerBundleInfo(elementsById[selection.id])?.bundle_id : undefined))}
+          placeholder="Choose"
+          only={(parent) => parent.type === 'BuildingElementOpaque' && typeof parent.pitch === 'number' && parent.pitch > 0 && pitchFacing(parent.pitch) === 'up' && (!getDormerBundleInfo(parent) || getDormerBundleInfo(parent)?.bundle_id !== (selection.type === 'element' ? getDormerBundleInfo(elementsById[selection.id])?.bundle_id : undefined))}
           selfId={selection.type === 'element' ? selection.id : undefined}
         />
       ))}
-      {field('Shape', (
-        <CompactSegmentedControl
-          ariaLabel="Dormer shape"
-          value={selectedDormerType}
-          options={[
-            ...(hemieBundles || selectedDormerType === 'flat' ? [{ value: 'flat' as const, label: 'Flat' }] : []),
-            { value: 'mono-pitch' as const, label: 'Mono' },
-            { value: 'gable-front' as const, label: 'Dual' },
-            { value: 'hip' as const, label: 'Hip' },
-          ]}
-          onChange={(value) => {
-            setSelectedDormerType(value);
-            commitDormerAnchorChanges({ parameters: { dormerType: value } });
-          }}
-        />
-      ))}
       <div className="part-editor__two">
-        {field('Width', <StandardInput {...decimalInputProps(dormerWidthInput)} unit={fieldUnit('width')} step="0.1" min="0" variant="ghost" size="md" />, 'drawn')}
-        {field('Front height', <StandardInput {...decimalInputProps(dormerFrontWallHeightInput)} unit={fieldUnit('height')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Width', 'width', <StandardInput {...decimalInputProps(dormerWidthInput)} unit={fieldUnit('width')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Front height', 'frontHeight', <StandardInput {...decimalInputProps(dormerFrontWallHeightInput)} unit={fieldUnit('height')} step="0.1" min="0" variant="ghost" size="md" />)}
       </div>
-      {selectedDormerType === 'flat' ? null : (
-        <div className="part-editor__two">
-          {field(
-            'Roof pitch',
-            <StandardInput {...decimalInputProps(pitchInput)} unit="°" step="1" min="0" max="89" variant="ghost" size="md" />,
-            selectedDormerType === 'mono-pitch' ? undefined : 'side slopes',
-          )}
+      {/* The roof in one row, as a part's roof row: its shape, pitch and the space below, with Edit to change them. */}
+      {field('Roof', 'roof', (
+        <div className="part-editor__roof-row">
+          <span>{roofSummary}</span>
+          <button type="button" className="field-source-note__link" aria-expanded={roofOpen} onClick={() => setRoofOpen((open) => !open)}>
+            {roofOpen ? 'Close' : 'Edit ›'}
+          </button>
         </div>
-      )}
+      ))}
+      {roofOpen ? (
+        <>
+          {field('Shape', 'shape', (
+            <CompactSegmentedControl
+              ariaLabel="Dormer shape"
+              value={selectedDormerType}
+              options={DORMER_SHAPES}
+              onChange={(value) => {
+                setSelectedDormerType(value);
+                commitDormerAnchorChanges({ parameters: { dormerType: value } });
+              }}
+            />
+          ))}
+          {selectedDormerType === 'flat' ? null : (
+            <div className="part-editor__two">
+              {field('Roof pitch', 'roofPitch', <StandardInput {...decimalInputProps(pitchInput)} unit="°" step="1" min="0" max="89" variant="ghost" size="md" />)}
+            </div>
+          )}
+          {field('Space below', 'roofSpace', (
+            <CompactSegmentedControl
+              ariaLabel="Dormer roof"
+              value={dormerRoofIsUnheatedPitchedRoof ? 'unheated' : 'heated'}
+              options={[{ value: 'heated', label: 'Heated' }, { value: 'unheated', label: 'Unheated pitched' }]}
+              onChange={(value) => {
+                setDormerRoofIsUnheatedPitchedRoof(value === 'unheated');
+                commitDormerAnchorChanges({ parameters: { isUnheatedPitchedRoof: value === 'unheated' } });
+              }}
+            />
+          ))}
+        </>
+      ) : null}
+      {/* A shape or size the slope cannot take says why here. */}
+      {dormerError ? <div className="field-source-note part-editor__notice" role="alert">{dormerError}</div> : null}
       <div className="part-editor__divider" />
       <div className="part-editor__two">
-        {field('Window width', <StandardInput {...decimalInputProps(dormerWindowWidthInput)} unit={fieldUnit('width', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
-        {field('Window height', <StandardInput {...decimalInputProps(dormerWindowHeightInput)} unit={fieldUnit('height', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Window width', 'windowWidth', <StandardInput {...decimalInputProps(dormerWindowWidthInput)} unit={fieldUnit('width', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Window height', 'windowHeight', <StandardInput {...decimalInputProps(dormerWindowHeightInput)} unit={fieldUnit('height', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
       </div>
       <div className="part-editor__two">
-        {field('Sill height', <StandardInput {...decimalInputProps(dormerWindowSillHeightInput)} unit={fieldUnit('base_height', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Sill height', 'sillHeight', <StandardInput {...decimalInputProps(dormerWindowSillHeightInput)} unit={fieldUnit('base_height', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
         {!constructionBands
-          ? field('Frame fraction', <StandardInput {...decimalInputProps(dormerFrameAreaFractionInput)} unit={fieldUnit('frame_area_fraction', 'BuildingElementTransparent')} step="0.01" min="0" max="1" variant="ghost" size="md" />)
+          ? field('Frame fraction', 'frameFraction', <StandardInput {...decimalInputProps(dormerFrameAreaFractionInput)} unit={fieldUnit('frame_area_fraction', 'BuildingElementTransparent')} step="0.01" min="0" max="1" variant="ghost" size="md" />)
           : null}
       </div>
-      {existingBuilding ? field('Side windows', (
+      {constructionBands ? field('Side windows', 'sideWindows', (
         <CompactSegmentedControl
           ariaLabel="Side windows"
           value={dormerSideWindows ? 'yes' : 'no'}
@@ -745,19 +783,6 @@ export function useDormerBundleEditor(args: {
           }}
         />
       )) : null}
-      {dormerError && existingBuilding ? <div className="field-source-note part-editor__notice" role="alert">{dormerError}</div> : null}
-      {field('Roof', (
-        <CompactSegmentedControl
-          ariaLabel="Dormer roof"
-          value={dormerRoofIsUnheatedPitchedRoof ? 'unheated' : 'heated'}
-          options={[{ value: 'heated', label: 'Heated' }, { value: 'unheated', label: 'Unheated pitched' }]}
-          onChange={(value) => {
-            setDormerRoofIsUnheatedPitchedRoof(value === 'unheated');
-            commitDormerAnchorChanges({ parameters: { isUnheatedPitchedRoof: value === 'unheated' } });
-          }}
-        />
-      ))}
-      <div className="field-source-note">Changes redraw the dormer's roof, cheeks, window and roof cutout.</div>
     </div>
   );
 

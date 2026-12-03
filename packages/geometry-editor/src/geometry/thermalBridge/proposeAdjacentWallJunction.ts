@@ -18,7 +18,8 @@
  * **`zonesCompatible`:** skip if both have `zoneId` and they differ.
  */
 
-import { roundToTwoDecimals } from '../constants';
+import type { StackFloor } from '../../lib/elementCanvasFloor';
+import { roundToTwoDecimals, isVerticalPitch } from '../constants';
 import type {
   BuildingElementAdjacentConditionedSpace,
   BuildingElementAdjacentUnconditionedSpace_Simple,
@@ -44,7 +45,8 @@ const MIN_WALL_LEN_XY_M = 0.05;
 /** Slab Z must lie within the wall’s vertical fabric span (same band as {@link proposeE7PartyFloorToExternalWall}). */
 const Z_BAND_EPS_M = 0.04;
 
-function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
+/** Plan (x, y) distance between two points. */
+export function dist2XY(a: { x: number; y: number }, b: { x: number; y: number }): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
@@ -53,7 +55,8 @@ export function zonesCompatible(a: string | undefined, b: string | undefined): b
   return true;
 }
 
-function projectOnWallLine(
+/** Scalar projection of `p` onto the ray Wa→Wb, and perpendicular distance to the infinite line. */
+export function projectOnWallLine(
   Wa: { x: number; y: number },
   Wb: { x: number; y: number },
   p: { x: number; y: number },
@@ -71,7 +74,8 @@ function projectOnWallLine(
   return { t, perp, wallLen };
 }
 
-function pointOnWallAtT(
+/** Point at normalized distance `t` along segment Wa→Wb (`wallLen` = |Wb−Wa|). */
+export function pointOnWallAtT(
   Wa: { x: number; y: number },
   Wb: { x: number; y: number },
   t: number,
@@ -147,7 +151,7 @@ function lineVerticalExtentM(el: Element, foot: number): LineVerticalExtentM {
 
 function adjacentVerticalExtentM(
   adj: BuildingElementAdjacentConditionedSpace | BuildingElementAdjacentUnconditionedSpace_Simple,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
 ): LineVerticalExtentM {
   return lineVerticalExtentM(
     adj,
@@ -161,7 +165,7 @@ function adjacentVerticalExtentM(
  */
 export function opaqueEnvelopeVerticalExtentM(
   wall: BuildingElementOpaque | BuildingElementPartyWall,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
 ): LineVerticalExtentM {
   return lineVerticalExtentM(
     wall,
@@ -169,10 +173,18 @@ export function opaqueEnvelopeVerticalExtentM(
   );
 }
 
+/** Vertical span of an external wall or a wall to an unheated space (E18 pairing with a party wall). */
+export function heatLossWallVerticalExtentM(
+  wall: BuildingElementOpaque | BuildingElementAdjacentUnconditionedSpace_Simple,
+  floors: StackFloor[] | undefined,
+): LineVerticalExtentM {
+  return wall.type === 'BuildingElementOpaque' ? opaqueEnvelopeVerticalExtentM(wall, floors) : adjacentVerticalExtentM(wall, floors);
+}
+
 /** Vertical span for a vertical adjacent segment — shared with roof × adjacent R8/R9 pairing. */
 export function adjacentEnvelopeVerticalExtentM(
   adj: BuildingElementAdjacentConditionedSpace | BuildingElementAdjacentUnconditionedSpace_Simple,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
 ): { zLo: number; zHi: number } {
   return adjacentVerticalExtentM(adj, floors);
 }
@@ -277,7 +289,7 @@ export function isAdjacentVerticalEnvelopeLine(
   const coords = el.coordinates;
   if (!coords || coords.length !== 2) return false;
   const pitch = el.pitch;
-  if (typeof pitch === 'number' && Number.isFinite(pitch) && pitch !== 90) return false;
+  if (typeof pitch === 'number' && Number.isFinite(pitch) && !isVerticalPitch(pitch)) return false;
   const w = dist2XY(coords[0], coords[1]);
   const h = typeof el.height === 'number' && el.height > 0 ? el.height : 0;
   if (w < MIN_WALL_LEN_XY_M || h <= 0) return false;
@@ -293,12 +305,12 @@ export function isAdjacentVerticalEnvelopeLine(
  */
 export function proposeAdjacentWallJunctionThermalBridges(
   elements: Element[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
 ): FacadeOpeningTbProposal[] {
-  if (!floors || floors.length === 0) return [];
+  if (!rawFloors || rawFloors.length === 0) return [];
   // Bake wall-derived storey heights + user overrides so downstream slab/base elevations match
   // what the floor picker and 3D viewer display.
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
 
   const walls = elements.filter((e): e is BuildingElementOpaque => isExternalLineWall(e));
   const unconditionedFloors = elements.filter(isHorizontalUnconditionedFloorAdjacentLine);
@@ -371,5 +383,96 @@ export function proposeAdjacentWallJunctionThermalBridges(
     }
   }
 
+  out.push(...exposedFloorPolygonJunctions(walls, elements.filter(isExposedFloorPolygon), floors));
+  return out;
+}
+
+/** True when an area's centroid lies on the side a wall faces (right of its drawn direction, as the CSV orientation is derived). */
+export function polygonOnWallOuterSide(area: Pick<Element, 'coordinates'>, wall: Pick<Element, 'coordinates'>): boolean {
+  const c = area.coordinates;
+  const centroid = c.reduce((acc, p) => ({ x: acc.x + p.x / c.length, y: acc.y + p.y / c.length }), { x: 0, y: 0 });
+  const a = wall.coordinates[0]!;
+  const b = wall.coordinates[1]!;
+  return (centroid.x - a.x) * (b.y - a.y) - (centroid.y - a.y) * (b.x - a.x) > 0;
+}
+
+/**
+ * An exposed floor drawn as an area: a horizontal unheated-adjacent polygon (a floor over a garage)
+ * or an opaque floor to outside air (pitch 180, an overhang).
+ */
+export function isExposedFloorPolygon(el: Element): boolean {
+  if (el.isPlaceholder) return false;
+  const c = el.coordinates;
+  if (!c || c.length < 3) return false;
+  const pitch = (el as { pitch?: number }).pitch;
+  if (el.type === 'BuildingElementAdjacentUnconditionedSpace_Simple') {
+    if (pitch !== 0 && pitch !== 180) return false;
+  } else if (el.type !== 'BuildingElementOpaque' || pitch !== 180) {
+    return false;
+  }
+  const z0 = c[0]!.z ?? 0;
+  return c.every((p) => Math.abs((p.z ?? 0) - z0) <= 1e-2);
+}
+
+/**
+ * **E20** where an external wall stands on an exposed floor's edge, **E21** where the floor sits on
+ * the head of the wall below it (the inverted case: the wall under a soffit).
+ */
+function exposedFloorPolygonJunctions(
+  walls: BuildingElementOpaque[],
+  exposedFloors: Element[],
+  floors: StackFloor[],
+): FacadeOpeningTbProposal[] {
+  const out: FacadeOpeningTbProposal[] = [];
+  for (const floor of exposedFloors) {
+    const z = elementBaseElevationMForTb(floor, floors);
+    const edges = closedHorizontalFloorPlanRingEdgesXY(floor.coordinates);
+    for (const wall of walls) {
+      if (!zonesCompatible(wall.zoneId, floor.zoneId)) continue;
+      const wExt = opaqueEnvelopeVerticalExtentM(wall, floors);
+      // The floor is the room's own floor on the wall standing on its edge, and outside the wall
+      // below it (an overhang); a floor inside the walls below it is not exposed at their head.
+      const outside = polygonOnWallOuterSide(floor, wall);
+      const standsOn = Math.abs(z - wExt.foot) <= Z_BAND_EPS_M && !outside;
+      const under = Math.abs(z - wExt.zHi) <= Z_BAND_EPS_M && outside;
+      if (!standsOn && !under) continue;
+      const Wa = wall.coordinates[0]!;
+      const Wb = wall.coordinates[1]!;
+      edges.forEach(([[ax, ay], [bx, by]], edgeIdx) => {
+        const overlap = planOverlapAdjacentOnWall(Wa, Wb, { x: ax, y: ay }, { x: bx, y: by });
+        if (!overlap) return;
+        const runs: Array<[number, number]> = standsOn
+          ? lineFaceRunsAtHeight(wall, overlap.wallLen, overlap.tLo, overlap.tHi, z - wExt.foot, Z_BAND_EPS_M)
+          : [[overlap.tLo, overlap.tHi]];
+        for (const [tLo, tHi] of runs) {
+          const a = pointOnWallAtT(Wa, Wb, tLo, overlap.wallLen);
+          const b = pointOnWallAtT(Wa, Wb, tHi, overlap.wallLen);
+          const L = dist2XY(a, b);
+          if (L < MIN_PLAN_OVERLAP_M) continue;
+          const junctionCode = standsOn ? 'E20' : 'E21';
+          const zr = roundToTwoDecimals(z);
+          out.push({
+            proposalId: `${junctionCode.toLowerCase()}:${wall.id}:${floor.id}:e${edgeIdx}:${roundToTwoDecimals(tLo)}`,
+            openingId: floor.id,
+            openingName: `${floor.name} ↔ ${wall.name}`,
+            zoneId: wall.zoneId ?? floor.zoneId,
+            edgeRole: 'unheated_adjacent_wall_junction',
+            junctionCode,
+            suggestedLengthM: roundToTwoDecimals(L),
+            linearThermalTransmittance: psiTable37ForCode(junctionCode),
+            reason: standsOn
+              ? `E20 exposed floor (normal): "${wall.name}" stands on the edge of exposed floor "${floor.name}"`
+              : `E21 exposed floor (inverted): exposed floor "${floor.name}" sits on the head of "${wall.name}"`,
+            coordinates: [
+              { x: roundToTwoDecimals(a.x), y: roundToTwoDecimals(a.y), z: zr },
+              { x: roundToTwoDecimals(b.x), y: roundToTwoDecimals(b.y), z: zr },
+            ],
+            parentElementForTb: wall.name,
+            hostElementIds: [wall.id, floor.id],
+          });
+        }
+      });
+    }
+  }
   return out;
 }

@@ -67,10 +67,32 @@ pub fn generic_fhs_preflight_error(technical_message: &str) -> Value {
         } else {
             technical_message
         },
-        "Check FHS inputs.",
+        // The engine's own sentence says what is wrong, without its report header.
+        strip_invalid_request_prefix(technical_message)
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.ends_with("error:"))
+            .unwrap_or("The engine refused the model and gave no reason. Check the model inputs."),
         technical_message,
     )
 }
+
+/// A failure of Vulcan's own check, not of the model: the assessor gets a plain line and the
+/// raw text stays in the technical details.
+pub fn internal_preflight_error(technical_message: &str) -> Value {
+    fhs_preflight_error(
+        "/".to_string(),
+        "fhs_preflight",
+        "fhs_preflight",
+        technical_message.trim(),
+        "Vulcan could not check this model. Save it and try again.",
+        technical_message,
+    )
+}
+
+/// What the assessor reads when a dwelling with MVHR has background vents.
+const MVHR_BACKGROUND_VENTS: &str =
+    "Part F: a dwelling with MVHR must not have air vents. Remove the air vents, or choose another ventilation type.";
 
 /// Classify one upstream FHS preflight failure without hiding unknown messages.
 pub fn classify_fhs_preflight_error_line(message: &str) -> Value {
@@ -84,6 +106,30 @@ pub fn classify_fhs_preflight_error_line(message: &str) -> Value {
             "hot_water",
             "Bath size is too small for FHS hot-water generation.",
             "Increase bath size.",
+            technical_message,
+        );
+    }
+
+    if lower.contains("dwelling lacks sufficient continuous mechanical extract rate") {
+        return fhs_preflight_error(
+            "/part_f".to_string(),
+            "fhs_part_f",
+            "part_f",
+            "FHS Part F ventilation validation failed.",
+            "The continuous extract rate is below the Part F minimum. Raise the ventilation flow rate.",
+            technical_message,
+        );
+    }
+
+    // The editor's own Part F rule (geometry-editor `partF/rules.ts`, mvhrNoBackgroundVents) says
+    // the same in the same words, so the run control and the element agree.
+    if lower.contains("dwelling with mvhr ventilation system should not have background vents") {
+        return fhs_preflight_error(
+            "/part_f".to_string(),
+            "fhs_part_f",
+            "part_f",
+            "FHS Part F ventilation validation failed.",
+            MVHR_BACKGROUND_VENTS,
             technical_message,
         );
     }
@@ -238,4 +284,14 @@ pub fn extract_fhs_preflight_errors(raw_error: &str) -> Vec<Value> {
         .into_iter()
         .map(|message| classify_fhs_preflight_error_line(&message))
         .collect()
+}
+
+/// A failed FHS preprocess report as the editor's error items: one per failure line, or one
+/// generic item that keeps the whole report when no line can be read from it. Never empty.
+pub fn classify_fhs_preflight_errors(raw_error: &str) -> Vec<Value> {
+    let errors = extract_fhs_preflight_errors(raw_error);
+    if errors.is_empty() {
+        return vec![generic_fhs_preflight_error(raw_error)];
+    }
+    errors
 }

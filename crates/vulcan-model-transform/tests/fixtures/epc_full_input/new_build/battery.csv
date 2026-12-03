@@ -1,0 +1,98 @@
+Metadata
+HasElectricitySmartMeter,FALSE
+IsExistingBuilding,FALSE
+ColdWaterSource,mains water
+Ventilation_cross_vent_possible,FALSE
+Ventilation_terrain_class,Suburban
+AirPermeability_ventilation_zone_height,5
+Appliances_has_dryer,FALSE
+Appliances_has_dishwasher,FALSE
+Appliances_has_separate_fridge_or_freezer,TRUE
+Product_radiator,650047
+VulcanCsvVersion,3
+PartGcompliance,TRUE
+BuildingLength,5
+BuildingWidth,4
+GroundFloorArea,20
+NumberOfBedrooms,1
+NumberOfWetRooms,2
+NumberOfHotTappedRooms,1
+NumberOfUtilityRooms,0
+NumberOfBathrooms,1
+NumberOfSanitaryAccommodations,0
+NumberOfHabitableRooms,1
+HeatingControlType,SeparateTempControl
+KitchenExtractorHoodExternal,FALSE
+PartO_active_cooling_required,FALSE
+General_build_type,semi_detached_end_terrace
+General_storeys_in_dwelling,1
+Ventilation_ventilation_zone_base_height,0
+AirPermeability_test_pressure,Standard
+AirPermeability_test_result,4
+Ventilation_altitude,30
+Ventilation_shield_class,Normal
+Ventilation_noise_nuisance,FALSE
+
+Zone
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Room,Zone,50,20,2.5,FALSE,10,10
+
+Exposed Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_external_door,is_unheated_pitched_roof,extra_json,solar_absorption_coeff,areal_heat_capacity,mass_distribution_class,u_value
+North,Room,BuildingElementOpaque,11.3,90,5,2.5,0,0,FALSE,,"{""colour"":""Intermediate"",""u_value"":0.18,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side""}",0.6,110000,IE: Mass divided over internal and external side,0.18
+East,Room,BuildingElementOpaque,10,90,4,2.5,90,0,FALSE,,"{""colour"":""Intermediate"",""u_value"":0.18,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side""}",0.6,110000,IE: Mass divided over internal and external side,0.18
+South,Room,BuildingElementOpaque,12.5,90,5,2.5,180,0,FALSE,,"{""colour"":""Intermediate"",""u_value"":0.18,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side""}",0.6,110000,IE: Mass divided over internal and external side,0.18
+West,Room,BuildingElementOpaque,4,90,1.6,2.5,270,0,FALSE,,"{""colour"":""Intermediate"",""u_value"":0.18,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side""}",0.6,110000,IE: Mass divided over internal and external side,0.18
+Roof,Room,BuildingElementOpaque,20,0,5,4,0,2.5,FALSE,TRUE,"{""u_value"":0.19,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side""}",0.6,110000,IE: Mass divided over internal and external side,0.19
+
+Ground Elements
+Name,Zone,Type,area,perimeter,floor_type,thickness_walls,extra_json,areal_heat_capacity,mass_distribution_class,u_value,thermal_resistance_floor_construction,psi_wall_floor_junc
+Floor,Room,BuildingElementGround,20,18,Slab_no_edge_insulation,0.2,"{""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""D: Mass equally distributed"",""psi_wall_floor_junc"":0.16}",Medium,D: Mass equally distributed,0.13,6.12,0.16
+
+Window Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,frame_area_fraction,free_area_height,mid_height,max_window_open_area,extra_json,g_value,u_value
+Window,Room,BuildingElementTransparent,1.2,90,1,1.2,0,0.8,0.2,1,1.4,0.6,"{""u_value"":1.2,""g_value"":0.75,""security_risk"":false,""window_part_list"":[{""mid_height_air_flow_path"":1.4},{""mid_height_air_flow_path"":1.4}]}",0.75,1.2
+
+Non-Exposed Elements
+Name,Zone,Type,area,pitch,extra_json,areal_heat_capacity,mass_distribution_class,u_value
+Party,Room,BuildingElementPartyWall,6,90,"{""mass_distribution_class"":""D: Mass equally distributed"",""u_value_whole_wall"":0.25,""thermal_resistance_construction"":2,""construction_basis"":""half"",""areal_heat_capacity"":""Medium"",""party_wall_cavity_type"":""filled_sealed""}",Medium,D: Mass equally distributed,
+Internal,Room,BuildingElementAdjacentConditionedSpace,4,90,"{""mass_distribution_class"":""I: Mass concentrated at internal side"",""thermal_resistance_construction"":2,""construction_basis"":""full"",""internal_partition_area_basis"":""both_faces"",""areal_heat_capacity"":""Medium""}",Medium,D: Mass equally distributed,0.15
+
+Thermal Bridging Elements
+Name,Zone,Type,length,linear_thermal_transmittance,extra_json
+Floor edge,Room,ThermalBridgeLinear,18,0.05,"{""junction_type"":""E5""}"
+
+Lighting
+Name,Zone,efficacy,count,power
+Lamp,Room,80,1,10
+
+Ventilation Systems
+Name,Type,mid_height_air_flow_path,area_cm2,orientation360,pitch,vent_type,extra_json
+Vent N,Vents,1.5,60,0,90,,{}
+Vent E,Vents,1.5,60,90,90,,{}
+Vent S,Vents,1.5,60,180,90,,{}
+Vent W,Vents,1.5,60,270,90,,{}
+Kitchen fan,MechanicalVentilation,1.5,,180,90,Intermittent MEV,"{""design_outdoor_air_flow_rate"":216,""SFP"":1.5,""EnergySupply"":""mains elec"",""leakage_when_stopped"":{""back_draught_protection"":""internal damper"",""diameter"":""100 mm""}}"
+Bathroom fan,MechanicalVentilation,1.5,,90,90,Intermittent MEV,"{""design_outdoor_air_flow_rate"":54,""SFP"":1.5,""EnergySupply"":""mains elec"",""leakage_when_stopped"":{""back_draught_protection"":""internal damper"",""diameter"":""100 mm""}}"
+
+Appliances
+Name,Type,appliancekey,extra_json
+Fridge,Appliance,Fridge,
+Oven,Appliance,Oven,"{""EnergySupply"":""mains elec""}"
+Hobs,Appliance,Hobs,"{""EnergySupply"":""mains elec""}"
+
+Hot Water Outlets
+Name,Type,subcategory,flowrate,allow_low_flowrate
+Tap,HotWaterDemand,OtherWaterUseDetails,8,
+Shower,HotWaterDemand,MixerShower,8,FALSE
+
+Systems
+Name,Zone,Type,subcategory,extra_json
+HIU,Room,System,HeatSourceWet,"{""HeatSourceWet"":{""hiu"":{""type"":""HIU"",""EnergySupply"":{""name"":""heat network"",""is_export_capable"":false,""product_id"":210008},""is_heat_network"":true,""HIU_location"":""inside""}}}"
+HIU hot water,Room,System,HotWaterSource,"{""HotWaterSource"":{""hw cylinder"":{""type"":""HIU"",""ColdWaterSource"":""mains water"",""HeatSourceWet"":""hiu""}}}"
+Heating circuit,Room,System,SpaceHeatSystem,"{""SpaceHeatSystem"":{""Heating circuit"":{""type"":""WetDistribution"",""Zone"":""Room"",""HeatSource"":{""name"":""hiu"",""temp_flow_limit_upper"":65},""design_flow_temp"":55,""temp_diff_emit_dsgn"":10,""variable_flow"":true,""min_flow_rate"":3,""max_flow_rate"":18,""thermal_mass"":0.14,""ecodesign_controller"":{""ecodesign_control_class"":2,""weather_compensation_curve_id"":4}}}}"
+Battery,Room,ElectricBattery,ElectricBattery,"{""grid_charging_possible"":false,""power_limit_battery_import"":7.2,""EnergySupply"":""mains elec""}"
+
+Wet Emitters
+Name,Zone,Type,subcategory,area,unit_number,coords,extra_json,space_heat_system
+Radiator,Room,WetEmitter,radiator,,1,"0.5,0.5,0|1.7,0.5,0","{""length"":1.2}",Heating circuit

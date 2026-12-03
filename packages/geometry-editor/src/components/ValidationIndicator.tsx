@@ -152,3 +152,38 @@ export const ValidationPill: React.FC<ValidationPillProps> = ({
     </button>
   );
 };
+
+/**
+ * The selected element's or zone's issue counts beside its name: a red badge for errors and an amber one for warnings,
+ * each only above 0, in the Elements panel's badge style. A badge goes to the first field with that severity.
+ */
+export const ValidationCountBadges: React.FC<{
+  errors: number;
+  warnings: number;
+  onSelect: (variant: 'error' | 'warning') => void;
+}> = ({ errors, warnings, onSelect }) => {
+  const badge = (variant: 'error' | 'warning', count: number) => {
+    const name = variant === 'error'
+      ? `${count} ${count === 1 ? 'error' : 'errors'} to fix`
+      : `${count} ${count === 1 ? 'warning' : 'warnings'} to check`;
+    return (
+      <button
+        type="button"
+        className={`elements-panel__status-chip elements-panel__status-chip--${variant === 'error' ? 'critical' : 'warning'}`}
+        aria-label={`${name}. Go to the first ${variant}.`}
+        title={`${name}. Click to go to the first ${variant}.`}
+        onClick={() => onSelect(variant)}
+      >
+        {count}
+      </button>
+    );
+  };
+  return (
+    <span className="element-editor-header__issues">
+      {/* Read out when the counts change, as a field is fixed. */}
+      <output className="field-issue-sr-only">{[errors > 0 && `${errors} ${errors === 1 ? 'error' : 'errors'} to fix`, warnings > 0 && `${warnings} ${warnings === 1 ? 'warning' : 'warnings'} to check`].filter(Boolean).join(', ')}</output>
+      {errors > 0 && badge('error', errors)}
+      {warnings > 0 && badge('warning', warnings)}
+    </span>
+  );
+};

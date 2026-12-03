@@ -265,7 +265,7 @@ describe('proposeRoofOpeningThermalBridges', () => {
     expect(p.find((x) => x.edgeRole === 'roof_window_jamb_first')!.suggestedLengthM).toBeCloseTo(1.41, 2);
   });
 
-  it('tags duplicates when matching R junction exists at midpoint', () => {
+  it('a short R1 row at the head midpoint does not hide the head', () => {
     const r = makeRoofOpening({ id: 'o1', name: 'Skylight', pitch: 25 });
     const proposals = proposeRoofOpeningThermalBridges([r]);
     const head = proposals.find((x) => x.edgeRole === 'roof_window_head')!;
@@ -291,7 +291,11 @@ describe('proposeRoofOpeningThermalBridges', () => {
 
     const ann = annotateProposalsWithDedupe(proposals, [r, existing]);
     const headAnn = ann.find((x) => x.edgeRole === 'roof_window_head')!;
-    expect(headAnn.status).toBe('duplicate');
-    expect(headAnn.matchedExistingId).toBe('tb-existing');
+    expect(headAnn.status).toBe('new');
+    // A row along the whole head covers it.
+    const whole = { ...existing, coordinates: [head.coordinates[0], head.coordinates[1]] } as ThermalBridgeLinear;
+    const wholeAnn = annotateProposalsWithDedupe(proposals, [r, whole]).find((x) => x.edgeRole === 'roof_window_head')!;
+    expect(wholeAnn.status).toBe('duplicate');
+    expect(wholeAnn.matchedExistingId).toBe('tb-existing');
   });
 });

@@ -35,6 +35,7 @@ import {
   type ServiceLineFormGroup,
 } from './serviceLine';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
+import { valueLabel } from '../../lib/fieldPresentation';
 
 /** Mirrors ElementCreator's own local ElementOfType<T> alias (not exported
  * there), used the same way here for the duct-type dropdown's value cast. */
@@ -93,7 +94,7 @@ export const mechanicalVentilationDuctworkFormModule: ElementFormModule<Mechanic
     return (
       <>
         {renderFieldLabel('MVHR unit:', elementType, 'parent_element')}
-        <div className="element-input">
+        <div className="element-input" ref={registerBaseFieldRefs('parent_element')}>
           <ParentElementDropdown
             value={parentElement}
             onChange={(value) => {
@@ -105,7 +106,7 @@ export const mechanicalVentilationDuctworkFormModule: ElementFormModule<Mechanic
             }}
             elementType={elementType}
             zoneId={elementZoneId}
-            placeholder="Select a Mechanical Ventilation system"
+            placeholder="Choose"
             selfId={selection?.type === 'element' ? selection.id : undefined}
           />
         </div>
@@ -118,7 +119,7 @@ export const mechanicalVentilationDuctworkFormModule: ElementFormModule<Mechanic
               setDuctType(nextValue);
               commitExistingElementDraft({ duct_type: nextValue });
             }}
-            options={DUCT_TYPES.map(type => ({ value: type, label: type }))}
+            options={DUCT_TYPES.map(type => ({ value: type, label: valueLabel(type) }))}
             variant="ghost"
             size="md"
           />

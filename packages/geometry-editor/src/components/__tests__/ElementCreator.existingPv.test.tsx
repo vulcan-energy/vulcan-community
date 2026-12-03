@@ -20,7 +20,7 @@ const pv = {
 } as unknown as Element;
 
 it('renders the existing-building PV form', async () => {
-  const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hemDatabaseProducts: true }) };
+  const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hemDatabaseProducts: true, constructionBands: true }) };
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
   store.setState({ elementsById: { pv }, elementIds: ['pv'], defaultsLoading: false } as never);
   store.getState().setComplianceSettings({ IsExistingBuilding: true });
@@ -35,10 +35,11 @@ it('renders the existing-building PV form', async () => {
   const labels = [...document.querySelectorAll('.element-label')].map((label) => label.textContent);
   expect(labels.slice(0, 2)).toEqual(['Panels', 'Mounting']);
   const peak = screen.getByLabelText('Peak power');
-  expect(peak).toHaveAttribute('placeholder', 'default from the drawn area');
+  expect(peak).toHaveAttribute('placeholder', '—');
+  expect(document.body.textContent).toContain('from the drawing');
   expect(peak.closest('.element-input')!.textContent).toContain('kWp');
   expect(screen.getByLabelText('Inverter')).toBeInTheDocument();
   await userEvent.setup().type(screen.getByLabelText('Panels'), '10');
   expect(store.getState().elementsById.pv.extra_json).toMatchObject({ panel_count: 10 });
-  expect(screen.getByLabelText('Peak power')).toHaveAttribute('placeholder', 'default for 10 panels');
+  expect(document.body.textContent).not.toContain('from the drawing');
 });

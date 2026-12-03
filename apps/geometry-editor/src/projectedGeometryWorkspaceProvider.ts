@@ -26,7 +26,7 @@ import {
 import type { GeometryWorkspaceResourcePort } from '../../../packages/geometry-editor-host/src/workspaceResourcePort';
 import { projectEditorGeometryDocumentToDurable } from './geometryDocumentResourceProjection';
 
-export type ProjectedGeometryWorkspaceProviderOptions = Readonly<{
+type ProjectedGeometryWorkspaceProviderOptions = Readonly<{
   provider: GeometryWorkspaceProvider;
   workspaceResourcePort: GeometryWorkspaceResourcePort;
 }>;

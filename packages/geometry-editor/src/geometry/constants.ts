@@ -7,6 +7,30 @@ export const roundToTwoDecimals = (value: number): number => {
   return Math.round(value * 100) / 100;
 };
 
+/**
+ * A pitch taken as a vertical wall: 90° to the nearest whole degree, as the converter reads it
+ * (`is_vertical_pitch` in builder.rs). Every "is this a vertical wall" test uses it, the editor's
+ * wall or roof kind too (`pitchDegreesMatchesRoofVariant`). HEM itself has no vertical test: it
+ * reads the pitch as given, and its only pitch band is the 60° to 120° wall range for the inside
+ * surface resistance (`PITCH_LIMIT_HORIZ_CEILING`, `PITCH_LIMIT_HORIZ_FLOOR` in the engine's
+ * `input.rs`; `pitch_class` in `building_element.rs`), which the converter's `assembly_u_value.rs`
+ * applies. A drawn wall is vertical within rounding to the degree.
+ */
+export const isVerticalPitch = (pitch: number): boolean => pitchFacing(pitch) === 'vertical';
+
+export type PitchFacing = 'up' | 'vertical' | 'down';
+
+/**
+ * Which way a surface faces: up (a roof slope), vertical (a wall, 90° to the nearest whole degree) or
+ * down (a floor). The one classifier for a pitch: never compare a pitch with 90 directly (the
+ * `vulcan/no-raw-pitch-compare` ESLint rule in community/eslint.config.js enforces it). The converter's `pitch_facing`
+ * (builder.rs) is the same rule. A NaN pitch is not a slope, so it reads as vertical.
+ */
+export const pitchFacing = (pitch: number): PitchFacing => {
+  const whole = Math.round(pitch);
+  return whole < 90 ? 'up' : whole > 90 ? 'down' : 'vertical';
+};
+
 /** Removes float noise from a sum or difference (1.2340000000000002), keeping any authored precision. */
 export const roundFloatNoise = (value: number): number => Math.round(value * 1e9) / 1e9;
 
@@ -22,8 +46,16 @@ export const roundToFourDecimals = (value: number): number => {
  */
 export const SUSPENDED_GROUND_DEFAULT_HEIGHT_UPPER_SURFACE_M = 0.15;
 
+/** A storey's height before anything gives one (a typed height or its walls): a new model's first walls take it. */
 export const DEFAULT_WALL_HEIGHT = 2.4;
-export const MIN_WALL_SEGMENT = 0.2;
+/** A drawn external door's height until typed over. */
+export const DEFAULT_DOOR_HEIGHT = 2.0;
+/**
+ * A two-point line shorter than this (m) has no direction, so it gives no bearing. It is half the
+ * saved coordinate step (formatCoords keeps 1 mm): two points a saved file keeps apart are at least
+ * 1 mm apart, so every saved line with two different points gives a bearing.
+ */
+export const MIN_BEARING_SEGMENT_M = 0.0005;
 
 /**
  * Compass degrees in [0, 360). JavaScript `%` keeps the sign of the dividend, so

@@ -17,6 +17,7 @@
 //   - L/s thresholds (kitchen extract) are converted via × 3.6 → m³/h.
 
 import type { Element, Vents, MechanicalVentilation } from '../../types';
+import { MAKE_ROOMS_HINT } from '../../../lib/spaceLabelDerivation';
 
 // ---------------- Constants (verbatim from upstream) ----------------
 
@@ -126,6 +127,8 @@ export interface PartFInput {
   bedrooms: number;
   habitableRooms: number;
   wetRooms: number;
+  /** Wet rooms the space labels give: 0 means the count is typed with no room to show for it. */
+  labelledWetRooms?: number;
   bathrooms: number;
   utilityRooms: number;
   sanitaryAccommodations: number;
@@ -285,6 +288,10 @@ function wholeDwellingIntermittent(
   };
 }
 
+/** A wet-room count with no labelled wet room to show for it: say how rooms are made, once, on the count's own message. */
+const noWetRoomsHint = (input: PartFInput) => input.labelledWetRooms === 0
+  ? ` No space is labelled as a wet room: ${MAKE_ROOMS_HINT}` : '';
+
 function imevCount(input: PartFInput, intermittentMev: MechanicalVentilation[]): PartFFinding | null {
   const required = input.wetRooms;
   const supplied = intermittentMev.length;
@@ -295,8 +302,8 @@ function imevCount(input: PartFInput, intermittentMev: MechanicalVentilation[]):
     required,
     supplied,
     units: 'count',
-    shortLabel: `iMEV: ${supplied} / ${required}`,
-    fullMessage: `Part F: at least one intermittent MEV per wet room (${required} wet rooms; current iMEV count ${supplied}).`,
+    shortLabel: `Intermittent MEV: ${supplied} / ${required}`,
+    fullMessage: `Part F: at least one intermittent MEV per wet room (${required} wet rooms; current intermittent MEV count ${supplied}).${noWetRoomsHint(input)}`,
     affectedElementIds: [],
   };
 }
@@ -317,8 +324,8 @@ function decentralisedCmevCount(
     required,
     supplied,
     units: 'count',
-    shortLabel: `Decentralised cMEV: ${supplied} / ${required}`,
-    fullMessage: `Part F: at least one decentralised continuous MEV per wet room (${required} wet rooms; current count ${supplied}).`,
+    shortLabel: `Decentralised continuous MEV: ${supplied} / ${required}`,
+    fullMessage: `Part F: at least one decentralised continuous MEV per wet room (${required} wet rooms; current count ${supplied}).${noWetRoomsHint(input)}`,
     affectedElementIds: [],
   };
 }
@@ -337,8 +344,8 @@ function largeImev(
     required: requiredM3h,
     supplied: largest,
     units: 'm³/h',
-    shortLabel: `Kitchen iMEV: ${fmt(largest, 'm³/h')} / ${fmt(requiredM3h, 'm³/h')}`,
-    fullMessage: `Part F: at least one intermittent MEV must meet the kitchen extract minimum (${fmt(requiredM3h, 'm³/h')} ≈ ${minimumKitchenVentFlowRateLs(input.isKitchenVentExternal)} l/s ${input.isKitchenVentExternal ? 'extracting outside' : 'not extracting outside'}). Largest iMEV: ${fmt(largest, 'm³/h')}.`,
+    shortLabel: `Kitchen intermittent MEV: ${fmt(largest, 'm³/h')} / ${fmt(requiredM3h, 'm³/h')}`,
+    fullMessage: `Part F: at least one intermittent MEV must meet the kitchen extract minimum (${fmt(requiredM3h, 'm³/h')} ≈ ${minimumKitchenVentFlowRateLs(input.isKitchenVentExternal)} l/s ${input.isKitchenVentExternal ? 'extracting outside' : 'not extracting outside'}). Largest intermittent MEV: ${fmt(largest, 'm³/h')}.`,
     affectedElementIds: intermittentMev.map((m) => m.id),
   };
 }
@@ -356,7 +363,8 @@ function mvhrNoBackgroundVents(
     units: 'count',
     shortLabel: `MVHR + ${vents.length} vent${vents.length === 1 ? '' : 's'}`,
     fullMessage:
-      'Part F: dwellings with MVHR should have no background vents — remove existing vents or switch ventilation strategy.',
+      // The engine check's line for the same failure says the same (preflight_diagnostics.rs MVHR_BACKGROUND_VENTS).
+      'Part F: a dwelling with MVHR must not have air vents. Remove the air vents, or choose another ventilation type.',
     affectedElementIds: vents.map((v) => v.id),
   };
 }
@@ -461,6 +469,7 @@ export interface PartFContextLike {
   bedrooms?: number;
   habitableRooms?: number;
   wetRooms?: number;
+  labelledWetRooms?: number;
   bathrooms?: number;
   utilityRooms?: number;
   sanitaryAccommodations?: number;
@@ -542,6 +551,7 @@ export function partFInputFromContext(
     bedrooms: ctx.bedrooms!,
     habitableRooms: ctx.habitableRooms!,
     wetRooms: ctx.wetRooms!,
+    ...(ctx.labelledWetRooms !== undefined ? { labelledWetRooms: ctx.labelledWetRooms } : {}),
     bathrooms: ctx.bathrooms!,
     utilityRooms: ctx.utilityRooms!,
     sanitaryAccommodations: ctx.sanitaryAccommodations!,

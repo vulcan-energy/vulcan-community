@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { render } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { act, fireEvent, render } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import type { HeatingSizing, HeatSourceSizing, SystemSizing } from '../../lib/heatingSizing';
 import type { Element } from '../../geometry/types';
-import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
+import { createGeometryStore, GeometryStoreProvider, useGeometryStore } from '../../stores/geometryStore';
 import type { HeatingSizingState } from '../../stores/geometryStore/slices/heatingSizingSlice';
 import { HeatingSizingBlock } from '../HeatingSizingBlock';
 
@@ -18,14 +18,14 @@ const elements = [hp, rads, rad];
 
 const source: HeatSourceSizing = {
   name: 'hp', kind: 'HeatPump', systems: ['rads'], status: 'ok', reason: null, designLossKw: 5.6, flowTempC: 45, minKw: 3.5, maxKw: 6.5,
-  verdict: 'ok', shortfallKw: null, balancePointC: null, hasBackupHeater: null, otherSystemsInZone: false, testPointC: -7, designBelowTestPointK: null, notes: [],
+  verdict: 'ok', shortfallKw: null, backupNeedKw: null, balancePointC: null, backup: null, otherSystemsInZone: false, stopsAtC: null, notes: [],
 };
 const sized: SystemSizing = {
   name: 'rads', kind: 'WetDistribution', zone: 'z', heatSources: ['hp'], status: 'ok', reason: null, designLossKw: 5.6, designFlowTempC: 45, flowTempAtDesignC: 45,
   outputAtDesignKw: 4.6, curve: Array.from({ length: 41 }, (_, i) => ({ flowC: 30 + i, outputKw: 0.2 * i + 1.6 })), minFlowC: 49, verdict: 'too-small', suggestedFlowC: null, notes: [],
 };
 const result = (over: Partial<HeatingSizing> = {}): HeatingSizing => ({
-  coldestHourC: -6.5, setpointC: 21, weatherName: 'Bedford', zoneCount: 1, systems: [sized], heatSources: [source], notes: [], ...over,
+  coldestHourC: -6.5, setpointC: 21, weatherName: 'Bedford', zoneCount: 1, systems: [sized], heatSources: [source], cylinder: null, notes: [], ...over,
 });
 
 function show(element: Element, heatingSizing: HeatingSizingState) {
@@ -46,6 +46,16 @@ describe('HeatingSizingBlock', () => {
     expect(show(hp, { status: 'computing' }).container).toBeEmptyDOMElement();
   });
 
+  it('on a HEM version without sizing, names one with it and opens the HEM version setting', () => {
+    const open = vi.fn();
+    window.addEventListener('open-global-settings', open);
+    const view = show(hp, { status: 'unavailable', reason: 'No export.', sizingTarget: 'HEM:FHS 1.0.0a9' });
+    expect(view.container.textContent).toBe('The heating sizing check needs HEM:FHS 1.0.0a9. Change the HEM model version');
+    fireEvent.click(view.getByRole('button', { name: 'Change the HEM model version' }));
+    expect(open.mock.calls[0][0].detail).toEqual({ field: 'TargetBundleId' });
+    window.removeEventListener('open-global-settings', open);
+  });
+
   it('shows one dim line for another unavailable reason (the store keeps these for a target that has sized)', () => {
     const { container } = show(hp, { status: 'unavailable', reason: 'Fix the model errors to size the heating.' });
     expect(container.textContent).toBe('Not sized: Fix the model errors to size the heating.');
@@ -60,6 +70,15 @@ describe('HeatingSizingBlock', () => {
     expect(chart.getByText('Too small at 45 °C')).toBeInTheDocument();
     expect(chart.container.querySelector('svg')).not.toBeNull();
     expect(chart.container.textContent).not.toContain('You could lower');
+  });
+
+  it('draws the cylinder bar for the hot water source, and nothing without a cylinder result', () => {
+    const tank = system('e-tank', 'hw cylinder', 'HotWaterSource');
+    const cylinder = { status: 'ok' as const, reason: null, volumeL: 150, standardVolumeL: 180, dailyHotWaterP75Kwh: 8.2 };
+    const view = show(tank, { status: 'ready', result: result({ cylinder }) });
+    expect(view.getByText('Smaller than standard')).toBeInTheDocument();
+    expect(view.container.querySelector('.heating-sizing-bar--info')).not.toBeNull();
+    expect(show(tank, { status: 'ready', result: result() }).container).toBeEmptyDOMElement();
   });
 
   it('shows the lower flow suggestion in place of the sentence', () => {
@@ -88,14 +107,32 @@ describe('HeatingSizingBlock', () => {
     expect(show(hp, { status: 'ready', result: result() }).container.querySelector('h4')).toBeNull();
   });
 
-  it('keeps the previous result while computing', () => {
-    expect(show(hp, { status: 'computing', result: result() }).getByText('Big enough')).toBeInTheDocument();
+  // The result kept while the next model computes may be for an older version of the element.
+  it('shows nothing while the next result computes', () => {
+    expect(show(hp, { status: 'computing', result: result() }).container).toBeEmptyDOMElement();
+  });
+
+  it('drops a boiler\'s card at once when it becomes a heat pump, and shows the next check\'s', () => {
+    const boiler = { ...system('e-hp', 'hp', 'HeatSourceWet'), extra_json: { HeatSourceWet: { hp: { type: 'Boiler' } } } } as unknown as Element;
+    const store = createGeometryStore();
+    store.setState({ elementsById: { 'e-hp': boiler }, elementIds: ['e-hp'], heatingSizing: { status: 'ready', result: result({ heatSources: [{ ...source, kind: 'Boiler', verdict: 'too-big' }] }) } } as never);
+    store.getState().setTargetValidation({ hemVersion: 'v', items: [], elementsById: store.getState().elementsById });
+    const Live = () => <HeatingSizingBlock element={useGeometryStore((state) => state.elementsById['e-hp']!)} elements={elements} />;
+    const view = render(<GeometryStoreProvider store={store}><Live /></GeometryStoreProvider>);
+    expect(view.getByText('Too big')).toBeInTheDocument();
+    act(() => store.getState().updateElement('e-hp', { extra_json: { HeatSourceWet: { hp: { type: 'HeatPump' } } } } as never));
+    expect(view.container).toBeEmptyDOMElement();
+    act(() => {
+      store.getState().setTargetValidation({ hemVersion: 'v', items: [], elementsById: store.getState().elementsById });
+      store.setState({ heatingSizing: { status: 'ready', result: result() } });
+    });
+    expect(view.getByText('Big enough')).toBeInTheDocument();
   });
 
   it('gives a WetEmitter one line from its system, only when the system was sized', () => {
     const ok = show(rad, { status: 'ready', result: result() });
     expect(ok.container.textContent).toContain('Too small at 45 °C');
-    expect(ok.container.textContent).toContain('Its system: radiators give 4.6 kW at 45 °C flow. The house needs 5.6 kW.');
+    expect(ok.container.textContent).toContain('The radiators on this circuit give 4.6 kW at 45 °C flow. The house needs 5.6 kW.');
     expect(ok.container.querySelector('svg')).toBeNull();
     expect(show(rad, { status: 'ready', result: result({ systems: [{ ...sized, status: 'unsupported', reason: 'x', verdict: null }] }) }).container).toBeEmptyDOMElement();
     expect(show(rad, { status: 'error', reason: 'boom' }).container).toBeEmptyDOMElement();

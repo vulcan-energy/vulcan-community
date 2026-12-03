@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { StackFloor } from '../elementCanvasFloor';
 import { describe, expect, it } from 'vitest';
 import type {
   Element,
   ElementDraft,
-  Floor,
   MechanicalVentilation,
   MechanicalVentilationDuctwork,
   MechanicalVentilationTerminal,
@@ -17,6 +17,8 @@ import {
   defaultMvhrTerminalZ,
   planAutoDucts,
   deriveMechanicalVentilationTerminalPosition,
+  drawnPipeDefaults,
+  nearestMvhrTerminalHost,
   hostedMvhrTerminalDraft,
   isMvhrTerminalHost,
   looseDuctRunEndNearestUnit,
@@ -37,6 +39,19 @@ describe('mvhrDuctwork helpers', () => {
       exhaust: { stroke: '#15803D', strokeWidth: 2, dash: [10, 4, 2, 4] },
     });
     expect(getMvhrDuctRoleStyle('unknown')).toEqual(MVHR_DUCT_ROLE_STYLES.supply);
+  });
+
+  it('puts a placed terminal on the nearest outside wall or window, however far the click is', () => {
+    const wall = (name: string, a: [number, number], b: [number, number], extra = {}) => ({ id: name, name, type: 'BuildingElementOpaque',
+      coordinates: [{ x: a[0], y: a[1], z: 0 }, { x: b[0], y: b[1], z: 0 }], ...extra }) as unknown as Element;
+    const south = wall('South', [0, 0], [5, 0]);
+    const north = wall('North', [0, 4], [5, 4]);
+    const door = wall('Door', [1, 1.9], [2, 1.9], { is_external_door: true });
+    expect(nearestMvhrTerminalHost({ x: 2, y: 1.5 }, [south, north, door])).toEqual({ host: south, point: { x: 2, y: 0 } });
+    expect(nearestMvhrTerminalHost({ x: 2, y: 3 }, [south, north])).toEqual({ host: north, point: { x: 2, y: 4 } });
+    expect(nearestMvhrTerminalHost({ x: 2, y: 3 }, [door])).toBeNull();
+    // A click past a wall's end stays 0.5 m from it, as the unit panel places a terminal.
+    expect(nearestMvhrTerminalHost({ x: 9, y: -1 }, [south])).toEqual({ host: south, point: { x: 4.5, y: 0 } });
   });
 
   it('derives terminal position from the mounted host and terminal z height', () => {
@@ -175,7 +190,7 @@ describe('storey-index points in metres', () => {
     { id: 'b', name: 'B', zIndex: -1, height: 2.6, isRoofSpace: false },
     { id: 'g', name: 'G', zIndex: 0, height: 2.5, isRoofSpace: false },
     { id: 'u', name: 'U', zIndex: 1, height: 2.5, isRoofSpace: false, baseHeight: 3.1, baseHeightUserOverride: true },
-  ] as Floor[];
+  ] as StackFloor[];
   const point = (type: string, z: number, floorId?: string) =>
     ({ id: type, name: type, type, floorId, coordinates: [{ x: 1, y: 2, z }] }) as unknown as Element;
 
@@ -203,7 +218,7 @@ describe('planAutoDucts', () => {
   const floors = [
     { id: 'f0', name: '0', zIndex: 0, height: 2.5, isRoofSpace: false },
     { id: 'f1', name: '1', zIndex: 1, height: 2.5, isRoofSpace: false },
-  ] as Floor[];
+  ] as StackFloor[];
   const unit = (vent_type: MechanicalVentilation['vent_type'] = 'MVHR', x = 0, y = 0) => ({
     id: 'mv', name: 'MV', type: 'MechanicalVentilation', vent_type, parent_element: null, floorId: 'f0',
     coordinates: [{ x, y, z: 0 }],
@@ -320,6 +335,16 @@ describe('planAutoDucts', () => {
     expect(overlaps([unit(), ...asElements(plan)])).toEqual([]);
   });
 
+  it('adds nothing for a role drawn by hand with the + tool: a hand-drawn intake duct and a supply run into a room', () => {
+    const drawn = [
+      { id: 'h1', name: 'H1', type: 'MechanicalVentilationDuctwork', duct_type: 'intake', parent_element: 'MV', floorId: 'f0', coordinates: [p(0, 0), p(-1, 0)] },
+      { id: 'h2', name: 'H2', type: 'MechanicalVentilationDuctwork', duct_type: 'supply', parent_element: 'MV', floorId: 'f0', coordinates: [p(0, 0), p(-3, 0)] },
+      { id: 'h3', name: 'H3', type: 'MechanicalVentilationDuctwork', duct_type: 'supply', parent_element: 'MV', floorId: 'f0', coordinates: [p(-3, 0), p(-3, 0.5)] },
+    ] as Element[];
+    const plan = planAutoDucts(unit(), [unit(), ...hosts, ...drawn], [rooms[2]!], floors);
+    expect(plan.map((d) => d.duct_type ?? d.terminal_type)).toEqual(['exhaust', 'exhaust', 'exhaust']);
+  });
+
   it('counts only free run ends as serving a room', () => {
     const joint = [
       { id: 'j1', name: 'J1', type: 'MechanicalVentilationDuctwork', duct_type: 'extract', parent_element: 'MV', coordinates: [p(0, 0), p(5, 3)] },
@@ -355,17 +380,17 @@ describe('planAutoDucts', () => {
     expect(many.every((r) => ends.some((e) => e.x > r.coordinates[0]!.x && e.x < r.coordinates[1]!.x && e.y > 0 && e.y < 2))).toBe(true);
   });
 
-  it('routes from a basement unit, reading a label storey as an index into the floors', () => {
-    const withBasement = [{ id: 'fb', name: 'B', zIndex: -1, height: 2.6, isRoofSpace: false }, ...floors] as Floor[];
+  it("routes from a basement unit, reading a label storey as its floor's zIndex", () => {
+    const withBasement = [{ id: 'fb', name: 'B', zIndex: -1, height: 2.6, isRoofSpace: false }, ...floors] as StackFloor[];
     const basementUnit = { ...unit(), floorId: 'fb', coordinates: [p(0, 0, -1)] } as MechanicalVentilation;
-    // storey 1 is floors[1], the ground floor (zIndex 0), not zIndex 1.
-    const drafts = planAutoDucts(basementUnit, [basementUnit], [room('k', 'kitchen', 1, 4, 2)], withBasement);
+    // storey 0 is the ground floor (zIndex 0), whatever its position in the floor list.
+    const drafts = planAutoDucts(basementUnit, [basementUnit], [room('k', 'kitchen', 0, 4, 2)], withBasement);
     expect(segs(drafts, 'extract')).toEqual([[p(0, 0, -2.6), p(5, 0, -2.6)], [p(5, 0, -2.6), p(5, 3, -2.6)], [p(5, 3, -2.6), p(5, 3, 0)]]);
     expect(drafts.map((d) => d.floorId)).toEqual(['fb', 'fb', 'f0']);
   });
 
   it('starts at an upper-storey unit in metres and rises to an overridden storey base', () => {
-    const split = [floors[0]!, { ...floors[1]!, baseHeight: 3.1, baseHeightUserOverride: true }, { id: 'f2', name: '2', zIndex: 2, height: 2.4, isRoofSpace: false }] as Floor[];
+    const split = [floors[0]!, { ...floors[1]!, baseHeight: 3.1, baseHeightUserOverride: true }, { id: 'f2', name: '2', zIndex: 2, height: 2.4, isRoofSpace: false }] as StackFloor[];
     const upUnit = { ...unit(), floorId: 'f1', coordinates: [p(0, 0, 1)] } as MechanicalVentilation;
     const drafts = planAutoDucts(upUnit, [upUnit], [room('k', 'kitchen', 1, 4, 2), room('w', 'wc', 2, 4, 2)], split);
     expect(segs(drafts, 'extract')).toEqual([
@@ -391,7 +416,7 @@ describe('planAutoDucts', () => {
 
 describe('planPrimaryPipework', () => {
   const p = (x: number, y: number, z = 0) => ({ x, y, z });
-  const floors = [0, 1].map((zIndex) => ({ id: `f${zIndex}`, name: String(zIndex), zIndex, height: 2.5, heightUserOverride: true, isRoofSpace: false })) as Floor[];
+  const floors = [0, 1].map((zIndex) => ({ id: `f${zIndex}`, name: String(zIndex), zIndex, height: 2.5, heightUserOverride: true, isRoofSpace: false })) as StackFloor[];
   const ground = { id: 'g', name: 'Ground', type: 'BuildingElementGround', coordinates: [p(0, 0), p(10, 0), p(10, 8), p(0, 8)] } as unknown as Element;
   const heatPump = { id: 'hp', name: 'Heat Pump', type: 'System', subcategory: 'HeatSourceWet', floorId: 'f0',
     coordinates: [p(12, 2)], extra_json: { HeatSourceWet: { hp: { type: 'HeatPump' } } } } as unknown as Element;
@@ -460,6 +485,13 @@ describe('planPrimaryPipework', () => {
     expect(byPair.map((run) => run.pair.cylinder.id)).toEqual(['cyl', 'cyl2']);
     const flat = { ...cylinder(), extra_json: { type: 'StorageTank', HeatSource: { hp: { type: 'HeatSourceWet', name: 'hp' } } } } as unknown as Element;
     expect(planPrimaryPipework([ground, heatPump, flat], floors)).toEqual(planPrimaryPipework([ground, heatPump, cylinder()], floors));
+  });
+
+  it('gives a drawn pipe primary pipework, inside or outside the footprint as the auto-pipe does', () => {
+    expect(drawnPipeDefaults([p(2, 2), p(6, 2)], [ground])).toEqual({ pipework_type: 'primary', location: 'internal' });
+    expect(drawnPipeDefaults([p(11, 2), p(14, 2)], [ground])).toEqual({ pipework_type: 'primary', location: 'external' });
+    // No footprint: the location is not known, so the pipe asks for it.
+    expect(drawnPipeDefaults([p(2, 2), p(6, 2)], [])).toEqual({ pipework_type: 'primary' });
   });
 
   it('warns on a run that misses its cylinder, marking the free end nearest it', () => {

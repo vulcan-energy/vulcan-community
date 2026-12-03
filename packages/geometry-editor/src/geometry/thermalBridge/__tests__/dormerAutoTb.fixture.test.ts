@@ -72,7 +72,8 @@ describe('auto thermal bridges around a dormer', () => {
 
   it('measures the junctions the sample dormer actually produces', () => {
     // Derived from DORMER_PLACEMENT_DEFAULTS (2.0 m wide, 1.5 m deep, 1.2 m front wall,
-    // 35° gable) on the sample's south pitched roof at 40°.
+    // 35° gable) on the sample's south pitched roof at 40°. The slope is too short for a 1.2 m
+    // front under a 35° gable, so the front wall is lower and the gable keeps its pitch.
     const measured = Object.fromEntries(
       [...r8, ...r10].map((proposal) => [
         proposal.openingName,
@@ -81,10 +82,10 @@ describe('auto thermal bridges around a dormer', () => {
     );
     expect(measured).toEqual({
       [`${fixture.hostRoofName} (host) ↔ ${fixture.dormerNames.frontWall}`]: 2,
-      [`${fixture.hostRoofName} (host) ↔ ${fixture.dormerNames.leftCheek}`]: 1.87,
-      [`${fixture.hostRoofName} (host) ↔ ${fixture.dormerNames.rightCheek}`]: 1.87,
-      [`${fixture.dormerNames.roofs[0]} ↔ ${fixture.hostRoofName}`]: 1.44,
-      [`${fixture.dormerNames.roofs[1]} ↔ ${fixture.hostRoofName}`]: 1.44,
+      [`${fixture.hostRoofName} (host) ↔ ${fixture.dormerNames.leftCheek}`]: 1.82,
+      [`${fixture.hostRoofName} (host) ↔ ${fixture.dormerNames.rightCheek}`]: 1.82,
+      [`${fixture.dormerNames.roofs[0]} ↔ ${fixture.hostRoofName}`]: 1.48,
+      [`${fixture.dormerNames.roofs[1]} ↔ ${fixture.hostRoofName}`]: 1.48,
     });
   });
 });

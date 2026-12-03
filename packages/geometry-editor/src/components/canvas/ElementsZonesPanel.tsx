@@ -1,12 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { shownErrorText } from '../../lib/jsonTypes';
+import { usePlacementChoices, usePlacementWait, useTargetChoicesRetry } from '../../lib/useUnsupportedChoices';
 import React, { useCallback, useState, useRef, useEffect, useLayoutEffect, useMemo, memo, useSyncExternalStore } from 'react';
 import { Rnd } from 'react-rnd';
-import type { Element, ElementDraft, ElementType, Zone } from '../../geometry/types';
-import { isGlobalObject, useGeometryStore, useGeometryStoreApi, validateZone } from '../../stores/geometryStore';
-import type { ValidationIssue, ValidationResult, MissingElement } from '../../geometry/validation/types';
-import { withTargetIssues } from '../../lib/buildErrorDisplay';
+import type { Element, ElementType, Zone } from '../../geometry/types';
+import { StandardDropdown } from '../StandardDropdown';
+import { useGeometryStore, useGeometryStoreApi, validateZone } from '../../stores/geometryStore';
+import type { ValidationIssue, ValidationResult } from '../../geometry/validation/types';
+import { runBlockerRows, withTargetIssues } from '../../lib/buildErrorDisplay';
+import { resolveIssueTarget } from '../../lib/issueTarget';
+import { usesEpcGlobalValues } from '../../lib/globalSettingsValidation';
+import type { HostIssueRow } from '../FilenameBar';
+import type { BuildErrorItem } from '../../types/buildErrors';
 import { validateSpaceLabels } from '../../geometry/validation/validateSpaceLabels';
 import { getVolumeCalculationBreakdown } from '../../lib/zoneDerivation';
 import { getContextualElementDisplayName, getElementTypeDisplayName } from '../../lib/displayNames';
@@ -23,7 +30,7 @@ import {
   ELEMENTS_PANEL_DEFAULT_H,
 } from '../../hooks/usePanelLayout';
 import type { PanelRect } from '../../hooks/usePanelLayout';
-import { getDormerAnchorName, getDormerBundleInfo, getDormerBundleName } from '../../lib/dormerGeometry';
+import { getDormerBundleInfo, getDormerBundleName } from '../../lib/dormerGeometry';
 import type { CanvasViewMode } from './DrawToolbar';
 import type { GeometryCanvasRemoteSelection } from './RemotePresenceLayer';
 import { ColleagueDiscs, PersonDisc } from './ColleagueDiscs';
@@ -35,8 +42,9 @@ import type { GeometrySourceComparisonPort } from '../../../../geometry-editor-h
 import { useGeometrySchemaPort } from '../../../../geometry-editor-host/src/editorServicePorts';
 import { targetSchemaMode } from '../../../../geometry-editor-host/src/schemaPort';
 import { ElementTypePicker } from '../ElementTypePicker';
-import { ELEMENT_TYPE_ORDER } from '../../lib/elementTypeMetadata';
+import { ELEMENT_TYPE_ORDER, THERMAL_BRIDGE_ELEMENT_TYPES as THERMAL_BRIDGE_TYPES } from '../../lib/elementTypeMetadata';
 import { useTargetRules, useTargetValidationFlags } from '../../hooks/useTargetRules';
+import { useMissingElements } from '../../hooks/useMissingElements';
 import { elementTypeAvailability, simplifiedThermalBridgingOffered } from '../../lib/schemaCache';
 import type { ElementCategoryGhostKey, ElementCategoryGhostState } from '../../lib/elementCategoryVisibility';
 import { HideElementsDropdown } from './HideElementsDropdown';
@@ -45,9 +53,20 @@ import {
   areAllEntryMembersSelected,
   getElementEntryKey,
   getElementEntrySelectionState,
+  blockerIsToAddRow,
+  missingElementLabel,
+  dwellingFieldLabel,
+  destinationAction,
+  type DestinationHooks,
+  preflightDestination,
+  toAddAction,
   removeEntryMembersFromSelection,
   sortElementEntriesForCurrentFloor,
   summarizeElementEntry,
+  panelElementEntries,
+  editorOnlyErrorEntries,
+  energyEditorIssue,
+  energyBlockerElementIds,
   type ElementsPanelEntry,
   type ElementsPanelEntrySummary,
 } from './elementsZonesPanelModel';
@@ -69,6 +88,7 @@ export type GeometryCanvasPeople = Readonly<{
 }>;
 
 const NO_COLLEAGUES: readonly GeometryCanvasRemoteSelection[] = [];
+const NO_BUILD_ERROR_ITEMS: readonly BuildErrorItem[] = [];
 
 // The People block's height: its label and top rule, then one zone-pill row per person.
 const PEOPLE_LABEL_PX = 24;
@@ -169,6 +189,10 @@ export interface ElementsZonesPanelProps {
   getValidation: (el: Element) => ValidationResult;
   /** Selected-target issues on zone-level fields, by zone id. */
   zoneTargetIssues?: ReadonlyMap<string, ValidationIssue[]>;
+  /** The last save's Build Error items; they count against the run while that save's check failed. */
+  reportedBuildErrorItems?: readonly BuildErrorItem[];
+  /** What stops the overheating check, from the host; given only while the check is on. */
+  overheatingIssues?: Readonly<{ heading: string; rows: readonly HostIssueRow[] }>;
   elementsRect: PanelRect;
   setElementsRect: (rect: PanelRect | ((prev: PanelRect) => PanelRect)) => void;
   activePanel: 'elements' | 'details' | null;
@@ -180,14 +204,9 @@ export interface ElementsZonesPanelProps {
   scale: number;
   panOffset: { x: number; y: number };
   setPanOffset: (p: { x: number; y: number }) => void;
-  createPlaceholderZone: () => string;
-  createPlaceholderElement: (zoneId: string, type: ElementType) => string;
   /** Starts drawing a missing element on the canvas (the canvas owns the draw state). */
   onDrawMissingElement: (type: ElementType, drawMode: 'line' | 'polygon', pending: PendingHostElementCreation) => void;
-  updateElement: (id: string, patch: Partial<Element>, optional?: boolean) => void;
   setCurrentFloorZ: (z: number) => void;
-  /** Missing elements are worked out again when it changes. */
-  complianceSettings: object;
   sourceComparisonPort: GeometrySourceComparisonPort;
   filename?: string;
   viewMode?: CanvasViewMode;
@@ -362,6 +381,8 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   currentFloorZ,
   getValidation,
   zoneTargetIssues,
+  reportedBuildErrorItems = NO_BUILD_ERROR_ITEMS,
+  overheatingIssues,
   elementsRect,
   setElementsRect,
   activePanel,
@@ -373,12 +394,8 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   scale,
   panOffset,
   setPanOffset,
-  createPlaceholderZone,
-  createPlaceholderElement,
   onDrawMissingElement,
-  updateElement,
   setCurrentFloorZ,
-  complianceSettings,
   sourceComparisonPort,
   viewMode = '2d',
   panelHideOptions,
@@ -487,11 +504,8 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
       setSourceAssignTargetKey(null);
       setSourceAssignSelectionId('');
     } catch (error) {
-      alert(
-        error instanceof Error
-          ? error.message
-          : `Failed to save ${sourceComparisonPort.label} mapping`,
-      );
+      console.error(error);
+      alert(shownErrorText(error, `The ${sourceComparisonPort.label} mapping was not saved. Try again.`));
     }
   }, [sourceComparisonPort]);
 
@@ -500,30 +514,8 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   const spaceLabelIds = useGeometryStore((s) => s.spaceLabelIds);
   const spaceInferenceWallPrintByZone = useGeometryStore((s) => s.spaceInferenceWallPrintByZone);
   const hostValidationFindings = useGeometryStore((s) => s.hostValidationFindings);
-  const detectMissingElementsThunk = useGeometryStore((s) => s.detectMissingElements);
-  const storeZones = useGeometryStore((s) => s.zones);
   const setHoveredElementId = useGeometryStore((s) => s.setHoveredElementId);
-  const missingElements = useMemo(
-    (): MissingElement[] => {
-      void zones;
-      void elementsById;
-      void elementIds;
-      void complianceSettings;
-      void spaceLabelsById;
-      void spaceLabelIds;
-      void storeZones;
-      return detectMissingElementsThunk();
-    }, [
-      zones,
-      elementsById,
-      elementIds,
-      complianceSettings,
-      spaceLabelsById,
-      spaceLabelIds,
-      storeZones,
-      detectMissingElementsThunk,
-    ],
-  );
+  const missingElements = useMissingElements();
   const filteredMissingElements = useMemo(() => {
     if (!debouncedSearchQuery) return missingElements;
     const query = debouncedSearchQuery.toLowerCase();
@@ -552,54 +544,16 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   useEffect(() => {
     ecaasCycleRef.current = 0;
   }, [ecaasOnlySystems.length]);
-  const panelMissingElements = useMemo(
-    () => filteredMissingElements.filter((missing) => !missing.path.endsWith('/ThermalBridging')),
-    [filteredMissingElements],
+  const panelMissingElements = filteredMissingElements;
+  // An existing building takes its thermal bridging from the age band: its junction rows stay in
+  // the file (a new-build target reads them again) but are not listed.
+  const { constructionBands: bridgingFromAgeBand } = useTargetRules();
+  const hasJunctionRows = useMemo(
+    () => elementIds.some((id) => THERMAL_BRIDGE_TYPES.has(elementsById[id]?.type ?? '')),
+    [elementIds, elementsById],
   );
-  const visibleElementEntries = useMemo(() => {
-    const entries: ElementsPanelEntry[] = [];
-    const seenBundles = new Set<string>();
-
-    for (const id of elementIds) {
-      const element = elementsById[id];
-      if (!element) continue;
-
-      const bundleInfo = getDormerBundleInfo(element);
-      if (!bundleInfo) {
-        entries.push({
-          representative: element,
-          memberIds: [element.id],
-          members: [element],
-          isDormerBundle: false,
-        });
-        continue;
-      }
-
-      if (seenBundles.has(bundleInfo.bundle_id)) continue;
-      seenBundles.add(bundleInfo.bundle_id);
-
-      const members = elementIds
-        .map((elementId) => elementsById[elementId])
-        .filter((candidate): candidate is Element => {
-          if (!candidate) return false;
-          return getDormerBundleInfo(candidate)?.bundle_id === bundleInfo.bundle_id;
-        });
-      const anchorName = getDormerAnchorName(element) ?? element.name;
-      const representative =
-        members.find((candidate) => candidate.name === anchorName) ??
-        members.find((candidate) => getDormerBundleInfo(candidate)?.role === 'front-wall-anchor') ??
-        element;
-
-      entries.push({
-        representative,
-        memberIds: members.map((member) => member.id),
-        members,
-        isDormerBundle: true,
-      });
-    }
-
-    return entries;
-  }, [elementIds, elementsById]);
+  const visibleElementEntries = useMemo(() => panelElementEntries(elementIds, elementsById, bridgingFromAgeBand),
+    [bridgingFromAgeBand, elementIds, elementsById]);
 
   const elementMatchesFilter = useCallback((element: Element, filter: typeof validationFilter) => {
     if (!filter) return true;
@@ -660,21 +614,25 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
     const counts = new Map<string, number>();
     for (const element of Object.values(elementsById)) {
       if (!element.zoneId) continue;
+      if (bridgingFromAgeBand && THERMAL_BRIDGE_TYPES.has(element.type)) continue;
       counts.set(element.zoneId, (counts.get(element.zoneId) ?? 0) + 1);
     }
     return counts;
-  }, [elementsById]);
+  }, [bridgingFromAgeBand, elementsById]);
   const schemaPort = useGeometrySchemaPort();
   const schemaMode = targetSchemaMode(schemaPort);
   const bridgingOffered = simplifiedThermalBridgingOffered(schemaPort, schemaMode);
-  const modelSettings = useGeometryStore((s) => s.complianceSettings);
+  // Until the target's element type refusals are read, nothing is added (`placementWait`).
+  const placementChoices = usePlacementChoices();
+  const placementWait = usePlacementWait();
+  const retryTargetChoices = useTargetChoicesRetry();
   const addElementTypeOptions = useMemo(
-    () => ELEMENT_TYPE_ORDER.filter((type) => elementTypeAvailability(schemaPort, type, modelSettings).available),
-    [modelSettings, schemaPort],
+    () => ELEMENT_TYPE_ORDER.filter((type) => elementTypeAvailability(schemaPort, type, placementChoices).available),
+    [placementChoices, schemaPort],
   );
   const { complianceValidationEnabled } = useTargetValidationFlags();
   // An existing building's converter reads only the zone's areas (`hemie.rs`), not its volume.
-  const { constructionBands } = useTargetRules();
+  const constructionBands = bridgingFromAgeBand;
   const zoneValidationById = useMemo(() => {
     const validations = new Map<string, ValidationResult>();
     const spaceLabelIdsByZone = new Map<string, string[]>();
@@ -770,29 +728,100 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
     return byEntry;
   }, [remoteSelections, sortedElementEntries]);
   const elementStatusCounts = useMemo(() => {
-    let criticalCount = 0;
     let warningCount = 0;
     let infoCount = 0;
     for (const summary of elementEntrySummaries.values()) {
-      if (summary.validation.hasIssues) criticalCount++;
       if (summary.validation.hasWarnings) warningCount++;
       if (summary.hasComparisonInfo) infoCount++;
     }
     infoCount += sourceMissingItems.length;
-    // A missing element is always critical.
-    const criticalMissing = panelMissingElements.length;
-    criticalCount += criticalMissing;
-    return {
-      criticalCount,
-      warningCount,
-      infoCount,
-      criticalMissing,
-    };
-  }, [elementEntrySummaries, sourceMissingItems.length, panelMissingElements.length]);
+    return { warningCount, infoCount };
+  }, [elementEntrySummaries, sourceMissingItems.length]);
+  // Red means the run cannot proceed: the run's blockers (as the host's run card reads them), an
+  // element with an error, and a To add row the run needs. A To add row the run does not need is
+  // amber: recommended.
+  const liveBuildErrorItems = useGeometryStore((state) => state.targetValidation?.items);
+  // An element the host flags (overheating) is checked again without its findings for the energy count.
+  const hostFindings = useGeometryStore((state) => state.hostValidationFindings);
+  const validateElementOwn = useGeometryStore((state) => state.validateElementOwn);
+  const epcForm = usesEpcGlobalValues(useTargetRules().requiredMetadataRows);
+  const runBlockers = useMemo(() => {
+    const model = { zones, elements: Object.values(elementsById) };
+    return runBlockerRows(reportedBuildErrorItems, liveBuildErrorItems, (path, message) => resolveIssueTarget(path, model, message), { epcForm });
+  }, [reportedBuildErrorItems, liveBuildErrorItems, zones, elementsById, epcForm]);
+  // Red: the run fails without it (its rule says so, or a run blocker is at its path).
+  const blockingMissingElements = useMemo(() => new Set(panelMissingElements.filter((missing) => missing.blocksRun
+    || runBlockers.some((row) => blockerIsToAddRow(missing.path, row.item)))), [panelMissingElements, runBlockers]);
+  const elementsWithErrors = useMemo(() => new Set(elementIds.filter((id) => {
+    const element = elementsById[id];
+    return !!element && !element.isPlaceholder && getValidation(element).hasIssues;
+  })), [elementIds, elementsById, getValidation]);
+  const hasDrawnElements = useMemo(() => Object.values(elementsById).some((element) => !element.isPlaceholder), [elementsById]);
+  // A To add element (plant, an outlet, an appliance) goes inside the dwelling on its lowest storey,
+  // not on whichever storey is active (a roof just drawn). Before any walls there is no outline:
+  // the view's centre on the active storey.
+  const toAddNear = () => ({ ...canvasToWorld(canvasCenter, scale, panOffset, canvasCenter), z: currentFloorZ });
+  // The panel's rows act as the File bar's Run blockers rows do (destinationAction).
+  const destinationHooks: DestinationHooks = {
+    addMissingElement: (missing, near) => geometryStore.getState().addMissingElement(missing, near),
+    near: toAddNear,
+    drawWalls: () => onDrawMissingElement('BuildingElementOpaque', 'line', {}),
+    openSettingsField: (field) => window.dispatchEvent(new CustomEvent('open-global-settings', { detail: { field } })),
+    openSpaceLabeller: (zoneId) => geometryStore.getState().openSpaceLabeller(zoneId),
+    goTo: ({ elementId, zoneId }) => {
+      if (elementId) setSelection({ type: 'element', id: elementId });
+      else if (zoneId) setSelection({ type: 'zone', id: zoneId });
+    },
+  };
+  // Every blocker not on an element's row has a row of its own: a Dwelling input, a Zone step, or a Model message.
+  const preflightGroups = useMemo(() => {
+    const toAddPaths = panelMissingElements.map((missing) => missing.path);
+    const dwelling = new Map<string, { field: string; label: string; message: string }>();
+    const zone = new Map<string, { key: string; action: 'labels' | 'draw' | 'select'; zoneId: string | undefined; label: string; message: string }>();
+    const model: { key: string; message: string }[] = [];
+    const onUnflaggedElements = new Set<string>();
+    const onElements = new Set<string>();
+    for (const row of runBlockers) {
+      const destination = preflightDestination(row, toAddPaths);
+      if (destination.group === 'element') {
+        onElements.add(destination.elementId);
+        if (!elementsWithErrors.has(destination.elementId)) onUnflaggedElements.add(destination.elementId);
+      } else if (destination.group === 'dwelling') {
+        const { field } = destination;
+        if (!dwelling.has(field)) dwelling.set(field, { field, label: dwellingFieldLabel(field, epcForm), message: row.userMessage });
+      } else if (destination.group === 'zone') {
+        // An empty model already offers drawing the walls.
+        if (destination.action === 'draw' && !hasDrawnElements) continue;
+        const key = `${destination.action}\n${destination.zoneId ?? ''}${destination.action === 'select' ? `\n${row.userMessage}` : ''}`;
+        const label = destination.action === 'labels' ? 'Label the spaces' : destination.action === 'draw' ? 'Draw the walls' : row.userMessage;
+        if (!zone.has(key)) zone.set(key, { key, action: destination.action, zoneId: destination.zoneId, label, message: row.userMessage });
+      } else if (destination.group === 'model') {
+        model.push({ key: [row.item.code, row.item.path, row.item.message].join('\n'), message: row.userMessage });
+      }
+    }
+    return { dwelling: [...dwelling.values()], zone: [...zone.values()], model, onUnflaggedElements, onElements };
+  }, [runBlockers, panelMissingElements, epcForm, hasDrawnElements, elementsWithErrors]);
+  const preflightRowsShown = validationFilter !== 'warning' && validationFilter !== 'info';
+  const overheatingRows = overheatingIssues?.rows ?? [];
+  // A host row for something the model lacks shows under To add, with its action; it still counts once.
+  const hostToAddRows = preflightRowsShown ? overheatingRows.filter((row) => row.toAdd) : [];
+  const overheatingGroupRows = overheatingRows.filter((row) => !row.toAdd);
+  // Red means the run cannot proceed. The count is the File bar run control's: each run blocker once (a row can
+  // hold several), and the overheating check's rows while it is on. Then what only the editor sees: an element row
+  // with an error that stops the energy run and that no energy blocker names (a dormer bundle is one row; the run
+  // control counts the same rows), and a To add row the run needs that no blocker names (FHS's own Part F check).
+  // The energy rows' elements are filed as the run control files them, so the two count the same rows.
+  const editorOnlyRedEntries = editorOnlyErrorEntries(visibleElementEntries,
+    (element) => energyEditorIssue(element, getValidation, hostFindings, validateElementOwn),
+    energyBlockerElementIds(runBlockers, missingElements.map((missing) => missing.path))).length;
+  const editorOnlyToAdd = [...blockingMissingElements].filter((missing) => !runBlockers.some((row) => blockerIsToAddRow(missing.path, row.item))).length;
+  const redCount = runBlockers.length + overheatingRows.length + editorOnlyRedEntries + editorOnlyToAdd;
+  const firstZoneId = zones.find((zone) => !zone.isPlaceholder)?.id;
   const filteredPanelMissingElements = useMemo(() => {
-    if (validationFilter !== 'warning' && validationFilter !== 'critical') return panelMissingElements;
-    return validationFilter === 'critical' ? panelMissingElements : [];
-  }, [panelMissingElements, validationFilter]);
+    if (validationFilter === 'critical') return panelMissingElements.filter((missing) => blockingMissingElements.has(missing));
+    if (validationFilter === 'warning') return panelMissingElements.filter((missing) => !blockingMissingElements.has(missing));
+    return panelMissingElements;
+  }, [panelMissingElements, validationFilter, blockingMissingElements]);
 
   if (validationFilter) {
     const matchingCount = elementIds.filter((id) => {
@@ -814,7 +843,7 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
     if (validationFilter === 'info') {
       if (matchingCount === 0 && sourceMissingItems.length === 0) setValidationFilter(null);
     } else if (validationFilter === 'warning' || validationFilter === 'critical') {
-      const missingInCategory = validationFilter === 'critical' ? panelMissingElements.length : 0;
+      const missingInCategory = filteredPanelMissingElements.length;
       if (matchingCount === 0 && missingInCategory === 0) setValidationFilter(null);
     } else if (matchingCount === 0) {
       setValidationFilter(null);
@@ -1055,7 +1084,7 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
               <input
                 type="text"
                 className="elements-panel__search"
-                placeholder="Search by name or type..."
+                placeholder="Search by name or type"
                 value={elementSearchQuery}
                 onChange={(e) => {
                   setElementSearchQuery(e.target.value);
@@ -1063,23 +1092,20 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
                 }}
               />
               {(() => {
-                const {
-                  criticalCount,
-                  warningCount,
-                  infoCount,
-                  criticalMissing,
-                } = elementStatusCounts;
-                if (criticalCount === 0 && warningCount === 0 && infoCount === 0) return null;
+                const { infoCount } = elementStatusCounts;
+                // Amber: elements with warnings, and To add rows the run does not need.
+                const warningCount = elementStatusCounts.warningCount + panelMissingElements.length - blockingMissingElements.size;
+                if (redCount === 0 && warningCount === 0 && infoCount === 0) return null;
                 return (
                   <div className="elements-panel__status-filters">
-                    {criticalCount > 0 && (
+                    {redCount > 0 && (
                       <button
                         type="button"
-                        title={`${criticalCount} critical issue${criticalCount !== 1 ? 's' : ''}${criticalMissing ? ` (${criticalMissing} missing element${criticalMissing !== 1 ? 's' : ''})` : ''}. Click to filter.`}
+                        title={`${redCount} to fix before the run. Click to show them.`}
                         onClick={() => setValidationFilter(validationFilter === 'critical' ? null : 'critical')}
                         className={`elements-panel__status-chip elements-panel__status-chip--critical ${validationFilter === 'critical' ? 'elements-panel__status-chip--active' : ''}`}
                       >
-                        {criticalCount}
+                        {redCount}
                       </button>
                     )}
                     {warningCount > 0 && (
@@ -1108,6 +1134,136 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
             </div>
 
             <div className="elements-panel__element-list">
+              {/* An empty model's first step. */}
+              {!hasDrawnElements ? (
+                <button
+                  type="button"
+                  className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-cta"
+                  onClick={() => onDrawMissingElement('BuildingElementOpaque', 'line', {})}
+                >
+                  + Draw the walls
+                </button>
+              ) : null}
+              {/* To add: what the model lacks, above the drawn elements. */}
+              {(() => {
+                if (filteredPanelMissingElements.length + hostToAddRows.length === 0) return null;
+                return (
+                  <>
+                    <div className="elements-panel__group-heading"><span>To add</span><span>{filteredPanelMissingElements.length + hostToAddRows.length}</span></div>
+                    {hostToAddRows.map((row) => (
+                      <button key={row.key} type="button" title={row.message} disabled={!row.select}
+                        aria-label={`Add ${row.toAdd!.label} · ${row.toAdd!.detail}`}
+                        className="element-pill element-pill--missing element-pill--missing-cta element-pill--missing-required element-pill--missing-blocking"
+                        onClick={() => row.select?.()}>
+                        <span>+ {row.toAdd!.label}</span>
+                        <span className="element-pill__missing-separator" aria-hidden="true">·</span>
+                        <span className="element-pill__missing-meta">{row.toAdd!.detail}</span>
+                      </button>
+                    ))}
+                    {filteredPanelMissingElements.map((missing, index) => {
+                      const { label, detail } = missingElementLabel(missing);
+                      // The zone tells two rows apart only when there is more than one.
+                      const zoneMeta = missing.zoneId && zones.length > 1 ? zones.find((z) => z.id === missing.zoneId)?.name : undefined;
+                      return (
+                        <button
+                          key={`missing-${missing.path}-${missing.type}-${index}`}
+                          className={`element-pill element-pill--missing element-pill--missing-cta ${blockingMissingElements.has(missing) ? 'element-pill--missing-required element-pill--missing-blocking' : 'element-pill--missing-recommended'}`}
+                          onClick={() => toAddAction(missing, destinationHooks)?.()}
+                          title={missing.message}
+                          aria-label={`Add ${label}${detail ? ` · ${detail}` : ''}${zoneMeta ? ` (${zoneMeta})` : ''}`}
+                        >
+                          <span>+ {label}</span>
+                          {detail ? (
+                            <>
+                              <span className="element-pill__missing-separator" aria-hidden="true">·</span>
+                              <span className="element-pill__missing-meta">{detail}</span>
+                            </>
+                          ) : null}
+                          {zoneMeta ? (
+                            <>
+                              <span className="element-pill__missing-separator" aria-hidden="true">·</span>
+                              <span className="element-pill__missing-meta">{zoneMeta}</span>
+                            </>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </>
+                );
+              })()}
+
+              {/* Whether the model can run is the host's run control's; the panel lists the issues. */}
+              {preflightRowsShown && preflightGroups.dwelling.length > 0 ? (
+                <>
+                  <div className="elements-panel__group-heading"><span>Dwelling</span><span>{preflightGroups.dwelling.length}</span></div>
+                  {preflightGroups.dwelling.map((row) => (
+                    <button key={row.field} type="button" title={row.message} aria-label={`Set ${row.label}`}
+                      className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-blocking element-pill--missing-cta"
+                      onClick={() => destinationAction({ group: 'dwelling', field: row.field }, panelMissingElements, zones, destinationHooks)?.()}>
+                      {row.label}
+                    </button>
+                  ))}
+                </>
+              ) : null}
+              {preflightRowsShown && preflightGroups.zone.length > 0 ? (
+                <>
+                  <div className="elements-panel__group-heading"><span>Zone</span><span>{preflightGroups.zone.length}</span></div>
+                  {preflightGroups.zone.map((row) => {
+                    const zoneId = row.zoneId ?? firstZoneId;
+                    const zoneMeta = row.action !== 'draw' && zones.length > 1 ? zones.find((z) => z.id === zoneId)?.name : undefined;
+                    const act = destinationAction({ group: 'zone', action: row.action, zoneId: row.zoneId }, panelMissingElements, zones, destinationHooks);
+                    return (
+                      <button key={row.key} type="button" title={row.message} aria-label={row.label}
+                        className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-blocking element-pill--missing-cta"
+                        disabled={!act}
+                        onClick={() => act?.()}>
+                        <span>{row.label}</span>
+                        {zoneMeta ? (
+                          <>
+                            <span className="element-pill__missing-separator" aria-hidden="true">·</span>
+                            <span className="element-pill__missing-meta">{zoneMeta}</span>
+                          </>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </>
+              ) : null}
+              {preflightRowsShown && preflightGroups.model.length > 0 ? (
+                <>
+                  <div className="elements-panel__group-heading"><span>Model</span><span>{preflightGroups.model.length}</span></div>
+                  {preflightGroups.model.map((row) => (
+                    <div key={row.key} title={row.message}
+                      className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-blocking element-pill--missing-cta element-pill--note">
+                      {row.message}
+                    </div>
+                  ))}
+                </>
+              ) : null}
+              {preflightRowsShown && overheatingGroupRows.length > 0 ? (
+                <>
+                  <div className="elements-panel__group-heading"><span>{overheatingIssues!.heading}</span><span>{overheatingGroupRows.length}</span></div>
+                  {overheatingGroupRows.map((row) => (
+                    <button key={row.key} type="button" title={row.message} disabled={!row.select}
+                      aria-label={row.location ? `${row.location}: ${row.message}` : row.message}
+                      className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-blocking element-pill--missing-cta"
+                      onClick={() => row.select?.()}>
+                      <span>{row.message}</span>
+                      {row.location ? (
+                        <>
+                          <span className="element-pill__missing-separator" aria-hidden="true">·</span>
+                          <span className="element-pill__missing-meta">{row.location}</span>
+                        </>
+                      ) : null}
+                    </button>
+                  ))}
+                </>
+              ) : null}
+              {sortedElementEntries.length > 0 && (filteredPanelMissingElements.length > 0
+                || (preflightRowsShown && (preflightGroups.dwelling.length + preflightGroups.zone.length + preflightGroups.model.length + overheatingRows.length) > 0)) ? (
+                <div className="elements-panel__group-heading"><span>Drawn</span><span>{sortedElementEntries.length}</span></div>
+              ) : null}
+
               {sortedElementEntries
                 .map((entry) => {
                   const element = entry.representative;
@@ -1149,6 +1305,9 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
                     />
                   );
                 })}
+              {bridgingFromAgeBand && hasJunctionRows && (
+                <div className="element-editor-note" role="note" title="Existing buildings take thermal bridging from the age band.">Thermal bridging from the age band.</div>
+              )}
 
               {/* Optional private-host source comparison items. */}
               {sourceMissingItems.length > 0 && (!validationFilter || validationFilter === 'info') && (
@@ -1187,31 +1346,16 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
                               className="files-dropdown-action-pill"
                               onClick={async () => {
                                 try {
-                                  const targetZoneId = missing.zoneId || zones[0]?.id || createPlaceholderZone();
-                                  const elementId = createPlaceholderElement(targetZoneId, missing.elementType as ElementType);
-                                  try {
-                                    const centerWorld = canvasToWorld(
-                                      { x: canvasCenter.x, y: canvasCenter.y },
-                                      scale,
-                                      panOffset,
-                                      canvasCenter
-                                    );
-                                    const z = currentFloorZ;
-                                    const prefill = sourceComparisonPort.prefillMissingItem(missing.id) ?? {};
-                                    updateElement(
-                                      elementId,
-                                      { coordinates: [{ x: centerWorld.x, y: centerWorld.y, z }], ...prefill } as Partial<Element>,
-                                      true
-                                    );
-                                  } catch { /* swallow: best-effort */ }
-                                  geometryStore.getState().finalizeRoom([elementId]);
-                                  const createdElement = geometryStore.getState().elementsById[elementId];
-                                  if (!createdElement) throw new Error('Created element is missing from the geometry store');
-                                  setSelectedElementIds([elementId]);
-                                  setSelection(selectionForElement(createdElement));
+                                  // The To add rows' add: the dwelling's lowest storey, the source's values, selected.
+                                  const elementId = geometryStore.getState().addMissingElement(
+                                    { type: missing.elementType as ElementType, zoneId: missing.zoneId },
+                                    toAddNear(),
+                                    (sourceComparisonPort.prefillMissingItem(missing.id) ?? {}) as Partial<Element>,
+                                  );
                                   await handleAssignSource(missing.id, elementId);
                                 } catch (error) {
-                                  alert(error instanceof Error ? error.message : 'Failed to create element');
+                                  console.error(error);
+                                  alert(shownErrorText(error, 'The element was not added. Try again.'));
                                 }
                               }}
                               title="Create element"
@@ -1246,18 +1390,19 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
                         </div>
                         {isAssigning && (
                           <div className="element-pill__missing-assign">
-                            <select
-                              value={sourceAssignSelectionId}
-                              onChange={(e) => setSourceAssignSelectionId(e.target.value)}
+                            <StandardDropdown
+                              variant="ghost"
+                              size="sm"
                               className="element-pill__missing-select"
-                            >
-                              <option value="">Select HEM element…</option>
-                              {assignCandidates.map((el) => (
-                                <option key={el.id} value={el.id}>
-                                  {el.name || el.id} • {getElementTypeDisplayName(el.type as ElementType)}
-                                </option>
-                              ))}
-                            </select>
+                              aria-label="HEM element"
+                              value={sourceAssignSelectionId}
+                              onChange={setSourceAssignSelectionId}
+                              placeholder="Choose"
+                              options={assignCandidates.map((el) => ({
+                                value: el.id,
+                                label: `${el.name || el.id} • ${getElementTypeDisplayName(el.type as ElementType)}`,
+                              }))}
+                            />
                             <button
                               className="files-dropdown-action-pill"
                               disabled={!sourceAssignSelectionId}
@@ -1282,154 +1427,21 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
                 </>
               )}
 
-              {/* Missing Element Pills - always visible when missing elements exist */}
-              {(() => {
-                if (panelMissingElements.length === 0) return null;
-                if (filteredPanelMissingElements.length === 0) return null;
-                return (
-                  <>
-                    {filteredPanelMissingElements.map((missing, index) => {
-                      const zone = zones.find((z) => z.id === missing.zoneId);
-                      const zoneName = zone?.name || 'Unknown Zone';
-                      return (
-                        <button
-                          key={`missing-${missing.path}-${missing.type}-${index}`}
-                          className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-cta"
-                          onClick={() => {
-                            try {
-                              const targetZoneId = missing.zoneId || zones[0]?.id || createPlaceholderZone();
-
-                              // Batched CTA (Part F vents, auto-ducts): one history step, then the
-                              // first created element is the user's entry point. Not a placeholder:
-                              // Discard would delete only that one element (undo reverses the batch).
-                              if (missing.batchPlan && missing.batchPlan.drafts.length > 0) {
-                                const ids = geometryStore.getState().addElements(
-                                  missing.batchPlan.drafts.map((draft) =>
-                                    isGlobalObject(draft as Element) ? draft : ({ ...draft, zoneId: draft.zoneId ?? targetZoneId }) as ElementDraft),
-                                );
-                                const firstId = ids[0]!;
-                                const firstElement = geometryStore.getState().elementsById[firstId];
-                                if (!firstElement) throw new Error('Created element is missing from the geometry store');
-                                setSelectedElementIds([firstId]);
-                                setSelection(selectionForElement(firstElement));
-                                return;
-                              }
-
-                              const elementId = createPlaceholderElement(targetZoneId, missing.type);
-                              try {
-                                const centerWorld = canvasToWorld(
-                                  { x: canvasCenter.x, y: canvasCenter.y },
-                                  scale,
-                                  panOffset,
-                                  canvasCenter
-                                );
-                                const z = currentFloorZ;
-                                const missingSystemSubtype =
-                                  missing.type !== 'System'
-                                    ? undefined
-                                    : missing.path.endsWith('/SpaceCoolSystem')
-                                      ? 'SpaceCoolSystem'
-                                      : missing.path.endsWith('/SpaceHeatSystem')
-                                        ? 'SpaceHeatSystem'
-                                        : missing.path === '/HotWaterSource' ||
-                                            missing.path.endsWith('/HotWaterSource')
-                                          ? 'HotWaterSource'
-                                          : missing.path === '/HeatSourceWet' ||
-                                              missing.path.endsWith('/HeatSourceWet')
-                                            ? 'HeatSourceWet'
-                                            : undefined;
-                                const missingHotWaterOther =
-                                  missing.type === 'HotWaterDemand'
-                                  && missing.path.includes('/HotWaterDemand/Other');
-                                const missingHotWaterShowerOrBath =
-                                  missing.type === 'HotWaterDemand'
-                                  && missing.path.includes('/HotWaterDemand/ShowerOrBath');
-                                const missingHotWaterShower =
-                                  missing.type === 'HotWaterDemand'
-                                  && missing.path === '/HotWaterDemand/Shower';
-                                const missingRefrigerationAppliance =
-                                  missing.type === 'Appliance'
-                                  && missing.path === '/Appliances/FridgeOrFridgeFreezer';
-                                // A named appliance the target requires (HEM:EPC's oven and hob).
-                                const missingNamedAppliance = missing.type === 'Appliance' && !missingRefrigerationAppliance
-                                  ? /^\/Appliances\/(.+)$/.exec(missing.path)?.[1]
-                                  : undefined;
-                                updateElement(
-                                  elementId,
-                                  {
-                                    coordinates: [{ x: centerWorld.x, y: centerWorld.y, z }],
-                                    ...(missingSystemSubtype ? { subcategory: missingSystemSubtype } : {}),
-                                    // The outlet's values stay blank and block until the user enters them, as in the create form.
-                                    ...(missingHotWaterOther ? { subcategory: 'OtherWaterUseDetails' } : {}),
-                                    ...(missingHotWaterShowerOrBath || missingHotWaterShower ? { subcategory: 'MixerShower' } : {}),
-                                    ...(missingRefrigerationAppliance
-                                      ? { appliancekey: 'Fridge' }
-                                      : {}),
-                                    ...(missingNamedAppliance ? { appliancekey: missingNamedAppliance } : {}),
-                                  } as any,
-                                  true
-                                );
-                              } catch { /* swallow: best-effort */ }
-                              geometryStore.getState().finalizeRoom([elementId]);
-                              const createdElement = geometryStore.getState().elementsById[elementId];
-                              if (!createdElement) throw new Error('Created element is missing from the geometry store');
-                              setSelectedElementIds([elementId]);
-                              setSelection(selectionForElement(createdElement));
-                            } catch (error) {
-                              alert(error instanceof Error ? error.message : 'Failed to create element');
-                            }
-                          }}
-                          title={missing.message}
-                          aria-label={`Add missing element: ${getElementTypeDisplayName(missing.type as ElementType)}${
-                            missing.pillQualifier ? ` — ${missing.pillQualifier}` : ''
-                          }${missing.zoneId ? ` (${zoneName})` : ''}`}
-                        >
-                          <span>
-                            + {getElementTypeDisplayName(missing.type as ElementType)}
-                          </span>
-                          {missing.pillQualifier ? (
-                            <>
-                              <span className="element-pill__missing-separator" aria-hidden="true">
-                                ·
-                              </span>
-                              <span className="element-pill__missing-meta">
-                                {missing.pillQualifier}
-                              </span>
-                            </>
-                          ) : null}
-                          {missing.zoneId && (
-                            <>
-                              <span className="element-pill__missing-separator">•</span>
-                              <span className="element-pill__missing-meta">{zoneName}</span>
-                            </>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </>
-                );
-              })()}
-
               <ElementTypePicker
                 value={null}
                 options={addElementTypeOptions}
+                waiting={placementWait}
+                onOpen={retryTargetChoices}
                 valueLabel="+ Element"
                 ariaLabel="+ Element"
                 triggerClassName="add-button"
                 onChange={(type) => {
                   try {
-                    const targetZoneId = zones.length > 0 ? zones[0].id : createPlaceholderZone();
-                    const elementId = createPlaceholderElement(targetZoneId, type);
-                    const centerWorld = canvasToWorld(canvasCenter, scale, panOffset, canvasCenter);
-                    updateElement(elementId, { coordinates: [{ x: centerWorld.x, y: centerWorld.y, z: currentFloorZ }] });
-                    // Created by a pick, it is an ordinary element at once: no Add Element step.
-                    geometryStore.getState().finalizeRoom([elementId]);
-                    const createdElement = geometryStore.getState().elementsById[elementId];
-                    if (!createdElement) throw new Error('Created element is missing from the geometry store');
-                    setSelectedElementIds([elementId]);
-                    setSelection(selectionForElement(createdElement));
+                    // Inside the dwelling on the storey being viewed, not drawn until the user moves it.
+                    geometryStore.getState().addMissingElement({ type, zoneId: zones[0]?.id }, toAddNear(), undefined, true);
                   } catch (error) {
-                    alert(error instanceof Error ? error.message : 'Failed to create element');
+                    console.error(error);
+                    alert(shownErrorText(error, 'The element was not added. Try again.'));
                   }
                 }}
               />

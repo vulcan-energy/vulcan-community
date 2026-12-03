@@ -28,7 +28,7 @@ const quiet: React.CSSProperties = { fontSize: 11, color: 'var(--text-secondary)
  * its thickness in mm and a quiet R. The one row for every layer editor (an element's layers and
  * an existing wall's). A click on the name opens the row; what it shows open goes in `details`.
  */
-export function LayerRow({ label, children, thickness, r, onReset, active, drag, actions, before, details }: {
+export function LayerRow({ label, children, thickness, r, rTitle, onReset, active, drag, actions, before, details }: {
   /** The row's name for its controls ("Layer 2"). */
   label: string;
   /** The row's name (`LayerRowName`). */
@@ -37,6 +37,8 @@ export function LayerRow({ label, children, thickness, r, onReset, active, drag,
   thickness?: Readonly<{ valueMm: number | ''; placeholder?: string; onChange: (mm: number | undefined) => void }>;
   /** The layer's thermal resistance (m²·K/W), shown quietly. */
   r?: number;
+  /** How R follows from the layer ("R = 0.2 m ÷ 1.05 = 0.19 m²·K/W"), on hover. */
+  rTitle?: string;
   /** An edited row: ↺ puts it back. */
   onReset?: () => void;
   /** The row open for editing, highlighted like an edited one. */
@@ -98,7 +100,7 @@ export function LayerRow({ label, children, thickness, r, onReset, active, drag,
             style={{ ...layerNumberInputStyle, width: THICKNESS_WIDTH, height: 26, padding: '2px 6px', flexShrink: 0, textAlign: 'right' }}
           />
         )}
-        <span style={{ ...quiet, width: R_WIDTH, flexShrink: 0, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }} title="R (m²·K/W)">
+        <span style={{ ...quiet, width: R_WIDTH, flexShrink: 0, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }} title={rTitle ?? 'R (m²·K/W)'} data-layer-r>
           {r === undefined ? '' : r.toFixed(2)}
         </span>
         {actions}
@@ -115,8 +117,10 @@ export function LayerRowName({ name, open, onToggle, italic }: { name: string; o
       type="button"
       aria-expanded={open}
       onClick={onToggle}
+      title={name}
       style={{
-        flex: '0 1 auto', minWidth: 0, textAlign: 'left', background: 'none', border: 'none', padding: '4px 0', color: 'inherit',
+        // The right padding keeps an italic's last letter from being cut by the ellipsis clip.
+        flex: '0 1 auto', minWidth: 0, textAlign: 'left', background: 'none', border: 'none', padding: '4px 4px 4px 0', color: 'inherit',
         fontSize: 12, cursor: 'pointer', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         fontStyle: italic ? 'italic' : undefined,
       }}

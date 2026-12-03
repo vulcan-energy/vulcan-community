@@ -84,8 +84,8 @@ describe('Directions table', () => {
       expect(from).toHaveAttribute('aria-invalid', 'true');
       expect(from).toHaveValue(text);
     };
-    refuse('361', 'From must be between 0 and 360 degrees.');
-    refuse('-5', 'From must be between 0 and 360 degrees.');
+    refuse('361', 'Start angle must be from 0 to 360 degrees.');
+    refuse('-5', 'Start angle must be from 0 to 360 degrees.');
     refuse('12.5', 'From must be a whole number of degrees.');
     refuse('abc', 'From must be a number.');
     expect(onEdit).not.toHaveBeenCalled();

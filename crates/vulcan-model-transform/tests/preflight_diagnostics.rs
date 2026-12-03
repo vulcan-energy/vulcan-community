@@ -53,3 +53,45 @@ fn unknown_failures_remain_explicit_and_are_not_misclassified() {
     assert_eq!(error["message"], json!("Some new upstream preflight error"));
     assert_eq!(error["technical_message"], error["message"]);
 }
+
+#[test]
+fn a_continuous_extract_shortfall_says_so() {
+    let error = classify_fhs_preflight_error_line(
+        "Dwelling lacks sufficient continuous mechanical extract rate.",
+    );
+    assert_eq!(error["path"], json!("/part_f"));
+    assert_eq!(
+        error["user_message"],
+        json!("The continuous extract rate is below the Part F minimum. Raise the ventilation flow rate.")
+    );
+}
+
+#[test]
+fn an_unknown_failure_shows_the_engines_sentence_not_a_fixed_line() {
+    let error = classify_fhs_preflight_error_line("Some new upstream preflight error");
+    assert_eq!(
+        error["user_message"],
+        json!("Some new upstream preflight error")
+    );
+}
+
+#[test]
+fn a_header_only_report_never_shows_its_header_to_the_assessor() {
+    use vulcan_model_transform::preflight_diagnostics::{
+        classify_fhs_preflight_errors, internal_preflight_error,
+    };
+    let items = classify_fhs_preflight_errors("Request was considered invalid due to error:\n");
+    assert_eq!(
+        items[0]["user_message"],
+        json!("The engine refused the model and gave no reason. Check the model inputs.")
+    );
+    let internal = internal_preflight_error("Failed to parse model JSON: expected value");
+    assert_eq!(
+        internal["user_message"],
+        json!("Vulcan could not check this model. Save it and try again.")
+    );
+    assert_eq!(
+        internal["technical_message"],
+        json!("Failed to parse model JSON: expected value")
+    );
+}

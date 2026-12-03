@@ -1,0 +1,40 @@
+Metadata,,,,,,,,,,,,,
+TargetBundleId,rust-fhs-a9-9e41af89-f2c2425f-v3
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+SchemaProfile,input_fhs,,,,,,,,,,,,,
+General_build_type,house
+General_storeys_in_dwelling,2
+
+Zone,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Zone 1,Zone,286.2,108,2.65,FALSE,32.4,75.6
+
+Exposed Elements,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+G 0,Zone 1,BuildingElementOpaque,21.20,90,8.00,2.65,0,0,FALSE,FALSE,,"0.000,0.000,0.000|8.000,0.000,0.000",
+G 1,Zone 1,BuildingElementOpaque,15.90,90,6.00,2.65,0,0,FALSE,FALSE,,"8.000,0.000,0.000|8.000,6.000,0.000",
+G 2,Zone 1,BuildingElementOpaque,10.60,90,4.00,2.65,0,0,FALSE,FALSE,,"8.000,6.000,0.000|4.000,6.000,0.000",
+G 3,Zone 1,BuildingElementOpaque,7.95,90,3.00,2.65,0,0,FALSE,FALSE,,"4.000,6.000,0.000|4.000,9.000,0.000",
+G 4,Zone 1,BuildingElementOpaque,10.60,90,4.00,2.65,0,0,FALSE,FALSE,,"4.000,9.000,0.000|0.000,9.000,0.000",
+G 5,Zone 1,BuildingElementOpaque,23.85,90,9.00,2.65,0,0,FALSE,FALSE,,"0.000,9.000,0.000|0.000,0.000,0.000",
+F1 0,Zone 1,BuildingElementOpaque,21.20,90,8.00,2.65,0,2.65,FALSE,FALSE,,"0.000,0.000,1.000|8.000,0.000,1.000",
+F1 1,Zone 1,BuildingElementOpaque,15.90,90,6.00,2.65,0,2.65,FALSE,FALSE,,"8.000,0.000,1.000|8.000,6.000,1.000",
+F1 2,Zone 1,BuildingElementOpaque,21.20,90,8.00,2.65,0,2.65,FALSE,FALSE,,"8.000,6.000,1.000|0.000,6.000,1.000",
+F1 3,Zone 1,BuildingElementOpaque,15.90,90,6.00,2.65,0,2.65,FALSE,FALSE,,"0.000,6.000,1.000|0.000,0.000,1.000",
+Front,Zone 1,BuildingElementOpaque,2,90,1,2,0,0,FALSE,TRUE,G 0,"3.500,0.000,0.000|4.500,0.000,0.000","{""is_front_door"": true, ""u_value"": 1.5}"
+Roof S,Zone 1,BuildingElementOpaque,24.00,40,1,1,0,5.3,TRUE,FALSE,,"0.000,0.000,2.000|8.000,0.000,2.000|8.000,3.000,2.000|0.000,3.000,2.000",
+Roof N,Zone 1,BuildingElementOpaque,24.00,40,1,1,0,5.3,TRUE,FALSE,,"8.000,6.000,2.000|0.000,6.000,2.000|0.000,3.000,2.000|8.000,3.000,2.000",
+Ext roof,Zone 1,BuildingElementOpaque,12.00,0,1,1,0,2.65,FALSE,FALSE,,"0.000,6.000,1.000|4.000,6.000,1.000|4.000,9.000,1.000|0.000,9.000,1.000","{""u_value"": 0.3}"
+
+Window Elements,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json
+W ext,Zone 1,BuildingElementTransparent,2.40,90,2.00,1.2,0,0.9,G 4,0.1,1,1.5,1,"3.000,9.000,0.000|1.000,9.000,0.000","{""window_sections"": [{""window_type"": ""full opening""}], ""security_risk"": false, ""u_value"": 1.4, ""g_value"": 0.6}"
+W main,Zone 1,BuildingElementTransparent,2.40,90,2.00,1.2,0,3.55,F1 0,0.1,1,4.1499999999999995,1,"2.000,0.000,1.000|4.000,0.000,1.000","{""window_sections"": [{""window_type"": ""full opening""}], ""security_risk"": false, ""u_value"": 1.4, ""g_value"": 0.6}"
+
+Ground Elements,,,,
+Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,parent_element,coords,extra_json
+Ground,Zone 1,BuildingElementGround,60.00,0,0,34,Slab_no_edge_insulation,,0.3,,"0.000,0.000,0.000|8.000,0.000,0.000|8.000,6.000,0.000|4.000,6.000,0.000|4.000,9.000,0.000|0.000,9.000,0.000","{""u_value"": 0.5, ""thermal_resistance_floor_construction"": 0.5, ""psi_wall_floor_junc"": 0.16}"
+
+Non-Exposed Elements,,,,
+Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
+Internal floor,Zone 1,BuildingElementAdjacentConditionedSpace,48.00,180,,,2.65,,"0.000,0.000,1.000|8.000,0.000,1.000|8.000,6.000,1.000|0.000,6.000,1.000",

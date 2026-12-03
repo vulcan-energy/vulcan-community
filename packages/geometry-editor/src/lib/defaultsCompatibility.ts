@@ -123,9 +123,8 @@ export function inspectDefaultsCompatibility(
       hasRequiredRootSections,
     };
   } catch (error: unknown) {
-    warnings.push(
-      `Failed to parse defaults JSON: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    console.error('[Defaults] Compatibility check:', error);
+    warnings.push('Vulcan could not check the defaults file. Check that it is valid JSON.');
     return {
       warnings,
       foundTypes: [],

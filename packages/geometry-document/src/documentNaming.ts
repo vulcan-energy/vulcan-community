@@ -7,7 +7,8 @@ const DOCUMENT_NAME_MAX_LENGTH = 240;
 const PROJECT_GROUP_NAME_MAX_LENGTH = 120;
 const PATH_SEPARATOR = /[\\/]/u;
 
-function containsControlCharacter(value: string): boolean {
+/** True when the text holds a C0 or C1 control character. */
+export function containsControlCharacter(value: string): boolean {
   for (const character of value) {
     const codePoint = character.codePointAt(0);
     if (
@@ -18,6 +19,21 @@ function containsControlCharacter(value: string): boolean {
     }
   }
   return false;
+}
+
+/** True when every surrogate in the text is part of a pair (String.prototype.isWellFormed, which ES2020 lacks). */
+export function isWellFormedUnicode(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const following = value.charCodeAt(index + 1);
+      if (following < 0xdc00 || following > 0xdfff) return false;
+      index += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return false;
+  }
+  return true;
 }
 
 function normalizedLength(value: string): number {

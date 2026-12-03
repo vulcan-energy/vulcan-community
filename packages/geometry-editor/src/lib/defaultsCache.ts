@@ -5,6 +5,7 @@
 
 import type { OpaqueFabricVariant } from './opaqueFabricVariant';
 import { classifyOpaqueFabricVariant } from './opaqueFabricVariant';
+import { templateAsTaken, templateDefaultsGiven } from './templateClasses';
 
 export type { OpaqueFabricVariant };
 
@@ -15,14 +16,6 @@ function isDefaultsRecord(value: unknown): value is DefaultsRecord {
 }
 
 let defaultsObj: unknown | null = null;
-
-// Phase 1: Cache for hasDefaultValue results (memoization)
-// Key: `${fieldName}:${elementType || ''}:${subtype || ''}`, Value: boolean
-const hasDefaultValueCache = new Map<string, boolean>();
-
-// Phase 1: Pre-indexed lookup map for faster defaults access
-// Key: `${fieldName}:${elementType || ''}`, Value: defaultValue
-const defaultsIndex = new Map<string, unknown>();
 
 /**
  * Build a pre-indexed lookup map from the defaults object.
@@ -35,7 +28,7 @@ const defaultsIndex = new Map<string, unknown>();
  * - `${fieldName}:BuildingElement*` for BuildingElement wildcard matches
  * - `${fieldName}:*` for fallback matches (lowest priority)
  */
-function buildDefaultsIndex(defaults: unknown, index: Map<string, unknown> = defaultsIndex): void {
+function buildDefaultsIndex(defaults: unknown, index: Map<string, unknown>): void {
   index.clear();
   if (!isDefaultsRecord(defaults)) return;
 
@@ -102,8 +95,7 @@ function buildDefaultsIndex(defaults: unknown, index: Map<string, unknown> = def
  * Invalidate all caches (call when defaults are reloaded or changed)
  */
 export function invalidateDefaultsCache(): void {
-  hasDefaultValueCache.clear();
-  defaultsIndex.clear();
+  loadedLookups = new WeakMap();
 }
 
 
@@ -113,8 +105,6 @@ export function getDefaultsObject(): unknown | null {
 
 export function setDefaultsObject(obj: unknown | null): void {
   defaultsObj = obj;
-  buildDefaultsIndex(obj);
-  hasDefaultValueCache.clear();
 }
 
 export function withDefaultsObject<T>(obj: unknown | null, fn: () => T): T {
@@ -130,8 +120,7 @@ export function withDefaultsObject<T>(obj: unknown | null, fn: () => T): T {
 // Test-only helpers
 export function __setDefaultsObjectForTests(obj: unknown): void {
   defaultsObj = obj;
-  buildDefaultsIndex(obj);
-  hasDefaultValueCache.clear();
+  invalidateDefaultsCache();
 }
 export function __resetDefaultsCacheForTests(): void {
   defaultsObj = null;
@@ -302,32 +291,15 @@ export interface DefaultsLookup {
 }
 
 /** Create an isolated defaults resolver whose cache belongs only to the supplied document. */
-export function createDefaultsLookup(defaults: unknown | null): DefaultsLookup {
-  const index = new Map<string, unknown>();
+export function createDefaultsLookup(template: unknown | null): DefaultsLookup {
+  // A field shows only what the converter takes from the template; a value the converter
+  // supplies from code still counts as a default (`templateClasses.ts`).
+  const shown = resolverOver(templateAsTaken(template));
+  const given = resolverOver(templateDefaultsGiven(template));
   const hasValueCache = new Map<string, boolean>();
-  buildDefaultsIndex(defaults, index);
-
-  const getMechVentDefaultByVentTypeForDefaults = (fieldName: string, ventType: string): unknown => {
-    const defaultsRecord = isDefaultsRecord(defaults) ? defaults : undefined;
-    const infiltrationVentilation = defaultsRecord?.InfiltrationVentilation;
-    const infiltrationRecord = isDefaultsRecord(infiltrationVentilation) ? infiltrationVentilation : undefined;
-    const mvMap = infiltrationRecord?.MechanicalVentilation;
-    if (!isDefaultsRecord(mvMap)) return undefined;
-    for (const entry of Object.values(mvMap)) {
-      if (isDefaultsRecord(entry) && entry.vent_type === ventType) {
-        const value = entry[fieldName];
-        if (value !== undefined) return value;
-      }
-    }
-    return undefined;
-  };
-
   return {
-    getDefaultValueForElementField: (fieldName, elementType, opaqueFabricVariant) => {
-      if (!defaults) return undefined;
-      return getDefaultValueFromDefaults(defaults, index, fieldName, elementType, opaqueFabricVariant);
-    },
-    getMechVentDefaultByVentType: getMechVentDefaultByVentTypeForDefaults,
+    getDefaultValueForElementField: shown.value,
+    getMechVentDefaultByVentType: shown.mechVent,
     hasDefaultValue: (fieldName, elementType, subschema, subtype, opaqueFabricVariant) => {
       if (subschema?.properties?.[fieldName]?.default != null) return true;
 
@@ -336,15 +308,47 @@ export function createDefaultsLookup(defaults: unknown | null): DefaultsLookup {
       if (cached !== undefined) return cached;
 
       const value = elementType === 'MechanicalVentilation' && subtype
-        ? getMechVentDefaultByVentTypeForDefaults(fieldName, subtype)
-        : defaults
-          ? getDefaultValueFromDefaults(defaults, index, fieldName, elementType, opaqueFabricVariant)
-          : undefined;
+        ? given.mechVent(fieldName, subtype)
+        : given.value(fieldName, elementType, opaqueFabricVariant);
       const result = value !== undefined;
       hasValueCache.set(cacheKey, result);
       return result;
     },
   };
+}
+
+/** One document's field lookups. */
+function resolverOver(defaults: unknown | null) {
+  const index = new Map<string, unknown>();
+  buildDefaultsIndex(defaults, index);
+  return {
+    value: (fieldName: string, elementType?: string, opaqueFabricVariant?: OpaqueFabricVariant): unknown =>
+      defaults ? getDefaultValueFromDefaults(defaults, index, fieldName, elementType, opaqueFabricVariant) : undefined,
+    mechVent: (fieldName: string, ventType: string): unknown => {
+      const defaultsRecord = isDefaultsRecord(defaults) ? defaults : undefined;
+      const infiltrationVentilation = defaultsRecord?.InfiltrationVentilation;
+      const infiltrationRecord = isDefaultsRecord(infiltrationVentilation) ? infiltrationVentilation : undefined;
+      const mvMap = infiltrationRecord?.MechanicalVentilation;
+      if (!isDefaultsRecord(mvMap)) return undefined;
+      for (const entry of Object.values(mvMap)) {
+        if (isDefaultsRecord(entry) && entry.vent_type === ventType) {
+          const value = entry[fieldName];
+          if (value !== undefined) return value;
+        }
+      }
+      return undefined;
+    },
+  };
+}
+
+// The loaded project defaults' lookup, one per document (`createDefaultsLookup`).
+let loadedLookups = new WeakMap<object, DefaultsLookup>();
+function loadedLookup(): DefaultsLookup | undefined {
+  const defaults = getDefaultsObject();
+  if (!defaults || typeof defaults !== 'object') return undefined;
+  let lookup = loadedLookups.get(defaults);
+  if (!lookup) loadedLookups.set(defaults, (lookup = createDefaultsLookup(defaults)));
+  return lookup;
 }
 
 /**
@@ -357,46 +361,21 @@ export function getDefaultValueForElementField(
   elementType?: string,
   opaqueFabricVariant?: OpaqueFabricVariant,
 ): unknown {
-  const defaults = getDefaultsObject();
-  if (!defaults) return undefined;
-  return getDefaultValueFromDefaults(defaults, defaultsIndex, fieldName, elementType, opaqueFabricVariant);
+  return loadedLookup()?.getDefaultValueForElementField(fieldName, elementType, opaqueFabricVariant);
 }
 
 /**
  * MechanicalVentilation defaults are keyed by `vent_type` — `defaults_template.json` has
  * a separate `mechvent_*` entry for each vent type, and the merger picks the one matching
- * the live element's `vent_type`. Mirrors the lookup logic inside {@link hasDefaultValue}
- * for MV but returns the actual value (not just a boolean).
+ * the live element's `vent_type`.
  */
 export function getMechVentDefaultByVentType(fieldName: string, ventType: string): unknown {
-  const defaults = getDefaultsObject();
-  const defaultsRecord = isDefaultsRecord(defaults) ? defaults : undefined;
-  const infiltrationVentilation = defaultsRecord?.InfiltrationVentilation;
-  const infiltrationRecord = isDefaultsRecord(infiltrationVentilation) ? infiltrationVentilation : undefined;
-  const mvMap = infiltrationRecord?.MechanicalVentilation;
-  if (!isDefaultsRecord(mvMap)) return undefined;
-  for (const entry of Object.values(mvMap)) {
-    if (isDefaultsRecord(entry) && entry.vent_type === ventType) {
-      const v = entry[fieldName];
-      if (v !== undefined) return v;
-    }
-  }
-  return undefined;
+  return loadedLookup()?.getMechVentDefaultByVentType(fieldName, ventType);
 }
 
 /**
- * Check if a field has a default value from either:
- * 1. The defaults template (defaults_template.json)
- * 2. The schema (schema.properties[fieldName].default)
- *
- * Phase 1 optimization: Uses memoization cache and pre-indexed lookup for 10-100x faster lookups.
- *
- * @param fieldName - The field name to check (e.g., 'areal_heat_capacity')
- * @param elementType - The element type (e.g., 'BuildingElementOpaque')
- * @param subschema - The subschema for the element type (optional, for schema defaults)
- * @param subtype - The subtype for elements that need it (e.g., 'vent_type' for MechanicalVentilation)
- * @param opaqueFabricVariant - For {@link BuildingElementOpaque}, which defaults bucket (wall / roof / external door)
- * @returns true if a default exists, false otherwise
+ * Whether a field has a default: the schema's, or one the loaded defaults give (a value the
+ * converter supplies from code counts; a design fact does not).
  */
 export function hasDefaultValue(
   fieldName: string,
@@ -405,58 +384,6 @@ export function hasDefaultValue(
   subtype?: string,
   opaqueFabricVariant?: OpaqueFabricVariant,
 ): boolean {
-  // Check schema default first (faster, synchronous)
-  if (subschema?.properties?.[fieldName]?.default != null) {
-    return true;
-  }
-
-  // Phase 1: Check memoization cache (include subtype in key)
-  const cacheKey = `${fieldName}:${elementType || ''}:${subtype || ''}:${opaqueFabricVariant || ''}`;
-  if (hasDefaultValueCache.has(cacheKey)) {
-    return hasDefaultValueCache.get(cacheKey)!;
-  }
-
-  // Special handling for MechanicalVentilation: filter by vent_type
-  if (elementType === 'MechanicalVentilation' && subtype) {
-    const defaults = getDefaultsObject();
-    const defaultsRecord = isDefaultsRecord(defaults) ? defaults : undefined;
-    const infiltrationVentilation = defaultsRecord?.InfiltrationVentilation;
-    const infiltrationRecord = isDefaultsRecord(infiltrationVentilation) ? infiltrationVentilation : undefined;
-    const mvMap = infiltrationRecord?.MechanicalVentilation;
-    if (isDefaultsRecord(mvMap)) {
-      // Only check defaults from entries matching the vent_type
-      for (const entry of Object.values(mvMap)) {
-        if (isDefaultsRecord(entry) && entry.vent_type === subtype) {
-          if (entry[fieldName] !== undefined) {
-            hasDefaultValueCache.set(cacheKey, true);
-            return true;
-          }
-        }
-      }
-    }
-    // No default found for this vent_type
-    hasDefaultValueCache.set(cacheKey, false);
-    return false;
-  }
-
-  // Phase 1: Check defaults template using pre-indexed lookup (fast path)
-  const defaults = getDefaultsObject();
-  let hasDefault = false;
-  if (defaults) {
-    // Try indexed lookup first (O(1) lookup)
-    const defaultValue = getDefaultValueFromDefaultsIndexed(defaultsIndex, fieldName, elementType, opaqueFabricVariant);
-    if (defaultValue !== undefined) {
-      hasDefault = true;
-    } else {
-      // Fallback to DFS if index is empty (shouldn't happen after preload)
-      const dfsValue = getDefaultValueFromDefaults(defaults, defaultsIndex, fieldName, elementType, opaqueFabricVariant);
-      if (dfsValue !== undefined) {
-        hasDefault = true;
-      }
-    }
-  }
-
-  // Cache the result for future calls
-  hasDefaultValueCache.set(cacheKey, hasDefault);
-  return hasDefault;
+  if (subschema?.properties?.[fieldName]?.default != null) return true;
+  return loadedLookup()?.hasDefaultValue(fieldName, elementType, subschema, subtype, opaqueFabricVariant) ?? false;
 }

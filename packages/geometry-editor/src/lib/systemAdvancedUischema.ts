@@ -4,6 +4,7 @@
 import { resolveFieldLabelContent, startCaseKey } from './schemaDescriptionOverrides';
 import { encodePointerToken } from './schemaRefResolver';
 import { PLANT_KEYS_ARE_USER_NAMES } from './systemAdvancedSchemaExpand';
+import { HEAT_NETWORK_FACTORS } from './heatNetworkFactors';
 
 /**
  * Structurally identical to the subset of `@jsonforms/core`'s `UISchemaElement` this
@@ -117,12 +118,13 @@ type PlantControlCtx = {
  * should see the name they typed. Only the schema-derived parts — the nested-object
  * prefix parts and the leaf tail — are start-cased.
  */
-function leafControlLabel(key: string, childSchema: unknown, ctx: PlantControlCtx): string | undefined {
-  const tail = titleOrKeyFromSchema(key, childSchema);
+function leafControlLabel(key: string, childSchema: unknown, ctx: PlantControlCtx, heaterName = false): string | undefined {
+  // A cylinder heater's `name` is the heat source that feeds it.
+  const tail = heaterName ? 'Heat source' : titleOrKeyFromSchema(key, childSchema);
   const prefixParts: string[] = [];
   if (ctx.multiPlant) prefixParts.push(ctx.plantKey);
   prefixParts.push(...ctx.pathLabels);
-  if (prefixParts.length === 0) return undefined;
+  if (prefixParts.length === 0) return heaterName ? tail : undefined;
   return [...prefixParts, tail].join(' · ');
 }
 
@@ -206,7 +208,11 @@ function buildControlsForSchema(schema: unknown, scopePrefix: string, ctx: Plant
       const childScope = `${scopePrefix}/properties/${encodePointerToken(key)}`;
       if (shouldRecurseIntoNestedObject(childSchema)) {
         // The heating circuit's one controller: its fields read plainly without a prefix.
-        const nextPathLabels = key === 'HeatSource' || key === 'ecodesign_controller'
+        // A tank with one heater names it above ("Heated by"): its rows need no "Immersion heater ·" prefix.
+        // A heat network's factors name the network in their own labels.
+        const onlyHeater = !!s['x-vulcan-heater-map'] && Object.keys(props as Record<string, unknown>).length === 1;
+        const nextPathLabels = key === 'HeatSource' || key === 'ecodesign_controller' || onlyHeater
+          || (childSchema as Record<string, unknown>)[HEAT_NETWORK_FACTORS] === true
           ? ctx.pathLabels
           : [...ctx.pathLabels, s['x-vulcan-heater-map'] ? heaterLabel(key, props as Record<string, unknown>) : startCaseKey(key)];
         const childElements = buildControlsForSchema(childSchema, childScope, {
@@ -235,7 +241,7 @@ function buildControlsForSchema(schema: unknown, scopePrefix: string, ctx: Plant
         if (key === 'HeatSource' && !shouldRecurseIntoNestedObject(childSchema)) {
           continue;
         }
-        const label = leafControlLabel(key, childSchema, ctx);
+        const label = leafControlLabel(key, childSchema, ctx, key === 'name' && s['x-vulcan-cylinder-heater'] === true);
         const control: AdvancedFieldsLayoutNode = {
           type: 'Control',
           scope: childScope,

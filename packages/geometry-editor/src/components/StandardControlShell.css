@@ -95,6 +95,10 @@
 .standard-control-unit {
   flex: 0 0 auto;
   padding: 0 10px 0 6px;
+  /* A one-glyph unit such as the degree sign keeps room to show. */
+  min-width: 1.25em;
+  text-align: right;
+  overflow: visible;
   color: var(--text-secondary);
   font-family: var(--font-family);
   font-size: var(--font-size-sm);
@@ -103,6 +107,12 @@
   white-space: nowrap;
   pointer-events: none;
   user-select: none;
+}
+
+.standard-control-unit--degree {
+  /* The degree sign is a small raised ring: sized up it reads at the weight of "m". */
+  font-size: calc(var(--font-size-sm) * 1.6);
+  line-height: 0.8;
 }
 
 .standard-control-shell-sm .standard-control-unit {

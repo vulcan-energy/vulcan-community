@@ -10,53 +10,48 @@ import type {
   AssemblyElementMode,
   AssemblyExample,
   AssemblyLayer,
+  ExternalDetailProfileLink,
   VulcanAssemblyV1Envelope,
 } from './assemblyTypes';
 import type { BundledAssemblyLibrary } from './assemblyLibrary';
 import { roundToTwoDecimals } from '../geometry/constants';
-import { computeAssemblyAnnexF, computeFabricUWritesFromConstructionR } from './fabricUWrites';
 import {
-  buildAnnexF_v1EnvelopeSnapshot,
   ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X,
   ISO6946_DEFAULT_UK_PRECIPITATION_HEATING_SEASON_MM_PER_DAY,
   roundUValueToTwoSignificantFigures,
-  shouldPersistAnnexF_v1,
 } from './iso6946AnnexF';
 import {
-  effectiveAnnexFAirVoidLevelForStack,
+  annexFEnvelopeInputs,
+  collectCavityLayerIndices,
   resolveAnnexFPrimaryCavityLayerIndex,
-  resolveAnnexFR1LayerIndex,
+  type AnnexFInputs,
 } from './annexFCavity';
 import {
   arealHeatCapacityJPerM2KFromBand,
   arealHeatCapacityWrite,
-  CALCULATION_ENGINE_VERSION,
-  computeIso6946CombinedConstructionResistance,
-  computeOpaqueUAndTotals,
-  computeSuspendedGroundFloorConstructionMeansFromVoid,
   resolveFabricArealHeatCapacityForElement,
-  sumAssemblyArealHeatCapacity,
-  sumConstructionResistanceSeriesOnly,
-  validateAssemblyLayerLayout,
 } from './assemblyCalculator';
 import {
   suggestMassDistributionClass,
   toFhsMassDistributionClass,
   fhsMassDistributionFromSuggestion,
 } from './assemblyMassHeuristic';
-import { layersFromLibraryAssembly, libraryElementTypeForMode } from './assemblyUserLibrary';
-import {
-  adjustConstructionResistanceForHeatedAdjacentElement,
-  applyHeatedAdjacentHalfToArealJPerM2K,
-  shouldUseHeatedAdjacentHalfConstructionFabric,
-} from './assemblyMaterialFabric';
+import { layersFromLibraryAssembly, libraryElementTypeForMode, withLayerMaterialProperties } from './assemblyUserLibrary';
+import { shouldUseHeatedAdjacentHalfConstructionFabric } from './assemblyMaterialFabric';
 import { parseVulcanAssemblyV1FromExtraJson } from './assemblyAppliedUi';
 import type { Element } from '../geometry/types';
 import type { ArealHeatCapacityInput, ArealHeatCapacityScale } from '../../../geometry-editor-host/src/schemaPort';
 import { getDefaultValueForElementField, type DefaultsLookup } from './defaultsCache';
 import { classifyOpaqueFabricVariantFromElement } from './opaqueFabricVariant';
-import { getElementShape } from './shapeUtils';
-import { cavityHeatFlowDirectionForPitch, resolveAssemblyHeatTransferContext } from './assemblyCavityModel';
+import { resolveAssemblyHeatTransferContext } from './assemblyCavityModel';
+import {
+  assemblyFabric,
+  assemblyPitchDegForElement,
+  elementFabricR,
+  elementFabricU,
+  inferOpaqueSubtype,
+  type AssemblyFabric,
+} from './assemblyFabric';
 
 export function isFabricAssemblyElement(el: Element): boolean {
   const t = el.type;
@@ -81,24 +76,6 @@ export function assemblyElementMode(el: Element): AssemblyElementMode | null {
     return t as AssemblyElementMode;
   }
   return null;
-}
-
-/** Match ElementCreator / AssemblyLayers pitch convention. */
-export function assemblyPitchDegForElement(el: Element): number {
-  if (el.type === 'BuildingElementGround') return 180;
-  const p = (el as { pitch?: number }).pitch;
-  return typeof p === 'number' && Number.isFinite(p) ? p : 90;
-}
-
-export function inferOpaqueSubtype(el: Element): 'wall' | 'roof' {
-  const shape = getElementShape(el);
-  const p = (el as { pitch?: number }).pitch;
-  // Not the drawn shape (any 0–90° slope draws as a sloped polygon, a mansard's steep lower slope too):
-  // the ISO 6946 rule the calculator uses for heat flow: below 60° flows upwards (a roof); 60–120° is a wall.
-  if (typeof p === 'number' && p > 0 && cavityHeatFlowDirectionForPitch(p) === 'upwards') return 'roof';
-  // Flat roof: getElementShape reports a pitch-0 polygon as a plain 'polygon'.
-  if (el.type === 'BuildingElementOpaque' && p === 0 && shape === 'polygon') return 'roof';
-  return 'wall';
 }
 
 export function libraryElementTypeForElement(el: Element): 'wall' | 'roof' | 'ground_floor' | null {
@@ -139,14 +116,9 @@ function readFabricDisplayValues(el: Element, scale: ArealHeatCapacityScale): Fa
   const ex = el.extra_json;
   const extra = ex && typeof ex === 'object' && !Array.isArray(ex) ? (ex as Record<string, unknown>) : {};
   const v = parseVulcanAssemblyV1FromExtraJson(ex);
-  const u =
-    numOrNull(extra.u_value) ??
-    (v ? numOrNull(v.correctedU_W_m2K) : null) ??
-    (v ? numOrNull(v.uValueWrittenToElement_W_m2K) : null);
-  const r =
-    numOrNull(extra.thermal_resistance_construction) ??
-    numOrNull(extra.thermal_resistance_floor_construction) ??
-    (v ? numOrNull(v.thermalResistanceConstruction_m2K_W) : null);
+  // A live build-up's U and R are its layers' (lib/assemblyFabric.ts); otherwise the stored ones.
+  const u = elementFabricU(el) ?? null;
+  const r = elementFabricR(el) ?? null;
   const massRaw = extra.mass_distribution_class ?? v?.massDistributionClass;
   const mass =
     typeof massRaw === 'string' && massRaw.length > 0
@@ -279,233 +251,153 @@ export interface ComputePatchFromSavedAssemblyOptions {
   /** The target's areal heat capacity input; absent, the element takes the rounded number. */
   arealHeatCapacity?: ArealHeatCapacityInput;
   groundFloorType?: string | null;
+  /** A roof takes the inverted-roof correction. */
+  isRoof?: boolean;
+}
+
+/** What this host says when it cannot work out a build-up's U-value (no Rust calculator registered). */
+export const NO_ASSEMBLY_FABRIC_CALCULATOR = 'The U-value from layers is not available in this app.';
+
+const DEFAULT_ANNEX_F_INPUTS: AnnexFInputs = {
+  nf: 0,
+  chi: 0,
+  invertedRoof: false,
+  pMm: ISO6946_DEFAULT_UK_PRECIPITATION_HEATING_SEASON_MM_PER_DAY,
+  fTimesX: ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X,
+};
+
+export interface LayersApplyInput extends ComputePatchFromSavedAssemblyOptions {
+  layers: AssemblyLayer[];
+  library: BundledAssemblyLibrary;
+  elementMode: AssemblyElementMode;
+  pitchDeg: number;
+  assemblyId: string;
+  /** With several cavities, the one the air-void correction counts on. */
+  primaryCavityLayerIndex?: number | null;
+  annex?: AnnexFInputs;
+  externalDetailProfile?: ExternalDetailProfileLink | null;
+}
+
+export interface LayersApplyResult {
+  /** The element patch; null with errors. */
+  patch: Record<string, unknown> | null;
+  fabric: AssemblyFabric | null;
+  massDistributionClass: string | undefined;
+  /** The element's areal heat capacity, kJ/(m²·K), two decimals. */
+  arealHeat_kJ_m2K: number | null;
+  errors: string[];
 }
 
 /**
- * Build the same extra_json patch as AssemblyLayers handleApply for a saved library row.
+ * The patch layers make on an element: the build-up (`vulcan_assembly_v1`) with its inputs, and the
+ * values the editor writes from it (heat capacity, mass class; a ground floor's resistances, which
+ * its floor calculation reads). A wall's, roof's or partition's U-value and resistance are derived
+ * from the layers (`lib/assemblyFabric.ts`), so the patch clears stored ones.
  */
+export function computeLayersApply(input: LayersApplyInput): LayersApplyResult {
+  const { layers, library, elementMode, pitchDeg } = input;
+  const ground = elementMode === 'BuildingElementGround';
+  const suspended = ground && input.groundFloorType === 'Suspended_floor';
+  const arealWrite = input.arealHeatCapacity ? arealHeatCapacityWrite(input.arealHeatCapacity, elementMode) : 'number';
+  const primary = resolveAnnexFPrimaryCavityLayerIndex(layers, input.primaryCavityLayerIndex ?? null);
+  const envelope: VulcanAssemblyV1Envelope = {
+    schemaVersion: 1,
+    assemblyId: input.assemblyId,
+    assemblySnapshot: {
+      layers: withLayerMaterialProperties(layers, library.materialsById),
+      pitchDegrees: pitchDeg,
+      elementMode,
+      ...(collectCavityLayerIndices(layers).length > 1 ? { annexFPrimaryCavityLayerIndex: primary } : {}),
+      ...(input.externalDetailProfile ? { externalDetailProfile: input.externalDetailProfile } : {}),
+    },
+    appliedAt: new Date().toISOString(),
+  };
+  const annexF = annexFEnvelopeInputs(layers, library.cavityRows, primary, input.annex ?? DEFAULT_ANNEX_F_INPUTS);
+  if (annexF) envelope.annexF_v1 = annexF;
+  const failed = (errors: string[]): LayersApplyResult =>
+    ({ patch: null, fabric: null, massDistributionClass: undefined, arealHeat_kJ_m2K: null, errors });
+  const result = assemblyFabric(envelope, {
+    elementType: elementMode,
+    pitch: pitchDeg,
+    isRoof: input.isRoof ?? false,
+    floorType: ground ? input.groundFloorType : undefined,
+  });
+  if (!result) return failed([NO_ASSEMBLY_FABRIC_CALCULATOR]);
+  if (!result.fabric) return failed(result.errors);
+  const fabric = result.fabric;
+
+  const effectiveLayers = resolveAssemblyHeatTransferContext(layers, pitchDeg).effectiveLayers;
+  const massDistributionClass = fhsMassDistributionFromSuggestion(suggestMassDistributionClass(effectiveLayers, library.materialsById));
+  envelope.massDistributionClass = massDistributionClass;
+  const arealElementValue = resolveFabricArealHeatCapacityForElement(fabric.areal_heat_capacity, arealWrite);
+  const arealElementJ = arealWrite === 'number' ? arealElementValue as number | undefined : arealHeatCapacityJPerM2KFromBand(arealElementValue, arealWrite);
+  if (fabric.areal_heat_capacity != null) envelope.arealHeatCapacity_J_m2K = roundToTwoDecimals(fabric.areal_heat_capacity);
+  if (arealElementJ != null) envelope.arealHeatCapacityWrittenToElement_J_m2K = arealElementJ;
+  const common = {
+    mass_distribution_class: massDistributionClass,
+    areal_heat_capacity: arealElementValue, // undefined clears a stale value (no ρ/c)
+    vulcan_assembly_v1: envelope,
+  };
+  let patch: Record<string, unknown>;
+  if (ground) {
+    envelope.thermalResistanceConstruction_m2K_W = fabric.thermal_resistance_construction;
+    if (suspended && fabric.thermal_resist_insul != null) envelope.thermalResistanceGroundInsulation_m2K_W = fabric.thermal_resist_insul;
+    if (fabric.height_upper_surface != null) envelope.suspendedHeightUpperSurfaceM = fabric.height_upper_surface;
+    patch = {
+      thermal_resistance_floor_construction: fabric.thermal_resistance_construction,
+      ...(suspended && fabric.thermal_resist_insul != null ? { thermal_resist_insul: fabric.thermal_resist_insul } : {}),
+      ...(fabric.height_upper_surface != null ? { height_upper_surface: fabric.height_upper_surface } : {}),
+      ...common,
+    };
+  } else {
+    patch = {
+      // Derived from the layers, not stored: an apply clears stale ones.
+      u_value: undefined,
+      thermal_resistance_construction: undefined,
+      construction_basis: shouldUseHeatedAdjacentHalfConstructionFabric(elementMode) ? 'half' : 'full',
+      // The layers give the party wall's half U and R: a typed whole-wall or interpreted U goes.
+      ...(elementMode === 'BuildingElementPartyWall'
+        ? { u_value_interpretation: 'half_construction', u_value_whole_wall: undefined, u_value_interpreted_value: undefined } : {}),
+      ...common,
+      wall_layers: undefined, // an existing wall's edited age band rows: the build-up replaces them
+    };
+  }
+  return {
+    patch,
+    fabric,
+    massDistributionClass,
+    arealHeat_kJ_m2K: arealElementJ != null ? Math.round((arealElementJ / 1000) * 100) / 100 : null,
+    errors: [],
+  };
+}
+
+/** The patch a saved library row makes on an element ({@link computeLayersApply}). */
 export function computePatchFromSavedAssembly(
   row: AssemblyExample,
   library: BundledAssemblyLibrary,
   elementMode: AssemblyElementMode,
   pitchDeg: number,
   options?: ComputePatchFromSavedAssemblyOptions,
-): SavedAssemblyComputation | null {
-  const arealWrite = options?.arealHeatCapacity ? arealHeatCapacityWrite(options.arealHeatCapacity, elementMode) : 'number';
-  const groundFloorType = options?.groundFloorType ?? null;
-  const halfConstruction = shouldUseHeatedAdjacentHalfConstructionFabric(elementMode);
-  const suspendedGroundAssembly =
-    elementMode === 'BuildingElementGround' && groundFloorType === 'Suspended_floor';
-  const layers = layersFromLibraryAssembly(row, library.materialsById, library.cavityResistanceByType);
-  const layoutErrors = validateAssemblyLayerLayout(layers);
-  const suspendedVoidSplit = suspendedGroundAssembly
-    ? computeSuspendedGroundFloorConstructionMeansFromVoid(
-        layers,
-        library.materialsById,
-        library.cavityResistanceByType,
-        pitchDeg,
-      )
-    : null;
-  const useSuspendedVoidSplit = !!suspendedVoidSplit?.hasVentilatedVoid;
-  const suspendedGroundErrors =
-    suspendedGroundAssembly && !useSuspendedVoidSplit
-      ? ['Suspended floors need one well ventilated cavity to mark the underfloor void.']
-      : [];
-  const calcLayers = useSuspendedVoidSplit ? suspendedVoidSplit!.rfLayers : layers;
-  const heatTransfer = resolveAssemblyHeatTransferContext(calcLayers, pitchDeg);
-  const iso = computeIso6946CombinedConstructionResistance(
-    calcLayers,
-    library.materialsById,
-    library.cavityResistanceByType,
-    pitchDeg,
-  );
-  const {
-    rLayers: rLayersSeries,
-    layerResistances: seriesLayerResistances,
-    errors: seriesErrors,
-  } = sumConstructionResistanceSeriesOnly(
-    calcLayers,
-    library.materialsById,
-    library.cavityResistanceByType,
-    pitchDeg,
-  );
-  const adjustedResistance = adjustConstructionResistanceForHeatedAdjacentElement(
+): SavedAssemblyComputation {
+  const applied = computeLayersApply({
+    ...options,
+    layers: layersFromLibraryAssembly(row, library.materialsById, library.cavityResistanceByType),
+    library,
     elementMode,
-    iso.rConstructionMean_m2K_W,
-    rLayersSeries,
-  );
-  const rLayers = adjustedResistance.rMean;
-  const rLayersSeriesAdjusted = adjustedResistance.rSeries;
-  const errors = [
-    ...layoutErrors,
-    ...iso.errors,
-    ...seriesErrors,
-    ...suspendedGroundErrors,
-    ...(suspendedVoidSplit?.errors ?? []),
-  ];
-  if (errors.length > 0 || !(rLayers > 0)) {
-    return { patch: {}, preview: { u: 0, r: 0, mass: '—', arealHeat_kJ_m2K: null }, errors };
-  }
-
-  const { u } = computeOpaqueUAndTotals(
-    rLayers,
     pitchDeg,
-    heatTransfer.externalSurfaceResistance_m2K_W,
-  );
-  if (!(u > 0)) {
-    return {
-      patch: {},
-      preview: { u: 0, r: 0, mass: '—', arealHeat_kJ_m2K: null },
-      errors: [...errors, 'Invalid U-value'],
-    };
-  }
-
-  // Annex F air-void correction as the calculator applies it (saved rows carry no primary-cavity pick,
-  // fasteners or inverted-roof inputs, so those stay at the calculator defaults).
-  const annexPrimaryCavity = resolveAnnexFPrimaryCavityLayerIndex(layers, null);
-  const annexAirVoidLevel = effectiveAnnexFAirVoidLevelForStack(layers, library.cavityRows, annexPrimaryCavity);
-  const annexR1 = resolveAnnexFR1LayerIndex(layers, seriesLayerResistances, annexPrimaryCavity);
-  const annexF = useSuspendedVoidSplit
-    ? null
-    : computeAssemblyAnnexF({
-        rFullMean_m2K_W: iso.rConstructionMean_m2K_W,
-        rFullSeries_m2K_W: rLayersSeries,
-        pitchDeg,
-        externalSurfaceResistance_m2K_W: heatTransfer.externalSurfaceResistance_m2K_W,
-        halfConstruction,
-        layerSeriesR_m2K_W: seriesLayerResistances,
-        layers: heatTransfer.effectiveLayers,
-        r1LayerIndex: annexR1,
-        airVoidLevel: annexAirVoidLevel,
-        fastenerNf_per_m2: 0,
-        fastenerChi_W_per_m2K: 0,
-        invertedRoofEnabled: false,
-        opaqueSubtype: 'wall',
-        pMmPerDay: ISO6946_DEFAULT_UK_PRECIPITATION_HEATING_SEASON_MM_PER_DAY,
-        fTimesX: ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X,
-      });
-
-  const uW = computeFabricUWritesFromConstructionR(
-    rLayers,
-    rLayersSeriesAdjusted,
-    pitchDeg,
-    heatTransfer.externalSurfaceResistance_m2K_W,
-    annexF?.deltaUForElement_W_m2K ?? 0,
-  );
-  if (uW.error) {
-    return { patch: {}, preview: { u: 0, r: 0, mass: '—', arealHeat_kJ_m2K: null }, errors: [uW.error] };
-  }
-  const uWrite = uW.uForHem_W_m2K;
-  const rWrite = uW.thermalResistanceConstruction_m2K_W;
-  const massSuggestion = suggestMassDistributionClass(heatTransfer.effectiveLayers, library.materialsById);
-  const areal = sumAssemblyArealHeatCapacity(heatTransfer.effectiveLayers, library.materialsById);
-  const arealJHalved = applyHeatedAdjacentHalfToArealJPerM2K(areal.jPerM2K, elementMode);
-  const massDistributionClass = fhsMassDistributionFromSuggestion(massSuggestion);
-  const arealRawJ = arealJHalved != null ? roundToTwoDecimals(arealJHalved) : undefined;
-  const arealElementValue = resolveFabricArealHeatCapacityForElement(arealJHalved, arealWrite);
-  const arealElementJ = arealWrite === 'number' ? arealElementValue as number | undefined : arealHeatCapacityJPerM2KFromBand(arealElementValue, arealWrite);
-  const arealPreviewKj =
-    arealElementJ != null ? Math.round((arealElementJ / 1000) * 100) / 100 : null;
-
-  const envelope: VulcanAssemblyV1Envelope = {
-    schemaVersion: 1,
     assemblyId: row.id,
-    assemblySnapshot: {
-      layers,
-      pitchDegrees: pitchDeg,
-      elementMode,
-    },
-    appliedAt: new Date().toISOString(),
-    uncorrectedU_W_m2K: uW.uncorrectedU_twoSf_W_m2K,
-    correctedU_W_m2K: uWrite,
-    combinedMethodU_W_m2K: roundToTwoDecimals(uW.uCombinedFromRoundedConstruction_W_m2K),
-    thermalResistanceConstruction_m2K_W: rWrite,
-    rConstructionLowerLimit_m2K_W: roundToTwoDecimals(
-      halfConstruction ? iso.rConstructionLower_m2K_W / 2 : iso.rConstructionLower_m2K_W,
-    ),
-    rConstructionUpperLimit_m2K_W: roundToTwoDecimals(
-      halfConstruction ? iso.rConstructionUpper_m2K_W / 2 : iso.rConstructionUpper_m2K_W,
-    ),
-    massDistributionClass,
-    calculationEngineVersion: CALCULATION_ENGINE_VERSION,
-  };
-  const annexFSettings = {
-    airVoidLevel: annexAirVoidLevel,
-    hasAnnexFAirVoidLevelOverrideOnAnyCavity: layers.some(
-      (L) => L.kind === 'cavity' && L.annexFAirVoidLevelOverride !== undefined,
-    ),
-    annexFastenerEnabled: false,
-    annexNf: 0,
-    annexChi: 0,
-    annexInvertedRoof: false,
-    annexPMm: ISO6946_DEFAULT_UK_PRECIPITATION_HEATING_SEASON_MM_PER_DAY,
-    annexFTimesX: ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X,
-  };
-  if (annexF && shouldPersistAnnexF_v1({ annex: annexF.annex, ...annexFSettings })) {
-    envelope.annexF_v1 = buildAnnexF_v1EnvelopeSnapshot(annexF.annex, {
-      airVoidLevel: annexAirVoidLevel,
-      airVoidLayerIndex: annexR1,
-      fastenerNf_per_m2: 0,
-      fastenerChi_W_per_m2K: 0,
-      invertedRoof: false,
-      p_mm_per_day: ISO6946_DEFAULT_UK_PRECIPITATION_HEATING_SEASON_MM_PER_DAY,
-      f_times_x: ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X,
-    });
+  });
+  if (!applied.patch || !applied.fabric) {
+    return { patch: {}, preview: { u: 0, r: 0, mass: '—', arealHeat_kJ_m2K: null }, errors: applied.errors };
   }
-  if (arealRawJ != null) {
-    envelope.arealHeatCapacity_J_m2K = arealRawJ;
-  }
-  if (arealElementJ != null) {
-    envelope.arealHeatCapacityWrittenToElement_J_m2K = arealElementJ;
-  }
-  if (elementMode !== 'BuildingElementGround') {
-    envelope.uValueWrittenToElement_W_m2K = uWrite;
-  }
-
-  if (
-    elementMode === 'BuildingElementGround' &&
-    suspendedGroundAssembly &&
-    useSuspendedVoidSplit &&
-    suspendedVoidSplit!.heightUpperSurfaceM != null
-  ) {
-    envelope.suspendedHeightUpperSurfaceM = roundToTwoDecimals(suspendedVoidSplit!.heightUpperSurfaceM);
-  }
-
-  if (elementMode === 'BuildingElementGround') {
-    const groundPatch =
-      suspendedGroundAssembly && useSuspendedVoidSplit
-        ? {
-            thermal_resistance_floor_construction: rWrite,
-            thermal_resist_insul: roundToTwoDecimals(suspendedVoidSplit!.rgMean_m2K_W),
-            ...(suspendedVoidSplit!.heightUpperSurfaceM != null
-              ? { height_upper_surface: roundToTwoDecimals(suspendedVoidSplit!.heightUpperSurfaceM) }
-              : {}),
-          }
-        : {
-            thermal_resistance_floor_construction: rWrite,
-          };
-    return {
-      patch: {
-        ...groundPatch,
-        mass_distribution_class: massDistributionClass,
-        areal_heat_capacity: arealElementValue, // undefined clears a stale value (no ρ/c)
-        vulcan_assembly_v1: envelope,
-      },
-      preview: { u: uWrite, r: rWrite, mass: massDistributionClass ?? '—', arealHeat_kJ_m2K: arealPreviewKj },
-      errors: [],
-    };
-  }
-
   return {
-    patch: {
-      u_value: uWrite,
-      thermal_resistance_construction: rWrite,
-      mass_distribution_class: massDistributionClass,
-      areal_heat_capacity: arealElementValue, // undefined clears a stale value (no ρ/c)
-      vulcan_assembly_v1: envelope,
-      wall_layers: undefined, // an existing wall's edited age band layers: the build-up replaces them
+    patch: applied.patch,
+    preview: {
+      u: applied.fabric.u_value ?? 0,
+      r: applied.fabric.thermal_resistance_construction,
+      mass: applied.massDistributionClass ?? '—',
+      arealHeat_kJ_m2K: applied.arealHeat_kJ_m2K,
     },
-    preview: { u: uWrite, r: rWrite, mass: massDistributionClass ?? '—', arealHeat_kJ_m2K: arealPreviewKj },
     errors: [],
   };
 }
@@ -522,7 +414,7 @@ export function libraryRowFigure(
   options?: ComputePatchFromSavedAssemblyOptions,
 ): string | null {
   const saved = computePatchFromSavedAssembly(row, library, mode, pitchDeg, options);
-  if (!saved || saved.errors.length > 0) return null;
+  if (saved.errors.length > 0) return null;
   return mode === 'BuildingElementGround' ? `R_f ${saved.preview.r.toFixed(2)}` : saved.preview.u.toFixed(2);
 }
 
@@ -544,8 +436,7 @@ export function computeUFromSavedAssembly(
   const mode: AssemblyElementMode = 'BuildingElementOpaque';
   const pitch =
     row.elementType === 'roof' ? 45 : row.elementType === 'ground_floor' ? 180 : 90;
-  const comp = computePatchFromSavedAssembly(row, library, mode, pitch, {});
-  if (!comp) return { u: null, errors: ['Computation failed'] };
+  const comp = computePatchFromSavedAssembly(row, library, mode, pitch, { isRoof: row.elementType === 'roof' });
   if (comp.errors.length > 0) return { u: null, errors: comp.errors };
   const u = comp.preview.u;
   if (!(u > 0)) return { u: null, errors: ['Invalid U-value'] };
@@ -571,8 +462,12 @@ export function applyCreationDefaultAssemblyToElement(
   const row = library.examples.find((e) => e.id === chosenId);
   if (!row || row.elementType !== libType) return element;
   const pitch = assemblyPitchDegForElement(element);
-  const comp = computePatchFromSavedAssembly(row, library, mode, pitch, { arealHeatCapacity });
-  if (!comp || comp.errors.length > 0 || Object.keys(comp.patch).length === 0) return element;
+  const comp = computePatchFromSavedAssembly(row, library, mode, pitch, {
+    arealHeatCapacity,
+    groundFloorType: element.type === 'BuildingElementGround' ? element.floor_type : null,
+    isRoof: libType === 'roof',
+  });
+  if (comp.errors.length > 0 || Object.keys(comp.patch).length === 0) return element;
   const prev =
     element.extra_json && typeof element.extra_json === 'object' && !Array.isArray(element.extra_json)
       ? (element.extra_json as Record<string, unknown>)

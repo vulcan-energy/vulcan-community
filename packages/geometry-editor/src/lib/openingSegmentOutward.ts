@@ -3,18 +3,46 @@
 
 import {
   DEFAULT_WALL_HEIGHT,
-  MIN_WALL_SEGMENT,
+  MIN_BEARING_SEGMENT_M,
   normalizeOrientation360Deg,
   roundToTwoDecimals,
+  pitchFacing,
 } from '../geometry/constants';
 import type { Element } from '../geometry/types';
 import { normalizePitch360 } from './elementAutoNaming';
 import { getElementShape } from './shapeUtils';
 
 /**
- * Derive the rounded dimensions and metrics for a two-point wall. Orientation is the segment's
- * outward compass bearing minus the global offset; a degenerate segment keeps its prior bearing
- * and emits GEO-007. The default wall height applies when the element has no usable height.
+ * A two-point line's drawn bearing: the outward normal of A->B (to its right) as a compass bearing,
+ * less the global offset, rounded to 0.01 degrees, 360 as 0. A line shorter than
+ * MIN_BEARING_SEGMENT_M has no direction and gives null (orientation360FromSegmentOutwardModelXY). The one rule for every line's bearing,
+ * shared with the converter (drawn_bearings.json, builder.rs derive_drawn_orientation).
+ */
+export function drawnLineBearing360(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  globalOrientationOffset: number,
+): number | null {
+  const outward = orientation360FromSegmentOutwardModelXY(a.x, a.y, b.x, b.y, 0);
+  if (outward === null) return null;
+  return normalizeOrientation360Deg(roundToTwoDecimals(normalizeOrientation360Deg(outward - globalOrientationOffset)));
+}
+
+/**
+ * How far (degrees) a stated bearing may be from a line's drawn bearing and still be the drawing's:
+ * 1°, or more for a short line. A save keeps points to 1 mm, so each end can move up to √2 × 0.5 mm
+ * across the line, and the drawn bearing of a short line moves by up to atan(1.41 mm / length).
+ * Shared with the converter (builder.rs drawn_bearing_tolerance_deg, drawn_bearings.json).
+ */
+export function drawnBearingToleranceDeg(a: { x: number; y: number }, b: { x: number; y: number }): number {
+  const length = Math.hypot(b.x - a.x, b.y - a.y);
+  return Math.max(1, (Math.atan(Math.SQRT2 * 0.001 / length) * 180) / Math.PI);
+}
+
+/**
+ * Derive the rounded dimensions and metrics for a two-point wall. Orientation is its drawn bearing
+ * (drawnLineBearing360); a line with no direction keeps its stated bearing, or has none, and emits
+ * GEO-007. The default wall height applies when the element has no usable height.
  */
 export const deriveWallProperties = (
   element: Element,
@@ -22,7 +50,7 @@ export const deriveWallProperties = (
 ): {
   width: number;
   height: number;
-  orientation360: number;
+  orientation360: number | undefined;
   area: number;
   perimeter: number;
   center_x: number;
@@ -40,14 +68,10 @@ export const deriveWallProperties = (
   const dy = B.y - A.y;
   const width = Math.sqrt(dx * dx + dy * dy);
 
-  let orientation360 = ('orientation360' in element) ? element.orientation360 || 0 : 0;
-  if (width >= MIN_WALL_SEGMENT) {
-    const outwardOrientation360 = orientation360FromSegmentOutwardModelXY(A.x, A.y, B.x, B.y, 0);
-    orientation360 = normalizeOrientation360Deg((outwardOrientation360 ?? orientation360) - globalOrientationOffset);
-    orientation360 = roundToTwoDecimals(orientation360);
-  } else {
-    console.warn(`GEO-007: Near-zero segment ${width.toFixed(3)}m < ${MIN_WALL_SEGMENT}m`);
-  }
+  const stated = (element as { orientation360?: unknown }).orientation360;
+  const drawn = drawnLineBearing360(A, B, globalOrientationOffset);
+  if (drawn === null) console.warn(`GEO-007: Near-zero segment ${width.toFixed(4)}m < ${MIN_BEARING_SEGMENT_M}m`);
+  const orientation360 = drawn ?? (typeof stated === 'number' && Number.isFinite(stated) ? stated : undefined);
 
   const area = roundToTwoDecimals(width * height);
   const perimeter = roundToTwoDecimals(2 * (width + height));
@@ -100,9 +124,8 @@ export function orientation360FromSegmentOutwardModelXY(
   by: number,
   globalOrientationOffset = 0,
 ): number | null {
-  const dx = bx - ax;
-  const dy = by - ay;
-  if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) return null;
+  // Every bearing taken from a segment goes through here: one with no direction gives none.
+  if (Math.hypot(bx - ax, by - ay) < MIN_BEARING_SEGMENT_M) return null;
   const { openingOutward } = segmentTangentAndOpeningOutwardModelXY(ax, ay, bx, by);
   const [outwardX, outwardY] = openingOutward;
   const bearing = (Math.atan2(outwardX, outwardY) * 180) / Math.PI;
@@ -294,7 +317,7 @@ export function deriveSlopedPolygonOrientation360(
   const pitchRaw = (element as { pitch?: unknown }).pitch;
   if (typeof pitchRaw !== 'number' || !Number.isFinite(pitchRaw)) return null;
   const pitch = normalizePitch360(pitchRaw);
-  if (!(pitch > 0 && pitch < 90)) return null;
+  if (!(pitch > 0 && pitchFacing(pitch) === 'up')) return null;
   const A = coords[0];
   const B = coords[1];
   const o = orientation360SlopedFromFirstEdge(A.x, A.y, B.x, B.y, globalOrientationOffset);

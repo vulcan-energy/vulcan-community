@@ -5,13 +5,18 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
-import { convertCsv } from '../convert';
+import { convertCsv, epcSchemaText } from '../convert';
 import { preflightModel, preflightPassed } from '../preflight';
 import { modelWasmAvailable } from '../wasm';
 
 const NEW_BUILD = fileURLToPath(new URL('./fixtures/epc_new_build.csv', import.meta.url));
 const EXISTING_BUILDING = fileURLToPath(new URL('./fixtures/epc_existing_building.csv', import.meta.url));
 const EPC = { profile: 'epc' } as const;
+
+it('converts and checks against the HEM:EPC schema with the heating circuit rules', () => {
+  const circuit = JSON.parse(epcSchemaText).$defs.hem_epc_orchestrator__models__hemie__SpaceHeatSystemWetDistribution;
+  expect(circuit.allOf[0].else.properties).toEqual({ max_flow_rate: { type: 'null' }, min_flow_rate: { type: 'null' } });
+});
 
 // Needs the model WASM (scripts/build-model-wasm.sh); the WASM build workflow runs it.
 describe.skipIf(!modelWasmAvailable())('HEM:EPC convert and preflight', () => {

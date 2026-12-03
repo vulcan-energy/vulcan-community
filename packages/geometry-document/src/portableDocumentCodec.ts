@@ -3,7 +3,7 @@
 
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import type { GeometryDocumentModel } from './contracts';
-import { normalizeGeometryDocumentName } from './documentNaming';
+import { containsControlCharacter, isWellFormedUnicode, normalizeGeometryDocumentName } from './documentNaming';
 import {
   findTabularGeometryCsvStart,
   isGeometryCsvSectionHeaderLine,
@@ -184,20 +184,6 @@ function requireExactKeys(
       `${description} must contain exactly: ${canonicalExpected.join(', ')}`,
     );
   }
-}
-
-function isWellFormedUnicode(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const following = value.charCodeAt(index + 1);
-      if (following < 0xdc00 || following > 0xdfff) return false;
-      index += 1;
-      continue;
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) return false;
-  }
-  return true;
 }
 
 function requireCanonicalString(
@@ -971,10 +957,7 @@ function validateEntryPath(path: string): void {
         segment === '.' ||
         segment === '..' ||
         RESERVED_ENTRY_SEGMENTS.has(segment) ||
-        [...segment].some((character) => {
-          const codePoint = character.codePointAt(0)!;
-          return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f);
-        }),
+        containsControlCharacter(segment),
     )
   ) {
     throw portableError('unsafe-entry-path', `Unsafe ZIP entry path ${path}`, {

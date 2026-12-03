@@ -14,16 +14,29 @@ interface StandardDropdownOption {
   value: string;
   label: string;
   disabled?: boolean;
+  /** Tooltip: why a disabled option cannot be chosen. */
+  title?: string;
+  /** Heading of the `<optgroup>` this option sits in; adjacent options with the same group share one. */
+  group?: string;
 }
 
 interface StandardDropdownProps {
   value: string;
   onChange: (value: string) => void;
-  options: StandardDropdownOption[];
+  options: readonly StandardDropdownOption[];
+  /** The list's visible name: a <label> tied to the list, so a click on it reaches the list. */
   label?: React.ReactNode;
+  /** The label sits beside the list in the surrounding text's style (a filter or toolbar row), not above it. */
+  inlineLabel?: boolean;
   placeholder?: string;
   disabled?: boolean;
+  /** Native `required`: a form submit stops while the value is blank. */
+  required?: boolean;
   error?: string;
+  /** Marks the list invalid when its message is shown elsewhere (a sibling diagnostic). */
+  invalid?: boolean;
+  /** An amber message: the run goes, but the choice probably gives a result the user does not expect. */
+  warning?: string;
   helperText?: React.ReactNode;
   className?: string;
   size?: StandardControlSize;
@@ -37,6 +50,8 @@ interface StandardDropdownProps {
   labelExtra?: React.ReactNode;
   id?: string;
   name?: string;
+  /** Tooltip on the list itself. */
+  title?: string;
   'aria-label'?: string;
   'aria-describedby'?: string;
 }
@@ -46,9 +61,14 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
   onChange,
   options,
   label,
-  placeholder = 'Select...',
+  inlineLabel = false,
+  // A choice with no default asks for one (the UI conventions §7).
+  placeholder = 'Choose',
   disabled = false,
+  required,
   error,
+  invalid = false,
+  warning,
   helperText,
   className = '',
   size = 'md',
@@ -59,14 +79,16 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
   labelExtra,
   id,
   name,
+  title,
   'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
 }) => {
   const generatedId = useId();
   const dropdownId = id ?? generatedId;
   const errorId = error ? `${dropdownId}-error` : undefined;
+  const warningId = warning && !error ? `${dropdownId}-warning` : undefined;
   const helperTextId = helperText && !error ? `${dropdownId}-helper` : undefined;
-  const describedBy = [ariaDescribedBy, errorId, helperTextId].filter(Boolean).join(' ') || undefined;
+  const describedBy = [ariaDescribedBy, errorId, warningId, helperTextId].filter(Boolean).join(' ') || undefined;
 
   /**
    * A non-empty `value` that matches no option MUST still be what the select
@@ -89,22 +111,45 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
    * Truthiness keeps the two branches exclusive by construction for every runtime
    * value, string or not.
    */
+  // The placeholder shows, grey, only when no option stands for the blank value.
+  const showPlaceholder = Boolean(placeholder) && !value && !options.some((option) => option.value === '');
   const valueUnmatched = Boolean(value) && !options.some((option) => option.value === value);
+
+  const renderedOptions = options.map((option, index) => (
+    <option
+      key={`${option.value}-${index}`}
+      value={option.value}
+      disabled={option.disabled}
+      title={option.title}
+    >
+      {option.label}
+    </option>
+  ));
+  // Adjacent options with the same `group` share one <optgroup>; ungrouped ones stay bare.
+  const optionGroups: Array<{ group?: string; key: string; items: React.ReactElement[] }> = [];
+  options.forEach((option, index) => {
+    const last = optionGroups[optionGroups.length - 1];
+    if (last && last.group === option.group) last.items.push(renderedOptions[index]);
+    else optionGroups.push({ group: option.group, key: `${option.group}-${option.value}`, items: [renderedOptions[index]] });
+  });
 
   const renderSelect = (controlDescribedBy: string | undefined) => (
     <select
       ref={selectRef}
       id={dropdownId}
       name={name}
+      title={title}
       aria-label={ariaLabel}
       aria-describedby={controlDescribedBy}
       value={value}
       onChange={(event) => onChange(event.target.value)}
       onBlur={onBlur}
       disabled={disabled}
-      className={`standard-dropdown standard-dropdown-${size} ${variant === 'ghost' ? 'standard-dropdown-ghost' : ''} ${error ? 'standard-dropdown-error' : ''} ${(!value && placeholder) ? 'placeholder-shown' : ''}`}
+      required={required}
+      aria-invalid={invalid || undefined}
+      className={`standard-dropdown standard-dropdown-${size} ${variant === 'ghost' ? 'standard-dropdown-ghost' : ''} ${error || invalid ? 'standard-dropdown-error' : ''} ${warningId ? 'standard-dropdown-warning' : ''} ${showPlaceholder ? 'placeholder-shown' : ''}`}
     >
-      {placeholder && !value && !options.some((option) => option.value === '') && (
+      {showPlaceholder && (
         <option value="" disabled>
           {placeholder}
         </option>
@@ -114,20 +159,13 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
           {value} (not in list)
         </option>
       )}
-      {options.map((option, index) => (
-        <option
-          key={`${option.value}-${index}`}
-          value={option.value}
-          disabled={option.disabled}
-        >
-          {option.label}
-        </option>
-      ))}
+      {optionGroups.map(({ group, key, items }) =>
+        group === undefined ? items : <optgroup key={key} label={group}>{items}</optgroup>)}
     </select>
   );
 
   return (
-    <div className={`standard-dropdown-container ${className}`}>
+    <div className={`standard-dropdown-container ${inlineLabel ? 'standard-dropdown-container--inline' : ''} ${className}`}>
       {label && (labelExtra ? (
         <div className="field-label-row">
           <label htmlFor={dropdownId} className="standard-dropdown-label">
@@ -153,6 +191,11 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
       {error && (
         <div id={errorId} className="standard-dropdown-error-text">
           {error}
+        </div>
+      )}
+      {warningId && (
+        <div id={warningId} className="standard-dropdown-warning-text">
+          {warning}
         </div>
       )}
       {helperText && !error && (

@@ -51,10 +51,10 @@ describe('shared standard-control hover contract', () => {
 
   it('keeps error borders visible during hover', () => {
     expect(inputCss).toMatch(
-      /\.standard-input-error:hover:not\(:focus\):not\(:disabled\):not\(:read-only\)\s*\{[^}]*border-color:\s*var\(--error-text\)/s,
+      /\.standard-input-error:hover:not\(:focus\):not\(:disabled\):not\(:read-only\)\s*\{[^}]*border-color:\s*var\(--validation-error-text\)/s,
     );
     expect(dropdownCss).toMatch(
-      /\.standard-dropdown-error:hover:not\(:focus\):not\(:disabled\)\s*\{[^}]*border-color:\s*var\(--error-text\)/s,
+      /\.standard-dropdown-error:hover:not\(:focus\):not\(:disabled\)\s*\{[^}]*border-color:\s*var\(--validation-error-text\)/s,
     );
     expect(shellCss).toMatch(
       /\.standard-control-shell-error:hover:not\(\.standard-control-shell-disabled\):not\(\.standard-control-shell-readonly\):not\(:focus-within\)\s*\{[^}]*border-color:\s*var\(--error-text\)/s,
@@ -118,5 +118,38 @@ describe('geometry editor control sizing contract', () => {
       '.geometry-canvas .btn,\n.geometry-canvas .btn-standard',
     );
     expect(canvasCss).toContain('.geometry-canvas .btn-nav');
+  });
+});
+
+describe('editor scroll areas', () => {
+  // The element panel, multi-select, the modals (Global Settings) and the dropdown menus.
+  const panels = ['.element-creator .element-form', '.details-form-scroll', '.multi-select-panel__body', '.modal-body', '.modal-content'];
+  const menus = [
+    '.selected-elements-list',
+    '.preset-dropdown-panel',
+    '.floor-picker-list',
+    '.hide-elements-dropdown__content',
+    '.files-dropdown-content',
+    '.element-type-picker__menu',
+    '.searchable-described-select__list',
+  ];
+  const selectorsOf = (pattern: RegExp) => {
+    const rule = designSystemCss.match(pattern);
+    expect(rule).not.toBeNull();
+    return rule![1].replace(/\/\*.*?\*\//gs, '').split(',').map((selector) => selector.trim());
+  };
+
+  it('give every editor scroll area a thin themed scrollbar', () => {
+    const themed = selectorsOf(/([^{}]*)\{\s*scrollbar-width:\s*thin;\s*scrollbar-color:\s*var\(--scrollbar-thumb\)\s+transparent;\s*\}/s);
+    for (const area of [...panels, ...menus]) expect(themed).toContain(area);
+  });
+
+  it('keep a gutter beside the content in the panels that scroll, not in short menus', () => {
+    const guttered = selectorsOf(/([^{}]*)\{\s*scrollbar-gutter:\s*stable;\s*\}/s);
+    expect(guttered.sort()).toEqual([...panels].sort());
+  });
+
+  it('draws native select menus dark, scrollbar included', () => {
+    expect(dropdownCss).toMatch(/\.standard-dropdown\s*\{[^}]*color-scheme:\s*dark/s);
   });
 });

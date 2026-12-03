@@ -19,9 +19,6 @@ describe('GeometryCanvas architecture boundaries', () => {
     expect(geometryCanvasSource).toContain('const handleZoneDelete = useCallback');
     expect(geometryCanvasSource).toContain('const handleConfirmZoneDelete = useCallback');
     expect(geometryCanvasSource).toContain('const handleCancelZoneDelete = useCallback');
-    expect(geometryCanvasSource).toContain('const handleElementDelete = useCallback');
-    expect(geometryCanvasSource).toContain('const handleConfirmElementDelete = useCallback');
-    expect(geometryCanvasSource).toContain('const handleCancelElementDelete = useCallback');
   });
 
   it('keys free-drawn room floors from the active canvas storey', () => {
@@ -32,17 +29,9 @@ describe('GeometryCanvas architecture boundaries', () => {
     expect(geometryCanvasSource).toContain('pitch: 180');
   });
 
-  it('keeps global geometry on the element delete and 3D selection paths', () => {
+  it('keeps global geometry on the 3D selection path', () => {
     const geometryCanvasSource = readCanonicalEditorSource('components/GeometryCanvas.tsx');
     const geometryCanvas3DSource = readCanonicalEditorSource('components/canvas/GeometryCanvas3D.tsx');
-    const deleteHandler = geometryCanvasSource.slice(
-      geometryCanvasSource.indexOf('const handleElementDelete = useCallback'),
-      geometryCanvasSource.indexOf('const handleConfirmElementDelete = useCallback'),
-    );
-
-    expect(deleteHandler).toContain(
-      "selection.type !== 'element' && selection.type !== 'global'",
-    );
     expect(geometryCanvasSource).toContain(
       "sel?.type === 'element' || sel?.type === 'global' || sel?.type === 'dormer'",
     );

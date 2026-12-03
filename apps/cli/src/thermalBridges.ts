@@ -50,7 +50,7 @@ interface ElementValidationRow {
   warnings: ValidationIssue[];
 }
 
-export type ThermalBridgeValidationResult = ReturnType<typeof validateThermalBridges>;
+type ThermalBridgeValidationResult = ReturnType<typeof validateThermalBridges>;
 
 function byId(elements: readonly Element[]): Record<string, Element> {
   return Object.fromEntries(elements.map((element) => [element.id, element])) as Record<string, Element>;

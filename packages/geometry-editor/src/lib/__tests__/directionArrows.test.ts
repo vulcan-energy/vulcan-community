@@ -213,18 +213,22 @@ describe('Direction Arrow Calculations', () => {
       expect(result).toBeNull();
     });
 
-    it('should return null for elements without orientation360', () => {
+    it('should return null for a polygon without orientation360, and point a line out of its segment', () => {
       const element = {
         type: 'BuildingElementOpaque' as const,
+        pitch: 40,
         coordinates: [
           { x: 0, y: 0, z: 0 },
-          { x: 10, y: 0, z: 0 }
+          { x: 10, y: 0, z: 0 },
+          { x: 10, y: 4, z: 2 },
+          { x: 0, y: 4, z: 2 }
         ]
         // No orientation360 property
       };
-      
-      const result = calculateDirectionArrow(element as any);
-      expect(result).toBeNull();
+      expect(calculateDirectionArrow(element as any)).toBeNull();
+      // A hosted window stores none: it faces its host.
+      const line = { type: 'BuildingElementTransparent' as const, coordinates: element.coordinates.slice(0, 2) };
+      expect(calculateDirectionArrow(line as any)).not.toBeNull();
     });
 
     it('should return null for elements with wrong number of coordinates', () => {

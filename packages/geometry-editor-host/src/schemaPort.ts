@@ -40,6 +40,14 @@ export interface ArealHeatCapacityInput {
   numberTypes: readonly string[] | 'all';
 }
 
+/**
+ * The Rust HEM:FHS 1.0.0a7 target: what an unpinned CSV is, what the community tools convert with,
+ * and the pin they write. Vulcan's UNPINNED_CSV_TARGET is the same id.
+ */
+export const A7_TARGET_BUNDLE_ID = 'rust-fhs-a7-62d3df70-c5ba2673';
+/** A pin's engine id: a -vN suffix (pins saved before the content store) names a build of the same target. */
+export const targetEngineId = (id: string): string => id.replace(/-v\d+$/, '');
+
 /** HEM:FHS 1.0.0a7, the target an unpinned CSV converts as: classes only, on the surface scale. */
 export const A7_AREAL_HEAT_CAPACITY_INPUT: ArealHeatCapacityInput = Object.freeze({ classes: 'surface', numberTypes: Object.freeze([]) });
 
@@ -48,7 +56,7 @@ export type PinnedArealHeatCapacity = (targetBundleId: string) => ArealHeatCapac
 
 /**
  * The areal heat capacity a document's own target takes, from its TargetBundleId: an unpinned
- * document converts as HEM:FHS 1.0.0a7 (the legacy rule); a pin goes to the host's resolver.
+ * or a7-pinned document converts as HEM:FHS 1.0.0a7; any other pin goes to the host's resolver.
  * Undefined when the host has no resolver or cannot resolve the pin: the caller keeps the
  * values as they are and says so.
  */
@@ -56,7 +64,7 @@ export function documentArealHeatCapacity(
   targetBundleId: string | undefined,
   pinned: PinnedArealHeatCapacity | undefined,
 ): ArealHeatCapacityInput | undefined {
-  return targetBundleId === undefined ? A7_AREAL_HEAT_CAPACITY_INPUT : pinned?.(targetBundleId);
+  return targetBundleId === undefined || targetEngineId(targetBundleId) === A7_TARGET_BUNDLE_ID ? A7_AREAL_HEAT_CAPACITY_INPUT : pinned?.(targetBundleId);
 }
 
 /** A host's per-target rules the schema cannot state. */
@@ -71,13 +79,20 @@ export interface TargetRules {
   fhsInputRules: boolean;
   /** Building Regulations checks, such as Part F and Part O. */
   buildingRegulationsChecks: boolean;
-  /** Element types the target does not take, each with the reason shown on an existing element. */
-  excludedElementTypes: Readonly<Record<string, { reason: string }>>;
+  /**
+   * The host checks the model against this target as it is edited (the converter's live
+   * preflight, `TargetValidation`). That check owns which inputs block the run: an element field
+   * is required only where its report has an error, and a value the converter fills shows as a
+   * default. Without one, the schema's required list stands in.
+   */
+  liveTargetCheck: boolean;
   /** Field keys hidden per element type. */
   hiddenFields: Readonly<Record<string, readonly string[]>>;
   /**
    * Field keys the schema requires that this target does not, per element type: the converter
    * supplies them (for example from construction bands), and an element may still state one.
+   * Keyed by element type, or by `Type:subtype` (`WetEmitter:radiator`) for one subtype only.
+   * With a live target check, only the editor's own field checks read it.
    */
   optionalFields: Readonly<Record<string, readonly string[]>>;
   /**
@@ -114,15 +129,26 @@ export interface TargetRules {
   /**
    * Fabric comes from construction bands: the model's age band and a construction per
    * construction type (the `HEMIE_` model settings), which an element may override. The host's
-   * fabric defaults replace the default assemblies.
+   * fabric defaults replace the default assemblies. It also offers the bay window and
+   * conservatory bundles, and doors on party and sheltered walls, which HEMIE Geometry takes.
    */
   constructionBands: boolean;
   /** The first zone states its living-room and rest-of-dwelling areas (the target's zone schema requires both). */
   zoneAreaSplit: boolean;
-  /** The bay window and conservatory bundles an existing building's HEMIE description takes. */
-  hemieBundles: boolean;
   /** The areal heat capacity the target takes: what a class means, and where a number goes instead. */
   arealHeatCapacity: ArealHeatCapacityInput;
+  /** The converter's model profile the target converts under (vulcan-model-transform `ModelProfile`). */
+  modelProfile: 'core' | 'fhs' | 'epc';
+  /**
+   * The wrapper starts the heating early (its advanced start) only under separate time and temperature control:
+   * under temperature control alone the heating comes on at the start of each heating period.
+   */
+  noEarlyStartWithTempControl: boolean;
+  /**
+   * A party wall takes a U-value only for a cavity that lets heat through (HEM 1.0.0a8 on). An older
+   * target asks every party wall for one (vulcan-model-transform `name_missing_fabric`).
+   */
+  partyWallUByCavity: boolean;
 }
 
 export interface GeometrySchemaPropertyValidation {
@@ -199,7 +225,8 @@ export function targetSchemaMode(port?: GeometrySchemaPort): GeometrySchemaMode 
  * rules and Building Regulations checks for an FHS target, nothing is excluded or hidden,
  * products come from the host's own sources, no Metadata row is required beyond what the
  * schema and defaults decide, fabric comes from elements and default assemblies, no HEMIE
- * bundles are offered, and areal heat capacity is HEM:FHS 1.0.0a7's (a number on a Core schema).
+ * bundles are offered, areal heat capacity is HEM:FHS 1.0.0a7's (a number on a Core schema), and
+ * the model profile is the schema's.
  */
 export function targetRules(
   port: GeometrySchemaPort | undefined,
@@ -209,7 +236,7 @@ export function targetRules(
     modelValidityChecks: true,
     fhsInputRules: targetSchemaMode(port) === 'fhs',
     buildingRegulationsChecks: targetSchemaMode(port) === 'fhs',
-    excludedElementTypes: {},
+    liveTargetCheck: false,
     hiddenFields: {},
     optionalFields: {},
     hemDatabaseProducts: false,
@@ -219,10 +246,12 @@ export function targetRules(
     batteryGridInputs: false,
     storeyBuildTypes: ['flat'],
     constructionBands: false,
-    hemieBundles: false,
     zoneAreaSplit: targetSchemaMode(port) === 'fhs',
     // A Core-shaped schema takes a number on every element.
     arealHeatCapacity: targetSchemaMode(port) === 'fhs' ? A7_AREAL_HEAT_CAPACITY_INPUT : { classes: 'surface', numberTypes: 'all' },
+    modelProfile: targetSchemaMode(port),
+    noEarlyStartWithTempControl: false,
+    partyWallUByCavity: false,
     ...port?.targetRules?.(modelSettings),
   };
 }

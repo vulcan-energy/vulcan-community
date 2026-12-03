@@ -8,6 +8,7 @@
  * the usual SAP reading; the preview fixes junction **P4** (no **P5** on horizontal decks — that remains
  * pitched-roof only in {@link proposePartyWallToSlopedRoofP4P5ThermalBridges}).
  */
+import type { StackFloor } from '../../lib/elementCanvasFloor';
 import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
 import type { Floor } from '../../geometry/types';
 import type { BuildingElementOpaque, BuildingElementPartyWall, Element } from '../types';
@@ -17,13 +18,12 @@ import {
   flatRoofDeckElevationMForTb,
   isFlatRoofDeckLineForTb,
 } from './proposeFlatRoofEdge';
-import { zonesCompatible } from './proposeAdjacentWallJunction';
+import { dist2XY, zonesCompatible } from './proposeAdjacentWallJunction';
 import {
   isPartyWallVerticalEnvelopeLine,
   partyWallVerticalExtentM,
 } from './proposePartyWallToExternalE18';
 import {
-  dist2XYPlan,
   overlapEndpointsOnRoofPlanEdgeForPartyWall,
 } from './partyWallRoofOverlap';
 import type { FacadeOpeningTbProposal } from './proposeFacadeOpenings';
@@ -33,7 +33,7 @@ const Z_BAND_M = 0.04;
 
 function partyWallContainsDeckZM(
   p: BuildingElementPartyWall,
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
   deckZ: number,
 ): boolean {
   const { zLo, zHi } = partyWallVerticalExtentM(p, floors);
@@ -49,9 +49,9 @@ export function isFlatRoofOpaqueForPartyWallToFlatRoofP4(o: BuildingElementOpaqu
 
 export function proposePartyWallToFlatRoofP4ThermalBridges(
   elements: Element[],
-  floors?: Floor[] | undefined,
+  rawFloors?: Floor[] | undefined,
 ): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const out: FacadeOpeningTbProposal[] = [];
   const partyWalls = elements.filter((e): e is BuildingElementPartyWall => isPartyWallVerticalEnvelopeLine(e));
 
@@ -66,7 +66,7 @@ export function proposePartyWallToFlatRoofP4ThermalBridges(
     const junctionCode = 'P4';
 
     const emitEdge = (Ra: { x: number; y: number }, Rb: { x: number; y: number }, edgeIdx: number) => {
-      if (dist2XYPlan(Ra, Rb) < 1e-4) return;
+      if (dist2XY(Ra, Rb) < 1e-4) return;
       for (const p of partyWalls) {
         if (!zonesCompatible(o.zoneId, p.zoneId)) continue;
         if (!partyWallContainsDeckZM(p, floors, deckZ)) continue;

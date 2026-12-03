@@ -1,80 +1,50 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { presetFailureReason } from '../geometry/parameterLibraryCatalog';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { DraftSafeNumberInput } from './DraftSafeNumberInput';
 import { LayerEndRow, LayerRow, LayerRowName, LayerRows } from './LayerRow';
 import { layerNumberInputStyle } from './layerRowStyle';
-import { SearchableDescribedSelect } from './SearchableDescribedSelect';
+import { StandardDropdown } from './StandardDropdown';
+import { SearchableDescribedSelect, type SearchableDescribedOption } from './SearchableDescribedSelect';
+import { CompactSegmentedControl } from './WindowDetailControls';
 import { AssemblyLibraryPicker } from './AssemblyLibraryPicker';
 import { useKeyedState } from '../hooks/useKeyedState';
 import './GlobalButtonSystem.css';
+import { moveLayerToGap, normalizeAssemblyLayers } from '../lib/assemblyCalculator';
 import {
-  arealHeatCapacityJPerM2KFromBand,
-  arealHeatCapacityWrite,
-  CALCULATION_ENGINE_VERSION,
-  computeIso6946CombinedConstructionResistance,
-  computeOpaqueUAndTotals,
-  computeSuspendedGroundFloorConstructionMeansFromVoid,
-  moveLayerToGap,
-  normalizeAssemblyLayers,
-  resolveFabricArealHeatCapacityForElement,
-  sumAssemblyArealHeatCapacity,
-  sumConstructionResistanceSeriesOnly,
-  validateAssemblyLayerLayout,
-} from '../lib/assemblyCalculator';
-import {
-  cavityHeatFlowDirectionForPitch,
-  cavityHeatFlowLabel,
-  cavitySurfaceEmissivityLabel,
-  DEFAULT_EXPLICIT_UNVENTILATED_CAVITY_GAP_M,
-  effectiveCavityResistanceM2KPerW,
-  explicitWellVentilatedExternalSurfaceResistanceM2KPerW,
+  type AssemblyCavityVentilation,
   isExplicitWellVentilatedCavity,
   resolveAssemblyHeatTransferContext,
-  resolveSuspendedGroundVentilatedVoidContext,
 } from '../lib/assemblyCavityModel';
 import {
-  buildAnnexF_v1EnvelopeSnapshot,
   ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X,
   ISO6946_DEFAULT_UK_PRECIPITATION_HEATING_SEASON_MM_PER_DAY,
-  shouldPersistAnnexF_v1,
 } from '../lib/iso6946AnnexF';
 import {
-  collectCavityLayerIndices,
   defaultAnnexFAirVoidLevelForCavityType,
-  effectiveAnnexFAirVoidLevelForStack,
   ISO6946_ANNEX_F_AIR_VOID_EFFECT_LABELS,
   resolveAnnexFPrimaryCavityLayerIndex,
-  resolveAnnexFR1LayerIndex,
 } from '../lib/annexFCavity';
-import { computeAssemblyAnnexF, computeFabricUWritesFromConstructionR } from '../lib/fabricUWrites';
 import { loadBundledAssemblyLibrary, upsertUserAssembly, type BundledAssemblyLibrary } from '../lib/assemblyLibrary';
-import { buildUserAssemblyExample, layersFromLibraryAssembly, libraryElementTypeForMode } from '../lib/assemblyUserLibrary';
-import { libraryRowFigure } from '../lib/multiSelectAssemblyApply';
 import {
-  type FhsMassDistributionClass,
-  fhsMassDistributionFromSuggestion,
-  suggestMassDistributionClass,
-} from '../lib/assemblyMassHeuristic';
-import {
-  buildAssemblyMaterialPickerSections,
-  adjustConstructionResistanceForHeatedAdjacentElement,
-  applyHeatedAdjacentHalfToArealJPerM2K,
-  materialSelectableInAssemblyCalculator,
-  shouldUseHeatedAdjacentHalfConstructionFabric,
-} from '../lib/assemblyMaterialFabric';
+  buildUserAssemblyExample,
+  layersFromLibraryAssembly,
+  libraryElementTypeForMode,
+  withLayerMaterialProperties,
+} from '../lib/assemblyUserLibrary';
+import { computeLayersApply, libraryRowFigure } from '../lib/multiSelectAssemblyApply';
+import { buildAssemblyMaterialPickerSections } from '../lib/assemblyMaterialFabric';
 import type {
   AssemblyElementMode,
   AssemblyLayer,
   AssemblyLayerCavity,
-  AssemblyLayerSolid,
   ExternalDetailProfileLink,
-  MaterialRow,
   RepeatingBridgeRow,
   VulcanAssemblyV1Envelope,
 } from '../lib/assemblyTypes';
-import { roundToTwoDecimals } from '../geometry/constants';
 import type { GroundFloorType } from '../lib/groundFloor';
 import type { GeometryWorkspaceResourcePort } from '../../../geometry-editor-host/src';
 import { useGeometrySchemaPort } from '../../../geometry-editor-host/src/editorServicePorts';
@@ -112,6 +82,10 @@ export interface AssemblyLayersProps {
    * suspended floors — when this is not `Suspended_floor`, the calculator uses a single construction R only.
    */
   groundFloorType?: GroundFloorType | null;
+  /** The element's More, while it is open: the corrections and the detail profile show there. */
+  moreSlot?: HTMLElement | null;
+  /** With no layers yet, only the picker: the host shows the rows the element starts from (HEMIE's). */
+  hideEmptyRows?: boolean;
 }
 
 function newBridgeId(): string {
@@ -124,46 +98,138 @@ function emptySolidLayer(): AssemblyLayer {
   return { kind: 'solid', materialId: '', thickness_m: 0.1 };
 }
 
-function emptyCavityLayer(): AssemblyLayer {
-  return {
-    kind: 'cavity',
-    ventilation: 'unventilated',
-    gap_thickness_m: DEFAULT_EXPLICIT_UNVENTILATED_CAVITY_GAP_M,
-    surface_emissivity: 'high',
-  };
-}
-
 /** Studs, joists and rafters are timber, so a new repeating bridge starts as softwood. */
 const DEFAULT_BRIDGE_MATERIAL_ID = 'mat.br443.timber_softwood';
 
-function newRepeatingBridgeRow(defaultBridgeMaterialId: string): RepeatingBridgeRow {
-  return {
-    id: newBridgeId(),
-    bridgeMaterialId: defaultBridgeMaterialId,
-    definition: { mode: 'framing_fraction', framingFraction: 0.12 },
-  };
+/** A cavity is a material in the list: its value names its ventilation. */
+const AIR_GAP_VALUE_PREFIX = 'air-gap:';
+const AIR_GAPS: readonly { ventilation: AssemblyCavityVentilation; label: string }[] = [
+  { ventilation: 'unventilated', label: 'Air gap, unventilated' },
+  { ventilation: 'well_ventilated', label: 'Air gap, well ventilated' },
+];
+const airGapLabel = (layer: AssemblyLayerCavity) =>
+  AIR_GAPS.find((gap) => gap.ventilation === (layer.ventilation ?? 'unventilated'))!.label;
+const AIR_GAP_SECTION = {
+  title: 'Air gaps',
+  options: AIR_GAPS.map((gap): SearchableDescribedOption => ({ value: `${AIR_GAP_VALUE_PREFIX}${gap.ventilation}`, label: gap.label })),
+};
+
+/** A layer given another material: an air gap makes it a cavity, any other a solid layer, at the same thickness. */
+function layerWithMaterial(layer: AssemblyLayer, value: string): AssemblyLayer {
+  const thicknessM = layer.kind === 'solid' ? layer.thickness_m : layer.gap_thickness_m ?? 0;
+  if (value.startsWith(AIR_GAP_VALUE_PREFIX)) {
+    const ventilation = value.slice(AIR_GAP_VALUE_PREFIX.length) as AssemblyCavityVentilation;
+    return layer.kind === 'cavity'
+      ? { ...layer, ventilation }
+      : { kind: 'cavity', ventilation, gap_thickness_m: thicknessM, surface_emissivity: 'high' };
+  }
+  return layer.kind === 'solid' ? { ...layer, materialId: value } : { kind: 'solid', materialId: value, thickness_m: thicknessM };
 }
 
-function layerAnnexLabel(layer: AssemblyLayer, idx: number, materialsById: Map<string, MaterialRow>): string {
-  if (layer.kind === 'cavity') {
-    const gapMm =
-      typeof layer.gap_thickness_m === 'number' && Number.isFinite(layer.gap_thickness_m)
-        ? Math.round(layer.gap_thickness_m * 1000)
-        : null;
-    const descriptor =
-      gapMm != null
-        ? `${gapMm} mm ${cavitySurfaceEmissivityLabel(layer.surface_emissivity)} cavity`
-        : `cavity (${layer.cavityType || 'legacy'})`;
-    return `Layer ${idx + 1}: ${descriptor}`;
-  }
-  const m = materialsById.get(layer.materialId);
-  const nm = m?.shortName ?? m?.name ?? layer.materialId;
-  return `Layer ${idx + 1}: ${nm} (${(layer.thickness_m * 1000).toFixed(0)} mm)`;
+type BridgeMode = RepeatingBridgeRow['definition']['mode'];
+
+/** A typed number above zero; a blank (or none) is undefined. */
+function positive(text: string): number | undefined {
+  const value = Number(text);
+  return text.trim() !== '' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * A layer's rafters or studs: their material (softwood to start), and a fraction or a spacing
+ * and width. The bridge exists once its numbers are given. A number left blank (on leaving the
+ * field) removes it; while a field is being typed in, a partial value changes nothing.
+ */
+function RaftersOrStuds({ label, bridge, sections, defaultMaterialId, onChange }: {
+  label: string;
+  bridge: RepeatingBridgeRow | undefined;
+  sections: React.ComponentProps<typeof SearchableDescribedSelect>['sections'];
+  defaultMaterialId: string;
+  onChange: (bridge: RepeatingBridgeRow | undefined) => void;
+}) {
+  const definition = bridge?.definition;
+  // How the bridge is given, and a spacing or width typed before the other: the bridge keeps
+  // its old numbers until the new way's are complete.
+  const [pending, setPending] = useState<{ materialId: string; mode: BridgeMode; spacingMm?: number; widthMm?: number }>(
+    { materialId: defaultMaterialId, mode: definition?.mode ?? 'framing_fraction' },
+  );
+  const materialId = bridge?.bridgeMaterialId ?? pending.materialId;
+  const mode = pending.mode;
+  const spacingMm = definition?.mode === 'spacing_width' ? Math.round(definition.spacing_m * 1000) : pending.spacingMm;
+  const widthMm = definition?.mode === 'spacing_width' ? Math.round(definition.width_m * 1000) : pending.widthMm;
+  const make = (next: RepeatingBridgeRow['definition']): RepeatingBridgeRow =>
+    ({ id: bridge?.id ?? newBridgeId(), bridgeMaterialId: materialId, definition: next });
+  const remove = () => { if (bridge) onChange(undefined); };
+  const setSpacingWidth = (spacing: number | undefined, width: number | undefined) => {
+    setPending({ ...pending, spacingMm: spacing, widthMm: width });
+    if (spacing && width) onChange(make({ mode: 'spacing_width', spacing_m: spacing / 1000, width_m: width / 1000 }));
+  };
+  // Leaving a spacing or width blank: the bridge goes, and the other number stays to finish it again.
+  const clearSpacingWidth = (spacing: number | undefined, width: number | undefined) => {
+    setPending({ ...pending, spacingMm: spacing, widthMm: width });
+    if (definition?.mode === 'spacing_width') remove();
+  };
+  return (
+    <div style={{ display: 'grid', gap: 6 }}>
+      <div className="element-label">Rafters or studs</div>
+      <div style={{ display: 'grid', gridTemplateColumns: mode === 'framing_fraction' ? '1fr 1fr' : '1fr 1fr 1fr', gap: 8 }}>
+        <SearchableDescribedSelect
+          aria-label={`${label} rafters or studs material`}
+          value={materialId}
+          placeholder="Choose"
+          searchPlaceholder="Filter materials…"
+          minWidth="100%"
+          collapsibleSections
+          menuZIndex={pickerMenuZ}
+          sections={sections}
+          onChange={(bridgeMaterialId) => {
+            if (bridge) onChange({ ...bridge, bridgeMaterialId });
+            else setPending({ ...pending, materialId: bridgeMaterialId });
+          }}
+        />
+        {mode === 'framing_fraction' ? (
+          <DraftSafeNumberInput
+            aria-label={`${label} framing fraction`}
+            placeholder="fraction"
+            step={0.01}
+            min={0}
+            max={1}
+            value={definition?.mode === 'framing_fraction' ? definition.framingFraction : ''}
+            onChange={(e) => {
+              const fraction = positive(e.target.value);
+              if (fraction !== undefined) onChange(make({ mode: 'framing_fraction', framingFraction: fraction }));
+            }}
+            onBlur={(e) => { if (positive(e.target.value) === undefined && definition?.mode === 'framing_fraction') remove(); }}
+            style={fullWidthNumberStyle}
+          />
+        ) : (
+          <>
+            <DraftSafeNumberInput aria-label={`${label} spacing (mm)`} placeholder="spacing mm" min={1} value={spacingMm ?? ''}
+              onChange={(e) => { const v = positive(e.target.value); if (v !== undefined) setSpacingWidth(v, widthMm); }}
+              onBlur={(e) => { if (positive(e.target.value) === undefined) clearSpacingWidth(undefined, widthMm); }}
+              style={fullWidthNumberStyle} />
+            <DraftSafeNumberInput aria-label={`${label} width (mm)`} placeholder="width mm" min={1} value={widthMm ?? ''}
+              onChange={(e) => { const v = positive(e.target.value); if (v !== undefined) setSpacingWidth(spacingMm, v); }}
+              onBlur={(e) => { if (positive(e.target.value) === undefined) clearSpacingWidth(spacingMm, undefined); }}
+              style={fullWidthNumberStyle} />
+          </>
+        )}
+      </div>
+      <CompactSegmentedControl<BridgeMode>
+        ariaLabel={`${label} rafters or studs given by`}
+        value={mode}
+        options={[{ value: 'framing_fraction', label: 'Fraction' }, { value: 'spacing_width', label: 'Spacing and width' }]}
+        onChange={(next) => setPending({ ...pending, mode: next })}
+      />
+    </div>
+  );
 }
 
 const pickerMenuZ = 13000;
 
-const assemblyStackNumberInputStyle = layerNumberInputStyle;
+/** A number with no trailing zeros, at most 3 decimals. */
+const short = (value: number) => String(Number(value.toFixed(3)));
+
+const fullWidthNumberStyle: React.CSSProperties = { ...layerNumberInputStyle, width: '100%', boxSizing: 'border-box' };
 
 const assemblyFieldActionStyle: React.CSSProperties = {
   minHeight: 'var(--form-input-height)',
@@ -202,9 +268,10 @@ interface AssemblyDraft {
   externalDetailProfile: ExternalDetailProfileLink | null;
   /** When several cavity layers exist, which drives Annex F ΔU_g (inside → outside order in list). */
   annexFPrimaryCavityLayerIndex: number | null;
-  annexFastenerEnabled: boolean;
+  /** Fasteners per m² and each one's χ: a blank (0) means none. */
   annexNf: number;
   annexChi: number;
+  /** An inverted roof: its drainage factor f×x is given (a blank means none). */
   annexInvertedRoof: boolean;
   annexPMm: number;
   annexFTimesX: number;
@@ -225,16 +292,12 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
   externalDetailCataloguePort,
   opaqueSubtype,
   groundFloorType = null,
+  moreSlot = null,
+  hideEmptyRows = false,
 }) => {
   // The target takes areal heat capacity as a number or as a class on its own scale.
   // The rule follows the target alone, not the model settings, so the layers need no store.
   const arealHeatCapacityInput = targetRules(useGeometrySchemaPort(), {}).arealHeatCapacity;
-  const arealWrite = arealHeatCapacityWrite(arealHeatCapacityInput, elementMode);
-  const arealScale = arealHeatCapacityInput.classes;
-  const heatedAdjacentHalfConstruction = useMemo(
-    () => shouldUseHeatedAdjacentHalfConstructionFabric(elementMode),
-    [elementMode],
-  );
 
   const supportsExternalDetails = externalDetailCataloguePort !== undefined;
   const initialDraft = useMemo(() => {
@@ -246,7 +309,7 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
     if (appliedEnvelope?.annexF_v1) {
       const annex = appliedEnvelope.annexF_v1;
       const index = annex.airVoidLayerIndex;
-      if (index >= 0 && index < nextLayers.length && nextLayers[index]?.kind === 'cavity') {
+      if (index !== undefined && annex.airVoidLevel !== undefined && nextLayers[index]?.kind === 'cavity') {
         nextLayers = [...nextLayers];
         nextLayers[index] = {
           ...nextLayers[index],
@@ -275,7 +338,6 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
           )
         : null,
       primaryCavityLayerIndex,
-      fastenerEnabled: !!annex && annex.fastenerNf_per_m2 > 0 && annex.fastenerChi_W_per_m2K > 0,
       nf: annex?.fastenerNf_per_m2 ?? 0,
       chi: annex?.fastenerChi_W_per_m2K ?? 0,
       invertedRoof: annex?.invertedRoof ?? false,
@@ -298,18 +360,26 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
     layers: initialDraft.layers,
     externalDetailProfile: initialDraft.externalDetailProfile,
     annexFPrimaryCavityLayerIndex: initialDraft.primaryCavityLayerIndex,
-    annexFastenerEnabled: initialDraft.fastenerEnabled,
     annexNf: initialDraft.nf,
     annexChi: initialDraft.chi,
     annexInvertedRoof: initialDraft.invertedRoof,
     annexPMm: initialDraft.precipitation,
     annexFTimesX: initialDraft.fTimesX,
   });
-  const { layers, externalDetailProfile, annexFastenerEnabled, annexNf, annexChi, annexInvertedRoof, annexPMm, annexFTimesX } = draft;
+  const { layers, externalDetailProfile, annexNf, annexChi, annexInvertedRoof, annexPMm, annexFTimesX } = draft;
   const [layersEdited, setLayersEdited] = useKeyedState(draftResetKey, false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   /** The row open for its material, bridges and Remove. */
-  const [openRow, setOpenRow] = useState<number | null>(null);
+  const [openRow, setOpenRowState] = useState<number | null>(null);
+  /**
+   * The open row whose "+ Rafters or studs" was clicked: its bridge fields show though it has none
+   * yet. Another open row, or rows moved, removed or replaced, clear it.
+   */
+  const [bridgesRow, setBridgesRow] = useState<number | null>(null);
+  const setOpenRow = (row: number | null) => {
+    setOpenRowState(row);
+    setBridgesRow(null);
+  };
   const [saveBusy, setSaveBusy] = useState(false);
   const [dragLayerIdx, setDragLayerIdx] = useState<number | null>(null);
   /** Gap index 0…n while dragging (line before row `k`, or after last when `n`). */
@@ -331,10 +401,7 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
       })
       .catch((e: unknown) => {
         if (!cancel) {
-          const base = e instanceof Error ? e.message : 'Failed to load assembly library';
-          const hint =
-            ' Ensure the workspace folder is selected and contains input/assembly_library/ (e.g. extract the sample project or copy from the repo).';
-          setLoadError(base.includes('Workspace') || base.includes('assembly_library') ? base + hint : base);
+          setLoadError(`The build-up library did not load: ${presetFailureReason(e, 'Vulcan could not read it. Try again')}.`);
         }
       });
     return () => {
@@ -358,14 +425,6 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
     );
   }, [library, elementMode, layers]);
 
-  const firstMaterialId = useMemo(() => {
-    if (!library) return '';
-    const sorted = [...library.materialsById.values()]
-      .filter((m) => materialSelectableInAssemblyCalculator(elementMode, m))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    return sorted[0]?.id ?? '';
-  }, [library, elementMode]);
-
   const defaultBridgeMaterialId = useMemo(
     () => (library?.materialsById.has(DEFAULT_BRIDGE_MATERIAL_ID) ? DEFAULT_BRIDGE_MATERIAL_ID : ''),
     [library],
@@ -379,9 +438,11 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
   /** The library row these layers are, so the picker keeps its name until the layers change. */
   const chosenAssemblyId = useMemo(() => {
     if (!library) return '';
-    const current = JSON.stringify(layers);
+    // The stored layers carry their materials' properties; a library row's take the same ones.
+    const stamped = (rows: AssemblyLayer[]) => JSON.stringify(withLayerMaterialProperties(rows, library.materialsById));
+    const current = stamped(layers);
     const row = libraryAssemblyOptions.find((ex) =>
-      JSON.stringify(layersFromLibraryAssembly(ex, library.materialsById, library.cavityResistanceByType)) === current);
+      stamped(layersFromLibraryAssembly(ex, library.materialsById, library.cavityResistanceByType)) === current);
     return row?.id ?? '';
   }, [library, libraryAssemblyOptions, layers]);
 
@@ -422,351 +483,46 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
    */
   const computeAssembly = (draft: AssemblyDraft) => {
     const {
-      layers, externalDetailProfile, annexFPrimaryCavityLayerIndex, annexFastenerEnabled,
+      layers, externalDetailProfile, annexFPrimaryCavityLayerIndex,
       annexNf, annexChi, annexInvertedRoof, annexPMm, annexFTimesX,
     } = draft;
-    const suspendedGroundAssembly = elementMode === 'BuildingElementGround' && groundFloorType === 'Suspended_floor';
-    const suspendedGroundVoidContext = (() => (suspendedGroundAssembly ? resolveSuspendedGroundVentilatedVoidContext(layers) : null))();
-    const suspendedGroundVoidSplit = (() => {
-      if (!library || !suspendedGroundAssembly) return null;
-      return computeSuspendedGroundFloorConstructionMeansFromVoid(
-        layers,
-        library.materialsById,
-        library.cavityResistanceByType,
-        elementPitchDeg,
-      );
-    })();
-    const useSuspendedGroundVoidSplit = !!suspendedGroundVoidSplit?.hasVentilatedVoid;
-    const suspendedGroundErrors = (() =>
-        suspendedGroundAssembly && !useSuspendedGroundVoidSplit
-          ? ['Suspended floors need one well ventilated cavity to mark the underfloor void.']
-          : [])();
-    const calcLayers = (() => (useSuspendedGroundVoidSplit ? suspendedGroundVoidSplit!.rfLayers : layers))();
-    const heatTransferContext = (() => resolveAssemblyHeatTransferContext(calcLayers, elementPitchDeg))();
-
-    const calc = (() => {
-      if (!library) {
-        return {
-          rLayers: 0,
-          rLayersFullAssembly: 0,
-          rConstructionLower: 0,
-          rConstructionUpper: 0,
-          rLayersSeries: 0,
-          rLayersSeriesFullAssembly: 0,
-          seriesLayerResistances: [] as number[],
-          u: 0,
-          uSeries: 0,
-          hasRepeatingBridges: false,
-          arealJPerM2K: null as number | null,
-          arealErrors: [] as string[],
-          errors: [] as string[],
-        };
-      }
-      const layoutErrors = validateAssemblyLayerLayout(layers);
-      const iso = computeIso6946CombinedConstructionResistance(
-        calcLayers,
-        library.materialsById,
-        library.cavityResistanceByType,
-        elementPitchDeg,
-      );
-      const seriesOnly = sumConstructionResistanceSeriesOnly(
-        calcLayers,
-        library.materialsById,
-        library.cavityResistanceByType,
-        elementPitchDeg,
-      );
-      const { rLayers: rLayersSeries, errors: seriesErrors } = seriesOnly;
-      const adjustedResistance = adjustConstructionResistanceForHeatedAdjacentElement(
-        elementMode,
-        iso.rConstructionMean_m2K_W,
-        rLayersSeries,
-      );
-      const rMean = adjustedResistance.rMean;
-      const rLayersSeriesAdjusted = adjustedResistance.rSeries;
-      const { u } = computeOpaqueUAndTotals(
-        rMean,
-        elementPitchDeg,
-        heatTransferContext.externalSurfaceResistance_m2K_W,
-      );
-      const { u: uSeries } = computeOpaqueUAndTotals(
-        rLayersSeriesAdjusted,
-        elementPitchDeg,
-        heatTransferContext.externalSurfaceResistance_m2K_W,
-      );
-      const hasRepeatingBridges = heatTransferContext.effectiveLayers.some(
-        (l) => l.kind === 'solid' && (l.repeatingBridges?.length ?? 0) > 0,
-      );
-      const areal = sumAssemblyArealHeatCapacity(heatTransferContext.effectiveLayers, library.materialsById);
-      const arealJHalved = applyHeatedAdjacentHalfToArealJPerM2K(areal.jPerM2K, elementMode);
-      return {
-        rLayers: rMean,
-        rLayersFullAssembly: iso.rConstructionMean_m2K_W,
-        rConstructionLower: iso.rConstructionLower_m2K_W,
-        rConstructionUpper: iso.rConstructionUpper_m2K_W,
-        rLayersSeries: rLayersSeriesAdjusted,
-        rLayersSeriesFullAssembly: rLayersSeries,
-        seriesLayerResistances: seriesOnly.layerResistances,
-        u,
-        uSeries,
-        hasRepeatingBridges,
-        arealJPerM2K: arealJHalved,
-        arealErrors: areal.errors,
-        errors: [...layoutErrors, ...iso.errors, ...seriesErrors, ...suspendedGroundErrors, ...(suspendedGroundVoidSplit?.errors ?? [])],
-      };
-    })();
-
+    const useSuspendedGroundVoidSplit = elementMode === 'BuildingElementGround' && groundFloorType === 'Suspended_floor'
+      && layers.some((L) => L.kind === 'cavity' && isExplicitWellVentilatedCavity(L));
+    const annexFPrimaryCavityResolved = resolveAnnexFPrimaryCavityLayerIndex(layers, annexFPrimaryCavityLayerIndex);
+    // The U-value, resistance and heat capacity are the converter's (Rust, through the host's WASM).
+    const applied = library
+      ? computeLayersApply({
+          layers,
+          library,
+          elementMode,
+          pitchDeg: elementPitchDeg,
+          assemblyId: 'calculator:layered',
+          arealHeatCapacity: arealHeatCapacityInput,
+          groundFloorType,
+          isRoof: opaqueSubtype === 'roof',
+          primaryCavityLayerIndex: annexFPrimaryCavityLayerIndex,
+          annex: { nf: annexNf, chi: annexChi, invertedRoof: annexInvertedRoof, pMm: annexPMm, fTimesX: annexFTimesX },
+          externalDetailProfile: supportsExternalDetails ? externalDetailProfile : null,
+        })
+      : null;
     /**
      * Each layer's own R, quiet in its row, while the rows are the calculated layers. A
      * well-ventilated cavity ends them: the rows inside it have R, the cavity and the rows outside none.
      */
-    const layerSeriesR: readonly (number | undefined)[] = useSuspendedGroundVoidSplit || calc.errors.length > 0
-      || calc.seriesLayerResistances.length !== heatTransferContext.effectiveLayers.length
-      ? [] : calc.seriesLayerResistances;
-
-    /** Ground floor: split deck R_f vs crawl-space ground insulation R_g (HEM `thermal_resist_insul`). */
-    const groundSplit = (() => {
-      if (!library || elementMode !== 'BuildingElementGround') return null;
-      if (suspendedGroundAssembly) return useSuspendedGroundVoidSplit ? suspendedGroundVoidSplit : null;
-      return null;
-    })();
-
-    const cavityLayerIndices = (() => collectCavityLayerIndices(layers))();
-
-    const annexFPrimaryCavityResolved = (() => resolveAnnexFPrimaryCavityLayerIndex(layers, annexFPrimaryCavityLayerIndex))();
-
-    const effectiveAnnexFAirVoidLevel = (() => {
-      if (!library) return 0 as const;
-      return effectiveAnnexFAirVoidLevelForStack(layers, library.cavityRows, annexFPrimaryCavityResolved);
-    })();
-
-    const hasAnnexFAirVoidOverrideOnAnyCavity = (() =>
-        layers.some((L) => L.kind === 'cavity' && (L as AssemblyLayerCavity).annexFAirVoidLevelOverride !== undefined))();
-
-    const annexR1Resolved = (() => {
-      if (!library || calc.errors.length > 0) return 0;
-      return resolveAnnexFR1LayerIndex(layers, calc.seriesLayerResistances, annexFPrimaryCavityResolved);
-    })();
-
-    const annexF = (() => {
-      if (!library || calc.errors.length > 0 || !(calc.u > 0)) return null;
-      // Annex F is defined for a single construction path; skip when R_f/R_g stack split is used.
-      if (elementMode === 'BuildingElementGround' && useSuspendedGroundVoidSplit) {
-        return null;
-      }
-      return computeAssemblyAnnexF({
-        rFullMean_m2K_W: calc.rLayersFullAssembly,
-        rFullSeries_m2K_W: calc.rLayersSeriesFullAssembly,
-        pitchDeg: elementPitchDeg,
-        externalSurfaceResistance_m2K_W: heatTransferContext.externalSurfaceResistance_m2K_W,
-        halfConstruction: heatedAdjacentHalfConstruction,
-        layerSeriesR_m2K_W: calc.seriesLayerResistances,
-        layers: heatTransferContext.effectiveLayers,
-        r1LayerIndex: annexR1Resolved,
-        airVoidLevel: effectiveAnnexFAirVoidLevel,
-        fastenerNf_per_m2: annexFastenerEnabled ? annexNf : 0,
-        fastenerChi_W_per_m2K: annexFastenerEnabled ? annexChi : 0,
-        invertedRoofEnabled: annexInvertedRoof,
-        opaqueSubtype,
-        pMmPerDay: annexPMm,
-        fTimesX: annexFTimesX,
-      });
-    })();
-    const annexComputation = annexF?.annex ?? null;
-    const annexDeltaUForElement = annexF?.deltaUForElement_W_m2K ?? 0;
-
-    const fabricUWrites = (() => {
-      if (!(calc.rLayers > 0)) return null;
-      return computeFabricUWritesFromConstructionR(
-        calc.rLayers,
-        calc.rLayersSeries,
-        elementPitchDeg,
-        heatTransferContext.externalSurfaceResistance_m2K_W,
-        annexDeltaUForElement,
-      );
-    })();
-
-    const massSuggestion = (() => {
-      if (!library) return undefined;
-      return suggestMassDistributionClass(heatTransferContext.effectiveLayers, library.materialsById);
-    })();
-
-    const assemblyApplyErrors = (() => [
-        ...calc.errors,
-        ...(elementMode === 'BuildingElementGround' && groundSplit ? groundSplit.errors : []),
-        ...(fabricUWrites?.error ? [fabricUWrites.error] : []),
-      ])();
-
+    const seriesR = applied?.fabric?.detail.layer_resistances ?? [];
+    const layerSeriesR: readonly (number | undefined)[] = useSuspendedGroundVoidSplit
+      || seriesR.length !== resolveAssemblyHeatTransferContext(layers, elementPitchDeg).effectiveLayers.length
+      ? [] : seriesR;
+    const assemblyApplyErrors = applied?.errors ?? [];
     const showApplyErrors = assemblyApplyErrors.length > 0 && (layersEdited || initialDraft.fromSaved);
-
-    const stackValidForApply = (() => {
-      if (elementMode === 'BuildingElementGround' && groundSplit && library) {
-        const { u } = computeOpaqueUAndTotals(groundSplit.rfMean_m2K_W, elementPitchDeg);
-        return groundSplit.rfMean_m2K_W > 0 && u > 0;
-      }
-      return calc.rLayers > 0 && calc.u > 0;
-    })();
-
-    const patch = (() => {
-      if (assemblyApplyErrors.length > 0 || !stackValidForApply || !library) return null;
-
-      const useGroundRf =
-        elementMode === 'BuildingElementGround' && groundSplit && groundSplit.rfMean_m2K_W > 0;
-      const rfMean = useGroundRf ? groundSplit!.rfMean_m2K_W : calc.rLayers;
-      const rfSeries = useGroundRf
-        ? sumConstructionResistanceSeriesOnly(
-            groundSplit!.rfLayers,
-            library.materialsById,
-            library.cavityResistanceByType,
-            elementPitchDeg,
-          ).rLayers
-        : calc.rLayersSeries;
-      const rgMean = useGroundRf ? groundSplit!.rgMean_m2K_W : 0;
-
-      const rfIsoLimits =
-        useGroundRf && groundSplit
-          ? computeIso6946CombinedConstructionResistance(
-              groundSplit.rfLayers,
-              library.materialsById,
-              library.cavityResistanceByType,
-              elementPitchDeg,
-            )
-          : null;
-
-      const annex = annexComputation;
-      const uW = computeFabricUWritesFromConstructionR(
-        rfMean,
-        rfSeries,
-        elementPitchDeg,
-        heatTransferContext.externalSurfaceResistance_m2K_W,
-        annexDeltaUForElement,
-      );
-      if (uW.error) return null;
-      const uWrite = uW.uForHem_W_m2K;
-      const rWrite = uW.thermalResistanceConstruction_m2K_W;
-      const massDistributionClass: FhsMassDistributionClass | undefined =
-        massSuggestion != null ? fhsMassDistributionFromSuggestion(massSuggestion) : undefined;
-      if (massDistributionClass == null) return null;
-
-      const envelope: VulcanAssemblyV1Envelope = {
-        schemaVersion: 1,
-        assemblyId: 'calculator:layered',
-        assemblySnapshot: {
-          layers,
-          pitchDegrees: elementPitchDeg,
-          elementMode,
-          ...(cavityLayerIndices.length > 1 ? { annexFPrimaryCavityLayerIndex: annexFPrimaryCavityResolved } : {}),
-          ...(supportsExternalDetails && externalDetailProfile ? { externalDetailProfile } : {}),
-        },
-        appliedAt: new Date().toISOString(),
-        /** Series stack only (ignores parallel bridges) — audit clear-field U. */
-        uncorrectedU_W_m2K: uW.uncorrectedU_twoSf_W_m2K,
-        /** Final U for HEM (Annex F corrections included). */
-        correctedU_W_m2K: uWrite,
-        combinedMethodU_W_m2K: roundToTwoDecimals(
-          annex ? calc.u : uW.uCombinedFromRoundedConstruction_W_m2K,
-        ),
-        thermalResistanceConstruction_m2K_W: rWrite,
-        rConstructionLowerLimit_m2K_W: roundToTwoDecimals(
-          heatedAdjacentHalfConstruction
-            ? (rfIsoLimits ? rfIsoLimits.rConstructionLower_m2K_W : calc.rConstructionLower) / 2
-            : (rfIsoLimits ? rfIsoLimits.rConstructionLower_m2K_W : calc.rConstructionLower),
-        ),
-        rConstructionUpperLimit_m2K_W: roundToTwoDecimals(
-          heatedAdjacentHalfConstruction
-            ? (rfIsoLimits ? rfIsoLimits.rConstructionUpper_m2K_W : calc.rConstructionUpper) / 2
-            : (rfIsoLimits ? rfIsoLimits.rConstructionUpper_m2K_W : calc.rConstructionUpper),
-        ),
-        massDistributionClass,
-        calculationEngineVersion: CALCULATION_ENGINE_VERSION,
-        ...(elementMode === 'BuildingElementGround' && suspendedGroundAssembly
-          ? { thermalResistanceGroundInsulation_m2K_W: roundToTwoDecimals(rgMean) }
-          : {}),
-      };
-      if (
-        annex &&
-        shouldPersistAnnexF_v1({
-          annex,
-          airVoidLevel: effectiveAnnexFAirVoidLevel,
-          hasAnnexFAirVoidLevelOverrideOnAnyCavity: hasAnnexFAirVoidOverrideOnAnyCavity,
-          annexFastenerEnabled,
-          annexNf,
-          annexChi,
-          annexInvertedRoof,
-          annexPMm,
-          annexFTimesX,
-        })
-      ) {
-        envelope.annexF_v1 = buildAnnexF_v1EnvelopeSnapshot(annex, {
-          airVoidLevel: effectiveAnnexFAirVoidLevel,
-          airVoidLayerIndex: annexR1Resolved,
-          fastenerNf_per_m2: annexFastenerEnabled ? annexNf : 0,
-          fastenerChi_W_per_m2K: annexFastenerEnabled ? annexChi : 0,
-          invertedRoof: annexInvertedRoof,
-          p_mm_per_day: annexPMm,
-          f_times_x: annexFTimesX,
-        });
-      }
-      const arealRawJ =
-        calc.arealJPerM2K != null ? roundToTwoDecimals(calc.arealJPerM2K) : undefined;
-      const arealElementValue = resolveFabricArealHeatCapacityForElement(
-        calc.arealJPerM2K,
-        arealWrite,
-      );
-      if (arealRawJ != null) {
-        envelope.arealHeatCapacity_J_m2K = arealRawJ;
-      }
-      const arealElementJ = arealHeatCapacityJPerM2KFromBand(arealElementValue, arealScale);
-      if (arealElementJ != null) {
-        envelope.arealHeatCapacityWrittenToElement_J_m2K = arealElementJ;
-      }
-      if (elementMode !== 'BuildingElementGround') {
-        envelope.uValueWrittenToElement_W_m2K = uWrite;
-      }
-
-      if (
-        elementMode === 'BuildingElementGround' &&
-        suspendedGroundAssembly &&
-        useSuspendedGroundVoidSplit &&
-        suspendedGroundVoidSplit?.heightUpperSurfaceM != null
-      ) {
-        envelope.suspendedHeightUpperSurfaceM = roundToTwoDecimals(suspendedGroundVoidSplit.heightUpperSurfaceM);
-      }
-
-      if (elementMode === 'BuildingElementGround') {
-        return {
-          thermal_resistance_floor_construction: rWrite,
-          ...(suspendedGroundAssembly ? { thermal_resist_insul: roundToTwoDecimals(rgMean) } : {}),
-          ...(suspendedGroundAssembly &&
-          useSuspendedGroundVoidSplit &&
-          suspendedGroundVoidSplit?.heightUpperSurfaceM != null
-            ? { height_upper_surface: roundToTwoDecimals(suspendedGroundVoidSplit.heightUpperSurfaceM) }
-            : {}),
-          mass_distribution_class: massDistributionClass,
-          areal_heat_capacity: arealElementValue, // undefined clears a stale value (no ρ/c)
-          vulcan_assembly_v1: envelope,
-        };
-      } else {
-        return {
-          u_value: uWrite,
-          thermal_resistance_construction: rWrite,
-          construction_basis: shouldUseHeatedAdjacentHalfConstructionFabric(elementMode) ? 'half' : 'full',
-          ...(elementMode === 'BuildingElementPartyWall' ? { u_value_interpretation: 'half_construction' } : {}),
-          mass_distribution_class: massDistributionClass,
-          areal_heat_capacity: arealElementValue, // undefined clears a stale value (no ρ/c)
-          vulcan_assembly_v1: envelope,
-        };
-      }
-    })();
-
+    const patch = applied?.patch ?? null;
     return {
-      suspendedGroundAssembly, suspendedGroundVoidContext, suspendedGroundVoidSplit, useSuspendedGroundVoidSplit,
-      calc, layerSeriesR, groundSplit, cavityLayerIndices, annexFPrimaryCavityResolved,
-      assemblyApplyErrors, showApplyErrors, stackValidForApply, patch,
+      useSuspendedGroundVoidSplit, layerSeriesR, annexFPrimaryCavityResolved,
+      assemblyApplyErrors, showApplyErrors, stackValidForApply: patch !== null, patch,
     };
   };
   const {
-    suspendedGroundAssembly, suspendedGroundVoidContext, suspendedGroundVoidSplit, useSuspendedGroundVoidSplit,
-    calc, layerSeriesR, groundSplit, cavityLayerIndices, annexFPrimaryCavityResolved,
+    useSuspendedGroundVoidSplit, layerSeriesR, annexFPrimaryCavityResolved,
     assemblyApplyErrors, showApplyErrors, stackValidForApply,
   } = computeAssembly(draft);
 
@@ -783,13 +539,13 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
     edit({ layers: typeof next === 'function' ? next(draft.layers) : next });
   };
   const setExternalDetailProfile = (externalDetailProfile: ExternalDetailProfileLink | null) => edit({ externalDetailProfile });
-  const setAnnexFPrimaryCavityLayerIndex = (annexFPrimaryCavityLayerIndex: number | null) => edit({ annexFPrimaryCavityLayerIndex });
-  const setAnnexFastenerEnabled = (annexFastenerEnabled: boolean) => edit({ annexFastenerEnabled });
   const setAnnexNf = (annexNf: number) => edit({ annexNf });
   const setAnnexChi = (annexChi: number) => edit({ annexChi });
-  const setAnnexInvertedRoof = (annexInvertedRoof: boolean) => edit({ annexInvertedRoof });
   const setAnnexPMm = (annexPMm: number) => edit({ annexPMm });
-  const setAnnexFTimesX = (annexFTimesX: number) => edit({ annexFTimesX });
+  /** A blank drainage factor: no inverted roof. */
+  const setAnnexFTimesX = (fTimesX: number | undefined) => edit(fTimesX === undefined
+    ? { annexInvertedRoof: false, annexFTimesX: ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X }
+    : { annexInvertedRoof: true, annexFTimesX: fTimesX });
 
   const handleSaveToLibrary = async () => {
     if (!library || assemblyApplyErrors.length > 0 || !stackValidForApply) return;
@@ -807,11 +563,9 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
       );
       await upsertUserAssembly(ex, workspaceResourcePort);
       await reloadLibrary();
-      setSaveMessage('Saved to your library');
+      setSaveMessage('Saved to your build-ups');
     } catch (e: unknown) {
-      setSaveMessage(
-        e instanceof Error ? e.message : 'Failed to save assembly — check workspace folder permissions.',
-      );
+      setSaveMessage(`The build-up was not saved: ${presetFailureReason(e, 'Vulcan could not write the file. Try again')}.`);
     } finally {
       setSaveBusy(false);
     }
@@ -823,10 +577,30 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
     setOpenRow(at);
   };
   const endRow = (label: 'Inside' | 'Outside', at: number) => <LayerEndRow label={label} onAdd={() => addLayer(at)} />;
+  /**
+   * The open row's conductivity and the sum that gives its R ("λ 1.05 W/m·K · R = 0.2 m ÷ 1.05 =
+   * 0.19"); only λ when the row's R is not that sum (studs, or no R shown).
+   */
+  const layerLambda = (layer: AssemblyLayer): number | undefined => {
+    if (layer.kind !== 'solid') return undefined;
+    const lambda = library?.materialsById.get(layer.materialId)?.lambda_W_mK;
+    return typeof lambda === 'number' && lambda > 0 ? lambda : undefined;
+  };
+  /** "R = 0.2 m ÷ 1.05 = 0.19": only for a plain layer (studs combine their R otherwise). */
+  const rSum = (layer: AssemblyLayer, r: number | undefined): string | null => {
+    const lambda = layerLambda(layer);
+    if (layer.kind !== 'solid' || lambda === undefined || layer.repeatingBridges?.length || r === undefined
+      || Math.abs(r - layer.thickness_m / lambda) >= 0.005) return null;
+    return `R = ${short(layer.thickness_m)} m ÷ ${short(lambda)} = ${r.toFixed(2)}`;
+  };
+  const conductivityLine = (layer: AssemblyLayer, r: number | undefined) => {
+    const lambda = layerLambda(layer);
+    if (lambda === undefined) return null;
+    const sum = rSum(layer, r);
+    return <div className="field-source-note" data-layer-conductivity>{`λ ${short(lambda)} W/m·K${sum ? ` · ${sum}` : ''}`}</div>;
+  };
   const layerName = (layer: AssemblyLayer): string => {
-    if (layer.kind === 'cavity') {
-      return layer.ventilation === 'well_ventilated' ? 'Air gap, well ventilated' : 'Air gap, unventilated';
-    }
+    if (layer.kind === 'cavity') return airGapLabel(layer);
     const material = library?.materialsById.get(layer.materialId);
     return material?.shortName || material?.name || layer.materialId || 'Choose a material';
   };
@@ -846,6 +620,7 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
                 figure={(row) => libraryRowFigure(row, library, elementMode, elementPitchDeg, {
                   arealHeatCapacity: arealHeatCapacityInput,
                   groundFloorType,
+                  isRoof: opaqueSubtype === 'roof',
                 })}
                 value={chosenAssemblyId}
                 menuZIndex={pickerMenuZ}
@@ -860,17 +635,23 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
                   );
                   if (next.length === 0) return;
                   setLayersEdited(true);
+                  setBridgesRow(null);
                   // A library row carries no fasteners, inverted roof or main-cavity pick: clear them
                   // so the U applied is the U the option showed.
                   edit({
                     layers: next,
-                    annexFastenerEnabled: false,
+                    annexNf: 0,
+                    annexChi: 0,
                     annexInvertedRoof: false,
+                    annexFTimesX: ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X,
                     annexFPrimaryCavityLayerIndex: null,
                     externalDetailProfile: coerceExternalDetailProfileLink(row.externalDetailProfile, externalDetailCataloguePort),
                   });
                 }}
               />
+              {elementMode === 'BuildingElementGround' && groundFloorType === 'Suspended_floor' && (
+                <div className="field-source-note" data-suspended-floor-note title="A suspended floor takes only layers with a ventilated void.">Only layers with a ventilated void apply.</div>
+              )}
               {saveMessage && (
                 <div
                   style={{
@@ -890,139 +671,24 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
             </div>
           )}
 
-          {supportsExternalDetails && (
-            <div
-              style={{
-                marginBottom: 12,
-                padding: '10px 12px',
-                borderRadius: 8,
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-tertiary, var(--surface-control))',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline' }}>
-                <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)' }}>
-                  Detail profile
-                </label>
-                {selectedExternalDetailProfile ? (
-                  <span style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
-                    {selectedExternalDetailProfile.sourceShortName}
-                  </span>
-                ) : null}
-              </div>
-              <div style={{ marginTop: 8 }}>
-                <SearchableDescribedSelect
-                  value={selectedExternalDetailProfile?.id ?? ''}
-                  placeholder="Not linked"
-                  searchPlaceholder="Search detail profiles…"
-                  minWidth="100%"
-                  menuZIndex={pickerMenuZ}
-                  collapsibleSections
-                  sections={externalDetailProfileSections}
-                  onChange={(profileId) => {
-                    const profile = externalDetailCataloguePort?.getProfile(profileId);
-                    setExternalDetailProfile(profile ? externalDetailProfileLink(profile) : null);
-                  }}
-                />
-              </div>
-              <div
-                style={{
-                  marginTop: 8,
-                  display: 'flex',
-                  gap: 8,
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <span style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.35 }}>
-                  {selectedExternalDetailProfile
-                    ? selectedExternalDetailProfile.systemName
-                    : 'Optional · used by auto thermal bridges'}
-                </span>
-                {selectedExternalDetailProfile && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-small"
-                    onClick={() => setExternalDetailProfile(null)}
-                  >
-                    Remove link
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {library && cavityLayerIndices.length > 1 && !useSuspendedGroundVoidSplit && (
-            <div
-              style={{
-                marginBottom: 12,
-                padding: '10px 12px',
-                borderRadius: 8,
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-tertiary, var(--surface-control))',
-              }}
-            >
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-                <span style={{ color: 'var(--text-secondary)' }}>
-                  Main cavity for the optional air-gap extra
-                </span>
-                <select
-                  value={annexFPrimaryCavityResolved ?? cavityLayerIndices[0]}
-                  onChange={(e) => setAnnexFPrimaryCavityLayerIndex(Number(e.target.value))}
-                  style={{
-                    padding: '6px 8px',
-                    height: 'var(--form-input-height)',
-                    borderRadius: 'var(--form-input-radius)',
-                    maxWidth: '100%',
-                    background: 'var(--bg-primary)',
-                    color: 'inherit',
-                    border: '1px solid var(--border-subtle)',
-                  }}
-                >
-                  {cavityLayerIndices.map((ci) => (
-                    <option key={ci} value={ci}>
-                      {layerAnnexLabel(layers[ci]!, ci, library.materialsById)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          )}
-
-          {library && elementMode === 'BuildingElementGround' && suspendedGroundAssembly && useSuspendedGroundVoidSplit && (
-            <div
-              style={{
-                marginBottom: 12,
-                padding: '10px 12px',
-                borderRadius: 8,
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-tertiary, var(--surface-control))',
-              }}
-            >
-              <div style={{ fontSize: 11, color: 'var(--text-primary)', lineHeight: 1.5 }}>
-                Above void: R_f ≈ {groundSplit?.rfMean_m2K_W.toFixed(3) ?? '0.000'} m²K/W · Below void: R_g ≈{' '}
-                {groundSplit?.rgMean_m2K_W.toFixed(3) ?? '0.000'} m²K/W · Void height ≈{' '}
-                {suspendedGroundVoidSplit?.heightUpperSurfaceM?.toFixed(3) ?? '0.000'} m
-              </div>
-            </div>
-          )}
-
-          <div style={{ marginBottom: 12 }}>
+          {!(hideEmptyRows && layers.length === 0) && <div style={{ marginBottom: 12 }}>
           <LayerRows>
           {endRow('Inside', 0)}
           {layers.map((layer, idx) => {
             const n = layers.length;
+            const label = `Layer ${idx + 1}`;
             const insertAt = (e: React.DragEvent<HTMLDivElement>) => {
               const rect = e.currentTarget.getBoundingClientRect();
               return e.clientY < rect.top + rect.height / 2 ? idx : idx + 1;
             };
+            const setLayer = (next: AssemblyLayer) => setLayers(layers.map((l, i) => (i === idx ? next : l)));
             return (
             <LayerRow
               key={idx}
-              label={`Layer ${idx + 1}`}
+              label={label}
               active={openRow === idx}
               r={layerSeriesR[idx]}
+              rTitle={(() => { const sum = rSum(layer, layerSeriesR[idx]); return sum ? `${sum} m²·K/W` : undefined; })()}
               drag={{
                 dragging: dragLayerIdx === idx,
                 insertLine: dropInsertAt === idx ? 'above' : dropInsertAt === n && idx === n - 1 ? 'below' : undefined,
@@ -1046,502 +712,89 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
                   setDragLayerIdx(null);
                   setDropInsertAt(null);
                   if (!Number.isFinite(from)) return;
+                  setBridgesRow(null);
                   setLayers((prev) => moveLayerToGap(prev, from, insertAt(e)));
                 },
               }}
               thickness={layer.kind === 'solid' ? {
                 valueMm: Math.round(layer.thickness_m * 1000),
-                onChange: (mm) => setLayers(layers.map((l, i) => (i === idx ? { ...l, thickness_m: (mm ?? 0) / 1000 } as AssemblyLayer : l))),
+                onChange: (mm) => setLayer({ ...layer, thickness_m: (mm ?? 0) / 1000 }),
               } : {
                 valueMm: layer.gap_thickness_m === undefined ? '' : Math.round(layer.gap_thickness_m * 1000),
-                onChange: (mm) => setLayers(layers.map((l, i) => (i === idx ? { ...l, gap_thickness_m: mm === undefined ? undefined : mm / 1000 } as AssemblyLayer : l))),
+                onChange: (mm) => setLayer({ ...layer, gap_thickness_m: mm === undefined ? undefined : mm / 1000 }),
               }}
-              details={openRow === idx ? (
-                <div style={{ display: 'grid', gap: 8, marginTop: 10 }}>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                    <select
-                      aria-label="Layer type"
-                      value={layer.kind}
-                      onChange={(e) => {
-                        const kind = e.target.value as 'solid' | 'cavity';
-                        const next = [...layers];
-                        next[idx] =
-                          kind === 'solid'
-                            ? { kind: 'solid', materialId: firstMaterialId, thickness_m: 0.1 }
-                            : emptyCavityLayer();
-                        setLayers(next);
-                      }}
-                      style={{
-                        flexShrink: 0,
-                        width: 92,
-                        padding: 'var(--spacing-sm, 8px) var(--spacing-sm, 8px)',
-                        height: 'var(--form-input-height)',
-                        borderRadius: 'var(--form-input-radius)',
-                        border: '1px solid var(--border-subtle)',
-                        background: 'var(--bg-tertiary)',
-                        color: 'var(--text-input, inherit)',
-                        fontSize: 12,
-                      }}
-                    >
-                      <option value="solid">Solid</option>
-                      <option value="cavity">Cavity</option>
-                    </select>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      {library && layer.kind === 'solid' && (
-                        <SearchableDescribedSelect
-                          value={layer.materialId}
-                          placeholder="Search materials…"
-                          searchPlaceholder="Filter materials…"
-                          minWidth="100%"
-                          collapsibleSections
-                          menuZIndex={pickerMenuZ}
-                          sections={materialSectionsByLayer[idx] ?? []}
-                          onChange={(materialId) => {
-                            setLayers(layers.map((l, i) => (i === idx ? { ...l, materialId } as AssemblyLayer : l)));
-                          }}
-                        />
-                      )}
-                    </div>
-                  </div>
-                  {library && layer.kind === 'cavity' && (
-                    <>
-                      {(() => {
-                        const cavityLayer = layer as AssemblyLayerCavity;
-                        const isWellVentilated = isExplicitWellVentilatedCavity(cavityLayer);
-                        const suspendedGroundVoidLayer =
-                          suspendedGroundAssembly &&
-                          isWellVentilated &&
-                          suspendedGroundVoidContext?.voidLayerIndex === idx;
-                        const derived = suspendedGroundVoidLayer
-                          ? { rSe: 0, error: undefined as string | undefined }
-                          : isWellVentilated
-                          ? explicitWellVentilatedExternalSurfaceResistanceM2KPerW(cavityLayer, elementPitchDeg)
-                          : effectiveCavityResistanceM2KPerW(
-                              cavityLayer,
-                              elementPitchDeg,
-                              library.cavityResistanceByType,
-                            );
-                        const heatFlow = cavityHeatFlowDirectionForPitch(elementPitchDeg);
-                        const derivedValueLabel = suspendedGroundVoidLayer
-                          ? `${(suspendedGroundVoidContext?.heightUpperSurfaceM ?? 0).toFixed(3)} m`
-                          : derived.error
-                            ? 'Incomplete'
-                            : isWellVentilated
-                              ? `${explicitWellVentilatedExternalSurfaceResistanceM2KPerW(cavityLayer, elementPitchDeg).rSe.toFixed(2)} m2K/W`
-                              : `${effectiveCavityResistanceM2KPerW(
-                                  cavityLayer,
-                                  elementPitchDeg,
-                                  library.cavityResistanceByType,
-                                ).r.toFixed(2)} m2K/W`;
-                        const cavityHelperText = suspendedGroundVoidLayer
-                          ? 'Underfloor void. Gap writes height_upper_surface and splits the stack above/below.'
-                          : isWellVentilated
-                            ? 'Uses sheltered external surface resistance. Outer layers are ignored in the U-value path.'
-                            : `Derived from gap, emissivity and ${cavityHeatFlowLabel(heatFlow)} heat flow.`;
+              details={openRow === idx && library ? (
+                <div style={{ display: 'grid', gap: 10, margin: '6px 0 6px' }}>
+                  {conductivityLine(layer, layerSeriesR[idx])}
+                  {layer.kind === 'cavity' && (
+                    <div style={{ display: 'grid', gap: 8, gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))' }}>
+                      <StandardDropdown
+                        label="Surface emissivity"
+                        aria-label="Cavity emissivity"
+                        value={layer.surface_emissivity ?? 'high'}
+                        onChange={(value) => setLayer({ ...layer, surface_emissivity: value as 'high' | 'low' })}
+                        options={[{ value: 'high', label: 'High emissivity' }, { value: 'low', label: 'Low emissivity' }]}
+                        variant="ghost"
+                        size="md"
+                      />
+                      {!useSuspendedGroundVoidSplit && (() => {
+                        // Annex F's air-gap effect counts on one cavity, the main one: choosing it on
+                        // another cavity's row makes that one the main cavity.
+                        const main = idx === annexFPrimaryCavityResolved;
+                        const suggestedLevel = defaultAnnexFAirVoidLevelForCavityType(layer.cavityType ?? '', library.cavityRows);
                         return (
-                          <div
-                            style={{
-                              display: 'grid',
-                              gap: 8,
-                              gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                          <StandardDropdown
+                            label="Optional extra air-gap effect"
+                            aria-label="Optional extra air-gap effect"
+                            value={!main ? 'none' : layer.annexFAirVoidLevelOverride === undefined ? 'suggested' : String(layer.annexFAirVoidLevelOverride)}
+                            onChange={(v) => {
+                              if (v === 'none') return;
+                              const next: AssemblyLayerCavity = { ...layer, annexFAirVoidLevelOverride: Number(v) as 0 | 1 | 2 };
+                              if (v === 'suggested') delete next.annexFAirVoidLevelOverride;
+                              setLayersEdited(true);
+                              edit({
+                                layers: layers.map((l, i) => (i === idx ? next : l)),
+                                ...(main ? {} : { annexFPrimaryCavityLayerIndex: idx }),
+                              });
                             }}
-                          >
-                            <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
-                              <span style={{ color: 'var(--text-secondary)' }}>
-                                {suspendedGroundAssembly ? 'Void type' : 'Ventilation'}
-                              </span>
-                              <select
-                                aria-label="Cavity ventilation"
-                                value={cavityLayer.ventilation ?? 'unventilated'}
-                                onChange={(e) => {
-                                  const next = [...layers];
-                                  next[idx] = {
-                                    ...cavityLayer,
-                                    ventilation: e.target.value as 'unventilated' | 'well_ventilated',
-                                  };
-                                  setLayers(next);
-                                }}
-                                style={{
-                                  padding: '6px 8px',
-                                  borderRadius: 'var(--form-input-radius)',
-                                  background: 'var(--bg-primary)',
-                                  color: 'inherit',
-                                  border: '1px solid var(--border-subtle)',
-                                  height: 'var(--form-input-height)',
-                                }}
-                              >
-                                <option value="unventilated">Unventilated</option>
-                                <option value="well_ventilated">
-                                  {suspendedGroundAssembly ? 'Underfloor void (ventilated)' : 'Well ventilated'}
-                                </option>
-                              </select>
-                            </label>
-                            <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
-                              <span style={{ color: 'var(--text-secondary)' }}>Surface emissivity</span>
-                              <select
-                                aria-label="Cavity emissivity"
-                                value={cavityLayer.surface_emissivity ?? 'high'}
-                                onChange={(e) => {
-                                  const next = [...layers];
-                                  next[idx] = {
-                                    ...cavityLayer,
-                                    surface_emissivity: e.target.value as 'high' | 'low',
-                                  };
-                                  setLayers(next);
-                                }}
-                                style={{
-                                  padding: '6px 8px',
-                                  borderRadius: 'var(--form-input-radius)',
-                                  background: 'var(--bg-primary)',
-                                  color: 'inherit',
-                                  border: '1px solid var(--border-subtle)',
-                                  height: 'var(--form-input-height)',
-                                }}
-                              >
-                                <option value="high">High emissivity</option>
-                                <option value="low">Low emissivity</option>
-                              </select>
-                            </label>
-                            <div
-                              style={{
-                                gridColumn: '1 / -1',
-                                display: 'flex',
-                                flexWrap: 'wrap',
-                                gap: 8,
-                                alignItems: 'baseline',
-                                fontSize: 11,
-                                color: 'var(--text-secondary)',
-                                lineHeight: 1.45,
-                                marginTop: 2,
-                              }}
-                            >
-                              <strong style={{ color: 'var(--text-primary)' }}>
-                                {suspendedGroundVoidLayer
-                                  ? `Void height: ${derivedValueLabel}`
-                                  : isWellVentilated
-                                    ? `Derived Rse: ${derivedValueLabel}`
-                                    : `Derived R: ${derivedValueLabel}`}
-                              </strong>
-                              <span>{cavityHelperText}</span>
-                            </div>
-                            {derived.error && !suspendedGroundVoidLayer ? (
-                              <div
-                                style={{
-                                  gridColumn: '1 / -1',
-                                  color: 'var(--error)',
-                                  fontSize: 12,
-                                  lineHeight: 1.4,
-                                }}
-                              >
-                                {derived.error}
-                              </div>
-                            ) : null}
-                          </div>
+                            options={[
+                              ...(!main ? [{ value: 'none', label: 'On another air gap' }] : []),
+                              { value: 'suggested', label: `Use suggested (${ISO6946_ANNEX_F_AIR_VOID_EFFECT_LABELS[suggestedLevel]})` },
+                              ...([0, 1, 2] as const).filter((level) => level !== suggestedLevel).map((level) => ({ value: String(level), label: ISO6946_ANNEX_F_AIR_VOID_EFFECT_LABELS[level] })),
+                            ]}
+                            variant="ghost"
+                            size="md"
+                          />
                         );
                       })()}
-                      {!useSuspendedGroundVoidSplit && annexFPrimaryCavityResolved != null && idx === annexFPrimaryCavityResolved && (
-                          <div
-                            style={{
-                              marginTop: 10,
-                              paddingTop: 10,
-                              borderTop: '1px solid var(--border-subtle, var(--surface-control-active))',
-                            }}
-                          >
-                            <div
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 600,
-                                marginBottom: 6,
-                                color: 'var(--text-secondary)',
-                                lineHeight: 1.4,
-                              }}
-                            >
-                              Optional extra air-gap effect
-                            </div>
-                            <label style={{ display: 'block', fontSize: 12 }}>
-                              <select
-                                aria-label="Optional extra air-gap effect"
-                                value={
-                                  (layer as AssemblyLayerCavity).annexFAirVoidLevelOverride === undefined
-                                    ? 'suggested'
-                                    : String((layer as AssemblyLayerCavity).annexFAirVoidLevelOverride)
-                                }
-                                onChange={(e) => {
-                                  const v = e.target.value;
-                                  const next = [...layers];
-                                  const cur = next[idx] as AssemblyLayerCavity;
-                                  next[idx] =
-                                    v === 'suggested'
-                                      ? (() => {
-                                          const rest = { ...cur };
-                                          delete rest.annexFAirVoidLevelOverride;
-                                          return rest;
-                                        })()
-                                      : {
-                                          ...cur,
-                                          annexFAirVoidLevelOverride: Number(v) as 0 | 1 | 2,
-                                        };
-                                  setLayers(next);
-                                }}
-                                style={{
-                                  padding: '6px 8px',
-                                  height: 'var(--form-input-height)',
-                                  borderRadius: 'var(--form-input-radius)',
-                                  maxWidth: '100%',
-                                  background: 'var(--bg-primary)',
-                                  color: 'inherit',
-                                  border: '1px solid var(--border-subtle)',
-                                }}
-                              >
-                                {(() => {
-                                  const suggestedLevel = defaultAnnexFAirVoidLevelForCavityType(
-                                    layer.cavityType ?? '',
-                                    library.cavityRows,
-                                  );
-                                  return (
-                                    <>
-                                      <option value="suggested">
-                                        Use suggested (
-                                        {ISO6946_ANNEX_F_AIR_VOID_EFFECT_LABELS[suggestedLevel]})
-                                      </option>
-                                      {suggestedLevel !== 0 && (
-                                        <option value="0">{ISO6946_ANNEX_F_AIR_VOID_EFFECT_LABELS[0]}</option>
-                                      )}
-                                      {suggestedLevel !== 1 && (
-                                        <option value="1">{ISO6946_ANNEX_F_AIR_VOID_EFFECT_LABELS[1]}</option>
-                                      )}
-                                      {suggestedLevel !== 2 && (
-                                        <option value="2">{ISO6946_ANNEX_F_AIR_VOID_EFFECT_LABELS[2]}</option>
-                                      )}
-                                    </>
-                                  );
-                                })()}
-                              </select>
-                            </label>
-                          </div>
-                        )}
-                    </>
-                  )}
-                  {layer.kind === 'solid' && (
-                    <>
-                    <div
-                      style={{
-                        display: 'flex',
-                        gap: 10,
-                        alignItems: 'center',
-                        marginTop: 10,
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <button
-                        type="button"
-                        className="btn btn-nav btn-small"
-                        style={assemblyFieldActionStyle}
-                        title="Repeating bridges in this thickness (e.g. studs). Not used for cavity layers."
-                        onClick={() => {
-                          const next = [...layers];
-                          const s = next[idx] as AssemblyLayerSolid;
-                          const bridges = [...(s.repeatingBridges ?? [])];
-                          bridges.push(newRepeatingBridgeRow(defaultBridgeMaterialId));
-                          next[idx] = { ...s, repeatingBridges: bridges };
-                          setLayers(next);
-                        }}
-                      >
-                        Add repeating bridge
-                      </button>
                     </div>
-                    {library &&
-                      (layer as AssemblyLayerSolid).repeatingBridges?.map((bridge, bidx) => {
-                        const bridgeSections = buildAssemblyMaterialPickerSections(
-                          library,
-                          elementMode,
-                          bridge.bridgeMaterialId,
-                        );
-                        const defMode = bridge.definition.mode;
-                        return (
-                          <div
-                            key={bridge.id}
-                            style={{
-                              marginTop: 10,
-                              marginLeft: 8,
-                              padding: '10px 12px',
-                              borderRadius: 8,
-                              border: '1px dashed var(--focus-outline)',
-                              background: 'var(--surface-control)',
-                            }}
-                          >
-                            <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 8, color: 'var(--text-secondary)' }}>
-                              Repeating framing (in-plane)
-                            </div>
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-                              <SearchableDescribedSelect
-                                value={bridge.bridgeMaterialId}
-                                placeholder="Bridge material…"
-                                searchPlaceholder="Filter materials…"
-                                minWidth="min(100%, 220px)"
-                                collapsibleSections
-                                menuZIndex={pickerMenuZ}
-                                sections={bridgeSections}
-                                onChange={(bridgeMaterialId) => {
-                                  const next = [...layers];
-                                  const s = next[idx] as AssemblyLayerSolid;
-                                  const bridges = [...(s.repeatingBridges ?? [])];
-                                  bridges[bidx] = { ...bridges[bidx]!, bridgeMaterialId };
-                                  next[idx] = { ...s, repeatingBridges: bridges };
-                                  setLayers(next);
-                                }}
-                              />
-                              <select
-                                aria-label="Bridge definition"
-                                value={defMode}
-                                onChange={(e) => {
-                                  const mode = e.target.value as 'framing_fraction' | 'spacing_width';
-                                  const next = [...layers];
-                                  const s = next[idx] as AssemblyLayerSolid;
-                                  const bridges = [...(s.repeatingBridges ?? [])];
-                                  bridges[bidx] = {
-                                    ...bridges[bidx]!,
-                                    definition:
-                                      mode === 'framing_fraction'
-                                        ? { mode: 'framing_fraction', framingFraction: 0.12 }
-                                        : { mode: 'spacing_width', spacing_m: 0.6, width_m: 0.038 },
-                                  };
-                                  next[idx] = { ...s, repeatingBridges: bridges };
-                                  setLayers(next);
-                                }}
-                                style={{
-                                  padding: 8,
-                                  height: 'var(--form-input-height)',
-                                  borderRadius: 'var(--form-input-radius)',
-                                  border: '1px solid var(--border-subtle)',
-                                  background: 'var(--bg-tertiary)',
-                                  color: 'inherit',
-                                  fontSize: 12,
-                                }}
-                              >
-                                <option value="framing_fraction">Framing fraction</option>
-                                <option value="spacing_width">Spacing + width</option>
-                              </select>
-                              {defMode === 'framing_fraction' && (
-                                <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', gap: 6, alignItems: 'center' }}>
-                                  Fraction (0–1)
-                                  <DraftSafeNumberInput
-                                    step={0.001}
-                                    min={0.001}
-                                    max={1}
-                                    value={bridge.definition.mode === 'framing_fraction' ? bridge.definition.framingFraction : 0.12}
-                                    onChange={(e) => {
-                                      const v = Number(e.target.value);
-                                      const next = [...layers];
-                                      const s = next[idx] as AssemblyLayerSolid;
-                                      const bridges = [...(s.repeatingBridges ?? [])];
-                                      bridges[bidx] = {
-                                        ...bridges[bidx]!,
-                                        definition: { mode: 'framing_fraction', framingFraction: v },
-                                      };
-                                      next[idx] = { ...s, repeatingBridges: bridges };
-                                      setLayers(next);
-                                    }}
-                                    style={{
-                                      ...assemblyStackNumberInputStyle,
-                                      width: 88,
-                                      padding: 6,
-                                    }}
-                                  />
-                                </label>
-                              )}
-                              {defMode === 'spacing_width' && bridge.definition.mode === 'spacing_width' && (
-                                <>
-                                  <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                                    Spacing (mm)
-                                    <DraftSafeNumberInput
-                                      min={1}
-                                      value={Math.round(bridge.definition.spacing_m * 1000)}
-                                      onChange={(e) => {
-                                        const mm = Number(e.target.value);
-                                        const next = [...layers];
-                                        const s = next[idx] as AssemblyLayerSolid;
-                                        const bridges = [...(s.repeatingBridges ?? [])];
-                                        const prev = bridges[bidx]!.definition;
-                                        if (prev.mode !== 'spacing_width') return;
-                                        bridges[bidx] = {
-                                          ...bridges[bidx]!,
-                                          definition: {
-                                            mode: 'spacing_width',
-                                            spacing_m: mm / 1000,
-                                            width_m: prev.width_m,
-                                          },
-                                        };
-                                        next[idx] = { ...s, repeatingBridges: bridges };
-                                        setLayers(next);
-                                      }}
-                                      style={{
-                                        ...assemblyStackNumberInputStyle,
-                                        width: 80,
-                                        marginLeft: 6,
-                                        padding: 6,
-                                      }}
-                                    />
-                                  </label>
-                                  <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                                    Width (mm)
-                                    <DraftSafeNumberInput
-                                      min={1}
-                                      value={Math.round(bridge.definition.width_m * 1000)}
-                                      onChange={(e) => {
-                                        const mm = Number(e.target.value);
-                                        const next = [...layers];
-                                        const s = next[idx] as AssemblyLayerSolid;
-                                        const bridges = [...(s.repeatingBridges ?? [])];
-                                        const prev = bridges[bidx]!.definition;
-                                        if (prev.mode !== 'spacing_width') return;
-                                        bridges[bidx] = {
-                                          ...bridges[bidx]!,
-                                          definition: {
-                                            mode: 'spacing_width',
-                                            spacing_m: prev.spacing_m,
-                                            width_m: mm / 1000,
-                                          },
-                                        };
-                                        next[idx] = { ...s, repeatingBridges: bridges };
-                                        setLayers(next);
-                                      }}
-                                      style={{
-                                        ...assemblyStackNumberInputStyle,
-                                        width: 80,
-                                        marginLeft: 6,
-                                        padding: 6,
-                                      }}
-                                    />
-                                  </label>
-                                </>
-                              )}
-                              <button
-                                type="button"
-                                className="btn btn-nav btn-small"
-                                style={assemblyFieldActionStyle}
-                                aria-label="Remove bridge"
-                                onClick={() => {
-                                  const next = [...layers];
-                                  const s = next[idx] as AssemblyLayerSolid;
-                                  const bridges = (s.repeatingBridges ?? []).filter((_, j) => j !== bidx);
-                                  next[idx] =
-                                    bridges.length > 0 ? { ...s, repeatingBridges: bridges } : { ...s, repeatingBridges: undefined };
-                                  setLayers(next);
-                                }}
-                              >
-                                Remove
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </>
                   )}
+                  {layer.kind === 'solid' && !layer.repeatingBridges?.length && bridgesRow !== idx && (
+                    <div>
+                      <button type="button" className="field-source-note__link" onClick={() => setBridgesRow(idx)}>+ Rafters or studs</button>
+                    </div>
+                  )}
+                  {layer.kind === 'solid' && (layer.repeatingBridges?.length || bridgesRow === idx) && (() => {
+                    const bridges = layer.repeatingBridges ?? [];
+                    const sections = buildAssemblyMaterialPickerSections(library, elementMode, undefined);
+                    const setBridge = (bidx: number, bridge: RepeatingBridgeRow | undefined) => {
+                      const next = bridge
+                        ? (bridges.length ? bridges.map((b, j) => (j === bidx ? bridge : b)) : [bridge])
+                        : bridges.filter((_, j) => j !== bidx);
+                      const solid: typeof layer = { ...layer, repeatingBridges: next };
+                      if (!next.length) delete solid.repeatingBridges;
+                      setLayer(solid);
+                    };
+                    return (bridges.length ? bridges : [undefined]).map((bridge, bidx) => (
+                      // The first is keyed by place, not by its bridge: a bridge made or removed mid-typing keeps the field and its focus.
+                      <RaftersOrStuds key={bidx === 0 ? 'first' : bridge!.id} label={label} bridge={bridge} sections={sections}
+                        defaultMaterialId={defaultBridgeMaterialId} onChange={(next) => setBridge(bidx, next)} />
+                    ));
+                  })()}
                   <div>
                     <button
                       type="button"
-                      className="btn btn-nav btn-small"
+                      className="btn btn-ghost btn-ghost--danger btn-small"
                       style={assemblyFieldActionStyle}
                       onClick={() => {
                         setLayers(layers.filter((_, i) => i !== idx));
@@ -1554,128 +807,119 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
                 </div>
               ) : undefined}
             >
-              <LayerRowName name={layerName(layer)} open={openRow === idx} italic={layer.kind === 'cavity'}
-                onToggle={() => setOpenRow(openRow === idx ? null : idx)} />
+              {openRow === idx && library ? <>
+                {/* Open, the name is its material picker: the name shows once. */}
+                <button type="button" className="layer-row__close" aria-label={`Close ${label}`} title="Close" aria-expanded
+                  onClick={() => setOpenRow(null)}>▴</button>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <SearchableDescribedSelect
+                    aria-label={`${label} material`}
+                    value={layer.kind === 'cavity' ? `${AIR_GAP_VALUE_PREFIX}${layer.ventilation ?? 'unventilated'}` : layer.materialId}
+                    placeholder="Choose a material"
+                    searchPlaceholder="Filter materials…"
+                    minWidth="100%"
+                    triggerVariant="standard"
+                    triggerSize="sm"
+                    collapsibleSections
+                    menuZIndex={pickerMenuZ}
+                    sections={[AIR_GAP_SECTION, ...(materialSectionsByLayer[idx] ?? [])]}
+                    onChange={(value) => setLayer(layerWithMaterial(layer, value))}
+                  />
+                </div>
+              </> : (
+                <LayerRowName name={layerName(layer)} open={openRow === idx} italic={layer.kind === 'cavity'}
+                  onToggle={() => setOpenRow(openRow === idx ? null : idx)} />
+              )}
             </LayerRow>
             );
           })}
 
           {endRow('Outside', layers.length)}
           </LayerRows>
-          </div>
+          </div>}
 
-          {library &&
-            (elementMode === 'BuildingElementOpaque' ||
-              elementMode === 'BuildingElementAdjacentConditionedSpace') &&
-            calc.errors.length === 0 &&
-            calc.u > 0 && (
-              <details
-                style={{
-                  marginBottom: 12,
-                  fontSize: 12,
-                  color: 'var(--text-secondary)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 8,
-                  padding: '8px 10px',
-                }}
-              >
-                <summary
-                  style={{
-                    cursor: 'pointer',
-                    userSelect: 'none',
-                    color: 'var(--text-primary)',
-                    fontWeight: 600,
-                  }}
-                >
-                  Advanced corrections
-                </summary>
-                <div style={{ marginTop: 10, lineHeight: 1.55 }}>
-                  <div style={{ marginBottom: opaqueSubtype === 'roof' ? 14 : 0 }}>
-                    <div style={{ fontWeight: 600, marginBottom: 8, color: 'var(--text-primary)', fontSize: 12 }}>
-                      Penetrating fasteners (e.g. wall ties)
-                    </div>
-                    <label style={{ display: 'inline-flex', gap: 8, alignItems: 'center', marginBottom: annexFastenerEnabled ? 10 : 0 }}>
-                      <input
-                        type="checkbox"
-                        checked={annexFastenerEnabled}
-                        onChange={(e) => setAnnexFastenerEnabled(e.target.checked)}
-                      />
-                      Include fastener correction
-                    </label>
-                    {annexFastenerEnabled && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-                        <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          <span>How many per square metre of face?</span>
-                          <DraftSafeNumberInput
-                            min={0}
-                            step={0.01}
-                            value={annexNf || ''}
-                            onChange={(e) => setAnnexNf(Number(e.target.value) || 0)}
-                            style={assemblyStackNumberInputStyle}
-                          />
-                        </label>
-                        <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          <span title="Thermal loss characteristic per fastener (ISO 6946 symbol χ)">
-                            Heat loss per fastener (W/m²K)
-                          </span>
-                          <DraftSafeNumberInput
-                            min={0}
-                            step={0.001}
-                            value={annexChi || ''}
-                            onChange={(e) => setAnnexChi(Number(e.target.value) || 0)}
-                            style={assemblyStackNumberInputStyle}
-                          />
-                        </label>
-                      </div>
-                    )}
-                  </div>
-
-                  {opaqueSubtype === 'roof' && (
-                    <div>
-                      <div style={{ fontWeight: 600, marginBottom: 8, color: 'var(--text-primary)', fontSize: 12 }}>
-                        Inverted roof (waterproofing above insulation)
-                      </div>
-                      <label style={{ display: 'inline-flex', gap: 8, alignItems: 'center', marginBottom: annexInvertedRoof ? 10 : 0 }}>
-                        <input
-                          type="checkbox"
-                          checked={annexInvertedRoof}
-                          onChange={(e) => setAnnexInvertedRoof(e.target.checked)}
-                        />
-                        Include rain-on-insulation correction
+          {moreSlot && createPortal(
+            <div data-assembly-more style={{ display: 'grid', gap: 12 }}>
+              {(elementMode === 'BuildingElementOpaque' || elementMode === 'BuildingElementAdjacentConditionedSpace') && (
+                <>
+                  <div style={{ display: 'grid', gap: 6 }}>
+                    <div className="element-label">Fasteners</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+                        <span>How many per square metre of face?</span>
+                        <DraftSafeNumberInput min={0} step={0.01} value={annexNf || ''}
+                          onChange={(e) => setAnnexNf(Number(e.target.value) || 0)} style={fullWidthNumberStyle} />
                       </label>
-                      {annexInvertedRoof && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-                          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                            <span title="Replace with project or national data when you have it">
-                              Typical heating-season rainfall (mm per day)
-                            </span>
-                            <DraftSafeNumberInput
-                              min={0}
-                              step={0.1}
-                              value={annexPMm}
-                              onChange={(e) => setAnnexPMm(Number(e.target.value) || 0)}
-                              style={assemblyStackNumberInputStyle}
-                            />
-                          </label>
-                          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                            <span title="From manufacturer or national tables; ISO 6946 uses symbol f×x">
-                              Drainage / system factor (f×x)
-                            </span>
-                            <DraftSafeNumberInput
-                              min={0}
-                              step={0.001}
-                              value={annexFTimesX}
-                              onChange={(e) => setAnnexFTimesX(Number(e.target.value) || 0)}
-                              style={assemblyStackNumberInputStyle}
-                            />
-                          </label>
-                        </div>
-                      )}
+                      <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+                        <span title="Thermal loss characteristic per fastener (ISO 6946 symbol χ)">Heat loss per fastener (W/m²K)</span>
+                        <DraftSafeNumberInput min={0} step={0.001} value={annexChi || ''}
+                          onChange={(e) => setAnnexChi(Number(e.target.value) || 0)} style={fullWidthNumberStyle} />
+                      </label>
+                    </div>
+                  </div>
+                  {opaqueSubtype === 'roof' && (
+                    <div style={{ display: 'grid', gap: 6 }}>
+                      <div className="element-label">Inverted roof</div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+                          <span title="From manufacturer or national tables; ISO 6946 uses symbol f×x">Drainage / system factor (f×x)</span>
+                          <DraftSafeNumberInput min={0} step={0.001} value={annexInvertedRoof ? annexFTimesX : ''}
+                            onChange={(e) => {
+                              const text = e.target.value.trim();
+                              const value = Number(text);
+                              if (text === '') setAnnexFTimesX(undefined);
+                              else if (Number.isFinite(value) && value >= 0) setAnnexFTimesX(value);
+                            }}
+                            style={fullWidthNumberStyle} />
+                        </label>
+                        <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+                          <span title="Replace with project or national data when you have it">Heating-season rainfall (mm per day)</span>
+                          <DraftSafeNumberInput min={0} step={0.1} value={annexPMm}
+                            onChange={(e) => setAnnexPMm(Number(e.target.value) || 0)} style={fullWidthNumberStyle} />
+                        </label>
+                      </div>
                     </div>
                   )}
+                </>
+              )}
+              {supportsExternalDetails && (
+                <div style={{ display: 'grid', gap: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline' }}>
+                    <span className="element-label">Detail profile</span>
+                    {selectedExternalDetailProfile ? (
+                      <span style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                        {selectedExternalDetailProfile.sourceShortName} · {selectedExternalDetailProfile.systemName}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <SearchableDescribedSelect
+                        aria-label="Detail profile"
+                        value={selectedExternalDetailProfile?.id ?? ''}
+                        placeholder="Not linked"
+                        searchPlaceholder="Search detail profiles…"
+                        minWidth="100%"
+                        menuZIndex={pickerMenuZ}
+                        collapsibleSections
+                        sections={externalDetailProfileSections}
+                        onChange={(profileId) => {
+                          const profile = externalDetailCataloguePort?.getProfile(profileId);
+                          setExternalDetailProfile(profile ? externalDetailProfileLink(profile) : null);
+                        }}
+                      />
+                    </div>
+                    {selectedExternalDetailProfile && (
+                      <button type="button" className="btn btn-ghost btn-small" onClick={() => setExternalDetailProfile(null)}>
+                        Remove link
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </details>
-            )}
+              )}
+            </div>,
+            moreSlot,
+          )}
 
 
           {showApplyErrors && (

@@ -12,11 +12,11 @@ import {
   type LocalIfcImportAdapter,
 } from '../../../packages/geometry-document/src';
 
-export type CommunityIfcImporterOptions = Readonly<{
+type CommunityIfcImporterOptions = Readonly<{
   createWorker?: () => Worker;
 }>;
 
-export interface CommunityIfcImporter extends LocalIfcImportAdapter {
+interface CommunityIfcImporter extends LocalIfcImportAdapter {
   dispose(): void;
 }
 

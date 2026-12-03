@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   alignHostedSlopedPanelToHostOrientation,
   buildHostDerivedPatch,
+  defaultPvPlacement,
   deriveFromHostRoof,
   findHostRoofId,
   isPanelFullyOnRoof,
@@ -272,5 +273,16 @@ describe('pvHostDerivation – buildHostDerivedPatch', () => {
       orientation360: 180,
     });
     expect(patch).toEqual({ base_height: 5, pitch: 35, orientation360: 180 });
+  });
+});
+
+describe('defaultPvPlacement', () => {
+  it('with only a flat roof, places a flat panel on it', () => {
+    const flat = makeRoof({ id: 'flat', pitch: 0, coordinates: square(0, 0, 10, 3) });
+    const patch = defaultPvPlacement({ flat }, { x: 50, y: 50, z: 0 }, 0);
+    expect(patch.pitch).toBe(0);
+    expect(patch.coordinates).toHaveLength(4);
+    expect(patch.coordinates.every((p) => p.x >= 0 && p.x <= 10 && p.y >= 0 && p.y <= 10 && p.z === 3)).toBe(true);
+    expect(patch.extra_json).toMatchObject({ _pv_footprint_flip: false, _pv_bottom_is_long: true });
   });
 });

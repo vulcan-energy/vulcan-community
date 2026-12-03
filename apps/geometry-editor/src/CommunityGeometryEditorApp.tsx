@@ -23,7 +23,7 @@ import {
 import type { GeometryDocumentHostTarget } from '../../../packages/geometry-document/src';
 import type { CommunityGeometryEditorRuntime } from './communityGeometryEditorRuntime';
 
-export type CommunityGeometryEditorAppProps = Readonly<{
+type CommunityGeometryEditorAppProps = Readonly<{
   runtime: CommunityGeometryEditorRuntime;
   store: GeometryStoreApi;
 }>;
@@ -170,7 +170,6 @@ export function CommunityGeometryEditorApp({
             selection={selection}
             setSelection={setSelection}
             viewportInsets={COMMUNITY_GEOMETRY_VIEWPORT_INSETS}
-            initialElementsPanelPlacement="right"
             editorContributions={runtime.contributions}
             workspaceResourcePort={workspaceResourcePort}
             fileControls={fileControls}

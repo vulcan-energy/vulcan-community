@@ -12,12 +12,14 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   test: {
+    silent: 'passed-only',
     globals: true,
     environment: 'jsdom',
     setupFiles: ['./vitest.setup.ts'],
     include: [
       `{apps,packages}/*/src/**/${configDefaults.include[0]}`,
     ],
+    maxWorkers: '50%',
     testTimeout: 20_000,
     hookTimeout: 30_000,
   },

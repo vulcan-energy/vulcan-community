@@ -110,7 +110,7 @@ export function bestPlanEdgeMatchForLinearTb(tb: ThermalBridgeLinear, host: Elem
 }
 
 /** Plan length of the TB segment in XY (m). */
-export function tbPlanSegmentLengthM(tb: ThermalBridgeLinear): number {
+export function tbPlanSegmentLengthM(tb: Pick<ThermalBridgeLinear, 'coordinates'>): number {
   const c = tb.coordinates;
   if (!c || c.length < 2) return 0;
   return Math.hypot(c[1]!.x - c[0]!.x, c[1]!.y - c[0]!.y);
@@ -276,4 +276,16 @@ export function shouldSkipOutlineChecksForTwoHostRoofJunction(
   const first = elementsById[primary];
   if (!first || first.type !== 'BuildingElementOpaque') return false;
   return isSlopedPitchedRoofElementForEavesGable(first as BuildingElementOpaque);
+}
+
+/** A row's length: its saved length, else its 3D length. */
+export function linearTbSegmentLengthM(tb: ThermalBridgeLinear): number | undefined {
+  const len = typeof tb.length === 'number' && Number.isFinite(tb.length) && tb.length > 0 ? tb.length : undefined;
+  if (len !== undefined) return len;
+  const c = tb.coordinates;
+  if (!c || c.length < 2) return undefined;
+  const p0 = c[0]!;
+  const p1 = c[1]!;
+  const L = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+  return L > 1e-6 ? L : undefined;
 }

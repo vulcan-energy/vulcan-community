@@ -5,12 +5,13 @@
 // take the exceptions), one pitch control (a category or typed degrees, never both), the use and
 // the section across the ridge. Each change refits the roof in place.
 
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState } from 'react';
 import { roundToTwoDecimals } from '../geometry/constants';
 import type { RoofFit } from '../lib/fitRoof';
 import {
-  DEFAULT_ROOF_PITCH,
+  midTerrace,
   PITCH_CATEGORY_DEGREES,
+  ROOF_SHAPE_LABELS,
   roofEdgeTypes,
   roofPitchDegrees,
   roofRoom,
@@ -24,42 +25,27 @@ import {
   type RoofShape,
   type StoreyOutline,
 } from '../lib/roofPart';
-import { sentenceCaseLabel } from '../lib/fieldPresentation';
+import type { HemieBundleKind } from '../lib/hemieBundles';
+import { Labelled } from './PartFieldLabel';
 import { CompactSegmentedControl } from './WindowDetailControls';
 import { StandardDropdown } from './StandardDropdown';
 import { StandardInput } from './StandardInput';
 import { RoofSection } from './RoofSection';
 
-const SHAPES: Array<{ value: Exclude<RoofShape, 'custom'>; label: string }> = [
-  { value: 'hipped', label: 'Hipped' },
-  { value: 'gable', label: 'Gable ends' },
-  { value: 'half-hip', label: 'Half-hip' },
-  { value: 'mono', label: 'Mono' },
-  { value: 'flat', label: 'Flat' },
-  { value: 'mansard', label: 'Mansard' },
-  { value: 'gambrel', label: 'Gambrel' },
-];
+const SHAPES = (['hipped', 'gable', 'half-hip', 'mono', 'flat', 'mansard', 'gambrel'] as const).map((value) => ({ value, label: ROOF_SHAPE_LABELS[value] }));
 const CATEGORIES: RoofPitchCategory[] = ['Steep', 'Average', 'Moderate'];
-const REQUIRED = <span className="part-editor__required">required</span>;
 const fmt = (n: number) => String(roundToTwoDecimals(n));
 /** Degrees to 0.1°, whole ones without ".0" (45°, 25.5°). */
 const deg = (n: number) => `${Number(n.toFixed(1))}°`;
 
-function Labelled({ label, note, children }: { label: string; note?: ReactNode; children: ReactNode }) {
-  return (
-    <div className="part-editor__field">
-      <div className="element-label part-editor__label"><span>{sentenceCaseLabel(label)}</span>{note ? <span className="part-editor__note">{note}</span> : null}</div>
-      {children}
-    </div>
-  );
-}
-
 /** A number field that commits on Enter or leaving it; blank clears the value. */
-function NumberInput({ value, label, unit, placeholder, onCommit }: {
+function NumberInput({ value, label, unit, placeholder, invalid, onCommit }: {
   value: number | undefined;
   label: string;
   unit: string;
   placeholder?: string;
+  /** A blank value the roof needs: marked as invalid. */
+  invalid?: boolean;
   onCommit: (value: number | undefined) => void;
 }) {
   const [text, setText] = useState<string | null>(null);
@@ -76,6 +62,7 @@ function NumberInput({ value, label, unit, placeholder, onCommit }: {
       unit={unit}
       step="0.01"
       aria-label={label}
+      aria-invalid={invalid || undefined}
       placeholder={placeholder}
       onChange={(e) => setText(e.target.value)}
       onBlur={commit}
@@ -92,10 +79,10 @@ export interface RoofPartView {
   fit: RoofFit | null;
 }
 
-/** What HEM:EPC is told about the pitch, and the angle drawn. */
-function pitchSource(p: RoofParameters, epc: boolean, mansard: boolean): string {
-  if (mansard && epc) return `Sent as the area-weighted mean of both pitches (Custom) · lower slopes drawn at ${fmt(roofPitchDegrees(p))}°.`;
-  if (p.pitchChoice === undefined) return `Average (default) · drawn at ${DEFAULT_ROOF_PITCH}°.`;
+/** What HEM:EPC is told about the pitch, and the angle drawn; none for a blank pitch (its tooltip names the default). */
+function pitchSource(p: RoofParameters, part: HemieBundleKind | undefined, epc: boolean, mansard: boolean): string | null {
+  if (mansard && epc) return 'HEM:EPC uses the area-weighted mean of both pitches.';
+  if (p.pitchChoice === undefined) return null;
   if (typeof p.pitchChoice === 'number') return epc ? `Sent as ${fmt(p.pitchChoice)}° (Custom).` : `Drawn at ${fmt(p.pitchChoice)}°.`;
   const at = PITCH_CATEGORY_DEGREES[p.pitchChoice];
   return epc ? `Sent as ${p.pitchChoice} · drawn at ${at}°.` : `Drawn at ${at}°.`;
@@ -121,7 +108,8 @@ export function RoofPartFields({ view, epc, commit }: {
   const mansard = shape === 'mansard' || shape === 'gambrel';
   const drawnShape = outline ? roofShape(outline, p) : 'custom';
   const mansardDrawn = drawnShape === 'mansard' || drawnShape === 'gambrel';
-  const pitchText = p.flat ? '' : mansardDrawn ? `${fmt(roofPitchDegrees(p))}° / ${fmt(p.upperPitch ?? 0)}°` : `${fmt(roofPitchDegrees(p))}°`;
+  const source = pitchSource(p, outline?.part, epc, mansardDrawn);
+  const pitchText = p.flat ? '' : mansardDrawn ? `${fmt(roofPitchDegrees(p, outline?.part))}° / ${fmt(p.upperPitch ?? 0)}°` : `${fmt(roofPitchDegrees(p, outline?.part))}°`;
   const pickShape = (next: Exclude<RoofShape, 'custom'>) => {
     if (!outline || next === shape) return;
     if (next === 'flat') {
@@ -132,12 +120,15 @@ export function RoofPartFields({ view, epc, commit }: {
     const toMansard = next === 'mansard' || next === 'gambrel';
     commit({ flat: undefined, mansard: toMansard ? true : undefined, ...(toMansard && isRoom ? { use: undefined } : {}), edges: shapeEdges(outline, fit, next === 'mansard' ? 'hipped' : next === 'gambrel' ? 'gable' : next) });
   };
-  const options = [...SHAPES, ...(shape === 'custom' ? [{ value: 'custom' as const, label: 'Custom' }] : [])]
-    .map((o) => ({ value: o.value, label: party && o.value !== 'flat' && o.value !== 'custom' ? `${o.label}, party gable` : o.label }));
+  // A mid-terrace's party walls are both ends: hipped, half-hip and gambrel would draw the same roof as gable ends and mansard.
+  const terrace = !!outline && midTerrace(outline);
+  const partyGables = (outline?.edges.filter((e) => e.fixed === 'party').length ?? 0) > 1 ? 'party gables' : 'party gable';
+  const options = [...SHAPES.filter((o) => !terrace || !['hipped', 'half-hip', 'gambrel'].includes(o.value)), ...(shape === 'custom' ? [{ value: 'custom' as const, label: 'Custom' }] : [])]
+    .map((o) => ({ value: o.value, label: party && o.value !== 'flat' && o.value !== 'custom' ? `${o.label}, ${partyGables}` : o.label }));
 
   return (
     <>
-      <Labelled label="Shape">
+      <Labelled label="Shape" tip="shape" kind="Roof">
         <StandardDropdown
           value={shape}
           onChange={(value) => { if (value !== 'custom') pickShape(value as Exclude<RoofShape, 'custom'>); }}
@@ -148,7 +139,7 @@ export function RoofPartFields({ view, epc, commit }: {
         />
       </Labelled>
       {!p.flat && !isRoom ? (
-        <Labelled label="Pitch">
+        <Labelled label="Pitch" tip={outline?.part === 'bay' ? 'bayPitch' : outline?.part ? 'conservatoryPitch' : 'pitch'} kind="Roof">
           <div className="part-editor__pitch">
             <CompactSegmentedControl
               ariaLabel="Pitch"
@@ -166,26 +157,27 @@ export function RoofPartFields({ view, epc, commit }: {
               />
             </div>
           </div>
-          <div className="field-source-note">{p.pitchChoice === undefined ? 'Blank: ' : ''}{pitchSource(p, epc, mansardDrawn)}</div>
+          {source ? <div className="field-source-note">{source}</div> : null}
         </Labelled>
       ) : null}
       {mansard ? (
         <div className="part-editor__two">
-          <Labelled label="Break height" note={p.breakHeight === undefined ? REQUIRED : undefined}>
-            <NumberInput label="Break height" unit="m" value={p.breakHeight} onCommit={(breakHeight) => commit({ breakHeight })} />
+          <Labelled label="Break height" tip="breakHeight" kind="Roof">
+            <NumberInput label="Break height" unit="m" invalid={p.breakHeight === undefined} value={p.breakHeight} onCommit={(breakHeight) => commit({ breakHeight })} />
           </Labelled>
-          <Labelled label="Upper pitch" note={p.upperPitch === undefined ? REQUIRED : undefined}>
-            <NumberInput label="Upper pitch" unit="°" value={p.upperPitch} onCommit={(upperPitch) => commit({ upperPitch })} />
+          <Labelled label="Upper pitch" tip="upperPitch" kind="Roof">
+            <NumberInput label="Upper pitch" unit="°" invalid={p.upperPitch === undefined} value={p.upperPitch} onCommit={(upperPitch) => commit({ upperPitch })} />
           </Labelled>
         </div>
       ) : null}
       {types.includes('half-hip') && !p.flat ? (
-        <Labelled label="Half-hip height" note={p.halfHipHeight === undefined ? REQUIRED : undefined}>
-          <NumberInput label="Half-hip height" unit="m" value={p.halfHipHeight} onCommit={(halfHipHeight) => commit({ halfHipHeight })} />
+        <Labelled label="Half-hip height" tip="halfHipHeight" kind="Roof">
+          <NumberInput label="Half-hip height" unit="m" invalid={p.halfHipHeight === undefined} value={p.halfHipHeight} onCommit={(halfHipHeight) => commit({ halfHipHeight })} />
         </Labelled>
       ) : null}
-      {!p.flat ? (
-        <Labelled label="Use">
+      {/* A part's roof is over heated space, as the part is: it has no use to choose. */}
+      {!p.flat && !p.part ? (
+        <Labelled label="Use" tip="use" kind="Roof">
           <CompactSegmentedControl
             ariaLabel="Use"
             value={p.use ?? 'loft'}
@@ -229,11 +221,11 @@ function RoomFields({ parameters: p, outline, fit, commit, room }: {
 }) {
   const setIn = p.roomWalls === 'set-in';
   const span = fit ? roofSpan(fit) : null;
-  // `short`: the label shown, so a "required" tag keeps the row on one line; the field keeps its full name.
-  const field = (key: 'roomWidth' | 'kneeWallHeight' | 'maxCeilingHeight' | 'ceilingWidth', label: string, required = false, short = label) => (
+  // `required`: the room needs this value, so a blank one is marked invalid; an optional one is 0 when blank.
+  const field = (key: 'roomWidth' | 'kneeWallHeight' | 'maxCeilingHeight' | 'ceilingWidth', label: string, required = false) => (
     <div data-field={key}>
-      <Labelled label={short} note={required && p[key] === undefined ? REQUIRED : undefined}>
-        <NumberInput label={label} unit="m" placeholder={required ? undefined : '0'} value={p[key]} onCommit={(value) => commit({ [key]: value })} />
+      <Labelled label={label} tip={key} kind="Roof">
+        <NumberInput label={label} unit="m" invalid={required && p[key] === undefined} placeholder={required ? undefined : '0'} value={p[key]} onCommit={(value) => commit({ [key]: value })} />
       </Labelled>
     </div>
   );
@@ -243,10 +235,10 @@ function RoomFields({ parameters: p, outline, fit, commit, room }: {
   return (
     <>
       <div className="part-editor__two">
-        {readout('Full width', two(span?.w), 'outline')}
-        {readout('Length', two(span?.length), 'gable to gable')}
+        <Labelled label="Full width" readout={two(span?.w)} tip="fullWidth" kind="Roof" />
+        <Labelled label="Length" readout={two(span?.length)} tip="length" kind="Roof" />
       </div>
-      <Labelled label="Walls at the foot of the slopes">
+      <Labelled label="Walls at the foot of the slopes" tip="roomWalls" kind="Roof">
         <CompactSegmentedControl
           ariaLabel="Walls at the foot of the slopes"
           value={setIn ? 'set-in' : 'common'}
@@ -256,20 +248,16 @@ function RoomFields({ parameters: p, outline, fit, commit, room }: {
       </Labelled>
       <div className="part-editor__two">
         {setIn ? field('roomWidth', 'Width', true) : null}
-        {field('kneeWallHeight', 'Knee wall height', !setIn, 'Knee height')}
+        {field('kneeWallHeight', 'Knee wall height', !setIn)}
       </div>
       <div className="part-editor__two">
-        {field('maxCeilingHeight', 'Max ceiling height', true, 'Max height')}
+        {field('maxCeilingHeight', 'Max ceiling height', true)}
         {field('ceilingWidth', 'Flat ceiling width')}
       </div>
       <div className="part-editor__two">
-        {room ? readout('Pitch', deg(room.pitch), 'from the room') : null}
-        {readout('Gables', [...gables, ...Array<string>(hips).fill('Hip end')].join(' · ') || '—', gables.length ? undefined : 'hip ends')}
+        {room ? <Labelled label="Pitch" readout={deg(room.pitch)} tip="roomPitch" kind="Roof" /> : null}
+        <Labelled label="Gables" readout={[...gables, ...Array<string>(hips).fill('Hip end')].join(' · ') || '—'} tip="gables" kind="Roof" />
       </div>
     </>
   );
-}
-
-function readout(label: string, value: ReactNode, note?: ReactNode) {
-  return <Labelled label={label} note={note}><div className="part-editor__readout">{value}</div></Labelled>;
 }

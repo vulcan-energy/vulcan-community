@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { shownErrorText } from '../../../lib/jsonTypes';
 import type { StateCreator } from 'zustand';
 import type { GeometryState } from '../../geometryStore';
 import { NO_TARGET_SIZING_REASON_PREFIX, sizeHeating, type DesignHeatLoss, type HeatingSizing } from '../../../lib/heatingSizing';
@@ -11,12 +12,17 @@ type Json = Record<string, unknown>;
 export interface HeatingSizingRequest {
   targetBundleId: string;
   model: Json;
+  /** The host's id for its own preprocess of `model` (a live check that runs the engine): sizing reads that run's core input. */
+  job?: string;
+  /** The text that run takes (`model` plus any inputs the editor does not show): the cache key when given. */
+  input?: string;
 }
 
 /** `model` is the core input the design loss was computed on (after the target's preprocessing). */
 export type HeatingSizingComputation =
   | { status: 'ready'; model: Json; designHeatLoss: DesignHeatLoss }
-  | { status: 'unavailable'; reason: string };
+  /** `sizingTarget`: the pinned HEM version has no sizing; this one (its label) has. */
+  | { status: 'unavailable'; reason: string; sizingTarget?: string };
 
 /** Host service that computes a prepared model's design heat loss. Throw on failure. */
 export interface HeatingSizingProvider {
@@ -28,6 +34,8 @@ export interface HeatingSizingState {
   /** While computing: the last result, kept so its warnings do not flicker (see heatingSizingWarnings). */
   result?: HeatingSizing;
   reason?: string;
+  /** Unavailable because the pinned HEM version has no sizing: the label of one that has. Always shown. */
+  sizingTarget?: string;
   /** Hash of the request the state belongs to. */
   modelKey?: string;
 }
@@ -67,7 +75,8 @@ function hash(text: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
-const hasSpaceHeating = (model: Json): boolean => {
+/** Whether a prepared model has a space heating system to size: the host sizes only such a model. */
+export const hasSpaceHeating = (model: Json): boolean => {
   const systems = model.SpaceHeatSystem;
   return !!systems && typeof systems === 'object' && Object.keys(systems).length > 0;
 };
@@ -77,6 +86,8 @@ export const createHeatingSizingSlice = (
 ): StateCreator<GeometryState, [], [], HeatingSizingSlice> => (set, get, api) => {
   const cache = new Map<string, HeatingSizingState>();
   let active: AbortController | undefined;
+  /** The engine run the computing request reads: a newer run of the same model is asked again. */
+  let activeJob: string | undefined;
   /**
    * The bundle that last gave a result. Only a target known to size explains why it did not: on
    * any other (every released target, a7, one not yet downloaded or run) reasons are hidden.
@@ -102,20 +113,23 @@ export const createHeatingSizingSlice = (
     requestHeatingSizing: (request) => {
       if (!hasSpaceHeating(request.model)) return settle(IDLE);
       if (!provider) return settle(hideUnlessSized(undefined, NO_HEATING_SIZING_PROVIDER));
-      const modelKey = hash(`${request.targetBundleId}\n${JSON.stringify(request.model)}`);
+      const modelKey = hash(`${request.targetBundleId}\n${request.input ?? JSON.stringify(request.model)}`);
       const cached = cache.get(modelKey);
       if (cached) {
         sizedBundleId = request.targetBundleId;
         return settle(cached);
       }
-      if (get().heatingSizing.modelKey === modelKey && get().heatingSizing.status === 'computing') return;
+      if (get().heatingSizing.modelKey === modelKey && get().heatingSizing.status === 'computing' && activeJob === request.job) return;
       settle({ status: 'computing', modelKey, result: get().heatingSizing.result });
       const controller = new AbortController();
       active = controller;
+      activeJob = request.job;
       void provider.compute(request, controller.signal)
         .then((computed): HeatingSizingState => computed.status === 'ready'
           ? { status: 'ready', modelKey, result: sizeHeating(computed.model, computed.designHeatLoss) }
-          : { ...hideUnlessSized(request.targetBundleId, computed.reason), modelKey })
+          : computed.sizingTarget
+            ? { status: 'unavailable', reason: computed.reason, sizingTarget: computed.sizingTarget, modelKey }
+            : { ...hideUnlessSized(request.targetBundleId, computed.reason), modelKey })
         .then(
           (state) => {
             if (controller.signal.aborted) return;
@@ -129,7 +143,8 @@ export const createHeatingSizingSlice = (
           },
           (error: unknown) => {
             if (controller.signal.aborted) return;
-            const reason = error instanceof Error ? error.message : String(error);
+            console.error(error);
+            const reason = shownErrorText(error, 'Vulcan could not size the heating. Try again.');
             settle(request.targetBundleId === sizedBundleId ? { status: 'error', modelKey, reason } : { ...hideUnlessSized(request.targetBundleId, reason), modelKey });
           },
         );

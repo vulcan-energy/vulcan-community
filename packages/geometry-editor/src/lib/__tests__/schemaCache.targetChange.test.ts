@@ -161,7 +161,7 @@ describe('elementTypeAvailability', () => {
     getElementSubschema: (_: GeometrySchemaMode, type: string) => resolveElementSubschemaForProfile(schemaRoot as never, mode, type),
     ...extra,
   }) as unknown as GeometrySchemaPort;
-  const unavailable = (p: GeometrySchemaPort) => ELEMENT_TYPE_ORDER.filter((type) => !elementTypeAvailability(p, type, {}).available);
+  const unavailable = (p: GeometrySchemaPort) => ELEMENT_TYPE_ORDER.filter((type) => !elementTypeAvailability(p, type, []).available);
 
   // Exact lists: a resolver gap fails here instead of hiding a type. Each is a section the schema lacks.
   it.each([
@@ -182,14 +182,12 @@ describe('elementTypeAvailability', () => {
     expect(resolveElementSubschemaForProfile(epc, 'core', 'Appliance')?.required ?? []).toEqual([]);
   });
 
-  it('hides a type the host excludes, with its reason, and offers nothing else before the schema loads', () => {
-    const excluding = port('fhs', null, { targetRules: () => ({
-      modelValidityChecks: true, fhsInputRules: true, buildingRegulationsChecks: false, hiddenFields: {}, hemDatabaseProducts: false,
-      excludedElementTypes: { Lighting: { reason: 'Not used by this target.' } },
-    }) });
-    expect(elementTypeAvailability(excluding, 'Lighting', {})).toEqual({ available: false, reason: 'Not used by this target.' });
-    expect(elementTypeAvailability(excluding, 'BuildingElementOpaque', {})).toEqual({ available: false, pending: true });
-    expect(elementTypeAvailability(excluding, 'System', {})).toEqual({ available: true });
+  it('hides a type the converter excludes, with its reason, and offers nothing else before the schema loads', () => {
+    const unloaded = port('fhs', null);
+    const excluded = [{ on: 'Lighting', reason: 'Not used by this target.', method_note: 'epc-existing-left-out' }];
+    expect(elementTypeAvailability(unloaded, 'Lighting', excluded)).toEqual({ available: false, reason: 'Not used by this target.' });
+    expect(elementTypeAvailability(unloaded, 'BuildingElementOpaque', excluded)).toEqual({ available: false, pending: true });
+    expect(elementTypeAvailability(unloaded, 'System', excluded)).toEqual({ available: true });
   });
 });
 
