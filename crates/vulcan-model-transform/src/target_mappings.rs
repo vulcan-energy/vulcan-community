@@ -276,6 +276,10 @@ type Row = BTreeMap<String, Value>;
 
 /// Non-blocking mapping diagnostic: the builder reports it beside schema omissions.
 pub(crate) const TARGET_INPUT_WARNING: &str = "W_TARGET_INPUT";
+/// A value a Systems or On-Site Generation row states that this HEM version has no place for:
+/// non-blocking, as `W_TARGET_INPUT` is. Its own code lets the editor list the value in the row's
+/// kept-values line, where the assessor can clear it.
+pub(crate) const TARGET_UNUSED_INPUT: &str = "W_TARGET_UNUSED_INPUT";
 /// An element the conversion leaves out by rule, where that is right: info, as a field the target
 /// schema does not take is (`TARGET_FIELD_OMITTED`), not a warning on every correct run (the editor
 /// lists only `W_` codes).
@@ -310,6 +314,7 @@ fn error(errors: &mut Vec<ValidationError>, path: &str, field: &str, message: &s
         keyword: None,
         setting: None,
         alternatives: Vec::new(),
+        fix: None,
     });
 }
 
@@ -599,6 +604,7 @@ fn map_window(
                 keyword: None,
                 setting: None,
                 alternatives: Vec::new(),
+                fix: None,
             });
         }
         make_single_opening(

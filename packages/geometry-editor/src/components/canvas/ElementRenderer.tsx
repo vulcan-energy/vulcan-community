@@ -34,10 +34,11 @@ import {
 import { CANVAS_CONSTANTS } from '../../lib/canvasConstants';
 import { CATEGORY_GHOST_OPACITY_FACTOR } from '../../lib/elementCategoryVisibility';
 import { getDormerBundleInfo } from '../../lib/dormerGeometry';
+import { isPartDrawnWall } from '../../lib/hemieBundles';
 import { glazingBand, isGlassOfSelectedPart } from '../../lib/partCanvas';
 import { deriveRoofCutout, effectiveFloorsOf, elementsOf } from '../../lib/roofCutouts';
 import { isElementOnActiveCanvasFloor } from '../../lib/elementCanvasFloor';
-import { isDevelopmentContextGeneratedShading } from '../../lib/developmentContextShading';
+import { isContextGeneratedElement } from '../../lib/developmentContextShading';
 import { deriveContextShading } from '../../lib/contextShadingGeometry';
 import { deriveContextShadingCached } from '../../lib/contextShadingDerivedCache';
 import { wallExtension } from '../../lib/contextShadingDrawing';
@@ -732,7 +733,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
   const lineParentElement = parentElementName
     ? elementsById[nameToId[parentElementName]]
     : undefined;
-  const isReadOnlyDevelopmentContextShading = isDevelopmentContextGeneratedShading(element);
+  const isReadOnlyDevelopmentContextShading = isContextGeneratedElement(element);
   const [lineVertexDragHintState, setLineVertexDragHint] = useState<{
     elementId: string;
     value: LineVertexDragHint | null;
@@ -1393,14 +1394,15 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
 
   const shape = getElementShape(element as any);
   const orientationPitchAxis = shape === 'sloped-polygon' && isOrientationPitchAxis(element);
-  const isDormerBundleMember = getDormerBundleInfo(element) !== null;
+  // A dormer's members, and a bay's or conservatory's walls, are drawn by their part: no handle moves one alone.
+  const drawnByItsPart = getDormerBundleInfo(element) !== null || isPartDrawnWall(element);
   const canRotateByArrow =
     isSelected &&
     drawMode === 'none' &&
     !isReadOnlyDevelopmentContextShading &&
     !parentElementName &&
     element.type !== 'OnSiteGeneration';
-  const showDirectSelectionHandles = isSelected && !isDormerBundleMember;
+  const showDirectSelectionHandles = isSelected && !drawnByItsPart;
   // Memo: dormer cutouts iterate all elements; reproject only when geometry or view changes.
   const dormerCutoutCanvasPolygons = useMemo(
     () => getDormerCutoutPolygonsForHost(element, elementsById, selection, floors ?? [], resolvedGlobalOrientationOffset).map((polygon) =>
@@ -1789,7 +1791,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
       const selectedThermalBridgeHaloStroke = isSelected && isThermalBridgeLine
         ? canvasElementPalette.selected
         : null;
-      const canRotateLineByArrow = canRotateByArrow && !isDormerBundleMember;
+      const canRotateLineByArrow = canRotateByArrow && !drawnByItsPart;
       const lineDirectionArrow = calculateDirectionArrow(element);
       const lineDirectionArrowRender = (() => {
         if (!lineDirectionArrow) return null;
@@ -2754,7 +2756,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
       const slopeEdgeCoords = canvasCoords.slice(2);
       const canRotateSlopedByArrow =
         canRotateByArrow &&
-        (orientationPitchAxis || !isDormerBundleMember);
+        (orientationPitchAxis || !drawnByItsPart);
       const orientationBasis = orientationPitchAxis
         ? slopedPolygonPlaneBasis(
             coordinates.map((point) => [point.x, point.y] as [number, number]),

@@ -10,7 +10,7 @@ import { changeWithUndo, showNotice } from '../lib/undoToast';
 import { floorZoneUnavailable } from '../lib/converterFloorZone';
 import { kindChangeMessage, presetLeftByKindChange } from '../lib/modelPresets';
 import { presetKindOf } from '../lib/elementPresetFields';
-import { spaceLabelStorey } from '../lib/storeySemantics';
+import { fhsFloorCodeForCanvasFloor, spaceLabelStorey } from '../lib/storeySemantics';
 import { partyBoundaryKeys } from '../lib/thermalMethod';
 import {
   createContext,
@@ -31,6 +31,7 @@ import {
   isTypeShapeCompatible,
   lineIntersection,
   isColinear,
+  notPitchedRoofPatch,
 } from '../lib/shapeUtils';
 import { facingHost, isFanHost, keepFacingWhereHostLost, ownFacingPatch } from '../lib/parentOrientation';
 import { pointInsidePolygon } from '../lib/roofPartSpace';
@@ -243,7 +244,7 @@ import {
   followGroundFabricOnEdit,
   type GroundFabricFollower,
 } from '../lib/groundSuspendedFabricSync';
-import { followHemieBundleHosts, getHemieBundle, partFloorMoveProblem, partOfRoof, partStoreyMovePatch } from '../lib/hemieBundles';
+import { followHemieBundleHosts, getHemieBundle, isPartDrawnWall, wallOpeningKind, partFloorMoveProblem, partOfRoof, partStoreyMovePatch } from '../lib/hemieBundles';
 import {
   SYSTEM_SUBCATEGORY_AUTO_NAME_LABELS,
   classifyPitch,
@@ -277,9 +278,10 @@ import {
 import { keptDerivation } from '../lib/contextShadingDerivedCache';
 import {
   contextShadingSplitRefusal,
+  contextGeneratedSourceStem,
   isContextGeneratedElement,
   syncDevelopmentContextShadingElements,
-  type DevelopmentContextShadingModel,
+  type OpenedDevelopment,
 } from '../lib/developmentContextShading';
 import {
   deriveSlopedPolygonOrientation360,
@@ -1782,7 +1784,8 @@ export interface GeometryState extends
    * lights and vents in place onto storey `toZ` (with its typed height) and shows it. An auto-named
    * copy keeps an auto name; a manual name takes the new storey's code. One undo step.
    */
-  copyStorey: (fromZ: number, toZ: number) => void;
+  /** Copies storey `fromZ` onto `toZ`; returns the names it left out (a part's walls and the windows and doors in them). */
+  copyStorey: (fromZ: number, toZ: number) => string[];
   /** See `GroundFabricFollower`: installed per store by `createGeometryStore`. */
   withCopySources: GroundFabricFollower['withCopySources'];
 
@@ -1814,17 +1817,24 @@ export interface GeometryState extends
    * Development neighbour or a drawing that cannot be split.
    */
   splitContextShadingIntoLines: (id: string) => string[] | null;
-  syncDevelopmentContextShading: (args: {
-    projectId: string;
-    activeStem: string;
-    contextModels: DevelopmentContextShadingModel[];
-  }) => {
+  /**
+   * Gives the model the copies the plots read at open (openedDevelopment) give it now, as a model
+   * named `activeStem` (default: the name it opened with). It reads no plot again.
+   */
+  syncDevelopmentContextShading: (activeStem?: string) => {
     changed: boolean;
     generatedCount: number;
     skippedSameFloorOverlapCount: number;
     skippedUnknownHeightCount: number;
     skippedContextOverlapCount: number;
   };
+  /** Sets the plots a new model in a Development project takes its shading from (openedDevelopment). */
+  setOpenedDevelopment: (opened: OpenedDevelopment | null) => void;
+  /**
+   * Leaves a plot of the Development project out of this model's shading, or adds it back. Leaving
+   * it out removes the objects it gives; the sync adds them back. Callers take the undo step.
+   */
+  setDevelopmentPlotLeftOut: (stem: string, leftOut: boolean) => void;
 
   // Canvas preferences
   snapToParent: boolean;
@@ -3316,6 +3326,8 @@ const createGeometryState = (
       guideOverlaySource: null,
       guideOverlayByFloor: {},
       guideOverlaySourceByFloor: {},
+      developmentLeftOutStems: [],
+      openedDevelopment: null,
       junctionPsiDefaultsPath: undefined,
       junctionPsiDefaultsMap: {},
       junctionPsiDefaultsLoading: false,
@@ -6035,6 +6047,8 @@ const createGeometryState = (
         const draft = { ...prevElement, ...normalizedUpdates } as Element;
         if (facingHost(draft, state.elementsById)) Object.assign(normalizedUpdates, ownFacingPatch(draft, {}));
       }
+      // A roof made flat or a line by any edit (pitch, shape, coordinates) is no longer an unheated pitched roof.
+      Object.assign(normalizedUpdates, notPitchedRoofPatch({ ...prevElement, ...normalizedUpdates } as Element));
       if (
         prevElement.type === 'MechanicalVentilationTerminal' &&
         (
@@ -7680,9 +7694,18 @@ const createGeometryState = (
   copyStorey: (fromZ, toZ) => {
     const state = get();
     const withDoors = storeyCopyTakesDoors(Object.values(state.elementsById), fromZ);
+    // A part is not copied (`isStoreyCopyElement`), nor a window or door drawn in its walls: the
+    // copy would name a wall the new storey does not have.
+    const resolveHost = createParentElementLookup(Object.values(state.elementsById));
+    const leftOut: string[] = [];
     const sourceIds = state.elementIds.filter((id) => {
       const el = state.elementsById[id];
-      return !!el && isStoreyCopyElement(el, withDoors) && getElementCanvasFloorZValue(el, state.floors) === fromZ;
+      if (!el || getElementCanvasFloorZValue(el, state.floors) !== fromZ) return false;
+      if (isPartDrawnWall(el) || (wallOpeningKind(el) && isPartDrawnWall(resolveHost(el)))) {
+        leftOut.push(el.name);
+        return false;
+      }
+      return isStoreyCopyElement(el, withDoors);
     });
     const floorId = get().ensureFloorForZ(toZ);
     const source = state.floors.find((floor) => floor.zIndex === fromZ);
@@ -7698,7 +7721,7 @@ const createGeometryState = (
         elementsById: state.elementsById, elementIds: state.elementIds, floors: state.floors, floorIds: state.floorIds,
         currentFloorId: state.currentFloorId, zones: state.zones, selectedElementIds: state.selectedElementIds, selection: state.selection,
       });
-      return;
+      return [];
     }
     // Auto-named copies take their new storey's name (a floor token, when the naming preferences show one).
     void get().syncAutoGeneratedElementNames();
@@ -7706,6 +7729,11 @@ const createGeometryState = (
     // Last, so its undo step holds the whole copy; it re-derives the zone with the new storey.
     get().addElements(copyFloors as never);
     get().setCurrentFloorZ(toZ);
+    if (leftOut.length) {
+      const [from, to] = [fhsFloorCodeForCanvasFloor(fromZ), fhsFloorCodeForCanvasFloor(toZ)];
+      showNotice(`Copied ${from} to ${to}. Bays and conservatories, and the windows and doors on their walls, are not copied: place them again on ${to}.`);
+    }
+    return leftOut;
   },
 
   // Recompute orientation-dependent elements when global offset changes.
@@ -8106,11 +8134,16 @@ const createGeometryState = (
     return ids;
   },
 
-  syncDevelopmentContextShading: ({ projectId, activeStem, contextModels }) => {
+  syncDevelopmentContextShading: (activeStem) => {
     const state = get();
+    const opened = state.openedDevelopment;
+    if (!opened) {
+      return { changed: false, generatedCount: 0, skippedSameFloorOverlapCount: 0, skippedUnknownHeightCount: 0, skippedContextOverlapCount: 0 };
+    }
+    const { projectId, contextModels, unreadStems } = opened;
     const result = syncDevelopmentContextShadingElements({
       projectId,
-      activeStem,
+      activeStem: activeStem ?? opened.activeStem,
       elementsById: state.elementsById,
       elementIds: state.elementIds,
       zones: state.zones,
@@ -8118,6 +8151,9 @@ const createGeometryState = (
       complianceSettings: state.complianceSettings,
       contextModels,
       globalOrientationOffset: state.globalOrientationOffset,
+      leftOutStems: state.developmentLeftOutStems,
+      unreadStems,
+      typed: coerceElementForStore,
     });
     if (result.changed) {
       set({
@@ -8132,6 +8168,31 @@ const createGeometryState = (
       skippedUnknownHeightCount: result.skippedUnknownHeightCount,
       skippedContextOverlapCount: result.skippedContextOverlapCount,
     };
+  },
+
+  setOpenedDevelopment: (opened) => set({ openedDevelopment: opened } as Partial<GeometryState>),
+
+  setDevelopmentPlotLeftOut: (stem, leftOut) => {
+    const state = get();
+    const listed = state.developmentLeftOutStems.includes(stem);
+    if (listed === leftOut) return;
+    if (!leftOut) {
+      set({ developmentLeftOutStems: state.developmentLeftOutStems.filter((one) => one !== stem) } as Partial<GeometryState>);
+      return;
+    }
+    const removed = new Set(state.elementIds.filter((id) => {
+      const element = state.elementsById[id];
+      return !!element && contextGeneratedSourceStem(element) === stem;
+    }));
+    const elementsById = { ...state.elementsById };
+    for (const id of removed) delete elementsById[id];
+    set({
+      developmentLeftOutStems: [...state.developmentLeftOutStems, stem],
+      elementsById,
+      elementIds: state.elementIds.filter((id) => !removed.has(id)),
+      ...(state.selection && removed.has(state.selection.id) ? { selection: null } : {}),
+      selectedElementIds: state.selectedElementIds.filter((id) => !removed.has(id)),
+    } as Partial<GeometryState>);
   },
 
   // CSV validation cache

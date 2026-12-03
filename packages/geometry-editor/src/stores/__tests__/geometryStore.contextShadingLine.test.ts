@@ -223,12 +223,12 @@ describe('splitting a polygon Context Shading object into lines', () => {
     expect(store.getState().splitContextShadingIntoLines(id)).toBeNull();
     const poly = open(U);
     poly.store.getState().updateElement(poly.id, { extra_json: { development_context_shading: { version: 1, projectId: 'p', activeStem: 'a', sourceStem: 'b' } } } as never);
-    expect(contextShadingSplitRefusal(poly.fence())).toBe('This object comes from a neighbouring model. Change it there.');
+    expect(contextShadingSplitRefusal(poly.fence())).toBe('From b. Change it there.');
     expect(poly.store.getState().splitContextShadingIntoLines(poly.id)).toBeNull();
     const shared = open(U);
     shared.store.getState().updateElement(shared.id, { extra_json: { development_context_shading: { sharedId: 'ctx-1', projectId: 'p' } } } as never);
     expect(contextShadingSplitRefusal(shared.fence()))
-      .toBe('This object is shared with the other models in the development, so it cannot be split into lines.');
+      .toBe('This object is also in other plots of the Development, so it cannot be split into lines.');
     const before = shared.fence();
     expect(shared.store.getState().splitContextShadingIntoLines(shared.id)).toBeNull();
     expect(shared.fence()).toBe(before);

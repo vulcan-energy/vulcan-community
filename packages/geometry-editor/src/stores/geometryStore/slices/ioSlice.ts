@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { DRAWN_COLUMNS } from '../../../lib/keptValues';
 import { errorMessageFromUnknown } from '../../../lib/jsonTypes';
 import { survivingSelection } from './historySlice';
 import type { StateCreator } from 'zustand';
@@ -40,6 +41,7 @@ import {
   DESIGN_FACTS_STATED_METADATA_KEY,
   TYPED_HEIGHT_IS_CEILING_METADATA_KEY,
   FLOOR_ZONE_METADATA_KEY,
+  DEVELOPMENT_LEFT_OUT_METADATA_KEY,
   CEILING_UNDER_ROOF_CSV_VERSION,
   VULCAN_CSV_VERSION_METADATA_KEY,
 } from '../../../geometry/io/parseCsvToGeometry';
@@ -142,7 +144,7 @@ import {
 } from '../../../lib/workspacePaths';
 import { FLOOR_AREA_MATCH_EPSILON_M2, applySpaceLabelsToZonesAndCompliance } from '../../../lib/spaceLabelDerivation';
 import { analyzeZoneSpaceLabels } from '../../../lib/spaceLabelGeometry';
-import { isContextGeneratedElement, normalizeDevelopmentContextShadingExtraJsonForCsv } from '../../../lib/developmentContextShading';
+import { isContextGeneratedElement, projectShadingOnOpen, type ProjectShadingOnOpen } from '../../../lib/developmentContextShading';
 import {
   applyMechanicalVentilationCsvPositionColumns,
   canMechanicalVentilationInheritHostPlacement,
@@ -181,7 +183,7 @@ export { DEFAULT_DEFAULTS_PATH } from '../../../lib/workspacePaths';
 
 import { internalAdjacentConditionedAreaMultiplier } from '../../../lib/elementArea';
 import { lineFaceEnvelope } from '../../../lib/profileLineFace';
-import { assertCsvMigrationResolved, csvMigrationIssues, clearOldCircuitPresetValues, clearOldWallPresetHeatCapacity, clearTemplateCircuitThermalMass, templateFabricFill, markAddedEmitterLines, markWallPresetHeatCapacityChecked, markAssemblyGroundUValuesStated, liftStoreyIndexDuctsToMetres, resolveCsvUValueMeaning, upgradePcdbProductReferences, type UValueInterpretation, type CsvMigrationIssue } from '../../../geometry/io/csvSemanticMigration';
+import { assertCsvMigrationResolved, csvMigrationIssues, clearOldCircuitPresetValues, clearOldWallPresetHeatCapacity, clearTemplateCircuitThermalMass, templateFabricFill, markAddedEmitterLines, flatRoofFlagsOnOpen, markWallPresetHeatCapacityChecked, markAssemblyGroundUValuesStated, liftStoreyIndexDuctsToMetres, resolveCsvUValueMeaning, upgradePcdbProductReferences, type UValueInterpretation, type CsvMigrationIssue } from '../../../geometry/io/csvSemanticMigration';
 import { hasFabricPresetRules, openedFabricPreset, renamedBuiltInFabricPreset, subscribeFabricPresetRules } from '../../../lib/fabricPreset';
 
 /** The open notice line of a built-in fabric preset a release renamed. */
@@ -209,7 +211,8 @@ export interface IoSlice {
    * `upgraded` means a load-time data upgrade left the model dirty against its baseline. */
   loadFromCSV: (
     csvContent: string,
-    loadOptions?: { keepUnchangedDefaults?: boolean },
+    /** `projectShading`: the model's projects as the host read them, for the objects the other plots give it. */
+    loadOptions?: { keepUnchangedDefaults?: boolean; projectShading?: ProjectShadingOnOpen },
   ) => { warnings: string[]; notices: string[]; upgraded: boolean; noticeKinds?: OpenNoticeKind[]; noticeColumns?: string[] };
   /**
    * Undo/Redo, and a version that replaces the open model (a colleague's revision, an older version): make `csvContent` the document without resetting history,
@@ -923,16 +926,17 @@ export const openedNotice = (
   values: readonly string[],
   shading: readonly string[],
   storeyBases: readonly StoreyBaseCorrection[] = [],
-  { applied = false, method = [] }: { applied?: boolean; method?: readonly string[] } = {},
+  { applied = false, method = [], fromOtherPlots = [] }: { applied?: boolean; method?: readonly string[]; fromOtherPlots?: readonly string[] } = {},
   // Values a saved model ran with from the defaults template that open wrote in: one reason, given once.
   writeIns: { lines: readonly string[]; count: number } = { lines: [], count: 0 },
 ): string[] => {
   // A method change that moves results but no saved value: its own sentence, first in the summary, not counted.
   const changed = method.length ? `${method.join(' ')} ` : '';
-  if (!values.length && !shading.length && !storeyBases.length && !writeIns.count) return method.length ? [method.join(' ')] : [];
+  if (!values.length && !shading.length && !fromOtherPlots.length && !storeyBases.length && !writeIns.count) return method.length ? [method.join(' ')] : [];
   const parts = [
     values.length ? (values.length === 1 ? '1 value' : `${values.length} values`) : '',
     shading.length ? (shading.length === 1 ? '1 External shading object from its drawing' : `${shading.length} External shading objects from their drawings`) : '',
+    fromOtherPlots.length ? (fromOtherPlots.length === 1 ? '1 shading object from other plots' : `${fromOtherPlots.length} shading objects from other plots`) : '',
   ].filter(Boolean);
   const corrected = storeyBases.map(({ floorName, from, to }) => `the ${floorName} floor's base from ${from} m to ${to} m`);
   const sentence = (list: string[]) => list.length <= 1 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
@@ -942,8 +946,8 @@ export const openedNotice = (
     // A storey a tallest wall below had lifted (correctTallestWallStoreyBases).
     corrected.length ? `corrected ${sentence(corrected)}, which the tallest wall below had raised` : '',
   ].filter(Boolean).join(', and ');
-  const one = values.length + shading.length + storeyBases.length + writeIns.count === 1;
-  const details = [...values, ...writeIns.lines, ...shading, ...storeyBases.map(({ floorName, from, to }) => openNoticeLine({ what: `${floorName} base`, before: `${from} m`, after: `${to} m`, why: 'the tallest wall below had raised it' }))];
+  const one = values.length + shading.length + fromOtherPlots.length + storeyBases.length + writeIns.count === 1;
+  const details = [...values, ...writeIns.lines, ...shading, ...fromOtherPlots, ...storeyBases.map(({ floorName, from, to }) => openNoticeLine({ what: `${floorName} base`, before: `${from} m`, after: `${to} m`, why: 'the tallest wall below had raised it' }))];
   const lead = applied ? `Vulcan ${summary} in this version of the model.` : `Opening the model ${summary}. Save to keep ${one ? 'it' : 'them'}.`;
   // One item per line (the notice views keep line breaks).
   return [`${changed}${lead}\n${details.join('\n')}`];
@@ -988,16 +992,14 @@ const TELEMETRY_COLUMN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
  * `values`: cells the load saves differently; `data_loss`: values or rows a Save deletes; the rest name one open fix each.
  */
 export type OpenNoticeKind = 'values' | 'data_loss' | 'parse_warning' | 'duplicate_name' | 'roof_location' | 'loft_location'
-  | 'bay_floor' | 'part_window' | 'bay_floor_copy' | 'added_emitter' | 'template_value' | 'preset_rename' | 'roof_glazing'
+  | 'bay_floor' | 'part_window' | 'bay_floor_copy' | 'added_emitter' | 'flat_roof_flag' | 'template_value' | 'preset_rename' | 'roof_glazing'
   | 'layer_fill' | 'derived_fabric' | 'ground_floor' | 'storey_base_value' | 'typed_ceiling' | 'shading' | 'storey_base'
-  | 'method' | 'write_in';
+  | 'method' | 'write_in' | 'project_shading';
 
 /** The kinds with at least one line, in a fixed order. */
 const openNoticeKinds = (counts: Readonly<Record<OpenNoticeKind, number>>): OpenNoticeKind[] =>
   (Object.keys(counts) as OpenNoticeKind[]).filter((kind) => counts[kind] > 0);
 
-/** Columns the drawing gives, as the save writes them. */
-const DRAWN_COLUMNS = new Set(['area', 'pitch', 'width', 'height', 'orientation360', 'base_height', 'perimeter']);
 
 /** Why open changed a Zone row's value, by column. */
 const ZONE_REASONS: Readonly<Record<string, string>> = {
@@ -1560,6 +1562,10 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       if (typeof floor.floorZone === 'number' && Number.isFinite(floor.floorZone)) {
         lines.push(`${FLOOR_ZONE_METADATA_KEY},${floor.zIndex},${floor.floorZone},,,,,,,,,,,,,`);
       }
+    }
+    // Each plot of the Development project the model leaves out of its shading.
+    for (const stem of state.developmentLeftOutStems) {
+      lines.push(`${DEVELOPMENT_LEFT_OUT_METADATA_KEY},${escapeCSV(stem)},,,,,,,,,,,,,`);
     }
     if (state.junctionPsiDefaultsPath && state.junctionPsiDefaultsPath.trim() !== '') {
       lines.push(`JunctionPsiDefaultsPath,${escapeCSV(state.junctionPsiDefaultsPath.trim())},,,,,,,,,,,,,`);
@@ -2229,7 +2235,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       lines.push(`Context Shading${','.repeat(contextColumnCount - 1)}`);
       lines.push(ensureColumnCount(contextHeader, contextColumnCount));
       contextShadingElements.forEach(element => {
-        const extraJson = normalizeDevelopmentContextShadingExtraJsonForCsv(element);
+        const extraJson = element.extra_json as Record<string, unknown> | undefined;
         const contextRow = [
           escapeCSV(element.name),
           escapeCSV(element.type),
@@ -2372,7 +2378,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
    */
   function applyCsvDocument(
     csvContent: string,
-    loadOptions: { keepUnchangedDefaults?: boolean } | undefined,
+    loadOptions: { keepUnchangedDefaults?: boolean; projectShading?: ProjectShadingOnOpen } | undefined,
     replace?: { currentFloorId: string | null; floors: Floor[]; history?: boolean },
   ): { warnings: string[]; notices: string[]; upgraded: boolean; noticeKinds?: OpenNoticeKind[]; noticeColumns?: string[] } {
     let parsed: ReturnType<typeof parseCsvToGeometry>;
@@ -2731,6 +2737,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         applyFloorHeightOverrides(state.floors, metadata.floorHeightOverrides),
         metadata.floorBaseHeightOverrides,
       ), metadata.floorZones),
+      developmentLeftOutStems: metadata.developmentLeftOutStems,
     }));
 
     if (options.schemaPort.availability === 'available') {
@@ -3166,6 +3173,9 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     // A radiator or fan coil still on the line it was added with, or underfloor heating still on an old radiator strip, is not drawn.
     const addedEmitters = markAddedEmitterLines(get().elementIds.map(id => get().elementsById[id]));
     if (addedEmitters.lines.length > 0) set({ elementsById: { ...get().elementsById, ...addedEmitters.changed } });
+    // A flat surface or a line saved as an unheated pitched roof takes No: no control can clear it.
+    const flatRoofFlags = flatRoofFlagsOnOpen(get().elementIds.map(id => get().elementsById[id]));
+    if (flatRoofFlags.lines.length > 0) set({ elementsById: { ...get().elementsById, ...flatRoofFlags.changed } });
     // Values an old preset or the pinned defaults template gave the saved model (templateValuesOnOpen).
     const templateValues = templateValuesOnOpen(metadata.designFactsStated);
     applyTemplateValues(templateValues);
@@ -3214,7 +3224,26 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       ? ceilingUnderRoofOnOpen(get().elementIds.map((id) => get().elementsById[id]))
       : [];
     const typedCeilings = typedCeilingsOnOpen(metadata.typedHeightIsCeiling);
-    const upgraded = elementsUpgraded || loftSettings !== undefined || typedCeilings.length > 0 || Boolean(roofLocations?.lines.length) || bayFloors.length > 0 || partWindows.length > 0 || bayFloorCopies.length > 0 || addedEmitters.lines.length > 0 || templateValues.upgraded || presetRename.length > 0 || roofGlazing.length > 0 || layerFill.lines.length > 0 || derivedFabricChanged || groundFloors.lines.length > 0
+    // The objects the other plots of its project give the model, as the host read them for this open.
+    const projectShading = loadOptions?.projectShading ? projectShadingOnOpen({
+      elementsById: get().elementsById,
+      elementIds: get().elementIds,
+      zones: get().zones,
+      floors: get().floors,
+      complianceSettings: get().complianceSettings,
+      globalOrientationOffset: get().globalOrientationOffset,
+      leftOutStems: get().developmentLeftOutStems,
+      ...(options.schemaPort.availability === 'available'
+        ? { typed: (element: Element) => coerceElementToStrictestNumericTyping(element, options.schemaPort) }
+        : {}),
+    }, loadOptions.projectShading) : { lines: [] as string[], notes: [] as string[] };
+    if ('elementsById' in projectShading && projectShading.lines.length > 0) {
+      set({ elementsById: projectShading.elementsById, elementIds: projectShading.elementIds });
+    }
+    // The editor's sync takes the plots this open read, never a later read: what they give the
+    // model changes only at an open, where the notice lists it.
+    set({ openedDevelopment: loadOptions?.projectShading?.development ?? null } as Partial<GeometryState>);
+    const upgraded = projectShading.lines.length > 0 || elementsUpgraded || loftSettings !== undefined || typedCeilings.length > 0 || Boolean(roofLocations?.lines.length) || bayFloors.length > 0 || partWindows.length > 0 || bayFloorCopies.length > 0 || addedEmitters.lines.length > 0 || flatRoofFlags.lines.length > 0 || templateValues.upgraded || presetRename.length > 0 || roofGlazing.length > 0 || layerFill.lines.length > 0 || derivedFabricChanged || groundFloors.lines.length > 0
       // Saving writes the version that stops the ceiling-height notice.
       || ceilingUnderRoof.length > 0;
     // Load is a history boundary: the loaded document is the only entry.
@@ -3229,16 +3258,18 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     const shadingChanges = rederivedShadingChanges(loadedElements, upgradedElements);
     return {
       warnings: [...parseWarnings, ...duplicateNameWarnings, ...lost],
-      notices: openedNotice([...updated, ...(roofLocations?.lines ?? []), ...(loftSettings ? [openNoticeLine({ what: 'Loft insulation location', after: 'unknown', why: 'the file states no insulation location, U-value or build-up for the loft' })] : []), ...bayFloors, ...partWindows, ...bayFloorCopies, ...addedEmitters.lines, ...templateValues.lines, ...presetRename, ...roofGlazing, ...layerFill.lines, ...derivedFabric.lines, ...groundFloors.lines, ...storeyBaseValues, ...typedCeilings], shadingChanges, storeyBases.corrections, { method: ceilingUnderRoof }, templateValues.writeIns),
+      notices: openedNotice([...updated, ...(roofLocations?.lines ?? []), ...(loftSettings ? [openNoticeLine({ what: 'Loft insulation location', after: 'unknown', why: 'the file states no insulation location, U-value or build-up for the loft' })] : []), ...bayFloors, ...partWindows, ...bayFloorCopies, ...addedEmitters.lines, ...flatRoofFlags.lines, ...templateValues.lines, ...presetRename, ...roofGlazing, ...layerFill.lines, ...derivedFabric.lines, ...groundFloors.lines, ...storeyBaseValues, ...typedCeilings], shadingChanges, storeyBases.corrections, { method: ceilingUnderRoof, fromOtherPlots: projectShading.lines }, templateValues.writeIns)
+        .concat(projectShading.notes),
       upgraded,
       noticeKinds: openNoticeKinds({
         values: updated.length, data_loss: lost.length, parse_warning: parseWarnings.length, duplicate_name: duplicateNameWarnings.length,
         roof_location: roofLocations?.lines.length ?? 0, loft_location: loftSettings ? 1 : 0, bay_floor: bayFloors.length,
-        part_window: partWindows.length, bay_floor_copy: bayFloorCopies.length, added_emitter: addedEmitters.lines.length,
+        part_window: partWindows.length, bay_floor_copy: bayFloorCopies.length, added_emitter: addedEmitters.lines.length, flat_roof_flag: flatRoofFlags.lines.length,
         template_value: templateValues.lines.length, preset_rename: presetRename.length, roof_glazing: roofGlazing.length,
         layer_fill: layerFill.lines.length, derived_fabric: derivedFabric.lines.length, ground_floor: groundFloors.lines.length,
         storey_base_value: storeyBaseValues.length, typed_ceiling: typedCeilings.length, shading: shadingChanges.length,
         storey_base: storeyBases.corrections.length, method: ceilingUnderRoof.length, write_in: templateValues.writeIns.count,
+        project_shading: projectShading.lines.length + projectShading.notes.length,
       }),
       noticeColumns: columns,
     };

@@ -111,6 +111,7 @@ pub fn finalize_model_explained(
                         keyword,
                         setting: None,
                         alternatives: Vec::new(),
+                        fix: None,
                         schema_path: Some(schema_path),
                     }
                 })

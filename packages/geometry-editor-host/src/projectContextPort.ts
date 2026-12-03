@@ -12,6 +12,10 @@ export type GeometryProjectContextProject = Readonly<{
 
 export type GeometryProjectContextSnapshot =
   | Readonly<{ status: 'unavailable' }>
+  /** A workspace whose projects have not loaded yet. */
+  | Readonly<{ status: 'loading' }>
+  /** A workspace whose projects Vulcan could not read: `reason` says why. */
+  | Readonly<{ status: 'error'; reason: string }>
   | Readonly<{
       status: 'ready';
       projects: readonly GeometryProjectContextProject[];

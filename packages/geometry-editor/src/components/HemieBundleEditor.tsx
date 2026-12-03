@@ -15,6 +15,9 @@ import { useTargetRules } from '../hooks/useTargetRules';
 import { openFabricTab } from '../lib/fieldSource';
 import { changeWithUndo } from '../lib/undoToast';
 import { hemieConstructionSetting } from '../lib/hemieFabric';
+import { targetValidationIssues, type IssueAction } from '../lib/buildErrorDisplay';
+import { usesEpcGlobalValues } from '../lib/globalSettingsValidation';
+import { changedSinceCheck, type IssueFix } from '../types/buildErrors';
 import {
   bayCoveredAbove,
   bayParametersProblem,
@@ -32,6 +35,8 @@ import {
   hemieBundleParameters,
   hemieBundleParts,
   parseRoofRole,
+  partFixDeletes,
+  partIssueElements,
   partRoofMembers,
   planBundleRename,
   withConservatoryGlazingOpeningType,
@@ -152,16 +157,18 @@ export function HemieBundleEditor({
   const level = Math.floor(anchor.coordinates[0]?.z ?? 0);
   const [nameDraft, setNameDraft] = useState<string | null>(null);
   /** Why the last rename, or the last roof change, did not go through. */
-  const [problems, setProblems] = useState<{ rename?: string | null; roof?: string | null }>({});
+  // Why the last rename, roof fit or Place again was not drawn.
+  const [problems, setProblems] = useState<{ rename?: string | null; roof?: string | null; draw?: string | null }>({});
   const renameProblem = problems.rename ?? null;
   const roofProblem = problems.roof ?? null;
+  const drawProblem = problems.draw ?? null;
   const setRenameProblem = (rename: string | null) => setProblems((p) => ({ ...p, rename }));
   // Fitted with the values on screen, so the section, ridge and notice follow each edit.
   const roof = isRoof ? roofView(anchor, all, edits as Partial<RoofParameters>) : null;
   // Planes saved as drawn are kept until refitted, as an outline that changed is.
   const roofDrawn = isRoof && !!roof?.parameters.drawn;
   const roofChanged = isRoof && (roofDrawn || roofOutlineChanged(anchor, all));
-  const notice = roofProblem ?? problem ?? hostProblem ?? hemieBundleMissing(anchor, all, epc) ?? (ownRoofDrawn ? 'Roof as drawn' : null);
+  const notice = roofProblem ?? drawProblem ?? problem ?? hostProblem ?? hemieBundleMissing(anchor, all, epc) ?? (ownRoofDrawn ? 'Roof as drawn' : null);
   const roofNotice = roof
     ? roof.problem ?? roofProblem ?? (roof.outline ? roofBlankNotice(name, roof.outline, roof.parameters) : null) ?? (roofDrawn ? 'Roof as drawn' : roofChanged ? 'Outline changed: refit the roof' : null)
     : null;
@@ -322,6 +329,10 @@ export function HemieBundleEditor({
         {renameProblem ?? (roof ? roofNotice : notice)
           ? <div className="field-source-note part-editor__notice" role="alert">{renameProblem ?? (roof ? roofNotice : notice)}</div>
           : null}
+        {isRoof ? null : (
+          <PartIssues anchor={anchor} members={[...members, ...ownRoof]} host={host} epc={epc} detach={detach}
+            onProblem={(drawProblem) => setProblems((p) => ({ ...p, draw: drawProblem }))} onRedrawn={onRedrawn} />
+        )}
         {roofNotes.map((text) => <div key={text} className="field-source-note">{text}</div>)}
         <div className="part-editor__divider" />
         <Labelled label="Parts" tip="parts" kind={isRoof ? 'Roof' : isBay ? 'Bay' : 'Conservatory'}>
@@ -389,6 +400,64 @@ export function HemieBundleEditor({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * The live check's errors on a bay's or conservatory's members (its roof's too) and on the windows and
+ * doors drawn in its walls, each with the converter's one fix (`IssueFix`) as one undo step. A field's error stays
+ * on its member's own editor.
+ */
+function PartIssues({ anchor, members, host, epc, detach, onProblem, onRedrawn }: {
+  anchor: Element;
+  members: Element[];
+  host: BuildingElementOpaque | null;
+  epc: boolean;
+  detach: () => void;
+  onProblem: (problem: string | null) => void;
+  onRedrawn: (ids: string[]) => void;
+}) {
+  const store = useGeometryStoreApi();
+  const elementsById = useGeometryStore((s) => s.elementsById);
+  const targetValidation = useGeometryStore((s) => s.targetValidation);
+  const zones = useGeometryStore((s) => s.zones);
+  const epcForm = usesEpcGlobalValues(useTargetRules().requiredMetadataRows);
+  const all = Object.values(elementsById);
+  const tag = getHemieBundle(anchor)!;
+  const name = tag.bundle_name ?? anchor.name;
+
+  /** Draws the part again from its saved values on its host wall. */
+  const placeAgain = (wall: BuildingElementOpaque) => {
+    changeWithUndo(store, `Placed '${name}' again on '${wall.name}'.`, () => {
+      const drawn = drawHemieBundle(store.getState(), tag.kind, wall, hemieBundleParameters(anchor, all)!, anchor, epc);
+      onProblem('problem' in drawn ? drawn.problem : null);
+    });
+    onRedrawn(getHemieBundleMembers(Object.values(store.getState().elementsById), tag.bundle_id).map((member) => member.id));
+  };
+  const fixAction = (fix: IssueFix | undefined, element: Element): IssueAction | undefined => {
+    if (fix === 'place_again') return host ? { label: 'Place again', run: () => placeAgain(host) } : undefined;
+    if (fix === 'detach') return { label: 'Detach', run: detach };
+    const going = fix === 'delete' ? partFixDeletes(element, all) : [];
+    if (!going.length) return undefined;
+    const label = going.length > 1 ? 'Delete windows' : going[0]!.type === 'BuildingElementTransparent' ? 'Delete window' : 'Delete door';
+    return {
+      label,
+      run: () => changeWithUndo(store, `Deleted ${going.map((e) => `'${e.name}'`).join(', ')}.`, () => store.getState().removeElements(going.map((e) => e.id))),
+    };
+  };
+
+  const checked = targetValidationIssues(targetValidation, { zones, elements: all }, { epcForm }).elements;
+  const issues = partIssueElements(members, all).flatMap((element) => (changedSinceCheck(targetValidation, elementsById, element.id) ? [] : (checked.get(element.id) ?? [])
+    .flatMap((issue) => (issue.warning || issue.fieldKey ? [] : [{ key: `${element.id}:${issue.message}`, message: issue.message, action: fixAction(issue.fix, element) }]))));
+  return (
+    <>
+      {issues.map((issue) => (
+        <div key={issue.key} className="part-editor__issue">
+          <div className="field-source-note part-editor__notice" role="alert">{issue.message}</div>
+          {issue.action ? <button type="button" className="btn btn-small btn-secondary" onClick={issue.action.run}>{issue.action.label}</button> : null}
+        </div>
+      ))}
+    </>
   );
 }
 

@@ -801,12 +801,14 @@ function isOpeningParentCandidate(
   childCoords: Array<{x:number,y:number,z:number}>,
   elementsById: Record<string, Element>,
   hostTypes: ReadonlySet<string>,
+  accepts?: (parent: Element) => boolean,
 ): boolean {
   const parent = elementsById[segment.elementId];
   return !!parent &&
     hostTypes.has(parent.type as string) &&
     parent.coordinates?.length === 2 &&
-    isSameOpeningStorey(childCoords, parent);
+    isSameOpeningStorey(childCoords, parent) &&
+    (!accepts || accepts(parent));
 }
 
 export const resolveOpeningSegmentParentFromCache = (
@@ -816,6 +818,8 @@ export const resolveOpeningSegmentParentFromCache = (
   excludeElementId: string,
   tolerance: number,
   hostTypes: ReadonlySet<string> = WINDOW_HOST_TYPES,
+  /** A wall the caller refuses (a part wall that takes no more openings, `partOpeningRefusal`) is passed over. */
+  accepts?: (parent: Element) => boolean,
 ): { parentId: string; parentName: string; coordinates: Array<{x:number,y:number,z:number}> } | null => {
   if (childCoords.length !== 2) return null;
   const [A, B] = childCoords;
@@ -824,7 +828,7 @@ export const resolveOpeningSegmentParentFromCache = (
     y: (A.y + B.y) / 2,
   };
   const projectionOptions = {
-    isCandidate: (segment: SnapWallSegmentTarget) => isOpeningParentCandidate(segment, childCoords, elementsById, hostTypes),
+    isCandidate: (segment: SnapWallSegmentTarget) => isOpeningParentCandidate(segment, childCoords, elementsById, hostTypes, accepts),
   };
 
   const midpointHit = findNearestWallProjectionFromCache(midpoint, snapCache, excludeElementId, tolerance, projectionOptions);

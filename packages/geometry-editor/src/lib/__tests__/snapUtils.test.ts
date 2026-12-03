@@ -422,6 +422,17 @@ describe('resolveDrawSnapPoint', () => {
 });
 
 describe('resolveOpeningSegmentParentFromCache', () => {
+  it('passes over a wall the caller does not accept (a part wall that refuses the opening)', () => {
+    const line = (id: string, y: number) => ({ id, type: 'BuildingElementOpaque', name: id, coordinates: [{ x: 0, y, z: 0 }, { x: 10, y, z: 0 }] });
+    const elementsById = { near: line('near', 0), far: line('far', 0.04) } as unknown as Record<string, Element>;
+    const opening = [{ x: 2, y: 0.01, z: 0 }, { x: 4, y: 0.01, z: 0 }];
+    const resolve = (accepts?: (parent: Element) => boolean) => resolveOpeningSegmentParentFromCache(
+      opening, buildGeometrySnapCache(elementsById), elementsById, '__draw__', 0.05, undefined, accepts);
+    expect(resolve()?.parentName).toBe('near');
+    expect(resolve((parent) => parent.id !== 'near')?.parentName).toBe('far');
+    expect(resolve(() => false)).toBeNull();
+  });
+
   it('projects a drawn opening onto an opaque wall and returns its parent name', () => {
     const elementsById = {
       wall: {

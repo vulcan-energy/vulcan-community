@@ -286,7 +286,7 @@ export interface DestinationHooks {
  * A To add row's action: draw the walls for fabric, else add the element. A failure shows as an alert and leaves
  * nothing behind (the store removes its placeholder). Null when the row has nothing to do here.
  */
-export function toAddAction(missing: MissingElement, hooks: DestinationHooks): (() => void) | null {
+export function toAddAction(missing: MissingElement, hooks: Pick<DestinationHooks, 'addMissingElement' | 'near' | 'drawWalls' | 'before'>): (() => void) | null {
   const { drawWalls, before } = hooks;
   if (toAddDraws(missing)) return drawWalls ? () => { before?.(); drawWalls(); } : null;
   return () => {
@@ -350,6 +350,21 @@ export function preflightDestination(
   if (field) return { group: 'dwelling', field };
   if (target.zoneId) return { group: 'zone', action: 'select', zoneId: target.zoneId };
   return { group: 'model' };
+}
+
+/**
+ * Whether the run blockers only say what the model still lacks: each goes to a To add row or to drawing the walls, or
+ * no zone is drawn yet (every row of an empty plan follows from it). An unfinished draft, not a failed check.
+ */
+export function blockersOnlyAskToAdd(
+  rows: readonly Parameters<typeof preflightDestination>[0][],
+  toAddPaths: readonly string[],
+): boolean {
+  return rows.length > 0 && rows.every((row) => {
+    if (row.target.noZoneDrawn) return true;
+    const destination = preflightDestination(row, toAddPaths);
+    return destination.group === 'toAdd' || (destination.group === 'zone' && destination.action === 'draw');
+  });
 }
 
 /** Global Settings fields the generic labels do not name: HEM:EPC's age band, nation and constructions. */

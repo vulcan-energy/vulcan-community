@@ -1,0 +1,29 @@
+// SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { HEMIE_DOUBLE_GLAZING_PERIOD, HEMIE_HEAT_LOSS_CORRIDOR, HEMIE_NATION, HEMIE_OPEN_FIREPLACES } from "./hemieFabric";
+
+/** The HEM:EPC form's appliance rows. */
+export const APPLIANCE_ROWS = ["Appliances_has_dryer", "Appliances_has_dishwasher", "Appliances_has_separate_fridge_or_freezer"] as const;
+
+/**
+ * The model rows each Global Settings form asks, by Metadata row (a HEMIE row by its own key; `Postcode` is the
+ * property's). On one target, the other form's rows that hold a value this target does not read are listed under the
+ * target, with Clear (`KeptValuesLine`). A test holds each list to the keys its form
+ * (`GlobalSettingsModal`) renders.
+ */
+export const FHS_FORM_ROWS: readonly string[] = ["Postcode", HEMIE_NATION, "General_build_type", "General_built_form",
+  "General_storeys_in_dwelling", "General_storey_of_dwelling", "General_storeys_in_building", "PartO_active_cooling_required",
+  "NumberOfBedrooms", "NumberOfWetRooms", "NumberOfHabitableRooms", "NumberOfHotTappedRooms", "NumberOfUtilityRooms", "NumberOfBathrooms",
+  "NumberOfSanitaryAccommodations", "GroundFloorArea", "BuildingLength", "BuildingWidth", "HeatingControlType", "ColdWaterSource",
+  "PartGcompliance", "KitchenExtractorHoodExternal", "AirPermeability_test_pressure", "AirPermeability_test_result",
+  "AirPermeability_ventilation_zone_height", "Ventilation_ventilation_zone_base_height", "Ventilation_shield_class",
+  "Ventilation_terrain_class", "Ventilation_altitude", "Ventilation_noise_nuisance"];
+/** The HEM:EPC form's rows: its own groups, and the host's distant shading in the Site group. */
+export const EPC_FORM_ROWS: readonly string[] = ["IsExistingBuilding", "Postcode", HEMIE_NATION, "General_build_type",
+  "General_storeys_in_dwelling", "General_storey_of_dwelling", "General_storeys_in_building", "NumberOfBedrooms", "NumberOfWetRooms",
+  "NumberOfHabitableRooms", "NumberOfHotTappedRooms", "HeatingControlType", "ColdWaterSource", "HasElectricitySmartMeter",
+  "PartGcompliance", "ElectricitySmartMeterGUID", ...APPLIANCE_ROWS, "AirPermeability_test_pressure", HEMIE_OPEN_FIREPLACES,
+  HEMIE_DOUBLE_GLAZING_PERIOD, HEMIE_HEAT_LOSS_CORRIDOR, "AirPermeability_test_result", "AirPermeability_env_area",
+  "Ventilation_terrain_class", "Ventilation_altitude", "Ventilation_cross_vent_possible", "Ventilation_shield_class",
+  "HEMIE_distant_shading", "AirPermeability_ventilation_zone_height", "Ventilation_ventilation_zone_base_height"];

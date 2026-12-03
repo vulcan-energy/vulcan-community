@@ -33,6 +33,7 @@ function setup(overrides: Partial<WallQuickAddDeps> = {}) {
     elementsById: store.getState().elementsById as Record<string, Element>,
     currentFloorZ: 0,
     partyOrShelteredDoors: false,
+    epc: false,
     carrySources: {},
     setCarrySources: vi.fn(),
     setSelection: vi.fn(),

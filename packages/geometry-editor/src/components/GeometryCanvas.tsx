@@ -33,10 +33,6 @@ import type {
   GeometryDocumentHostTarget,
 } from '../../../geometry-document/src';
 import {
-  unavailableGeometryProjectContextPort,
-  type GeometryProjectContextPort,
-} from '../../../geometry-editor-host/src';
-import {
   unavailableGeometryWorkspaceResourcePort,
   type GeometryWorkspaceResourcePort,
 } from '../../../geometry-editor-host/src/workspaceResourcePort';
@@ -62,7 +58,7 @@ import {
 } from '../stores/geometryStore';
 import { useThemeStore } from '../stores/themeStore';
 import { listElementPresetOptions, presetFailureReason } from '../geometry/parameterLibraryCatalog';
-import { errorMessageFromUnknown, shownErrorText } from '../lib/jsonTypes';
+import { shownErrorText } from '../lib/jsonTypes';
 import {
   calculateDerivedBaseHeight,
   withEffectiveStoreyHeights,
@@ -308,6 +304,10 @@ import {
   conservatoryClick,
   conservatoryDrawKey,
   EMPTY_CONSERVATORY_DRAFT,
+  partOpeningRefusal,
+  isPartDrawnWall,
+  acceptsOpening,
+  wallOpeningKind,
   partRoofMembers,
   splitWallAt,
   type BayParameters,
@@ -315,13 +315,14 @@ import {
   type ConservatoryDraft,
   type FootprintPoint,
 } from '../lib/hemieBundles';
+import { partGeometryLocked } from '../lib/partGeometryLock';
 import {
   cascadeHostedDescendantGeometry,
   cascadeHostedDescendantTranslation,
   collectHostedDescendantElementIds,
 } from '../lib/hostedDescendantCascade';
-import { deleteWithUndo, deletionSet } from '../lib/deletionSet';
-import { undoStep } from '../lib/undoToast';
+import { deleteChosenWithUndo, deleteWithUndo, deletionSet, plotsLeftOutChange } from '../lib/deletionSet';
+import { changeWithUndo, undoStep } from '../lib/undoToast';
 import {
   isLivingRoomSpaceLabel,
   isSpaceLabelOpenToLivingRoom,
@@ -331,10 +332,7 @@ import { getSpaceLabelBaseNameForRoomType } from '../lib/spaceLabelNaming';
 import type { BuildingElementOpaque, ContextShading, SpaceLabel, Element, ElementDraft, ElementType, Floor, WaterPipework } from '../geometry/types';
 import { geometryPerf } from '../lib/geometryPerf';
 import {
-  getDevelopmentContextStems,
   normalizeBaseModelStem,
-  parseDevelopmentContextModel,
-  resolveDevelopmentContextProject,
   type DevelopmentContextModel,
 } from '../lib/developmentContext';
 import {
@@ -345,7 +343,10 @@ import {
   classifyDevelopmentContextVerticalRelation,
   getDevelopmentContextSharedContextShadingId,
   getExplicitContextShadingSharedId,
-  isDevelopmentContextGeneratedShading,
+  contextGeneratedProjectId,
+  contextGeneratedSourceStem,
+  isContextGeneratedElement,
+  movableSelection,
   resolveDevelopmentModelVerticalContext,
   type DevelopmentContextVerticalRelation,
 } from '../lib/developmentContextShading';
@@ -653,7 +654,6 @@ export interface GeometryCanvasProps {
   editorContributions?: GeometryCanvasContributions;
   /** The host's start guidance, shown only when `showsEmptyCanvasGuidance` (lib/emptyCanvas.ts) says so. */
   renderEmptyCanvas?: (actions: EmptyCanvasActions) => React.ReactNode;
-  projectContextPort?: GeometryProjectContextPort;
   workspaceResourcePort?: GeometryWorkspaceResourcePort;
   canvasEvidenceContribution?: GeometryCanvasEvidenceContribution;
   modelSchemaProfilePort?: GeometryModelSchemaProfilePort;
@@ -736,7 +736,6 @@ type LineOpeningClearancePreviewState = {
   coordinates: Array<{ x: number; y: number; z: number }>;
 } | null;
 
-type DevelopmentContextLoadError = { stem: string; message: string };
 type DevelopmentContextCanvasDatum = {
   key: string;
   modelStem: string;
@@ -1321,7 +1320,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   fileControls,
   editorContributions = EMPTY_GEOMETRY_EDITOR_CONTRIBUTIONS,
   renderEmptyCanvas,
-  projectContextPort = unavailableGeometryProjectContextPort,
   workspaceResourcePort = unavailableGeometryWorkspaceResourcePort,
   canvasEvidenceContribution = unavailableGeometryCanvasEvidenceContribution,
   modelSchemaProfilePort = unavailableGeometryModelSchemaProfilePort,
@@ -2575,6 +2573,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   const setSpaceLabellerSelectedLabelId = useGeometryStore((s) => s.setSpaceLabellerSelectedLabelId);
   const updateSpaceLabel = useGeometryStore((s) => s.updateSpaceLabel);
   const syncDevelopmentContextShading = useGeometryStore((s) => s.syncDevelopmentContextShading);
+  const developmentLeftOutStems = useGeometryStore((s) => s.developmentLeftOutStems);
   const writeAs = useGeometryStore((s) => s.writeAs);
   const selectAllElementsOnCurrentFloor = useGeometryStore((s) => s.selectAllElementsOnCurrentFloor);
   const setGuideOverlay = useGeometryStore((s) => s.setGuideOverlay);
@@ -2627,149 +2626,32 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     [elementCategoryGhostState, hiddenElementIds],
   );
 
-  const projectContextSnapshot = useSyncExternalStore(
-    projectContextPort.subscribe,
-    projectContextPort.getSnapshot,
-    projectContextPort.getSnapshot,
-  );
-  const workspaceProjects = useMemo(
-    () => projectContextSnapshot.status === 'ready' ? projectContextSnapshot.projects : [],
-    [projectContextSnapshot],
-  );
-  const selectedProjectId = projectContextSnapshot.status === 'ready'
-    ? projectContextSnapshot.selectedProjectId
-    : null;
-  const geometryListFilter = projectContextSnapshot.status === 'ready'
-    ? projectContextSnapshot.geometryListFilter
-    : 'all';
   const currentBaseModelStem = useMemo(
     () => normalizeBaseModelStem(documentFileName),
     [documentFileName],
   );
-  const activeDevelopmentProject = useMemo(
-    () => resolveDevelopmentContextProject({
-      projects: workspaceProjects,
-      selectedProjectId,
-      geometryListFilter,
-      currentStem: currentBaseModelStem,
-      draftProjectContextId: fileControls?.draftProjectContextId ?? null,
-    }),
-    [
-      workspaceProjects,
-      selectedProjectId,
-      geometryListFilter,
-      currentBaseModelStem,
-      fileControls?.draftProjectContextId,
-    ],
+  // The Development project's other plots as the open (or New model) read them: the canvas shows
+  // them and the sync takes them, and reads no plot again (a project change waits for the next open).
+  const openedDevelopment = useGeometryStore((s) => s.openedDevelopment);
+  const developmentContextModels = useMemo(
+    () => (openedDevelopment?.contextModels ?? []) as DevelopmentContextModel[],
+    [openedDevelopment],
   );
-  const developmentContextStems = useMemo(
-    () => activeDevelopmentProject
-      ? getDevelopmentContextStems(activeDevelopmentProject, currentBaseModelStem)
-      : [],
-    [activeDevelopmentProject, currentBaseModelStem],
-  );
-  const developmentContextLoadKey = useMemo(
-    () => [
-      activeDevelopmentProject?.id ?? 'none',
-      currentBaseModelStem,
-      ...developmentContextStems,
-    ].join('\u0000'),
-    [activeDevelopmentProject?.id, currentBaseModelStem, developmentContextStems],
-  );
-  const developmentContextCanLoad = !!activeDevelopmentProject
-    && developmentContextStems.length > 0
-    && projectContextSnapshot.status === 'ready';
-  const developmentContextStateKey = [
-    developmentContextLoadKey,
-    projectContextSnapshot.status,
-  ].join('\0');
-  const initialDevelopmentContextState = useMemo(() => ({
-    models: [] as DevelopmentContextModel[],
-    loadedKey: activeDevelopmentProject && developmentContextStems.length === 0
-      ? developmentContextLoadKey
-      : null,
-  }), [activeDevelopmentProject, developmentContextLoadKey, developmentContextStems.length]);
-  const [developmentContextState, setDevelopmentContextState] = useKeyedState(
-    developmentContextStateKey,
-    initialDevelopmentContextState,
-  );
-  const developmentContextModels = developmentContextState.models;
-  const developmentContextModelsLoadedKey = developmentContextState.loadedKey;
+  const activeDevelopmentProjectId = openedDevelopment?.projectId ?? null;
 
   useEffect(() => {
-    let cancelled = false;
-    if (!developmentContextCanLoad) return;
-
-    Promise.all(
-      developmentContextStems.map(async (stem) => {
-        try {
-          const csv = await projectContextPort.loadModelText(stem);
-          return {
-            model: parseDevelopmentContextModel(stem, csv),
-            error: null,
-          };
-        } catch (error) {
-          return {
-            model: null,
-            error: {
-              stem,
-              message: errorMessageFromUnknown(error),
-            },
-          };
-        }
-      }),
-    ).then((results) => {
-      if (cancelled) return;
-      const models = results
-        .map((result) => result.model)
-        .filter((model): model is DevelopmentContextModel => Boolean(model));
-      const errors = results
-        .map((result) => result.error)
-        .filter((error): error is DevelopmentContextLoadError => Boolean(error));
-      setDevelopmentContextState({ models, loadedKey: developmentContextLoadKey });
-      if (errors.length > 0) {
-        console.warn('[GeometryCanvas] Failed to load development context models', errors);
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
+    if (!openedDevelopment || !currentBaseModelStem) return;
+    // The copies follow the model's own edits (its walls, its centre): the editor's write, not the user's.
+    writeAs('derived', () => syncDevelopmentContextShading(currentBaseModelStem));
   }, [
-    activeDevelopmentProject,
-    developmentContextCanLoad,
-    developmentContextLoadKey,
-    developmentContextStems,
-    projectContextPort,
-    projectContextSnapshot.status,
-    setDevelopmentContextState,
-  ]);
-
-  useEffect(() => {
-    if (
-      !activeDevelopmentProject ||
-      !currentBaseModelStem ||
-      developmentContextModelsLoadedKey !== developmentContextLoadKey
-    ) {
-      return;
-    }
-    // Shading drawn from the project's other models follows them: the editor's write, not the user's.
-    writeAs('derived', () => syncDevelopmentContextShading({
-      projectId: activeDevelopmentProject.id,
-      activeStem: currentBaseModelStem,
-      contextModels: developmentContextModels,
-    }));
-  }, [
-    activeDevelopmentProject,
+    openedDevelopment,
     currentBaseModelStem,
-    developmentContextModels,
-    developmentContextModelsLoadedKey,
-    developmentContextLoadKey,
     elementIds,
     elementsById,
     floors,
     zones,
     complianceSettings,
+    developmentLeftOutStems,
     syncDevelopmentContextShading,
     writeAs,
   ]);
@@ -3438,9 +3320,28 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     setZoneDeleteModal({ isOpen: false, zoneId: null, zoneName: null, childElements: [] });
   }, []);
 
+  /** The plot an object of this model's Development project comes from; null outside the project, where it can be deleted. */
+  const projectPlotOf = useCallback((element: Element | undefined): string | null => (
+    element && activeDevelopmentProjectId && contextGeneratedProjectId(element) === activeDevelopmentProjectId
+      ? contextGeneratedSourceStem(element)
+      : null
+  ), [activeDevelopmentProjectId]);
+
+  /** Leaves plots out of this model's shading, or adds them back: one undo step. */
+  const setPlotsLeftOut = useCallback((stems: readonly string[], leftOut: boolean) => {
+    if (stems.length === 0) return;
+    const { message, change } = plotsLeftOutChange(geometryStore, stems, leftOut);
+    changeWithUndo(geometryStore, message, change);
+  }, [geometryStore]);
+
+  const leftOutPlots = useMemo(() => activeDevelopmentProjectId
+    ? { stems: developmentLeftOutStems, addBack: (stem: string) => setPlotsLeftOut([stem], false) }
+    : undefined, [activeDevelopmentProjectId, developmentLeftOutStems, setPlotsLeftOut]);
+
   /**
    * Deletes the selection at once, with what goes with it (`deletionSet`): Undo (Cmd/Ctrl+Z, or the
-   * toast in the editor's place) brings it all back. A dormer or a part goes whole and is named.
+   * toast in the editor's place) brings it all back. A dormer or a part goes whole and is named. An
+   * object from another plot of the project is not deleted: its plot is left out (Leave out).
    */
   const deleteSelection = useCallback(() => {
     const state = geometryStore.getState();
@@ -3456,14 +3357,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     }
     const selected = state.selectedElementIds.filter((id) => all[id]);
     const id = (selection?.type === 'element' || selection?.type === 'global') && all[selection.id] ? selection.id : undefined;
-    const requested = selected.length > 1 ? selected : id ? [id] : [];
-    if (!requested.length) return;
-    // A part selected whole (its editor's Delete), or a member of one, names the part.
-    const first = id ?? requested[0]!;
-    const { ids, names } = deletionSet(all, [first]);
-    const part = getHemieBundle(all[first]) && names.length === 1 && requested.every((one) => ids.includes(one)) ? names[0] : undefined;
-    deleteWithUndo(geometryStore, requested, { part, after });
-  }, [clearElementSelection, geometryStore, selection, setSelection]);
+    const chosen = selected.length > 1 ? selected : id ? [id] : [];
+    deleteChosenWithUndo(geometryStore, chosen, { first: id, plotOf: projectPlotOf, after });
+  }, [clearElementSelection, geometryStore, projectPlotOf, selection, setSelection]);
 
   // One element, whatever else is selected: Delete on a point the element needs (useKeyboardShortcuts).
   const deleteElementWithUndo = useCallback((id: string) => {
@@ -3587,7 +3483,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   const { quickAddWall, quickAddWallKinds, quickAdd, quickAddPlan, startQuickAdd, cancelQuickAdd, dropQuickAdd } = useWallQuickAdd({
     store: geometryStore,
     active: quickAddActive({ drawMode, viewMode, thermalBridgePreview: thermalBridgePreview.active, spaceLabellerOpen }),
-    selection, selectedElementIds, elementsById: elementsById as Record<string, Element>, currentFloorZ, partyOrShelteredDoors: epcBundles, carrySources, setCarrySources, carryHostKeys, setSelection, onOpeningQuickAdd,
+    selection, selectedElementIds, elementsById: elementsById as Record<string, Element>, currentFloorZ, partyOrShelteredDoors: epcBundles, epc: epcBundles, carrySources, setCarrySources, carryHostKeys, setSelection, onOpeningQuickAdd,
   });
   const dismissThermalBridgePreview = tbPreview.dismiss;
   const inspectPreviewBridge = useCallback((id: string) => {
@@ -4384,6 +4280,27 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     return { ...utilResolveDrawSnapPoint(params), bends: [] as Array<{ x: number; y: number }> };
   }, [elementsById, geometryStore, isDuctOrPipePlanDraw, spaceLabelSnapCache]);
 
+  // On an existing building, the Window and Door tools refuse a part wall the conversion refuses
+  // an opening in (`partOpeningRefusal`): the wall under the line, and why.
+  const drawOpeningTool: 'window' | 'door' | null = drawMode === 'door' ? 'door'
+    : drawMode === 'line' && drawElementType === 'BuildingElementTransparent' ? 'window' : null;
+  const partOpeningRefusalOn = useCallback((hostId: string | undefined) => {
+    if (!drawOpeningTool || !epcBundles || !hostId) return null;
+    const all = geometryStore.getState().elementsById as Record<string, Element>;
+    const host = all[hostId];
+    // Only a part wall refuses: the model's list is read for that wall alone, not on every move.
+    if (!isPartDrawnWall(host)) return null;
+    const problem = partOpeningRefusal(host, drawOpeningTool, Object.values(all), epcBundles);
+    return problem ? { problem, host: host! } : null;
+  }, [drawOpeningTool, epcBundles, geometryStore]);
+  const partOpeningRefusalAt = useCallback((a: { x: number; y: number }, b: { x: number; y: number }) => {
+    if (!drawOpeningTool || !epcBundles) return null;
+    const hit = utilResolveOpeningSegmentParentFromCache([{ ...a, z: currentFloorZ }, { ...b, z: currentFloorZ }], activeGeometrySnapCache,
+      geometryStore.getState().elementsById as Record<string, Element>, '',
+      getProjectDefaults(geometryStore).snapTol, drawOpeningTool === 'door' ? doorHostTypes(epcBundles) : undefined);
+    return partOpeningRefusalOn(hit?.parentId);
+  }, [activeGeometrySnapCache, currentFloorZ, drawOpeningTool, epcBundles, geometryStore, partOpeningRefusalOn]);
+
   // Handle mouse move: update draw preview cursor and polygon split hover
   const handleMouseMove = useCallback((e: any) => {
     // For draw preview: track cursor in world coords
@@ -4445,7 +4362,13 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
         setDrawCursor(chosen as any);
       }
 
-      if (drawMode !== 'dormer') {
+      // Over a part wall the tool refuses, the reason follows the cursor (redrawn only as it moves away).
+      const refused = partOpeningRefusalAt(activePoints[0] ?? chosen, chosen);
+      if (refused) {
+        const at = { x: mousePos.x + 10, y: mousePos.y - 10 };
+        setDrawingTooltip(prev => (prev.visible && prev.text === refused.problem && Math.hypot(prev.position.x - at.x, prev.position.y - at.y) < 24
+          ? prev : { visible: true, text: refused.problem, position: at }));
+      } else if (drawMode !== 'dormer') {
         setDrawingTooltip(prev => prev.visible ? { visible: false, text: '', position: { x: 0, y: 0 } } : prev);
       }
       setHoverPoint(null);
@@ -4490,7 +4413,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     } else {
       setSpaceLabelHoverPointIfChanged(null);
     }
-  }, [drawMode, drawPoints, setHoverPoint, roomWalls, elementsById, geometryStore, selection, scale, panOffset, canvasCenter, spaceLabellerOpen, spaceLabellerSelectedLabelId, spaceLabelsById, setSpaceLabelHoverPointIfChanged, getStageViewportPointer, drawSnapTargetRef, setDrawAngleSnapped, setDrawCursor, setDrawingTooltip, drawingPreviewSignal, beginDrawingPreviewInteraction, endDrawingPreviewInteraction, serviceLineDraftEndZ, serviceLineDraftStartZ, serviceLineDrawBaseZ, resolveDrawSnap]);
+  }, [drawMode, drawPoints, setHoverPoint, roomWalls, elementsById, geometryStore, selection, scale, panOffset, canvasCenter, spaceLabellerOpen, spaceLabellerSelectedLabelId, spaceLabelsById, setSpaceLabelHoverPointIfChanged, getStageViewportPointer, drawSnapTargetRef, setDrawAngleSnapped, setDrawCursor, setDrawingTooltip, drawingPreviewSignal, beginDrawingPreviewInteraction, endDrawingPreviewInteraction, serviceLineDraftEndZ, serviceLineDraftStartZ, serviceLineDrawBaseZ, resolveDrawSnap, partOpeningRefusalAt]);
 
   // Memoize centerOnElement function to avoid recreating on every render
   const centerOnElement = useCallback((el: Element) => {
@@ -4648,7 +4571,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   }, [developmentContextModels, elementsById, zones, floors, complianceSettings]);
 
   const materializedSharedContextShadingIds = useMemo(() => {
-    if (!activeDevelopmentProject) return new Set<string>();
+    if (!activeDevelopmentProjectId) return new Set<string>();
     const ids = new Set<string>();
     for (const element of Object.values(elementsById)) {
       if (element?.type !== 'ContextShading') continue;
@@ -4656,7 +4579,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       if (sharedId) ids.add(sharedId);
     }
     return ids;
-  }, [activeDevelopmentProject, elementsById]);
+  }, [activeDevelopmentProjectId, elementsById]);
 
   const developmentContextCanvasData = useMemo(() => {
     return geometryPerf.measure('GeometryCanvas.developmentContextCanvasData', () => {
@@ -4667,9 +4590,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
           .filter((element) => {
             if (!shouldRenderDevelopmentContextElement(element)) return false;
             if (
-              activeDevelopmentProject &&
+              activeDevelopmentProjectId &&
               element.type === 'ContextShading' &&
-              materializedSharedContextShadingIds.has(getExplicitContextShadingSharedId(activeDevelopmentProject.id, element as ContextShading))
+              materializedSharedContextShadingIds.has(getExplicitContextShadingSharedId(activeDevelopmentProjectId, element as ContextShading))
             ) {
               return false;
             }
@@ -4727,7 +4650,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   }, [
     developmentContextModels,
     developmentContextVerticalRelationByStem,
-    activeDevelopmentProject,
+    activeDevelopmentProjectId,
     materializedSharedContextShadingIds,
     currentFloorZ,
     floors,
@@ -4783,7 +4706,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
 
   const openDevelopmentContextStackLabel = useMemo(() => {
     if (!developmentContextStackMenuId) return null;
-    return developmentContextModelLabels.find((label) => label.id === developmentContextStackMenuId && label.isStack) ?? null;
+    return developmentContextModelLabels.find((label) => label.id === developmentContextStackMenuId) ?? null;
   }, [developmentContextModelLabels, developmentContextStackMenuId]);
 
   if (developmentContextStackMenuId && !openDevelopmentContextStackLabel) {
@@ -5108,7 +5031,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     if (!(selection?.type === 'element' || selection?.type === 'global')) return null;
     const target = elementsById[selection.id];
     if (!target) return null;
-    if (isDevelopmentContextGeneratedShading(target)) return null;
+    if (isContextGeneratedElement(target)) return null;
     if (!isElementOnActiveCanvasFloor(target, currentFloorZ, floors)) return null;
     if (getElementShape(target) !== 'point') return null;
     const coord = target.coordinates?.[0];
@@ -5122,7 +5045,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     if (!(selection?.type === 'element' || selection?.type === 'global')) return null;
     const target = elementsById[selection.id];
     if (!target) return null;
-    if (isDevelopmentContextGeneratedShading(target)) return null;
+    if (isContextGeneratedElement(target)) return null;
+    // A part's wall alone moves only with its part.
+    if (partGeometryLocked([target.id], elementsById as Record<string, Element>)) return null;
     if (!isElementOnActiveCanvasFloor(target, currentFloorZ, floors)) return null;
     const shape = getElementShape(target);
     if (shape === 'point') return null; // point has dedicated drag overlay
@@ -6476,6 +6401,30 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               setDrawPoints([]);
               return;
             }
+            // The window's wall, resolved once for the refusal below and the write.
+            const windowParent = !doorParent && drawElementType === 'BuildingElementTransparent'
+              ? utilResolveOpeningSegmentParentFromCache(lineCoordinates, activeGeometrySnapCache,
+                  elementsById as Record<string, Element>, '', getProjectDefaults(geometryStore).snapTol)
+              : null;
+            // A part wall the conversion refuses this opening in takes none; a conservatory's opens its panel.
+            const refused = partOpeningRefusalOn((doorParent ?? windowParent)?.parentId);
+            if (refused) {
+              const pointerPosition = getStageViewportPointer(stage);
+              if (pointerPosition) {
+                setDrawingTooltip({ visible: true, text: refused.problem, position: { x: pointerPosition.x + 10, y: pointerPosition.y - 10 } });
+              }
+              setDrawPoints([]);
+              const tag = getHemieBundle(refused.host);
+              const anchor = tag?.kind === 'conservatory'
+                ? getHemieBundleMembers(Object.values(elementsById), tag.bundle_id).find((member) => isHemieBundleAnchor(getHemieBundle(member)))
+                : undefined;
+              if (anchor) {
+                setDrawMode('none');
+                setSelection({ type: 'element', id: anchor.id });
+                setSelectedElementIds(getDormerBundleSelectionIds(anchor.id, elementsById as Record<string, Element>));
+              }
+              return;
+            }
             // Earlier legs take the same create path, first so they name in order; a pending host
             // prefill applies to every leg.
             const earlierLegs = drawnLegs.slice(0, -1).map(() => beginDrawnElement(targetZoneId, drawElementType));
@@ -6485,16 +6434,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             const serviceLineLengthPatch = isServiceLineElementType(drawElementType)
               ? { length: getServiceLineLengthFromCoordinates(placedCoordinates), isPlaceholder: false }
               : {};
-            const openingParentPatch = doorParent ??
-              (drawElementType === 'BuildingElementTransparent' && !isServiceLineElementType(drawElementType)
-                ? utilResolveOpeningSegmentParentFromCache(
-                    lineCoordinates,
-                    activeGeometrySnapCache,
-                    elementsById as Record<string, Element>,
-                    elementId,
-                    getProjectDefaults(geometryStore).snapTol,
-                  )
-                : null);
+            const openingParentPatch = doorParent ?? windowParent;
 
             const linePresetProps = drawPresetProps;
             // A window preset's or carry's base_height is a sill: the window takes it above its wall's foot.
@@ -7768,6 +7708,9 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                   const isPolygon = item.shape === 'polygon' || item.shape === 'sloped-polygon';
                   const paint = developmentContextPaint[item.verticalRelation];
                   const isHoveredContextModel = developmentContextHoveredStem === item.modelStem;
+                  // A plot the model leaves out of its shading is dimmed.
+                  const leftOut = developmentLeftOutStems.includes(item.modelStem);
+                  const opacity = isHoveredContextModel ? Math.min(1, paint.opacity + 0.26) : paint.opacity;
                   return (
                     <Line
                       key={item.key}
@@ -7779,7 +7722,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                       dash={paint.dash}
                       lineCap="round"
                       lineJoin="round"
-                      opacity={isHoveredContextModel ? Math.min(1, paint.opacity + 0.26) : paint.opacity}
+                      opacity={leftOut ? opacity * 0.35 : opacity}
                       listening={false}
                     />
                   );
@@ -8183,9 +8126,10 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             })()}
             {/* Render group center handle for multi-select.
                 Hidden when selected-shape drag overlay is active to avoid duplicate centroid handles. */}
-            {selectedElementIds.length > 1 && !selectedShapeDragTarget && !spaceLabellerOpen && (() => {
-              // Calculate group centroid
-              const selectedElements = selectedElementIds.map(id => elementsById[id]).filter(Boolean);
+            {selectedElementIds.length > 1 && !selectedShapeDragTarget && !spaceLabellerOpen
+              && !partGeometryLocked(selectedElementIds, elementsById as Record<string, Element>) && (() => {
+              // Calculate group centroid. A copy from another plot stays where its plot puts it.
+              const selectedElements = movableSelection(selectedElementIds, elementsById);
               if (selectedElements.length === 0) return null;
 
               // Get all coordinates from selected elements
@@ -8502,6 +8446,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                 let snappedCoords = translatedCoords as Array<{ x: number; y: number; z: number }>;
                 const snapTol = getProjectDefaults(geometryStore).snapTol;
                 const dragEl = selectedShapeDragTarget.element;
+                // A window or door moved onto a wall passes over a part wall that refuses it.
+                const acceptsHost = acceptsOpening(wallOpeningKind(dragEl), elementsById as Record<string, Element>, epcBundles);
                 const commitSelectedShapeUpdate: typeof updateElement = (id, updates, skip) => {
                   markNextGeometryCanvasRender('GeometryCanvas.selectedShapeDrag.commit');
                   return updateElement(id, updates, skip);
@@ -8544,6 +8490,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                       elementsById as Record<string, Element>,
                       dragEl.id,
                       snapTol,
+                      undefined,
+                      acceptsHost,
                     );
                     if (parentPatch) {
                       setShapeDragCentroidHostSnapIfChanged('wall');
@@ -8592,6 +8540,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                     elementsById as Record<string, Element>,
                     dragEl.id,
                     snapTol,
+                    undefined,
+                    acceptsHost,
                   );
                   if (parentPatch) {
                     commitSelectedShapeUpdate(
@@ -8629,7 +8579,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                           segment.elementId,
                           snappedCoords,
                           elementsById as Record<string, Element>,
-                        ),
+                        ) && (!acceptsHost || acceptsHost(elementsById[segment.elementId] as Element)),
                       },
                     );
                     if (hit?.parentName) {
@@ -9271,6 +9221,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                 `development-context-model-chip--status-${label.statusState}`,
                 label.isStack ? 'development-context-model-chip--stacked' : '',
                 isStackOpen ? 'development-context-model-chip--open' : '',
+                label.models.every((model) => developmentLeftOutStems.includes(model.stem)) ? 'development-context-model-chip--left-out' : '',
               ].filter(Boolean).join(' ');
               return (
                 <button
@@ -9284,8 +9235,8 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                   }}
                   title={label.title}
                   aria-label={label.title}
-                  aria-haspopup={label.isStack ? 'menu' : undefined}
-                  aria-expanded={label.isStack ? isStackOpen : undefined}
+                  aria-haspopup="menu"
+                  aria-expanded={isStackOpen}
                   onMouseDown={(event) => event.stopPropagation()}
                   onMouseEnter={() => {
                     if (!label.isStack) setDevelopmentContextHoveredStem(label.models[0]?.stem ?? null);
@@ -9295,21 +9246,10 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                   }}
                   onClick={(event) => {
                     event.stopPropagation();
-                    if (label.isStack) {
-                      setDevelopmentContextStackMenuId((current) => current === label.id ? null : label.id);
-                      setDevelopmentContextHoveredStem(null);
-                      return;
-                    }
-                    const stem = label.models[0]?.stem;
-                    if (stem && fileControls) {
-                      void fileControls.documentHost.open({
-                        target: fileControls.resolveDocumentTarget(stem),
-                      }).catch((error) => {
-                        console.error(`[GeometryCanvas] Failed to open "${stem}":`, error);
-                      });
-                    }
+                    // The menu opens the plot, or leaves it out of this model's shading.
+                    setDevelopmentContextStackMenuId((current) => current === label.id ? null : label.id);
+                    setDevelopmentContextHoveredStem(null);
                   }}
-                  disabled={!fileControls}
                 >
                   <span className="development-context-model-chip__name">{label.primaryText}</span>
                   <span className="development-context-model-chip__floor">{label.floorText}</span>
@@ -9332,6 +9272,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                 onMouseLeave={() => setDevelopmentContextHoveredStem(null)}
               >
                 {openDevelopmentContextStackLabel.models.map((model) => (
+                  <div key={`development-context-stack-item:${model.stem}`} className="development-context-stack-popover__item">
                   <button
                     key={`development-context-stack-row:${openDevelopmentContextStackLabel.id}:${model.stem}`}
                     type="button"
@@ -9363,6 +9304,19 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                       {model.validationText}
                     </span>
                   </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="btn-link development-context-stack-popover__action"
+                    onClick={() => {
+                      setPlotsLeftOut([model.stem], !developmentLeftOutStems.includes(model.stem));
+                      setDevelopmentContextStackMenuId(null);
+                      setDevelopmentContextHoveredStem(null);
+                    }}
+                  >
+                    {developmentLeftOutStems.includes(model.stem) ? 'Add back' : 'Leave out'}
+                  </button>
+                  </div>
                 ))}
               </div>
             )}
@@ -9545,6 +9499,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             zoneTargetIssues={targetIssues.zones}
             reportedBuildErrorItems={fileControls?.buildErrorItems}
             overheatingIssues={fileControls?.hostIssues}
+            leftOutPlots={leftOutPlots}
             elementsRect={elementsRect}
             setElementsRect={setElementsRect}
             activePanel={activePanel}
@@ -10588,6 +10543,10 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                       onConfirmZoneDelete={handleConfirmZoneDelete}
                       onCancelZoneDelete={handleCancelZoneDelete}
                       onElementDelete={deleteSelection}
+                      onElementLeaveOut={(() => {
+                        const plot = editorSelection ? projectPlotOf(elementsById[editorSelection.id]) : null;
+                        return plot ? () => setPlotsLeftOut([plot], true) : undefined;
+                      })()}
                       onOpenSpaceLabeller={handleOpenSpaceLabeller}
                       onStartMvhrDuctDraw={handleStartMvhrDuctDraw}
                       onStartMvhrTerminalDraw={handleStartMvhrTerminalDraw}

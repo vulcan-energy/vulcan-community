@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type {
+  GeometryProjectContextPort,
   GeometryProjectContextProject,
   GeometryProjectContextSnapshot,
 } from '../../../geometry-editor-host/src';
+import type { ProjectShadingOnOpen, ProjectShadingProject } from './developmentContextShading';
 import type { Element, Floor, SpaceLabel, Zone } from '../geometry/types';
 import { parseCsvToGeometry, type ParsedCsvMetadata } from '../geometry/io/parseCsvToGeometry';
 import {
@@ -127,5 +129,97 @@ export function parseDevelopmentContextModel(stem: string, csvContent: string): 
     floors: floorsWithBaseOverrides,
     spaceLabels: parsed.spaceLabels,
     metadata: parsed.metadata,
+  };
+}
+
+/**
+ * Reads the other plots of every model in `project` but `currentStem`, as saved. A plot that
+ * cannot be read is listed in `errors` and gives no shading.
+ */
+export async function loadDevelopmentContextModels(
+  port: Pick<GeometryProjectContextPort, 'loadModelText'>,
+  project: DevelopmentContextProject,
+  currentStem: string,
+): Promise<{ models: DevelopmentContextModel[]; errors: { stem: string; error: unknown }[] }> {
+  const results = await Promise.all(getDevelopmentContextStems(project, currentStem).map(async (stem) => {
+    try {
+      return { model: parseDevelopmentContextModel(stem, await port.loadModelText(stem)) };
+    } catch (error) {
+      return { error: { stem, error } };
+    }
+  }));
+  return {
+    models: results.flatMap((result) => result.model ? [result.model] : []),
+    errors: results.flatMap((result) => result.error ? [result.error] : []),
+  };
+}
+
+/**
+ * The Development project `stem` is a plot of: the one that lists it, whatever the assessor has
+ * selected. A plot two Development projects list (an older workspace) has none, and `refusal`
+ * says why. A plot can be in one Development project only (Manage Projects refuses a second).
+ */
+export function developmentProjectOf(
+  projects: readonly DevelopmentContextProject[],
+  stem: string,
+): { project: DevelopmentContextProject | null; refusal?: string } {
+  const plot = normalizeBaseModelStem(stem);
+  const holding = projects.filter((project) => project.kind === 'development'
+    && project.baseModelStems.some((one) => normalizeBaseModelStem(one) === plot));
+  if (holding.length <= 1) return { project: holding[0] ?? null };
+  return {
+    project: null,
+    refusal: `${plot} is a plot in ${holding.length} Development projects: ${holding.map((project) => project.name).join(', ')}. Remove it from one, then open it again.`,
+  };
+}
+
+/** The open's line when Vulcan could not read the workspace's projects. */
+export const PROJECTS_UNREAD_NOTE = 'Vulcan could not read the projects. The shading from other plots stays as saved.';
+
+/** The port's projects once they have loaded: an open waits for them, so it never misses a plot's project. */
+export function settledProjectContext(port: GeometryProjectContextPort): Promise<GeometryProjectContextSnapshot> {
+  const now = port.getSnapshot();
+  if (now.status !== 'loading') return Promise.resolve(now);
+  return new Promise((resolve) => {
+    const unsubscribe = port.subscribe(() => {
+      const next = port.getSnapshot();
+      if (next.status === 'loading') return;
+      unsubscribe();
+      resolve(next);
+    });
+  });
+}
+
+/** The projects as an open and a run check them: each with its plots' stems. */
+export function projectShadingProjects(projects: readonly GeometryProjectContextProject[]): ProjectShadingProject[] {
+  return projects.map(({ id, name, kind, baseModelStems }) => ({ id, name, kind, plotStems: baseModelStems.map(normalizeBaseModelStem) }));
+}
+
+/**
+ * What an open needs to know of the model's projects (projectShadingOnOpen): the Development
+ * project the model is a plot of, with its other plots read now, and the Collections. A new model
+ * (`draftProjectId`) takes the Development project it is drawn in. Undefined when the host has no
+ * projects: the open then leaves the model's shading as saved.
+ */
+export async function readProjectShadingForOpen(
+  port: GeometryProjectContextPort,
+  stem: string,
+  draftProjectId?: string | null,
+): Promise<ProjectShadingOnOpen | undefined> {
+  const snapshot = await settledProjectContext(port);
+  // Without the projects, the copies stay as saved, and the open says so.
+  if (snapshot.status === 'error') return { notes: [PROJECTS_UNREAD_NOTE] };
+  if (snapshot.status !== 'ready') return undefined;
+  const activeStem = normalizeBaseModelStem(stem);
+  const projects = projectShadingProjects(snapshot.projects);
+  const draft = draftProjectId ? snapshot.projects.find((project) => project.id === draftProjectId && project.kind === 'development') : undefined;
+  const { project, refusal } = draft ? { project: draft } : developmentProjectOf(snapshot.projects, activeStem);
+  // A plot in two Development projects keeps its copies as saved until one is chosen.
+  if (refusal) return { notes: [refusal] };
+  if (!project) return { projects, plotStem: activeStem };
+  const { models, errors } = await loadDevelopmentContextModels(port, project, activeStem);
+  return {
+    development: { projectId: project.id, activeStem, contextModels: models, unreadStems: errors.map((error) => error.stem) },
+    projects,
   };
 }

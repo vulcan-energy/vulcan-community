@@ -1,0 +1,11 @@
+/* SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* The values the model keeps that the current target does not use: one line, with Clear. */
+.kept-values-line {
+  margin: 8px 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}

@@ -32,6 +32,8 @@ export interface WallQuickAddDeps {
   elementsById: Record<string, Element>;
   currentFloorZ: number;
   partyOrShelteredDoors: boolean;
+  /** The existing-building EPC: a part wall takes only the openings it can (`partOpeningRefusal`). */
+  epc: boolean;
   /** The last opening drawn of each kind (the canvas's carry). */
   carrySources: Partial<Record<CarryKind, string>>;
   setCarrySources: Dispatch<SetStateAction<Partial<Record<CarryKind, string>>>>;
@@ -47,12 +49,15 @@ export interface WallQuickAddDeps {
  * and becomes the next one's carry.
  */
 export function useWallQuickAdd({
-  store, active, selection, selectedElementIds, elementsById, currentFloorZ, partyOrShelteredDoors,
+  store, active, selection, selectedElementIds, elementsById, currentFloorZ, partyOrShelteredDoors, epc,
   carrySources, setCarrySources, carryHostKeys, setSelection, onOpeningQuickAdd,
 }: WallQuickAddDeps) {
   const quickAddWall = active && selection?.type === 'element' && selectedElementIds.length <= 1
     ? elementsById[selection.id] : undefined;
-  const quickAddWallKinds = useMemo(() => quickAddKinds(quickAddWall, partyOrShelteredDoors), [partyOrShelteredDoors, quickAddWall]);
+  const quickAddWallKinds = useMemo(
+    () => quickAddKinds(quickAddWall, partyOrShelteredDoors, Object.values(elementsById), epc),
+    [elementsById, epc, partyOrShelteredDoors, quickAddWall],
+  );
   const [quickAdd, setQuickAdd] = useKeyedState<{ kind: QuickAddKind; source: OpeningQuickAddSource } | null>(
     `${quickAddWall?.id ?? ''}|${currentFloorZ}`, null);
   const carryId = quickAdd ? carrySources[quickAdd.kind] : undefined;

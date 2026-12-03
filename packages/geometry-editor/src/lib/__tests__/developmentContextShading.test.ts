@@ -6,7 +6,7 @@ import { CONTEXT_SHADING_DEFAULT_CENTRE } from '../contextShadingGeometry';
 import type { ContextShading, Element, Zone } from '../../geometry/types';
 import {
   DEVELOPMENT_CONTEXT_SHADING_META_KEY,
-  isDevelopmentContextGeneratedShading,
+  isContextGeneratedElement,
   resolveDevelopmentModelVerticalContext,
   syncDevelopmentContextShadingElements,
 } from '../developmentContextShading';
@@ -172,7 +172,7 @@ describe('developmentContextShading', () => {
     expect(second.changed).toBe(false);
   });
 
-  it('rebases draft generated project shading when the draft model is renamed', () => {
+  it('keeps a new model\'s copies when it is saved under a name: no value changes', () => {
     const activeGround = ground('active-ground', 'Active Ground', 0, 0, 4, 4);
     const sourceElements = [
       ground('source-ground', 'Source Ground', 8, 0, 12, 4),
@@ -204,8 +204,8 @@ describe('developmentContextShading', () => {
       .filter((element) => element.type === 'ContextShading') as any[];
 
     expect(generated).toHaveLength(1);
-    expect(generated[0].id).toBe(draftGenerated.id);
-    expect(generated[0].extra_json?.[DEVELOPMENT_CONTEXT_SHADING_META_KEY]?.activeStem).toBe('plot-new');
+    expect(generated[0]).toBe(draftGenerated);
+    expect(renamed.changed).toBe(false);
   });
 
   it('skips footprint shading when a sibling model has no explicit or derived height', () => {
@@ -368,10 +368,11 @@ describe('developmentContextShading', () => {
     expect(sharedContext.height).toBe(6.5);
     expect(sharedContext.distance).toBe(16);
     expect(sharedContext.start_angle).not.toBe(0);
-    expect(isDevelopmentContextGeneratedShading(sharedContext)).toBe(false);
+    // A copy is the drawing plot's: read-only here.
+    expect(isContextGeneratedElement(sharedContext)).toBe(true);
     expect(sharedContext.extra_json?.[DEVELOPMENT_CONTEXT_SHADING_META_KEY]?.sourceKind).toBeUndefined();
     expect(sharedContext.extra_json?.[DEVELOPMENT_CONTEXT_SHADING_META_KEY]?.sharedId).toMatch(/^ctx-/);
-    expect(sharedContext.extra_json?.[DEVELOPMENT_CONTEXT_SHADING_META_KEY]?.sourceElementId).toBe('source-tree');
+    expect(sharedContext.extra_json?.[DEVELOPMENT_CONTEXT_SHADING_META_KEY]?.sourceElementId).toBe('Tree belt');
     expect(sharedContext.extra_json?.[DEVELOPMENT_CONTEXT_SHADING_META_KEY]?.sourceStem).toBe('plot-b');
   });
 
@@ -390,7 +391,7 @@ describe('developmentContextShading', () => {
         contextModels: [contextModel('plot-b', [ground('source-ground', 'Source Ground', 40, 0, 44, 4), context])],
       });
       const copied = Object.values(result.elementsById)
-        .some((element) => element.extra_json?.[DEVELOPMENT_CONTEXT_SHADING_META_KEY]?.sourceElementId === 'source-context');
+        .some((element) => element.extra_json?.[DEVELOPMENT_CONTEXT_SHADING_META_KEY]?.sourceElementId === 'Neighbour');
       return { copied, skipped: result.skippedContextOverlapCount };
     };
     const lShape = [[0, 0], [6, 0], [6, 2], [2, 2], [2, 6], [0, 6]];
@@ -404,7 +405,7 @@ describe('developmentContextShading', () => {
     expect(sync(lShape, [[1, 1], [3, 1], [3, 3], [1, 3]])).toEqual({ copied: false, skipped: 1 });
   });
 
-  it('materialises local explicit ContextShading as a shared editable source', () => {
+  it("leaves the model's own Context Shading as drawn: the sync marks nothing on it", () => {
     const activeGround = ground('active-ground', 'Active Ground', 0, 0, 4, 4);
     const activeContext = contextShading('active-tree', 'Tree belt', 20, 0, 22, 4, 6.5);
 
@@ -421,16 +422,26 @@ describe('developmentContextShading', () => {
       contextModels: [],
     });
 
-    const materialized = result.elementsById[activeContext.id] as any;
-    const meta = materialized.extra_json?.[DEVELOPMENT_CONTEXT_SHADING_META_KEY];
+    expect(result.changed).toBe(false);
+    expect(result.elementsById[activeContext.id]).toBe(activeContext);
+  });
 
-    expect(result.changed).toBe(true);
-    expect(result.generatedCount).toBe(0);
-    expect(isDevelopmentContextGeneratedShading(materialized)).toBe(false);
-    expect(meta.sharedId).toMatch(/^ctx-/);
-    expect(meta.projectId).toBe('project');
-    expect(meta.sourceName).toBeUndefined();
-    expect(meta.sourceKind).toBeUndefined();
+  it('leaves out the plots the model names, with every object they give', () => {
+    const activeGround = ground('active-ground', 'Active Ground', 0, 0, 4, 4);
+    const plotB = [ground('source-ground', 'Source Ground', 8, 0, 12, 4), wall('source-wall', 'Source Wall', 8, 0, 12, 0, 2.4),
+      contextShading('source-tree', 'Tree belt', 20, 0, 22, 4, 6.5)];
+    const args = {
+      projectId: 'project',
+      activeStem: 'plot-a',
+      zones: [zone],
+      floors: deriveFloorsFromElements([activeGround]),
+      contextModels: [contextModel('plot-b', plotB)],
+    };
+    const first = syncDevelopmentContextShadingElements({ ...args, elementsById: { [activeGround.id]: activeGround }, elementIds: [activeGround.id] });
+    expect(first.generatedCount).toBe(2);
+    const leftOut = syncDevelopmentContextShadingElements({ ...args, elementsById: first.elementsById, elementIds: first.elementIds, leftOutStems: ['plot-b'] });
+    expect(leftOut.generatedCount).toBe(0);
+    expect(leftOut.elementIds).toEqual([activeGround.id]);
   });
 
   it('deduplicates explicit sibling ContextShading and regenerates edited generated shading', () => {

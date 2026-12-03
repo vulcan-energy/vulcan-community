@@ -29,6 +29,7 @@ const SECTIONS: [&str; 4] = [
     "SpaceCoolSystem",
 ];
 const VENTILATION: &str = "Ventilation Systems";
+
 const MV: &str = "/InfiltrationVentilation/MechanicalVentilation";
 
 /// A value on a row: its column, else its `extra_json` key; blank is absent.
@@ -66,12 +67,14 @@ fn same_or_nested(a: &str, b: &str) -> bool {
     nested(a, b) || nested(b, a)
 }
 
-/// Project `candidate` onto `def`, report the fields that form does not take, and name every
-/// field it still lacks. A field an earlier error already names (the full-input checks) is not
+/// Project `candidate` onto `def`, report the fields that form does not take (but not the
+/// `consumed` keys, which this conversion read from the row: `super::VENT_ROW_KEYS`), and name
+/// every field it still lacks. A field an earlier error already names (the full-input checks) is not
 /// named again in the schema's words.
 fn to_form(
     candidate: &Value,
     def: &str,
+    consumed: &[&str],
     path: &str,
     defs: &mut Defs,
     errors: &mut Vec<ValidationError>,
@@ -94,10 +97,15 @@ fn to_form(
             return None;
         }
     };
-    notices.extend(omitted.into_iter().map(|mut o| {
-        o.path = format!("{path}{}", o.path);
-        o
-    }));
+    notices.extend(
+        omitted
+            .into_iter()
+            .filter(|o| !consumed.iter().any(|key| o.path == format!("/{key}")))
+            .map(|mut o| {
+                o.path = format!("{path}{}", o.path);
+                o
+            }),
+    );
     let validator = jsonschema::validator_for(branch).expect("vendored schema compiles");
     let mut valid = true;
     for e in validator.iter_errors(&projected) {
@@ -275,7 +283,8 @@ pub(super) fn map_systems(
                 && system.get("product_id").is_some_and(|v| !v.is_null())
             {
                 let product = "HeatSourceDirectElectricBoilerProduct";
-                if let Some(projected) = to_form(system, product, &path, &mut defs, errors, notices)
+                if let Some(projected) =
+                    to_form(system, product, &[], &path, &mut defs, errors, notices)
                 {
                     *system = projected;
                 }
@@ -307,7 +316,7 @@ pub(super) fn map_systems(
             if !tanks_ok {
                 continue;
             }
-            if let Some(projected) = to_form(&hemie, def, &path, &mut defs, errors, notices) {
+            if let Some(projected) = to_form(&hemie, def, &[], &path, &mut defs, errors, notices) {
                 *system = projected;
             }
         }
@@ -345,6 +354,7 @@ pub(super) fn map_systems(
         if let Some(projected) = to_form(
             &hemie,
             "PhotovoltaicSystem",
+            &[],
             &path,
             &mut defs,
             errors,
@@ -809,7 +819,16 @@ pub(super) fn mechanical_ventilation(
         if vent_type != "MVHR" {
             candidate["vents"] = json!(ours.map(|v| v.name).collect::<Vec<_>>());
         }
-        if let Some(form) = to_form(&candidate, def, &path, &mut defs, errors, notices) {
+        let form = to_form(
+            &candidate,
+            def,
+            &super::VENT_ROW_KEYS,
+            &path,
+            &mut defs,
+            errors,
+            notices,
+        );
+        if let Some(form) = form {
             out.insert(name.clone(), form);
         }
     }

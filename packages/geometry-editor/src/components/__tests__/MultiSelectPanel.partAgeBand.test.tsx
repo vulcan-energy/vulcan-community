@@ -67,3 +67,27 @@ it('leaves the age band out of a type group\'s fields while the shared one shows
   expect(screen.getByRole('button', { name: 'Set age band' })).toBeInTheDocument();
   expect(document.querySelector('[data-group-fields]')?.getAttribute('data-omit-age-band')).toBe('true');
 });
+
+it('lists on another target the existing-building values the selected elements hold, Mixed where they differ, and clears them from each', async () => {
+  const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ constructionBands: false, modelProfile: 'fhs' as const, targetLabel: 'HEM:FHS 1.0.0a9' }) };
+  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
+  const ids = ['Main S', 'Ext E', 'Ext N'].map((name) => elements.find((e) => e.name === name)!.id);
+  store.setState({ elementsById: Object.fromEntries(elements.map((e) => [e.id, e])), elementIds: elements.map((e) => e.id),
+    selectedElementIds: ids, defaultsLoading: false } as never);
+  render(
+    <GeometryEditorServicePortsProvider schemaPort={port} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+      <GeometryStoreProvider store={store}>
+        <MultiSelectPanel selectedElementIds={ids} onDelete={() => {}} inspectorContributions={contributions} />
+      </GeometryStoreProvider>
+    </GeometryEditorServicePortsProvider>,
+  );
+  const line = document.querySelector<HTMLElement>('[data-kept-values]')!;
+  expect(line).toHaveTextContent('Not used by HEM:FHS 1.0.0a9: age band Mixed. The model keeps it for other HEM versions. Clear it');
+  expect(screen.getByText('Mixed')).toHaveAttribute('title', 'Mixed: B (1), K (2)');
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Clear it' }));
+  const band = (id: string) => (store.getState().elementsById[id]!.extra_json as Record<string, unknown>).age_band;
+  expect(ids.map(band)).toEqual([undefined, undefined, undefined]);
+  // An element outside the selection keeps its own.
+  expect(band(elements.find((e) => e.name === 'Ext W')!.id)).toBe('K');
+  expect(document.querySelector('[data-kept-values]')).toBeNull();
+});

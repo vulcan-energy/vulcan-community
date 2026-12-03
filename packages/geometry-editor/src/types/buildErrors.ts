@@ -23,7 +23,14 @@ export type BuildErrorItem = {
   alternatives?: string[];
   /** Non-blocking: shown as a warning, never counted against Save or run. */
   severity?: 'warning';
+  /** The converter's one action that resolves the error (`IssueFix`): the part editor offers it as a button. */
+  fix?: IssueFix;
 };
+
+/** What resolves a converter error: place the part again from its values, delete the opening, or detach the part. */
+export type IssueFix = 'place_again' | 'delete' | 'detach';
+const ISSUE_FIXES: readonly string[] = ['place_again', 'delete', 'detach'] satisfies IssueFix[];
+export const isIssueFix = (value: unknown): value is IssueFix => typeof value === 'string' && ISSUE_FIXES.includes(value);
 
 /** Validation by the selected HEM target, e.g. `{ hemVersion: '1.0.0a8', items }`. */
 export type TargetValidation = {
@@ -43,6 +50,12 @@ export type TargetValidation = {
   builtForm?: string;
   /** An existing building's parts as the target's conversion found them (EPC), each with its elements' paths (`/Zone/<zone>/BuildingElement/<name>`). */
   buildingParts?: readonly BuildingPartElements[];
+  /**
+   * Values an element or system states that the target's conversion leaves out (its schema has no place for them), with
+   * the target and pathway they were checked for (`unusedInputsKey`): the panel's kept-values line lists them only while
+   * the model is on that target and pathway.
+   */
+  unusedInputs?: Readonly<{ checkedFor: string; inputs: readonly UnusedInput[] }>;
   /** The elements the checked text was written from. An element whose object differs has changed since. */
   elementsById?: Readonly<Record<string, unknown>>;
 };
@@ -73,6 +86,9 @@ export const drawingChangedSinceCheck = (check: TargetValidation | null | undefi
     return before !== now && JSON.stringify(before) !== JSON.stringify(now);
   });
 };
+
+/** A stated value the target's conversion leaves out, by its model path; `message` names its row where the path does not (a system's plant key). */
+export type UnusedInput = Readonly<{ path: string; message?: string }>;
 
 /** A building part the conversion found, and the elements it gives it. */
 export type BuildingPartElements = Readonly<{ name: string; elements: readonly string[] }>;

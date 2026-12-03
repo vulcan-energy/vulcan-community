@@ -53,6 +53,7 @@ import { getParentByName } from '../../lib/parentOrientation';
 import { deriveWallEdgeFromRoofs, isRoofSnapshotStale, wallLeavesRoofsAtM } from '../../lib/wallEdgeFromRoofs';
 import { floorsWithEffectiveZones, isStoreyHeightWall, storeyWallHeight, withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
 import { fhsFloorCodeForCanvasFloor } from '../../lib/storeySemantics';
+import { isPartDrawnWall, PART_DRAWN_SOURCE } from '../../lib/hemieBundles';
 import { openFloorPicker } from '../../lib/fieldSource';
 import type { GeometryStoreApi } from '../../stores/geometryStore';
 import { useTargetRules } from '../../hooks/useTargetRules';
@@ -438,6 +439,18 @@ export function useWallFamilyFormState({
   ) => {
     const widthValidation = getFieldValidationState('width', liveWidthValue);
     const heightValidation = getFieldValidationState('height', liveHeightValue);
+    // A bay's or conservatory's wall: its part draws its size and shape, so they read as text.
+    if (isPartDrawnWall(selectedElement)) {
+      const source = <SourceNote>{PART_DRAWN_SOURCE}</SourceNote>;
+      return ([['width', 'Width', wallShared.widthInput.value], ['height', 'Height', wallShared.heightInput.value]] as const).map(([key, label, value]) => (
+        <React.Fragment key={key}>
+          {renderFieldLabel(`${label} (m):`, elementType, key, source)}
+          <div className="element-input" ref={fieldRef(key)}>
+            <Readout value={value} unit="m" label={label} />
+          </div>
+        </React.Fragment>
+      ));
+    }
     if (openingSketch && options.includeWallShape) {
       const cell = (key: string, label: ReactNode, field: ReactNode) => (
         <div key={key} style={{ display: 'grid', gap: 4, minWidth: 0 }} ref={fieldRef(key)}>

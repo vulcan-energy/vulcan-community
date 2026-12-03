@@ -8,6 +8,7 @@ import {
   useKeyboardShortcuts,
   type UseKeyboardShortcutsDeps,
 } from '../useKeyboardShortcuts';
+import { DEVELOPMENT_CONTEXT_SHADING_META_KEY, movableSelection } from '../../lib/developmentContextShading';
 
 function buildDeps(overrides: Partial<UseKeyboardShortcutsDeps> = {}): UseKeyboardShortcutsDeps {
   return {
@@ -252,5 +253,36 @@ describe('Delete and Backspace never do nothing silently', () => {
     rerender({ pop: false, draft: true });
     press('Backspace');
     expect(resetDrawing).not.toHaveBeenCalled();
+  });
+});
+
+describe('arrow-key nudge', () => {
+  const wall = (id: string, extra_json?: Record<string, unknown>) =>
+    ({ id, name: id, type: 'BuildingElementOpaque', coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }], extra_json }) as unknown as Element;
+  const bay = (role: string) => ({ hemie_bundle: { kind: 'bay', bundle_id: 'bay-1', role, host_wall: 'W' } });
+
+  it('moves a whole part, and not one of its walls alone', () => {
+    const elementsById = { front: wall('front', bay('front-wall')), left: wall('left', bay('left-wall')) };
+    const one = buildDeps({ selectedElementIds: ['front'], elementsById });
+    const { unmount } = renderHook(() => useKeyboardShortcuts(one));
+    press('ArrowLeft');
+    expect(one.updateElement).not.toHaveBeenCalled();
+    unmount();
+    const whole = buildDeps({ selectedElementIds: ['front', 'left'], elementsById });
+    renderHook(() => useKeyboardShortcuts(whole));
+    press('ArrowLeft');
+    expect(whole.updateElement).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a copy from another plot where it is, in a nudge and in a group-centre drag', () => {
+    const copy = { ...wall('copy'), type: 'ContextShading', extra_json: { [DEVELOPMENT_CONTEXT_SHADING_META_KEY]: { version: 1, projectId: 'site', activeStem: 'plot-2', sourceStem: 'plot-1' } } } as unknown as Element;
+    const elementsById = { mine: wall('mine'), copy };
+    const deps = buildDeps({ selectedElementIds: ['mine', 'copy'], elementsById });
+    renderHook(() => useKeyboardShortcuts(deps));
+    press('ArrowLeft');
+    expect(deps.updateElement).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(deps.updateElement).mock.calls[0]![0]).toBe('mine');
+    // The group-centre handle moves these, and only these.
+    expect(movableSelection(['mine', 'copy'], elementsById).map((element) => element.id)).toEqual(['mine']);
   });
 });

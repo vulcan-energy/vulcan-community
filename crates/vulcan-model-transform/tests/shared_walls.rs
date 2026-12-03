@@ -213,7 +213,7 @@ fn a_cylinder_starting_temperature_the_target_drops_is_not_a_warning() {
     );
     assert_eq!(
         code("/volume_typo"),
-        Some("W_TARGET_INPUT"),
+        Some("W_TARGET_UNUSED_INPUT"),
         "{:#?}",
         output.schema_omissions
     );

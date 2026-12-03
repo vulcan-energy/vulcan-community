@@ -17,6 +17,7 @@ import { assemblySourceValuesFor, fabricPresetSourceFor } from '../../lib/fieldD
 import { hasFabricPresetRules, type FabricPreset } from '../../lib/fabricPreset';
 import type { ArealHeatCapacityInput } from '../../../../geometry-editor-host/src/schemaPort';
 import { classifyOpaqueFabricVariant, classifyOpaqueFabricVariantFromElement } from '../../lib/opaqueFabricVariant';
+import { notPitchedRoofPatch } from '../../lib/shapeUtils';
 
 export type UValueInterpretation = 'whole_wall' | 'half_construction';
 export type CsvMigrationIssue = { elementId: string; elementName: string; value: number; code: 'CSV_U_VALUE_MEANING_REQUIRED' };
@@ -163,6 +164,22 @@ export function markAddedEmitterLines(elements: readonly Element[]): { changed: 
     if (rest.length || !near(a, 0.75) || !near(b, 1.75)) continue;
     changed[element.id] = { ...element, extra_json: { ...element.extra_json, ...defaultCoordsMarker(element.coordinates) } };
     lines.push(openNoticeLine({ what: `${element.name} line`, after: 'not drawn', why: 'it is still the 1 m line it was added with, so it takes the radiator length' }));
+  }
+  return { changed, lines };
+}
+
+/** A flat surface or a line saved as an unheated pitched roof (`notPitchedRoofPatch`): its panel has
+ * no control to clear the Yes and the editor refuses it, so open makes it No. Returns the elements
+ * changed and a notice line each. */
+export function flatRoofFlagsOnOpen(elements: readonly Element[]): { changed: Record<string, Element>; lines: string[] } {
+  const changed: Record<string, Element> = {};
+  const lines: string[] = [];
+  for (const element of elements) {
+    const patch = notPitchedRoofPatch(element);
+    if (patch.is_unheated_pitched_roof === undefined) continue;
+    changed[element.id] = { ...element, ...patch } as Element;
+    lines.push(openNoticeLine({ what: `${element.name} unheated pitched roof`, before: shownValue(true), after: shownValue(false),
+      why: 'a surface that is not sloped is never a pitched roof' }));
   }
   return { changed, lines };
 }

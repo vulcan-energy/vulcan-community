@@ -23,6 +23,7 @@ fn error(code: &str, path: String, message: String) -> ValidationError {
         keyword: None,
         setting: None,
         alternatives: Vec::new(),
+        fix: None,
     }
 }
 

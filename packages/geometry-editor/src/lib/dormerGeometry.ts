@@ -8,6 +8,7 @@ import type {
   Floor,
 } from '../geometry/types';
 import { plainMessageError } from './jsonTypes';
+import { notPitchedRoofPatch } from './shapeUtils';
 import { getOpaqueHostBaseElevationAlignedWith3D } from './geometry3dMapper';
 import { normalizeOrientation360Deg, roundToTwoDecimals, pitchFacing } from '../geometry/constants';
 import polygonClipping, { type Pair } from 'polygon-clipping';
@@ -1658,7 +1659,7 @@ export function buildDormerBundleDraft(params: {
     : [];
   const hipFrontRoofArea = roundToThreeDecimals(planarPolygonArea3D(hipFrontRoofPoints));
 
-  const roofs: Array<{ role: DormerBundleRole; name: string; element: Partial<BuildingElementOpaque> }> =
+  const drawnRoofs: Array<{ role: DormerBundleRole; name: string; element: Partial<BuildingElementOpaque> }> =
     hasSingleRoof(resolved.dormerType)
       ? [
           {
@@ -1875,6 +1876,11 @@ export function buildDormerBundleDraft(params: {
               },
             },
           ];
+  // A level roof (a flat dormer, or a mono-pitch one with no rise) is never an unheated pitched roof.
+  const roofs = drawnRoofs.map((roof) => ({
+    ...roof,
+    element: { ...roof.element, ...notPitchedRoofPatch({ ...roof.element, type: 'BuildingElementOpaque' } as Element) },
+  }));
 
   const window: Partial<BuildingElementTransparent> = {
     coordinates: windowGeometry.coordinates,

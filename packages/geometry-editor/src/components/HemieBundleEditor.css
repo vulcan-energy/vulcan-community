@@ -206,3 +206,11 @@ button.roof-chip:hover {
   padding-inline: 4px !important;
   white-space: nowrap;
 }
+
+/* A live check error on the part, with its one fix beside it. */
+.part-editor__issue {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}

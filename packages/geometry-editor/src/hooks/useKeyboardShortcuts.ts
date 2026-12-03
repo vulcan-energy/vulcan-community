@@ -11,6 +11,8 @@ import {
   isGeometryHistoryKeyboardCombo,
   shouldReserveNativeTextUndoForGeometry,
 } from '../lib/canvasGeometryKeyboardPolicy';
+import { partGeometryLocked } from '../lib/partGeometryLock';
+import { movableSelection } from '../lib/developmentContextShading';
 import { canDeleteVertexFromElement, getElementShape } from '../lib/shapeUtils';
 
 /**
@@ -362,9 +364,10 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
             // must both match that.
             const step = ARROW_STEPS[e.key as keyof typeof ARROW_STEPS];
             if (selectedElementIds.length > 0) {
-              selectedElementIds.forEach((id) => {
-                const element = elementsById[id];
-                if (!element?.coordinates?.length) return;
+              // Some of a part's walls move only with the whole part.
+              if (partGeometryLocked(selectedElementIds, elementsById)) break;
+              movableSelection(selectedElementIds, elementsById).forEach((element) => {
+                if (!element.coordinates?.length) return;
                 updateElement(element.id, {
                   coordinates: element.coordinates.map((coord) => ({
                     x: coord.x + step.nudgeM.x,

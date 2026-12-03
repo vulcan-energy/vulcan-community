@@ -8,6 +8,7 @@ import { slopeHingeContourSegment } from './slopePitchAxis';
 import { getElementShape } from './shapeUtils';
 import { projectSegmentOntoParent } from './snapUtils';
 import { createParentElementLookup } from './elementNameRemap';
+import { isPartDrawnWall } from './hemieBundles';
 
 export type Geometry3DElevationMode = 'coordinates-z' | 'base_height' | '_base_height' | 'unheated-pitched-roof-ceiling';
 
@@ -361,6 +362,8 @@ export function buildGeometry3DEditHandleModel(
   elementsById: Record<string, Element>,
 ): Geometry3DEditHandleModel | null {
   if (!element?.coordinates || element.coordinates.length === 0) return null;
+  // A bay's or conservatory's wall is drawn by its part: no handle moves it alone.
+  if (isPartDrawnWall(element)) return null;
 
   const coords = element.coordinates;
   const shape = getElementShape(element);

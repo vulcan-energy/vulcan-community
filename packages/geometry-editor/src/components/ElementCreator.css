@@ -404,3 +404,11 @@
   border-color: var(--accent-primary) !important;
   box-shadow: 0 0 0 var(--focus-ring-width) var(--focus-ring-color);
 }
+
+/* Holds a copy's fields read-only (a copy from another plot): no box of its own. */
+.element-editor-fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}

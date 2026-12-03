@@ -309,6 +309,11 @@
   cursor: default;
 }
 
+/* A plot the model leaves out of its shading. */
+.development-context-model-chip--left-out {
+  opacity: 0.55;
+}
+
 .development-context-model-chip__name {
   min-width: 0;
   overflow: hidden;
@@ -396,6 +401,18 @@
   background: color-mix(in srgb, var(--bg-primary) 96%, transparent);
   box-shadow: var(--shadow-lg);
   pointer-events: auto;
+}
+
+.development-context-stack-popover__item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.development-context-stack-popover__action {
+  flex: none;
+  font-size: var(--font-size-caption);
+  white-space: nowrap;
 }
 
 .development-context-stack-popover__row {

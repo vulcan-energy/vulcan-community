@@ -337,6 +337,32 @@ const CASES: Case[] = [
   // A point bridge's coefficient may sit in extra_json alone: the converter reads it there.
   { name: 'point bridge coefficient in extra_json', allows: ['PB1|heat_transfer_coeff'],
     edit: replace('linear_thermal_transmittance,parent_element,coords,extra_json\n', 'linear_thermal_transmittance,parent_element,coords,extra_json\nPB1,Zone 1,ThermalBridgePoint,,,,,"0,0,0","{""heat_transfer_coeff"":0.5}"\n') },
+  // A flat surface is never an unheated pitched roof, and its panel has no control to clear a saved Yes.
+  { name: 'a flat roof saved as an unheated pitched roof',
+    edit: replace('Pitched Roof (S),Zone 1,BuildingElementOpaque,17.78,40,', 'Pitched Roof (S),Zone 1,BuildingElementOpaque,17.78,0,'),
+    notice: 'Pitched Roof (S) unheated pitched roof changed from Yes to No, because a surface that is not sloped is never a pitched roof',
+    allows: ['Pitched Roof (S)|is_unheated_pitched_roof'],
+    saves: { 'Exposed Elements|Pitched Roof (S)|is_unheated_pitched_roof': 'FALSE', 'Exposed Elements|Pitched Roof (N)|is_unheated_pitched_roof': 'TRUE' } },
+  // A roof made flat by its pitch, or made a line, stops being an unheated pitched roof.
+  { name: 'a sloped roof made flat or a line',
+    edit: (csv) => csv,
+    then: (store) => {
+      const byName = (name: string) => Object.values(store.getState().elementsById).find((element) => element.name === name)!;
+      store.getState().updateElement(byName('Pitched Roof (S)').id, { pitch: 0 } as never);
+      const north = byName('Pitched Roof (N)');
+      store.getState().updateElement(north.id, { coordinates: north.coordinates!.slice(0, 2) } as never);
+    },
+    noNotice: 'unheated pitched roof',
+    // The flat roof takes the flat roof's auto name.
+    saves: { 'Exposed Elements|Flat Roof|is_unheated_pitched_roof': 'FALSE', 'Exposed Elements|Pitched Roof (N)|is_unheated_pitched_roof': 'FALSE' } },
+  // A pitch cleared while it is typed is not a flat roof: the roof keeps its Yes.
+  { name: 'a sloped roof with its pitch cleared',
+    edit: (csv) => csv,
+    then: (store) => {
+      const south = Object.values(store.getState().elementsById).find((element) => element.name === 'Pitched Roof (S)')!;
+      store.getState().updateElement(south.id, { pitch: undefined } as never);
+      expect((store.getState().elementsById[south.id] as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof).toBe(true);
+    } },
   // A value filled from the defaults and then edited is the user's: new defaults leave it.
   { name: 'an edited filled value survives new defaults', edit: (csv) => csv, defaults: true,
     then: (store) => {

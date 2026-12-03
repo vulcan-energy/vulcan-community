@@ -16,7 +16,7 @@
 
 use crate::finalization::SchemaOmission;
 use crate::target_mappings::{EVIDENCE_INSTRUCTION, TARGET_EVIDENCE, TARGET_INPUT_WARNING};
-use crate::{json_pointer, ValidationError};
+use crate::{json_pointer, IssueFix, ValidationError};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -329,6 +329,12 @@ fn wall_layers_text(rows: &[Value]) -> String {
         .join(", ")
 }
 
+/// The keys this conversion reads from a mechanical ventilation row (`systems::vents`,
+/// `check_vents`, `vent_value`): its ventilation type and its vent's position. A HEMIE system form
+/// that does not take one has still used it, so no omission names it (`systems::to_form`). The
+/// element sibling is `ModelProfile::consumes_element_key`.
+pub(crate) const VENT_ROW_KEYS: [&str; 2] = ["vent_type", "vent_position"];
+
 fn element_override_keys(construction_type: &str) -> Vec<&'static str> {
     let roof = |more: &[&'static str]| {
         let mut keys = vec!["insulation_location", "insulation_thickness"];
@@ -433,6 +439,15 @@ fn error(topic: &str, path: String, message: String) -> ValidationError {
         keyword: None,
         setting: None,
         alternatives: Vec::new(),
+        fix: None,
+    }
+}
+
+/// An error with the one action that resolves it (`ValidationError::fix`).
+fn with_fix(fix: IssueFix, error: ValidationError) -> ValidationError {
+    ValidationError {
+        fix: Some(fix),
+        ..error
     }
 }
 

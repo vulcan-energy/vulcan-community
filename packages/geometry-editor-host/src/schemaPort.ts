@@ -86,8 +86,20 @@ export interface TargetRules {
    * default. Without one, the schema's required list stands in.
    */
   liveTargetCheck: boolean;
-  /** Field keys hidden per element type. */
+  /** The target as the user reads it ("HEM:EPC 0.13.2"): lines that name it use it. */
+  targetLabel: string;
+  /**
+   * Field keys the target does not read, per element type: no form or Advanced field shows them. A value an element
+   * states for one stays in the model, and the panel's kept-values line lists it, with Clear, unless Vulcan writes it
+   * (`derivedFields`).
+   */
   hiddenFields: Readonly<Record<string, readonly string[]>>;
+  /**
+   * Of `hiddenFields`, the keys Vulcan writes itself, per element type: from the drawing, a default it fills or a
+   * picker. The kept-values line lists one only when the user owns its value (`userOwnsDerivedField`): Clear would
+   * not hold, because Vulcan writes it again.
+   */
+  derivedFields: Readonly<Record<string, readonly string[]>>;
   /**
    * Field keys the schema requires that this target does not, per element type: the converter
    * supplies them (for example from construction bands), and an element may still state one.
@@ -237,7 +249,9 @@ export function targetRules(
     fhsInputRules: targetSchemaMode(port) === 'fhs',
     buildingRegulationsChecks: targetSchemaMode(port) === 'fhs',
     liveTargetCheck: false,
+    targetLabel: 'this HEM version',
     hiddenFields: {},
+    derivedFields: {},
     optionalFields: {},
     hemDatabaseProducts: false,
     requiredMetadataRows: [],

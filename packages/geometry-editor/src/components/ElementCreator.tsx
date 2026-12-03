@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { ElementKeptValues } from './KeptValuesLine';
 import { shownErrorText } from '../lib/jsonTypes';
 import { compactElementMessage } from '../geometry/validation/types';
 import { usePlacementChoices, usePlacementWait, useTargetChoicesRetry, useUnsupportedChoices } from '../lib/useUnsupportedChoices';
@@ -54,6 +55,8 @@ import { buildingElementGroundFormModule } from './elementForms/buildingElementG
 import { adjacentLikeElementFormModule } from './elementForms/adjacentLikeElement';
 import { buildingElementTransparentFormModule } from './elementForms/buildingElementTransparent';
 import { WindowWallLink } from './WindowWallLink';
+import { partDuplicateRefusal } from '../lib/partGeometryLock';
+import { partOpeningRefusal } from '../lib/hemieBundles';
 import { carryChangeLabel, carryChanges, carryPatch, matchingOpenings, openingKind } from '../lib/windowCarry';
 import { buildingElementOpaqueFormModule } from './elementForms/buildingElementOpaque';
 import { useWallFamilyFormState } from './elementForms/wallFamily';
@@ -479,6 +482,7 @@ import { StandardDropdown } from './StandardDropdown';
 import { ElementTypePicker } from './ElementTypePicker';
 import { PresetDropdown } from './PresetDropdown';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
+import { contextGeneratedNote, isContextGeneratedElement } from '../lib/developmentContextShading';
 import { LazyInlineFallback } from './LazyModuleFallback';
 import type { AssemblyElementMode } from '../lib/assemblyTypes';
 import { ASSEMBLY_SET_ASIDE_KEY, parseVulcanAssemblyV1FromExtraJson, setAsideAssemblyEnvelope, typedFabricOverride } from '../lib/assemblyAppliedUi';
@@ -536,6 +540,8 @@ const HOSTED_OUTSIDE_SURFACE_FIELDS = ['solar_absorption_coeff'] as const;
 /** An existing wall on HEMIE's rows: their U-value field is the host's (`hemieWallLayers`). */
 const HEMIE_LAYERS_U_FIELDS = ['u_value', 'thermal_resistance_construction'] as const;
 const HEMIE_LAYERS_HOSTED_FIELDS = [...HOSTED_OUTSIDE_SURFACE_FIELDS, ...HEMIE_LAYERS_U_FIELDS] as const;
+/** An existing ground floor's construction resistance: the host's fabric fields show it beside the insulation thickness. */
+const HEMIE_GROUND_FIELDS = ['thermal_resistance_floor_construction'] as const;
 
 const AdvancedFieldsEditor = React.lazy(async () => {
   const module = await loadAdvancedFieldsEditor();
@@ -683,6 +689,8 @@ interface ElementCreatorProps {
   onConfirmZoneDelete?: () => void;
   onCancelZoneDelete?: () => void;
   onElementDelete?: () => void;
+  /** An object from another plot of the model's Development project: Leave out takes the place of Delete. */
+  onElementLeaveOut?: () => void;
   /** Opens Space Labeller (replaces details panel) for the given zone. */
   onOpenSpaceLabeller?: (zoneId: string) => void;
   onStartMvhrDuctDraw?: (args: { role: MvhrDuctRole; parentName: string }) => void;
@@ -838,6 +846,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   advancedFlat = false,
   onZoneDelete,
   onElementDelete,
+  onElementLeaveOut,
   onOpenSpaceLabeller,
   onStartMvhrDuctDraw,
   onStartMvhrTerminalDraw,
@@ -3101,6 +3110,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     if (!selection?.id) return null;
     return getElementById(selection.id) ?? null;
   }, [selection?.id, getElementById, selectedElementV]);
+  // One array for the kept-values line, so its lists are worked out again only when the element changes.
+  const keptElements = useMemo(() => (selectedElement ? [selectedElement] : []), [selectedElement]);
   const ElementFieldsRenderer = inspectorContributions.elementFields?.render;
   const OpeningFieldsRenderer = inspectorContributions.openingFields?.render;
   const OpeningPartFieldsRenderer = inspectorContributions.openingPartFields?.render;
@@ -3215,6 +3226,14 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     }
   }, [resetElementNameToAuto, selectedElement, selectedIsDormerAnchor, setElementName]);
   const selectionRepresentsDormer = resolvedSelectionContext?.type === 'dormer' && selectedIsDormerAnchor;
+  // A whole dormer copies from here; a part's member, or an opening its part wall refuses again, does not.
+  const selectedForDuplicate = selection ? elementsById[selection.id] : undefined;
+  // A copy from another plot is read-only: its name and fields too.
+  const selectedIsCopy = !!selectedForDuplicate && isContextGeneratedElement(selectedForDuplicate);
+  // An object from another plot is that plot's: a copy here would be no one's.
+  const duplicateRefusal = selectionRepresentsDormer || !selection ? null
+    : selectedForDuplicate && isContextGeneratedElement(selectedForDuplicate) ? contextGeneratedNote(selectedForDuplicate)
+    : partDuplicateRefusal([selection.id], elementsById as Record<string, Element>, existingBuilding);
   const selectedDormerBundleElements = useMemo(() => {
     if (!selectedDormerMetadata) return [] as Element[];
     return getDormerBundleElements(selectedDormerMetadata.bundle_id);
@@ -4001,6 +4020,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
         tooWide={openingTooWide(selectedElement, windowParent)}
         zoneId={elementZoneId}
         selfId={selection.id}
+        // A part wall the conversion refuses a window in is not offered (`partOpeningRefusal`).
+        accepts={(wall) => !partOpeningRefusal(wall, 'window', allElements, constructionBands)}
         onChange={(value) => applyHostedParentElement(value, '')}
         onSelectWall={() => {
           const wall = getParentByName(elementsById, elementIds, wallShared.parentElement, elementZoneId);
@@ -4311,6 +4332,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                 id={ELEMENT_NAME_INPUT_ID}
                 type="text"
                 value={elementName}
+                readOnly={selectedIsCopy}
                 onChange={(e) => {
                   elementNameEditingRef.current = true;
                   setElementName(e.target.value);
@@ -4321,6 +4343,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                 onBlur={(e) => {
                   const nextName = e.currentTarget.value;
                   elementNameEditingRef.current = false;
+                  if (selectedIsCopy) return;
                   setElementName(nextName);
                   if (selectedIsDormerAnchor) {
                     commitDormerAnchorChanges({ bundleName: nextName.trim() });
@@ -4334,7 +4357,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                 size="md"
                 className="element-editor-name-input"
               />
-              {showResetNameButton ? (
+              {showResetNameButton && !selectedIsCopy ? (
                 <button
                   type="button"
                   className="btn btn-secondary btn-small element-editor-reset-name-button element-editor-input-action"
@@ -5220,6 +5243,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                       // An unconditioned zone's fields are its panel's own (UnconditionedZoneFields).
                       null
                     ) : (
+                      <fieldset className="element-editor-fieldset" disabled={selectedIsCopy}>
                       <React.Suspense fallback={<LazyInlineFallback label="Opening advanced fields..." />}>
                         <AdvancedFieldsEditor
                           elementType={elementType}
@@ -5247,10 +5271,14 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                             : elementType === 'OnSiteGeneration' && existingBuilding && hemDatabaseProducts ? PV_FORM_FIELDS
                             : thermalMethod && elementType === 'BuildingElementTransparent' ? (thermalMethod === 'band' ? WINDOW_BAND_THERMAL_FIELDS : WINDOW_THERMAL_FIELDS)
                             : hemieWallLayers ? (outsideSurfaceHosted ? HEMIE_LAYERS_HOSTED_FIELDS : HEMIE_LAYERS_U_FIELDS)
-                            : outsideSurfaceHosted ? HOSTED_OUTSIDE_SURFACE_FIELDS : undefined}
+                            : outsideSurfaceHosted ? HOSTED_OUTSIDE_SURFACE_FIELDS
+                            : elementType === 'BuildingElementGround' && existingBuilding ? HEMIE_GROUND_FIELDS : undefined}
                         />
                       </React.Suspense>
+                      </fieldset>
                     )}
+                    {/* The values this target does not use, after the fields and outside More, with Clear. */}
+                    <ElementKeptValues elements={keptElements} />
                     {/* The result last, after every input of a heat source, cylinder, space heating or emitter. */}
                     <HeatingSizingBlock element={selectedElement} elements={Object.values(elementsById)} />
                   </div>
@@ -5316,17 +5344,31 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                         }
                         duplicateElement(selection.id);
                       }}
+                      disabled={duplicateRefusal !== null}
+                      title={duplicateRefusal ?? undefined}
                     >
                       Duplicate
                     </button>
                   </div>
                   <div className="element-editor-footer-group element-editor-footer-group--danger">
-                    <button
-                      className="btn btn-standard btn-danger editor-action-btn editor-action-btn--danger"
-                      onClick={handleElementDelete}
-                    >
-                      Delete
-                    </button>
+                    {onElementLeaveOut ? (
+                      <button
+                        type="button"
+                        className="btn btn-standard btn-ghost editor-action-btn editor-action-btn--secondary"
+                        onClick={onElementLeaveOut}
+                        title="Leave this plot out of the model's shading"
+                      >
+                        Leave out
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-standard btn-danger editor-action-btn editor-action-btn--danger"
+                        onClick={handleElementDelete}
+                      >
+                        Delete
+                      </button>
+                    )}
                   </div>
                 </>
               )}

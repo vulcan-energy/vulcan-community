@@ -779,6 +779,9 @@ describe('dormerGeometry', () => {
     expect(draft?.roofs.map((roof) => roof.role)).toEqual(['roof']);
     expect(draft?.roofs[0]?.element.pitch).toBe(0);
     expect(draft?.names.roofs[0]).toContain('Flat Dormer');
+    // A level roof is never an unheated pitched roof, whatever the dormer's Space below says.
+    const unheated = buildDormerBundleDraft({ host, dormerType: 'flat', windowCenterPlanPoint, placementDefaults: { dormerRoofPitch: 15, isUnheatedPitchedRoof: true } });
+    expect(unheated?.roofs[0]?.element.is_unheated_pitched_roof).toBe(false);
     const metadata = getDormerBundleMetadata({ ...host, extra_json: draft?.frontWall.extra_json } as any);
     expect(metadata?.dormerType).toBe('flat');
   });

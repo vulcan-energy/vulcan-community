@@ -26,7 +26,8 @@ import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
 import { numericInputProps, type NumericDraftInputBinding } from './formPrimitives';
 import { CONTEXT_SHADING_DEFAULT_CENTRE, isFloorPlate } from '../../lib/contextShadingGeometry';
-import { contextShadingSplitRefusal, isContextGeneratedElement } from '../../lib/developmentContextShading';
+import { contextGeneratedNote, contextShadingSplitRefusal, isContextGeneratedElement } from '../../lib/developmentContextShading';
+import { Readout } from '../FieldSource';
 import { ContextShadingDirections, type DirectionIssue, type DirectionRow } from './ContextShadingDirections';
 import { editStoredRow } from '../../lib/contextShadingDrawing';
 import { ELEMENT_TYPE_COMPACT_LABELS } from '../../lib/elementTypeMetadata';
@@ -189,8 +190,13 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
             Not used: you stated this quadrant's band
           </div>
         )}
+        {/* An object from another plot is that plot's: it reads as text here. */}
+        {generated && shading && <div className="element-editor-note" role="note">{contextGeneratedNote(shading)}</div>}
         {renderFieldLabel('Shading Type:', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['shadingType', 'shading_type'])}>
+          {generated ? (
+            <Readout value={contextShadingType === 'overhang' ? 'Overhang' : contextShadingType === 'obstacle' ? 'Obstacle' : ''} label="Shading type" />
+          ) : (
           <StandardDropdown
             value={contextShadingType}
             onChange={(value) => {
@@ -205,6 +211,7 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
             variant="ghost"
             size="md"
           />
+          )}
         </div>
 
         {renderFieldLabel('Shading Centre:', elementType, 'parent_element')}
@@ -226,6 +233,9 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
 
         {renderFieldLabel('Height (m):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs('height')}>
+          {generated ? (
+            <Readout value={shading?.height} unit={fieldUnit('height')} label="Height" />
+          ) : (
           <StandardInput
             {...numericInputProps(heightInput)}
             unit={fieldUnit('height')}
@@ -235,6 +245,7 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
             variant="ghost"
             size="md"
           />
+          )}
           <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('height', heightInput.value)} issue={getFieldValidationIssue('height', heightInput.value) || undefined} />
         </div>
 
