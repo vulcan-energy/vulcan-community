@@ -11,6 +11,10 @@ import { drawRoofPart, type RoofParameters } from '../../lib/roofPart';
 import type { Element } from '../../geometry/types';
 import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
 import { HemieBundleEditor } from '../HemieBundleEditor';
+import { registerFakeFabricPresets } from '../../lib/__tests__/fakeFabricPresets';
+
+// The converter's floor zone: fitting a room in the roof keeps the ceiling height below it.
+registerFakeFabricPresets();
 
 // A room in the roof on the part editor: detached, 8 × 5, hipped all round, common walls.
 let n = 0;
@@ -104,6 +108,7 @@ describe('room in the roof on the part editor', () => {
   it('a refused measurement stays on screen with the problem', () => {
     const { anchor } = editor({ maxCeilingHeight: 2.1, kneeWallHeight: 1.1 });
     const knee = screen.getByLabelText('Knee wall height') as HTMLInputElement;
+    fireEvent.focus(knee);
     fireEvent.change(knee, { target: { value: '2.5' } });
     fireEvent.blur(knee);
     expect(screen.getByRole('alert').textContent).toBe('Make the max ceiling height more than the knee wall height.');

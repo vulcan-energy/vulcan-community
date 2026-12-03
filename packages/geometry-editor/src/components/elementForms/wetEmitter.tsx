@@ -66,7 +66,7 @@ import { rowDerivedDefaults } from '../../lib/systemSchemaFlatten';
 import { encodePointerToken } from '../../lib/schemaRefResolver';
 import {
   formatToTwoDecimals,
-  integerInputProps,
+  numericInputProps,
   readExtraJsonRecord,
   useIntegerInput,
 } from './formPrimitives';
@@ -204,7 +204,7 @@ export const wetEmitterFormModule: ElementFormModule<WetEmitterFormState> = {
             {renderFieldLabel(fieldLabel('unit_number'), elementType, 'unit_number')}
             <div className="element-input" ref={registerBaseFieldRefs(['unitNumber', 'unit_number'])}>
               <StandardInput
-                {...integerInputProps(unitNumberInput)}
+                {...numericInputProps(unitNumberInput)}
                 aria-label={fieldLabel('unit_number')}
                 unit={fieldUnit('unit_number')}
                 step="1"

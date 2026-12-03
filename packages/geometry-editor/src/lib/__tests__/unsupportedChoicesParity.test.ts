@@ -89,4 +89,8 @@ it('lists the cases the converter refuses on each form', () => {
   }
   // A new build takes lighting and thermal bridges.
   expect(excludedElementTypes(table.new_build).Lighting).toBeUndefined();
+  // An existing building leaves out drawn MVHR ducts: they are not offered there. A reveal stays (overheating reads it).
+  expect(excludedElementTypes(table.existing).MechanicalVentilationDuctwork?.reason).toContain('ductwork');
+  expect(unsupportedReason(table.existing, 'WindowShading', 'shading_type', 'reveal')).toBeUndefined();
+  expect(excludedElementTypes(table.new_build).MechanicalVentilationDuctwork).toBeUndefined();
 });

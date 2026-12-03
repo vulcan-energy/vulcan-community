@@ -133,6 +133,12 @@ function mount(
 function input(name: string): HTMLInputElement {
   return screen.getByRole('textbox', { name }) as HTMLInputElement;
 }
+/** Types `value` into a bulk number field and leaves it, which applies it to the selection. */
+function enter(field: HTMLInputElement, value: string): void {
+  fireEvent.focus(field);
+  fireEvent.change(field, { target: { value } });
+  fireEvent.blur(field);
+}
 function fieldLabels(): string[] {
   return Array.from(document.querySelectorAll<HTMLElement>('.multi-select-field-group .multi-select-row'))
     .map((row) => row.querySelector('.multi-select-row__label')?.textContent?.trim() ?? '');
@@ -155,12 +161,58 @@ describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
     const before = json(store, window.id);
     const field = input('Sill (m)');
     for (const value of ['-1', '501']) {
-      fireEvent.change(field, { target: { value } });
+      enter(field, value);
       expect(json(store, window.id)).toBe(before);
       expect(field).toHaveAttribute('aria-invalid', 'true');
     }
-    fireEvent.change(field, { target: { value: '1.5' } });
+    enter(field, '1.5');
     expect(store.getState().elementsById[window.id]).toHaveProperty('base_height', 1.5);
+  });
+
+  it('applies a bulk number on blur only, and never a partial or unreadable one', () => {
+    const { store } = mount([thermalBridgePoint('a', 4), thermalBridgePoint('b', 5)]);
+    const before = ['a', 'b'].map((id) => json(store, id));
+    const field = input('Heat Transfer Coefficient');
+    fireEvent.focus(field);
+    for (const value of ['1', '1,', '1,5']) {
+      fireEvent.change(field, { target: { value } });
+      expect(['a', 'b'].map((id) => json(store, id)), value).toEqual(before);
+    }
+    fireEvent.blur(field);
+    expect(['a', 'b'].map((id) => json(store, id))).toEqual(before);
+    expect(field).toHaveValue('1,5');
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText(/^Enter a number/)).toBeInTheDocument();
+
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '1.5' } });
+    expect(['a', 'b'].map((id) => json(store, id))).toEqual(before);
+    fireEvent.blur(field);
+    expect(['a', 'b'].map((id) => store.getState().elementsById[id]?.heat_transfer_coeff)).toEqual([1.5, 1.5]);
+  });
+
+  it('applies a bulk number on Enter', () => {
+    const { store } = mount([thermalBridgePoint('a', 4), thermalBridgePoint('b', 5)]);
+    const field = input('Heat Transfer Coefficient');
+    field.focus();
+    fireEvent.change(field, { target: { value: '2.5' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(['a', 'b'].map((id) => store.getState().elementsById[id]?.heat_transfer_coeff)).toEqual([2.5, 2.5]);
+  });
+
+  it('keeps tolerance and rotate actions disabled while their text is not a number', () => {
+    mount([fabric('a'), fabric('b')]);
+    const cases = [
+      ['Snap and trim tolerance', 'Snap Ends'],
+      ['Right align tolerance', 'Right Align'],
+      ['Rotate angle', 'Rotate'],
+    ] as const;
+    for (const [field, action] of cases) {
+      expect(screen.getByRole('button', { name: action }), action).toBeEnabled();
+      fireEvent.change(input(field), { target: { value: 'abc' } });
+      expect(screen.getByRole('button', { name: action }), action).toBeDisabled();
+      expect(input(field)).toHaveAttribute('aria-invalid', 'true');
+    }
   });
 
   it('keeps exact Lighting field visibility, order, labels, placeholders and bounds', () => {
@@ -331,7 +383,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const updateElement = vi.fn((...args: Parameters<typeof originalUpdateElement>) => originalUpdateElement(...args));
     const updateElementsBulk = vi.fn((...args: Parameters<typeof originalUpdateElementsBulk>) => originalUpdateElementsBulk(...args));
     act(() => store.setState({ updateElement, updateElementsBulk }));
-    fireEvent.change(input('Efficacy'), { target: { value: '110' } });
+    enter(input('Efficacy'), '110');
     expect(updateElementsBulk).not.toHaveBeenCalled();
     expect(updateElement).toHaveBeenCalledExactlyOnceWith('single', {
       efficacy: 110,
@@ -355,7 +407,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const updateElement = vi.fn((...args: Parameters<typeof originalUpdateElement>) => originalUpdateElement(...args));
     const updateElementsBulk = vi.fn((...args: Parameters<typeof original>) => original(...args));
     act(() => store.setState({ updateElement, updateElementsBulk }));
-    fireEvent.change(input('Efficacy'), { target: { value: '110' } });
+    enter(input('Efficacy'), '110');
     expect(updateElementsBulk).not.toHaveBeenCalled();
     expect(updateElement).toHaveBeenCalledTimes(2);
     expect(updateElement.mock.calls.map((call) => [call[0], call[2]])).toEqual([
@@ -372,7 +424,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const updateElement = vi.fn((...args: Parameters<typeof originalUpdateElement>) => originalUpdateElement(...args));
     const updateElementsBulk = vi.fn((...args: Parameters<typeof originalUpdateElementsBulk>) => originalUpdateElementsBulk(...args));
     act(() => store.setState({ updateElement, updateElementsBulk }));
-    fireEvent.change(input('Heat Transfer Coefficient'), { target: { value: '7.5' } });
+    enter(input('Heat Transfer Coefficient'), '7.5');
     expect(updateElementsBulk).toHaveBeenCalledExactlyOnceWith({
       point: { heat_transfer_coeff: 7.5 },
     });
@@ -399,7 +451,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const updateElement = vi.fn((...args: Parameters<typeof originalUpdateElement>) => originalUpdateElement(...args));
     const updateElementsBulk = vi.fn((...args: Parameters<typeof originalUpdateElementsBulk>) => originalUpdateElementsBulk(...args));
     act(() => store.setState({ updateElement, updateElementsBulk }));
-    fireEvent.change(input('Heat Transfer Coefficient'), { target: { value: '7.5' } });
+    enter(input('Heat Transfer Coefficient'), '7.5');
     expect(updateElementsBulk).toHaveBeenCalledOnce();
     expect(updateElement).toHaveBeenCalledTimes(2);
     expect(updateElement.mock.calls.map((call) => [call[0], call[1], call[2]])).toEqual([
@@ -428,7 +480,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const updateElement = vi.fn((...args: Parameters<typeof originalUpdateElement>) => originalUpdateElement(...args));
     const updateElementsBulk = vi.fn((...args: Parameters<typeof originalUpdateElementsBulk>) => originalUpdateElementsBulk(...args));
     act(() => store.setState({ updateElement, updateElementsBulk }));
-    fireEvent.change(input('Efficacy'), { target: { value: '110' } });
+    enter(input('Efficacy'), '110');
 
     expect(updateElementsBulk).not.toHaveBeenCalled();
     expect(updateElement).toHaveBeenCalledTimes(2);
@@ -453,7 +505,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     });
     expect(json(store, 'direct')).toBe('{"id":"direct","type":"Lighting","name":"direct","coordinates":[{"x":0,"y":0,"z":0}],"efficacy":110,"count":4,"power":8,"extra_json":{"retained":"yes","_lighting_entry_mode":"detailed"},"bulbs":{"led":{"count":4,"power":8,"efficacy":110}},"_v":1}');
     expect(json(store, 'nested')).toBe('{"id":"nested","type":"Lighting","name":"nested","coordinates":[{"x":0,"y":0,"z":0}],"bulbs":{"led":{"count":2,"power":6,"efficacy":110}},"extra_json":{"retained":"nested","_lighting_entry_mode":"detailed"},"efficacy":110,"count":2,"power":6,"_v":1}');
-    fireEvent.change(input('Number of lamps'), { target: { value: '5' } });
+    enter(input('Number of lamps'), '5');
     expect(store.getState().elementsById.direct?.count).toBe(5);
     expect(store.getState().elementsById.direct?.extra_json?._lighting_entry_mode).toBe('detailed');
   });
@@ -462,7 +514,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const countMount = mount([
       lighting('count-only', { efficacy: 90, count: 4, power: 8, extra_json: { retained: true } }),
     ]);
-    fireEvent.change(input('Number of lamps'), { target: { value: '5' } });
+    enter(input('Number of lamps'), '5');
     expect(countMount.store.getState().elementsById['count-only']?.extra_json)
       .toEqual({ retained: true });
 
@@ -470,7 +522,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const powerMount = mount([
       lighting('power-only', { efficacy: 90, count: 4, power: 8, extra_json: { retained: true } }),
     ]);
-    fireEvent.change(input('Power (W)'), { target: { value: '9' } });
+    enter(input('Power (W)'), '9');
     expect(powerMount.store.getState().elementsById['power-only']?.extra_json)
       .toEqual({ retained: true, _lighting_entry_mode: 'detailed' });
 
@@ -478,7 +530,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const efficacyMount = mount([
       lighting('efficacy-only', { efficacy: 90, count: 4, power: 8, extra_json: { retained: true } }),
     ]);
-    fireEvent.change(input('Efficacy'), { target: { value: '100' } });
+    enter(input('Efficacy'), '100');
     expect(efficacyMount.store.getState().elementsById['efficacy-only']?.extra_json)
       .toEqual({ retained: true, _lighting_entry_mode: 'detailed' });
   });
@@ -494,7 +546,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const countOriginal = countMount.store.getState().updateElement;
     const countUpdate = vi.fn((...args: Parameters<typeof countOriginal>) => countOriginal(...args));
     act(() => countMount.store.setState({ updateElement: countUpdate }));
-    fireEvent.change(input('Number of lamps'), { target: { value: '5.4' } });
+    enter(input('Number of lamps'), '5.4');
     expect(countUpdate).toHaveBeenCalledExactlyOnceWith('count', {
       count: 5,
       efficacy: 80,
@@ -517,7 +569,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const powerOriginal = powerMount.store.getState().updateElement;
     const powerUpdate = vi.fn((...args: Parameters<typeof powerOriginal>) => powerOriginal(...args));
     act(() => powerMount.store.setState({ updateElement: powerUpdate }));
-    fireEvent.change(input('Power (W)'), { target: { value: '9' } });
+    enter(input('Power (W)'), '9');
     expect(powerUpdate).toHaveBeenCalledExactlyOnceWith('power', {
       power: 9,
       efficacy: 80,
@@ -604,7 +656,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
       const updateElementsBulk = vi.fn((...args: Parameters<typeof originalUpdateElementsBulk>) => originalUpdateElementsBulk(...args));
       act(() => store.setState({ updateElement, updateElementsBulk }));
 
-      fireEvent.change(input(testCase.field), { target: { value: testCase.raw } });
+      enter(input(testCase.field), testCase.raw);
       expect(updateElementsBulk, testCase.field).not.toHaveBeenCalled();
       expect(updateElement, testCase.field).toHaveBeenCalledTimes(2);
       expect(updateElement).toHaveBeenNthCalledWith(1, 'a', testCase.aPatch, true);
@@ -632,6 +684,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
       lighting('a', { efficacy: 90, count: 4, power: 8 }),
       lighting('b', { efficacy: 80, count: 2, power: 6 }),
     ]);
+    fireEvent.focus(input('Efficacy'));
     fireEvent.change(input('Efficacy'), { target: { value: 'draft' } });
     expect(input('Efficacy')).toHaveValue('draft');
     expect(input('Power (W)')).toHaveValue('');
@@ -647,7 +700,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
       }),
       lighting('omitted-siblings', { efficacy: 90, bulbs: {}, extra_json: { retained: true }, zoneId: 'zone' }),
     ]);
-    fireEvent.change(input('Efficacy'), { target: { value: '110' } });
+    enter(input('Efficacy'), '110');
     for (const id of ['null-siblings', 'undefined-siblings', 'omitted-siblings']) {
       const edited = store.getState().elementsById[id];
       expect(edited).toBeDefined();
@@ -719,7 +772,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
       lighting('b', { efficacy: 80, count: 2, power: 6, zoneId: 'zone' }),
     ]);
     act(() => store.getState().saveToHistory('fixture baseline'));
-    fireEvent.change(input('Efficacy'), { target: { value: '110' } });
+    enter(input('Efficacy'), '110');
     expect(store.getState().history).toHaveLength(1);
     act(() => vi.advanceTimersByTime(350));
     expect(store.getState().history).toHaveLength(2);
@@ -921,5 +974,24 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
     expect(screen.getByText('Layers')).toBeInTheDocument();
     // The Assembly picker applies to every selected element; no calculator for the first one alone.
     expect(screen.queryByRole('button', { name: 'Library' })).not.toBeInTheDocument();
+  });
+});
+
+describe('the party wall lining row', () => {
+  const REASON = 'Select only party walls whose cavity takes a lining: unfilled, or filled and unsealed.';
+  const partyWall = (id: string, cavity?: string): Element => ({
+    id, type: 'BuildingElementPartyWall', name: id, zoneId: 'zone',
+    coordinates: [{ x: 0, y: 0, z: 0 }, { x: 0, y: 2, z: 0 }], width: 2, height: 2, area: 4, pitch: 90,
+    extra_json: cavity ? { party_wall_cavity_type: cavity } : {},
+  } as Element);
+
+  it('is open while every selected party wall takes a lining, and disabled with the reason when one does not', () => {
+    const lined = mount([partyWall('a', 'unfilled_sealed'), partyWall('b', 'filled_unsealed')]);
+    expect(screen.getByRole('combobox', { name: 'Party Wall Lining Type' })).toBeEnabled();
+    expect(screen.queryByText(REASON)).toBeNull();
+    lined.unmount();
+    mount([partyWall('a', 'unfilled_sealed'), partyWall('b', 'solid')]);
+    expect(screen.getByRole('combobox', { name: 'Party Wall Lining Type' })).toBeDisabled();
+    expect(screen.getByText(REASON)).toBeInTheDocument();
   });
 });

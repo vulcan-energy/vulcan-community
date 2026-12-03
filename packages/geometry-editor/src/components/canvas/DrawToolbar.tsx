@@ -406,6 +406,7 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
           onEnsureFloorForZ={ensureFloorForZ}
           getElementValidation={getElementValidation}
           addDisabled={in3D}
+          existingBuilding={hemieBundles}
         />
         <StandardDropdown
           // Only a mode this toolbar OFFERS may appear as its value. `drawMode` also

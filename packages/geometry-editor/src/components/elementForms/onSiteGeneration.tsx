@@ -45,10 +45,9 @@ import { readRecord } from '../../lib/jsonTypes';
 import { rowDerivedDefaults } from '../../lib/systemSchemaFlatten';
 import { encodePointerToken } from '../../lib/schemaRefResolver';
 import {
-  decimalInputProps,
-  integerInputProps,
+  numericInputProps,
   useDecimalInput,
-  useIntegerInput,
+  type NumericDraftInputBinding,
 } from './formPrimitives';
 import type { ElementFormModule, ElementFormMore, ElementFormRenderCtx, ElementFormStateCtx } from './types';
 import { compassPoint } from '../../lib/parentOrientation';
@@ -61,7 +60,7 @@ function roundToInt(value: number): number {
 export interface OnSiteGenerationFormState {
   peakPowerInput: ReturnType<typeof useDecimalInput>;
   onSitePitchInput: ReturnType<typeof useDecimalInput>;
-  onSiteOrientationInput: ReturnType<typeof useIntegerInput>;
+  onSiteOrientationInput: NumericDraftInputBinding;
   onSiteBaseHeightInput: ReturnType<typeof useDecimalInput>;
   onSiteWidthInput: ReturnType<typeof useDecimalInput>;
   onSiteHeightInput: ReturnType<typeof useDecimalInput>;
@@ -198,7 +197,7 @@ function useFormState(ctx: ElementFormStateCtx): OnSiteGenerationFormState {
       _orientationUserOverride: true,
     } as Partial<Element>);
   };
-  const onSiteOrientationInput = useIntegerInput('', commitOnSiteOrientation, { commitOnChange: true });
+  const onSiteOrientationInput = useDecimalInput('', commitOnSiteOrientation, { commitOnChange: true, formatOnBlur: 'number' });
 
   const commitOnSiteBaseHeightOverride = (value: number | '') => {
     ctx.commitExistingElementDraft({
@@ -564,7 +563,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
     const pitchInput = (autoFocus = false) => (
       <>
         <StandardInput
-          {...decimalInputProps(onSitePitchInput)}
+          {...numericInputProps(onSitePitchInput)}
           autoFocus={autoFocus}
           unit={fieldUnit('pitch')}
           step="0.5"
@@ -587,7 +586,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
     const orientationInput = (autoFocus = false) => (
       <>
         <StandardInput
-          {...integerInputProps(onSiteOrientationInput)}
+          {...numericInputProps(onSiteOrientationInput)}
           autoFocus={autoFocus}
           unit={fieldUnit('orientation360')}
           step="1"
@@ -613,7 +612,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
             ' m',
             <>
               <StandardInput
-                {...decimalInputProps(onSiteBaseHeightInput)}
+                {...numericInputProps(onSiteBaseHeightInput)}
                 unit={fieldUnit('base_height')}
                 step="0.01"
                 min="0"
@@ -648,7 +647,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
         {renderFieldLabel('Width (m):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs('width')}>
           <StandardInput
-            {...decimalInputProps(onSiteWidthInput)}
+            {...numericInputProps(onSiteWidthInput)}
             unit={fieldUnit('width')}
             step="0.01"
             min="0"
@@ -667,7 +666,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
         {renderFieldLabel('Height (m):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs('height')}>
           <StandardInput
-            {...decimalInputProps(onSiteHeightInput)}
+            {...numericInputProps(onSiteHeightInput)}
             unit={fieldUnit('height')}
             step="0.01"
             min="0"
@@ -768,7 +767,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
             {peakPowerLabel}
             <div className="element-input" ref={registerBaseFieldRef('peak_power')}>
               <StandardInput
-                {...decimalInputProps(peakPowerInput)}
+                {...numericInputProps(peakPowerInput)}
                 aria-label="Peak power"
                 placeholder="—"
                 unit="kWp"
@@ -818,7 +817,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
           {newBuildPeakDefault !== undefined && peakPowerInput.value === '' ? <SourceNote>default</SourceNote> : null}
           <div className="element-input" ref={registerBaseFieldRef('peak_power')}>
             <StandardInput
-              {...decimalInputProps(peakPowerInput)}
+              {...numericInputProps(peakPowerInput)}
               aria-label="Peak power"
               placeholder={newBuildPeakDefault === undefined ? undefined : String(newBuildPeakDefault)}
               unit={fieldUnit('peak_power')}

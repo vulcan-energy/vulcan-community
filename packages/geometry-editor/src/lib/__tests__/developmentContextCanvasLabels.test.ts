@@ -18,6 +18,7 @@ const metadata: ParsedCsvMetadata = {
   guideOverlaySourceByFloor: {},
   floorHeightOverrides: [],
   floorBaseHeightOverrides: [],
+  floorZones: [],
   complianceSettings: {},
 };
 

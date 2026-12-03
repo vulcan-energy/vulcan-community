@@ -106,15 +106,15 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,"{""u_value"":0.25}"
     store.getState().resolveCsvUValueInterpretation([party.id], 'whole_wall');
     expect(store.getState().generateCSV({ allowUnresolvedMigration: true })).toContain('VulcanCsvVersion,1');
     const upgraded = store.getState().generateCSV();
-    expect(upgraded).toContain('VulcanCsvVersion,5');
+    expect(upgraded).toContain('VulcanCsvVersion,6');
     const upgradedWindow = parseCsvToGeometry(upgraded).elements.find(element => element.type === 'BuildingElementTransparent')!;
     expect(upgradedWindow.mid_height).toBe(3.8);
     expect(upgradedWindow.extra_json?.window_part_list).toEqual([{ mid_height_air_flow_path: 3.8 }]);
   });
 
   it('rejects unsupported future Vulcan CSV versions instead of guessing', () => {
-    expect(() => parseCsvToGeometry(windowCsv('VulcanCsvVersion,6,,,,,,,,,,,,,', 1.4, 1.4)))
-      .toThrow('This model file is file version 6.');
+    expect(() => parseCsvToGeometry(windowCsv('VulcanCsvVersion,7,,,,,,,,,,,,,', 1.4, 1.4)))
+      .toThrow('This model file is file version 7.');
   });
 
   it.each(['', '2.5', 'not-a-version'])(
@@ -152,7 +152,7 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,"{""u_value"":0.25}"
     });
 
     const csv = store.getState().generateCSV();
-    expect(csv).toContain('VulcanCsvVersion,5');
+    expect(csv).toContain('VulcanCsvVersion,6');
     expect(csv).toContain('"{""window_part_list"":[{""mid_height_air_flow_path"":1.4}]}"');
 
     const parsed = parseCsvToGeometry(csv);
@@ -165,7 +165,7 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,"{""u_value"":0.25}"
     const reloaded = createGeometryStore({ defaultDefaultsPath: null });
     reloaded.getState().loadFromCSV(csv);
     const savedAgain = reloaded.getState().generateCSV();
-    expect(savedAgain).toContain('VulcanCsvVersion,5');
+    expect(savedAgain).toContain('VulcanCsvVersion,6');
     expect(savedAgain).toContain('"{""window_part_list"":[{""mid_height_air_flow_path"":1.4}]}"');
   });
 
@@ -244,7 +244,7 @@ Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,${terminal},,315,90,,"1.00
     expect(ordinarySave).toContain('Trickle,Vents,,,,,,4.3,');
     loaded.store.getState().requestCsvUpgrade();
     const upgraded = loaded.store.getState().generateCSV();
-    expect(upgraded).toContain('VulcanCsvVersion,5');
+    expect(upgraded).toContain('VulcanCsvVersion,6');
     expect(upgraded).toContain('Trickle,Vents,,,,,,1.5,');
     expect(upgraded).toContain('Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,1.8,');
     expect(ventHeights(upgraded)).toMatchObject({ vent: 4.3, terminal: 4.6 });
@@ -313,7 +313,7 @@ Ventilation Systems`);
     expect(window.mid_height).toBe(drawnAt + 1.5);
     loaded.store.getState().requestCsvUpgrade();
     const saved = loaded.store.getState().generateCSV();
-    expect(saved).toContain('VulcanCsvVersion,5');
+    expect(saved).toContain('VulcanCsvVersion,6');
     expect(saved).toContain('Trickle,Vents,,,,,,1.6,');
     expect(saved).toContain('Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,2.4,');
     expect(saved).toMatch(/Window 1,Living,BuildingElementTransparent,[^\n]*,1\.5,0\.4,/);

@@ -281,8 +281,7 @@ export const detectMissingElements = (
         type: 'HotWaterDemand',
         requiredBy: 'fhs',
         path: '/HotWaterDemand/Shower',
-        message:
-          'FHS: Add a shower for multi-storey compliance so the notional WWHRS wrapper can attach to HotWaterDemand.Shower.',
+        message: 'Add a shower. FHS needs a shower in a dwelling with more than one storey.',
         pillQualifier: 'Shower',
         // The FHS notional wrapper's WWHRS needs a shower on a multi-storey dwelling.
         blocksRun: true,
@@ -302,8 +301,7 @@ export const detectMissingElements = (
         type: 'HotWaterDemand',
         requiredBy: 'fhs',
         path: '/HotWaterDemand/ShowerOrBath',
-        message:
-          'FHS: Add at least one shower (mixer or instantaneous electric) or a bath so hot water events map to real outlets.',
+        message: 'Add a shower or a bath. FHS needs at least one.',
         pillQualifier: 'Shower or bath',
         // E_FHS_NO_SHOWER_OR_BATH (targetPreparation.ts).
         blocksRun: true,

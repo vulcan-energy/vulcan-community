@@ -74,11 +74,10 @@ import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
 import { SourceNote } from '../FieldSource';
 import {
-  decimalInputProps,
+  numericInputProps,
   formatConditionalDecimals,
-  integerInputProps,
   useDecimalInput,
-  useIntegerInput,
+  type NumericDraftInputBinding,
 } from './formPrimitives';
 import type { ElementFormModule, ElementFormSelection, ElementFormStateCtx } from './types';
 import { valueLabel } from '../../lib/fieldPresentation';
@@ -101,8 +100,8 @@ export interface MechanicalVentilationTerminalFormState {
   commitMvhrTerminalManualPositionField: (
     field: 'orientation360' | 'pitch',
   ) => (value: number | '') => void;
-  mvhrTerminalOrientationInput: ReturnType<typeof useIntegerInput>;
-  mvhrTerminalPitchInput: ReturnType<typeof useIntegerInput>;
+  mvhrTerminalOrientationInput: NumericDraftInputBinding;
+  mvhrTerminalPitchInput: NumericDraftInputBinding;
   /** Shared with the wall family — see module header comment. */
   parentElement: string;
   setParentElement: (value: string) => void;
@@ -158,15 +157,15 @@ function useFormState(ctx: ElementFormStateCtx): MechanicalVentilationTerminalFo
       [field]: typeof value === 'number' ? value : undefined,
     } as Partial<Element>);
   };
-  const mvhrTerminalOrientationInput = useIntegerInput(
+  const mvhrTerminalOrientationInput = useDecimalInput(
     '',
     commitMvhrTerminalManualPositionField('orientation360'),
-    { commitOnChange: true },
+    { commitOnChange: true, formatOnBlur: 'number' },
   );
-  const mvhrTerminalPitchInput = useIntegerInput(
+  const mvhrTerminalPitchInput = useDecimalInput(
     '',
     commitMvhrTerminalManualPositionField('pitch'),
-    { commitOnChange: true },
+    { commitOnChange: true, formatOnBlur: 'number' },
   );
 
   return {
@@ -364,7 +363,7 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
             {renderFieldLabel('External orientation (degrees):', elementType, 'orientation360')}
             <div className="element-input" ref={registerBaseFieldRefs('orientation360')}>
               <StandardInput
-                {...integerInputProps(mvhrTerminalOrientationInput)}
+                {...numericInputProps(mvhrTerminalOrientationInput)}
                 unit={fieldUnit('orientation360')}
                 min="0"
                 max="360"
@@ -381,7 +380,7 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
             {renderFieldLabel('External pitch (degrees):', elementType, 'pitch')}
             <div className="element-input" ref={registerBaseFieldRefs('pitch')}>
               <StandardInput
-                {...integerInputProps(mvhrTerminalPitchInput)}
+                {...numericInputProps(mvhrTerminalPitchInput)}
                 unit={fieldUnit('pitch')}
                 min="0"
                 max="180"
@@ -400,7 +399,7 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
         {renderFieldLabel('Mid height air flow path:', elementType, 'mid_height_air_flow_path')}
         <div className="element-input" ref={registerBaseFieldRefs(['mvhrTerminalMidHeightAirFlowPath', 'mid_height_air_flow_path'])}>
           <StandardInput
-            {...decimalInputProps(mvhrTerminalMidHeightAirFlowPathInput)}
+            {...numericInputProps(mvhrTerminalMidHeightAirFlowPathInput)}
             unit={fieldUnit('mid_height_air_flow_path')}
             step="0.1"
             min="0"

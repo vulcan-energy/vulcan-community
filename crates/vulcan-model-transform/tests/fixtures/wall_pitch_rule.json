@@ -1,0 +1,4904 @@
+[
+  {
+    "case": "an external wall",
+    "element": "W00",
+    "held": true,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      }
+    ]
+  },
+  {
+    "case": "a party wall line",
+    "element": "W01",
+    "held": true,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementPartyWall",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      }
+    ]
+  },
+  {
+    "case": "a sheltered wall line",
+    "element": "W01",
+    "held": true,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementAdjacentUnconditionedSpace_Simple",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      }
+    ]
+  },
+  {
+    "case": "a door",
+    "element": "Front",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      }
+    ]
+  },
+  {
+    "case": "a bay's side wall",
+    "element": "Bay W",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Bay W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "bay",
+            "bundle_id": "bay-1",
+            "role": "left-wall",
+            "host_wall": "W00"
+          }
+        }
+      },
+      {
+        "name": "Bay S",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "bay",
+            "bundle_id": "bay-1",
+            "role": "front-wall",
+            "host_wall": "W00"
+          }
+        }
+      },
+      {
+        "name": "Bay E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "bay",
+            "bundle_id": "bay-1",
+            "role": "right-wall",
+            "host_wall": "W00"
+          }
+        }
+      },
+      {
+        "name": "Bay window",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "Bay S",
+        "linked_wall": null,
+        "extra_json": {
+          "window_sections": [
+            {
+              "window_type": "full opening"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Bay roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "bay",
+            "bundle_id": "bay-1",
+            "role": "roof",
+            "host_wall": "W00"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Bay floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "bay",
+            "bundle_id": "bay-1",
+            "role": "floor",
+            "host_wall": "W00"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "a bay's host wall",
+    "element": "W00",
+    "held": true,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Bay W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "bay",
+            "bundle_id": "bay-1",
+            "role": "left-wall",
+            "host_wall": "W00"
+          }
+        }
+      },
+      {
+        "name": "Bay S",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "bay",
+            "bundle_id": "bay-1",
+            "role": "front-wall",
+            "host_wall": "W00"
+          }
+        }
+      },
+      {
+        "name": "Bay E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "bay",
+            "bundle_id": "bay-1",
+            "role": "right-wall",
+            "host_wall": "W00"
+          }
+        }
+      },
+      {
+        "name": "Bay window",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "Bay S",
+        "linked_wall": null,
+        "extra_json": {
+          "window_sections": [
+            {
+              "window_type": "full opening"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Bay roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "bay",
+            "bundle_id": "bay-1",
+            "role": "roof",
+            "host_wall": "W00"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Bay floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "bay",
+            "bundle_id": "bay-1",
+            "role": "floor",
+            "host_wall": "W00"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "a non-separated conservatory's wall",
+    "element": "C E",
+    "held": true,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "a separated conservatory's wall",
+    "element": "C E",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "a non-separated conservatory's host wall",
+    "element": "W02",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "a separated conservatory's host wall",
+    "element": "W02",
+    "held": true,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "an unheated conservatory's host wall with no unheated space",
+    "element": "W02",
+    "held": true,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "unheated"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "unheated",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "unheated"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "unheated"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "unheated"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "unheated"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof",
+            "host_wall": "W02",
+            "conservatory_type": "unheated"
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "unheated"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "unheated"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "an unheated conservatory's host wall",
+    "element": "W02",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "unheated",
+            "adjacent_space_type": "garage"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "unheated",
+            "adjacent_space_type": "garage",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "unheated",
+            "adjacent_space_type": "garage"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "unheated",
+            "adjacent_space_type": "garage"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "unheated",
+            "adjacent_space_type": "garage"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "unheated",
+            "adjacent_space_type": "garage"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof",
+            "host_wall": "W02",
+            "conservatory_type": "unheated",
+            "adjacent_space_type": "garage"
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "unheated",
+            "adjacent_space_type": "garage"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "unheated",
+            "adjacent_space_type": "garage"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "a host wall the editor split for a non-separated conservatory",
+    "element": "W02",
+    "held": true,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_host_split": {
+            "bundle_id": "conservatory-1",
+            "piece": "host"
+          }
+        }
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "a roof part's cheek wall",
+    "element": "Cheek",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "slope:C N",
+            "shape": "mono",
+            "part": "conservatory-1"
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "glazing:C N",
+            "shape": "mono",
+            "part": "conservatory-1"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Cheek",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "cheek:C W",
+            "shape": "mono",
+            "part": "conservatory-1"
+          }
+        }
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "a cheek wall with no part",
+    "element": "Cheek",
+    "held": true,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Cheek",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "cheek:W00",
+            "host_wall": "W02"
+          }
+        }
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      }
+    ]
+  },
+  {
+    "case": "a gable under a vaulted roof part",
+    "element": "C roof W gable",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "slope:C N",
+            "shape": "mono",
+            "part": "conservatory-1",
+            "parameters": {
+              "use": "vaulted"
+            }
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "glazing:C N",
+            "shape": "mono",
+            "part": "conservatory-1"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C roof W gable",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "gable:C W",
+            "shape": "mono",
+            "part": "conservatory-1"
+          }
+        }
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "a roof part's gable over a non-separated conservatory",
+    "element": "C roof W gable",
+    "held": true,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "slope:C N",
+            "shape": "mono",
+            "part": "conservatory-1"
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "glazing:C N",
+            "shape": "mono",
+            "part": "conservatory-1"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C roof W gable",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "gable:C W",
+            "shape": "mono",
+            "part": "conservatory-1"
+          }
+        }
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "non-separated"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "a roof part's gable over a separated conservatory",
+    "element": "C roof W gable",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "slope:C N",
+            "shape": "mono",
+            "part": "conservatory-1"
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "glazing:C N",
+            "shape": "mono",
+            "part": "conservatory-1"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C roof W gable",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "gable:C W",
+            "shape": "mono",
+            "part": "conservatory-1"
+          }
+        }
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "a bay roof's piece over the loft",
+    "element": "Run on",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Run on",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "roof",
+            "bundle_id": "roof-0-1",
+            "role": "slope:W00",
+            "host_wall": "W02",
+            "run_on": "loft"
+          }
+        }
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      }
+    ]
+  },
+  {
+    "case": "a dormer's wall",
+    "element": "Dormer W",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Dormer W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "dormer_bundle": {
+            "id": "d1"
+          }
+        }
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      }
+    ]
+  },
+  {
+    "case": "a host wall's strip over a bay",
+    "element": "Strip",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Strip",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_host_split": {
+            "bundle_id": "bay-1",
+            "piece": "strip"
+          }
+        }
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      }
+    ]
+  },
+  {
+    "case": "a wall hosted by a separated conservatory's wall",
+    "element": "Hosted",
+    "held": false,
+    "elements": [
+      {
+        "name": "W00",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W01",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W02",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W03",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W10",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W11",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W12",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "W13",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C E",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "C N",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "W02",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated",
+            "parameters": {
+              "wallHeight": 2.4,
+              "wallGlazingFraction": 0.75,
+              "roofGlazingFraction": 0.3
+            },
+            "bundle_name": "Conservatory 1"
+          }
+        }
+      },
+      {
+        "name": "C W",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "geometry_face": {
+            "top_profile": [
+              {
+                "h": 2.4
+              },
+              {
+                "h": 3.2
+              }
+            ]
+          },
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-wall",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW E",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "right-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW N",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C N",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "front-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "CW W",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C W",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "left-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "C roof",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "Rooflight",
+        "type": "BuildingElementTransparent",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C roof",
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "roof-glazing",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      },
+      {
+        "name": "Roof S",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Roof N",
+        "type": "BuildingElementOpaque",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Hosted",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": false,
+        "parent_element": "C E",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Front",
+        "type": "BuildingElementOpaque",
+        "points": 2,
+        "is_external_door": true,
+        "parent_element": "W00",
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "Floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": null
+      },
+      {
+        "name": "C floor",
+        "type": "BuildingElementGround",
+        "points": 4,
+        "is_external_door": false,
+        "parent_element": null,
+        "linked_wall": null,
+        "extra_json": {
+          "hemie_bundle": {
+            "kind": "conservatory",
+            "bundle_id": "conservatory-1",
+            "role": "floor",
+            "host_wall": "W02",
+            "conservatory_type": "separated"
+          }
+        }
+      }
+    ]
+  }
+]

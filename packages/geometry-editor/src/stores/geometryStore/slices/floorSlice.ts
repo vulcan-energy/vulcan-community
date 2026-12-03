@@ -9,7 +9,9 @@ import { keepFacingWhereHostLost } from '../../../lib/parentOrientation';
 import {
   cascadeFloorStackChange,
   deriveZoneProperties,
-  getStoreyHeight,
+  storeyCeilingHeight,
+  storeyFloorZone,
+  storeyUnderFloorAbove,
   storeyWallHeightPatches,
   heightlessStoreyWallPatches,
   withEffectiveStoreyHeights,
@@ -19,6 +21,9 @@ import {
   resolveGuideOverlaySourceForFloor,
 } from '../../../geometry/guideOverlayByFloor';
 import type { GeometryState } from '../../geometryStore';
+import { floorZoneUnavailable } from '../../../lib/converterFloorZone';
+import { showNotice } from '../../../lib/undoToast';
+import { applyWallStackCascade } from '../wallStackCascade';
 
 const generateId = () => Math.random().toString(36).substr(2, 9);
 
@@ -78,6 +83,9 @@ export const createFloorSlice: GeometryStoreSlice = (set, get) => ({
       );
       if (!anyFieldChanged) return state;
 
+      const oldElements = Object.values(state.elementsById);
+      const prevZones = get().floorsForZones(state.floors);
+      const underFloor = storeyUnderFloorAbove(prevFloor.zIndex, oldElements);
       const nextFloors = state.floors.map((floor) =>
         floor.id === id ? nextFloor : floor,
       );
@@ -86,7 +94,6 @@ export const createFloorSlice: GeometryStoreSlice = (set, get) => ({
       //   - a Floor.height edit (user override flow), or
       //   - a heightUserOverride flip (snap to walls vs decouple from walls).
       // Renames and isRoofSpace toggles do not affect effective heights, so they skip the cascade.
-      const oldElements = Object.values(state.elementsById);
       const nextElementsById = { ...state.elementsById };
       const applyPatch = (elementId: string, patch: object) => {
         const el = nextElementsById[elementId];
@@ -94,19 +101,26 @@ export const createFloorSlice: GeometryStoreSlice = (set, get) => ({
       };
       // Zone heights use each zone's own walls, so a storey height edit can change a zone even
       // when the storey's effective height (over every zone) does not.
-      const storeyHeightEdited = 'height' in updates || 'heightUserOverride' in updates;
-      // The walls standing at the storey's height follow it.
-      const wallPatches = storeyHeightEdited
-        ? storeyWallHeightPatches(
-          prevFloor.zIndex,
-          getStoreyHeight(prevFloor.zIndex, state.floors, oldElements),
-          getStoreyHeight(prevFloor.zIndex, nextFloors, oldElements),
-          oldElements,
-        )
-        : [];
-      // A height typed for the storey fills its walls that have none, once.
-      const fillPatches = 'height' in updates && nextFloor.heightUserOverride === true
-        ? heightlessStoreyWallPatches(prevFloor.zIndex, nextFloor.height, oldElements)
+      const storeyHeightEdited = 'height' in updates || 'heightUserOverride' in updates || 'floorZone' in updates;
+      // The walls standing at the storey's height follow its ceiling height and floor zone.
+      const nextZones = get().floorsForZones(nextFloors);
+      const ceilingAndZone = (floors: Floor[]) => {
+        const ceiling = storeyCeilingHeight(prevFloor.zIndex, floors, oldElements);
+        const zone = underFloor ? storeyFloorZone(prevFloor.zIndex, floors) : 0;
+        return ceiling === undefined || zone === undefined ? undefined : { ceiling, zone };
+      };
+      const from = storeyHeightEdited ? ceilingAndZone(prevZones) : undefined;
+      const to = storeyHeightEdited ? ceilingAndZone(nextZones) : undefined;
+      // Under a floor the walls need the floor zone: before the host has the rules, refuse.
+      if (storeyHeightEdited && (!from || !to)) {
+        showNotice(floorZoneUnavailable(), { error: true });
+        return {};
+      }
+      const wallPatches = from && to ? storeyWallHeightPatches(prevFloor.zIndex, from, to, oldElements) : [];
+      // A ceiling height typed for the storey fills its walls that have none, once (with the floor
+      // zone on those under a storey or a room in the roof).
+      const fillPatches = 'height' in updates && nextFloor.heightUserOverride === true && to
+        ? heightlessStoreyWallPatches(prevFloor.zIndex, nextFloor.height, oldElements, to.zone)
         : [];
       for (const { elementId, patch } of [...wallPatches, ...fillPatches]) applyPatch(elementId, patch);
       const elements = Object.values(nextElementsById);
@@ -142,9 +156,6 @@ export const createFloorSlice: GeometryStoreSlice = (set, get) => ({
   removeFloor: (id: string) => {
     // The floor's space labels go with it (a label on no floor names no room), and the room counts they gave.
     const removedZ = get().floors.find((floor) => floor.id === id)?.zIndex;
-    for (const labelId of get().spaceLabelIds) {
-      if (removedZ !== undefined && get().spaceLabelsById[labelId]?.storey === removedZ) get().removeSpaceLabel(labelId);
-    }
     set((state) => {
       const floorToRemove = state.floors.find((floor) => floor.id === id);
       if (!floorToRemove) return state;
@@ -182,6 +193,9 @@ export const createFloorSlice: GeometryStoreSlice = (set, get) => ({
       }
       // What a removed element hosted keeps the facing it had, as its own.
       keepFacingWhereHostLost(state.elementsById, remainingElementsById, state.globalOrientationOffset, state);
+      // The storey below keeps its ceiling height: its walls that were under the removed floor
+      // lose the floor zone.
+      if (!applyWallStackCascade(state.floors, state.elementsById, remainingElementsById, get().floorsForZones(state.floors), updatedFloors)) return state;
 
       const remainingSelectedElementIds = state.selectedElementIds.filter((elementId) => !removedElementIds.has(elementId));
       const selectionRemoved =
@@ -228,6 +242,11 @@ export const createFloorSlice: GeometryStoreSlice = (set, get) => ({
         guideOverlaySource: resolveGuideOverlaySourceForFloor(state.guideOverlaySourceByFloor, nextCurrentFloorZ).value,
       };
     });
+    // A removal the floor zone refused (applyWallStackCascade says why) keeps the floor and its labels.
+    if (get().floors.some((floor) => floor.id === id)) return;
+    for (const labelId of get().spaceLabelIds) {
+      if (removedZ !== undefined && get().spaceLabelsById[labelId]?.storey === removedZ) get().removeSpaceLabel(labelId);
+    }
     setTimeout(() => {
       get().saveToHistory('removeFloor');
     }, 0);

@@ -289,7 +289,7 @@ export function getFloorStackWarningElementIds(elements: Element[], floors: Floo
  * (`getWallAboveStoreyCeiling`). The part above the slab is not exported as this wall.
  */
 export function wallIntoStoreyAboveMessage(above: WallAboveStoreyCeiling): string {
-  return `This wall runs into ${fhsFloorCodeForCanvasFloor(above.storeyAboveZ)}: lower it to the storey height or split it. Its ${formatNumberForIssue(above.areaAboveM2)} m² above the storey's ceiling is not counted.`;
+  return `This wall runs into ${fhsFloorCodeForCanvasFloor(above.storeyAboveZ)}: lower it to the floor of ${fhsFloorCodeForCanvasFloor(above.storeyAboveZ)} or split it. Its ${formatNumberForIssue(above.areaAboveM2)} m² above that floor is not counted.`;
 }
 
 function formatNumberForIssue(value: number): string {
@@ -2057,7 +2057,7 @@ export const validateElementCore = (
         // An existing building's conversion reads the obstacle's kind alone.
         if (takesHemieForm(context)) break;
         if (typeof shadingElement.distance !== 'number' || !Number.isFinite(shadingElement.distance) || shadingElement.distance < 0) {
-          issues.push(geo('Distance is required and must be >= 0', 'distance'));
+          issues.push(geo('Enter the distance from the window to the shading, 0 m or more.', 'distance'));
         }
         if (!shadingElement.height || shadingElement.height === 0) {
           issues.push(geo('Height cannot be 0', 'height'));
@@ -2068,7 +2068,7 @@ export const validateElementCore = (
       } else {
         // For overhang/sidefin/reveal types, distance is user-input; the schema allows 0.
         if (typeof shadingElement.distance !== 'number' || !Number.isFinite(shadingElement.distance) || shadingElement.distance < 0) {
-          issues.push(geo('Distance is required and must be >= 0', 'distance'));
+          issues.push(geo('Enter the distance from the window to the shading, 0 m or more.', 'distance'));
         }
         if (!shadingElement.depth || shadingElement.depth === 0) {
           issues.push(geo('Depth cannot be 0', 'depth'));

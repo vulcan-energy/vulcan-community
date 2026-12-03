@@ -95,6 +95,8 @@ import type { BuildingElementOpaque, BuildingElementTransparent, Element, Elemen
 import { useNumericDraftInput, type NumericDraftCommitTrigger } from '../numericDraftInput';
 import { useDecimalInput, type NumericDraftInputBinding } from './formPrimitives';
 import { ADJACENT_LIKE_ELEMENT_TYPES } from '../../lib/elementArea';
+import { wallPitchFieldRefusal } from '../../lib/existingWallPitch';
+import { useTargetRules } from '../../hooks/useTargetRules';
 import type { ElementFormSelection } from './types';
 
 export interface WallSharedFormGroup {
@@ -319,10 +321,17 @@ export function useWallSharedFormState(args: {
       updateElement(selection.id, { pitch: newPitch });
     }
   };
+  // An existing building's wall line takes only the converter's wall pitch range.
+  const existingBuilding = useTargetRules().constructionBands;
+  const refusePitch = (value: number): string | undefined => (selection?.type === 'element'
+    ? wallPitchFieldRefusal(value, existingBuilding, getElementById(selection.id),
+      Object.values(geometryStore.getState().elementsById))
+    : undefined);
   const pitchDraftInput = useNumericDraftInput(pitch, commitTypedPitch, {
     commitOnChange: true,
     formatOnBlur: 'fixed2',
     syncExternal: true,
+    refuse: refusePitch,
   });
   const baseHeightInput = useDecimalInput('', commitElementNumericField('base_height'), { commitOnChange: true });
 

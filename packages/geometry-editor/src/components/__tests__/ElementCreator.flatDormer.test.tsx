@@ -3,9 +3,9 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { findTooltipText } from './findTooltipText';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import coreSchema from '../../../../../data/schemas/core-input.schema.json';
 import fhsSchema from '../../../../../data/schemas/input_fhs.schema.json';
 import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-host/src/editorServicePorts';
@@ -187,4 +187,112 @@ it('lays the dormer out as a part (mock-4): its roof in one row with Edit, its p
   expect(screen.queryByText('Applies to both cheek walls together.')).toBeNull();
   // Done, Duplicate and Delete, as a part's.
   for (const name of ['Done', 'Duplicate', 'Delete']) expect(screen.getByRole('button', { name })).toBeInTheDocument();
+});
+
+describe('the dormer Front window choice', () => {
+  const WINDOW = 'Roof 1 Wall (S) slope Dormer Window';
+  const setup = () => {
+    const shading = { id: 'sh', name: 'Dormer overhang', type: 'WindowShading', zoneId: elements[0]!.zoneId, parent_element: WINDOW, shading_type: 'overhang', depth: 0.3, distance: 0, coordinates: [{ x: 0, y: 0, z: 0 }] } as unknown as Element;
+    const all = [...elements, shading];
+    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+    store.setState({ zones: drawing.zones, elementsById: Object.fromEntries(all.map((e) => [e.id, e])), elementIds: all.map((e) => e.id), defaultsLoading: false } as never);
+    store.getState().seedHistory('open');
+    const front = elements.find((e) => e.name === 'Roof 1 Wall (S) slope Dormer Front Wall')!;
+    render(
+      <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <GeometryStoreProvider store={store}>
+          <ElementCreator selection={{ type: 'element', id: front.id } as never} setSelection={() => {}} useCard={false} />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>,
+    );
+    const names = () => Object.values(store.getState().elementsById).map((e) => e.name);
+    return { store, names };
+  };
+
+  it('removes the front window with its shading in one undo step, and Yes adds a fresh one', async () => {
+    const { store, names } = setup();
+    const choice = await screen.findByRole('group', { name: 'Front window' });
+    expect(within(choice).getByRole('button', { name: 'Yes' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(choice).getByRole('button', { name: 'No' }));
+    expect(names()).not.toContain(WINDOW);
+    expect(names()).not.toContain('Dormer overhang');
+    act(() => store.getState().undo());
+    expect(names()).toContain(WINDOW);
+    expect(names()).toContain('Dormer overhang');
+    act(() => store.getState().redo());
+    expect(names()).not.toContain(WINDOW);
+    fireEvent.click(within(await screen.findByRole('group', { name: 'Front window' })).getByRole('button', { name: 'Yes' }));
+    expect(names()).toContain(WINDOW);
+  });
+
+  it('does not bring back a front window the dormer no longer has when the dormer changes', async () => {
+    const { store, names } = setup();
+    const choice = await screen.findByRole('group', { name: 'Front window' });
+    const id = Object.values(store.getState().elementsById).find((e) => e.name === WINDOW)!.id;
+    act(() => store.getState().removeElement(id));
+    expect(within(choice).getByRole('button', { name: 'No' })).toHaveAttribute('aria-pressed', 'true');
+    const width = (await screen.findByText('Width')).closest('.part-editor__field')!.querySelector('input')!;
+    fireEvent.change(width, { target: { value: '2.2' } });
+    fireEvent.blur(width);
+    expect(names()).not.toContain(WINDOW);
+  });
+});
+
+describe('the dormer Side windows choice (existing building)', () => {
+  const FRONT = 'Roof 1 Wall (S) slope Dormer Front Wall';
+  const setup = () => {
+    // A saved answer is ignored: the side windows are the members the dormer has.
+    const saved = elements.map((e) => {
+      if (e.name !== FRONT) return e;
+      const bundle = (e.extra_json as { dormer_bundle: { parameters: Record<string, unknown> } }).dormer_bundle;
+      return { ...e, extra_json: { ...e.extra_json, dormer_bundle: { ...bundle, parameters: { ...bundle.parameters, sideWindows: true } } } } as Element;
+    });
+    const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hemDatabaseProducts: true, constructionBands: true }) };
+    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
+    store.setState({ zones: drawing.zones, elementsById: Object.fromEntries(saved.map((e) => [e.id, e])), elementIds: saved.map((e) => e.id), defaultsLoading: false } as never);
+    store.getState().seedHistory('open');
+    const front = saved.find((e) => e.name === FRONT)!;
+    render(
+      <GeometryEditorServicePortsProvider schemaPort={port} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <GeometryStoreProvider store={store}>
+          <ElementCreator selection={{ type: 'element', id: front.id } as never} setSelection={() => {}} useCard={false} />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>,
+    );
+    const sides = () => Object.values(store.getState().elementsById).flatMap((e) => {
+      const role = (e.extra_json as { dormer_bundle?: { role?: string } } | undefined)?.dormer_bundle?.role;
+      return role?.endsWith('-side-window') ? [role] : [];
+    }).sort();
+    return { store, sides };
+  };
+  const changeWidth = async () => {
+    const width = (await screen.findByText('Width')).closest('.part-editor__field')!.querySelector('input')!;
+    fireEvent.change(width, { target: { value: '2.2' } });
+    fireEvent.blur(width);
+  };
+
+  it('ignores a saved answer, adds both side windows on Yes, and never brings back one the dormer no longer has', async () => {
+    const { store, sides } = setup();
+    const choice = await screen.findByRole('group', { name: 'Side windows' });
+    expect(within(choice).getByRole('button', { name: 'No side windows' })).toHaveAttribute('aria-pressed', 'true');
+    await changeWidth();
+    expect(sides()).toEqual([]);
+    fireEvent.click(within(choice).getByRole('button', { name: 'Both sides' }));
+    expect(sides()).toEqual(['left-side-window', 'right-side-window']);
+    // A value the assessor set on a window survives a change to the dormer.
+    const byRole = (role: string) => Object.values(store.getState().elementsById).find((e) => (e.extra_json as { dormer_bundle?: { role?: string } } | undefined)?.dormer_bundle?.role === role)!;
+    for (const [role, u] of [['window', 1.4], ['right-side-window', 1.1]] as const) {
+      const el = byRole(role);
+      act(() => store.getState().updateElement(el.id, { extra_json: { ...el.extra_json, u_value: u } } as Partial<Element>));
+    }
+    await changeWidth();
+    expect((byRole('window').extra_json as Record<string, unknown>).u_value).toBe(1.4);
+    expect((byRole('right-side-window').extra_json as Record<string, unknown>).u_value).toBe(1.1);
+    const left = Object.values(store.getState().elementsById).find((e) => (e.extra_json as { dormer_bundle?: { role?: string } } | undefined)?.dormer_bundle?.role === 'left-side-window')!;
+    act(() => store.getState().removeElement(left.id));
+    await changeWidth();
+    expect(sides()).toEqual(['right-side-window']);
+    fireEvent.click(within(await screen.findByRole('group', { name: 'Side windows' })).getByRole('button', { name: 'No side windows' }));
+    expect(sides()).toEqual([]);
+  });
 });

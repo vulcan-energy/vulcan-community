@@ -2167,6 +2167,10 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'number',
     unitSemantic: 'fraction',
   },
+  'Dormer:frontWindow': {
+    description: "Whether the dormer has a window in its front wall. An existing building's EPC needs one.",
+    type: 'string',
+  },
   'Dormer:sideWindows': {
     description: "Whether the dormer has a window in each side wall.",
     type: 'string',

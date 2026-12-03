@@ -21,6 +21,7 @@ import {
   type DuctType,
 } from '../stores/geometryStore';
 import { StandardInput } from './StandardInput';
+import { typedNumber } from './numericDraftInput';
 import { StandardDropdown } from './StandardDropdown';
 import { SearchableDescribedSelect } from './SearchableDescribedSelect';
 import { AssemblyLibraryPicker } from './AssemblyLibraryPicker';
@@ -30,7 +31,7 @@ import type { AssemblyExample } from '../lib/assemblyTypes';
 import { ASSEMBLY_SET_ASIDE_KEY, MASS_CLASS_LABELS, parseVulcanAssemblyV1FromExtraJson, setAsideAssemblyEnvelope } from '../lib/assemblyAppliedUi';
 import { GROUND_FLOOR_TYPE_LABELS, type GroundFloorType } from '../lib/groundFloor';
 import { getElementTypeDisplayName } from '../lib/displayNames';
-import { isVulcanUiPartyFloorElement, getPartyWallFabricFields, getPartyWallCavityFields, readPartyWallFabricValue, partyWallFabricPatch, PARTY_WALL_LINING_CAVITY_TYPES, PARTY_WALL_LINING_OPTIONS } from '../lib/assemblyMaterialFabric';
+import { isVulcanUiPartyFloorElement, getPartyWallFabricFields, getPartyWallCavityFields, readPartyWallFabricValue, partyWallFabricPatch, PARTY_WALL_LINING_NOT_TAKEN, PARTY_WALL_LINING_OPTIONS, partyWallTakesLining } from '../lib/assemblyMaterialFabric';
 import { assemblyPitchDegForElement } from '../lib/assemblyFabric';
 import {
   assemblyElementMode,
@@ -81,6 +82,7 @@ import { hemieConstructionKeys, hemieConstructionSetting, hemieConstructionType,
 import { hemieWallFieldPlacement, hemieWallMoreLabels, inferThermalMethod } from '../lib/thermalMethod';
 import { WINDOW_OPENING_TYPES, openingTypeBulkWindows, windowSections, withOpeningType } from '../lib/hemieBundles';
 import { useTargetRules } from '../hooks/useTargetRules';
+import { existingWallPitchRefusal } from '../lib/existingWallPitch';
 import { useKeyedState } from '../hooks/useKeyedState';
 import { useFabricPresetRulesVersion } from '../hooks/useFabricPresetRulesVersion';
 import { buildLightingPatch, getLightingFieldValue } from './elementForms/lighting';
@@ -213,6 +215,8 @@ type LiveNumberBounds = {
   min?: number;
   max?: number;
   exclusiveMin?: boolean;
+  /** Why the selection cannot take a number in range (a method's own range), or undefined. */
+  refuse?: (value: number) => string | undefined;
 };
 
 const LIVE_NUMBER_BOUNDS: Record<string, LiveNumberBounds> = {
@@ -962,11 +966,13 @@ const SecondaryGroupPills: React.FC<{
   );
 };
 
+/**
+ * The range message for a bulk number draft. The draft reaches here only as text that reads as a
+ * number or blank: the `type="number"` field holds and names any other text itself.
+ */
 const validateLiveNumberDraft = (raw: string, bounds: LiveNumberBounds | undefined): string | null => {
-  const trimmed = raw.trim();
-  if (trimmed === '') return null;
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed)) return 'Must be a valid number';
+  const parsed = typedNumber(raw);
+  if (Number.isNaN(parsed)) return null;
   if (bounds?.min !== undefined) {
     if (bounds.exclusiveMin ? parsed <= bounds.min : parsed < bounds.min) {
       return bounds.exclusiveMin
@@ -977,7 +983,7 @@ const validateLiveNumberDraft = (raw: string, bounds: LiveNumberBounds | undefin
   if (bounds?.max !== undefined && parsed > bounds.max) {
     return `Must be at most ${bounds.max}`;
   }
-  return null;
+  return bounds?.refuse?.(parsed) ?? null;
 };
 
 export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
@@ -1859,30 +1865,24 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     return perId;
   }, [elementsById]);
 
-  /** Records the draft keystroke, then runs `apply` only for a valid, in-bounds number. */
+  /** Runs `apply` only for a number in bounds; blank, unreadable or out-of-range text applies nothing. */
   const withValidLiveNumber = useCallback((
-    fieldKey: string,
     raw: string,
     bounds: LiveNumberBounds | undefined,
     apply: (value: number) => void,
   ) => {
-    setLiveDrafts((prev) => ({ ...prev, [fieldKey]: raw }));
-    const trimmed = raw.trim();
-    if (trimmed === '') return;
-    if (validateLiveNumberDraft(raw, bounds)) return;
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) return;
+    const parsed = typedNumber(raw);
+    if (Number.isNaN(parsed) || validateLiveNumberDraft(raw, bounds)) return;
     apply(parsed);
-  }, [setLiveDrafts]);
+  }, []);
 
   const commitLiveNumber = useCallback((
-    fieldKey: string,
     raw: string,
     bounds: LiveNumberBounds | undefined,
     buildPatch: (el: Element, value: number) => Partial<Element> | null,
     targetIds: string[] = activeElementIds,
   ) => {
-    withValidLiveNumber(fieldKey, raw, bounds, (value) => {
+    withValidLiveNumber(raw, bounds, (value) => {
       const perId = buildPerElementPatches(targetIds, (el) => buildPatch(el, value));
       if (Object.keys(perId).length === 0) return;
       updateElementsBulk(perId);
@@ -1920,25 +1920,23 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   }, [activeElementIds, applyExtraJsonPatches, buildPerElementPatches]);
 
   const commitElementNumber = useCallback((
-    fieldKey: string,
     raw: string,
     bounds: LiveNumberBounds | undefined,
     buildPatch: (el: Element, value: number) => Partial<Element> | null,
     targetIds: string[] = activeElementIds,
   ) => {
-    withValidLiveNumber(fieldKey, raw, bounds, (value) => {
+    withValidLiveNumber(raw, bounds, (value) => {
       applyElementPatches((el) => buildPatch(el, value), targetIds);
     });
   }, [activeElementIds, applyElementPatches, withValidLiveNumber]);
 
   const commitExtraJsonNumber = useCallback((
-    fieldKey: string,
     raw: string,
     bounds: LiveNumberBounds | undefined,
     buildPatch: (el: Element, value: number) => Record<string, unknown> | null,
     targetIds: string[] = activeElementIds,
   ) => {
-    withValidLiveNumber(fieldKey, raw, bounds, (value) => {
+    withValidLiveNumber(raw, bounds, (value) => {
       applyExtraJsonPatches(buildPerElementPatches(targetIds, (el) => buildPatch(el, value)));
     });
   }, [activeElementIds, applyExtraJsonPatches, buildPerElementPatches, withValidLiveNumber]);
@@ -1960,12 +1958,43 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   const skippedOpeningWindowCount = countBulkEditBlockedWindows(activeWindowSurfaceElements, windowPartsPhysical);
 
   /**
-   * Shared props for the panel's live-editing number inputs. The three variants differ only in
+   * Props for a bulk number field, which edits every selected element at once. The field keeps a
+   * draft while it is typed in and applies it on blur or Enter, so no partial keystroke ("1" of
+   * "1.5") reaches the selection. A draft out of range stays with its message and applies nothing.
+   */
+  const bulkNumberFieldProps = (
+    fieldKey: string,
+    summary: ReturnType<typeof describeDistribution>,
+    enabled: boolean,
+    placeholder: string,
+    bounds: LiveNumberBounds | undefined,
+    apply: (raw: string) => void,
+  ) => {
+    const draft = liveDrafts[fieldKey];
+    const error = draft !== undefined ? validateLiveNumberDraft(draft, bounds) : null;
+    return {
+      value: liveNumberValue(fieldKey, summary, enabled),
+      onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+        setLiveDrafts((prev) => ({ ...prev, [fieldKey]: e.target.value })),
+      onBlur: () => {
+        if (draft === undefined || error) return;
+        apply(draft);
+        clearLiveDraft(fieldKey);
+      },
+      placeholder,
+      min: bounds?.min,
+      max: bounds?.max,
+      error: error ?? undefined,
+      'aria-invalid': error ? true : undefined,
+    };
+  };
+
+  /**
+   * Shared props for the panel's bulk number inputs. The three variants differ only in
    * where the committed value lands (element field, extra_json, or manual-scope extra_json).
    */
   const numberInputProps = <TPatch,>(
     commit: (
-      fieldKey: string,
       raw: string,
       bounds: LiveNumberBounds | undefined,
       buildPatch: (el: Element, value: number) => TPatch | null,
@@ -1979,23 +2008,21 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     buildPatch: (el: Element, value: number) => TPatch | null,
     bounds: LiveNumberBounds | undefined = LIVE_NUMBER_BOUNDS[fieldKey],
     targetIds: string[] = activeElementIds,
-  ) => {
-    const draft = liveDrafts[fieldKey];
-    const error = draft !== undefined ? validateLiveNumberDraft(draft, bounds) : null;
-    return {
-      value: liveNumberValue(fieldKey, summary, enabled),
-      onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
-        commit(fieldKey, e.target.value, bounds, buildPatch, targetIds),
-      onBlur: () => clearLiveDraft(fieldKey),
-      placeholder: liveNumberPlaceholder(summary, enabled, fallbackPlaceholder),
-      title: enabled ? summary.title : undefined,
-      disabled: !enabled,
-      min: bounds?.min,
-      max: bounds?.max,
-      error: error ?? undefined,
-      'aria-invalid': error ? true : undefined,
-    };
-  };
+  ) => ({
+    ...bulkNumberFieldProps(
+      fieldKey, summary, enabled, liveNumberPlaceholder(summary, enabled, fallbackPlaceholder), bounds,
+      (raw) => commit(raw, bounds, buildPatch, targetIds),
+    ),
+    title: enabled ? summary.title : undefined,
+    disabled: !enabled,
+  });
+
+  // An existing building's wall lines take only the converter's wall pitch range.
+  const wallPitchBounds = (targets: readonly Element[]): LiveNumberBounds => ({
+    ...LIVE_NUMBER_BOUNDS.pitch,
+    refuse: (value) => existingWallPitchRefusal(value, constructionBands, targets, Object.values(elementsById),
+      'For a flatter surface, draw a roof or a floor.'),
+  });
 
   const liveNumberInputProps = numberInputProps<Partial<Element>>(commitLiveNumber);
   const elementNumberInputProps = numberInputProps<Partial<Element>>(commitElementNumber);
@@ -2017,8 +2044,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
       {renderTooltipRowLabel(fieldKey, label, enabled, hint, targetIds)}
       <div className="multi-select-row__control">
         <StandardInput
-          type="text"
-          inputMode="decimal"
+          type="number"
           unit={rowFieldUnit(fieldKey, label, targetIds)}
           step="0.01"
           variant="ghost"
@@ -2053,8 +2079,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
       {renderTooltipRowLabel(fieldKey, label, enabled, hint, targetIds)}
       <div className="multi-select-row__control">
         <StandardInput
-          type="text"
-          inputMode="decimal"
+          type="number"
           unit={rowFieldUnit(fieldKey, label, targetIds)}
           step="0.01"
           variant="ghost"
@@ -2089,8 +2114,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
       {renderTooltipRowLabel(fieldKey, label, enabled, hint, targetIds)}
       <div className="multi-select-row__control">
         <StandardInput
-          type="text"
-          inputMode="decimal"
+          type="number"
           unit={rowFieldUnit(fieldKey, label, targetIds)}
           step="0.01"
           variant="ghost"
@@ -2149,13 +2173,13 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   }, [activeElements, hasLineWalls]);
 
   const handleSnap = () => {
-    const tol = parseFloat(snapTolerance);
+    const tol = typedNumber(snapTolerance);
     if (isNaN(tol) || tol <= 0) return;
     snapSelectedElements(activeElementIds, tol);
   };
 
   const handleTrim = () => {
-    const tol = parseFloat(snapTolerance);
+    const tol = typedNumber(snapTolerance);
     if (isNaN(tol) || tol <= 0) return;
     // Reuse same floor validation as canSnap
     if (!canSnap) return;
@@ -2163,7 +2187,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   };
 
   const handleRightAlign = () => {
-    const tol = parseFloat(angleTolerance);
+    const tol = typedNumber(angleTolerance);
     if (isNaN(tol) || tol <= 0) return;
     rightAlignSelectedElements(activeElementIds, tol);
   };
@@ -2184,7 +2208,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   };
 
   const handleRotate = () => {
-    const angle = parseFloat(rotateAngle);
+    const angle = typedNumber(rotateAngle);
     if (!canTransform || !Number.isFinite(angle) || angle <= 0) return;
     rotateSelectedElements(
       selectedElementIds,
@@ -2201,20 +2225,13 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     buildPatch: (el: Element, value: number) => Record<string, unknown> | null,
     bounds: LiveNumberBounds | undefined,
   ) => {
-    const fieldKey = `manual:${scopeKey}:${metricKey}`;
-    const draft = liveDrafts[fieldKey];
-    const error = draft !== undefined ? validateLiveNumberDraft(draft, bounds) : null;
     return {
-      value: liveNumberValue(fieldKey, summary, targetIds.length > 0),
-      onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
-        commitExtraJsonNumber(fieldKey, e.target.value, bounds, buildPatch, targetIds),
-      onBlur: () => clearLiveDraft(fieldKey),
-      placeholder: liveNumberPlaceholder(summary, true, fallbackPlaceholder),
+      ...bulkNumberFieldProps(
+        `manual:${scopeKey}:${metricKey}`, summary, targetIds.length > 0,
+        liveNumberPlaceholder(summary, true, fallbackPlaceholder), bounds,
+        (raw) => commitExtraJsonNumber(raw, bounds, buildPatch, targetIds),
+      ),
       title: summary.title,
-      min: bounds?.min,
-      max: bounds?.max,
-      error: error ?? undefined,
-      'aria-invalid': error ? true : undefined,
     };
   };
 
@@ -2239,8 +2256,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
       )}
       <div className="multi-select-row__control">
         <StandardInput
-          type="text"
-          inputMode="decimal"
+          type="number"
           unit={unit ?? rowFieldUnit(
             MANUAL_METRIC_TOOLTIP_FIELD_KEY[metricKey] ?? metricKey,
             label,
@@ -2477,6 +2493,9 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   const partyWallCavityTypeSummary = describeDistribution(
     computeScalarDistribution(wallDimensionElements, isPartyWall, (el) => extraJsonRecord(el).party_wall_cavity_type),
   );
+  // The lining is set on every selected party wall, so each must take one.
+  const partyWallsTakeLining = wallDimensionElements.filter(isPartyWall)
+    .every((el) => partyWallTakesLining(extraJsonRecord(el).party_wall_cavity_type, constructionBands));
   const partyWallLiningTypeSummary = describeDistribution(
     computeScalarDistribution(wallDimensionElements, isPartyWall, (el) => extraJsonRecord(el).party_wall_lining_type),
   );
@@ -2869,7 +2888,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               'e.g. 90',
               (el, value) => (isOpaque(el) && isVariablePitchWallLike(el) ? { pitch: value } as Partial<Element> : null),
               undefined,
-              LIVE_NUMBER_BOUNDS.pitch,
+              wallPitchBounds(activeOpaqueVariablePitchElements),
               activeOpaqueVariablePitchIds,
             )}
             {activeOpaqueSurfaceFacingIds.length > 0 && renderSurfaceFacingRow(
@@ -2908,7 +2927,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               'e.g. 90',
               (el, value) => (isWallLike(el) && !isOpaque(el) && isVariablePitchWallLike(el) ? { pitch: value } as Partial<Element> : null),
               undefined,
-              LIVE_NUMBER_BOUNDS.pitch,
+              wallPitchBounds(nonOpaqueVariablePitchElements),
               nonOpaqueVariablePitchIds,
             )}
             {nonOpaqueSurfaceFacingIds.length > 0 && renderSurfaceFacingRow(
@@ -2947,7 +2966,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                   ...extraJsonRecord(el),
                   party_wall_cavity_type: value,
                 };
-                if (!PARTY_WALL_LINING_CAVITY_TYPES.has(value)) {
+                if (!partyWallTakesLining(value, constructionBands)) {
                   delete nextExtra.party_wall_lining_type;
                 }
                 if (value !== 'defined_resistance') {
@@ -2961,10 +2980,10 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
             {renderSelectRow(
               'Party Wall Lining Type',
               partyWallLiningTypeSummary,
-              wallDimensionIds.length > 0,
+              wallDimensionIds.length > 0 && partyWallsTakeLining,
               PARTY_WALL_LINING_OPTIONS,
               (value) => applyExtraJsonChoice((el) => (isPartyWall(el) ? { party_wall_lining_type: value } : null), wallDimensionIds),
-              undefined,
+              partyWallsTakeLining ? undefined : PARTY_WALL_LINING_NOT_TAKEN,
               wallDimensionIds,
             )}
             {partyWallCavityFields.supportsResistance && renderExtraJsonNumberRow(
@@ -3818,7 +3837,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                     type="button"
                     className="btn editor-action-btn editor-action-btn--secondary multi-select-geometry-action"
                     onClick={handleSnap}
-                    disabled={!(canSnap || hasServiceLines) || parseFloat(snapTolerance) <= 0}
+                    disabled={!(canSnap || hasServiceLines) || !(typedNumber(snapTolerance) > 0)}
                     title={canSnap || hasServiceLines ? 'Snap nearby ends together using this tolerance.' : 'Select 2+ line walls, ducts or pipes'}
                   >
                     Snap Ends
@@ -3827,7 +3846,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                     type="button"
                     className="btn editor-action-btn editor-action-btn--secondary multi-select-geometry-action"
                     onClick={handleTrim}
-                    disabled={!canSnap || parseFloat(snapTolerance) <= 0}
+                    disabled={!canSnap || !(typedNumber(snapTolerance) > 0)}
                     title={canSnap ? 'Trim selected line walls at overlaps and extensions using this tolerance.' : 'Select 2+ line walls on the same floor'}
                   >
                     Trim Walls
@@ -3839,6 +3858,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                     type="text"
                     inputMode="decimal"
                     value={snapTolerance}
+                    unreadable={snapTolerance.trim() !== '' && Number.isNaN(typedNumber(snapTolerance))}
                     onChange={(e) => setSnapTolerance(e.target.value)}
                     step="0.01"
                     variant="ghost"
@@ -3869,7 +3889,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                     type="button"
                     className="btn editor-action-btn editor-action-btn--secondary multi-select-geometry-action"
                     onClick={handleRightAlign}
-                    disabled={parseFloat(angleTolerance) <= 0}
+                    disabled={!(typedNumber(angleTolerance) > 0)}
                     title="Straighten selected line walls close to 0°, 90°, 180°, or 270° using this tolerance."
                   >
                     Right Align
@@ -3881,6 +3901,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                     type="text"
                     inputMode="decimal"
                     value={angleTolerance}
+                    unreadable={angleTolerance.trim() !== '' && Number.isNaN(typedNumber(angleTolerance))}
                     onChange={(e) => setAngleTolerance(e.target.value)}
                     step="1"
                     variant="ghost"
@@ -3918,7 +3939,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                       type="button"
                       className="btn editor-action-btn editor-action-btn--secondary multi-select-geometry-action"
                       onClick={handleRotate}
-                      disabled={!Number.isFinite(parseFloat(rotateAngle)) || parseFloat(rotateAngle) <= 0}
+                      disabled={!(typedNumber(rotateAngle) > 0)}
                     >
                       Rotate
                     </button>
@@ -3937,6 +3958,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                       type="text"
                       inputMode="decimal"
                       value={rotateAngle}
+                      unreadable={rotateAngle.trim() !== '' && Number.isNaN(typedNumber(rotateAngle))}
                       onChange={(event) => setRotateAngle(event.target.value)}
                       step="1"
                       variant="ghost"

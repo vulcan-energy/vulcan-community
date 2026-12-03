@@ -5,6 +5,8 @@ import React from 'react';
 import ReactDOM from 'react-dom';
 import { ModalHeader } from '../ModalHeader';
 import { DraftSafeNumberInput } from '../DraftSafeNumberInput';
+import { SourceNote } from '../FieldSource';
+import { DEFAULT_OVERLAY_PDF_PAGE } from '../../lib/overlayPdfPage';
 import './OverlayPdfImportModal.css';
 
 interface OverlayPdfImportModalProps {
@@ -21,8 +23,11 @@ interface OverlayPdfImportModalProps {
   onConfirm: () => void;
 }
 
-export const OverlayPdfImportModal: React.FC<OverlayPdfImportModalProps> = ({
-  isOpen,
+// Mounted only while open, so a blank page field is forgotten when the modal closes.
+export const OverlayPdfImportModal: React.FC<OverlayPdfImportModalProps> = (props) =>
+  props.isOpen && typeof document !== 'undefined' ? <OpenOverlayPdfImportModal {...props} /> : null;
+
+const OpenOverlayPdfImportModal: React.FC<OverlayPdfImportModalProps> = ({
   fileName,
   page,
   numPages,
@@ -34,7 +39,7 @@ export const OverlayPdfImportModal: React.FC<OverlayPdfImportModalProps> = ({
   onPageChange,
   onConfirm,
 }) => {
-  if (!isOpen || typeof document === 'undefined') return null;
+  const [pageBlank, setPageBlank] = React.useState(false);
 
   const canGoPrev = page > 1;
   const canGoNext = page < numPages;
@@ -58,27 +63,33 @@ export const OverlayPdfImportModal: React.FC<OverlayPdfImportModalProps> = ({
           <div className="overlay-pdf-import-controls">
             <button
               className="draw-button"
-              onClick={() => onPageChange(page - 1)}
+              onClick={() => { setPageBlank(false); onPageChange(page - 1); }}
               disabled={!canGoPrev || isPreviewLoading || isImporting}
             >
               Previous
             </button>
             <label className="overlay-pdf-import-page-field">
               <span>Page</span>
+              {pageBlank && <SourceNote>default</SourceNote>}
               <DraftSafeNumberInput
                 className="compact-input"
                 inputMode="numeric"
                 min={1}
                 max={numPages}
-                value={page}
-                onChange={(e) => onPageChange(Number.parseInt(e.target.value, 10) || 1)}
+                value={pageBlank ? '' : page}
+                placeholder={String(DEFAULT_OVERLAY_PDF_PAGE)}
+                onChange={(e) => {
+                  const blank = e.target.value.trim() === '';
+                  setPageBlank(blank);
+                  onPageChange(blank ? DEFAULT_OVERLAY_PDF_PAGE : Number(e.target.value));
+                }}
                 disabled={isPreviewLoading || isImporting}
               />
               <span>of {numPages}</span>
             </label>
             <button
               className="draw-button"
-              onClick={() => onPageChange(page + 1)}
+              onClick={() => { setPageBlank(false); onPageChange(page + 1); }}
               disabled={!canGoNext || isPreviewLoading || isImporting}
             >
               Next

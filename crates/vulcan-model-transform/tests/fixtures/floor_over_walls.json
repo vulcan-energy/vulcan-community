@@ -1,0 +1,515 @@
+{
+  "apps/cli/src/__tests__/fixtures/bungalow_box_bay.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "apps/cli/src/__tests__/fixtures/bungalow_conservatory_dual.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "apps/cli/src/__tests__/fixtures/bungalow_flat_dormer.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "apps/cli/src/__tests__/fixtures/bungalow_low_box_bay.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "apps/cli/src/__tests__/fixtures/bungalow_pitched_box_bay.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "apps/cli/src/__tests__/fixtures/epc_existing_building.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/hemie_rear_extension.csv": {
+    "Ext E": false,
+    "Ext N": false,
+    "Ext W": false,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/hemie_rear_extension_shared.csv": {
+    "Ext E": false,
+    "Ext N": false,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false,
+    "West": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/bow_hipped.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/box_flat.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/box_hipped.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/box_mono35.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/box_one_side.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/bungalow_flat_roof_end_wall.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/bungalow_mono_cold_loft.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/bungalow_mono_run_on_warm.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/bungalow_run_on_cold_loft.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/bungalow_run_on_warm.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/canted_hipped.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/bay_roofs/canted_sides_differ.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/bow_hipped.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/bow_lean_to.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/l_shape_hipped.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/l_shape_lean_to.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/p_shape_hipped.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/p_shape_lean_to.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/rectangle_dual.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/rectangle_flat.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/rectangle_hipped.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/rectangle_lean_to.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/t_shape_hipped.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/t_shape_lean_to.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/victorian_hipped.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/victorian_lean_to.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/epc_full_input/existing/bungalow_box_bay_split.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/epc_full_input/existing/combi_weather_curve_surfaces.csv": {
+    "Party Wall (E)": true,
+    "Party Wall (E) 1": true,
+    "Wall (N)": true,
+    "Wall (N) 1": true,
+    "Wall (S)": true,
+    "Wall (S) 1": true,
+    "Wall (W)": true,
+    "Wall (W) 1": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/epc_full_input/existing/elec_boiler_product.csv": {
+    "Party Wall (E)": true,
+    "Party Wall (E) 1": false,
+    "Wall (N)": true,
+    "Wall (N) 1": false,
+    "Wall (S)": true,
+    "Wall (S) 1": false,
+    "Wall (W)": true,
+    "Wall (W) 1": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/epc_full_input/existing/hiu_existing.csv": {
+    "Party Wall (E)": true,
+    "Party Wall (E) 1": true,
+    "Wall (N)": true,
+    "Wall (N) 1": true,
+    "Wall (S)": true,
+    "Wall (S) 1": true,
+    "Wall (W)": true,
+    "Wall (W) 1": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/epc_full_input/existing/mvhr_existing.csv": {
+    "Party Wall (E)": true,
+    "Party Wall (E) 1": false,
+    "Wall (N)": true,
+    "Wall (N) 1": false,
+    "Wall (S)": true,
+    "Wall (S) 1": false,
+    "Wall (W)": true,
+    "Wall (W) 1": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_extension.csv": {
+    "Ext E": false,
+    "Ext N": false,
+    "Ext W": false,
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (N) 2": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_extension_basement.csv": {
+    "Ext E": false,
+    "Ext N": false,
+    "Ext W": false,
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (N) 2": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_extension_inset.csv": {
+    "Ext E": false,
+    "Ext N": false,
+    "Ext W": false,
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (N) 2": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_extension_short_floor.csv": {
+    "Ext E": false,
+    "Ext N": false,
+    "Ext W": false,
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (N) 2": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_extension_strip_tie.csv": {
+    "Ext E": false,
+    "Ext N": false,
+    "Ext W": false,
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (N) 2": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_two_floors_under_room.csv": {
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (N) 2": true,
+    "Wall (N) 3": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/ground_floor_flat.csv": {
+    "Party Wall": false,
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) 1": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/semi_room_in_roof.csv": {
+    "Party Wall (E)": true,
+    "Party Wall (E) 1": true,
+    "Wall (N)": true,
+    "Wall (N) 1": true,
+    "Wall (S)": true,
+    "Wall (S) 1": true,
+    "Wall (W)": true,
+    "Wall (W) 1": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/set_in_room_eaves_strip_lean_to.csv": {
+    "W00": true,
+    "W01": true,
+    "W02": true,
+    "W03": true,
+    "W04": true,
+    "W05": true,
+    "W10": true,
+    "W11": true,
+    "W12": true,
+    "W13": false,
+    "W14": false,
+    "W15": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/two_storey_bay_raised_part.csv": {
+    "Wall (E)": true,
+    "Wall (E) passage": false,
+    "Wall (N)": true,
+    "Wall (N) F1": false,
+    "Wall (N) passage": false,
+    "Wall (S)": true,
+    "Wall (S) (2)": true,
+    "Wall (S) F1": false,
+    "Wall (S) passage": false,
+    "Wall (W)": true,
+    "Wall (W) F1": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/saved_bays/box_low_flat.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/saved_bays/box_pitched.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/saved_bays/canted_flat_typed.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/saved_bays/canted_pitched.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (S) (2)": false,
+    "Wall (W)": false
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/conservatory_footprints/bow.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/conservatory_footprints/l_shape.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/conservatory_footprints/p_shape.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/conservatory_footprints/rectangle.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/conservatory_footprints/t_shape.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/conservatory_footprints/victorian.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_loft_dormer.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_loft_rooflight.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_mansard.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_dormer.csv": {
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_gable.csv": {
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_gable_floor.csv": {
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_hip.csv": {
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_rooflight.csv": {
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_setin.csv": {
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_vault.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_vault_dormer.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  }
+}

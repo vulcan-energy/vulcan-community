@@ -5,8 +5,6 @@
 // modules. Moved verbatim from ElementCreator.tsx: modules cannot import from
 // the orchestrator component without creating an import cycle.
 
-import { useEffect, useRef, useState } from 'react';
-import type React from 'react';
 import { useNumericDraftInput, type NumericDraftCommitTrigger } from '../numericDraftInput';
 
 // Custom hook for decimal input handling with proper typing support.
@@ -19,110 +17,19 @@ export const useDecimalInput = (
   formatOnBlur: options?.formatOnBlur ?? 'fixed2',
 });
 
-// Input for a whole-number field (a count, a bearing in degrees).
-// - Accepts blank while editing
-// - Stores the number typed. A fraction is not rounded: the element's check names it
-//   (a unit number of 2.5 stored as 3 hid the fault).
+// Input for a whole-number field (a count). A fraction does not read as a whole number: the field asks
+// for one and the stored value stays (a unit number of 2.5 stored as 3 hid the fault).
 export const useIntegerInput = (
   initialValue: number | '' = '',
   onCommit?: (value: number | '') => void,
   options?: { commitOnChange?: boolean },
-) => {
-  const [value, setValue] = useState<number | ''>(initialValue);
-  const [inputValue, setInputValue] = useState<string>(initialValue === '' ? '' : initialValue.toString());
-  const [isEditing, setIsEditing] = useState(false);
-  const isEditingRef = useRef(isEditing);
-  const commitOnChange = options?.commitOnChange ?? false;
-  useEffect(() => {
-    isEditingRef.current = isEditing;
-  }, [isEditing]);
-  const setExternalValue = (nextValue: number | '') => {
-    setIsEditing(false);
-    setValue(nextValue);
-    setInputValue(nextValue === '' ? '' : nextValue.toString());
-  };
-  const syncValue = (nextValue: number | '') => {
-    if (isEditingRef.current) return;
-    setValue(nextValue);
-    setInputValue(nextValue === '' ? '' : nextValue.toString());
-  };
-
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const rawValue = e.target.value;
-    setIsEditing(true);
-    setInputValue(rawValue);
-    if (!commitOnChange) return;
-
-    const trimmed = rawValue.trim();
-    if (trimmed === '') {
-      setValue('');
-      onCommit?.('');
-      return;
-    }
-
-    const parsed = Number(trimmed);
-    if (Number.isFinite(parsed)) {
-      setValue(parsed);
-      onCommit?.(parsed);
-    }
-  };
-
-  const commitRawValue = (rawValue: string) => {
-    // Focus passing through writes nothing (see useNumericDraftInput).
-    if (!isEditing && rawValue.trim() === inputValue.trim()) return;
-    setIsEditing(false);
-    const emitCommit = (nextValue: number | '') => {
-      if (!onCommit) return;
-      setTimeout(() => onCommit(nextValue), 0);
-    };
-    const trimmed = rawValue.trim();
-    if (trimmed === '') {
-      setValue('');
-      setInputValue('');
-      emitCommit('');
-    } else {
-      const parsed = Number(trimmed);
-      if (Number.isFinite(parsed)) {
-        setValue(parsed);
-        setInputValue(String(parsed));
-        emitCommit(parsed);
-      } else {
-        // Reset to previous valid value on invalid input
-        setInputValue(value === '' ? '' : value.toString());
-      }
-    }
-  };
-
-  const handleBlur = (e?: React.FocusEvent<HTMLInputElement>) => {
-    commitRawValue(e?.currentTarget.value ?? inputValue);
-  };
-
-  return {
-    value,
-    setValue: setExternalValue,
-    syncValue,
-    inputValue,
-    handleInputChange,
-    handleBlur,
-    isEditing,
-  };
-};
-
-export const decimalInputProps = (input: ReturnType<typeof useDecimalInput>) => ({
-  type: 'text' as const,
-  inputMode: 'decimal' as const,
-  value: input.inputValue,
-  onChange: input.handleInputChange,
-  onBlur: input.handleBlur,
+) => useNumericDraftInput(initialValue, onCommit, {
+  commitOnChange: options?.commitOnChange,
+  formatOnBlur: 'number',
+  integer: true,
 });
 
-export const integerInputProps = (input: ReturnType<typeof useIntegerInput>) => ({
-  type: 'text' as const,
-  inputMode: 'numeric' as const,
-  value: input.inputValue,
-  onChange: input.handleInputChange,
-  onBlur: input.handleBlur,
-});
+export { numericInputProps, type NumericDraftInputBinding } from '../numericDraftInput';
 
 export const numericDraftValueOrDefault = (value: number | '', fallback: number): number => (
   typeof value === 'number' && Number.isFinite(value) ? value : fallback
@@ -135,21 +42,13 @@ export function readExtraJsonRecord(value: unknown): Record<string, unknown> {
   return {};
 }
 
-/** The binding shape returned by useDecimalInput — used to type ctx bindings for
- * shared (not-yet-extracted wall family) inputs like heightInput/distanceInput
- * that per-family modules read/write but never own. */
-export type NumericDraftInputBinding = ReturnType<typeof useDecimalInput>;
-
 // Utility function for conditional formatting - integers show as integers, decimals
 // show 2dp. Moved from ElementCreator.tsx: shared between the orchestrator's own
 // (not-yet-extracted) wall-family pitch/orientation controls and the Vents form
 // module's copy of that same pitch/orientation UI.
-export const formatConditionalDecimals = (value: number | string | undefined): string => {
-  if (value === undefined || value === null || value === '') return '0';
-  const num = typeof value === 'number' ? value : parseFloat(String(value)) || 0;
-  if (!Number.isFinite(num)) return '0';
-  return Number.isInteger(num) ? num.toString() : num.toFixed(2);
-};
+export const formatConditionalDecimals = (value: number): string => (
+  Number.isInteger(value) ? value.toString() : value.toFixed(2)
+);
 
 /** Horizontal `polygon` building elements: model stores pitch 0 (up) or 180 (down)
  * only. Moved from ElementCreator.tsx for the same reason as formatConditionalDecimals
@@ -189,22 +88,7 @@ export function horizontalPolygonSurfaceSelectValue(pitch: number | undefined | 
 // there's no cycle; ElementCreator.tsx keeps its own remaining call sites,
 // now reading the same shared definition.
 
-/** Parses a live (mid-edit) text-input string to a number, defaulting to 0
- * rather than NaN. Was duplicated in ElementCreator.tsx and
- * buildingElementGround.tsx. */
-export const parseLiveDecimalInput = (value: string): number => {
-  const parsed = parseFloat(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-};
-
-/** Formats a value to a fixed 2dp string, defaulting to '0.00' for
- * missing/non-finite input. Was duplicated in ElementCreator.tsx,
- * buildingElementGround.tsx, adjacentLikeElement.tsx,
- * buildingElementOpaque.tsx, and buildingElementTransparent.tsx. */
-export const formatToTwoDecimals = (value: number | string | undefined): string => {
-  if (value === undefined || value === null || value === '') return '0.00';
-  const num = typeof value === 'number' ? value : parseFloat(String(value)) || 0;
-  return Number.isFinite(num) ? num.toFixed(2) : '0.00';
-};
+/** Formats a value to a fixed 2dp string for a readout. */
+export const formatToTwoDecimals = (value: number): string => value.toFixed(2);
 
 // The small note under a field is the `field-source-note` class (FieldSource.css).

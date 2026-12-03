@@ -11,7 +11,7 @@ import React, { useState } from 'react';
 import type { ReactNode } from 'react';
 import { CompactSegmentedControl } from './WindowDetailControls';
 import { StandardInput } from './StandardInput';
-import { useNumericDraftInput } from './numericDraftInput';
+import { numericInputProps, useNumericDraftInput } from './numericDraftInput';
 import {
   interpolateProfileHeight,
   isFlatProfile,
@@ -88,11 +88,7 @@ function PointInput({ value, onValue, label }: { value: number; onValue: (v: num
   });
   return (
     <StandardInput
-      type="text"
-      inputMode="decimal"
-      value={input.inputValue}
-      onChange={input.handleInputChange}
-      onBlur={input.handleBlur}
+      {...numericInputProps(input)}
       aria-label={label}
       variant="ghost"
       size="sm"

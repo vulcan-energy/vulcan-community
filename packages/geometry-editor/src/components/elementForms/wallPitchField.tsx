@@ -79,6 +79,7 @@ import { ParentSourceNote, Readout } from '../FieldSource';
 import { StandardDropdown } from '../StandardDropdown';
 import { StandardInput } from '../StandardInput';
 import {
+  numericInputProps,
   ADJACENT_SURFACE_PITCH_OPTIONS,
   EXPOSED_SURFACE_PITCH_OPTIONS,
   SURFACE_PITCH_PLACEHOLDER,
@@ -179,12 +180,8 @@ export function renderWallPitchField(
           <Readout value={inheritedPitch === undefined ? '' : formatConditionalDecimals(inheritedPitch)} unit={fieldUnit('pitch')} label="Pitch" />
         ) : (
           <StandardInput
-            type="text"
-            inputMode="decimal"
-            value={pitchDraftInput.inputValue}
+            {...numericInputProps(pitchDraftInput)}
             unit={fieldUnit('pitch')}
-            onChange={pitchDraftInput.handleInputChange}
-            onBlur={pitchDraftInput.handleBlur}
             variant="ghost"
             size="md"
           />

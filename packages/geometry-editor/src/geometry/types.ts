@@ -120,6 +120,12 @@ export interface Floor {
   baseHeight?: number;
   /** True when the user has explicitly set `baseHeight` in the floor picker. */
   baseHeightUserOverride?: boolean;
+  /**
+   * The floor zone typed in the floor picker (m): the depth between this storey's ceiling and the
+   * floor or roof above. Unset, the storey takes the converter's floor zone (`storeyFloorZone`).
+   * An existing building on HEM:EPC always takes the converter's.
+   */
+  floorZone?: number;
   isRoofSpace: boolean;
 }
 

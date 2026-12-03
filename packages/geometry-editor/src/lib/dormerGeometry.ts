@@ -58,8 +58,19 @@ export interface DormerPlacementDefaults {
   windowSillHeight: number;
   frameAreaFraction: number;
   isUnheatedPitchedRoof: boolean;
-  /** Existing buildings: the same window in both cheek walls (the dormer's side window). */
-  sideWindows?: boolean;
+  /**
+   * Existing buildings: the same window in the cheek walls (the dormer's side window). True makes
+   * both; an object makes only the sides it names. Not stored: each side has its window while its
+   * member exists (`getDormerWindowMembers`), so a rebuild never brings back a removed one. Unset is
+   * No: a new dormer starts without them.
+   */
+  sideWindows?: boolean | { left: boolean; right: boolean };
+  /**
+   * False: the draft makes no front window. Not stored: the dormer has one while its window member
+   * exists (`getDormerWindowMembers`), so a rebuild keeps the assessor's answer. Unset is Yes: a new
+   * dormer starts with one.
+   */
+  frontWindow?: boolean;
 }
 
 export interface DormerPlanPoint {
@@ -605,7 +616,6 @@ function parseDormerParameters(raw: unknown): Partial<DormerBundleParameters> {
       typeof params.isUnheatedPitchedRoof === 'boolean'
         ? params.isUnheatedPitchedRoof
         : undefined,
-    sideWindows: params.sideWindows === true ? true : undefined,
   };
 }
 
@@ -793,6 +803,18 @@ export function getDormerBundleElementIds(
     .map((element) => element.id);
 }
 
+/** The dormer's window members of these roles (`window`: the front window; the side windows). */
+export function getDormerWindowMembers(
+  elementsById: Record<string, Element>,
+  bundleId: string,
+  roles: readonly DormerBundleRole[],
+): Element[] {
+  return Object.values(elementsById).filter((element) => {
+    const info = getDormerBundleInfo(element);
+    return info?.bundle_id === bundleId && roles.includes(info.role);
+  });
+}
+
 export function getDormerBundleAnchorElement(
   elementsById: Record<string, Element>,
   bundleId: string,
@@ -864,7 +886,6 @@ export function getDormerBundleMetadata(element: Element | null | undefined): Do
     windowSillHeight: params.windowSillHeight,
     frameAreaFraction: params.frameAreaFraction,
     isUnheatedPitchedRoof: params.isUnheatedPitchedRoof ?? false,
-    sideWindows: params.sideWindows === true,
   };
 }
 
@@ -1487,7 +1508,6 @@ export function buildDormerBundleDraft(params: {
       windowSillHeight: resolved.windowSillHeight,
       frameAreaFraction: resolved.frameAreaFraction,
       isUnheatedPitchedRoof: requested.isUnheatedPitchedRoof,
-      ...(requested.sideWindows && { sideWindows: true }),
     },
     thermal_overrides: thermalOverrides,
   };
@@ -1906,19 +1926,19 @@ export function buildDormerBundleDraft(params: {
       },
     };
   };
-  const sideWindows: DormerBundleMemberDraft[] = requested.sideWindows
-    ? [
-        sideWindow('left-side-window', names.leftCheekWall, resolved.frontLeft, leftCheekEnd, leftCheekSpan),
-        sideWindow('right-side-window', names.rightCheekWall, resolved.frontRight, rightCheekEnd, rightCheekSpan),
-      ]
-    : [];
+  const sides = requested.sideWindows === true ? { left: true, right: true } : requested.sideWindows || { left: false, right: false };
+  const sideWindows: DormerBundleMemberDraft[] = [
+    ...(sides.left ? [sideWindow('left-side-window', names.leftCheekWall, resolved.frontLeft, leftCheekEnd, leftCheekSpan)] : []),
+    ...(sides.right ? [sideWindow('right-side-window', names.rightCheekWall, resolved.frontRight, rightCheekEnd, rightCheekSpan)] : []),
+  ];
 
   const members: DormerBundleMemberDraft[] = [
     { role: 'front-wall-anchor', name: names.frontWall, type: 'BuildingElementOpaque', parent: host.name, updates: frontWall },
     { role: 'left-cheek-wall', name: names.leftCheekWall, type: 'BuildingElementOpaque', parent: names.frontWall, updates: leftCheekWall },
     { role: 'right-cheek-wall', name: names.rightCheekWall, type: 'BuildingElementOpaque', parent: names.frontWall, updates: rightCheekWall },
     ...roofs.map((roof) => ({ role: roof.role, name: roof.name, type: 'BuildingElementOpaque' as const, parent: null, updates: roof.element })),
-    { role: 'window', name: names.window, type: 'BuildingElementTransparent', parent: names.frontWall, updates: window },
+    // The front window only when the assessor keeps it (Front window: Yes).
+    ...(requested.frontWindow === false ? [] : [{ role: 'window' as const, name: names.window, type: 'BuildingElementTransparent' as const, parent: names.frontWall, updates: window }]),
     ...sideWindows,
   ];
 

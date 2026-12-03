@@ -7,6 +7,7 @@ import type { StackFloor } from '../lib/elementCanvasFloor';
 import { getDormerBundleElementIds } from '../lib/dormerGeometry';
 import { deletionSet, moveMessage, moveSet } from '../lib/deletionSet';
 import { changeWithUndo, showNotice } from '../lib/undoToast';
+import { floorZoneUnavailable } from '../lib/converterFloorZone';
 import { kindChangeMessage, presetLeftByKindChange } from '../lib/modelPresets';
 import { presetKindOf } from '../lib/elementPresetFields';
 import { spaceLabelStorey } from '../lib/storeySemantics';
@@ -77,16 +78,17 @@ import {
   calculateDerivedFloorArea,
   calculateDerivedHeight,
   calculateBaseHeightPatchForFloorMove,
-  cascadeWallChangeIfAny,
   storeyForMetreZ,
   deriveZoneProperties,
-  getStoreyHeight,
+  floorsWithEffectiveZones,
   isInternalFloorElement,
   isStoreyHeightWall,
   heightlessStoreyWallPatches,
+  storeyWallHeight,
   withEffectiveStoreyHeights,
   ZONE_OVERRIDE_EPSILON,
 } from '../lib/zoneDerivation';
+import { applyWallStackCascade } from './geometryStore/wallStackCascade';
 import { isStoreyCopyElement, storeyCopyFloors, storeyCopyName, storeyCopyTakesDoors } from '../lib/storeyCopy';
 import { deriveAutomaticGroundTotalAreas } from '../lib/groundFloorArea';
 import { GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR } from '../lib/overrideProvenance';
@@ -153,8 +155,8 @@ import type { TargetValidation } from '../types/buildErrors';
 // remove or relocate these re-exports without a paired host app change.
 export type { MissingElement, ValidationResult } from '../geometry/validation/types';
 import {
+  DEFAULT_CEILING_HEIGHT,
   DEFAULT_DOOR_HEIGHT,
-  DEFAULT_WALL_HEIGHT,
   normalizeOrientation360Deg,
   roundToTwoDecimals,
   ZONE_NAME_SUGGESTIONS,
@@ -418,10 +420,12 @@ function measureGeometryStoreAction<T>(actionName: string, fn: () => T): T {
  * No-op when the change doesn't shift any floor's effective storey height.
  */
 /**
- * A straight wall with no height takes its storey's height (the floor picker's Height), or before
- * anything gives one, the default storey height. A door drawn in the editor (`drawn`) takes the
+ * A straight wall with no height takes its storey's ceiling height (the floor picker's), or before
+ * anything gives one the default ceiling height, plus the floor zone where a storey or a room in
+ * the roof is over the wall (`storeyWallHeight`). One that needs the floor zone before the host has the converter's
+ * rules gets no height, and says why. A door drawn in the editor (`drawn`) takes the
  * default door height; a pasted or imported one, a bay or conservatory part, or one with a drawn
- * outline does not (as a wall of those takes no storey height).
+ * outline does not (as a wall of those takes no storey height). `floors` are `floorsForZones`.
  */
 function storeyHeightForHeightlessWall(element: Element, floors: Floor[], elementsById: Record<string, Element>, drawn = false): number | null {
   const height = (element as { height?: unknown }).height;
@@ -431,31 +435,12 @@ function storeyHeightForHeightlessWall(element: Element, floors: Floor[], elemen
       && (element.extra_json as { geometry_face?: unknown } | undefined)?.geometry_face === undefined ? DEFAULT_DOOR_HEIGHT : null;
   }
   if (!isStoreyHeightWall(element)) return null;
-  const others = Object.values(elementsById).filter((other) => other.id !== element.id);
-  return getStoreyHeight(Math.floor(element.coordinates[0]?.z ?? 0), floors, others) || DEFAULT_WALL_HEIGHT;
-}
-
-function applyWallStackCascade(
-  prevFloors: Floor[],
-  prevElementsById: Record<string, Element>,
-  nextElementsById: Record<string, Element>,
-  nextFloors: Floor[] = prevFloors,
-): void {
-  const patches = cascadeWallChangeIfAny(
-    prevFloors,
-    Object.values(prevElementsById),
-    Object.values(nextElementsById),
-    nextFloors,
-  );
-  for (const { elementId, patch } of patches) {
-    const el = nextElementsById[elementId];
-    // Elements new in this change were authored against the new stack already.
-    if (el && prevElementsById[elementId]) nextElementsById[elementId] = {
-      ...el,
-      ...patch,
-      _v: Math.max(el._v ?? 0, (prevElementsById[elementId]?._v ?? 0) + 1),
-    } as Element;
+  const storeyHeight = storeyWallHeight(element, floors, Object.values(elementsById), DEFAULT_CEILING_HEIGHT);
+  if (storeyHeight === undefined) {
+    showNotice(floorZoneUnavailable(), { error: true });
+    return null;
   }
+  return storeyHeight > 0 ? storeyHeight : null;
 }
 
 function normalizeElementDraftForStore(
@@ -697,7 +682,6 @@ function applyHostedFloorMovePatches(
 // Project defaults (from PRD)
 const PROJECT_DEFAULTS = {
   // Heights
-  wall_height: DEFAULT_WALL_HEIGHT,    // meters - standard wall height
   window_height: 1.200,  // meters - standard window height
   base_z: 0.000,         // meters - ground level
 
@@ -781,7 +765,7 @@ const normalizeOrientationOffset = (offset: number) => {
 // Coordinate Generation Functions
 export const generateWallCoordinates = (
   width: number,
-  height: number = PROJECT_DEFAULTS.wall_height,
+  height?: number,
   orientation360: number = 0,
   x: number = 0,
   y: number = 0
@@ -908,7 +892,7 @@ export const generateDefaultCoordinates = (element: Element): Array<{x: number, 
     case 'BuildingElementTransparent':
       return generateWallCoordinates(
         element.width || 1.0,
-        element.height || PROJECT_DEFAULTS.wall_height,
+        element.height,
         element.orientation360 || 0,
         0, // Default to origin
         0  // Default to origin
@@ -923,7 +907,7 @@ export const generateDefaultCoordinates = (element: Element): Array<{x: number, 
     case 'BuildingElementPartyWall':
       // Adjacent elements behave like linear segments in plan but may lack orientation fields.
       // Provide a simple visible 1m east-facing default at origin. UI can later project to a parent wall.
-      return generateWallCoordinates(1.0, element.height || PROJECT_DEFAULTS.wall_height, 90, 0, 0);
+      return generateWallCoordinates(1.0, element.height, 90, 0, 0);
     case 'WetEmitter':
       try {
         const se = element as any;
@@ -957,7 +941,7 @@ export const generateDefaultCoordinates = (element: Element): Array<{x: number, 
       ];
     default:
       // Fallback to default wall coordinates
-      return generateWallCoordinates(1.0, PROJECT_DEFAULTS.wall_height, 0, 0, 0);
+      return generateWallCoordinates(1.0, undefined, 0, 0, 0);
   }
 };
 
@@ -1623,6 +1607,11 @@ export interface GeometryState extends
   SelectionSlice {
   namingPreferences: NamingPreferences;
   setNamingPreferences: (preferences: NamingPreferences) => void;
+  /**
+   * The floors with the floor zone the target takes (`floorsWithEffectiveZones`): an existing
+   * building on HEM:EPC takes the converter's. Every reader of a floor zone reads these.
+   */
+  floorsForZones: (floors?: Floor[]) => Floor[];
   subscribePostCommandEffect: (effect: GeometryPostCommandEffect) => () => void;
   dispatchPostCommandEvent: (
     event: GeometryPostCommandEvent,
@@ -3449,7 +3438,7 @@ const createGeometryState = (
           ensureFloorForZ,
           coerceElementForStore,
         );
-        const storeyHeight = storeyHeightForHeightlessWall(newElement, workingState.floors, workingState.elementsById);
+        const storeyHeight = storeyHeightForHeightlessWall(newElement, get().floorsForZones(workingState.floors), workingState.elementsById);
         if (storeyHeight !== null) {
           const width = (newElement as { width?: unknown }).width;
           newElement = {
@@ -3464,12 +3453,13 @@ const createGeometryState = (
       }
 
       // Apply wall-derived storey height changes once for the complete transaction.
-      applyWallStackCascade(
+      if (!applyWallStackCascade(
         state.floors,
         state.elementsById,
         workingState.elementsById,
+        get().floorsForZones(workingState.floors),
         workingState.floors,
-      );
+      )) return state;
       const zones = zonesJoinedBy(state.zones, workingState.elementsById, addedIds, workingState.floors);
       return {
         zones,
@@ -3517,6 +3507,7 @@ const createGeometryState = (
   canvasViewResetKey: 0,
 
   ...createFloorSlice(set, get, api),
+  floorsForZones: (floors = get().floors) => floorsWithEffectiveZones(floors, targetRules(schemaPort, get().complianceSettings).constructionBands),
 
   selection: null,
   ...createSelectionSlice(set, get, api),
@@ -3943,7 +3934,7 @@ const createGeometryState = (
         get().ensureFloorForZ,
       );
 
-      applyWallStackCascade(state.floors, state.elementsById, updatedElementsById, get().floors);
+      if (!applyWallStackCascade(state.floors, state.elementsById, updatedElementsById, get().floorsForZones(), get().floors)) return state;
       return { elementsById: updatedElementsById };
     });
 
@@ -4000,11 +3991,13 @@ const createGeometryState = (
   addMissingElement: (missing, near, fields, onViewedStorey) => {
     const state = get();
     const targetZoneId = missing.zoneId || state.zones[0]?.id || state.createPlaceholderZone();
+    // A shower or tap starts with a blank flow rate, the value it still needs: its form opens there.
+    const focusFieldKey = missing.type === 'HotWaterDemand' ? 'flowrate' : undefined;
     const select = (id: string) => {
       const created = get().elementsById[id];
       if (!created) throw new Error('Created element is missing from the geometry store');
       get().setSelectedElementIds([id]);
-      get().setSelection({ type: isGlobalObject(created) ? 'global' : 'element', id });
+      get().setSelection({ type: isGlobalObject(created) ? 'global' : 'element', id, ...(focusFieldKey ? { focusFieldKey } : {}) });
       return id;
     };
     // Batched rows (Part F vents, auto-ducts): one history step, then the first created element is the user's entry
@@ -5394,7 +5387,7 @@ const createGeometryState = (
         if (!removed.has(elementId)) remainingElementsById[elementId] = updates[elementId] ? { ...element, ...updates[elementId] } as Element : element;
       }
       const remainingElementIds = state.elementIds.filter(elementId => remainingElementsById[elementId]);
-      applyWallStackCascade(state.floors, state.elementsById, remainingElementsById);
+      if (!applyWallStackCascade(state.floors, state.elementsById, remainingElementsById, get().floorsForZones(state.floors))) return state;
       // A vent or fan on one of its walls keeps the facing it had, as its own.
       keepFacingWhereHostLost(state.elementsById, remainingElementsById, state.globalOrientationOffset, state);
       if (
@@ -6502,7 +6495,7 @@ const createGeometryState = (
       // A wall being drawn (its line set for the first time) takes its storey's height. Later
       // updates never fill a height, so a height the user blanked stays blank.
       if ((prevElement.coordinates?.length ?? 0) < 2 && !Object.prototype.hasOwnProperty.call(updates, 'height')) {
-        const storeyHeight = storeyHeightForHeightlessWall({ ...prevElement, ...normalizedUpdates } as Element, state.floors, state.elementsById, true);
+        const storeyHeight = storeyHeightForHeightlessWall({ ...prevElement, ...normalizedUpdates } as Element, get().floorsForZones(state.floors), state.elementsById, true);
         if (storeyHeight !== null) (normalizedUpdates as { height?: number }).height = storeyHeight;
       }
 
@@ -6957,7 +6950,7 @@ const createGeometryState = (
       // Editing a wall's height (or moving it between floors) can change a floor's effective
       // storey height. Cascade base_height on every element above (preserving each one's offset
       // above the old slab). No-op when the change doesn't shift any storey.
-      applyWallStackCascade(state.floors, state.elementsById, newElementsById, get().floors);
+      if (!applyWallStackCascade(state.floors, state.elementsById, newElementsById, get().floorsForZones(), get().floors)) return state;
 
       const externalNameRemap = buildUnambiguousElementNameMap(
         elementRenamePlan,
@@ -7499,7 +7492,7 @@ const createGeometryState = (
       // Removing a wall can lower this floor's effective storey height. Cascade base_height
       // for every element above (preserving each one's offset above the old slab). The cascade
       // mutates `remainingElementsById` in place — `updates.elementsById` already references it.
-      applyWallStackCascade(state.floors, state.elementsById, remainingElementsById);
+      if (!applyWallStackCascade(state.floors, state.elementsById, remainingElementsById, get().floorsForZones(state.floors))) return state;
 
       return updates;
     });
@@ -7696,11 +7689,22 @@ const createGeometryState = (
     if (source?.heightUserOverride) get().updateFloor(floorId, { height: source.height, heightUserOverride: true });
     const before = new Set(get().elementIds);
     get().duplicateElements(sourceIds, { inPlace: true, name: (el) => storeyCopyName(el.name, fromZ, toZ) });
-    get().updateElementsFloor(get().elementIds.filter((id) => !before.has(id)), toZ);
+    const copies = get().elementIds.filter((id) => !before.has(id));
+    get().updateElementsFloor(copies, toZ);
+    // A move the floor zone refused (applyWallStackCascade says why) leaves the copies on the
+    // source storey: the copy is not made, and the model, its zones and the selection are as before.
+    if (copies.some((id) => getElementCanvasFloorZValue(get().elementsById[id]!, get().floors) !== toZ)) {
+      set({
+        elementsById: state.elementsById, elementIds: state.elementIds, floors: state.floors, floorIds: state.floorIds,
+        currentFloorId: state.currentFloorId, zones: state.zones, selectedElementIds: state.selectedElementIds, selection: state.selection,
+      });
+      return;
+    }
     // Auto-named copies take their new storey's name (a floor token, when the naming preferences show one).
     void get().syncAutoGeneratedElementNames();
+    const copyFloors = storeyCopyFloors(Object.values(state.elementsById), fromZ, toZ);
     // Last, so its undo step holds the whole copy; it re-derives the zone with the new storey.
-    get().addElements(storeyCopyFloors(Object.values(state.elementsById), fromZ, toZ) as never);
+    get().addElements(copyFloors as never);
     get().setCurrentFloorZ(toZ);
   },
 

@@ -683,7 +683,7 @@ pub(super) fn bay_members(
     for bay in bays {
         let Some(w) = walls.iter().find(|w| {
             w.source.name == bay.parent
-                && w.storey as i64 == bay.level
+                && w.level == bay.level
                 && seg_dist(bay.a, w.a, w.b) <= TOL
                 && seg_dist(bay.b, w.a, w.b) <= TOL
         }) else {
@@ -719,7 +719,7 @@ pub(super) fn attach_bays(
         let names = quoted(&bay.walls.iter().map(|f| f.name).collect::<Vec<_>>());
         let Some(wi) = walls.iter().position(|w| {
             w.source.name == bay.parent
-                && w.storey as i64 == bay.level
+                && w.level == bay.level
                 && seg_dist(bay.a, w.a, w.b) <= TOL
                 && seg_dist(bay.b, w.a, w.b) <= TOL
         }) else {
@@ -735,7 +735,7 @@ pub(super) fn attach_bays(
         };
         if inside(
             mid(front.pts[0], front.pts[1]),
-            &parts[walls[wi].part].storeys[walls[wi].storey],
+            &parts[walls[wi].part].storeys[walls[wi].storey_index],
         ) {
             ctx.errors.push(error(
                 "BAY",
@@ -886,9 +886,24 @@ pub(super) fn attach_bays(
             ));
             continue;
         }
-        // Derived from the model, as for storey walls: the drawn wall runs from floor to the
-        // floor or roof above, and the ceiling is the storey gap below that.
-        bay_value.insert("bay_height".into(), json!(heights[bay.front] - STOREY_GAP));
+        // The top bay of a stack: a bay above it has no bay above.
+        let top = bays
+            .iter()
+            .filter(|o| o.poly == bay.poly || inside(centroid(&bay.poly), &o.poly))
+            .map(|o| o.level)
+            .max();
+        // Derived from the model, as for storey walls: the floor zone sits only between storeys.
+        // A bay is part of its host storey's room, so it has a floor zone over it where it has a
+        // bay above, or where its host storey has a floor over it.
+        let host = &parts[walls[wi].part];
+        let host_floor_over = host.floor_over[walls[wi].storey_index];
+        bay_value.insert(
+            "bay_height".into(),
+            json!(super::parts::ceiling_under(
+                heights[bay.front],
+                top != Some(bay.level) || host_floor_over
+            )),
+        );
         // Derived from the model: the bay walls' own age band, which HEMIE takes over the part's.
         if let Some(band) = ctx.agreed(&bay.walls, "age_band") {
             bay_value.insert("age_band".into(), band.clone());
@@ -910,11 +925,6 @@ pub(super) fn attach_bays(
         // Derived from the model: a roof drawn over the bay on its top storey; none where the
         // storey above covers it. Its type follows the drawn planes; HEMIE
         // simplifies a pitched bay roof to one slope facing out from the wall, at 45°.
-        let top = bays
-            .iter()
-            .filter(|o| o.poly == bay.poly || inside(centroid(&bay.poly), &o.poly))
-            .map(|o| o.level)
-            .max();
         if top != Some(bay.level) {
             // A roof drawn over a lower bay of a stack, outside the top bay, is not entered.
             if let Some(p) = planes.iter().find(|p| {
@@ -1572,7 +1582,7 @@ pub(super) fn box_in_roof(
             && inside_or_on(centroid(top), &p.pts)
     });
     if clear && under_roof {
-        ctx.errors.push(error("ROOF", top_walls[0].path(), format!("The top floor ({}) is a room set inside a pitched roof, clear of the walls below: a box in the roof, which cannot be entered. Draw it as a room in the roof with its slopes, gables and knee walls, or as a storey.", quoted(&top_walls.iter().map(|w| w.name).collect::<Vec<_>>()))));
+        ctx.errors.push(error("ROOF", top_walls[0].path(), format!("The top floor ({}) is a box room in the roof: a room inside a pitched roof, clear of the walls below. The existing-building EPC does not take a box room in the roof yet.", quoted(&top_walls.iter().map(|w| w.name).collect::<Vec<_>>()))));
     }
     clear && under_roof
 }
@@ -1701,6 +1711,8 @@ mod tests {
         );
         assert!((bay["front_facet_width"].as_f64().unwrap() - 1.4).abs() < 1e-9);
         assert!((bay["full_opening_width"].as_f64().unwrap() - 2.0).abs() < 1e-9);
+        // Its own roof is no floor, but the bay is part of its host's room: drawn to the floor
+        // above the two-storey host, it takes the host storey's 2.55 m ceiling.
         assert!((bay["bay_height"].as_f64().unwrap() - 2.55).abs() < 1e-9);
         assert_eq!(bay["roof_construction"], "mini_flat_roof");
         assert_eq!(bay["front_window"]["width"], 1.2);
@@ -1713,6 +1725,361 @@ mod tests {
         // HEMIE adds the bay's footprint itself: the main floor stays the drawn outline, and the
         // dwelling's ground floor total includes the bay floor.
         assert_eq!(main["floor"]["total_area"], 49.02, "{}", main["floor"]);
+    }
+
+    /// `text` with the element `name`'s pitch (the fifth column of its row) set to `pitch`.
+    fn with_pitch(text: &str, name: &str, pitch: f64) -> String {
+        let mut found = false;
+        let out: Vec<String> = text
+            .lines()
+            .map(|line| {
+                if !line.starts_with(&format!("{name},")) {
+                    return line.to_string();
+                }
+                found = true;
+                let mut cols: Vec<&str> = line.splitn(6, ',').collect();
+                let p = format!("{pitch}");
+                cols[4] = &p;
+                cols.join(",")
+            })
+            .collect();
+        assert!(found, "no row {name}");
+        out.join("\n")
+    }
+
+    /// Which wall lines the existing-building conversion holds to its wall pitch range: each case
+    /// sets one element's pitch to 35° and asks whether the run names it (E_EPC_HEMIE_WALLS). The
+    /// editor's `takesExistingWallPitch` (`existingWallPitch.test.ts`) gives every case the same
+    /// answer from the table `tests/fixtures/wall_pitch_rule.json`. WALL_PITCH_RULE_WRITE=1 writes it.
+    #[test]
+    fn the_wall_pitch_rule_table_is_the_conversions() {
+        let tagged = |row: String, extra: &str| -> String {
+            assert!(row.ends_with(','), "{row}");
+            format!("{row}\"{{{extra}}}\"")
+        };
+        let roof_tag = |role: &str, extra: &str| {
+            format!(
+                r#"""hemie_bundle"":{{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""{role}"",""host_wall"":""W02""{extra}}}"#
+            )
+        };
+        let split = conservatory_house("non-separated", &[0, 1]).replace(
+            &wall("W02", 0, BOX[2], BOX[3], 2.8),
+            &tagged(
+                wall("W02", 0, BOX[2], BOX[3], 2.8),
+                r#"""hemie_host_split"":{""bundle_id"":""conservatory-1"",""piece"":""host""}"#,
+            ),
+        );
+        let with_row =
+            |text: String, row: String| text.replace("\nFront,Z,", &format!("\n{row}\nFront,Z,"));
+        let gable = |status: &str, vaulted: bool| {
+            let text = roof_part_house(status);
+            let text = if vaulted {
+                text.replace(
+                    &roof_part("slope:C N", ""),
+                    &roof_part("slope:C N", r#",""parameters"":{""use"":""vaulted""}"#),
+                )
+            } else {
+                text
+            };
+            with_row(
+                text,
+                wall("C roof W gable", 1, [2.0, 9.0], [2.0, 6.0], 0.8)
+                    + roof_part("gable:C W", "").as_str(),
+            )
+        };
+        let cases: Vec<(&str, String, &str, bool)> = vec![
+            ("an external wall", house(gable_roof()), "W00", true),
+            (
+                "a party wall line",
+                house(gable_roof()).replace(
+                    "W01,Z,BuildingElementOpaque",
+                    "W01,Z,BuildingElementPartyWall",
+                ),
+                "W01",
+                true,
+            ),
+            (
+                "a sheltered wall line",
+                house(gable_roof()).replace(
+                    "W01,Z,BuildingElementOpaque",
+                    "W01,Z,BuildingElementAdjacentUnconditionedSpace_Simple",
+                ),
+                "W01",
+                true,
+            ),
+            ("a door", house(gable_roof()), "Front", false),
+            ("a bay's side wall", bay_house(&[]), "Bay W", false),
+            ("a bay's host wall", bay_house(&[]), "W00", true),
+            (
+                "a non-separated conservatory's wall",
+                conservatory_house("non-separated", &[0, 1]),
+                "C E",
+                true,
+            ),
+            (
+                "a separated conservatory's wall",
+                conservatory_house("separated", &[0, 1]),
+                "C E",
+                false,
+            ),
+            (
+                "a non-separated conservatory's host wall",
+                conservatory_house("non-separated", &[0, 1]),
+                "W02",
+                false,
+            ),
+            (
+                "a separated conservatory's host wall",
+                conservatory_house("separated", &[0, 1]),
+                "W02",
+                true,
+            ),
+            (
+                "an unheated conservatory's host wall with no unheated space",
+                conservatory_house("unheated", &[0, 1]),
+                "W02",
+                true,
+            ),
+            (
+                "an unheated conservatory's host wall",
+                conservatory_house("unheated", &[0, 1]).replace(
+                    r#"""conservatory_type"":""unheated"""#,
+                    r#"""conservatory_type"":""unheated"",""adjacent_space_type"":""garage"""#,
+                ),
+                "W02",
+                false,
+            ),
+            (
+                "a host wall the editor split for a non-separated conservatory",
+                split,
+                "W02",
+                true,
+            ),
+            (
+                "a roof part's cheek wall",
+                with_row(
+                    roof_part_house("non-separated"),
+                    wall("Cheek", 1, [2.0, 9.0], [2.0, 6.0], 0.8)
+                        + roof_part("cheek:C W", "").as_str(),
+                ),
+                "Cheek",
+                false,
+            ),
+            (
+                "a cheek wall with no part",
+                with_row(
+                    house(gable_roof()),
+                    tagged(
+                        wall("Cheek", 1, [0.0, 0.0], [8.0, 0.0], 0.8),
+                        &roof_tag("cheek:W00", ""),
+                    ),
+                ),
+                "Cheek",
+                true,
+            ),
+            (
+                "a gable under a vaulted roof part",
+                gable("non-separated", true),
+                "C roof W gable",
+                false,
+            ),
+            (
+                "a roof part's gable over a non-separated conservatory",
+                gable("non-separated", false),
+                "C roof W gable",
+                true,
+            ),
+            (
+                "a roof part's gable over a separated conservatory",
+                gable("separated", false),
+                "C roof W gable",
+                false,
+            ),
+            (
+                "a bay roof's piece over the loft",
+                with_row(
+                    house(gable_roof()),
+                    tagged(
+                        wall("Run on", 1, [0.0, 0.0], [8.0, 0.0], 0.8),
+                        &roof_tag("slope:W00", r#",""run_on"":""loft"""#),
+                    ),
+                ),
+                "Run on",
+                false,
+            ),
+            (
+                "a dormer's wall",
+                with_row(
+                    house(gable_roof()),
+                    tagged(
+                        wall("Dormer W", 1, [2.0, 1.0], [2.0, 2.0], 1.2),
+                        r#"""dormer_bundle"":{""id"":""d1""}"#,
+                    ),
+                ),
+                "Dormer W",
+                false,
+            ),
+            (
+                "a host wall's strip over a bay",
+                with_row(
+                    house(gable_roof()),
+                    tagged(
+                        wall("Strip", 1, [5.0, 0.0], [7.0, 0.0], 0.4),
+                        r#"""hemie_host_split"":{""bundle_id"":""bay-1"",""piece"":""strip""}"#,
+                    ),
+                ),
+                "Strip",
+                false,
+            ),
+            (
+                "a wall hosted by a separated conservatory's wall",
+                with_row(
+                    conservatory_house("separated", &[0, 1]),
+                    wall("Hosted", 0, [6.0, 7.0], [6.0, 8.0], 1.0)
+                        .replace(",FALSE,FALSE,,\"", ",FALSE,FALSE,C E,\""),
+                ),
+                "Hosted",
+                false,
+            ),
+        ];
+        let mut table = Vec::new();
+        let checked = |text: &str| -> (Vec<ValidationError>, Vec<String>) {
+            super::super::tests::PITCH_CHECKED.with(|seen| seen.borrow_mut().clear());
+            let (_, errors, _) = run(text);
+            (
+                errors,
+                super::super::tests::PITCH_CHECKED.with(|seen| seen.take()),
+            )
+        };
+        for (case, text, name, expected) in cases {
+            // At 90° the run reaches the wall pitch check, so a case that stops early cannot pass.
+            let (_, at_90) = checked(&with_pitch(&text, name, 90.0));
+            assert!(
+                !at_90.is_empty(),
+                "{case}: the run stops before the wall pitch check"
+            );
+            let text = with_pitch(&text, name, 35.0);
+            let (errors, at_35) = checked(&text);
+            let held = errors
+                .iter()
+                .any(|e| e.message.starts_with(&format!("'{name}' has pitch 35°")));
+            assert_eq!(held, expected, "{case}: {errors:#?}");
+            assert_eq!(held, at_35.iter().any(|n| n == name), "{case}");
+            assert_eq!(held, at_90.iter().any(|n| n == name), "{case}");
+            // Each drawn element as the editor holds it: what the rule reads.
+            let rows = crate::parser::CSVParser::new()
+                .parse_csv(&text)
+                .expect("csv");
+            let elements: Vec<Value> = super::super::elements(&rows)
+                .iter()
+                .map(|e| {
+                    let field = |k: &str| e.row.get(k).cloned().unwrap_or(Value::Null);
+                    json!({
+                        "name": e.name,
+                        "type": e.ty,
+                        "points": e.pts.len(),
+                        "is_external_door": e.flag("is_external_door"),
+                        "parent_element": field("parent_element"),
+                        "linked_wall": field("linked_wall"),
+                        "extra_json": field("extra_json"),
+                    })
+                })
+                .collect();
+            table.push(json!({"case": case, "element": name, "held": held, "elements": elements}));
+        }
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/wall_pitch_rule.json"
+        );
+        let text = serde_json::to_string_pretty(&table).unwrap() + "\n";
+        if std::env::var("WALL_PITCH_RULE_WRITE").as_deref() == Ok("1") {
+            std::fs::write(path, &text).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap_or_default(),
+            text,
+            "WALL_PITCH_RULE_WRITE=1 writes the table"
+        );
+    }
+
+    /// `text` with every drawn point `dz` canvas floors higher.
+    fn raised(text: &str, dz: i64) -> String {
+        let is_points = |seg: &str| {
+            !seg.is_empty()
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ".-,|".contains(c))
+                && seg.split('|').all(|p| p.split(',').count() == 3)
+        };
+        text.split('"')
+            .map(|seg| {
+                if !is_points(seg) {
+                    return seg.to_string();
+                }
+                seg.split('|')
+                    .map(|p| {
+                        let v: Vec<&str> = p.split(',').collect();
+                        let z = crate::builder::parse_finite(v[2]).expect("a point's z");
+                        format!("{},{},{}", v[0], v[1], z + dz as f64)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect::<Vec<_>>()
+            .join("\"")
+    }
+
+    fn bay_value(model: &Value) -> Value {
+        let walls = model["Zone"]["building_parts"]["Main"]["walls"]
+            .as_array()
+            .unwrap();
+        let with_bay: Vec<&Value> = walls
+            .iter()
+            .filter(|w| w.get("bay_window").is_some())
+            .collect();
+        assert_eq!(with_bay.len(), 1, "{walls:#?}");
+        with_bay[0]["bay_window"].clone()
+    }
+
+    /// A flat drawn on its own floor (F3) with a bay: the bay finds its host storey by the part's
+    /// storey index, not by the canvas floor.
+    #[test]
+    fn a_bay_on_a_flat_drawn_on_its_own_floor_takes_its_host_storey() {
+        let (model, errors, _) = run(&raised(&bay_house(&[]), 2));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let bay = bay_value(&model);
+        // The storey above the bay's host storey puts a floor zone over the bay.
+        assert!(
+            (bay["bay_height"].as_f64().unwrap() - 2.55).abs() < 1e-9,
+            "{bay}"
+        );
+    }
+
+    /// A basement drawn on canvas floor 0 under a house with a bay on its lowest storey (F2).
+    #[test]
+    fn a_bay_over_a_basement_on_floor_0_takes_its_host_storey() {
+        let mut text = raised(&bay_house(&[]), 1).replace(
+            "Floor,Z,BuildingElementGround,48,Slab_no_edge_insulation,\"0,0,1|8,0,1|8,6,1|0,6,1\"",
+            "Floor,Z,BuildingElementGround,48,Heated_basement,\"0,0,0|8,0,0|8,6,0|0,6,0\"",
+        );
+        let basement: Vec<String> = (0..BOX.len())
+            .map(|i| {
+                wall(&format!("B{i}"), 0, BOX[i], BOX[(i + 1) % BOX.len()], 2.8)
+                    .replace(",90,1,2.8,0,0,", ",90,1,2.8,0,-2,")
+            })
+            .collect();
+        text = text.replacen("\nW10,", &format!("\n{}\nW10,", basement.join("\n")), 1);
+        let (model, errors, _) = run(&text);
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert_eq!(
+            model["Zone"]["building_parts"]["Main"]["floor"]["floor_type"],
+            "heated basement"
+        );
+        let bay = bay_value(&model);
+        assert!(
+            (bay["bay_height"].as_f64().unwrap() - 2.55).abs() < 1e-9,
+            "{bay}"
+        );
     }
 
     #[test]
@@ -2804,8 +3171,11 @@ mod tests {
                 bottom: 0,
                 top: 0,
                 storeys: Vec::new(),
+                heights: Vec::new(),
                 ceilings: Vec::new(),
+                floor_over: Vec::new(),
                 column: 0,
+                beside_room: false,
             };
             let model = Value::Null;
             let mut ctx = Ctx {
@@ -3574,7 +3944,7 @@ mod tests {
         let (_, errors, _) = run(&csv(SETTINGS, &exposed, &ground(&BOX)));
         assert_eq!(errors.len(), 1, "{errors:#?}");
         assert!(
-            errors[0].message.contains("box in the roof"),
+            errors[0].message.contains("box room in the roof"),
             "{}",
             errors[0].message
         );
@@ -4047,7 +4417,8 @@ mod tests {
                 .unwrap();
             assert!(ring.contains("-3.14 -4.66"), "{ring}");
             assert!(!ring.contains("-5.54 -4.66"), "{ring}");
-            assert!((bays[0]["bay_height"].as_f64().unwrap() - (height - STOREY_GAP)).abs() < 1e-9);
+            // A bungalow bay is the top bay: it takes its wall height.
+            assert!((bays[0]["bay_height"].as_f64().unwrap() - height).abs() < 1e-9);
         }
     }
 

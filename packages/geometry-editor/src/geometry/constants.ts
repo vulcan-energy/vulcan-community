@@ -46,8 +46,12 @@ export const roundToFourDecimals = (value: number): number => {
  */
 export const SUSPENDED_GROUND_DEFAULT_HEIGHT_UPPER_SURFACE_M = 0.15;
 
-/** A storey's height before anything gives one (a typed height or its walls): a new model's first walls take it. */
-export const DEFAULT_WALL_HEIGHT = 2.4;
+/**
+ * A storey's ceiling height before anything gives one (a typed height or its walls): RdSAP 10
+ * §3.9's normal room height. A new model's first walls take it, and a wall under a storey or a
+ * room in the roof takes it plus the floor zone (`storeyWallHeight`, `lib/zoneDerivation.ts`).
+ */
+export const DEFAULT_CEILING_HEIGHT = 2.4;
 /** A drawn external door's height until typed over. */
 export const DEFAULT_DOOR_HEIGHT = 2.0;
 /**

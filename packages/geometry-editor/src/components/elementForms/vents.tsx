@@ -25,10 +25,9 @@ import { WindowWallLink } from '../WindowWallLink';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import {
-  decimalInputProps,
-  integerInputProps,
+  numericInputProps,
   useDecimalInput,
-  useIntegerInput,
+  type NumericDraftInputBinding,
 } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
 
@@ -39,7 +38,7 @@ export interface VentsFormState {
   parentElement: string;
   setParentElement: (value: string) => void;
   /** An unhosted vent's own orientation and pitch: blank until stored. */
-  orientationInput: ReturnType<typeof useIntegerInput>;
+  orientationInput: NumericDraftInputBinding;
   pitchInput: ReturnType<typeof useDecimalInput>;
 }
 
@@ -51,7 +50,7 @@ function useFormState(ctx: ElementFormStateCtx): VentsFormState {
   // selection (the shared wall pitch and orientation commit only for a zone element).
   const commitOwnField = (field: 'orientation360' | 'pitch') => (value: number | '') =>
     ctx.commitExistingElementDraft({ [field]: value === '' ? undefined : value } as Partial<Element>);
-  const orientationInput = useIntegerInput('', commitOwnField('orientation360'), { commitOnChange: true });
+  const orientationInput = useDecimalInput('', commitOwnField('orientation360'), { commitOnChange: true, formatOnBlur: 'number' });
   const pitchInput = useDecimalInput('', commitOwnField('pitch'), { commitOnChange: true });
 
   return {
@@ -136,7 +135,7 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
         {renderFieldLabel('Mid height air flow path (m):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['midHeightAirFlowPath', 'mid_height_air_flow_path'])}>
           <StandardInput
-            {...decimalInputProps(midHeightAirFlowPathInput)}
+            {...numericInputProps(midHeightAirFlowPathInput)}
             unit={fieldUnit('mid_height_air_flow_path')}
             step="0.1"
             min="0"
@@ -151,7 +150,7 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
         {renderFieldLabel('Area (cm²):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['areaCm2', 'area_cm2'])}>
           <StandardInput
-            {...decimalInputProps(areaCm2Input)}
+            {...numericInputProps(areaCm2Input)}
             unit={fieldUnit('area_cm2')}
             step="1"
             min="0"
@@ -166,7 +165,7 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
         {renderFieldLabel('Orientation (degrees):', elementType, 'orientation360')}
         <div className="element-input" ref={registerBaseFieldRefs('orientation360')}>
           <StandardInput
-            {...integerInputProps(orientationInput)}
+            {...numericInputProps(orientationInput)}
             unit={fieldUnit('orientation360')}
             step="1"
             min="0"
@@ -180,7 +179,7 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
         {renderFieldLabel('Pitch (degrees):', elementType, 'pitch')}
         <div className="element-input" style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }} ref={registerBaseFieldRefs('pitch')}>
           <StandardInput
-            {...decimalInputProps(pitchInput)}
+            {...numericInputProps(pitchInput)}
             unit={fieldUnit('pitch')}
             min="0"
             max="180"

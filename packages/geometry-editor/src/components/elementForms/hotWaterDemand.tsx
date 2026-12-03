@@ -16,7 +16,7 @@ import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
 import { YesNoControl } from '../WindowDetailControls';
-import { decimalInputProps, useDecimalInput } from './formPrimitives';
+import { numericInputProps, useDecimalInput } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
 import { valueLabel } from '../../lib/fieldPresentation';
 
@@ -147,7 +147,7 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
             {renderFieldLabel('Size (L):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('size')}>
               <StandardInput
-                {...decimalInputProps(sizeInput)}
+                {...numericInputProps(sizeInput)}
                 unit={fieldUnit('size')}
                 step="1"
                 min="0"
@@ -163,7 +163,7 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
             {renderFieldLabel('Flowrate (L/min):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('flowrate')}>
               <StandardInput
-                {...decimalInputProps(flowrateInput)}
+                {...numericInputProps(flowrateInput)}
                 unit={fieldUnit('flowrate')}
                 step="0.1"
                 min="0"
@@ -183,7 +183,7 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
             {renderFieldLabel('Rated Power:', elementType, 'rated_power')}
             <div className="element-input" ref={registerBaseFieldRefs(['ratedPower', 'rated_power'])}>
               <StandardInput
-                {...decimalInputProps(ratedPowerInput)}
+                {...numericInputProps(ratedPowerInput)}
                 unit={fieldUnit('rated_power')}
                 step="1"
                 min="0"

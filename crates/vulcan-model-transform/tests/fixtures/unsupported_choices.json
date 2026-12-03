@@ -161,6 +161,11 @@
       "method_note": "epc-existing-left-out"
     },
     {
+      "on": "MechanicalVentilationDuctwork",
+      "reason": "The existing-building EPC uses its own MVHR ductwork and does not use drawn ducts.",
+      "method_note": "epc-existing-left-out"
+    },
+    {
       "on": "SpaceHeatSystem",
       "field": "ecodesign_controller/weather_comp_a",
       "when": {

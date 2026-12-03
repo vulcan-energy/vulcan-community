@@ -5,7 +5,7 @@
 // take the exceptions), one pitch control (a category or typed degrees, never both), the use and
 // the section across the ridge. Each change refits the roof in place.
 
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import { roundToTwoDecimals } from '../geometry/constants';
 import type { RoofFit } from '../lib/fitRoof';
 import {
@@ -48,25 +48,20 @@ function NumberInput({ value, label, unit, placeholder, invalid, onCommit }: {
   invalid?: boolean;
   onCommit: (value: number | undefined) => void;
 }) {
-  const [text, setText] = useState<string | null>(null);
-  const commit = () => {
-    if (text === null) return;
-    setText(null);
-    const next = text.trim() === '' ? undefined : Number(text);
-    if (next !== value && (next === undefined || Number.isFinite(next))) onCommit(next);
-  };
   return (
     <StandardInput
       type="number"
-      value={text ?? (value === undefined ? '' : String(value))}
+      value={value === undefined ? '' : String(value)}
       unit={unit}
       step="0.01"
       aria-label={label}
       aria-invalid={invalid || undefined}
       placeholder={placeholder}
-      onChange={(e) => setText(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => { if (e.key === 'Enter') commit(); }}
+      onBlur={(e) => {
+        const text = e.target.value.trim();
+        const next = text === '' ? undefined : Number(text);
+        if (next !== value) onCommit(next);
+      }}
       variant="ghost"
       size="md"
     />

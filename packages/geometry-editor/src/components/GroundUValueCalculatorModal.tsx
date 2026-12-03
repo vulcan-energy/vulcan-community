@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { readFiniteNumber } from '../lib/jsonTypes';
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import ReactDOM from 'react-dom';
 import { ModalHeader } from './ModalHeader';
 import { DraftSafeNumberInput } from './DraftSafeNumberInput';
@@ -57,6 +57,8 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
     `${isOpen ? 'open' : 'closed'}\0${initialWindInput}`,
     initialWindInput,
   );
+  // The wind speed's text is not a number: no U-value is shown or applied until it is.
+  const [windUnreadable, setWindUnreadable] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -192,7 +194,7 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
     ];
 
     const canCalculate = required.every((item) => item.ok);
-    const computedU = computeGroundUValueFromElementModel(currentData, advancedFieldsData, subtype, {
+    const computedU = windUnreadable ? null : computeGroundUValueFromElementModel(currentData, advancedFieldsData, subtype, {
       windInput,
       wholeBasement,
       totalArea: basis.totalArea,
@@ -316,7 +318,7 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
       windParsed,
       rgParsed,
     };
-  }, [currentData, advancedFieldsData, subtype, windInput, wholeBasement, basis]);
+  }, [currentData, advancedFieldsData, subtype, windInput, windUnreadable, wholeBasement, basis]);
 
   if (!isOpen || typeof document === 'undefined') return null;
 
@@ -375,10 +377,12 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
                 Wind speed v (m/s) for the ISO 13370 ventilation term — {DEFAULT_WIND_SPEED_MPS_GROUND_U} m/s, the UK
                 average (BR 443 §9.2), when none is stated
                 <DraftSafeNumberInput
+                  messageBelow
                   min={0}
                   step={0.1}
                   value={windInput}
                   onChange={(e) => setWindInput(e.target.value)}
+                  onUnreadableChange={setWindUnreadable}
                   style={{
                     display: 'block',
                     marginTop: 6,

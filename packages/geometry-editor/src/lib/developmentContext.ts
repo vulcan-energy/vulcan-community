@@ -12,6 +12,7 @@ import {
   applyFloorHeightOverrides,
   deriveFloorsFromElements,
 } from './floorDerivation';
+import { typedCeilingHeightsOnOpen } from './zoneDerivation';
 
 export type DevelopmentContextProject = GeometryProjectContextProject;
 type GeometryListFilter = Extract<
@@ -106,10 +107,15 @@ export function parseDevelopmentContextModel(stem: string, csvContent: string): 
   // editor model — nothing else applies `FloorHeightOverride` metadata rows onto the derived
   // floors. Without this, a neighbour dwelling's typed storey height was silently dropped and
   // context shading fell back to the wall-derived height instead.
-  const floors = applyFloorHeightOverrides(
+  const typedFloors = applyFloorHeightOverrides(
     deriveFloorsFromElements(parsed.elements),
     parsed.metadata.floorHeightOverrides,
   );
+  // An older neighbour file holds a typed storey height; the editor holds a ceiling height. Read it
+  // as the open does (typedCeilingHeightsOnOpen), so a neighbour's storeys stand where its own open puts them.
+  const floors = parsed.metadata.typedHeightIsCeiling
+    ? typedFloors
+    : typedCeilingHeightsOnOpen(typedFloors, typedFloors, parsed.elements).floors;
   const floorsWithBaseOverrides = applyFloorBaseHeightOverrides(
     floors,
     parsed.metadata.floorBaseHeightOverrides,

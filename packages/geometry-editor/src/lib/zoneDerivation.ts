@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { Element, Floor, Zone } from '../geometry/types';
-import polygonClipping, { type MultiPolygon, type Pair, type Ring } from 'polygon-clipping';
+import polygonClipping, { type MultiPolygon, type Pair, type Polygon, type Ring } from 'polygon-clipping';
 import { calculatePolygonArea, isAdjacentConditionedInternalFloorDoubled } from './polygonSync';
 import { roundToTwoDecimals, isVerticalPitch, pitchFacing } from '../geometry/constants';
+import { converterFloorZone } from './converterFloorZone';
 import { canvasFloorToFhsStorey, fhsFloorCodeForCanvasFloor, fhsStoreyToCanvasFloor } from './storeySemantics';
 import { shiftPhysicalPartHeight, type WindowOpeningPart } from './windowOpenings';
-import { getHemieBundle } from './hemieBundles';
+import { getHemieBundle, getHostSplit } from './hemieBundles';
+import { extractInteriorFaces } from './spaceInference/polygonizeInteriorFaces';
+import { roomInRoofLevel } from './hemieFabric';
 import { partEntered } from './groundFloorArea';
 import { convexHull } from './buildingFootprintDimensions';
 import { lineFaceOutline } from './profileLineFace';
@@ -508,6 +511,8 @@ export function calculateSharedGroundElementArea(elements: Element[]): number {
 export function calculateSuggestedVentilationHeight(elements: Element[], floors: Floor[] = [], { roofRooms = true } = {}): number {
   const heights = storeyHeightsByLevel(elements, floors);
   for (const floor of floors) {
+    // A typed ceiling height for a level with no line walls: no wall there takes a floor zone
+    // (`wallUnderFloorAbove`), so the storey is that high, as the floor stack takes it.
     if (floor.heightUserOverride && floor.height > 0 && !heights.has(floor.zIndex)) heights.set(floor.zIndex, floor.height);
   }
   const treatedLevels: number[] = [];
@@ -802,11 +807,6 @@ function meanWallHeight(el: Element): number {
   }, 0)) / 2;
 }
 
-/** Each storey-height wall on `level` with its height and the length of it along the rings' edges. */
-function wallsAlongRings(level: number, rings: Ring[], elements: Element[]): Array<{ height: number; length: number }> {
-  return wallsAlongSegments(level, ringSegments(rings), elements);
-}
-
 /** Plan outlines of the treated floors on `level`, from every zone. */
 function treatedFloorRingsOnLevel(level: number, elements: Element[]): Ring[] {
   // A bay's walls give the floor of a bay drawn without one (undrawnBayFloors).
@@ -823,28 +823,13 @@ function treatedFloorRingsOnLevel(level: number, elements: Element[]): Ring[] {
 }
 
 /**
- * The height of the walls on `level` that carry the floor above: the height most of their length
- * along that floor's outline stands at (ties: the taller). 0 when no floor or no such wall.
- * A single-storey extension's taller (vaulted) or lower walls beside the house do not carry the
- * floor above, so they do not set where it sits.
+ * The height of the walls on `level` under a storey or a room in the roof over it
+ * ({@link wallUnderFloorAbove}): the height most of their length stands at (ties: the taller).
+ * 0 when none. A single-storey extension's taller (vaulted) or lower walls beside the house are
+ * not under the storey above, so they do not set where it sits.
  */
 function heightOfWallsCarryingFloorAbove(level: number, elements: Element[]): number {
-  const above = treatedFloorRingsOnLevel(level + 1, elements);
-  if (above.length === 0) return 0;
-  const lengthByHeight = new Map<number, number>();
-  for (const { height, length } of wallsAlongRings(level, above, elements)) {
-    const key = roundToTwoDecimals(height);
-    lengthByHeight.set(key, (lengthByHeight.get(key) ?? 0) + length);
-  }
-  let best = 0;
-  let bestLength = -1;
-  for (const [h, length] of lengthByHeight) {
-    if (length > bestLength + 1e-9 || (Math.abs(length - bestLength) <= 1e-9 && h > best)) {
-      best = h;
-      bestLength = length;
-    }
-  }
-  return best;
+  return mostCommonHeight(storeyWallsOn(level, elements).filter((wall) => wallUnderFloorAbove(wall, elements)));
 }
 
 /** A storey base a saved model held from the tallest-wall rule, as opening it corrects it. */
@@ -870,7 +855,7 @@ export function correctTallestWallStoreyBases(
   // The stack from wall heights alone, never the walls' bases: those bases are what this corrects.
   const oldFloors = floors.map((floor): StackFloor => ({
     ...floor,
-    height: untyped(floor) ? roundToTwoDecimals(getMaxLineWallHeightOnFloor(floor.zIndex, elements)) : floor.height,
+    height: untyped(floor) ? roundToTwoDecimals(getMaxLineWallHeightOnFloor(floor.zIndex, elements)) : getStrictStoreyHeight(floor, elements),
     wallBase: undefined,
   }));
   const newFloors = floors.map((floor): StackFloor => ({ ...floor, height: getStrictStoreyHeight(floor, elements), wallBase: undefined }));
@@ -952,18 +937,21 @@ export function raiseWallsBelowTheirStorey(floors: Floor[], elements: Element[])
  * Strict storey height for user-facing floor-stack semantics.
  *
  * Resolution order:
- * 1. If `floor.heightUserOverride === true` → return the user-typed `floor.height` (sticky override).
- * 2. Else if a treated floor lies above and walls on this floor carry it → the height of those
+ * 1. If `floor.heightUserOverride === true` → the user-typed `floor.height`, a ceiling height
+ *    (sticky override); where a storey or a room in the roof is over the storey, the walls under it,
+ *    which stand at that ceiling height plus the floor zone (`updateFloor`, `floorZoneFollowPatches`).
+ * 2. Else if a storey or a room in the roof is over walls on this floor → the height of those
  *    walls (see {@link heightOfWallsCarryingFloorAbove}).
  * 3. Else if vertical line walls exist on this floor → return their maximum height.
  * 4. Else → 0. A floor never inherits another floor's height and a stored height is ignored unless
  *    it is explicitly marked as a user override.
  */
 export function getStrictStoreyHeight(floor: Floor, elements: Element[]): number {
+  const carrying = heightOfWallsCarryingFloorAbove(floor.zIndex, elements);
   if (floor.heightUserOverride === true) {
+    if (carrying > 0) return carrying;
     return Number.isFinite(floor.height) && floor.height > 0 ? floor.height : 0;
   }
-  const carrying = heightOfWallsCarryingFloorAbove(floor.zIndex, elements);
   if (carrying > 0) return carrying;
   const ownWalls = getMaxLineWallHeightOnFloor(floor.zIndex, elements);
   if (ownWalls > 0) return roundToTwoDecimals(ownWalls);
@@ -1032,11 +1020,10 @@ export function isStoreyHeightWall(element: Element): boolean {
   return (element.extra_json as { geometry_face?: unknown } | undefined)?.geometry_face === undefined;
 }
 
-/** The height most of a storey's walls stand at, by length (ties: the taller); 0 with none. */
-function mostCommonStoreyWallHeight(zIndex: number, elements: Element[]): number {
+/** The height most of `walls` stand at, by length (ties: the taller); 0 with none. */
+function mostCommonHeight(walls: Element[]): number {
   const lengthByHeight = new Map<number, number>();
-  for (const el of elements) {
-    if (!isStoreyHeightWall(el) || Math.floor(el.coordinates[0]?.z ?? 0) !== zIndex) continue;
+  for (const el of walls) {
     const h = (el as { height?: unknown }).height;
     if (typeof h !== 'number' || !Number.isFinite(h) || h <= 0) continue;
     const [a, b] = el.coordinates;
@@ -1055,46 +1042,349 @@ function mostCommonStoreyWallHeight(zIndex: number, elements: Element[]): number
   return best;
 }
 
+const storeyWallsOn = (zIndex: number, elements: Element[]) => elements.filter((el) => isStoreyHeightWall(el) && Math.floor(el.coordinates[0]?.z ?? 0) === zIndex);
+
 /**
- * The height a storey gives its walls (the floor picker's Height): the height typed in the floor
- * picker, else the height most of its straight walls stand at (by length; a stair, gable or knee
- * wall does not set it), else, for a storey with no walls yet, the nearest storey's towards the
- * ground. 0 when nothing gives one. New walls take it and the walls standing at it follow it.
- *
- * The floor stack, zone and ventilation derivations keep {@link getStrictStoreyHeight} (when
- * untyped, the walls carrying the floor above, else the tallest wall); the two agree once the
- * height is typed or the storey's walls are one height.
+ * The outline rings a storey's walls close: their rooms, joined. A wall split for a part (a bay's
+ * host wall) counts as its whole line. The one reader of a storey outline from its walls.
  */
-export function getStoreyHeight(zIndex: number, floors: Floor[], elements: Element[]): number {
-  const own = (z: number): number => {
+export function wallOutlineRings(walls: Element[], z: number): Ring[] {
+  const split = new Set<string>();
+  const segments = walls.flatMap((e) => {
+    const tag = getHostSplit(e);
+    if (tag && split.has(tag.bundle_id)) return [];
+    if (tag) split.add(tag.bundle_id);
+    const [a, b] = tag ? tag.line : e.coordinates;
+    return [{ a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y }, wallZIndex: z }];
+  });
+  const faces = extractInteriorFaces(segments, 0.5, { keepWallCoordinates: true });
+  if (!faces.length) return [];
+  const polys = faces.map((f) => [f.exteriorRing.map((p) => [p.x, p.y] as Pair)] as Polygon);
+  return polygonClipping.union(polys[0]!, ...polys.slice(1)).map((poly) => poly[0]!.slice(0, -1));
+}
+
+/**
+ * A wall that closes a bay's roof above the house wall head (a part roof's `cheek`): not a storey
+ * wall, as `hemie_bundles.rs` `is_part_roof_wall` reads it.
+ */
+export function isPartRoofWall(element: Element): boolean {
+  const tag = getHemieBundle(element) as { kind?: string; part?: unknown; role?: string } | null;
+  return tag?.kind === 'roof' && !!tag.part && (element.coordinates?.length ?? 0) === 2 && !!tag.role?.startsWith('cheek:');
+}
+
+/**
+ * A gable under a vaulted ceiling (a roof part used as `vaulted`): the roof's, not a storey wall,
+ * as `hemie.rs` `vault_gable` reads it.
+ */
+export function isVaultGable(element: Element, elements: readonly Element[]): boolean {
+  const tag = getHemieBundle(element);
+  if (tag?.kind !== 'roof' || (element.coordinates?.length ?? 0) !== 2) return false;
+  return elements.some((other) => {
+    const t = getHemieBundle(other);
+    return t?.bundle_id === tag.bundle_id && (t.parameters as { use?: unknown } | undefined)?.use === 'vaulted';
+  });
+}
+
+/** The walls that close a storey's outline on `level`: a bay's and a conservatory's are their own parts. */
+const outlineWallsOn = (level: number, elements: Element[]) => elements.filter((el) => isVerticalLineWall(el)
+  && Math.floor(el.coordinates[0]?.z ?? 0) === level && getHemieBundle(el)?.kind !== 'bay' && getHemieBundle(el)?.kind !== 'conservatory'
+  && !isPartRoofWall(el) && !isVaultGable(el, elements));
+
+/** Offset from a wall line to the plan point on each side the rule reads (m). */
+const SIDE_OFFSET_M = 0.05;
+/** Points along a wall the rule reads, each standing for an equal share of its length. */
+const WALL_SAMPLES = 20;
+
+/** Storey `level`'s outline rings, and the plan over it that has a floor zone, as polygons (holes kept). */
+type StoreyPlan = { own: Ring[]; above: Polygon[] };
+
+const storeyPlans = new WeakMap<Element[], Map<number, StoreyPlan>>();
+
+/**
+ * Storey `level`'s outline and the plan over it that has a floor zone: the outline of the storey
+ * above, from its walls, and under a room in the roof the storey but a floor beside the room
+ * ({@link storeyUnderRoom}), as `hemie.rs` makes a building part's storeys and its room in the
+ * roof. Cached per elements array.
+ */
+function storeyAndAbove(level: number, elements: Element[]): StoreyPlan {
+  let byLevel = storeyPlans.get(elements);
+  if (!byLevel) storeyPlans.set(elements, (byLevel = new Map()));
+  const cached = byLevel.get(level);
+  if (cached) return cached;
+  const upper = outlineWallsOn(level + 1, elements);
+  const above: Polygon[] = upper.length ? wallOutlineRings(upper, level + 1).map((ring) => [ring]) : [];
+  const own = upper.length ? wallOutlineRings(outlineWallsOn(level, elements), level) : [];
+  if (upper.length && roomInRoofLevel(elements) === level + 1) above.push(...storeyUnderRoom(level, own, upper, elements));
+  const plans = { own, above };
+  byLevel.set(level, plans);
+  return plans;
+}
+
+/** `hemie_parts.rs`: a floor shares more than this (m²) with a part to be under it, or with the room's footprint to be under the room. */
+const FLOOR_OVERLAP_M2 = 0.5;
+/** `hemie_parts.rs` `FLOOR_SNAP`: a floor's corner this close to a corner it snaps to is on it (m). */
+const FLOOR_SNAP_M = 0.3;
+/** `hemie.rs` `TOL`: a point this close to an outline is on it (m). */
+const OUTLINE_TOL_M = 0.1;
+
+const ringArea = (ring: Ring): number => multiPolygonArea([[ring]]);
+const ringOverlap = (a: Ring, b: Ring): number => multiPolygonArea(polygonClipping.intersection([a], [b]));
+function segmentPoint([px, py]: Pair, [ax, ay]: Pair, [bx, by]: Pair): Pair {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const t = dx === 0 && dy === 0 ? 0 : Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)));
+  return [ax + t * dx, ay + t * dy];
+}
+const distance = (a: Pair, b: Pair): number => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const ringEdges = (ring: Ring): [Pair, Pair][] => ring.map((p, i) => [p, ring[(i + 1) % ring.length]!]);
+function boundaryDistance(p: Pair, ring: Ring): number {
+  let nearest = Infinity;
+  for (const [a, b] of ringEdges(ring)) nearest = Math.min(nearest, distance(p, segmentPoint(p, a, b)));
+  return nearest;
+}
+
+/** The candidate nearest `v` within `limit`, if any. */
+function nearestWithin(v: Pair, candidates: Pair[], limit: number): Pair | undefined {
+  let best: Pair | undefined;
+  for (const q of candidates) {
+    if (distance(q, v) <= limit && (!best || distance(q, v) < distance(best, v))) best = q;
+  }
+  return best;
+}
+
+/**
+ * `hemie_parts.rs` `snap`: each corner of `floor` off `ring` moves onto its nearest corner of
+ * `ring` within FLOOR_SNAP_M, else onto its nearest edge within `edge`.
+ */
+function snapFloor(floor: Ring, ring: Ring, edge: number): Ring {
+  return floor.map((v) => {
+    if (boundaryDistance(v, ring) <= OUTLINE_TOL_M) return v;
+    return nearestWithin(v, ring, FLOOR_SNAP_M)
+      ?? nearestWithin(v, ringEdges(ring).map(([a, b]) => segmentPoint(v, a, b)), edge)
+      ?? v;
+  });
+}
+
+/**
+ * The room in the roof's footprint (`hemie_parts.rs` `room_footprint`): the convex hull of its
+ * walls and of the elements of their roof bundles (void, slope and ceiling).
+ */
+function roomFootprint(room: Element[], elements: Element[]): Ring {
+  const ids = new Set<string>();
+  for (const wall of room) {
+    const tag = getHemieBundle(wall);
+    if (tag?.kind === 'roof') ids.add(tag.bundle_id);
+  }
+  const points = room.flatMap((wall) => wall.coordinates ?? []);
+  for (const el of elements) {
+    if (!room.includes(el) && ids.has(getHemieBundle(el)?.bundle_id ?? '')) points.push(...(el.coordinates ?? []));
+  }
+  return convexHull(points).map((p) => [p.x, p.y] as Pair);
+}
+
+/**
+ * The drawn floors that can be the floor of the room's building part (`hemie_parts.rs`
+ * `floor_candidates`): the treated floors on its lowest storey and, on the ground storey, the
+ * basement floor below it.
+ */
+function roomColumnFloors(level: number, elements: Element[]): Ring[] {
+  let bottom = level;
+  while (bottom > 0 && outlineWallsOn(bottom - 1, elements).length) bottom -= 1;
+  const rings = treatedFloorRingsOnLevel(bottom, elements);
+  if (bottom !== 0) return rings;
+  for (const el of elements) {
+    if (el.type === 'BuildingElementGround' && elementFloorIndex(el) === -1 && isFinitePlan(el)
+      && getHemieBundle(el)?.kind !== 'bay') rings.push(planRing(el));
+  }
+  return rings;
+}
+
+/**
+ * The plan of storey `level` (outline rings `own`) under the room in the roof drawn by the walls
+ * `room`, as `hemie_parts.rs` `split_by_floors` splits the room's building part: each floor under
+ * an outline ring snaps onto it and onto the floors before it; a floor that shares at most
+ * 0.5 m² with the room's footprint is beside the room, and its plan, with the strips no floor
+ * covers that border it most, is not under the room.
+ */
+function storeyUnderRoom(level: number, own: Ring[], room: Element[], elements: Element[]): Polygon[] {
+  const footprint = roomFootprint(room, elements);
+  const drawn = roomColumnFloors(level, elements);
+  return own.flatMap((ring): Polygon[] => {
+    const under = drawn.filter((floor) => ringOverlap(ring, snapFloor(floor, ring, OUTLINE_TOL_M)) > Math.min(FLOOR_OVERLAP_M2, ringArea(ring) / 2));
+    if (footprint.length < 3 || under.length < 2) return [[ring]];
+    const floors: Ring[] = [];
+    for (const floor of under) {
+      const outlined = snapFloor(floor, ring, OUTLINE_TOL_M);
+      const snapped = floors.reduce((f, other) => snapFloor(f, other, FLOOR_SNAP_M), outlined)
+        .map((v, k) => (boundaryDistance(outlined[k]!, ring) <= OUTLINE_TOL_M ? outlined[k]! : v));
+      floors.push(snapped);
+    }
+    const beside = floors.filter((floor) => ringOverlap(floor, footprint) <= FLOOR_OVERLAP_M2);
+    if (beside.length === 0) return [[ring]];
+    const planOf = (rings: Ring[]): MultiPolygon => polygonClipping.intersection([ring], rings.map((f) => [f]));
+    const besidePlan = planOf(beside);
+    const underPlan = planOf(floors.filter((f) => !beside.includes(f)));
+    const uncovered = polygonClipping.difference([ring], ...floors.map((f) => [f] as Polygon));
+    // A strip no floor covers joins the side it borders most, as a piece joins the neighbour it
+    // shares most edge with.
+    const bordering = (piece: Polygon, plan: MultiPolygon): number => ringEdges(piece[0]!).reduce((sum, [a, b]) => {
+      const length = distance(a, b);
+      const nx = (-(b[1] - a[1]) / (length || 1)) * 1e-3;
+      const ny = ((b[0] - a[0]) / (length || 1)) * 1e-3;
+      let shared = 0;
+      for (let k = 0; k < 10; k += 1) {
+        const t = (k + 0.5) / 10;
+        const m: Pair = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+        if ([[m[0] + nx, m[1] + ny], [m[0] - nx, m[1] - ny]].some((q) => plan.some((poly) => pointInPolygon(q as Pair, poly)))) shared += length / 10;
+      }
+      return sum + shared;
+    }, 0);
+    const besideStrips = uncovered.filter((piece) => bordering(piece, besidePlan) > bordering(piece, underPlan) + 1e-6);
+    return polygonClipping.difference([ring], ...besidePlan, ...besideStrips);
+  });
+}
+
+/**
+ * The floor zone rule, its one owner (`epc-floor-zone`): a floor zone lies over a wall where a
+ * storey or a room in the roof is over it, on the storey's side of the wall, for most of its
+ * length. A roof is not a floor. FHS Building Fabric 3.1.1.5, SAP 10.3 section 1 and RdSAP 10
+ * section 3.6: the floor zone sits only between storeys. The converter gives each building part's
+ * storeys the same (`hemie.rs`, `floor_over`); `floorOverParity.test.ts` holds both to one table.
+ */
+export function wallUnderFloorAbove(wall: Element, elements: Element[]): boolean {
+  const [p, q] = wall.coordinates ?? [];
+  if (!p || !q) return false;
+  const { own, above } = storeyAndAbove(Math.floor(p.z ?? 0), elements);
+  if (above.length === 0) return false;
+  const length = Math.hypot(q.x - p.x, q.y - p.y);
+  if (length < 1e-6) return false;
+  const n: Pair = [(-(q.y - p.y) / length) * SIDE_OFFSET_M, ((q.x - p.x) / length) * SIDE_OFFSET_M];
+  let under = 0;
+  for (let i = 0; i < WALL_SAMPLES; i += 1) {
+    const t = (i + 0.5) / WALL_SAMPLES;
+    const m: Pair = [p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)];
+    const sides: Pair[] = [[m[0] + n[0], m[1] + n[1]], [m[0] - n[0], m[1] - n[1]]];
+    // The storey's side of the wall; both, for a wall that closes no room.
+    const inner = sides.filter((s) => own.some((ring) => pointInRing(s, ring)));
+    if ((inner.length ? inner : sides).some((s) => above.some((polygon) => pointInPolygon(s, polygon)))) under += 1;
+  }
+  return under * 2 > WALL_SAMPLES;
+}
+
+function pointInPolygon(p: Pair, [outer, ...holes]: Polygon): boolean {
+  return !!outer && pointInRing(p, outer) && !holes.some((hole) => pointInRing(p, hole));
+}
+
+function pointInRing([x, y]: Pair, ring: Ring): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i]!;
+    const [xj, yj] = ring[j]!;
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** A storey has a floor zone over some of its walls (`wallUnderFloorAbove`). */
+export function storeyUnderFloorAbove(zIndex: number, elements: Element[]): boolean {
+  if (storeyAndAbove(zIndex, elements).above.length === 0) return false;
+  return storeyWallsOn(zIndex, elements).some((wall) => wallUnderFloorAbove(wall, elements));
+}
+
+/**
+ * The floors with the floor zone the target takes: an existing building on HEM:EPC takes the
+ * converter's, so a typed one is left out. Every reader of a storey's floor zone reads these.
+ */
+export function floorsWithEffectiveZones(floors: Floor[], existingBuilding: boolean): Floor[] {
+  if (!existingBuilding || !floors.some((floor) => floor.floorZone !== undefined)) return floors;
+  return floors.map((floor) => {
+    const next = { ...floor };
+    delete next.floorZone;
+    return next;
+  });
+}
+
+/**
+ * A storey's floor zone (m), where a storey or a room in the roof is over its walls: the one typed in the floor
+ * picker, else the converter's. Undefined until the host has the converter's rules.
+ * `floors` are {@link floorsWithEffectiveZones}.
+ */
+export function storeyFloorZone(zIndex: number, floors: readonly Floor[]): number | undefined {
+  const typed = floors.find((floor) => floor.zIndex === zIndex)?.floorZone;
+  return typeof typed === 'number' && Number.isFinite(typed) && typed >= 0 ? typed : converterFloorZone();
+}
+
+/**
+ * A storey's ceiling height (the floor picker's Ceiling height): its walls' height, less the floor
+ * zone where a storey or a room in the roof is over them. The height typed in the floor picker is
+ * the ceiling height itself; else the walls
+ * under the storey above, else the height most of its other straight walls stand at, else, for a storey
+ * with no walls yet, the nearest storey's ceiling height towards the ground. 0 when nothing gives
+ * one; undefined when it needs the floor zone and the host has no rules yet.
+ * `floors` are {@link floorsWithEffectiveZones}.
+ */
+export function storeyCeilingHeight(zIndex: number, floors: Floor[], elements: Element[]): number | undefined {
+  const own = (z: number): number | undefined => {
     const floor = floors.find((candidate) => candidate.zIndex === z);
+    const less = (h: number) => {
+      const zone = storeyFloorZone(z, floors);
+      return zone === undefined ? undefined : roundToTwoDecimals(h - zone);
+    };
     if (floor?.heightUserOverride === true) return Number.isFinite(floor.height) && floor.height > 0 ? floor.height : 0;
-    return mostCommonStoreyWallHeight(z, elements);
+    const carrying = heightOfWallsCarryingFloorAbove(z, elements);
+    if (carrying > 0) return less(carrying);
+    const walls = storeyWallsOn(z, elements);
+    const open = walls.filter((wall) => !wallUnderFloorAbove(wall, elements));
+    const underRoof = mostCommonHeight(open);
+    if (underRoof > 0) return underRoof;
+    const underFloor = mostCommonHeight(walls);
+    return underFloor > 0 ? less(underFloor) : 0;
   };
   const step = zIndex > 0 ? -1 : 1;
   for (let z = zIndex; ; z += step) {
-    const height = own(z);
-    if (height > 0) return height;
+    const ceiling = own(z);
+    if (ceiling !== 0) return ceiling;
     if (z === 0) return 0;
   }
 }
 
 /**
- * When a storey's height changes from `oldHeight` to `newHeight`, its walls that stood at the old
- * height follow it (with their area). Walls of another height (a gable, a split level) keep theirs.
+ * The height a straight wall takes from its storey: the storey's ceiling height, plus the floor
+ * zone where a storey or a room in the roof is over the wall. `ceilingWhenNone` stands in for a storey with no
+ * ceiling height yet. Undefined when the wall needs the floor zone and the host has no rules yet.
+ */
+export function storeyWallHeight(wall: Element, floors: Floor[], elements: Element[], ceilingWhenNone = 0): number | undefined {
+  const z = Math.floor(wall.coordinates[0]?.z ?? 0);
+  const others = elements.filter((el) => el.id !== wall.id);
+  const derived = storeyCeilingHeight(z, floors, others);
+  if (derived === undefined) return undefined;
+  const ceiling = derived || ceilingWhenNone;
+  if (!(ceiling > 0)) return 0;
+  if (!wallUnderFloorAbove(wall, others)) return ceiling;
+  const zone = storeyFloorZone(z, floors);
+  return zone === undefined ? undefined : roundToTwoDecimals(ceiling + zone);
+}
+
+/**
+ * When a storey's ceiling height or floor zone changes, its walls standing at the storey's height
+ * follow it (with their area): a wall under a storey or a room in the roof at the old ceiling plus the old floor
+ * zone, any other at the old ceiling. Walls of another height (a gable, a split level) keep theirs.
  */
 export function storeyWallHeightPatches(
   zIndex: number,
-  oldHeight: number,
-  newHeight: number,
+  from: { ceiling: number; zone: number },
+  to: { ceiling: number; zone: number },
   elements: Element[],
 ): Array<{ elementId: string; patch: { height: number; area: number } }> {
-  if (!(oldHeight > 0) || !(newHeight > 0) || Math.abs(oldHeight - newHeight) < 1e-6) return [];
+  if (!(from.ceiling > 0) || !(to.ceiling > 0)) return [];
+  if (Math.abs(from.ceiling - to.ceiling) < 1e-6 && Math.abs(from.zone - to.zone) < 1e-6) return [];
   const out: Array<{ elementId: string; patch: { height: number; area: number } }> = [];
-  for (const el of elements) {
-    if (!isStoreyHeightWall(el) || Math.floor(el.coordinates[0]?.z ?? 0) !== zIndex) continue;
+  for (const el of storeyWallsOn(zIndex, elements)) {
+    const under = wallUnderFloorAbove(el, elements);
+    const oldHeight = from.ceiling + (under ? from.zone : 0);
+    const newHeight = roundToTwoDecimals(to.ceiling + (under ? to.zone : 0));
     const h = (el as { height?: unknown }).height;
-    if (typeof h !== 'number' || Math.abs(h - oldHeight) > ZONE_OVERRIDE_EPSILON) continue;
+    if (typeof h !== 'number' || Math.abs(h - oldHeight) > ZONE_OVERRIDE_EPSILON || Math.abs(h - newHeight) < 1e-6) continue;
     const width = (el as { width?: unknown }).width;
     const area = typeof width === 'number' && Number.isFinite(width) ? roundToTwoDecimals(width * newHeight) : 0;
     out.push({ elementId: el.id, patch: { height: newHeight, area } });
@@ -1103,19 +1393,126 @@ export function storeyWallHeightPatches(
 }
 
 /**
+ * A storey or a room in the roof drawn over a storey's walls, or taken away, keeps the storey's
+ * ceiling height: each of its walls that comes under it ({@link wallUnderFloorAbove}) at the
+ * ceiling height takes the floor zone on top, and each that leaves it at the ceiling height plus
+ * the floor zone loses it. Only levels under a floor, wall or roof part that changed are read.
+ * `needsZone` when a wall changes side while the host cannot read the floor zone yet: the change
+ * is refused (`applyWallStackCascade`). `floors` are {@link floorsWithEffectiveZones}.
+ */
+export function floorZoneFollowPatches(
+  before: Element[],
+  after: Element[],
+  floors: Floor[],
+): { patches: Array<{ elementId: string; patch: { height: number; area: number } }>; needsZone: boolean } {
+  const beforeById = new Map(before.map((el) => [el.id, el]));
+  const afterById = new Map(after.map((el) => [el.id, el]));
+  // A floor, a roof part (a room in the roof) or a wall: what can put a storey over the one below.
+  const isFloorish = (el: Element | undefined) => !!el
+    && ((el.coordinates?.length ?? 0) >= 3 || getHemieBundle(el)?.kind === 'bay' || isVerticalLineWall(el));
+  const levels = new Set<number>();
+  for (const [id, el] of [...beforeById, ...afterById]) {
+    const was = beforeById.get(id);
+    const now = afterById.get(id);
+    if (!isFloorish(was) && !isFloorish(now)) continue;
+    if (was && now && (was.coordinates === now.coordinates || JSON.stringify(was.coordinates) === JSON.stringify(now.coordinates))
+      && was.type === now.type && (was as { pitch?: unknown }).pitch === (now as { pitch?: unknown }).pitch
+      && JSON.stringify(getHemieBundle(was)) === JSON.stringify(getHemieBundle(now))) continue;
+    levels.add(Math.floor(el.coordinates?.[0]?.z ?? 0) - 1);
+  }
+  const patches: Array<{ elementId: string; patch: { height: number; area: number } }> = [];
+  let needsZone = false;
+  for (const level of levels) {
+    const walls = storeyWallsOn(level, after).filter((wall) => beforeById.get(wall.id) === wall);
+    const moved = walls.filter((wall) => wallUnderFloorAbove(wall, before) !== wallUnderFloorAbove(wall, after));
+    if (moved.length === 0) continue;
+    const ceiling = storeyCeilingHeight(level, floors, before);
+    const zone = storeyFloorZone(level, floors);
+    if (ceiling === undefined || zone === undefined) {
+      needsZone = true;
+      continue;
+    }
+    if (!ceiling) continue;
+    for (const wall of moved) {
+      const now = wallUnderFloorAbove(wall, after);
+      const h = (wall as { height?: unknown }).height;
+      const from = now ? ceiling : ceiling + zone;
+      if (typeof h !== 'number' || Math.abs(h - from) > ZONE_OVERRIDE_EPSILON) continue;
+      const height = roundToTwoDecimals(now ? ceiling + zone : ceiling);
+      const width = (wall as { width?: unknown }).width;
+      patches.push({ elementId: wall.id, patch: { height, area: typeof width === 'number' && Number.isFinite(width) ? roundToTwoDecimals(width * height) : 0 } });
+    }
+  }
+  return { patches, needsZone };
+}
+
+/** A typed storey height an old file held, as opening it stores the ceiling height. */
+export interface TypedCeilingChange {
+  floorName: string;
+  from: number;
+  to: number;
+  zone: number;
+}
+
+/**
+ * The floor zone a file saved before version 6 was written with: those editors had none of their
+ * own, and the converter took its 0.25 m (`hemie.rs` `STOREY_GAP`) for every storey. A fixed
+ * fact about those files, so the open needs no rules.
+ */
+const PRE_CEILING_FILE_FLOOR_ZONE_M = 0.25;
+
+/**
+ * Files saved before the floor picker took the ceiling height hold a typed storey height as the
+ * height of its walls, the storey height (`TYPED_HEIGHT_IS_CEILING_METADATA_KEY` marks the files
+ * that do not). Where a storey or a room in the roof is over the storey, the ceiling height leaves
+ * out the floor zone: opening the file stores it so, and says so. The walls and the storeys above
+ * stay as they were. The floor zone is one typed for the storey, else the one those files were
+ * written with. `zoneFloors` are {@link floorsWithEffectiveZones}.
+ */
+export function typedCeilingHeightsOnOpen(
+  floors: Floor[],
+  zoneFloors: Floor[],
+  elements: Element[],
+): { floors: Floor[]; changes: TypedCeilingChange[] } {
+  const changes: TypedCeilingChange[] = [];
+  const next: Floor[] = [];
+  const typedZones = new Map(zoneFloors.map((candidate) => [candidate.zIndex, candidate.floorZone]));
+  for (const floor of floors) {
+    if (floor.heightUserOverride !== true || !(floor.height > 0) || !storeyUnderFloorAbove(floor.zIndex, elements)) {
+      next.push(floor);
+      continue;
+    }
+    const typed = typedZones.get(floor.zIndex);
+    const zone = typeof typed === 'number' && Number.isFinite(typed) && typed >= 0 ? typed : PRE_CEILING_FILE_FLOOR_ZONE_M;
+    const to = roundToTwoDecimals(floor.height - zone);
+    if (!(to > 0) || zone === 0) {
+      next.push(floor);
+      continue;
+    }
+    changes.push({ floorName: fhsFloorCodeForCanvasFloor(floor.zIndex), from: floor.height, to, zone });
+    next.push({ ...floor, height: to });
+  }
+  return { floors: changes.length ? next : floors, changes };
+}
+
+/**
  * A committed storey height copied once into the storey's straight walls that have no height of
- * their own (with their area). A wall with a height keeps it; no other storey is touched.
+ * their own (with their area), plus `zone` on a wall under a storey or a room in the roof
+ * ({@link wallUnderFloorAbove}) when the height is a ceiling height. A wall with a height keeps
+ * it; no other storey is touched.
  */
 export function heightlessStoreyWallPatches(
   zIndex: number,
-  height: number,
+  ceiling: number,
   elements: Element[],
+  zone = 0,
 ): Array<{ elementId: string; patch: { height: number; area: number } }> {
-  if (!(height > 0)) return [];
+  if (!(ceiling > 0)) return [];
   return elements.flatMap((el) => {
     if (!isStoreyHeightWall(el) || Math.floor(el.coordinates[0]?.z ?? 0) !== zIndex) return [];
     const h = (el as { height?: unknown }).height;
     if (typeof h === 'number' && h > 0) return [];
+    const height = zone > 0 && wallUnderFloorAbove(el, elements) ? roundToTwoDecimals(ceiling + zone) : ceiling;
     const width = (el as { width?: unknown }).width;
     const area = typeof width === 'number' && Number.isFinite(width) ? roundToTwoDecimals(width * height) : 0;
     return [{ elementId: el.id, patch: { height, area } }];
@@ -1433,7 +1830,19 @@ export function calculateBaseHeightPatchForFloorStackChange(
   const offsetAboveOldSlab = classification.storedValue - oldDerived;
   const nextBaseHeight = roundToTwoDecimals(newDerived + offsetAboveOldSlab);
 
-  return { ...buildBaseHeightPatch(element, classification, classification.storedValue, nextBaseHeight), ...ventPatch };
+  return { ...buildBaseHeightPatch(element, classification, classification.storedValue, nextBaseHeight), ...ventPatch, ...roofEavesPatch(element, newDerived - oldDerived) };
+}
+
+/**
+ * A fitted roof part keeps the eaves it was fitted to (`RoofParameters.eaves`, absolute): when the
+ * storey under it moves, the eaves move with its planes, so the roof stays fitted.
+ */
+function roofEavesPatch(element: Element, delta: number): Pick<FloorMoveBaseHeightPatch, 'extra_json'> | null {
+  const tag = getHemieBundle(element);
+  const parameters = tag?.kind === 'roof' ? tag.parameters as { eaves?: unknown } | undefined : undefined;
+  if (!tag || typeof parameters?.eaves !== 'number') return null;
+  const eaves = roundToTwoDecimals(parameters.eaves + delta);
+  return { extra_json: { ...element.extra_json, hemie_bundle: { ...tag, parameters: { ...parameters, eaves } } } };
 }
 
 /**
@@ -1687,6 +2096,9 @@ function uncoveredPartVolumeCorrection(
   let correction = 0;
   for (const [level, storeyHeight] of storeyHeights) {
     const own = treatedFloorRingsOnLevel(level, zoneElements);
+    // The treated floor drawn above: the volume reads floor areas. Not the floor zone rule
+    // (`wallUnderFloorAbove`), which puts a room in the roof over the whole storey except a floor
+    // beside it; a lower extension drawn on the house's floor still stands at its own walls.
     const above = treatedFloorRingsOnLevel(level + 1, elements);
     // ponytail: one floor drawn round parts of different heights on a top storey has no outline
     // between them, so it keeps the storey height; drawing each part's floor splits it.

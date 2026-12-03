@@ -7,6 +7,10 @@ import type { Element } from '../../../geometry/types';
 import { drawRoofPart, fitRoofPart, roofParameters, roofRoom, roomSection, storeyOutline, type RoofParameters } from '../../../lib/roofPart';
 import { createGeometryStore } from '../../../stores/geometryStore';
 import { RoofPartChips } from '../RoofPartChips';
+import { registerFakeFabricPresets } from '../../../lib/__tests__/fakeFabricPresets';
+
+// The converter's floor zone: fitting a room in the roof keeps the ceiling height below it.
+registerFakeFabricPresets();
 
 let n = 0;
 const wall = (name: string, a: [number, number], b: [number, number]) => ({

@@ -21,12 +21,12 @@ import { currentUndoToast } from '../undoToast';
 // The host gives an EPC-pinned file HEM:EPC's rules (they ask whether the building exists); other files FHS's.
 const EPC_PORT = { ...canonicalGeometrySchemaPort, targetRules: () => ({ requiredMetadataRows: ['IsExistingBuilding'], modelProfile: 'epc' as const }) };
 const storeFor = (csv: string) => createGeometryStore({ defaultDefaultsPath: null, ...(csv.includes('TargetBundleId,python-epc') ? { schemaPort: EPC_PORT } : {}) });
-// A fixture as a current-format file (VulcanCsvVersion 5, which states its design facts): a test of
+// A fixture as a current-format file (VulcanCsvVersion 6, which states its design facts): a test of
 // something else then sees no template write-ins. The fixtures measure from a base of 0, so their
 // version 1 heights read the same. A file with no version row is version 1.
 const asCurrentFormat = (csv: string) => (/^VulcanCsvVersion,/m.test(csv)
-  ? csv.replace(/^VulcanCsvVersion,1,/m, 'VulcanCsvVersion,5,')
-  : csv.replace(/^(Metadata[^\n]*\n)/, '$1VulcanCsvVersion,5\n'));
+  ? csv.replace(/^VulcanCsvVersion,1,/m, 'VulcanCsvVersion,6,')
+  : csv.replace(/^(Metadata[^\n]*\n)/, '$1VulcanCsvVersion,6\n'));
 const loadedStore = (csv: string) => {
   const store = storeFor(csv);
   store.getState().loadFromCSV(csv);

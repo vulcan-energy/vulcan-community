@@ -1,0 +1,43 @@
+Metadata,,
+IsExistingBuilding,TRUE
+HEMIE_age_band,I
+Postcode,MK40 1AA
+HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}"
+HEMIE_construction_sheltered_wall,"{""wall_construction_type"":""cavity""}"
+
+Zone,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Z,Zone,269,96,2.8,TRUE,20,76
+
+Exposed Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+W00,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"0,0,0|8,0,0",
+W01,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"8,0,0|8,6,0",
+W02,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"8,6,0|4,6,0",
+W03,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"4,6,0|4,9,0",
+W04,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"4,9,0|0,9,0",
+W05,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"0,9,0|0,0,0",
+W10,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"0,0,1|8,0,1",
+W11,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"8,0,1|8,6,1",
+W12,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"8,6,1|4,6,1",
+W13,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"4,6,1|4,9,1",
+W14,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"4,9,1|0,9,1",
+W15,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"0,9,1|0,0,1",
+Void S,Z,BuildingElementOpaque,10,45,1,1,180,5.6,TRUE,FALSE,,"0,0,2|8,0,2|8,1,2|0,1,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""void:S""}}"
+Slope S,Z,BuildingElementOpaque,10,45,1,1,180,5.6,FALSE,FALSE,,"0,1,2|8,1,2|8,2.5,2|0,2.5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""slope:S""}}"
+Over S,Z,BuildingElementOpaque,10,45,1,1,180,5.6,TRUE,FALSE,,"0,2.5,2|8,2.5,2|8,3,2|0,3,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""over:S""}}"
+Knee S,Z,BuildingElementAdjacentUnconditionedSpace_Simple,1,90,1,1,0,5.6,FALSE,FALSE,,"0,1,2|8,1,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""knee:S:set-in""}}"
+Void N,Z,BuildingElementOpaque,10,45,1,1,0,5.6,TRUE,FALSE,,"8,6,2|0,6,2|0,5,2|8,5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""void:N""}}"
+Slope N,Z,BuildingElementOpaque,10,45,1,1,0,5.6,FALSE,FALSE,,"8,5,2|0,5,2|0,3.5,2|8,3.5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""slope:N""}}"
+Over N,Z,BuildingElementOpaque,10,45,1,1,0,5.6,TRUE,FALSE,,"8,3.5,2|0,3.5,2|0,3,2|8,3,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""over:N""}}"
+Knee N,Z,BuildingElementAdjacentUnconditionedSpace_Simple,1,90,1,1,0,5.6,FALSE,FALSE,,"8,5,2|0,5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""knee:N:set-in""}}"
+Gable W,Z,BuildingElementOpaque,1,90,1,2.5,0,5.6,FALSE,FALSE,,"0,5,2|0,1,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""x""},""geometry_face"":{""top_profile"":[{""t"":0,""h"":1},{""t"":0.375,""h"":2.5},{""t"":0.625,""h"":2.5},{""t"":1,""h"":1}]}}"
+Gable E,Z,BuildingElementOpaque,1,90,1,2.5,0,5.6,FALSE,FALSE,,"8,1,2|8,5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""x""},""geometry_face"":{""top_profile"":[{""t"":0,""h"":1},{""t"":0.375,""h"":2.5},{""t"":0.625,""h"":2.5},{""t"":1,""h"":1}]}}"
+Lean-to,Z,BuildingElementOpaque,10,15,1,1,0,5.6,TRUE,FALSE,,"0,6,2|4,6,2|4,9,2|0,9,2",
+Front,Z,BuildingElementOpaque,2,90,1,2,0,0,FALSE,TRUE,W00,"3.5,0,0|4.5,0,0",
+
+Ground Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
+Strip,Z,BuildingElementGround,8,,,,,Suspended_floor,,,,,"0,0,0|8,0,0|8,1,0|0,1,0",
+Rest,Z,BuildingElementGround,40,,,,,Slab_no_edge_insulation,,,,,"0,1,0|8,1,0|8,6,0|0,6,0",
+Ext floor,Z,BuildingElementGround,12,,,,,Suspended_floor,,,,,"0,6,0|4,6,0|4,9,0|0,9,0",

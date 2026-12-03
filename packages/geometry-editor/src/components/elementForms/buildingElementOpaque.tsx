@@ -81,7 +81,7 @@ import { CompactSegmentedControl, YesNoControl } from '../WindowDetailControls';
 import { YES_NO_OPTIONS } from '../../lib/yesNoOptions';
 import type { Element } from '../../geometry/types';
 import {
-  decimalInputProps,
+  numericInputProps,
   useDecimalInput,
   formatToTwoDecimals,
   type NumericDraftInputBinding,
@@ -610,18 +610,17 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
           <div style={{ display: 'flex', gap: '4px', alignItems: 'flex-end', width: '100%' }}>
             <div style={{ flex: '1 1 auto', minWidth: 0 }}>
               <StandardInput
-                type="text"
-                inputMode="numeric"
+                type="number"
                 value={Number.isFinite(state.orientation360) ? state.orientation360 : ''}
                 unit={fieldUnit('orientation360')}
-                onChange={(e) => state.setOrientation360(Math.round(parseFloat(e.target.value) || 0))}
+                // StandardInput passes on only text that reads as a number; a blank keeps the drawn orientation.
+                onChange={(e) => { if (e.target.value.trim() !== '') state.setOrientation360(Number(e.target.value)); }}
                 onBlur={(e) => {
                   if (e.currentTarget.value.trim() === '') return;
-                  const parsed = Math.round(parseFloat(e.currentTarget.value) || 0);
-                  state.setOrientation360(parsed);
-                  state.applyOrientationToGeometry(parsed);
+                  const typed = Number(e.currentTarget.value);
+                  state.setOrientation360(typed);
+                  state.applyOrientationToGeometry(typed);
                 }}
-                step="1"
                 min="0"
                 max="360"
                 variant="ghost"
@@ -675,7 +674,7 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
           ref={registerBaseFieldRefs('base_height')}
         >
           <StandardInput
-            {...decimalInputProps(baseInput)}
+            {...numericInputProps(baseInput)}
             aria-label={resolveFieldLabelContent('base_height')}
             unit={fieldUnit('base_height')}
             step="0.01"
@@ -733,7 +732,7 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
               ])}
             >
               <StandardInput
-                {...decimalInputProps(state.unheatedPitchedRoofCeilingElevationInput)}
+                {...numericInputProps(state.unheatedPitchedRoofCeilingElevationInput)}
                 unit={fieldUnit(UNHEATED_PITCHED_ROOF_CEILING_ELEVATION_KEY)}
                 step="0.01"
                 min="0"

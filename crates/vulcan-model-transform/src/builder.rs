@@ -2231,7 +2231,7 @@ pub(crate) fn context_shading_parts(
     Some(Ok(parts))
 }
 const LEGACY_VULCAN_CSV_VERSION: u64 = 1;
-const CURRENT_VULCAN_CSV_VERSION: u64 = 5;
+const CURRENT_VULCAN_CSV_VERSION: u64 = 6;
 
 /// Ours: a bay roof that runs on past the house wall over a cold loft encloses loft there: the
 /// editor draws that piece behind the wall line on its own (`hemie_bundle.run_on` "loft"). By the
@@ -6993,10 +6993,11 @@ impl JSONBuilder {
             // CSV-authoritative for Shower/Bath: outlets come from the user's
             // section, so defaults-profile entries are discarded before the CSV
             // rows are added (same policy as HotWaterSource / pipework).
-            // `Other` is different: the FHS schema requires at least one entry
-            // (minProperties), and by convention the defaults profile supplies
-            // the standard tap — it is only replaced when the user authors
-            // OtherWaterUseDetails rows.
+            // `Other` is kept from the defaults file unless the user authors
+            // OtherWaterUseDetails rows. The shipped defaults files have no tap
+            // (`Other` is empty). The schema requires at least one tap
+            // (minProperties), so the assessor adds it: the editor's "Add a hot
+            // water tap." row.
             for subcategory_key in ["Shower", "Bath"] {
                 hot_water_demand.insert(
                     subcategory_key.to_string(),
@@ -7190,8 +7191,8 @@ impl JSONBuilder {
         {
             // No Hot Water Outlets section: clear defaults-profile Shower/Bath
             // entries (CSV-authoritative, matching the pipework Distribution
-            // handling). `Other` keeps the defaults-profile tap — the FHS schema
-            // requires at least one Other entry.
+            // handling). `Other` stays as the defaults file has it: empty in the
+            // shipped files, so the assessor adds the tap the schema requires.
             for subcategory_key in ["Shower", "Bath"] {
                 if let Some(map) = hwd_obj
                     .get_mut(subcategory_key)
@@ -15099,7 +15100,7 @@ window 0,Living,BuildingElementTransparent,1.2,90,1,1.2,90,3.2,{stored_mid_heigh
     fn vulcan_csv_version_rejects_unsupported_future_versions() {
         let csv = r#"Metadata
 GlobalOrientationOffset,0
-VulcanCsvVersion,6
+VulcanCsvVersion,7
 
 Zone
 Name,Type,volume,floor_area
@@ -15113,7 +15114,7 @@ Living,Zone,100,50
         let error = builder
             .build_json(&data)
             .expect_err("future CSV version must fail");
-        assert!(error.message.contains("Unsupported VulcanCsvVersion: 6"));
+        assert!(error.message.contains("Unsupported VulcanCsvVersion: 7"));
     }
 
     #[test]

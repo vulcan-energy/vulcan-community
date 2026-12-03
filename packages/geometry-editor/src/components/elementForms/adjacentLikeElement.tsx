@@ -142,7 +142,7 @@ import { storeyBaseWithout } from '../../lib/zoneDerivation';
 import { resolveFieldLabelContent } from '../../lib/schemaDescriptionOverrides';
 import { areaRepeatsSize } from '../../lib/profileLineFace';
 import {
-  decimalInputProps,
+  numericInputProps,
   formatConditionalDecimals,
   readExtraJsonRecord,
   useDecimalInput,
@@ -153,7 +153,7 @@ import { roundToTwoDecimals } from '../../geometry/constants';
 import { deriveWallProperties } from '../../stores/geometryStore';
 import { getElementGrossArea, isAdjacentLikeElement } from '../../lib/elementArea';
 import { isAdjacentConditionedInternalFloorDoubled } from '../../lib/polygonSync';
-import { isVulcanUiPartyFloorElement, getPartyWallFabricFields, getPartyWallCavityFields, readPartyWallFabricValue, partyWallFabricPatch, PARTY_WALL_LINING_CAVITY_TYPES, PARTY_WALL_LINING_OPTIONS, type PartyWallFabricField } from '../../lib/assemblyMaterialFabric';
+import { isVulcanUiPartyFloorElement, getPartyWallFabricFields, getPartyWallCavityFields, readPartyWallFabricValue, partyWallFabricPatch, partyWallTakesLining, PARTY_WALL_LINING_OPTIONS, type PartyWallFabricField } from '../../lib/assemblyMaterialFabric';
 import { DerivedSource, FieldLabelRow, PresetSourceTag, Readout, SourceNote } from '../FieldSource';
 import { elementAssemblyFabric } from '../../lib/assemblyFabric';
 import { isOverridden } from '../../lib/fieldSource';
@@ -420,8 +420,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
       typeof currentExtra.party_wall_lining_type === 'string' ? currentExtra.party_wall_lining_type : '';
     // Under construction bands a blank cavity comes from the age band, so the lining shows for it too.
     const showPartyWallLining =
-      elementType === 'BuildingElementPartyWall' &&
-      (PARTY_WALL_LINING_CAVITY_TYPES.has(partyWallCavityType) || (state.constructionBands && !partyWallCavityType));
+      elementType === 'BuildingElementPartyWall' && partyWallTakesLining(partyWallCavityType, state.constructionBands);
     const showPartyWallCavityResistance =
       elementType === 'BuildingElementPartyWall' &&
       state.partyWallCavityFields.supportsResistance && partyWallCavityType === 'defined_resistance';
@@ -462,7 +461,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
           ref={registerBaseFieldRefs('_base_height')}
         >
           <StandardInput
-            {...decimalInputProps(state.adjacentViewerBaseHeightInput)}
+            {...numericInputProps(state.adjacentViewerBaseHeightInput)}
             unit={fieldUnit('_base_height')}
             step="0.01"
             min="0"
@@ -544,7 +543,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
                     ...currentExtra,
                     party_wall_cavity_type: value || undefined,
                   };
-                  if (!PARTY_WALL_LINING_CAVITY_TYPES.has(String(value)) && !(state.constructionBands && !value)) {
+                  if (!partyWallTakesLining(value, state.constructionBands)) {
                     delete nextExtra.party_wall_lining_type;
                   }
                   if (value !== 'defined_resistance') {
@@ -596,7 +595,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
                 {renderFieldLabel('Cavity Resistance (m²K/W):', elementType, 'thermal_resistance_cavity')}
                 <div className="element-input" ref={registerBaseFieldRefs('thermal_resistance_cavity')}>
                   <StandardInput
-                    {...decimalInputProps(state.partyWallCavityResistanceInput)}
+                    {...numericInputProps(state.partyWallCavityResistanceInput)}
                     unit={fieldUnit('thermal_resistance_cavity')}
                     step="0.01"
                     min="0"
@@ -627,7 +626,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
                 </div>
                 <div className="element-input" ref={registerBaseFieldRef(field.key)}>
                   <StandardInput
-                    {...decimalInputProps(field.key === 'u_value' ? state.partyWallHalfUInput : field.key === 'u_value_whole_wall' ? state.partyWallWholeUInput : state.partyWallConstructionRInput)}
+                    {...numericInputProps(field.key === 'u_value' ? state.partyWallHalfUInput : field.key === 'u_value_whole_wall' ? state.partyWallWholeUInput : state.partyWallConstructionRInput)}
                     {...(presetValue !== undefined ? { placeholder: String(presetValue) } : {})}
                     aria-label={field.label} unit={field.unit} step="0.01" min={field.min} variant="ghost" size="md"
                   />

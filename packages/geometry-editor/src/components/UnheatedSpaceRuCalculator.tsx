@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useReducer, useState } from 'react';
 import { StandardDropdown } from './StandardDropdown';
 import { StandardInput } from './StandardInput';
 import {
@@ -84,6 +84,17 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
   const [mode, setMode] = useState<'table' | 'formula'>(initialState.mode);
   const [table, setTable] = useState<RuCalculatorTableStateV1>(initialState.table);
   const [formula, setFormula] = useState<RuCalculatorFormulaStateV1>(initialState.formula);
+  // Formula fields whose text is not a number: no Ru is previewed or applied until they read.
+  const [unreadableFields, markUnreadable] = useReducer(
+    (prev: ReadonlySet<string>, [field, unreadable]: [string, boolean]) => {
+      if (prev.has(field) === unreadable) return prev;
+      const next = new Set(prev);
+      if (unreadable) next.add(field); else next.delete(field);
+      return next;
+    },
+    new Set<string>(),
+  );
+  const unreadableIn = (field: string) => (unreadable: boolean) => markUnreadable([field, unreadable]);
 
   const [library, setLibrary] = useState<BundledAssemblyLibrary | null>(null);
   useEffect(() => {
@@ -151,6 +162,7 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
   }, [table]);
 
   const formulaPreviewRu = useMemo(() => {
+    if (unreadableFields.size > 0) return null;
     const Ai = parseFloat(formula.ai);
     const V = parseFloat(formula.vol);
     const n = parseFloat(formula.n);
@@ -162,7 +174,7 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
       volumeM3: V,
       nAirChangesPerHour: n,
     });
-  }, [formula.ai, formula.vol, formula.n, effectiveSumAeUeWperK]);
+  }, [formula.ai, formula.vol, formula.n, effectiveSumAeUeWperK, unreadableFields]);
 
   const garageRowOptions = useMemo(() => {
     const rows = table.tableCategory === 'garage_single' ? GARAGE_SINGLE_ROWS : GARAGE_DOUBLE_ROWS;
@@ -400,6 +412,7 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
               label="Exposed envelope heat loss (W/K)"
               value={formula.sumAeUe}
               onChange={(e) => setFormula((f) => ({ ...f, sumAeUe: e.target.value }))}
+                onUnreadableChange={unreadableIn('sumAeUe')}
               step="0.01"
               min="0"
               variant="ghost"
@@ -414,6 +427,7 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
                 label="Exposed wall area (m²)"
                 value={formula.exposedAe}
                 onChange={(e) => setFormula((f) => ({ ...f, exposedAe: e.target.value }))}
+                onUnreadableChange={unreadableIn('exposedAe')}
                 step="0.01"
                 min="0"
                 variant="ghost"
@@ -458,6 +472,7 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
                 }
                 value={formula.uManual}
                 onChange={(e) => setFormula((f) => ({ ...f, uManual: e.target.value }))}
+                onUnreadableChange={unreadableIn('uManual')}
                 step="0.01"
                 min="0"
                 variant="ghost"
@@ -472,6 +487,7 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
             label="Unheated space volume (V, m³)"
             value={formula.vol}
             onChange={(e) => setFormula((f) => ({ ...f, vol: e.target.value }))}
+                onUnreadableChange={unreadableIn('vol')}
             step="0.01"
             min="0"
             variant="ghost"
@@ -482,6 +498,7 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
             label="Air changes per hour (n, ach)"
             value={formula.n}
             onChange={(e) => setFormula((f) => ({ ...f, n: e.target.value }))}
+                onUnreadableChange={unreadableIn('n')}
             step="0.1"
             min="0"
             variant="ghost"

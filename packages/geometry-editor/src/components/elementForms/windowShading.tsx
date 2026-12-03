@@ -27,8 +27,11 @@ import { useKeyedState } from '../../hooks/useKeyedState';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
-import { decimalInputProps, useDecimalInput, type NumericDraftInputBinding } from './formPrimitives';
+import { numericInputProps, useDecimalInput, type NumericDraftInputBinding } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
+
+/** Said under an existing building's reveal: the EPC leaves it out, and the overheating run reads it. */
+const REVEAL_EXISTING_NOTE = 'The EPC leaves a reveal out, but overheating uses it.';
 
 type WindowShadingType = '' | 'object' | 'overhang' | 'sidefinright' | 'sidefinleft' | 'reveal';
 type WindowShadingCoordinate = { x: number; y: number; z: number };
@@ -220,6 +223,8 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
             variant="ghost"
             size="md"
           />
+          {/* An existing building's EPC leaves a reveal out (`hemie_shading.rs` NO_REVEAL); overheating reads it. */}
+          {closeShadingExisting && shadingType === 'reveal' ? <div className="field-source-note">{REVEAL_EXISTING_NOTE}</div> : null}
         </div>
         {shadingType === '' ? null : shadingType === 'object' ? (
           // An existing building's conversion reads the obstacle's kind alone: no size is asked.
@@ -227,7 +232,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
             {renderFieldLabel('Height (m):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('height')}>
               <StandardInput
-                {...decimalInputProps(heightInput)}
+                {...numericInputProps(heightInput)}
                 unit={fieldUnit('height')}
                 step="0.01"
                 min="0"
@@ -239,7 +244,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
             {renderFieldLabel('Distance (m):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('distance')}>
               <StandardInput
-                {...decimalInputProps(distanceInput)}
+                {...numericInputProps(distanceInput)}
                 unit={fieldUnit('distance')}
                 step="0.01"
                 min="0"
@@ -253,7 +258,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
             {renderFieldLabel('Transparency:', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('transparency')}>
               <StandardInput
-                {...decimalInputProps(transparencyInput)}
+                {...numericInputProps(transparencyInput)}
                 unit={fieldUnit('transparency')}
                 step="0.01"
                 min="0"
@@ -270,7 +275,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
             {renderFieldLabel('Depth (m):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('depth')}>
               <StandardInput
-                {...decimalInputProps(depthInput)}
+                {...numericInputProps(depthInput)}
                 unit={fieldUnit('depth')}
                 step="0.01"
                 min="0"
@@ -283,7 +288,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
             {renderFieldLabel('Distance (m):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('distance')}>
               <StandardInput
-                {...decimalInputProps(distanceInput)}
+                {...numericInputProps(distanceInput)}
                 unit={fieldUnit('distance')}
                 step="0.01"
                 min="0"

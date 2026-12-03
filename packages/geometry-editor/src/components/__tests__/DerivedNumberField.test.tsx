@@ -59,16 +59,26 @@ describe('DerivedNumberField', () => {
     expect(onChange).toHaveBeenCalledWith(undefined);
   });
 
-  it('returns to auto when cleared or given a non-number', () => {
+  it('returns to auto when cleared', () => {
     const { onChange, input } = renderField({ manualValue: 60 });
 
     fireEvent.change(input, { target: { value: '' } });
     expect(onChange).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('keeps the typed value and shows an error for text that is not a number', () => {
+    const { onChange, input } = renderField({ manualValue: 60 });
 
     // The pre-refactor `Math.max(0, parseFloat(raw) || 0)` turned garbage into a real
-    // 0 m² ground floor area, which then reaches HEM.
+    // 0 m² ground floor area, which then reaches HEM. Now the field keeps the text with its
+    // error, and the stored value stays as it was: neither 0 nor a silent return to auto.
+    fireEvent.focus(input);
     fireEvent.change(input, { target: { value: 'abc' } });
-    expect(onChange).toHaveBeenLastCalledWith(undefined);
+    fireEvent.blur(input);
+    expect(onChange.mock.calls.every(([value]) => value === 60)).toBe(true);
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(input).toHaveValue('abc');
+    expect(screen.getByText(/^Enter a number/)).toBeInTheDocument();
   });
 
   it('returns to auto on a negative rather than clamping it to zero', () => {

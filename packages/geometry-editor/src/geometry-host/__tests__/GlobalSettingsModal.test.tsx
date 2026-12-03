@@ -684,8 +684,13 @@ describe("GlobalSettingsModal HEM:EPC Global values", () => {
     // Nothing drawn: no placeholder, and the row is required.
     expect(pressed("Clothes dryer")).toEqual([]);
     expect(issues(/clothes dryer is not set/i)).toHaveLength(1);
-    await user.click(within(dishwasher).getByRole("button", { name: "No" }));
-    expect(store.getState().complianceSettings.Appliances_has_dishwasher).toBe(false);
+    // HEM:EPC refuses No while the plan has the appliance: No is disabled with the reason.
+    const no = within(dishwasher).getByRole("button", { name: "No" });
+    expect(no).toBeDisabled();
+    expect(no).toHaveAttribute("title", "Remove this appliance from the plan to answer No.");
+    // A saved No stays in view, and the drawing's answer is one click away.
+    act(() => store.getState().setComplianceSettings({ Appliances_has_dishwasher: false }));
+    expect(pressed("Dishwasher")).toEqual(["No"]);
     await user.click(screen.getByRole("button", { name: /Dishwasher: use the drawing, Yes/ }));
     expect(store.getState().complianceSettings.Appliances_has_dishwasher).toBeUndefined();
   });

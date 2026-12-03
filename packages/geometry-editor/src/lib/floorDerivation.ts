@@ -5,6 +5,7 @@ import type { Element, Floor } from '../geometry/types';
 import type {
   FloorBaseHeightOverrideRow,
   FloorHeightOverrideRow,
+  FloorZoneRow,
   ParsedCsvGeometry,
 } from '../geometry/io/parseCsvToGeometry';
 import { liftStoreyIndexDuctsToMetres } from '../geometry/io/csvSemanticMigration';
@@ -90,6 +91,19 @@ export function applyFloorBaseHeightOverrides(
   });
 }
 
+/** Apply the floor zones typed in the floor picker (`FloorZone` rows); a floor with no row has none. */
+export function applyFloorZones(floors: Floor[], rows: readonly FloorZoneRow[]): Floor[] {
+  const zoneByZIndex = new Map(rows.map((row) => [row.zIndex, row.floorZone]));
+  return floors.map((floor) => {
+    const floorZone = zoneByZIndex.get(floor.zIndex);
+    if (floorZone !== undefined) return { ...floor, floorZone };
+    if (floor.floorZone === undefined) return floor;
+    const withoutZone = { ...floor };
+    delete withoutZone.floorZone;
+    return withoutZone;
+  });
+}
+
 /**
  * A parsed CSV as the editor holds it after `loadFromCSV`: storeys from the storey-index elements
  * (metre-z ducts, pipes, terminals and TBs never invent one), the persisted height and base
@@ -101,13 +115,13 @@ export function applyFloorBaseHeightOverrides(
 export function editorFloorsAndElementsForParsedCsv(
   parsed: Pick<ParsedCsvGeometry, 'elements' | 'metadata'>,
 ): { floors: Floor[]; elements: Element[] } {
-  const floors = applyFloorBaseHeightOverrides(
+  const floors = applyFloorZones(applyFloorBaseHeightOverrides(
     applyFloorHeightOverrides(
       deriveFloorsFromElements(parsed.elements.filter((element) => !physicalZUsesFloorId(element))),
       parsed.metadata.floorHeightOverrides,
     ),
     parsed.metadata.floorBaseHeightOverrides,
-  );
+  ), parsed.metadata.floorZones);
   const elements = liftStoreyIndexDuctsToMetres(parsed.elements, withEffectiveStoreyHeights(floors, parsed.elements));
   return { floors, elements };
 }

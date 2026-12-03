@@ -60,7 +60,7 @@ import { useWallFamilyFormState } from './elementForms/wallFamily';
 import { useDormerBundleEditor } from './DormerBundleEditor';
 import {
   useDecimalInput,
-  decimalInputProps,
+  numericInputProps,
   readExtraJsonRecord,
   formatToTwoDecimals,
 } from './elementForms/formPrimitives';
@@ -420,9 +420,6 @@ const EDITOR_FIELD_ACTION_FIELD_STYLE: React.CSSProperties = {
 // MVHR_MANAGER_* styles and LucideSvgIcon moved to MvhrDuctTerminalManager.tsx
 // with the manager cluster itself — see that file's header comment.
 
-// parseLiveDecimalInput moved to elementForms/formPrimitives.ts (slice-6
-// brief STAGE 6 constants dedup — imported above); see that file's comment.
-
 function areDormerThermalOverridesEqual(
   left: Record<string, unknown> | undefined,
   right: Record<string, unknown> | undefined,
@@ -473,6 +470,7 @@ import { ProductSlotChips } from './ProductSlotChips';
 import { HeatingSizingBlock } from './HeatingSizingBlock';
 import { StandardCard } from './StandardCard';
 import { StandardInput } from './StandardInput';
+import { readNumberText } from './numericDraftInput';
 import { DerivedSource, FieldLabelRow, Readout, SourceNote } from './FieldSource';
 import { YesNoControl } from './WindowDetailControls';
 import { formatTreatedFloorAreaMismatch, getTreatedFloorAreaLabelMismatch } from '../lib/spaceLabelDerivation';
@@ -4275,7 +4273,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
         {renderFieldLabel('Elevation above model ground (m):', elementType, '_base_height')}
         <div className="element-input" ref={registerBaseFieldRefs(['_base_height', 'base_height', 'elevation'])}>
           <StandardInput
-            {...decimalInputProps(elementElevationInput)}
+            {...numericInputProps(elementElevationInput)}
             onFocus={() => setElevationEditedFor(el.id)}
             unit={fieldUnit('_base_height')}
             step="0.01"
@@ -4846,7 +4844,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                           <div style={{ display: 'flex', gap: '4px', alignItems: 'flex-end', width: '100%', minWidth: 0 }}>
                             <div className={isCustom || derivedValue <= 0 ? '' : 'field-value--source'} style={{ flex: 1, minWidth: 0 }}>
                               <StandardInput
-                                {...decimalInputProps(zoneFloorAreaInput)}
+                                {...numericInputProps(zoneFloorAreaInput)}
                                 unit={fieldUnit('floorArea', 'Zone')}
                                 onChange={(e) => {
                                   zoneFloorAreaInput.handleInputChange(e);
@@ -4855,12 +4853,9 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                                   ));
                                 }}
                                 onBlur={(e) => {
-                                  const rawValue = e.currentTarget.value.trim();
+                                  const parsed = readNumberText(e.currentTarget.value);
                                   zoneFloorAreaInput.handleBlur(e);
-                                  const parsed = rawValue === '' ? '' : Number(rawValue);
-                                  const nextFloorArea = readPositiveZoneNumber(
-                                    typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : '',
-                                  );
+                                  const nextFloorArea = readPositiveZoneNumber(parsed ?? '');
                                   if (nextFloorArea != null) {
                                     // A touched field is authored: the explicit flag pins the value even
                                     // when it equals the derived one. Untouched blurs (focus passing
@@ -5003,7 +4998,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                         <div style={{ display: 'flex', gap: '4px', alignItems: 'flex-end', width: '100%' }}>
                           <div className={isCustomH || derivedH <= 0 ? '' : 'field-value--source'} style={{ flex: 1, minWidth: 0 }}>
                             <StandardInput
-                              {...decimalInputProps(zoneHeightInput)}
+                              {...numericInputProps(zoneHeightInput)}
                               unit={fieldUnit('height', 'Zone')}
                               onChange={(e) => {
                                 zoneHeightInput.handleInputChange(e);
@@ -5012,12 +5007,9 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                                 ));
                               }}
                               onBlur={(e) => {
-                                const rawValue = e.currentTarget.value.trim();
+                                const parsed = readNumberText(e.currentTarget.value);
                                 zoneHeightInput.handleBlur(e);
-                                const parsed = rawValue === '' ? '' : Number(rawValue);
-                                const nextHeight = readPositiveZoneNumber(
-                                  typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : '',
-                                );
+                                const nextHeight = readPositiveZoneNumber(parsed ?? '');
                                 if (nextHeight != null) {
                                   // Touched = authored (see the floorArea twin above).
                                   commitExistingZoneDraft(

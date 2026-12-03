@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { Element } from '../geometry/types';
+import { isPartRoofWall, isStoreyHeightWall, isVaultGable, wallUnderFloorAbove } from './zoneDerivation';
 import { isPointInPolygon2D } from './pointInPolygon';
 
 import { pitchFacing } from '../geometry/constants';
@@ -548,7 +549,7 @@ function isBayRoof(element: Element): boolean {
  */
 export function roomInRoofLevel(elements: readonly Element[]): number | undefined {
   const walls = elements.filter((element) => (element.coordinates?.length ?? 0) === 2 && hemieElementValue(element, 'is_external_door') !== true
-    && !element.extra_json?.dormer_bundle
+    && !element.extra_json?.dormer_bundle && !isPartRoofWall(element) && !isVaultGable(element, elements)
     && ['BuildingElementOpaque', 'BuildingElementPartyWall', 'BuildingElementAdjacentUnconditionedSpace_Simple'].includes(element.type));
   if (!walls.length) return undefined;
   const top = Math.max(...walls.map(level));
@@ -567,6 +568,22 @@ export function roomInRoofLevel(elements: readonly Element[]): number | undefine
   return heatedAbove && topWalls.some(hasProfile) && low >= common / 2 ? top : undefined;
 }
 const COMMON_WALL_HEIGHT = 1.8;
+
+/**
+ * The open notice's lead sentence for an existing building saved before HEM:EPC took the wall height as the
+ * ceiling height of a storey with no storey above it (`CEILING_UNDER_ROOF_CSV_VERSION`,
+ * `epc-floor-zone`): under a roof or a party ceiling. The walls do not change, but the ceiling
+ * height HEM:EPC takes, and so its results, do. None when every storey wall has a storey or a room
+ * in the roof over it (a room in the roof's own walls do not count).
+ */
+export function ceilingUnderRoofOnOpen(elements: readonly Element[]): string[] {
+  const all = [...elements];
+  const room = roomInRoofLevel(elements);
+  const walls = all.filter((el) => isStoreyHeightWall(el) && el.coordinates.length === 2 && level(el) !== room);
+  return walls.some((wall) => !wallUnderFloorAbove(wall, all))
+    ? ['Vulcan now uses the wall height as the ceiling height of a storey with no storey above it, because the floor zone sits only between storeys. The HEM:EPC and overheating results change.']
+    : [];
+}
 
 /**
  * A flat plane over a room in the roof: the ceiling under the ridge, which takes the unheated

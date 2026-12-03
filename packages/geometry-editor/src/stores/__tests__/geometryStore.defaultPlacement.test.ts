@@ -91,6 +91,19 @@ describe('an element the editor adds (+ Element, To add) is placed inside the dw
     expect(isPointInPolygon2D(tank.coordinates[0]!, groundFloor)).toBe(true);
   });
 
+  it('a shower or tap from To add opens at its flow rate, the value it still needs', () => {
+    const store = opened();
+    const zoneId = store.getState().zones[0]!.id;
+    for (const [path, subcategory] of [['/HotWaterDemand/ShowerOrBath', 'MixerShower'], ['/HotWaterDemand/Other', 'OtherWaterUseDetails']] as const) {
+      const id = store.getState().addMissingElement({ type: 'HotWaterDemand', zoneId, path }, outsideTheHouse);
+      expect((store.getState().elementsById[id] as Element & { subcategory?: string }).subcategory).toBe(subcategory);
+      expect(store.getState().selection).toMatchObject({ type: 'global', id, focusFieldKey: 'flowrate' });
+    }
+    // Other elements open at the top, as before.
+    const heatSource = store.getState().addMissingElement({ type: 'System', zoneId, path: '/HeatSourceWet' }, outsideTheHouse);
+    expect(store.getState().selection).toEqual({ type: 'global', id: heatSource });
+  });
+
   it('a radiator gets its default line inside the house, marked as not drawn', () => {
     const store = opened();
     const id = store.getState().addMissingElement({ type: 'WetEmitter', zoneId: store.getState().zones[0]!.id }, outsideTheHouse);

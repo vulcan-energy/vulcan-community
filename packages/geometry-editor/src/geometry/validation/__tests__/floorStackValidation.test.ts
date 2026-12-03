@@ -109,7 +109,7 @@ describe('canonical floor-stack validation', () => {
 
     expect(lower.warnings).toContainEqual(expect.objectContaining({
       fieldKey: 'height',
-      message: 'lower-wall (BuildingElementOpaque): This wall runs into F2: lower it to the storey height or split it. Its 4 m² above the storey\'s ceiling is not counted.',
+      message: 'lower-wall (BuildingElementOpaque): This wall runs into F2: lower it to the floor of F2 or split it. Its 4 m² above that floor is not counted.',
     }));
     expect([...lower.warnings, ...upper.warnings].map((w) => w.fieldKey)).not.toContain('floor_stack');
   });

@@ -42,7 +42,9 @@ const TOL: f64 = 0.1;
 /// ours: the reference building part's name. The editor reserves it (`HemieBundleEditor` rename).
 pub(crate) const MAIN_PART: &str = "Main";
 /// DESNZ-defined: the height between storeys, and between a storey and a roof room, that is in
-/// no storey's ceiling height (m).
+/// no storey's ceiling height (m). The editor's floor zone: it shows a storey's ceiling height as
+/// its wall height less this, and draws new storeys' walls at the ceiling height plus this
+/// (`hemie_band_defaults` `floor_zone_m`).
 /// method-note: epc-floor-zone
 const STOREY_GAP: f64 = 0.25;
 /// DESNZ-defined (HEMIE code): the floor-to-floor height HEMIE gives each storey below the
@@ -247,6 +249,8 @@ pub(crate) fn hemie_band_defaults() -> Value {
         "warm_roof_location": warm,
         "roof_insulation_column": pairs(&ROOF_INSULATION_COLUMN),
         "default_mass_distribution_class": pairs(&DEFAULT_MASS_DISTRIBUTION_CLASS),
+        "floor_zone_m": STOREY_GAP,
+        "wall_pitch_deg": {"exclusive_minimum": WALL_PITCH_EXCLUSIVE_MIN, "maximum": WALL_PITCH_MAX},
     })
 }
 const SETTING: &str = "HEMIE_";
@@ -971,9 +975,22 @@ fn leaning(e: &El) -> bool {
         .is_some_and(|p| !crate::builder::is_vertical_pitch(p))
 }
 
-/// A wall pitch the EPC wrapper and HEM take: over 60° and up to 120° from horizontal.
+/// The wall pitch the EPC wrapper and HEM take, in degrees from horizontal: over 60° (60° itself
+/// meets the wrapper's roof rule too) and up to 120°. The editor's Pitch field reads it from
+/// `hemie_band_defaults` (`wall_pitch_deg`).
+const WALL_PITCH_EXCLUSIVE_MIN: f64 = 60.0;
+const WALL_PITCH_MAX: f64 = 120.0;
+
+/// A wall pitch the EPC wrapper and HEM take.
 pub(crate) fn wall_pitch(p: f64) -> bool {
-    p > 60.0 && p <= 120.0
+    p > WALL_PITCH_EXCLUSIVE_MIN && p <= WALL_PITCH_MAX
+}
+
+/// A canvas floor as the floor picker names it (`storeySemantics.ts` `fhsFloorCodeForCanvasFloor`):
+/// F1 is the ground floor, F2 the floor above it, F0 the first basement level. Messages name floors
+/// so, never by the canvas index.
+pub(crate) fn floor_label(level: i64) -> String {
+    format!("F{}", level + 1)
 }
 
 /// A wall's vertical height from its drawn height, which is measured along a leaning wall's
@@ -1972,7 +1989,10 @@ fn outside_surface(construction_type: &str) -> &'static [(&'static str, &'static
 
 struct HemieWall<'a> {
     part: usize,
-    storey: usize,
+    /// The canvas floor the wall is drawn on.
+    level: i64,
+    /// The storey of its part the wall bounds: an index into `Part::storeys` and `floor_over`.
+    storey_index: usize,
     a: P,
     b: P,
     source: &'a El<'a>,
@@ -1985,9 +2005,17 @@ struct Part {
     bottom: usize,
     top: usize,
     storeys: Vec<Vec<P>>,
+    /// Each storey's drawn height: the length-weighted mean height of its walls.
+    heights: Vec<f64>,
+    /// Each storey's ceiling height (`parts::ceiling_under`), set once the room in the roof is known.
     ceilings: Vec<f64>,
+    /// Each storey has a floor zone over it: a storey of the part, or the room in the roof, above.
+    floor_over: Vec<bool>,
     /// The plan cell of storey outlines this part comes from; parts split by their floors share it.
     column: usize,
+    /// Split from the room in the roof's part over a floor beside the room (`split_by_floors`):
+    /// the room is not over it.
+    beside_room: bool,
 }
 
 /// Snap an upper outline onto the one below: vertices within the tolerance move onto the lower
@@ -2478,11 +2506,15 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
             continue;
         }
         if let Some(kind) = wall_kind(e) {
+            // The editor refuses the same pitches on the same walls (`existingWallPitch.ts`); the
+            // table `tests/fixtures/wall_pitch_rule.json` holds both to which walls reach here.
             // HEMIE walls take any pitch from 0° to 180°, but the EPC wrapper and HEM take a wall
             // only over 60° and up to 120° (below is a roof, above a floor). The wall still closes
             // its storey outline.
+            #[cfg(test)]
+            tests::PITCH_CHECKED.with(|seen| seen.borrow_mut().push(e.name.to_string()));
             if e.num("pitch").is_some_and(|p| !wall_pitch(p)) {
-                ctx.errors.push(error("WALLS", e.path(), format!("'{}' has pitch {}°. The existing-building EPC takes a wall pitched over 60° and up to 120° from horizontal: correct its pitch, or draw it as a roof or floor.", e.name, e.num("pitch").unwrap_or_default())));
+                ctx.errors.push(error("WALLS", e.path(), format!("'{}' has pitch {}°. The existing-building EPC takes a wall pitch over {WALL_PITCH_EXCLUSIVE_MIN}° and up to {WALL_PITCH_MAX}°. Correct its pitch, or draw a roof or a floor for a flatter surface.", e.name, e.num("pitch").unwrap_or_default())));
             }
             if e.text("parent_element").is_some() && bundles::tag(e).is_none() {
                 ctx.errors.push(error("WALLS", e.path(), format!("'{}' is a wall inside another element, which the existing-building converter does not take. Draw it as a wall of the storey outline.", e.name)));
@@ -2502,30 +2534,54 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
     let Ok(basement) = parts::basement_storey(ctx, &els, &walls) else {
         return None;
     };
-    let first = basement.as_ref().map_or(0, |b| b.level + 1);
     if let Some(b) = &basement {
         walls.retain(|(w, _)| w.level != b.level);
     }
     let planes: Vec<&El> = els.iter().filter(|e| is_plane(e)).collect();
     let levels: BTreeSet<i64> = walls.iter().map(|(w, _)| w.level).collect();
+    // The lowest storey: the floor over the basement, else the lowest floor with walls. A flat may be
+    // drawn on its own floor with nothing below; HEMIE takes the dwelling's height from the storey
+    // of dwelling or zone base height, never from the canvas floor (ours).
+    let first = basement
+        .as_ref()
+        .map_or_else(|| *levels.iter().next().expect("walls"), |b| b.level + 1);
+    // A basement is F0, or F1 with its walls below the ground (`parts::basement_storey`): the
+    // existing-building EPC takes no floor under it.
+    if first < 0 {
+        let names: Vec<&str> = walls
+            .iter()
+            .filter(|(w, _)| w.level == first)
+            .map(|(w, _)| w.name)
+            .collect();
+        ctx.errors.push(error("STOREYS", walls.iter().find(|(w, _)| w.level == first).expect("walls").0.path(), format!("Walls {} are on {}, under F0. The existing-building EPC takes a basement only on F0. Move the walls up to F0 or above.", quoted(&names), floor_label(first))));
+        return None;
+    }
     let top_level = *levels.iter().next_back().expect("walls");
     for (w, kind) in &walls {
         if w.level == top_level && *kind == Kind::External && !w.has_profile() {
             ctx.need(w, "height")?;
         }
     }
+    // A room in the roof sits on a storey: on the lowest floor (a flat drawn on its own floor) it
+    // is entered as a storey, with a notice (ours).
     let roof_room = roof_room_level(&walls, &planes);
+    if roof_room == Some(first) {
+        ctx.notices.push(notice("/Zone", format!("{f} has heated roof slopes like a room in the roof, but no storey is drawn under it. Vulcan enters {f} as a storey, not as a room in the roof.", f = floor_label(first))));
+    }
+    let roof_room = roof_room.filter(|l| *l > first);
     let storey_levels: Vec<i64> = levels
         .iter()
         .copied()
         .filter(|l| Some(*l) != roof_room)
         .collect();
-    if storey_levels
+    // A floor with no walls between floors with walls (ours): a storey over nothing is no dwelling.
+    if let Some((i, above)) = storey_levels
         .iter()
         .enumerate()
-        .any(|(i, l)| *l != i as i64 + first)
+        .find(|(i, l)| **l != *i as i64 + first)
     {
-        ctx.errors.push(error("STOREYS", "/Zone".into(), format!("The floors with walls are {storey_levels:?}. Existing-building storeys start at floor {first} and follow one another.")));
+        let (missing, above) = (floor_label(i as i64 + first), floor_label(*above));
+        ctx.errors.push(error("STOREYS", "/Zone".into(), format!("{above} has walls, but {missing} has none. Draw the walls of {missing}, or move {above} down to {missing}.")));
         return None;
     }
     let on_level = |level: i64| -> Vec<&El> {
@@ -2547,7 +2603,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
                 ctx.errors.push(error(
                     "STOREYS",
                     "/Zone".into(),
-                    format!("Floor {level}: {message}"),
+                    format!("{}: {message}", floor_label(level)),
                 ));
                 return None;
             }
@@ -2568,7 +2624,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
             .iter()
             .find(|w| !w.pts.iter().all(|p| inside_or_on(*p, top)))
         {
-            ctx.errors.push(error("STOREYS", w.path(), format!("Floor {level} (the room in the roof) is not over floor {}: '{}' lies more than {TOL} m outside it. Move floor {level} over the floor below.", level - 1, w.name)));
+            ctx.errors.push(error("STOREYS", w.path(), format!("{room} (the room in the roof) is not over {}: '{}' lies more than {TOL} m outside it. Move {room} over the floor below.", floor_label(level - 1), w.name, room = floor_label(level))));
             return None;
         }
     }
@@ -2603,27 +2659,42 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
                 bottom,
                 top,
                 storeys: Vec::new(),
+                heights: Vec::new(),
                 ceilings: Vec::new(),
+                floor_over: Vec::new(),
                 column,
+                beside_room: false,
             }),
             Some(Err(gaps)) => {
                 let above = *gaps.last().expect("a gap") as i64 + 1 + first;
                 let missing: Vec<String> = gaps
                     .iter()
-                    .map(|g| (*g as i64 + first).to_string())
+                    .map(|g| floor_label(*g as i64 + first))
                     .collect();
-                ctx.errors.push(error("STOREYS", on_level(above)[0].path(), format!("Floor {above} is over a lower floor with no floor {} between them, around ({:.2}, {:.2}). A building part's storeys stack one on another; draw the missing floors there, or move the floor above.", missing.join(" or "), p[0], p[1])));
+                ctx.errors.push(error("STOREYS", on_level(above)[0].path(), format!("{} is over a lower floor with no {} between them, around ({:.2}, {:.2}). A building part's storeys stack one on another; draw the missing floors there, or move the floor above.", floor_label(above), missing.join(" or "), p[0], p[1])));
             }
         }
     }
     if parts.is_empty() {
         return None;
     }
+    // The room in the roof: a point in it, its footprint and its floor.
     let room_at = (!room_walls.is_empty()).then(|| {
         let ends: Vec<P> = room_walls.iter().flat_map(|w| w.pts.clone()).collect();
-        (centroid(&ends), rings.len() - 1)
+        (
+            centroid(&ends),
+            parts::room_footprint(&els, &room_walls),
+            rings.len() - 1,
+        )
     });
-    let mut parts = parts::split_by_floors(&els, &walls, parts, first, basement.as_ref(), room_at);
+    let mut parts = parts::split_by_floors(
+        &els,
+        &walls,
+        parts,
+        first,
+        basement.as_ref(),
+        room_at.clone(),
+    );
     // ours: parts in order of storeys, then footprint. DESNZ-defined: the part with the front
     // door is the reference part, and its ground storey's footprint starts with the front-door
     // wall.
@@ -2645,7 +2716,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
             .map(|(w, _)| *w)
             .find(|w| front.host() == Some(w.name) && w.level == first);
         if wall.is_none() {
-            ctx.errors.push(error("FRONT_DOOR", front.path(), format!("Front door '{}' is not in a wall of floor {first}. The reference building part's ground storey starts with the front-door wall; link the door to its wall.", front.name)));
+            ctx.errors.push(error("FRONT_DOOR", front.path(), format!("Front door '{}' is not in a wall of {}. The reference building part's lowest storey starts with the front-door wall; link the door to its wall.", front.name, floor_label(first))));
         }
         wall
     });
@@ -2706,7 +2777,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
                         ))
                     })
                 else {
-                    ctx.errors.push(error("FRONT_DOOR", front.path(), format!("Front door '{}' is not on the ground outline of its building part. Link it to an outside wall of floor 0.", front.name)));
+                    ctx.errors.push(error("FRONT_DOOR", front.path(), format!("Front door '{}' is not on the outline of its building part's lowest storey. Link it to an outside wall of {}.", front.name, floor_label(first))));
                     return None;
                 };
                 ring.rotate_left(first);
@@ -2746,7 +2817,8 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
                         }
                         hemie_walls.push(HemieWall {
                             part: pi,
-                            storey: level as usize,
+                            level,
+                            storey_index: s - bottom,
                             a,
                             b,
                             source: w,
@@ -2761,13 +2833,13 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
                                 && boundary_dist(mid(a, b), &other.poly) <= TOL
                         });
                         if !shared {
-                            ctx.errors.push(error("STOREYS", "/Zone".into(), format!("Floor {level} has no wall within {TOL} m of its outline between ({:.2}, {:.2}) and ({:.2}, {:.2}). Draw the wall there.", a[0], a[1], b[0], b[1])));
+                            ctx.errors.push(error("STOREYS", "/Zone".into(), format!("{} has no wall within {TOL} m of its outline between ({:.2}, {:.2}) and ({:.2}, {:.2}). Draw the wall there.", floor_label(level), a[0], a[1], b[0], b[1])));
                         }
                     }
                 }
             }
             if carried.iter().all(Option::is_none) {
-                ctx.errors.push(error("STOREYS", "/Zone".into(), format!("Building part '{}' has no walls on floor {level}: floor {} does not sit on the floor below. The existing-building EPC needs each storey stacked on the one below.", names[pi], level + 1)));
+                ctx.errors.push(error("STOREYS", "/Zone".into(), format!("Building part '{}' has no walls on {}: {} does not sit on the floor below. The existing-building EPC needs each storey stacked on the one below.", names[pi], floor_label(level), floor_label(level + 1))));
                 continue;
             }
             if lengths == 0.0 {
@@ -2789,27 +2861,27 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
                         }
                     })
                     .collect();
-                ctx.notices.push(notice("/Zone", format!("{}, floor {level}: {}. The existing-building EPC takes one ceiling height per storey of a building part, so it uses their length-weighted mean, {storey_height:.3} m. If these walls belong to parts of different heights, draw each part's own floor (as the Room tool does) so that each is a building part, and split a wall that runs along both.", names[pi], groups.join(" and "))));
+                // Under the room in the roof, a part's own floor splits it off only beside the room.
+                let holds_room = room_at.as_ref().is_some_and(|(at, _, top)| {
+                    parts[pi].top == *top && inside(*at, &parts[pi].poly)
+                });
+                let room = if holds_room {
+                    " The floor of a part beside the room in the roof must not reach under the room."
+                } else {
+                    ""
+                };
+                ctx.notices.push(notice("/Zone", format!("{}, {}: {}. The existing-building EPC takes one ceiling height per storey of a building part, so it uses their length-weighted mean, {storey_height:.3} m. If these walls belong to parts of different heights, draw each part's own floor (as the Room tool does) so that each is a building part, and split a wall that runs along both.{room}", names[pi], floor_label(level), groups.join(" and "))));
             }
-            // DESNZ-defined: HEMIE puts the storey gap above every storey's ceiling, the top one
-            // included (the roof sits a gap above it). Derived from the model: a Vulcan wall runs
-            // from its floor to the next floor or to the roof, so the ceiling height is the wall
-            // height less the gap on every storey.
-            // DESNZ-defined: a conservatory has no separating ceiling, so its walls run to the
-            // eaves (HEMIE conservatory roofs take no gap).
-            let gap = if conservatory[pi] { 0.0 } else { STOREY_GAP };
-            parts[pi]
-                .ceilings
-                .push(parts::round_ceiling(storey_height - gap));
+            parts[pi].heights.push(storey_height);
             parts[pi].storeys.push(ring);
         }
     }
     for w in low {
-        ctx.errors.push(error("WALLS", w.path(), format!("'{}' has height {} m. The existing-building EPC takes a storey's ceiling height from its walls, which run from the floor to the floor or roof above; give the wall its height, more than the {STOREY_GAP} m storey gap.", w.name, w.num("height").unwrap_or_default())));
+        ctx.errors.push(error("WALLS", w.path(), format!("'{}' has height {} m. The existing-building EPC takes a storey's ceiling height from its walls, which run from the floor to the floor or roof above. Make the wall higher than {STOREY_GAP} m.", w.name, w.num("height").unwrap_or_default())));
     }
     for (w, _) in &walls {
         if Some(w.level) != roof_room && !used.contains(w.name) {
-            ctx.errors.push(error("WALLS", w.path(), format!("'{}' is more than {TOL} m from the outline of floor {}. Existing-building walls are edges of the storey outline; delete it or join it to the outline.", w.name, w.level)));
+            ctx.errors.push(error("WALLS", w.path(), format!("'{}' is more than {TOL} m from the outline of {}. Existing-building walls are edges of the storey outline; delete it or join it to the outline.", w.name, floor_label(w.level))));
         }
     }
     // Stop only where a part lacks a storey; other errors so far leave the parts whole, so the
@@ -2866,6 +2938,44 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
                 .collect::<Vec<_>>(),
         );
         (0..parts.len()).find(|&i| parts[i].top == rings.len() - 1 && inside(c, &parts[i].poly))
+    });
+    // The parts under the room in the roof: every part up to the top storey (the room's floor is
+    // over the whole storey below it, so a room over a storey that spans two parts is over both),
+    // but a part over a floor beside the room, such as a lower extension's own floor, which
+    // `split_by_floors` splits off (`floor_over/bungalow_rir_extension.csv`).
+    let under_room: Vec<bool> = parts
+        .iter()
+        .map(|p| !room_walls_refs.is_empty() && p.top == rings.len() - 1 && !p.beside_room)
+        .collect();
+    // Each storey's ceiling height: a floor lies over every storey of a part but its top one,
+    // and over the top one under the room in the roof (`floor_over`; the editor's
+    // `wallUnderFloorAbove` is the same rule: `each_wall_has_the_floor_zone_the_editor_gives_it`). DESNZ-defined: a
+    // conservatory has no separating ceiling, so its walls run to the eaves (HEMIE conservatory
+    // roofs take no gap).
+    for (pi, part) in parts.iter_mut().enumerate() {
+        let (bottom, top) = (part.bottom, part.top);
+        part.floor_over = (bottom..=top).map(|s| s < top || under_room[pi]).collect();
+        part.ceilings = part
+            .heights
+            .iter()
+            .zip(&part.floor_over)
+            .map(|(h, over)| parts::ceiling_under(*h, *over && !conservatory[pi]))
+            .collect();
+    }
+    #[cfg(test)]
+    tests::FLOOR_OVER.with(|seen| {
+        seen.borrow_mut().extend(
+            hemie_walls
+                .iter()
+                .filter(|w| !conservatory[w.part])
+                .map(|w| {
+                    (
+                        w.source.name.to_string(),
+                        parts[w.part].floor_over[w.storey_index],
+                        dist(w.a, w.b),
+                    )
+                }),
+        )
     });
     parts::share_column_roofs(&parts, &mut roofs, room_part);
 
@@ -3068,10 +3178,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
         // glazing) exceed it; stop here, naming them, instead of failing in the run (a
         // question for DESNZ). ponytail: a bay's opening, also netted from the wall, is not counted.
         let w = &hemie_walls[wi];
-        let ceiling = parts[w.part].ceilings[w.value["storey_index"]
-            .as_u64()
-            .expect("each wall states its storey_index")
-            as usize];
+        let ceiling = parts[w.part].ceilings[w.storey_index];
         let gross = dist(w.a, w.b) * ceiling;
         let openings: f64 = on_edge
             .iter()
@@ -3079,7 +3186,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
             .sum();
         // A wall with no height is already an error.
         if ceiling > 0.0 && openings > gross + 1e-6 {
-            ctx.errors.push(error("OPENING", source.path(), format!("The openings {} in '{}' are {openings:.2} m², more than the {gross:.2} m² of wall the existing-building EPC takes there ({:.2} m long by the {ceiling} m ceiling height, which leaves out the {STOREY_GAP} m floor zone). Make the openings smaller, or measure them to the ceiling.", quoted(&on_edge.iter().map(|o| o.name).collect::<Vec<_>>()), source.name, dist(w.a, w.b))));
+            ctx.errors.push(error("OPENING", source.path(), format!("The openings {} in '{}' are {openings:.2} m², more than the {gross:.2} m² of wall the existing-building EPC takes there ({:.2} m long by the {ceiling} m ceiling height). Make the openings smaller, or measure them to the ceiling.", quoted(&on_edge.iter().map(|o| o.name).collect::<Vec<_>>()), source.name, dist(w.a, w.b))));
         }
         if kind == Kind::External || !win.is_empty() || !door.is_empty() {
             hemie_walls[wi]
@@ -3143,23 +3250,6 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
         let mut bp = Map::new();
         if conservatory[pi] {
             bp.insert("is_non_separated_conservatory".into(), json!(true));
-        } else {
-            let list: Vec<String> = part.ceilings.iter().map(|c| format!("{c} m")).collect();
-            let heights = if list.iter().all(|h| *h == list[0]) {
-                format!("ceiling height {} on each storey", list[0])
-            } else {
-                format!(
-                    "ceiling heights {} from the lowest storey up",
-                    list.join(", ")
-                )
-            };
-            ctx.notices.push(notice(
-                "/Zone",
-                format!(
-                    "{}: {heights}, the wall height less the {STOREY_GAP} m floor zone.",
-                    names[pi]
-                ),
-            ));
         }
         bp.insert("storeys".into(), Value::Array(storeys));
         bp.insert("walls".into(), Value::Array(part_walls));
@@ -3317,7 +3407,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
     let bases = match parts::base_heights(&parts, dwelling.unwrap_or(0.0)) {
         Ok(bases) => bases,
         Err(i) => {
-            ctx.errors.push(error("STOREYS", "/Zone".into(), format!("Building part '{}' starts on floor {}, but no building part has a storey on floor {} to carry it. Draw the floor below it.", names[i], parts[i].bottom as i64 + first, parts[i].bottom as i64 + first - 1)));
+            ctx.errors.push(error("STOREYS", "/Zone".into(), format!("Building part '{}' starts on {}, but no building part has a storey on {} to carry it. Draw the floor below it.", names[i], floor_label(parts[i].bottom as i64 + first), floor_label(parts[i].bottom as i64 + first - 1))));
             return None;
         }
     };
@@ -4222,7 +4312,7 @@ fn room_in_roof(
     };
     for c in &ceilings {
         if !between(c) {
-            ctx.errors.push(error("ROOM_IN_ROOF", c.path(), format!("Flat roof '{}' is part of the room in the roof but is not a flat ceiling between its two slopes, or between its one slope and its high wall. A roof room with a flat section elsewhere cannot be entered: make the flat part the roof of its own building part, or draw it as slopes.", c.name)));
+            ctx.errors.push(error("ROOM_IN_ROOF", c.path(), format!("Flat roof '{}' is over the building part with the room in the roof, but it is not a flat ceiling between the room's two slopes, or between its one slope and its high wall. If it is the roof of an extension, draw the extension's own floor so that it does not reach under the room in the roof. Otherwise, draw it as slopes.", c.name)));
             return None;
         }
     }
@@ -4673,7 +4763,7 @@ fn dormer<'e>(
             "DORMER",
             anchor.path(),
             format!(
-                "Dormer '{}' has no front window. The existing-building EPC requires one.",
+                "Dormer '{}' has no front window. The existing-building EPC requires one. Open the dormer and set Front window to Yes.",
                 anchor.name
             ),
         ));
@@ -4783,7 +4873,7 @@ fn passive_vents(ctx: &mut Ctx, csv: &Rows, walls: &mut [HemieWall]) {
                 let host = pts.first().and_then(|p| {
                     walls
                         .iter_mut()
-                        .filter(|w| w.storey as i64 == level && seg_dist(*p, w.a, w.b) <= TOL)
+                        .filter(|w| w.level == level && seg_dist(*p, w.a, w.b) <= TOL)
                         .min_by(|x, y| seg_dist(*p, x.a, x.b).total_cmp(&seg_dist(*p, y.a, y.b)))
                 });
                 match (host, area) {
@@ -5123,6 +5213,84 @@ fn leakage_estimate_inputs(ctx: &mut Ctx, double_glazed: bool) -> Value {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// Each converted storey wall piece: its wall, whether it has a floor zone over it
+        /// (`Part::floor_over`), and its length.
+        pub(super) static FLOOR_OVER: std::cell::RefCell<Vec<(String, bool, f64)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+        /// Each wall whose pitch the conversion checks against the wall range.
+        pub(super) static PITCH_CHECKED: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Which storey walls have a floor zone over them (a storey or a room in the roof above), by
+    /// the most of their length over their building parts, across the existing-building fixtures
+    /// in `community/`. The table `tests/fixtures/floor_over_walls.json` holds the answers, and the
+    /// editor's `floorOverParity.test.ts` gives each wall the same (`wallUnderFloorAbove`).
+    /// FLOOR_OVER_WRITE=1 writes the table.
+    #[test]
+    fn each_wall_has_the_floor_zone_the_editor_gives_it() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let table_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/floor_over_walls.json"
+        );
+        let mut table = Map::new();
+        for dir in [
+            "apps/cli/src/__tests__/fixtures",
+            "crates/vulcan-model-transform/tests/fixtures",
+            "crates/vulcan-model-transform/tests/fixtures/bay_roofs",
+            "crates/vulcan-model-transform/tests/fixtures/building_parts",
+            "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs",
+            "crates/vulcan-model-transform/tests/fixtures/epc_full_input/existing",
+            "crates/vulcan-model-transform/tests/fixtures/floor_over",
+            "crates/vulcan-model-transform/tests/fixtures/saved_bays",
+            "packages/geometry-editor/src/geometry/__fixtures__/conservatory_footprints",
+            "packages/geometry-editor/src/geometry/__fixtures__/roofs",
+        ] {
+            let mut names: Vec<String> = std::fs::read_dir(format!("{root}/{dir}"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".csv"))
+                .collect();
+            names.sort();
+            for name in names {
+                let path = format!("{dir}/{name}");
+                let text = std::fs::read_to_string(format!("{root}/{path}")).unwrap();
+                if !text.contains("IsExistingBuilding,TRUE") {
+                    continue;
+                }
+                FLOOR_OVER.with(|seen| seen.borrow_mut().clear());
+                run(&text);
+                let mut lengths: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+                for (wall, over, length) in FLOOR_OVER.with(|seen| seen.take()) {
+                    let entry = lengths.entry(wall).or_default();
+                    if over {
+                        entry.0 += length;
+                    } else {
+                        entry.1 += length;
+                    }
+                }
+                if !lengths.is_empty() {
+                    let walls: Map<String, Value> = lengths
+                        .into_iter()
+                        .map(|(wall, (over, open))| (wall, json!(over > open)))
+                        .collect();
+                    table.insert(path, Value::Object(walls));
+                }
+            }
+        }
+        let text = serde_json::to_string_pretty(&Value::Object(table)).unwrap() + "\n";
+        if std::env::var("FLOOR_OVER_WRITE").is_ok() {
+            std::fs::write(table_path, &text).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(table_path).unwrap_or_default(),
+            text,
+            "FLOOR_OVER_WRITE=1 writes the table"
+        );
+    }
+
     pub(super) const HEADER: &str = "Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json";
     pub(super) const SETTINGS: &str = r#"IsExistingBuilding,TRUE
 HEMIE_age_band,I
@@ -5425,19 +5593,53 @@ HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}""#;
         );
     }
 
-    #[test]
-    fn the_ceiling_heights_are_one_short_notice() {
-        let (_, errors, notices) = run(&house(gable_roof()));
+    /// The ceiling heights HEMIE takes, from the lowest storey up.
+    fn ceilings(text: &str) -> Vec<f64> {
+        let (model, errors, notices) = run(text);
         assert!(errors.is_empty(), "{errors:#?}");
-        let found: Vec<&str> = notices
-            .iter()
-            .filter(|n| n.message.contains("ceiling height"))
-            .map(|n| n.message.as_str())
-            .collect();
-        assert_eq!(
-            found,
-            ["Main: ceiling height 2.55 m on each storey, the wall height less the 0.25 m floor zone."]
+        // No notice repeats them: the floor picker shows each storey's ceiling height.
+        assert!(
+            !notices.iter().any(|n| n.message.contains("ceiling height")),
+            "{notices:#?}"
         );
+        model["Zone"]["building_parts"]["Main"]["storeys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["ceiling_height"].as_f64().unwrap())
+            .collect()
+    }
+
+    /// The floor zone sits only between storeys: a storey with a storey drawn over it takes its
+    /// wall height less the floor zone as its ceiling height; under a roof, the ceiling height is
+    /// the wall height, and the roof sits on the walls.
+    #[test]
+    fn the_floor_zone_sits_only_between_storeys() {
+        // Two storeys of 2.4 m walls (a saved model's old default).
+        let two = house(gable_roof()).replace(",1,2.8,0,0,", ",1,2.4,0,0,");
+        assert_eq!(ceilings(&two), [2.15, 2.4]);
+        // A DESNZ archetype's 2.0 m ceilings: the editor draws walls of 2.25 m, then 2.0 m.
+        let walls: Vec<String> = box_walls(&BOX, &[0, 1])
+            .into_iter()
+            .map(|w| {
+                let h = if w.starts_with("W0") { "2.25" } else { "2" };
+                w.replace(",1,2.8,0,0,", &format!(",1,{h},0,0,"))
+            })
+            .collect();
+        let archetype = csv(SETTINGS, &[walls, gable_roof()].concat(), &ground(&BOX));
+        assert_eq!(ceilings(&archetype), [2.0, 2.0]);
+        // One storey (a bungalow or a flat): 2.4 m walls give a 2.4 m ceiling.
+        let roof: Vec<String> = gable_roof()
+            .iter()
+            .map(|p| p.replace(",2|", ",1|").replace(",2\"", ",1\""))
+            .collect();
+        let one = csv(
+            SETTINGS,
+            &[box_walls(&BOX, &[0]), roof].concat(),
+            &ground(&BOX),
+        )
+        .replace(",1,2.8,0,0,", ",1,2.4,0,0,");
+        assert_eq!(ceilings(&one), [2.4]);
     }
 
     #[test]
@@ -5447,27 +5649,21 @@ HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}""#;
             "W00,Z,BuildingElementOpaque,1,80,",
         );
         assert_ne!(text, house(gable_roof()));
-        let (model, errors, notices) = run(&text);
+        let (model, errors, _) = run(&text);
         assert!(errors.is_empty(), "{errors:#?}");
-        // Storeys of different heights are listed in the ceiling-height notice.
-        assert!(
-            notices.iter().any(|n| n.message.starts_with("Main: ceiling heights ")
-                && n.message.ends_with(" m, 2.55 m from the lowest storey up, the wall height less the 0.25 m floor zone.")),
-            "{notices:#?}"
-        );
         let walls = model["Zone"]["building_parts"]["Main"]["walls"]
             .as_array()
             .unwrap();
         let pitches: Vec<&Value> = walls.iter().filter_map(|w| w.get("pitch")).collect();
         assert_eq!(pitches, [&json!(80.0)], "{walls:#?}");
         // Its drawn height runs along the slope: the storey takes its vertical height, so the
-        // ground storey is lower than the 2.55 m of the vertical first floor.
+        // ground storey is lower than the 2.55 m it has with a vertical wall.
         let storeys = model["Zone"]["building_parts"]["Main"]["storeys"]
             .as_array()
             .unwrap();
         let ground = storeys[0]["ceiling_height"].as_f64().unwrap();
         assert!(ground > 2.5 && ground < 2.55, "{storeys:#?}");
-        assert_eq!(storeys[1]["ceiling_height"], 2.55);
+        assert_eq!(storeys[1]["ceiling_height"], 2.8);
         // The EPC wrapper and HEM take a wall over 60° and up to 120° only: others fail, naming it.
         for pitch in ["60", "200"] {
             let (_, errors, _) = run(&text.replace(",1,80,", &format!(",1,{pitch},")));
@@ -5502,22 +5698,16 @@ HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}""#;
             .remove("ventilation_zone_height");
         let (model, errors, notices) = run_on(&house(gable_roof()), model);
         assert!(errors.is_empty(), "{errors:#?}");
-        // Two 2.55 m storeys and the 0.25 m between them; the loft is not heated.
+        // The 2.55 m ground storey, the 0.25 m between storeys and the 2.8 m top storey: the
+        // drawn height. The loft is not heated.
         assert_eq!(
             model["InfiltrationVentilation"]["Leaks"]["ventilation_zone_height"],
-            5.35
+            5.6
         );
         // The editor shows the derived height in the field: no notice repeats it.
         assert!(!notices
             .iter()
             .any(|n| n.path.ends_with("ventilation_zone_height")));
-        // Each storey's ceiling is its wall height less the floor zone, reported.
-        assert!(
-            notices.iter().any(|n| n.message.starts_with(
-                "Main: ceiling height 2.55 m on each storey, the wall height less the 0.25 m"
-            )),
-            "{notices:#?}"
-        );
     }
 
     #[test]
@@ -5649,10 +5839,10 @@ HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}""#;
         );
         // The first edge faces south.
         assert_eq!(model["Zone"]["reference_orientation"], 180.0);
-        // Every storey's ceiling leaves out the storey gap, the top one included.
-        for storey in 0..2 {
+        // Only the storey with a storey above leaves out the floor zone.
+        for (storey, expected) in [(0, 2.55), (1, 2.8)] {
             let ceiling = main["storeys"][storey]["ceiling_height"].as_f64().unwrap();
-            assert!((ceiling - 2.55).abs() < 1e-9, "{ceiling}");
+            assert!((ceiling - expected).abs() < 1e-9, "{ceiling}");
         }
         assert_eq!(main["walls"].as_array().unwrap().len(), 8);
         assert_eq!(main["roof"]["pitch_type"], "dual");
@@ -6317,7 +6507,7 @@ HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}""#;
     }
 
     /// The rows of `editor_drawn_set_in_room`; each piece's role is `<kind>:<side>`, as drawn.
-    fn set_in_room_rows(void_pitch: f64) -> Vec<String> {
+    pub(super) fn set_in_room_rows(void_pitch: f64) -> Vec<String> {
         let tag = |role: &str| {
             format!(
                 r#""{{""hemie_bundle"":{{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""{role}""}}}}""#
@@ -6511,6 +6701,96 @@ HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}""#;
             parts["Main"]["floor"]["floor_type"],
             "slab no edge insulation"
         );
+        // The floor zone sits only between storeys: the house's ground storey runs to the floor
+        // above, the one-storey extension's to its flat roof.
+        let ceiling = |part: &str| {
+            parts[part]["storeys"][0]["ceiling_height"]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!(ceiling("Main"), 2.55);
+        assert_eq!(ceiling("Extension 1"), 2.8);
+    }
+
+    /// Messages name floors as the floor picker does (`storeySemantics.ts`), not by canvas index.
+    #[test]
+    fn floor_labels_follow_the_floor_picker() {
+        assert_eq!(floor_label(-1), "F0");
+        assert_eq!(floor_label(0), "F1");
+        assert_eq!(floor_label(2), "F3");
+    }
+
+    /// A floor with no walls between floors with walls names both floors as the picker does.
+    #[test]
+    fn an_empty_floor_between_storeys_stops_naming_the_picker_floors() {
+        let exposed = box_walls(&BOX, &[0, 2]);
+        let (_, errors, _) = run(&csv(SETTINGS, &exposed, &ground(&BOX)));
+        assert!(
+            errors.iter().any(|e| e.message
+                == "F3 has walls, but F2 has none. Draw the walls of F2, or move F3 down to F2."),
+            "{errors:#?}"
+        );
+    }
+
+    /// A flat drawn on its own floor that is shaped as a room in the roof (knee walls, gables,
+    /// heated slopes) has no storey under it: it is entered as a storey, and a notice says so.
+    #[test]
+    fn a_room_in_the_roof_with_no_storey_under_it_is_a_storey_with_a_notice() {
+        let mut exposed = heated_roof();
+        exposed.push(knee("K S", [0.0, 0.0], [8.0, 0.0], false));
+        exposed.push(knee("K N", [8.0, 6.0], [0.0, 6.0], false));
+        exposed.push(gable("G W", [0.0, 6.0], [0.0, 0.0]));
+        exposed.push(gable("G E", [8.0, 0.0], [8.0, 6.0]));
+        let (model, _, notices) = run(&csv(SETTINGS, &exposed, &ground(&BOX)));
+        assert!(
+            notices.iter().any(|n| n.message
+                == "F3 has heated roof slopes like a room in the roof, but no storey is drawn under it. Vulcan enters F3 as a storey, not as a room in the roof."),
+            "{notices:#?}"
+        );
+        assert_ne!(
+            model["Zone"]["building_parts"]["Main"]["roof"]["roof_type"],
+            "Room In Roof"
+        );
+    }
+
+    /// Walls under F0 with no basement: the existing-building EPC takes a basement only on F0.
+    #[test]
+    fn walls_under_f0_stop_naming_them() {
+        let (_, errors, _) = run(&csv(SETTINGS, &box_walls(&BOX, &[-2]), &ground(&BOX)));
+        assert!(
+            errors.iter().any(|e| e.message
+                == "Walls 'W-20', 'W-21', 'W-22', 'W-23' are on F-1, under F0. The existing-building EPC takes a basement only on F0. Move the walls up to F0 or above."),
+            "{errors:#?}"
+        );
+    }
+
+    /// A flat drawn on its own floor (F3), with nothing drawn below: its storeys start there. The
+    /// dwelling's height comes from the storey of dwelling, not from the canvas floor.
+    #[test]
+    fn a_flat_drawn_on_its_own_floor_starts_its_storeys_there() {
+        let exposed = [
+            box_walls(&BOX, &[2]),
+            vec![
+                "Front,Z,BuildingElementOpaque,2,90,1,2,0,0,FALSE,TRUE,W20,\"3.5,0,2|4.5,0,2\",\"{\"\"is_front_door\"\":true}\"".into(),
+            ],
+        ]
+        .concat();
+        let party = |name: &str, pitch: u32| {
+            format!("{name},Z,BuildingElementAdjacentConditionedSpace,48,{pitch},,,,,\"0,0,2|8,0,2|8,6,2|0,6,2\",")
+        };
+        let text = format!(
+            "Metadata,,\n{SETTINGS}\nGeneral_storey_of_dwelling,3\n\nZone,,\nName,Type\nZ,Zone\n\nExposed Elements\n{HEADER}\n{}\n\nNon-Exposed Elements\nName,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json\n{}\n{}\n",
+            exposed.join("\n"),
+            party("Party floor", 180),
+            party("Party ceiling", 0),
+        );
+        let (_, errors, _) = run(&text);
+        assert!(
+            !errors.iter().any(|e| e.code == "E_EPC_HEMIE_STOREYS"),
+            "{errors:#?}"
+        );
+        let parts = run_parts(&text);
+        assert_eq!(parts.len(), 1, "{parts:#?}");
     }
 
     #[test]
@@ -6520,7 +6800,7 @@ HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}""#;
         let (_, errors, _) = run(&csv(SETTINGS, &exposed, &ground(&BOX)));
         assert_eq!(errors.len(), 1, "{errors:#?}");
         assert!(
-            errors[0].message.contains("has no walls on floor 0"),
+            errors[0].message.contains("has no walls on F1"),
             "{}",
             errors[0].message
         );
