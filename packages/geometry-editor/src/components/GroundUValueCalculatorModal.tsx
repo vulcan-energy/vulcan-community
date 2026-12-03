@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { readFiniteNumber } from '../lib/jsonTypes';
 import React, { useEffect, useMemo } from 'react';
 import ReactDOM from 'react-dom';
 import { ModalHeader } from './ModalHeader';
@@ -31,19 +32,12 @@ interface GroundUValueCalculatorModalProps {
   currentData: any;
   advancedFieldsData: Record<string, unknown>;
   subtype?: string;
+  /** The whole storey's ground floor the U-value takes (`groundUValueBasis`). */
+  basis: { totalArea: number | null; perimeter: number | null };
   onApply: (patch: GroundUValueCalculatorApplyPatch) => void;
+  /** Under Layers the floor's U-value is this calculation's: nothing to apply but a suspended floor's wind speed. */
+  followsCalculation?: boolean;
 }
-
-const readFinite = (value: unknown): number | null => {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const t = value.trim();
-    if (t === '') return null;
-    const n = Number(t);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
-};
 
 export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalProps> = ({
   isOpen,
@@ -51,10 +45,12 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
   currentData,
   advancedFieldsData,
   subtype,
+  basis,
   onApply,
+  followsCalculation = false,
 }) => {
   const initialWindInput = String(
-    readFinite(advancedFieldsData?.wind_speed_mps) ?? DEFAULT_WIND_SPEED_MPS_GROUND_U,
+    readFiniteNumber(advancedFieldsData?.wind_speed_mps) ?? DEFAULT_WIND_SPEED_MPS_GROUND_U,
   );
   const wholeBasement = groundUWholeBasement(useTargetRules());
   const [windInput, setWindInput] = useKeyedState(
@@ -72,13 +68,13 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
   }, [isOpen, onClose]);
 
   const model = useMemo(() => {
-    const totalArea = readFinite(currentData?.total_area);
-    const perimeter = readFinite(currentData?.perimeter);
-    const thicknessWalls = readFinite(currentData?.thickness_walls);
-    const rFloor = readFinite(advancedFieldsData?.thermal_resistance_floor_construction);
-    const depthBasementFloorM = readFinite(currentData?.depth_basement_floor);
+    const totalArea = basis.totalArea ?? readFiniteNumber(currentData?.total_area);
+    const perimeter = basis.perimeter ?? readFiniteNumber(currentData?.perimeter);
+    const thicknessWalls = readFiniteNumber(currentData?.thickness_walls);
+    const rFloor = readFiniteNumber(advancedFieldsData?.thermal_resistance_floor_construction);
+    const depthBasementFloorM = readFiniteNumber(currentData?.depth_basement_floor);
     const readGroundField = (key: string): number | null =>
-      readFinite(advancedFieldsData?.[key]) ?? readFinite(currentData?.[key]);
+      readFiniteNumber(advancedFieldsData?.[key]) ?? readFiniteNumber(currentData?.[key]);
     const thermalTransmittanceFloorAboveBasement = readGroundField('thermal_transm_envi_base');
     const thermalTransmBasementWalls = readGroundField('thermal_transm_walls');
     const heightBasementWalls = readGroundField('height_basement_walls');
@@ -89,15 +85,15 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
       | 'Slab_edge_insulation'
       | 'Suspended_floor'
       | 'Unheated_basement';
-    const windParsed = readFinite(windInput);
-    const rgParsed = Math.max(0, readFinite(advancedFieldsData?.thermal_resist_insul) ?? 0);
+    const windParsed = readFiniteNumber(windInput);
+    const rgParsed = Math.max(0, readFiniteNumber(advancedFieldsData?.thermal_resist_insul) ?? 0);
 
     const suspendedInputs =
       floorType === 'Suspended_floor'
         ? {
-            heightUpperSurface: readFinite(advancedFieldsData?.height_upper_surface) ?? 0,
-            thermalTransmWalls: readFinite(advancedFieldsData?.thermal_transm_walls) ?? 0,
-            areaPerPerimeterVent: readFinite(advancedFieldsData?.area_per_perimeter_vent) ?? 0,
+            heightUpperSurface: readFiniteNumber(advancedFieldsData?.height_upper_surface) ?? 0,
+            thermalTransmWalls: readFiniteNumber(advancedFieldsData?.thermal_transm_walls) ?? 0,
+            areaPerPerimeterVent: readFiniteNumber(advancedFieldsData?.area_per_perimeter_vent) ?? 0,
             shieldFactLocation: parseWindShieldLocation(advancedFieldsData?.shield_fact_location),
             thermalResistanceGroundInsulation: Math.max(0, rgParsed),
             windSpeedMps: windParsed ?? DEFAULT_WIND_SPEED_MPS_GROUND_U,
@@ -110,7 +106,7 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
       const e = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
       // As the floor calculation reads it: a resistance with a thickness or conductivity, or a
       // thickness with a conductivity.
-      const positive = (key: string) => { const n = readFinite(e[key]); return n != null && n > 0 ? n : null; };
+      const positive = (key: string) => { const n = readFiniteNumber(e[key]); return n != null && n > 0 ? n : null; };
       const [r, thickness, conductivity] = [positive('edge_thermal_resistance'), positive('thickness'), positive('thermal_conductivity')];
       if (thickness != null && (r != null || conductivity != null)) return `${thickness.toFixed(3)} m`;
       return r != null && conductivity != null ? 'from conductivity' : null;
@@ -128,8 +124,8 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
 
     const required = [
       { key: 'thermal_resistance_floor_construction', label: 'Floor construction thermal resistance', ok: rFloor != null && rFloor >= 0 },
-      { key: 'total_area', label: 'Total area', ok: totalArea != null && totalArea > 0 },
-      { key: 'perimeter', label: 'Perimeter (auto)', ok: perimeter != null && perimeter > 0 },
+      { key: 'total_area', label: 'Total area of the whole ground floor', ok: totalArea != null && totalArea > 0 },
+      { key: 'perimeter', label: 'Exposed perimeter of the whole ground floor', ok: perimeter != null && perimeter > 0 },
       { key: 'thickness_walls', label: 'Wall thickness', ok: thicknessWalls != null && thicknessWalls > 0 },
       ...(isBasementFloor
         ? [
@@ -179,12 +175,12 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
             {
               key: 'area_per_perimeter_vent',
               label: 'Vent area per perimeter',
-              ok: (readFinite(advancedFieldsData?.area_per_perimeter_vent) ?? -1) >= 0,
+              ok: (readFiniteNumber(advancedFieldsData?.area_per_perimeter_vent) ?? -1) >= 0,
             },
             {
               key: 'thermal_resist_insul',
               label: 'Thermal resistance insulation',
-              ok: (readFinite(advancedFieldsData?.thermal_resist_insul) ?? -1) >= 0,
+              ok: (readFiniteNumber(advancedFieldsData?.thermal_resist_insul) ?? -1) >= 0,
             },
             {
               key: 'wind_speed_mps',
@@ -199,6 +195,8 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
     const computedU = computeGroundUValueFromElementModel(currentData, advancedFieldsData, subtype, {
       windInput,
       wholeBasement,
+      totalArea: basis.totalArea,
+      perimeter: basis.perimeter,
     });
 
     const fmt = (n: number | null | undefined, decimals: number, suffix: string): string =>
@@ -214,7 +212,7 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
       let value = '—';
       switch (r.key) {
         case 'thermal_resistance_floor_construction':
-          value = fmt(rFloor, 3, ' m²K/W');
+          value = fmt(rFloor, 3, ' m²·K/W');
           break;
         case 'total_area':
           value = fmt(totalArea, 2, ' m²');
@@ -229,13 +227,13 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
           value = fmt(depthBasementFloorM, 3, ' m');
           break;
         case 'thermal_transm_envi_base':
-          value = fmt(thermalTransmittanceFloorAboveBasement, 4, ' W/m²K');
+          value = fmt(thermalTransmittanceFloorAboveBasement, 4, ' W/m²·K');
           break;
         case 'height_basement_walls':
           value = fmt(heightBasementWalls, 3, ' m');
           break;
         case 'thermal_resist_walls_base':
-          value = fmt(thermalResistanceBasementWalls, 3, ' m²K/W');
+          value = fmt(thermalResistanceBasementWalls, 3, ' m²·K/W');
           break;
         case 'edge_insulation_thickness':
           value = edgeThicknesses.length ? edgeThicknesses.map((t) => t ?? '—').join(', ') : '—';
@@ -246,8 +244,8 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
         case 'thermal_transm_walls':
           value =
             floorType === 'Unheated_basement'
-              ? fmt(thermalTransmBasementWalls, 4, ' W/m²K')
-              : fmt(suspendedInputs?.thermalTransmWalls, 4, ' W/m²K');
+              ? fmt(thermalTransmBasementWalls, 4, ' W/m²·K')
+              : fmt(suspendedInputs?.thermalTransmWalls, 4, ' W/m²·K');
           break;
         case 'area_per_perimeter_vent':
           if (
@@ -260,7 +258,7 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
           }
           break;
         case 'thermal_resist_insul':
-          value = fmt(readFinite(advancedFieldsData?.thermal_resist_insul), 3, ' m²K/W');
+          value = fmt(readFiniteNumber(advancedFieldsData?.thermal_resist_insul), 3, ' m²·K/W');
           break;
         case 'wind_speed_mps':
           value = fmt(windParsed, 2, ' m/s');
@@ -299,7 +297,7 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
       key: 'computed_u',
       label: 'Calculated U-value',
       ok: !!(canCalculate && computedU != null && computedU > 0),
-      value: computedU != null && computedU > 0 ? `${computedU.toFixed(2)} W/m²K` : '—',
+      value: computedU != null && computedU > 0 ? `${computedU.toFixed(2)} W/m²·K` : '—',
     });
 
     return {
@@ -318,7 +316,7 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
       windParsed,
       rgParsed,
     };
-  }, [currentData, advancedFieldsData, subtype, windInput, wholeBasement]);
+  }, [currentData, advancedFieldsData, subtype, windInput, wholeBasement, basis]);
 
   if (!isOpen || typeof document === 'undefined') return null;
 
@@ -334,8 +332,8 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
         <ModalHeader title="Ground floor U-value calculator" onClose={onClose} />
         <div style={{ overflow: 'auto', padding: '0 16px 16px', flex: 1, minHeight: 0 }}>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
-            Fill the fields, then apply the calculated U-value
-            {model.floorType === 'Suspended_floor' ? (
+            {followsCalculation ? 'The floor U-value follows this calculation.' : 'Fill the fields, then apply the calculated U-value'}
+            {model.floorType === 'Suspended_floor' && !followsCalculation ? (
               <>
                 {' '}
                 (and <code style={{ fontSize: 11 }}>wind_speed_mps</code> below). Thermal resistance insulation (under
@@ -424,7 +422,7 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
             </div>
           )}
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          {(!followsCalculation || model.floorType === 'Suspended_floor') && <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <button
               type="button"
               className="btn btn-nav btn-small"
@@ -444,9 +442,9 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
                 onClose();
               }}
             >
-              Calculate and apply
+              {followsCalculation ? 'Apply wind speed' : 'Calculate and apply'}
             </button>
-          </div>
+          </div>}
         </div>
       </div>
     </div>,

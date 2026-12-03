@@ -1,0 +1,21 @@
+{
+  "description": "A two-point wall's drawn bearing: the outward normal of A->B (to its right) as a compass bearing, less GlobalOrientationOffset, rounded to 0.01 degrees, 360 as 0. A segment under 0.5 mm (half the saved 1 mm coordinate step) gives none. A case with \"stated\" states that bearing and faces \"faces\": a stated bearing within 1° of the drawing, or within atan(1.41 mm / length) for a short line (1 mm saved points), is kept. Read by the editor's open (ioSlice) and the converter (builder.rs derive_drawn_orientation) tests, so the two cannot drift.",
+  "cases": [
+    { "a": [0, 0], "b": [9, 0], "offset": 0, "drawn": 180 },
+    { "a": [0, 0], "b": [9, 0], "offset": 45, "drawn": 135 },
+    { "a": [9, 0], "b": [9, 8], "offset": 45, "drawn": 45 },
+    { "a": [9, 8], "b": [0, 8], "offset": 0, "drawn": 0 },
+    { "a": [0, 8], "b": [0, 0], "offset": 30, "drawn": 240 },
+    { "a": [0, 0], "b": [1, 1], "offset": -10, "drawn": 145 },
+    { "a": [9, 8], "b": [0, 8], "offset": 0.004, "drawn": 0 },
+    { "a": [2, 1], "b": [2.1, 1], "offset": 120.07, "drawn": 59.93 },
+    { "a": [0, 0], "b": [0.19, 0], "offset": 0, "drawn": 180 },
+    { "a": [4, 4], "b": [4.001, 4], "offset": 0, "drawn": 180 },
+    { "a": [0, 0], "b": [0.0004, 0.0001], "offset": 0, "drawn": null },
+    { "a": [0, 0], "b": [0, 0], "offset": 0, "drawn": null },
+    { "a": [0, 0], "b": [9, 0], "offset": 0, "drawn": 180, "stated": 180.9, "faces": 180.9 },
+    { "a": [0, 0], "b": [9, 0], "offset": 0, "drawn": 180, "stated": 181.5, "faces": 180 },
+    { "a": [0, 0], "b": [0.05, 0], "offset": 0, "drawn": 180, "stated": 181.5, "faces": 181.5 },
+    { "a": [0, 0], "b": [0.05, 0], "offset": 0, "drawn": 180, "stated": 182, "faces": 180 }
+  ]
+}

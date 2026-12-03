@@ -94,3 +94,26 @@ export function easePointsToward(
   for (const key of displayed.keys()) if (!live.has(key)) displayed.delete(key);
   return moving;
 }
+
+/**
+ * The scale and pan that frame `points` (model metres) in a stage of `stageSize` pixels, centred,
+ * with `margin` of the stage left free on each axis and the scale kept within [minScale, maxScale].
+ * Null with no points.
+ */
+export function fitViewport(
+  points: ReadonlyArray<ModelPoint2D>,
+  stageSize: { width: number; height: number },
+  limits: { minScale: number; maxScale: number },
+  margin = 0.1,
+): { scale: number; panOffset: { x: number; y: number } } | null {
+  if (points.length === 0) return null;
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const fit = (pixels: number, metres: number) => (metres > 0 ? (pixels * (1 - 2 * margin)) / (metres * PIXELS_PER_METER) : Infinity);
+  const scale = Math.min(limits.maxScale, Math.max(limits.minScale, Math.min(fit(stageSize.width, maxX - minX), fit(stageSize.height, maxY - minY))));
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  // Puts the centre on the canvas centre (modelToCanvas2D).
+  return { scale, panOffset: { x: -cx * PIXELS_PER_METER * scale, y: cy * PIXELS_PER_METER * scale } };
+}

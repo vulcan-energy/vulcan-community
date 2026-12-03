@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { plainMessageError } from '../../lib/jsonTypes';
 import type { BaseElement, ContextShadingPart, Element, ElementType } from '../types';
 
 /**
@@ -348,13 +349,13 @@ export function validateGeometrySectionHeaders(sectionName: string, columnHeader
   if (sectionName === 'Zone') {
     const missingBase = ZONE_HEADERS_BASE.filter((h) => !names.has(h));
     if (missingBase.length > 0) {
-      throw new Error(`Zone: missing required columns: ${missingBase.join(', ')}`);
+      throw plainMessageError(`The Zone section has missing required columns: ${missingBase.join(', ')}. Add them to the file and open it again.`);
     }
     const hasLiving = names.has('livingroom_area');
     const hasRest = names.has('restofdwelling_area');
     if (hasLiving !== hasRest) {
-      throw new Error(
-        'Zone: livingroom_area and restofdwelling_area must both be present or both absent',
+      throw plainMessageError(
+        'The Zone section must have both livingroom_area and restofdwelling_area, or neither. Correct the file and open it again.',
       );
     }
     return;
@@ -362,7 +363,7 @@ export function validateGeometrySectionHeaders(sectionName: string, columnHeader
 
   const canonical = EXPECTED_SECTION_HEADERS[sectionName];
   if (!canonical) {
-    throw new Error(`Unknown or unsupported tabular section "${sectionName}"`);
+    throw plainMessageError(`Vulcan does not know the section "${sectionName}". Remove it from the file and open it again.`);
   }
   const optional = ADDITIVE_OPTIONAL_COLUMNS[sectionName];
   const missing = canonical.filter((h) => !hasColumnOrAlias(sectionName, h) && !optional?.has(h));
@@ -373,8 +374,36 @@ export function validateGeometrySectionHeaders(sectionName: string, columnHeader
     }
   }
   if (missing.length > 0) {
-    throw new Error(`${sectionName}: missing required columns: ${missing.join(', ')}`);
+    throw plainMessageError(`The ${sectionName} section has missing required columns: ${missing.join(', ')}. Add them to the file and open it again.`);
   }
+}
+
+/** A finite number as the converter parses a cell (Rust f64 syntax); any other text is E055 or a schema type error there. */
+export const NUMBER_CELL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
+/**
+ * A coords cell as the converter reads it (`parse_coords_points`, E055): points `x,y,z` separated
+ * by `|`, where a trailing `|` ends the list. `unreadable` is the first point that is not three
+ * numbers; the cell then gives no points.
+ */
+export function readCoordsCell(cell: string): { points: Array<{ x: number; y: number; z: number }>; unreadable?: string } {
+  const text = cell.trim().replace(/\|$/, '');
+  if (!text) return { points: [] };
+  const points: Array<{ x: number; y: number; z: number }> = [];
+  for (const point of text.split('|')) {
+    const cells = point.split(',').map((value) => value.trim());
+    const values = cells.map((value) => (NUMBER_CELL.test(value) ? Number(value) : NaN));
+    if (values.length !== 3 || !values.every(Number.isFinite)) return { points: [], unreadable: point.trim() };
+    const [x, y, z] = values;
+    points.push({ x, y, z });
+  }
+  return { points };
+}
+
+/** The one wording of a coords cell's fault, as the converter gives it (`coords_message`, E055). */
+export function coordsCellMessage(name: string, unreadable: string): string {
+  const what = unreadable === '' ? 'an empty point' : `the point '${unreadable}'`;
+  return `'${name}' has ${what} in its coordinates, which is not three numbers x,y,z. Correct the point in the file and open the model again.`;
 }
 
 /** A Context Shading `parts` cell: `start:end:distance` per part, separated by semicolons. */
@@ -386,7 +415,7 @@ export function formatContextShadingPartsCell(parts: readonly ContextShadingPart
 export function parseContextShadingPartsCell(cell: string): ContextShadingPart[] | undefined | null {
   if (cell.trim() === '') return undefined;
   const parts = cell.split(';').map((text) => {
-    const values = text.split(':').map((value) => (value.trim() === '' ? NaN : Number(value)));
+    const values = text.split(':').map((value) => (NUMBER_CELL.test(value.trim()) ? Number(value) : NaN));
     return values.length === 3 && values.every(Number.isFinite)
       ? { start_angle: values[0], end_angle: values[1], distance: values[2] }
       : null;

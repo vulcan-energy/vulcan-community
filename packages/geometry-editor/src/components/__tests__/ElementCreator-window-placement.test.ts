@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { describe, expect, it } from 'vitest';
-import { buildHostedLinearParentPatch, projectLinearChildOntoParentSegment } from '../../lib/parentOrientation';
+import { buildHostedLinearParentPatch, hostFacing, projectLinearChildOntoParentSegment } from '../../lib/parentOrientation';
 import type { BuildingElementOpaque, BuildingElementTransparent } from '../../geometry/types';
 
 const transparentElement = (
@@ -89,10 +89,9 @@ describe('projectLinearChildOntoParentSegment', () => {
       coordinates: [{ x: 0, y: 2, z: 0 }, { x: 4, y: 2, z: 0 }],
     });
 
-    expect(buildHostedLinearParentPatch(child, parent, 'Wall', '', 0)).toMatchObject({
+    // Its orientation and pitch are not copied: it faces its host (hostFacing).
+    expect(buildHostedLinearParentPatch(child, parent, 'Wall', '')).toEqual({
       parent_element: 'Wall',
-      pitch: 90,
-      orientation360: expect.any(Number),
       coordinates: [
         { x: 0.5, y: 2, z: 0.6 },
         { x: 2.5, y: 2, z: 0.6 },
@@ -102,6 +101,7 @@ describe('projectLinearChildOntoParentSegment', () => {
 
   it('derives hosted orientation from the caller store offset', () => {
     const child = transparentElement({
+      parent_element: 'Wall',
       coordinates: [{ x: 0.5, y: 1.8, z: 0.6 }, { x: 2.5, y: 1.8, z: 0.6 }],
     });
     const parent = opaqueElement({
@@ -109,8 +109,22 @@ describe('projectLinearChildOntoParentSegment', () => {
       coordinates: [{ x: 0, y: 2, z: 0 }, { x: 4, y: 2, z: 0 }],
     });
 
-    expect(buildHostedLinearParentPatch(child, parent, 'Wall', '', 90)).toMatchObject({
-      orientation360: 90,
+    expect(hostFacing(child, { window: child, wall: parent }, 90)).toEqual({ orientation360: 90, pitch: 90 });
+  });
+
+  it('takes the wall\'s stated bearing over its drawn one: the value HEM gets for the wall', () => {
+    const child = transparentElement({
+      parent_element: 'Wall',
+      orientation360: 7,
+      coordinates: [{ x: 0.5, y: 1.8, z: 0.6 }, { x: 2.5, y: 1.8, z: 0.6 }],
     });
+    // Drawn, this wall faces 90 at offset 90; it states 123.
+    const parent = opaqueElement({
+      name: 'Wall',
+      orientation360: 123,
+      coordinates: [{ x: 0, y: 2, z: 0 }, { x: 4, y: 2, z: 0 }],
+    });
+
+    expect(hostFacing(child, { window: child, wall: parent }, 90).orientation360).toBe(123);
   });
 });

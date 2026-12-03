@@ -1,0 +1,180 @@
+// SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { createGeometryStore } from '../geometryStore';
+import { clearOfPoints } from '../../lib/roofPart';
+import { isPointInPolygon2D } from '../../lib/pointInPolygon';
+import type { Element } from '../../geometry/types';
+
+const house = readFileSync(join(import.meta.dirname, '../../geometry/__fixtures__/example_semi_detached.csv'), 'utf8');
+// The ground floor's rooms, joined: the house outline the editor places plant in.
+const groundFloor = [
+  { x: -29.7, y: -6.5 }, { x: -25.7, y: -6.5 }, { x: -25.7, y: 2.4 }, { x: -29.7, y: 2.4 },
+];
+const opened = () => {
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  store.getState().loadFromCSV(house);
+  return store;
+};
+const marker = (element: Element) => element.extra_json?._default_coords;
+const asMarker = (element: Element) => element.coordinates.map(({ x, y, z }) => [x, y, z].map((v) => Number(v.toFixed(3))));
+const outsideTheHouse = { x: 40, y: 40, z: 0 };
+
+describe('an element the editor adds (+ Element, To add) is placed inside the dwelling and not drawn', () => {
+  it('a heat source lands inside the house outline, and keeps the mark through a preset until moved', () => {
+    const store = opened();
+    const id = store.getState().addMissingElement({ type: 'System', zoneId: store.getState().zones[0]!.id, path: '/HeatSourceWet' }, outsideTheHouse);
+    const added = store.getState().elementsById[id]!;
+    expect(added.coordinates).toHaveLength(1);
+    expect(added.coordinates[0]!.z).toBe(0);
+    expect(isPointInPolygon2D(added.coordinates[0]!, groundFloor)).toBe(true);
+    expect(marker(added)).toEqual(asMarker(added));
+
+    // A preset writes the whole extra_json: the mark stays, so the primary pipe is not measured to it.
+    store.getState().updateElement(id, { extra_json: { HeatSourceWet: { hp: { type: 'HeatPump' } }, _system_source: 'presets' } });
+    expect(marker(store.getState().elementsById[id]!)).toEqual(asMarker(added));
+    expect(store.getState().generateCSV()).toMatch(/_default_coords/);
+
+    // Moved by the user: its coords differ from the mark, so the converter reads where it is drawn.
+    store.getState().updateElement(id, { coordinates: [{ x: -29, y: 1, z: 0 }] });
+    expect(marker(store.getState().elementsById[id]!)).not.toEqual(asMarker(store.getState().elementsById[id]!));
+  });
+
+  it('+ Element adds on the storey being viewed, inside its outline; on an empty storey, on the lowest one', () => {
+    const store = opened();
+    const zoneId = store.getState().zones[0]!.id;
+    const add = (z: number) => {
+      const id = store.getState().addMissingElement({ type: 'WetEmitter', zoneId }, { ...outsideTheHouse, z }, undefined, true);
+      return store.getState().elementsById[id]!;
+    };
+    // The first floor's outline is the ground floor's.
+    expect(add(1).coordinates.every((p) => p.z === 1 && isPointInPolygon2D(p, groundFloor))).toBe(true);
+    expect(add(5).coordinates.every((p) => p.z === 0 && isPointInPolygon2D(p, groundFloor))).toBe(true);
+  });
+
+  it('a solar panel starts as a panel on the roof, as the draw tool places one, not as a point', () => {
+    const store = opened();
+    const id = store.getState().addMissingElement({ type: 'OnSiteGeneration', zoneId: store.getState().zones[0]!.id }, outsideTheHouse);
+    const added = store.getState().elementsById[id] as Element & { pitch?: number; _pvHostRoofId?: string };
+    expect(added.coordinates).toHaveLength(4);
+    expect(added.pitch).toBe(40);
+    const host = store.getState().elementsById[added._pvHostRoofId!];
+    expect(host?.name).toMatch(/^Pitched Roof/);
+    expect(added.coordinates.every((p) => isPointInPolygon2D(p, host!.coordinates))).toBe(true);
+  });
+
+  it('an item added beside another (a heat source beside its system) stays where it is asked for, clear of other points', () => {
+    const store = opened();
+    const elements = Object.values(store.getState().elementsById);
+    const free = { x: 40, y: 40, z: 0 };
+    // Outside the dwelling, as an outdoor unit may be: not moved inside.
+    expect(clearOfPoints(elements, '', free, null)).toEqual(free);
+    const system = { id: 'sys', name: 'System', type: 'System', zoneId: 'z', coordinates: [free] } as unknown as Element;
+    const moved = clearOfPoints([...elements, system], '', free, null);
+    expect(moved.z).toBe(0);
+    expect(Math.hypot(moved.x - free.x, moved.y - free.y)).toBeGreaterThanOrEqual(0.5);
+  });
+
+  it('a second plant item is not placed on the point of the first', () => {
+    const store = opened();
+    const zoneId = store.getState().zones[0]!.id;
+    const add = (path: string) => {
+      const id = store.getState().addMissingElement({ type: 'System', zoneId, path }, outsideTheHouse);
+      return store.getState().elementsById[id]!;
+    };
+    const pump = add('/HeatSourceWet');
+    const tank = add('/HotWaterSource');
+    expect(Math.hypot(pump.coordinates[0]!.x - tank.coordinates[0]!.x, pump.coordinates[0]!.y - tank.coordinates[0]!.y)).toBeGreaterThanOrEqual(0.5);
+    expect(isPointInPolygon2D(tank.coordinates[0]!, groundFloor)).toBe(true);
+  });
+
+  it('a radiator gets its default line inside the house, marked as not drawn', () => {
+    const store = opened();
+    const id = store.getState().addMissingElement({ type: 'WetEmitter', zoneId: store.getState().zones[0]!.id }, outsideTheHouse);
+    const added = store.getState().elementsById[id]!;
+    expect(added.coordinates).toHaveLength(2);
+    expect(added.coordinates.every((p) => isPointInPolygon2D(p, groundFloor))).toBe(true);
+    expect(marker(added)).toEqual(asMarker(added));
+  });
+});
+
+describe('a radiator saved on the line the heating system gave it', () => {
+  // Zone 1 circuit is at (-29.186, 3.155) on floor 0: the add put the line 0.75 m to 1.75 m east of it.
+  const saved = (coords: string) => house.replace(
+    /^Radiator,Zone 1,WetEmitter,radiator,,1,Zone 1 circuit,.*$/m,
+    `Radiator,Zone 1,WetEmitter,radiator,,8,Zone 1 circuit,,"${coords}","{""product_id"":650047}"`,
+  );
+  const radiator = (store: ReturnType<typeof createGeometryStore>) =>
+    Object.values(store.getState().elementsById).find((e) => e.name === 'Radiator')!;
+  const notice = (notices: string[]) => notices.find((n) => n.startsWith('Opening the model'))?.split('\n')[1] ?? '';
+
+  it('is marked not drawn on open, and the open notice lists it', () => {
+    const csv = saved('-28.436,3.155,0.000|-27.436,3.155,0.000');
+    expect(csv).not.toBe(house);
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const { notices } = store.getState().loadFromCSV(csv);
+    expect(marker(radiator(store))).toEqual([[-28.436, 3.155, 0], [-27.436, 3.155, 0]]);
+    expect(notice(notices)).toContain('Radiator line is now not drawn');
+
+    // Saved and opened again, it changes nothing.
+    const again = createGeometryStore({ defaultDefaultsPath: null });
+    expect(notice(again.getState().loadFromCSV(store.getState().generateCSV()).notices)).not.toContain('Radiator line');
+  });
+
+  it('keeps a line the user moved or resized as drawn, and leaves a one-unit radiator as saved', () => {
+    const added = '-28.436,3.155,0.000|-27.436,3.155,0.000';
+    for (const csv of [
+      saved('-28.436,2.655,0.000|-27.436,2.655,0.000'),
+      saved('-28.436,3.155,0.000|-27.236,3.155,0.000'),
+      saved(added).replace(`Radiator,Zone 1,WetEmitter,radiator,,8,`, 'Radiator,Zone 1,WetEmitter,radiator,,1,'),
+    ]) {
+      const coords = csv.match(/^Radiator,.*$/m)![0];
+      const store = createGeometryStore({ defaultDefaultsPath: null });
+      const { notices } = store.getState().loadFromCSV(csv);
+      expect(marker(radiator(store)), coords).toBeUndefined();
+      expect(notice(notices), coords).not.toContain('Radiator line');
+    }
+  });
+});
+
+describe('underfloor heating saved on the strip an older radiator change gave it', () => {
+  // The radiator's 1.44 m line, made 0.2 m wide when changed to underfloor heating: it ran at 0.29 m².
+  const strip = '-27.766,-6.105,1.000|-26.326,-6.105,1.000|-26.326,-6.305,1.000|-27.766,-6.305,1.000';
+  const saved = (coords: string) => house.replace(
+    /^Radiator,Zone 1,WetEmitter,radiator,,1,Zone 1 circuit,.*$/m,
+    `Hall UFH,Zone 1,WetEmitter,ufh,0.288,,Zone 1 circuit,,"${coords}","{""equivalent_specific_thermal_mass"":95,""system_performance_factor"":4.8}"`,
+  );
+  const emitter = (store: ReturnType<typeof createGeometryStore>, name: string) =>
+    Object.values(store.getState().elementsById).find((e) => e.name === name)!;
+  const notice = (notices: string[]) => notices.find((n) => n.startsWith('Opening the model')) ?? '';
+
+  it('is marked not drawn on open, and the open notice lists it', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const { notices } = store.getState().loadFromCSV(saved(strip));
+    const ufh = emitter(store, 'Hall UFH');
+    expect(ufh.coordinates).toHaveLength(4);
+    expect(marker(ufh)).toEqual(asMarker(ufh));
+    expect(notice(notices)).toContain('Hall UFH outline is now not drawn, because it is still the 0.2 m wide strip that an older version of Vulcan made from a radiator line');
+    // The drawn underfloor heating keeps its outline as drawn.
+    expect(marker(emitter(store, 'Underfloor Heating'))).toBeUndefined();
+    expect(store.getState().generateCSV()).toMatch(/^Hall UFH,.*_default_coords/m);
+
+    // Saved and opened again, it changes nothing.
+    const again = createGeometryStore({ defaultDefaultsPath: null });
+    expect(notice(again.getState().loadFromCSV(store.getState().generateCSV()).notices)).not.toContain('Hall UFH outline');
+  });
+
+  it('keeps an outline the user resized as drawn, and a 0.2 m square, which no radiator line made', () => {
+    const wider = '-27.766,-6.105,1.000|-26.326,-6.105,1.000|-26.326,-6.505,1.000|-27.766,-6.505,1.000';
+    const square = '-27.766,-6.105,1.000|-27.566,-6.105,1.000|-27.566,-6.305,1.000|-27.766,-6.305,1.000';
+    for (const coords of [wider, square]) {
+      const store = createGeometryStore({ defaultDefaultsPath: null });
+      const { notices } = store.getState().loadFromCSV(saved(coords));
+      expect(marker(emitter(store, 'Hall UFH')), coords).toBeUndefined();
+      expect(notice(notices), coords).not.toContain('Hall UFH outline');
+    }
+  });
+});

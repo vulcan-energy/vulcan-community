@@ -7,8 +7,8 @@ import { readExplicitTbLineMode, type TbLineMode } from './thermalBridgeLineMode
 
 /** Same threshold as 3D “vertical in plan” thermal bridge rendering. */
 export const THERMAL_BRIDGE_PLAN_LEN_EPS_M = 1e-3;
+/** The rise a vertical bridge takes when it has no length of its own (a new one, or a point). */
 export const DEFAULT_THERMAL_BRIDGE_VERTICAL_RISE_M = 1.0;
-export const MIN_THERMAL_BRIDGE_VERTICAL_RISE_M = 0.5;
 
 function finiteNum(n: unknown): n is number {
   return typeof n === 'number' && Number.isFinite(n);
@@ -89,7 +89,9 @@ export function normalizeThermalBridgeLineCoordinatesForMode(
   const verticalSource = planLen < THERMAL_BRIDGE_PLAN_LEN_EPS_M && Math.abs(z1 - z0) >= THERMAL_BRIDGE_PLAN_LEN_EPS_M;
 
   if (mode === 'vertical') {
-    const dz = Math.max(MIN_THERMAL_BRIDGE_VERTICAL_RISE_M, physicalLength);
+    // It keeps its drawn length: HEM multiplies the psi by it.
+    // A line too short to keep a length at the stored 0.01 m step takes the default rise.
+    const dz = roundToTwoDecimals(physicalLength) > 0 ? physicalLength : DEFAULT_THERMAL_BRIDGE_VERTICAL_RISE_M;
     return [
       { x: roundToTwoDecimals(a.x), y: roundToTwoDecimals(a.y), z: roundToTwoDecimals(bottomZ) },
       { x: roundToTwoDecimals(a.x), y: roundToTwoDecimals(a.y), z: roundToTwoDecimals(bottomZ + dz) },

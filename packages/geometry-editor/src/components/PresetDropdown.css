@@ -62,7 +62,7 @@
 }
 
 .preset-dropdown-option.preset-dropdown-option-selected {
-  color: var(--accent-primary);
+  color: var(--accent-text);
   font-weight: var(--font-weight-medium);
 }
 
@@ -141,5 +141,67 @@
 }
 
 .preset-icon-btn-confirm:hover:not(:disabled) {
-  color: var(--accent-primary);
+  color: var(--accent-text);
+}
+
+/* A preset file left out of the list: its reason, not a choice. */
+.preset-dropdown-problem {
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--error-text);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* The preset chooser in the element editor's name row: about 150 px beside the name. */
+.preset-chooser {
+  display: inline-flex;
+  flex: 0 1 150px;
+  max-width: 55%;
+  min-width: 112px;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.preset-chooser--saving {
+  flex: 1 1 60%;
+  max-width: none;
+}
+
+/* A long item wraps inside the menu, which stays on screen. */
+.preset-chooser__panel {
+  max-width: min(320px, calc(100vw - 16px));
+}
+
+.preset-chooser__panel .preset-dropdown-option {
+  white-space: normal;
+}
+
+.preset-chooser__trigger {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+}
+
+/* A long preset name ends in "…"; the hover gives it in full. */
+.preset-chooser__label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-chooser__name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.preset-chooser__option {
+  width: 100%;
+  border: none;
+  background: none;
+  font-family: inherit;
+  text-align: left;
 }

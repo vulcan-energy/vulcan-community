@@ -10,6 +10,7 @@ import type { GeometrySchemaMode, GeometrySchemaPort } from '../../../geometry-e
 import { dereferenceSchemaNodeInRoot } from './subschemaCache';
 import type { BundledAssemblyLibrary } from './assemblyLibrary';
 import type { AssemblyElementMode, MaterialRow } from './assemblyTypes';
+import { resolveFieldLabelContent } from './schemaDescriptionOverrides';
 
 /** Categories omitted for vertical / pitched opaque fabric (not ground-floor). */
 export const OPAQUE_EXCLUDED_MATERIAL_CATEGORIES = new Set(['soils_subgrade', 'carpet']);
@@ -174,12 +175,12 @@ export function buildAssemblyMaterialPickerSections(
   return sections;
 }
 
-/** Authored party-wall facts stay in the document when another target hides a field. */
-const PARTY_WALL_FABRIC_FIELDS = [
-  { key: 'u_value', label: 'Half-construction U-value', unit: 'W/m²K', min: 0.01 },
-  { key: 'u_value_whole_wall', label: 'Whole-wall U-value', unit: 'W/m²K', min: 0 },
-  { key: 'thermal_resistance_construction', label: 'Construction resistance to midpoint', unit: 'm²K/W', min: 0.01 },
-] as const;
+/** Authored party-wall facts stay in the document when another target hides a field. Labels are the editor's field labels (one owner). */
+const PARTY_WALL_FABRIC_FIELDS = ([
+  { key: 'u_value', unit: 'W/m²·K', min: 0.01 },
+  { key: 'u_value_whole_wall', unit: 'W/m²·K', min: 0 },
+  { key: 'thermal_resistance_construction', unit: 'm²·K/W', min: 0.01 },
+] as const).map((field) => ({ ...field, label: resolveFieldLabelContent(field.key, undefined, 'BuildingElementPartyWall') }));
 export type PartyWallFabricField = typeof PARTY_WALL_FABRIC_FIELDS[number];
 
 export function getPartyWallFabricFields(port: GeometrySchemaPort, mode: GeometrySchemaMode): readonly PartyWallFabricField[] {

@@ -76,14 +76,30 @@ export function getEffectiveLinearPsiForFacadeProposal(
 ): number {
   const base = baseLinearPsiForJunction(proposal.junctionCode, workspaceMap);
   if (!SHARED_PARTY_TB_ROLES.has(proposal.edgeRole)) return base;
-  const adj = elementsById[proposal.openingId];
-  return base / apportionmentDivisorForPartyAdjacentP(adj);
+  return base / sharedDwellingCountForPartyProposal(proposal, elementsById);
 }
 
 /**
- * If `extra_json` has {@link VULCAN_UI_TB_ADJACENT_ELEMENT_ID_KEY} and the linked element requires
- * party apportioning (same rule as `apportionmentDivisorForPartyAdjacentP`), return **ψ/2** for
- * the element editor. Otherwise `undefined` — use table / workspace shortcuts.
+ * Table 3.7 ψ is for the whole junction; each dwelling on it takes ψ/N. Every party element the
+ * junction runs along (the linked element and the row's two hosts) is another dwelling, so a
+ * party wall meeting a party floor is shared three ways.
+ */
+export function sharedDwellingCountForPartyProposal(
+  proposal: Pick<FacadeOpeningTbProposal, 'openingId'> & { hostElementIds?: readonly string[] },
+  elementsById: Record<string, Element>,
+): number {
+  const partyIds = new Set<string>();
+  for (const id of [proposal.openingId, ...(proposal.hostElementIds ?? [])]) {
+    if (apportionmentDivisorForPartyAdjacentP(elementsById[id]) === 2) partyIds.add(id);
+  }
+  return 1 + partyIds.size;
+}
+
+/**
+ * If the junction is shared with other dwellings, return **ψ/N** for the element editor: the same
+ * count as {@link sharedDwellingCountForPartyProposal}, over the row's
+ * {@link VULCAN_UI_TB_ADJACENT_ELEMENT_ID_KEY} and its saved hosts. A row with no adjacent id (a
+ * saved model's) is read from its hosts alone. Otherwise `undefined` — use table / workspace shortcuts.
  */
 export function getPApportionedLinearPsiForEditor(
   junctionCode: string,
@@ -94,9 +110,12 @@ export function getPApportionedLinearPsiForEditor(
   const jt = (junctionCode || '').trim();
   if (!SHARED_PARTY_JUNCTION.has(jt)) return undefined;
   const adjId = readVulcanUiTbAdjacentElementIdFromExtraJson(extra_json);
-  if (!adjId) return undefined;
-  const base = baseLinearPsiForJunction(jt, workspaceMap);
-  const d = apportionmentDivisorForPartyAdjacentP(elementsById[adjId]);
-  if (d === 1) return undefined;
-  return base / d;
+  const source = extra_json && typeof extra_json === 'object'
+    ? (extra_json as Record<string, unknown>).thermal_bridge_source as Record<string, unknown> | undefined
+    : undefined;
+  const hosts = [source?.host_wall_id, source?.host_wall_b_id].filter((id): id is string => typeof id === 'string');
+  if (!adjId && hosts.length === 0) return undefined;
+  const n = sharedDwellingCountForPartyProposal({ openingId: adjId ?? '', hostElementIds: hosts }, elementsById);
+  if (n === 1) return undefined;
+  return baseLinearPsiForJunction(jt, workspaceMap) / n;
 }

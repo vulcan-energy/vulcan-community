@@ -24,6 +24,8 @@ import type { TransparentOpeningDerivedValues } from '../../lib/transparentOpeni
 import type { UnheatedPitchedRoofCeilingElevation } from '../../lib/unheatedPitchedRoofCeiling';
 import type { NumericDraftInputBinding } from './formPrimitives';
 import type { ServiceLineFormGroup } from './serviceLine';
+import type { TargetSystemDefaults } from '../../types/buildErrors';
+import type { TargetBlocked } from '../../lib/buildErrorDisplay';
 
 /** Mirrors the orchestrator's locally-defined `Selection` type structurally
  * (that type isn't exported, so modules use this shape instead). */
@@ -96,12 +98,6 @@ export interface ElementFormSharedCtx {
    * plan — the same wall-family geometry logic used by Vents' own copy of the
    * pitch/orientation editing UI; stays orchestrator-owned since walls use it too. */
   applyOrientationToGeometry: (desiredOrientationDeg: number) => void;
-  /** Vents' optimistic DISPLAY write when a parent wall/window is chosen: mirrors
-   * the parent's pitch/orientation360 into the shared inputs so the panel shows the
-   * inherited values immediately, without Vents reading or owning the shared pitch
-   * state directly. Implemented in the orchestrator as the existing
-   * setPitch/setOrientation360 calls. */
-  applyParentPitchOrientationForDisplay: (pitch: number | undefined, orientation: number | undefined) => void;
   /** Sets WetEmitter's selected SpaceHeatSystem name (elementForms/wetEmitter.tsx) —
    * NOT a wall-family field, but bridged here for the same structural reason:
    * ElementFormRenderCtx.renderSpaceHeatSystemPicker (the orchestrator-owned
@@ -148,10 +144,12 @@ export interface ElementFormStateCtx {
   /** OnSiteGeneration's sloped-panel orientation commit needs the current
    * global plan-rotation offset to rotate coordinates in place. */
   getGlobalOrientationOffset: () => number;
+  /** The storeys, subscribed: a wall's area net of its openings depends on them. */
+  floors: Floor[];
   /** OnSiteGeneration's canvas-sync effect needs the shared orientation
    * calculation (walls, roofs, and panels all recompute it the same way);
    * it stays orchestrator-owned since other, non-extracted cases use it too. */
-  getCurrentOrientation: (element: Element) => number;
+  getCurrentOrientation: (element: Element) => number | undefined;
   /** Version counter bumped when the selected element's coordinates change on
    * canvas — drives OnSiteGeneration's re-sync effect. */
   selectedElementV: number;
@@ -239,10 +237,7 @@ export interface ElementFormRenderCtx {
   selection: ElementFormSelection | null;
   getElementById: (id: string) => Element | undefined;
   updateElement: (id: string, updates: Partial<Element>, skipAutoSave?: boolean) => void;
-  /** Generic "change the current selection" capability — BuildingElementGround's
-   * panel (elementForms/buildingElementGround.tsx) uses it so clicking a source
-   * wall's name in the "From assemblies" thickness breakdown jumps selection to
-   * it. Not assembly-calculator-specific; any module may use it to navigate. */
+  /** Generic "change the current selection" capability: a form's link to another element selects it. */
   setSelection: (selection: ElementFormSelection) => void;
   getGlobalOrientationOffset: () => number;
   /** Storeys, for derived values that need elevations (a roof's covered area). */
@@ -286,13 +281,15 @@ export interface ElementFormRenderCtx {
   openingFields: ReactNode;
   /**
    * A window's "Thermal values" block (method, then its inputs), shown after its size and position;
-   * a party wall's "Thermal values from" control, placed before its U-value and cavity inputs.
+   * a party wall's "Thermal values from" control, placed after its cavity type and before its U-value inputs.
    */
   thermalValues: ReactNode;
   /** The selected element's "Thermal values from" method; undefined when it has none. */
   thermalMethod: ThermalMethod | undefined;
   /** A window's "On Wall (S) · faces S" line, first on its panel. */
   windowHost: ReactNode;
+  /** A linear bridge's junction type (an `AdvancedFieldsEditor` of that one field), first on its panel. */
+  junctionType: ReactNode;
   /** "Edit all N windows": selects every window of this kind for the bulk edit; null for the only one. */
   windowEditAll: ReactNode;
   /** Host fields for one row of the selected window's opening parts; null when the host has none. */
@@ -302,13 +299,22 @@ export interface ElementFormRenderCtx {
   /** The selected System row has a product slot: its picker chooses the system's product, so
    * the sample Category and Preset do not show. */
   systemHasProductSlot: boolean;
+  /** The selected element's product slots (`ProductSlotChips`), each a field of its form: the form places them
+   * under the type they depend on. Null when nothing is selected. */
+  productSlots: ReactNode;
   /** The target's systems take HEM Database products: the FHS sample presets do not show. */
   hemDatabaseProducts: boolean;
   /** An existing-building model (EPC). */
   existingBuilding: boolean;
+  /** A field of the selected element the target does not read (`TargetRules.hiddenFields`): no form shows it. */
+  hidden: (field: string) => boolean;
+  /** The values the target's converter derived for blank inputs, by model path (`targetValidation.systemDefaults.derived`). */
+  derivedDefaults: TargetSystemDefaults['derived'] | undefined;
+  /** With a live target check, the model paths of the fields it blocks the run on (`targetBlockedFields`), or pending: only those are required. */
+  targetBlocked: TargetBlocked | undefined;
   /** Orchestrator-owned System<->WetEmitter cross-creation bridge (slice-5
    * brief decision (f).1, CONSERVATIVE option): renders WetEmitter's
-   * space-heat-system dropdown, including the "Create a heating system…"
+   * space-heat-system dropdown, including the "Create space heating"
    * option and the edit-jump link to the selected System element. The six
    * underlying handlers stay in ElementCreator (they read/write allElements,
    * addElement, setSelection/setSelectedElementIds — none of which the generic
@@ -318,7 +324,7 @@ export interface ElementFormRenderCtx {
   renderSpaceHeatSystemPicker: () => ReactNode;
   /** Orchestrator-owned System<->WetEmitter cross-creation bridge, the System
    * side: renders the linked-emitters dropdown (SpaceHeatSystemEmitterDropdown)
-   * and its "Create Radiator" action for a selected wet-distribution
+   * and its "Create" actions (radiator, underfloor heating, fan coil) for a selected wet-distribution
    * SpaceHeatSystem. Same decision/precedent as renderSpaceHeatSystemPicker
    * above. Invoked from System's (not-yet-extracted) panel. */
   renderSpaceHeatSystemEmitterManager: () => ReactNode;
@@ -432,7 +438,8 @@ export interface ElementFormInstance {
   subtype(): string | undefined;
 }
 
-export type ElementFormMore = { fields: ReactNode; stated: boolean; labels: readonly string[]; keys?: readonly string[] };
+/** `reveal`: the keys of its fields that need a value now; each new one opens More (`GroupAccordion`). */
+export type ElementFormMore = { fields: ReactNode; stated: boolean; labels: readonly string[]; keys?: readonly string[]; reveal?: string };
 
 export function bindElementFormModule<S>(
   module: ElementFormModule<S>,

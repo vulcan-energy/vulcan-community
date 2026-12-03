@@ -96,7 +96,6 @@ describe('global element geometry controls', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Element type' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Solar & Battery Generation and storage' }));
     fireEvent.click(screen.getByRole('option', { name: /Electrical storage/i }));
 
     expect(store.getState().elementsById.appliance?.type).toBe('ElectricBattery');
@@ -142,8 +141,8 @@ describe('R6 ElementCreator Lighting commit fence', () => {
   it.each([
     ['Efficacy', 'efficacy', 0],
     ['Efficacy', 'efficacy', -1],
-    ['Count', 'count', 0],
-    ['Count', 'count', -1],
+    ['Number of lamps', 'count', 0],
+    ['Number of lamps', 'count', -1],
     ['Power', 'power', 0],
     ['Power', 'power', -1],
   ] as const)('keeps %s (%s) = %s omitted while preserving detailed siblings', (label, property, value) => {
@@ -361,6 +360,19 @@ describe('BuildingElementGround selection stability', () => {
     expect(updates.length).toBeLessThan(10);
   });
 
+  it('offers the storey height back on a wall typed taller than its storey', () => {
+    const wall = {
+      id: 'wall', type: 'BuildingElementOpaque', name: 'Wall (S)', zoneId: 'zone', floorId: '0',
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
+      width: 4, height: 3, area: 12, pitch: 90, orientation360: 180, base_height: 0,
+    } as Element;
+    const other = { ...wall, id: 'other', name: 'Wall (N)', height: 2.4, area: 9.6,
+      coordinates: [{ x: 0, y: 3, z: 0 }, { x: 4, y: 3, z: 0 }] } as Element;
+    renderElement(wall, [other], (store) => store.setState({ floors: [{ id: '0', name: 'Ground', zIndex: 0, height: 2.4, heightUserOverride: true, isRoofSpace: false }] as never }));
+
+    expect(screen.getByRole('button', { name: /Height: use storey height, 2.4 m/ })).toHaveTextContent('Use storey height: 2.4 m');
+  });
+
   it('marks a differing total as manual, warns, and resets to the automatic value', () => {
     const ground = {
       id: 'ground',
@@ -541,7 +553,7 @@ describe('SpaceHeatSystem heat source creation', () => {
     render(<GeometryEditorServicePortsProvider schemaPort={unavailableGeometrySchemaPort} workspaceResourcePort={resources}>
       <GeometryStoreProvider store={store}><Harness /></GeometryStoreProvider>
     </GeometryEditorServicePortsProvider>);
-    const option = screen.getByRole('option', { name: 'Create heat source…' });
+    const option = screen.getByRole('option', { name: 'Create heat source' });
     fireEvent.change(option.closest('select')!, { target: { value: (option as HTMLOptionElement).value } });
     await waitFor(() => expect(store.getState().selection?.id).not.toBe('heating'));
     const sourceId = store.getState().selection!.id;
@@ -569,7 +581,7 @@ describe('SpaceHeatSystem heat source creation', () => {
     expect(heatSource().circuit.HeatSource.name).toBe('product');
     expect(heatSource().circuit.HeatSource.temp_flow_limit_upper).toBe(65);
     act(() => store.getState().setSelection({ type: 'element', id: 'heating' }));
-    expect(screen.getByRole('option', { name: 'Create heat source…' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Create heat source' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     expect(store.getState().selection?.id).toBe(sourceId);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Apply product' })).toBeTruthy());

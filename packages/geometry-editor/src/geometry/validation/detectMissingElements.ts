@@ -103,134 +103,6 @@ export function systemElementProvidesSpaceHeatSystem(element: Element): boolean 
   );
 }
 
-/** All named keys present under any System `extra_json.HeatSourceWet` (dwelling plant). */
-export function collectDefinedHeatSourceWetKeys(elements: Element[]): Set<string> {
-  const keys = new Set<string>();
-  for (const el of elements) {
-    if (el.isPlaceholder || el.type !== 'System') continue;
-    const extra = extraJsonRecord((el as { extra_json?: unknown }).extra_json);
-    const hsw = extra?.HeatSourceWet;
-    if (hsw && typeof hsw === 'object' && !Array.isArray(hsw)) {
-      for (const k of Object.keys(hsw as Record<string, unknown>)) {
-        if (k) {
-          keys.add(k);
-        }
-      }
-    }
-  }
-  return keys;
-}
-
-/**
- * True when some `HotWaterSource` entry references a dwelling `HeatSourceWet` by name, but
- * that name is not defined on any system (or, for Combi/HIU/HeatBattery, no `HeatSourceWet` string
- * and no `HeatSourceWet` system at all). No reference ⇒ no extra dwelling wet plant is implied
- * (e.g. immersion-only storage).
- */
-export function hotWaterSourceReferencesUnsatisfiedHeatSourceWet(
-  elements: Element[],
-  definedKeys?: Set<string>,
-): boolean {
-  const defined = definedKeys ?? collectDefinedHeatSourceWetKeys(elements);
-  const hasAnyHsw = elements.some(systemElementProvidesHeatSourceWet);
-  for (const el of elements) {
-    if (el.isPlaceholder || el.type !== 'System') continue;
-    const extra = extraJsonRecord((el as { extra_json?: unknown }).extra_json);
-    const hwsRoot = extra?.HotWaterSource;
-    if (!hwsRoot || typeof hwsRoot !== 'object' || Array.isArray(hwsRoot)) continue;
-
-    for (const hw of Object.values(hwsRoot as Record<string, unknown>)) {
-      if (!hw || typeof hw !== 'object' || Array.isArray(hw)) continue;
-      const rec = hw as Record<string, unknown>;
-      const t = rec.type;
-      if (t === 'CombiBoiler' || t === 'HIU' || t === 'HeatBattery') {
-        const ref = rec.HeatSourceWet;
-        if (typeof ref === 'string' && ref.trim()) {
-          if (!defined.has(ref.trim())) {
-            return true;
-          }
-        } else if (!hasAnyHsw) {
-          return true;
-        }
-        continue;
-      }
-      if (t === 'StorageTank' || t === 'SmartHotWaterTank') {
-        const heatSource = rec.HeatSource;
-        if (heatSource && typeof heatSource === 'object' && !Array.isArray(heatSource)) {
-          for (const [subKey, hs] of Object.entries(heatSource as Record<string, unknown>)) {
-            if (!hs || typeof hs !== 'object' || Array.isArray(hs)) continue;
-            const hst = (hs as { type?: string }).type;
-            if (hst === 'HeatSourceWet') {
-              const name = (hs as { name?: string }).name;
-              const key = (typeof name === 'string' && name.trim() ? name.trim() : subKey) || subKey;
-              if (key && !defined.has(key)) {
-                return true;
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  return false;
-}
-
-/**
- * FHS: `HotWaterSource` entries that reference a named dwelling `HeatSourceWet` must use a
- * name that exists under some system’s `extra_json.HeatSourceWet`. For per-row feedback in the
- * inspector (in addition to dwelling “missing” pills).
- */
-export function hotWaterSourceHeatSourceWetLinkMessagesForElement(
-  element: Element,
-  allElements: Element[],
-): string[] {
-  const defined = collectDefinedHeatSourceWetKeys(allElements);
-  const hasAnyHsw = allElements.some(systemElementProvidesHeatSourceWet);
-  const messages: string[] = [];
-  if (element.isPlaceholder || element.type !== 'System') return messages;
-  const extra = extraJsonRecord((element as { extra_json?: unknown }).extra_json);
-  const hwsRoot = extra?.HotWaterSource;
-  if (!hwsRoot || typeof hwsRoot !== 'object' || Array.isArray(hwsRoot)) return messages;
-
-  for (const [entryKey, hw] of Object.entries(hwsRoot as Record<string, unknown>)) {
-    if (!hw || typeof hw !== 'object' || Array.isArray(hw)) continue;
-    const rec = hw as Record<string, unknown>;
-    const t = rec.type;
-    if (t === 'CombiBoiler' || t === 'HIU' || t === 'HeatBattery') {
-      const ref = rec.HeatSourceWet;
-      if (typeof ref === 'string' && ref.trim()) {
-        if (!defined.has(ref.trim())) {
-          messages.push(
-            `Hot water (“${entryKey}”) points to heat source “${ref.trim()}”, which is not defined. Add a heat source with that name or change the link.`,
-          );
-        }
-      } else if (!hasAnyHsw) {
-        messages.push(
-          'Hot water requires a heat source when no link name is set (add a heat source).',
-        );
-      }
-    } else if (t === 'StorageTank' || t === 'SmartHotWaterTank') {
-      const heatSource = rec.HeatSource;
-      if (heatSource && typeof heatSource === 'object' && !Array.isArray(heatSource)) {
-        for (const [subKey, hs] of Object.entries(heatSource as Record<string, unknown>)) {
-          if (!hs || typeof hs !== 'object' || Array.isArray(hs)) continue;
-          const hst = (hs as { type?: string }).type;
-          if (hst === 'HeatSourceWet') {
-            const name = (hs as { name?: string }).name;
-            const key = (typeof name === 'string' && name.trim() ? name.trim() : subKey) || subKey;
-            if (key && !defined.has(key)) {
-              messages.push(
-                `Hot water tank heat source “${key}” is not defined. Add a heat source with that name or rename the link.`,
-              );
-            }
-          }
-        }
-      }
-    }
-  }
-  return messages;
-}
-
 /**
  * Optional Part F context. When all fields are provided AND `buildingRegulationsChecks` is
  * true, Part F sufficiency findings (insufficient background vent area / count, MV flow gaps,
@@ -243,6 +115,8 @@ export interface PartFDetectionContext {
   bedrooms?: number;
   habitableRooms?: number;
   wetRooms?: number;
+  /** Wet rooms the space labels give; 0 adds how to make rooms to the per-wet-room findings. */
+  labelledWetRooms?: number;
   bathrooms?: number;
   utilityRooms?: number;
   sanitaryAccommodations?: number;
@@ -261,7 +135,29 @@ export interface MissingElementChecks {
   partOActiveCoolingRequired?: boolean;
   /** Appliances the target's schema requires by name, each with its energy supply (HEM:EPC's oven and hob). */
   requiredApplianceKeys?: readonly string[];
+  /**
+   * Root systems the target's schema requires that the converter takes only when authored (it drops
+   * the template's: `requires_authored_heating_systems`): `HotWaterSource`, `SpaceHeatSystem`. Each
+   * missing one is a To add row. With no hot water source the converter writes null and the run stops;
+   * with no space heating it writes an empty section, which the run takes, so that row does not block.
+   * The FHS rules ask for the hot water source themselves.
+   */
+  requiredRootSystems?: readonly string[];
+  /** The target's schema requires a hot water tap (`HotWaterDemand.Other`: FHS and HEM:EPC). */
+  requiresHotWaterTap?: boolean;
+  /** The target's schema requires each zone's lighting and the target takes it (HEM:EPC new build; the FHS rules ask themselves). */
+  requiresZoneLighting?: boolean;
+  /**
+   * The converter names a hot water or space heating link to a heat source while the model has
+   * none (`isNoHeatSourceLinkError`): the "Heat source" To add row carries that error.
+   */
+  linkNeedsHeatSource?: boolean;
 }
+
+/** A tap (HEM's `HotWaterDemand.Other`): a Hot Water Outlets row of kind OtherWaterUseDetails. */
+const hasOtherHotWaterTap = (elements: Element[]): boolean => elements.some(
+  (el) => !el.isPlaceholder && el.type === 'HotWaterDemand' && (el as { subcategory?: string }).subcategory === 'OtherWaterUseDetails',
+);
 
 // Detect missing required elements for zones based on the FHS schema
 export const detectMissingElements = (
@@ -287,20 +183,30 @@ export const detectMissingElements = (
     && elements.some((el) => !el.isPlaceholder && el.type === 'WetEmitter')
     && !elements.some(systemElementProvidesHeatSourceWet);
   const hasHotWaterSource = elements.some(systemElementProvidesHotWaterSource);
-  const hotWaterNeedsHeatSource = checksModel && hasHotWaterSource && hotWaterSourceReferencesUnsatisfiedHeatSourceWet(elements);
+  // A boiler or heat pump with no heating circuit anywhere: the model runs with no space heating from it.
+  const heatSourceHeatsNoSpace = checksModel
+    && elements.some(systemElementProvidesHeatSourceWet)
+    && !elements.some(systemElementProvidesSpaceHeatSystem);
+  // The converter decides which hot water and heating links need a heat source; the row is the
+  // presence check that adds one, gone as soon as a heat source is drawn.
+  const linkNeedsHeatSource = checksModel && !!checks.linkNeedsHeatSource
+    && !elements.some(systemElementProvidesHeatSourceWet);
+  // One row for one fault, whichever part asks for the heat source.
+  const heatSourceMessage = wetEmittersNeedHeatSource ? 'Heat source required when Wet Emitters are present'
+    : linkNeedsHeatSource ? 'Heat source required by a heating or hot water system' : undefined;
   const heatSourceRow = (message: string): MissingElement => ({
     type: 'System',
     requiredBy: complianceValidationEnabled ? 'fhs' : 'schema',
     path: '/HeatSourceWet',
     message: complianceValidationEnabled ? `FHS: ${message}` : message,
     pillQualifier: 'Heat source',
+    // The converter cannot build wet emitters or a hot water source with no heat source (E044).
+    blocksRun: true,
   });
 
   const dwellingWide: MissingElement[] = [];
   if (complianceValidationEnabled && hasAnyRealElements) {
-    if (wetEmittersNeedHeatSource) {
-      dwellingWide.push(heatSourceRow('Heat source required when Wet Emitters are present'));
-    }
+    if (heatSourceMessage) dwellingWide.push(heatSourceRow(heatSourceMessage));
 
     const hasMechanicalVentilation = elements.some((el) =>
       !el.isPlaceholder && el.type === 'MechanicalVentilation'
@@ -312,6 +218,8 @@ export const detectMissingElements = (
         path: '/InfiltrationVentilation/MechanicalVentilation',
         message: 'FHS: Mechanical ventilation system',
         pillQualifier: 'Mechanical ventilation',
+        // The FHS run's Part F check: "Dwelling lacks any mechanical vents" (fhs_part_f_validation.rs).
+        blocksRun: true,
       });
     }
 
@@ -350,9 +258,9 @@ export const detectMissingElements = (
         path: '/HotWaterSource',
         message: 'FHS: Hot water source',
         pillQualifier: 'Hot water source',
+        // The converter drops the template's; the schema requires one (E026, E_FHS_HOT_WATER_SOURCE).
+        blocksRun: true,
       });
-    } else if (hotWaterNeedsHeatSource) {
-      dwellingWide.push(heatSourceRow('Heat source required by hot water source'));
     }
 
     // FHS notional preprocessor: multi-storey dwellings add notional WWHRS to
@@ -376,6 +284,8 @@ export const detectMissingElements = (
         message:
           'FHS: Add a shower for multi-storey compliance so the notional WWHRS wrapper can attach to HotWaterDemand.Shower.',
         pillQualifier: 'Shower',
+        // The FHS notional wrapper's WWHRS needs a shower on a multi-storey dwelling.
+        blocksRun: true,
       });
     }
 
@@ -395,24 +305,8 @@ export const detectMissingElements = (
         message:
           'FHS: Add at least one shower (mixer or instantaneous electric) or a bath so hot water events map to real outlets.',
         pillQualifier: 'Shower or bath',
-      });
-    }
-
-    // input_fhs.schema.json → HotWaterDemand: required includes "Other", and Other has minProperties 1.
-    // Geometry maps that to HotWaterDemand elements with subcategory OtherWaterUseDetails (CSV "Other").
-    const hasOtherHotWaterTap = elements.some(
-      (el) =>
-        !el.isPlaceholder
-        && el.type === 'HotWaterDemand'
-        && (el as { subcategory?: string }).subcategory === 'OtherWaterUseDetails',
-    );
-    if (!hasOtherHotWaterTap) {
-      dwellingWide.push({
-        type: 'HotWaterDemand',
-        requiredBy: 'fhs',
-        path: '/HotWaterDemand/Other',
-        message: 'FHS: Other hot water (at least one tap / outlet)',
-        pillQualifier: 'Other outlet',
+        // E_FHS_NO_SHOWER_OR_BATH (targetPreparation.ts).
+        blocksRun: true,
       });
     }
 
@@ -453,8 +347,29 @@ export const detectMissingElements = (
     }
   } else {
     // A target without the FHS rules still needs a consistent model.
-    if (wetEmittersNeedHeatSource) dwellingWide.push(heatSourceRow('Heat source required when Wet Emitters are present'));
-    if (hotWaterNeedsHeatSource) dwellingWide.push(heatSourceRow('Heat source required by hot water source'));
+    if (heatSourceMessage) dwellingWide.push(heatSourceRow(heatSourceMessage));
+    if (checksModel && checks.requiredRootSystems?.includes('HotWaterSource') && !hasHotWaterSource) {
+      dwellingWide.push({
+        type: 'System',
+        requiredBy: 'schema',
+        path: '/HotWaterSource',
+        message: 'Add the hot water source.',
+        pillQualifier: 'Hot water source',
+        blocksRun: true,
+      });
+    }
+  }
+  // Every target's schema requires HotWaterDemand.Other with at least one entry: a Hot Water Outlets
+  // row of kind OtherWaterUseDetails (CSV "Other"). The FHS rules ask for it before the model has elements.
+  if ((complianceValidationEnabled || checksModel) && checks.requiresHotWaterTap && !hasOtherHotWaterTap(elements)) {
+    dwellingWide.push({
+      type: 'HotWaterDemand',
+      requiredBy: 'schema',
+      path: '/HotWaterDemand/Other',
+      message: 'Add a hot water tap.',
+      pillQualifier: 'Other outlet',
+      blocksRun: true,
+    });
   }
   if (checksModel) {
     for (const key of checks.requiredApplianceKeys ?? []) {
@@ -477,14 +392,17 @@ export const detectMissingElements = (
     if (zoneElements.length === 0) return;
 
     const hasLighting = zoneElements.some(el => el.type === 'Lighting');
-    if (complianceValidationEnabled && !hasLighting) {
+    if ((complianceValidationEnabled || checks.requiresZoneLighting) && !hasLighting) {
       perZone.push({
         type: 'Lighting',
         zoneId: zone.id,
-        requiredBy: 'fhs',
+        requiredBy: complianceValidationEnabled ? 'fhs' : 'schema',
         path: `/Zone/${zone.name}/Lighting`,
-        message: 'FHS: Lighting',
+        message: complianceValidationEnabled ? 'FHS: Lighting' : 'Add at least one light to this zone.',
         pillQualifier: 'Lighting',
+        // FHS: "At least one zone does not have lighting bulbs defined" (future_homes_standard.rs);
+        // HEM:EPC: the schema's required Zone.Lighting.
+        blocksRun: true,
       });
     }
 
@@ -499,6 +417,9 @@ export const detectMissingElements = (
         path: `/Zone/${zone.name}/BuildingElement`,
         message: 'FHS: Wall, floor, or roof',
         pillQualifier: 'Fabric',
+        // With no building element the zone's mean radiant temperature divides by a zero element
+        // area (hem_engine zone.rs temp_operative_by_temp_vector).
+        blocksRun: true,
       });
     }
 
@@ -516,13 +437,17 @@ export const detectMissingElements = (
     }
 
     const hasSpaceHeatingSystem = zoneElements.some(systemElementProvidesSpaceHeatSystem);
-    if (complianceValidationEnabled && !hasSpaceHeatingSystem) {
+    // The schema's required root SpaceHeatSystem: the converter writes an empty one, which the run takes.
+    const spaceHeatingRequired = checksModel && !!checks.requiredRootSystems?.includes('SpaceHeatSystem')
+      && !elements.some(systemElementProvidesSpaceHeatSystem);
+    if ((complianceValidationEnabled || heatSourceHeatsNoSpace || spaceHeatingRequired) && !hasSpaceHeatingSystem) {
       perZone.push({
         type: 'System',
         zoneId: zone.id,
-        requiredBy: 'fhs',
+        requiredBy: complianceValidationEnabled ? 'fhs' : 'schema',
         path: `/Zone/${zone.name}/SpaceHeatSystem`,
-        message: 'FHS: Space heating system',
+        message: complianceValidationEnabled ? 'FHS: Space heating'
+          : heatSourceHeatsNoSpace ? 'The heat source heats no room. Add how the home is heated.' : 'Add how the home is heated.',
         pillQualifier: 'Space heating',
       });
     }
@@ -539,6 +464,8 @@ export const detectMissingElements = (
           path: `/Zone/${zone.name}/SpaceCoolSystem`,
           message: 'FHS: Space cooling system',
           pillQualifier: 'Space cooling',
+          // Part O active cooling: the FHS schema then requires the zone's SpaceCoolSystem (E026).
+          blocksRun: true,
         });
       }
     }
@@ -640,6 +567,8 @@ function missingElementForPartFFinding(
       message: finding.fullMessage,
       pillQualifier: finding.shortLabel,
       batchPlan: batchPlan || undefined,
+      // The FHS run's Part F check fails a shortfall (fhs_part_f_validation.rs).
+      blocksRun: true,
     };
   }
 
@@ -650,6 +579,7 @@ function missingElementForPartFFinding(
       path: `/InfiltrationVentilation/${finding.rule}`,
       message: finding.fullMessage,
       pillQualifier: finding.shortLabel,
+      blocksRun: true,
     };
   }
 

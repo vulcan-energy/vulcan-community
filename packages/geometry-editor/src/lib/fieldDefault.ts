@@ -8,13 +8,15 @@ import type { ArealHeatCapacityInput } from '../../../geometry-editor-host/src/s
 import { SUSPENDED_GROUND_DEFAULT_HEIGHT_UPPER_SURFACE_M } from '../geometry/constants';
 import type { Element } from '../geometry/types';
 import { envelopeFabricValues, parseVulcanAssemblyV1FromExtraJson, setAsideAssemblyEnvelope } from './assemblyAppliedUi';
+import { elementAssemblyFabric } from './assemblyFabric';
 import { ROW_ONLY_ELEMENT_TYPES } from '../geometry/io/geometryCsvLayouts';
 import type { DefaultsLookup, OpaqueFabricVariant } from './defaultsCache';
 import { parseWindShieldLocation } from './groundFloor';
 import { readRecord } from './jsonTypes';
 import { normalizeMechanicalVentilationVentType } from './mechanicalVentilationBranches';
 import { classifyOpaqueFabricVariant, classifyOpaqueFabricVariantFromElement } from './opaqueFabricVariant';
-import { presetValueFor, type FabricPreset } from './fabricPreset';
+import { fabricRowKey, followedPreset, hasFabricPresetRules, presetHeldValues, presetValueFor, type FabricPreset, type FabricRow } from './fabricPreset';
+import { templateAsTaken } from './templateClasses';
 
 // Every control looks its default up on every render, and a miss walks the whole tree:
 // one answer per defaults document, lookup and query.
@@ -35,7 +37,8 @@ export function getDefaultValue(
   let cache = byLookup.get(defaultsLookup);
   if (!cache) byLookup.set(defaultsLookup, (cache = new Map()));
   const key = JSON.stringify([propertyName, elementType ?? null, subtype ?? null, opaqueFabricVariant ?? null]);
-  if (!cache.has(key)) cache.set(key, findDefaultValue(defaults, defaultsLookup, propertyName, elementType, subtype, opaqueFabricVariant));
+  // A field shows only what the converter takes from the template (`templateAsTaken`).
+  if (!cache.has(key)) cache.set(key, findDefaultValue(templateAsTaken(defaults), defaultsLookup, propertyName, elementType, subtype, opaqueFabricVariant));
   return cache.get(key);
 }
 
@@ -327,12 +330,16 @@ function findDefaultValue(
 export type FieldSourceInfo = {
   value: unknown;
   kind: 'assembly' | 'default';
-  /** The fabric preset that gives the default, by name. */
+  /** The layers derive the field (a U-value or resistance): blank follows them, and nothing stores it. */
+  derived?: true;
+  /** The preset that gives the value (`from <name>`): its name, type and id (null for its type's first). */
   preset?: string;
+  presetRow?: FabricRow;
+  presetId?: string | null;
 };
 
-/** The fabric preset values an element takes (`presetValueFor`), with the preset's name. */
-export type FabricPresetSource = Readonly<{ name: string; values: Readonly<Record<string, unknown>> }>;
+/** The preset values an element takes (`presetValueFor`), with the preset's name, type and id (null for its type's first). */
+export type FabricPresetSource = Readonly<{ name: string; values: Readonly<Record<string, unknown>>; row?: FabricRow; id?: string | null }>;
 
 /**
  * The field's source: the applied assembly's value when it sets the field, else the fabric
@@ -345,10 +352,10 @@ export function resolveFieldSource(
   fabricPreset?: FabricPresetSource,
 ): FieldSourceInfo {
   if (propKey && Object.prototype.hasOwnProperty.call(assemblySourceValues, propKey)) {
-    return { value: assemblySourceValues[propKey], kind: 'assembly' };
+    return { value: assemblySourceValues[propKey], kind: 'assembly', ...(LAYER_DERIVED_FIELDS.has(propKey) ? { derived: true as const } : {}) };
   }
   if (propKey && fabricPreset && Object.prototype.hasOwnProperty.call(fabricPreset.values, propKey)) {
-    return { value: fabricPreset.values[propKey], kind: 'default', preset: fabricPreset.name };
+    return { value: fabricPreset.values[propKey], kind: 'default', preset: fabricPreset.name, presetRow: fabricPreset.row, presetId: fabricPreset.id };
   }
   /** FHS suspended `shield_fact_location`: template often omits it; ISO 13370 path uses {@link parseWindShieldLocation}. */
   const templateDefault =
@@ -356,18 +363,39 @@ export function resolveFieldSource(
   return { value: templateDefault, kind: 'default' };
 }
 
-/** The values an applied assembly sets on the element, by field. */
+/** The fields a wall's, roof's or partition's layers derive (`assemblySourceValuesFor`): never stored. */
+const LAYER_DERIVED_FIELDS: ReadonlySet<string> = new Set(['u_value', 'thermal_resistance_construction']);
+
+/**
+ * The values an applied assembly gives the element, by field: the ones it writes, and a wall's,
+ * roof's or partition's U-value and resistance, derived from its layers (absent when they give none).
+ */
 export function assemblySourceValuesFor(
-  extraJson: unknown,
-  elementType: string | undefined,
-  subtype: string | undefined,
+  element: Pick<Element, 'type'> & { extra_json?: unknown; pitch?: unknown; floor_type?: unknown },
   arealHeatCapacity: ArealHeatCapacityInput,
 ): Record<string, unknown> {
+  const extraJson = element.extra_json;
+  const elementType = element.type;
+  const subtype = typeof element.floor_type === 'string' ? element.floor_type : undefined;
   const envelope = parseVulcanAssemblyV1FromExtraJson(extraJson);
   // Layers a typed value set aside are its source still: a field's reset brings them back.
   const setAside = envelope ? null : setAsideAssemblyEnvelope(extraJson);
-  if (setAside) return elementType === 'BuildingElementGround' ? {} : envelopeFabricValues(setAside, elementType, subtype, arealHeatCapacity);
-  return envelope ? envelopeFabricValues(envelope, elementType, subtype, arealHeatCapacity) : {};
+  if (setAside && elementType === 'BuildingElementGround') return {};
+  const source = envelope ?? setAside;
+  if (!source) return {};
+  const values = envelopeFabricValues(source, elementType, subtype, arealHeatCapacity);
+  const fabric = elementType === 'BuildingElementGround' ? undefined : elementAssemblyFabric(element, source)?.fabric;
+  if (fabric) {
+    if (fabric.u_value !== null) values.u_value = fabric.u_value;
+    values.thermal_resistance_construction = fabric.thermal_resistance_construction;
+  }
+  return values;
+}
+
+/** True when the element's build-up values need the build-up calculator: a wall's, roof's or partition's layers. */
+export function assemblySourceNeedsCalculator(element: Pick<Element, 'type'> & { extra_json?: unknown }): boolean {
+  if (element.type === 'BuildingElementGround') return false;
+  return !!(parseVulcanAssemblyV1FromExtraJson(element.extra_json) ?? setAsideAssemblyEnvelope(element.extra_json));
 }
 
 // The element field each type's editor reads its defaults subtype from.
@@ -397,10 +425,32 @@ export function elementSubtype(element: Element): string | undefined {
 /** The element fields that pick a type or subtype (they choose which defaults apply, not a value). */
 export const SUBTYPE_FIELDS: ReadonlySet<string> = new Set([...Object.values(SUBTYPE_FIELD), 'duct_type']);
 
-/** The fabric preset values the element takes, for `resolveFieldSource`; undefined when it takes none. */
+/** The other way of stating a field: a U-value and a resistance, a colour and a solar absorption. */
+const PAIRED_FIELD: Readonly<Record<string, string>> = {
+  u_value: 'thermal_resistance_construction', thermal_resistance_construction: 'u_value',
+  colour: 'solar_absorption_coeff', solar_absorption_coeff: 'colour',
+};
+const elementStates = (element: Element, key: string) => {
+  const value = (element as unknown as Record<string, unknown>)[key] ?? (element.extra_json as Record<string, unknown> | undefined)?.[key];
+  return value !== undefined && value !== null && value !== '';
+};
+
+/** The values the element's preset gives its fields, for `resolveFieldSource`; undefined when it gives none. */
 export function fabricPresetSourceFor(element: Element, preset: FabricPreset | null): FabricPresetSource | undefined {
-  const values = presetValueFor(element, preset);
-  return preset && Object.keys(values).length ? { name: preset.name, values } : undefined;
+  // The rules arrive with the WASM after the editor renders; it reads again then
+  // (`useFabricPresetRulesVersion`). The saved field sources wait for them (`fieldSourceOf`).
+  if (preset && !hasFabricPresetRules()) return undefined;
+  // What the preset holds for each field: a blank field follows it, and an own value overrides it.
+  // Not a field whose other half the element states (a resistance for a U-value, a solar
+  // absorption for a colour): the run takes the element's own there.
+  const taken = presetValueFor(element, preset);
+  const held = presetHeldValues(element, preset);
+  const values = Object.fromEntries(Object.entries(held).filter(([key]) => key in taken
+    || !(PAIRED_FIELD[key] && elementStates(element, PAIRED_FIELD[key]))));
+  if (!preset || !Object.keys(values).length) return undefined;
+  // An element that follows one more preset of its type shows that preset's name.
+  const followed = followedPreset(element, preset)?.id ?? null;
+  return { name: preset.presets?.find((item) => item.id === followed)?.name ?? preset.name, values, row: fabricRowKey(element), id: followed };
 }
 
 /**
@@ -423,7 +473,7 @@ export function elementFieldSource(
   return resolveFieldSource(
     field,
     getDefaultValue(defaults, defaultsLookup, field, element.type, subtype, variant),
-    assemblySourceValuesFor(element.extra_json, element.type, subtype, arealHeatCapacity),
+    assemblySourceValuesFor(element, arealHeatCapacity),
     fabricPresetSourceFor(element, preset),
   ).value;
 }

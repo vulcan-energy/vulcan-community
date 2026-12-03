@@ -5,10 +5,11 @@ import type { Element } from '../../geometry/types';
 import { getElementCanvasFloorZValue, normalizeStoreyIndex } from '../elementCanvasFloor';
 import { isInferenceWallElement, type WallSegment2D } from './types';
 
+import { pitchFacing } from '../../geometry/constants';
 function pitchIndicatesSlopedRoofLineWall(el: Element): boolean {
   const pitch = (el as { pitch?: number }).pitch;
   if (pitch === undefined || !Number.isFinite(pitch)) return false;
-  return pitch > 0 && pitch < 90;
+  return pitch > 0 && pitchFacing(pitch) === 'up';
 }
 
 function isPitchedRoofOpaque(el: Element): boolean {

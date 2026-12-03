@@ -21,9 +21,8 @@ import {
   allowedWindowShadingTypes,
   WINDOW_SHADING_TYPE_LABELS,
   closeShadingKindOf,
-  isExistingBuilding,
 } from '../../lib/windowOpenings';
-import { useGeometryStore } from '../../stores/geometryStore';
+import { useTargetRules } from '../../hooks/useTargetRules';
 import { useKeyedState } from '../../hooks/useKeyedState';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
@@ -84,13 +83,13 @@ function useFormState(ctx: ElementFormStateCtx): WindowShadingFormState {
   const depthInput = useDecimalInput('', ctx.commitElementNumericField('depth'), { commitOnChange: true });
   const transparencyInput = useDecimalInput('', ctx.commitElementNumericField('transparency'), { commitOnChange: true });
 
-  const closeShadingExisting = useGeometryStore(isExistingBuilding);
+  const closeShadingExisting = useTargetRules().constructionBands;
   return {
     linkedWindow,
     setLinkedWindow,
     shadingType,
     setShadingType,
-    allowedShadingTypes: allowedWindowShadingTypes(ctx.schemaPort, ctx.schemaMode, closeShadingExisting),
+    allowedShadingTypes: allowedWindowShadingTypes(ctx.schemaPort, ctx.schemaMode),
     depthInput,
     transparencyInput,
     heightInput: ctx.shared.heightInput,
@@ -123,7 +122,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
   },
 
   renderPanel(state, ctx) {
-    const { linkedWindow, setLinkedWindow, shadingType, setShadingType, allowedShadingTypes, depthInput, distanceInput, heightInput, transparencyInput } = state;
+    const { linkedWindow, setLinkedWindow, shadingType, setShadingType, allowedShadingTypes, depthInput, distanceInput, heightInput, transparencyInput, closeShadingExisting } = state;
     const {
       elementType,
       elementZoneId,
@@ -174,7 +173,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
               }
             }}
             options={[
-              { value: '', label: 'Select a window' },
+              { value: '', label: 'Choose' },
               ...elementIds
                 .map(id => elementsById[id])
                 .filter(el => el && el.type === 'BuildingElementTransparent' && el.zoneId === elementZoneId)
@@ -215,7 +214,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
               }
             }}
             options={[
-              { value: '', label: 'Select shading type' },
+              { value: '', label: 'Choose' },
               ...offeredShadingTypes.map(type => ({ value: type, label: type === '' ? type : WINDOW_SHADING_TYPE_LABELS[type] })),
             ]}
             variant="ghost"
@@ -223,7 +222,8 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
           />
         </div>
         {shadingType === '' ? null : shadingType === 'object' ? (
-          <>
+          // An existing building's conversion reads the obstacle's kind alone: no size is asked.
+          closeShadingExisting ? null : <>
             {renderFieldLabel('Height (m):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('height')}>
               <StandardInput

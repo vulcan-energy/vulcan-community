@@ -6,9 +6,12 @@
  * Table F.1 levels are suggested per `cavityType` in `cavity_resistances.json`; optional per-layer override.
  */
 
-import type { AssemblyLayer, AssemblyLayerCavity, CavityRow } from './assemblyTypes';
-import { defaultR1LayerIndex } from './iso6946AnnexF';
+import type { AssemblyLayer, AssemblyLayerCavity, CavityRow, Iso6946AnnexFEnvelopeV1 } from './assemblyTypes';
 import { isExplicitWellVentilatedCavity } from './assemblyCavityModel';
+import {
+  ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X,
+  ISO6946_DEFAULT_UK_PRECIPITATION_HEATING_SEASON_MM_PER_DAY,
+} from './iso6946AnnexF';
 
 /** User-facing labels for Table F.1 levels (ΔU″ bands). */
 export const ISO6946_ANNEX_F_AIR_VOID_EFFECT_LABELS: Record<0 | 1 | 2, string> = {
@@ -76,16 +79,38 @@ export function effectiveAnnexFAirVoidLevelForStack(
   return effectiveAnnexFAirVoidLevelForCavityLayer(L, cavityRows);
 }
 
+/** The Annex F inputs a build-up states beside its layers (fasteners, inverted roof, a cavity's air-void level). */
+export interface AnnexFInputs {
+  nf: number;
+  chi: number;
+  invertedRoof: boolean;
+  pMm: number;
+  fTimesX: number;
+}
+
 /**
- * R₁ layer index for F.3 / F.6: primary cavity if present; else largest solid series R (ISO default heuristic).
+ * The `annexF_v1` a build-up stores: its inputs, with the main cavity's air-void level (its override
+ * or the library's suggestion). Undefined when every input is at its default.
  */
-export function resolveAnnexFR1LayerIndex(
+export function annexFEnvelopeInputs(
   layers: AssemblyLayer[],
-  layerSeriesR_m2K_W: number[],
+  cavityRows: CavityRow[],
   primaryCavityIndex: number | null,
-): number {
-  if (primaryCavityIndex != null && layers[primaryCavityIndex]?.kind === 'cavity') {
-    return primaryCavityIndex;
-  }
-  return defaultR1LayerIndex(layers, layerSeriesR_m2K_W);
+  inputs: AnnexFInputs,
+): Iso6946AnnexFEnvelopeV1 | undefined {
+  const airVoidLevel = effectiveAnnexFAirVoidLevelForStack(layers, cavityRows, primaryCavityIndex);
+  const stated = airVoidLevel > 0
+    || layers.some((L) => L.kind === 'cavity' && L.annexFAirVoidLevelOverride !== undefined)
+    || inputs.nf > 0 || inputs.chi > 0 || inputs.invertedRoof
+    || Math.abs(inputs.pMm - ISO6946_DEFAULT_UK_PRECIPITATION_HEATING_SEASON_MM_PER_DAY) > 1e-9
+    || Math.abs(inputs.fTimesX - ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X) > 1e-9;
+  if (!stated) return undefined;
+  return {
+    ...(primaryCavityIndex != null ? { airVoidLevel, airVoidLayerIndex: primaryCavityIndex } : {}),
+    fastenerNf_per_m2: inputs.nf,
+    fastenerChi_W_per_m2K: inputs.chi,
+    invertedRoof: inputs.invertedRoof,
+    p_mm_per_day: inputs.pMm,
+    f_times_x: inputs.fTimesX,
+  };
 }

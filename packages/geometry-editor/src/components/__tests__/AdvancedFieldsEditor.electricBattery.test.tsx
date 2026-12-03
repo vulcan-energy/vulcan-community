@@ -10,7 +10,7 @@
  * control-mounting pattern from `jsonformsRenderers.units.test.tsx`.
  *
  * R4.5: the `$ref probe` describe block below used to be the one place this file
- * mounted raw `<JsonForms>` directly, documenting behaviour web/'s SnippetEditor and
+ * mounted raw `<JsonForms>` directly, documenting behaviour the host app's SnippetEditor and
  * SimplifiedFabricEditor depended on via the shared `jsonformsRenderers.tsx`
  * `standardRenderers` registry. That registry (and the raw-JsonForms comparison test)
  * is deleted in this slice -- both editors migrated to `DirectSpecFields`

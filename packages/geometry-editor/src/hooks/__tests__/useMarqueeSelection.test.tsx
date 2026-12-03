@@ -5,6 +5,7 @@ import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  releaseSendsClick,
   roomFloorElementTypeForCanvasFloor,
   useMarqueeSelection,
   type UseMarqueeSelectionDeps,
@@ -29,7 +30,8 @@ function renderOrthogonalRoom(currentFloorZ: number) {
     orthogonalRoomEnd: { x: 4, y: 3 },
     setOrthogonalRoomStart: vi.fn(),
     setOrthogonalRoomEnd: vi.fn(),
-    setOrthogonalRoomEditing: vi.fn(),
+    setDrawnRectangleRoom: vi.fn(),
+    finalizeRoom: vi.fn(),
     createPlaceholderZone: vi.fn(() => 'new-zone'),
     createPlaceholderElement,
     drawElementType: 'BuildingElementOpaque',
@@ -78,5 +80,16 @@ describe('useMarqueeSelection orthogonal-room floor creation', () => {
       'BuildingElementGround-id',
       expect.not.objectContaining({ pitch: 180 }),
     );
+  });
+});
+
+describe('releaseSendsClick', () => {
+  it('is true on empty stage or on the pressed node, false on another shape', () => {
+    const stage = { getStage: () => stage };
+    const pressed = { getStage: () => stage };
+    const other = { getStage: () => stage };
+    expect(releaseSendsClick({ target: stage }, pressed)).toBe(true);
+    expect(releaseSendsClick({ target: pressed }, pressed)).toBe(true);
+    expect(releaseSendsClick({ target: other }, stage)).toBe(false);
   });
 });

@@ -3,7 +3,7 @@
 
 /**
  * Heating sizing check. Compares each zone's static design heat loss (the target's
- * `design_heat_loss` export, hem-target-core/src/design_heat_loss.rs) with the heat
+ * `design_heat_loss` export, in the host's target core) with the heat
  * sources and emitters of the prepared HEM core input the target runs.
  *
  * Pure and JSON in, JSON out, so the web app and the community CLI can share it.
@@ -20,13 +20,45 @@ export interface ZoneDesignHeatLoss {
   designLossKw: number;
 }
 
+/**
+ * A heat pump's output on the design day from the pinned engine (hem-target-core design_heat_loss.rs,
+ * epc_design_heat_loss.py): at each flow the check reads, with the output temperature at that flow.
+ * `stops`: the source is at or below temp_lower_operating_limit, so it gives no heat. `reason`: a source
+ * whose design day temperature is not known (ground, water, exhaust air).
+ */
+export type HeatPumpCapacity =
+  | { sourceTempC: number; lowerLimitC: number; stops: boolean; capacity: { flowC: number; kw: number }[] }
+  | { reason: string }
+  /** The engine could not read the heat pump (the run would fail too). */
+  | { error: string };
+
 export interface DesignHeatLoss {
   coldestHourC: number;
   setpointC: number;
   /** Display name of the weather file coldestHourC comes from (e.g. "Bedford", "London"); the host names it. */
   weatherName: string;
   zones: Record<string, ZoneDesignHeatLoss>;
+  /** Each HeatPump by name. Absent from a target build that cannot give it (NO_HEAT_PUMP_CAPACITY). */
+  heatPumps?: Record<string, HeatPumpCapacity>;
+  /** The FHS notional dwelling's cylinder rule for this dwelling. Absent from a target build that cannot give it. */
+  cylinder?: NotionalCylinder;
 }
+
+/**
+ * The target's standard cylinder rule: the 75th percentile of the daily hot water demand (kWh), the volume
+ * the rule picks (litres), its daily loss (kWh/day), and the dwelling's own cylinder volume.
+ * - HEM:FHS (Rust a9): the FHS notional dwelling's rule from the wrapper's own code (hem-target-core
+ *   notional_cylinder.rs): the demand after the notional's hot water edits, with pipework. The notional uses
+ *   the dwelling's own volume in place of the rule; null when it has none. `noCylinder`: the notional has
+ *   no cylinder (a sleeved or communal heat network).
+ * - HEM:EPC: the EPC smart metric's copy of that rule (epc_design_heat_loss.py): the dwelling's own outlets
+ *   and WWHRS, no notional edits and no pipework. dwellingVolumeL is always null there.
+ * `error`: the wrapper could not compute it.
+ */
+export type NotionalCylinder =
+  | { dailyHotWaterP75Kwh: number; ruleVolumeL: number; ruleDailyLossKwh: number; dwellingVolumeL: number | null }
+  | { noCylinder: true }
+  | { error: string };
 
 export type SizingStatus = 'ok' | 'no-data' | 'unsupported' | 'error';
 
@@ -50,6 +82,8 @@ export interface SystemSizing {
   flowTempAtDesignC: number | null;
   /** The most the radiators give at flowTempAtDesignC, in steady state (see radiatorOutputKw). */
   outputAtDesignKw: number | null;
+  /** The mean water temperature at which they give it: flow less half the water drop. Set when outputAtDesignKw is. */
+  meanWaterAtDesignC?: number;
   /** Emitter output in 1 K steps from CURVE_MIN_FLOW_C to CURVE_MAX_FLOW_C, or to the design flow temperature (rounded up) when that is higher. */
   curve: CurvePoint[];
   /**
@@ -85,19 +119,41 @@ export interface HeatSourceSizing {
   flowTempC: number | null;
   minKw: number | null;
   maxKw: number | null;
-  verdict: 'ok' | 'too-small' | 'too-big' | null;
+  /** 'uses-backup': too small alone, but its backup heater gives backupNeedKw, so the need is met. */
+  verdict: 'ok' | 'too-small' | 'uses-backup' | 'too-big' | null;
   shortfallKw: number | null;
+  /**
+   * What the backup heater must give on the design day, as the engine runs it (heat_pump.rs energy_output_max):
+   * TopUp adds it to the heat pump, so the shortfall; Substitute runs the larger of the two, and a heat pump
+   * that stops gives nothing, so then the whole need. Null unless the unit is too small alone and has a backup.
+   * The engine starts the backup after time_delay_backup (or at once outside the operating limits); the
+   * design day is long, so the delay is taken as passed.
+   */
+  backupNeedKw: number | null;
   /** Outside temperature where the served zones' HTC x (setpoint - T) equals maxKw. */
   balancePointC: number | null;
-  /** Heat pumps only: power_max_backup > 0 or a backup boiler. */
-  hasBackupHeater: boolean | null;
-  /** A zone it serves also has a heating system that is not sized (e.g. a direct electric heater), which can cover a shortfall. */
+  /**
+   * Heat pumps only: the backup heater's power (power_max_backup, or the backup boiler's rated_power), null
+   * without one. `replacesHeatPump`: backup_ctrl_type Substitute, where the engine runs the larger of the two
+   * (heat_pump.rs energy_output_max); TopUp adds the backup to the heat pump.
+   */
+  backup: { kw: number; replacesHeatPump: boolean } | null;
+  /** A zone it serves also has space heating that is not sized (e.g. a direct electric heater), which can cover a shortfall. */
   otherSystemsInZone: boolean;
-  /** Heat pumps only: temp_test of the EN 14825 point whose capacity is maxKw. */
-  testPointC: number | null;
-  /** Heat pumps only: how far the coldest hour is below testPointC (K); null when it is not. */
-  designBelowTestPointK: number | null;
+  /** Heat pumps only: temp_lower_operating_limit when the coldest hour is at or below it (no heat on the design day), else null. */
+  stopsAtC: number | null;
   notes: string[];
+}
+
+/** The dwelling's cylinder (HotWaterSource "hw cylinder", a StorageTank) against the target's standard size (DesignHeatLoss.cylinder). */
+export interface CylinderSizing {
+  status: SizingStatus;
+  reason: string | null;
+  /** The cylinder's volume in the core input (litres). */
+  volumeL: number | null;
+  /** NotionalCylinder.ruleVolumeL: the volume the cylinder rule gives for this dwelling's hot water demand. */
+  standardVolumeL: number | null;
+  dailyHotWaterP75Kwh: number | null;
 }
 
 export interface HeatingSizing {
@@ -110,6 +166,8 @@ export interface HeatingSizing {
   zoneCount: number;
   systems: SystemSizing[];
   heatSources: HeatSourceSizing[];
+  /** Null without a StorageTank, or when the target's notional has no cylinder (NotionalCylinder.noCylinder). */
+  cylinder: CylinderSizing | null;
   notes: string[];
 }
 
@@ -137,7 +195,6 @@ const UNSIZED: Record<string, [name: string, verb: 'is' | 'are']> = {
   ExhaustAirMEV: ['Exhaust air heat pumps', 'are'],
   ExhaustAirMVHR: ['Exhaust air heat pumps', 'are'],
   ExhaustAirMixed: ['Exhaust air heat pumps', 'are'],
-  HeatNetwork: ['Heat network heat pumps', 'are'],
 };
 
 /** "<Plain name> are not sized yet." */
@@ -151,7 +208,7 @@ export const NO_TARGET_SIZING_REASON_PREFIX = 'Heating sizing is not available f
 
 const NO_LOSS = 'The design heat loss is zero or negative, so there is nothing to size against.';
 /** How the zone's loss divides between two systems is not known, so neither is judged against all of it. */
-export const SHARED_ZONE = 'More than one heating system serves this zone.';
+export const SHARED_ZONE = 'More than one space heating serves this zone.';
 
 const num = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v) ? v : null;
@@ -359,6 +416,7 @@ function sizeSystem(name: string, system: Json, zone: string | null, loss: Desig
   result.designFlowTempC = num(system.design_flow_temp);
   result.flowTempAtDesignC = flowC;
   result.outputAtDesignKw = maxOutputKw(rads, drop, flowC, roomC);
+  result.meanWaterAtDesignC = flowC - drop(result.outputAtDesignKw) / 2;
   // Flow F covers the loss when the radiators give it with the water dropping dT(loss).
   const covers = (f: number) => radiatorOutputKw(rads, f - drop(lossKw) / 2, roomC) >= lossKw;
   result.verdict = covers(flowC) ? 'ok' : 'too-small';
@@ -388,56 +446,47 @@ function lowestFlowCovering(covers: (flowC: number) => boolean, roomC: number, m
 type Range = {
   minKw: number | null;
   maxKw: number;
-  hasBackupHeater: boolean | null;
-  testPointC: number | null;
-  designBelowTestPointK: number | null;
+  backup: HeatSourceSizing['backup'];
+  /** Heat pumps only: temp_lower_operating_limit when the design day source is at or below it, else null. */
+  stopsAtC: number | null;
   notes: string[];
 };
 type Fail = { status: SizingStatus; reason: string };
 const noData = (reason: string): Fail => ({ status: 'no-data', reason });
 
+/** A build of the pinned HEM version whose design heat loss gives no heat pump capacity (DesignHeatLoss.heatPumps). */
+export const NO_HEAT_PUMP_CAPACITY = 'This HEM version does not give the heat pump output yet.';
+
 /**
- * Air-to-water heat pump range at the system design flow temperature (the engine's
- * design_flow_temp_op_cond). Capacity is test point A (-7 C) of test_data_EN14825,
- * interpolated across the tested design flow temperatures and clamped at the ends as
- * the engine's HeatPumpTestData::data_at_test_condition does. Below A, the coldest
- * declared point (A or F) is used as declared, with no derating, and the gap is reported.
- * The minimum follows heat_pump.rs `load_ratio_continuous_min`: min_modulation_rate_20
- * (air sink) or _35 (water, glycol) interpolated to _55 when 55 C data exists; none for
- * on/off control.
+ * Heat pump range at the system design flow temperature. The most is the engine's own capacity on
+ * the design day (DesignHeatLoss.heatPumps: heat_pump.rs `thermal_capacity_op_cond`, zero at or
+ * below `temp_lower_operating_limit`). The minimum follows heat_pump.rs
+ * `load_ratio_continuous_min`: min_modulation_rate_20 (air sink) or _35 (water, glycol)
+ * interpolated to _55 when 55 C test data exists; none for on/off control.
  */
-function outsideAirRange(src: Json, flowC: number, coldestC: number): Range | Fail {
-  const rows = objects(src.test_data_EN14825);
-  const declared = ['A', 'F'].flatMap((letter) => {
-    const points = rows.filter((r) => r.test_letter === letter);
-    return points.length ? [{ letter, points, temp: Math.max(...points.map((r) => num(r.temp_test) ?? NaN)) }] : [];
-  });
-  if (declared.length === 0) return noData('The heat pump has no EN 14825 test point A or F.');
-  if (declared.some((d) => Number.isNaN(d.temp))) return noData('A heat pump test row has no temp_test.');
-  const a = declared.find((d) => d.letter === 'A');
-  const point = a && coldestC >= a.temp ? a : declared.reduce((p, d) => (d.temp <= p.temp ? d : p));
-  const points = point.points;
+function heatPumpRange(name: string, src: Json, flowC: number, loss: DesignHeatLoss): Range | Fail {
+  const source = str(src.source_type) ?? 'unknown';
+  if (!loss.heatPumps) return noData(NO_HEAT_PUMP_CAPACITY);
+  const engine = loss.heatPumps[name];
+  if (!engine) return { status: 'error', reason: `The design heat loss has no output for heat pump "${name}".` };
+  if ('reason' in engine) return { status: 'unsupported', reason: notSizedYet(source, 'This heat pump type is not sized yet.') };
+  if ('error' in engine) return { status: 'error', reason: `The HEM engine cannot read heat pump "${name}": ${engine.error}` };
   const notes: string[] = [];
-  const designBelowTestPointK = coldestC < point.temp ? point.temp - coldestC : null;
-  if (designBelowTestPointK !== null) {
-    notes.push(`Declared output at ${point.temp} C; design day is ${coldestC} C.`);
-  } else if (point.letter === 'F') {
-    notes.push(`The coldest hour is below test point A, so test point F (${point.temp} C) is used.`);
+  // heat_pump.rs HeatPump::new: backup_ctrl_type None sets power_max_backup to 0. A boiler and power_max_backup
+  // cannot both be set (input.rs validate_backup_configuration).
+  const boilerBackup = obj(src.boiler);
+  const backupKw = src.backup_ctrl_type === 'None' ? null : boilerBackup ? num(boilerBackup.rated_power) : num(src.power_max_backup);
+  if (boilerBackup && src.backup_ctrl_type !== 'None' && backupKw === null) {
+    return { status: 'error', reason: `The backup boiler of heat pump "${name}" has no rated_power.` };
   }
-  const capacityCurve = points
-    .map((r): [number, number] => [num(r.design_flow_temp) ?? NaN, num(r.capacity) ?? NaN])
-    .sort((a, b) => a[0] - b[0]);
-  if (capacityCurve.some(([f, c]) => Number.isNaN(f) || Number.isNaN(c))) {
-    return noData('A heat pump test row has no design_flow_temp or capacity.');
+  const backup = backupKw !== null && backupKw > 0 ? { kw: backupKw, replacesHeatPump: src.backup_ctrl_type === 'Substitute' } : null;
+  if (engine.stops) return { minKw: null, maxKw: 0, backup, stopsAtC: engine.lowerLimitC, notes };
+  // The flow crossed JSON from the runtime: compare within a rounding error.
+  const maxKw = engine.capacity.find((point) => Math.abs(point.flowC - flowC) < 1e-9)?.kw;
+  if (maxKw === undefined) return { status: 'error', reason: `The design heat loss has no output for heat pump "${name}" at ${flowC} °C flow.` };
+  if (maxKw <= 0) {
+    return { status: 'error', reason: `The test data of heat pump "${name}" gives no heat at ${flowC} °C flow on the design day. Check the capacity at each test point.` };
   }
-  const [lo, hi] = [capacityCurve[0][0], capacityCurve[capacityCurve.length - 1][0]];
-  if (flowC < lo || flowC > hi) {
-    const used = flowC < lo ? lo : hi;
-    notes.push(
-      `The design flow temperature (${flowC} C) is outside the tested range (${lo} to ${hi} C). The capacity at ${used} C is used, as the engine does.`,
-    );
-  }
-  const maxKw = interp(flowC, capacityCurve);
 
   let minRate: number | null;
   if (src.modulating_control === false) {
@@ -448,7 +497,7 @@ function outsideAirRange(src: Json, flowC: number, coldestC: number): Range | Fa
   } else {
     const low: [number, number | null] =
       src.sink_type === 'Air' ? [20, num(src.min_modulation_rate_20)] : [35, num(src.min_modulation_rate_35)];
-    const high: [number, number | null] | null = capacityCurve.some(([f]) => f === 55)
+    const high: [number, number | null] | null = objects(src.test_data_EN14825).some((r) => r.design_flow_temp === 55)
       ? [55, num(src.min_modulation_rate_55)]
       : null;
     if (low[1] === null || (high && high[1] === null)) {
@@ -458,33 +507,7 @@ function outsideAirRange(src: Json, flowC: number, coldestC: number): Range | Fa
       minRate = high ? interp(flowC, [low as [number, number], high as [number, number]]) : low[1];
     }
   }
-  return {
-    minKw: minRate === null ? null : minRate * maxKw,
-    maxKw,
-    hasBackupHeater: (num(src.power_max_backup) ?? 0) > 0 || obj(src.boiler) !== null,
-    testPointC: point.temp,
-    designBelowTestPointK,
-    notes,
-  };
-}
-
-/**
- * Heat pump rules by source_type. Only outside air test points are at the outdoor design
- * temperature; ground, water, exhaust-air and heat-network points are not, so those types
- * need their own rule before they are sized.
- */
-const HEAT_PUMP_RULES: Record<string, (src: Json, flowC: number, coldestC: number) => Range | Fail> = {
-  OutsideAir: outsideAirRange,
-};
-
-function heatPumpRange(src: Json, flowC: number, coldestC: number): Range | Fail {
-  const source = str(src.source_type) ?? 'unknown';
-  const rule = HEAT_PUMP_RULES[source];
-  if (rule) return rule(src, flowC, coldestC);
-  return {
-    status: 'unsupported',
-    reason: notSizedYet(source, 'This heat pump type is not sized yet.'),
-  };
+  return { minKw: minRate === null ? null : minRate * maxKw, maxKw, backup, stopsAtC: null, notes };
 }
 
 /** Boiler: rated_power, down to modulation_load x rated_power (input.rs HeatSourceWetDetails::Boiler). */
@@ -492,7 +515,7 @@ function boilerRange(src: Json): Range | Fail {
   const rated = num(src.rated_power);
   const mod = num(src.modulation_load);
   if (rated === null || mod === null) return noData('The boiler has no rated_power or modulation_load.');
-  return { minKw: mod * rated, maxKw: rated, hasBackupHeater: null, testPointC: null, designBelowTestPointK: null, notes: [] };
+  return { minKw: mod * rated, maxKw: rated, backup: null, stopsAtC: null, notes: [] };
 }
 
 function sizeHeatSource(
@@ -516,11 +539,11 @@ function sizeHeatSource(
     maxKw: null,
     verdict: null,
     shortfallKw: null,
+    backupNeedKw: null,
     balancePointC: null,
-    hasBackupHeater: null,
+    backup: null,
     otherSystemsInZone: false,
-    testPointC: null,
-    designBelowTestPointK: null,
+    stopsAtC: null,
     notes: [],
   };
   const fail = (status: SizingStatus, reason: string) => ({ ...result, status, reason });
@@ -530,7 +553,7 @@ function sizeHeatSource(
     if (feeds) {
       return fail('unsupported', `It only feeds "${feeds[0]}", which is not sized yet.`);
     }
-    return fail('no-data', 'No space heating system uses this heat source.');
+    return fail('no-data', 'No space heating uses this heat source.');
   }
 
   // Sum each served zone once: two systems in one zone share its loss.
@@ -562,20 +585,27 @@ function sizeHeatSource(
   if (new Set(flows).size > 1) {
     result.notes.push(`Its systems have different design flow temperatures. The highest (${flowC} C) is used.`);
   }
-  const range = result.kind === 'HeatPump' ? heatPumpRange(src, flowC, loss.coldestHourC) : boilerRange(src);
+  const range = result.kind === 'HeatPump' ? heatPumpRange(name, src, flowC, loss) : boilerRange(src);
   if ('reason' in range) return fail(range.status, range.reason);
 
   const designLossKw = result.designLossKw!;
   const { notes, ...values } = range;
   Object.assign(result, values);
   result.notes.push(...notes);
-  if (range.maxKw < designLossKw) {
-    const htcWPerK = [...zones.values()].reduce((sum, z) => sum + z!.htcWPerK, 0);
+  const htcWPerK = [...zones.values()].reduce((sum, z) => sum + z!.htcWPerK, 0);
+  if (range.stopsAtC !== null) {
+    // No heat on the design day. Its output above the limit is not known here, so there is no balance point.
+    Object.assign(result, { verdict: 'too-small', shortfallKw: designLossKw });
+  } else if (range.maxKw < designLossKw) {
     result.verdict = 'too-small';
     result.shortfallKw = designLossKw - range.maxKw;
     result.balancePointC = loss.setpointC - (range.maxKw * 1000) / htcWPerK;
   } else {
     result.verdict = range.minKw !== null && range.minKw > designLossKw ? 'too-big' : 'ok';
+  }
+  if (result.verdict === 'too-small' && range.backup) {
+    result.backupNeedKw = range.backup.replacesHeatPump || range.stopsAtC !== null ? designLossKw : result.shortfallKw!;
+    if (range.backup.kw >= result.backupNeedKw) result.verdict = 'uses-backup';
   }
   return result;
 }
@@ -586,7 +616,7 @@ function suggestedFlow(
   raw: Json,
   sources: Map<string, Json>,
   heatSources: Map<string, HeatSourceSizing>,
-  coldestC: number,
+  loss: DesignHeatLoss,
 ): number | null {
   if (s.status !== 'ok' || s.verdict !== 'ok' || s.minFlowC === null || s.flowTempAtDesignC === null || s.designFlowTempC === null) return null;
   // Interpolation at exactly min_outdoor_temp can land a rounding error away from the setting.
@@ -606,13 +636,29 @@ function suggestedFlow(
     // Below the lowest tested flow the capacity is a clamped extrapolation.
     const tested = objects(src.test_data_EN14825).map((r) => num(r.design_flow_temp) ?? NaN);
     if (flowC < Math.min(...tested)) return null;
-    const range = heatPumpRange(src, flowC, coldestC);
-    if ('reason' in range || range.maxKw < entry.designLossKw || (range.minKw !== null && range.minKw > entry.designLossKw)) return null;
+    const range = heatPumpRange(name, src, flowC, loss);
+    // A heat pump that stops on the design day gives no heat at any flow (stopsAtC).
+    if ('reason' in range || range.stopsAtC !== null || range.maxKw < entry.designLossKw || (range.minKw !== null && range.minKw > entry.designLossKw)) return null;
   }
   return flowC;
 }
 
-/** Sizes every SpaceHeatSystem and HeatSourceWet of a prepared HEM core input. */
+/** A build of the pinned HEM version whose design heat loss gives no cylinder rule (DesignHeatLoss.cylinder). */
+export const NO_CYLINDER_RULE = 'This HEM version does not give the standard cylinder size yet.';
+
+/** HotWaterSource "hw cylinder" (the one key input.rs takes) against the target's cylinder rule. */
+function sizeCylinder(model: Json, loss: DesignHeatLoss): CylinderSizing | null {
+  const tank = obj(obj(model.HotWaterSource)?.['hw cylinder']);
+  if (tank?.type !== 'StorageTank' || (loss.cylinder && 'noCylinder' in loss.cylinder)) return null;
+  const result: CylinderSizing = { status: 'ok', reason: null, volumeL: num(tank.volume), standardVolumeL: null, dailyHotWaterP75Kwh: null };
+  const rule = loss.cylinder;
+  if (!rule) return { ...result, status: 'no-data', reason: NO_CYLINDER_RULE };
+  if ('error' in rule) return { ...result, status: 'error', reason: rule.error };
+  if (result.volumeL === null) return { ...result, status: 'no-data', reason: 'The cylinder has no volume.' };
+  return { ...result, standardVolumeL: rule.ruleVolumeL, dailyHotWaterP75Kwh: rule.dailyHotWaterP75Kwh };
+}
+
+/** Sizes every SpaceHeatSystem and HeatSourceWet of a prepared HEM core input, and its cylinder. */
 export function sizeHeating(model: Json, loss: DesignHeatLoss): HeatingSizing {
   // WetDistribution names its Zone. Other systems are named by Zone.SpaceHeatSystem (input.rs ZoneInput).
   const zoneOf = new Map<string, string>();
@@ -643,7 +689,7 @@ export function sizeHeating(model: Json, loss: DesignHeatLoss): HeatingSizing {
   const heatSources = sources.map(([name, src]) => sizeHeatSource(name, src, systems, sources, loss, sharedZones));
   const sourceByName = new Map(sources);
   const sizingByName = new Map(heatSources.map((h) => [h.name, h]));
-  for (const s of systems) s.sizing.suggestedFlowC = suggestedFlow(s.sizing, s.raw, sourceByName, sizingByName, loss.coldestHourC);
+  for (const s of systems) s.sizing.suggestedFlowC = suggestedFlow(s.sizing, s.raw, sourceByName, sizingByName, loss);
   return {
     coldestHourC: loss.coldestHourC,
     setpointC: loss.setpointC,
@@ -651,6 +697,7 @@ export function sizeHeating(model: Json, loss: DesignHeatLoss): HeatingSizing {
     zoneCount: Object.keys(loss.zones).length,
     systems: systems.map((s) => s.sizing),
     heatSources,
-    notes: heatSources.length > 0 ? ['Space heating only. Hot water is not included.'] : [],
+    cylinder: sizeCylinder(model, loss),
+    notes: heatSources.length > 0 ? ['Heat sources are sized for space heating only, not for hot water.'] : [],
   };
 }

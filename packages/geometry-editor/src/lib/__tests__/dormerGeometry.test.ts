@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { BuildingElementOpaque } from '../../geometry/types';
 import { getElementEffectiveArea, getElementGrossArea, getOpaqueElementExportGeometry } from '../elementArea';
@@ -25,6 +27,9 @@ import {
   isValidDormerHost,
   resolveDormerGeometry,
 } from '../dormerGeometry';
+import { deleteWithUndo, deletionMessage, deletionSet } from '../deletionSet';
+import { currentUndoToast, undoOfferedChange } from '../undoToast';
+import { createGeometryStore } from '../../stores/geometryStore';
 
 type BuildDormerBundleDraftParams = Parameters<typeof buildDormerBundleDraftActual>[0];
 
@@ -524,6 +529,39 @@ describe('dormerGeometry', () => {
       'window',
     ]);
     expect(getDormerBundleAnchorElement(elementsById, 'bundle-1')?.id).toBe('anchor');
+  });
+
+  it('a user delete of the host roof slope takes the whole dormer, its roof too (which names no parent)', () => {
+    const host = makeHostRoof();
+    const draft = buildDormerBundleDraft({ host, dormerType: 'mono-pitch', windowCenterPlanPoint: { x: 2, y: 1 }, bundleId: 'bundle-1' })!;
+    const elementsById: Record<string, Element> = { [host.id]: host };
+    for (const member of draft.members) {
+      elementsById[member.role] = { ...member.updates, id: member.role, name: member.name, type: member.type, zoneId: host.zoneId, parent_element: member.parent } as Element;
+    }
+    expect(draft.members.find((member) => member.role.includes('roof'))?.parent).toBeNull();
+    expect(deletionSet(elementsById, [host.id]).ids.sort()).toEqual(Object.keys(elementsById).sort());
+    // Asking to delete the dormer counts its own elements (not the host slope, which stays).
+    const own = getDormerBundleElementIds(elementsById, 'bundle-1');
+    expect(own).not.toContain(host.id);
+    expect(deletionMessage(elementsById, own, 'Dormer 1')).toBe(`Deleted 'Dormer 1' (${own.length} elements).`);
+  });
+
+  it('a dormer goes whole at once, named, and one Undo brings it back', () => {
+    const host = makeHostRoof();
+    const draft = buildDormerBundleDraft({ host, dormerType: 'mono-pitch', windowCenterPlanPoint: { x: 2, y: 1 }, bundleId: 'bundle-1' })!;
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Dwelling', floorArea: 36, height: 2.8, volume: 100.8 });
+    const zoneId = store.getState().zones[0]!.id;
+    store.getState().addElements([{ ...host, zoneId }, ...draft.members.map((member) => ({ ...member.updates, name: member.name, type: member.type, zoneId, parent_element: member.parent }))] as never);
+    store.getState().seedHistory('load');
+    const names = () => Object.values(store.getState().elementsById).map((element) => element.name).sort();
+    const before = names();
+    const own = getDormerBundleElementIds(store.getState().elementsById, 'bundle-1');
+    deleteWithUndo(store, own, { part: 'Dormer 1' });
+    expect(names()).toEqual([host.name]);
+    expect(currentUndoToast()?.message).toBe(`Deleted 'Dormer 1' (${own.length} elements).`);
+    undoOfferedChange();
+    expect(names()).toEqual(before);
   });
 
   it('solves mono-pitch dormers so the rear roof edge lands back on the host roof plane', () => {
@@ -1056,5 +1094,35 @@ describe('dormer bundle name auto/manual detection', () => {
     const anchor = makeAnchor({ bundleName: 'Front bedroom dormer' });
     const autoName = computeAutoDormerBundleName(anchor, { [anchor.id]: anchor });
     expect(autoName).toBe('MainRoof Dormer 1');
+  });
+});
+
+describe('a pitched dormer on a slope too short for the front height asked for', () => {
+  // The vaulted bungalow's south slope, where a 1.2 m front wall leaves a flat or mono dormer 0.66 m high.
+  const fixtureSlope = () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().loadFromCSV(readFileSync(join(import.meta.dirname, '../../geometry/__fixtures__/roofs/bungalow_vault_dormer.csv'), 'utf8'));
+    const elements = Object.values(store.getState().elementsById);
+    const host = elements.find((e) => e.name === 'Roof 1 Wall (S) slope') as BuildingElementOpaque;
+    return { host, floors: store.getState().floors, elements };
+  };
+  const draw = (dormerType: 'flat' | 'mono-pitch' | 'hip' | 'gable-front', frontWallHeight = 1.2) => {
+    const { host, floors, elements } = fixtureSlope();
+    return buildDormerBundleDraft({ host, floors, elements, dormerType, windowCenterPlanPoint: { x: 0, y: -3.5 },
+      placementDefaults: { dormerWidth: 2, frontWallHeight, dormerRoofPitch: 15, gableRoofPitch: 35 } });
+  };
+
+  it.each(['hip', 'gable-front'] as const)('draws a %s dormer lower at the front, with sloping roofs, as a flat or mono one is', (dormerType) => {
+    const flat = draw('flat')!;
+    const pitched = draw(dormerType);
+    expect(pitched).not.toBeNull();
+    expect(pitched!.frontWall.height).toBeLessThan(1.2);
+    expect(pitched!.frontWall.height).toBeGreaterThan(0.1);
+    expect(pitched!.roofs.every((roof) => (roof.element.pitch ?? 0) > 0)).toBe(true);
+    expect(pitched!.roofs.map((roof) => roof.role)).not.toEqual(flat.roofs.map((roof) => roof.role));
+  });
+
+  it('keeps the front height asked for where the slope has room', () => {
+    for (const dormerType of ['hip', 'gable-front'] as const) expect(draw(dormerType, 0.4)!.frontWall.height).toBeCloseTo(0.4, 2);
   });
 });

@@ -4,6 +4,10 @@
 import type { Element } from '../geometry/types';
 import { isPointInPolygon2D } from './pointInPolygon';
 
+import { pitchFacing } from '../geometry/constants';
+import { hemieBandDefaults, type HemieBandDefaults } from './fabricPreset';
+import { openNoticeLine } from './openNoticeLine';
+import { fieldLabel, valueLabel } from './fieldPresentation';
 /**
  * Construction bands: on an existing-building model the converter (vulcan-model-transform
  * `hemie.rs`) takes each element's fabric from the element's own values, else the `HEMIE_` model
@@ -12,8 +16,9 @@ import { isPointInPolygon2D } from './pointInPolygon';
  */
 export const HEMIE_AGE_BAND = 'HEMIE_age_band';
 
-// The nation by postcode area (`postcode_region` in `hemie.rs`; keep the two in step): area level,
-// because district boundaries cross national borders. Border areas ask the model's stated nation.
+// The nation by postcode area, as `postcode_region` in `hemie.rs` gives it: area level, because
+// district boundaries cross national borders. Border areas ask the model's stated nation. Both run
+// the cases in vulcan-model-transform `tests/fixtures/postcode_regions.json`.
 const SCOTLAND_AREAS = new Set(['AB', 'DD', 'DG', 'EH', 'FK', 'G', 'HS', 'IV', 'KA', 'KW', 'KY', 'ML', 'PA', 'PH', 'ZE']);
 const WALES_AREAS = new Set(['CF', 'SA']);
 const BORDER_AREAS = new Set(['CA', 'CH', 'HR', 'LD', 'LL', 'NP', 'SY', 'TD']);
@@ -31,6 +36,12 @@ export const HEMIE_OPEN_FIREPLACES = 'HEMIE_number_of_open_fireplaces';
 export const HEMIE_DOUBLE_GLAZING_PERIOD = 'HEMIE_double_glazing_installation_period';
 export const HEMIE_HEAT_LOSS_CORRIDOR = 'HEMIE_heat_loss_corridor';
 export const HEMIE_AIR_TEST_ROWS: ReadonlySet<string> = new Set([HEMIE_OPEN_FIREPLACES, HEMIE_DOUBLE_GLAZING_PERIOD, HEMIE_HEAT_LOSS_CORRIDOR]);
+/** Their labels in Global Settings > Air test, and on the Elements panel's Dwelling rows. */
+export const HEMIE_AIR_TEST_LABELS: Readonly<Record<string, string>> = {
+  [HEMIE_OPEN_FIREPLACES]: 'Open fireplaces',
+  [HEMIE_DOUBLE_GLAZING_PERIOD]: 'Double glazing installed',
+  [HEMIE_HEAT_LOSS_CORRIDOR]: 'Heat loss corridor',
+};
 export const NATIONS = ['England', 'Wales', 'Scotland', 'Northern Ireland'] as const;
 
 /** A well-formed postcode's area, else undefined. */
@@ -101,59 +112,168 @@ export function hemieHeatCapacityBands(constructionType: string | undefined): re
   return BANDED.has(constructionType) ? HEAT_CAPACITY_BANDS : NUMBER_ONLY.has(constructionType) ? [] : undefined;
 }
 
-// DESNZ-defined: what HEMIE takes for a blank insulation thickness, by age band A to M (mm).
-const ROOF_THICKNESS = {
-  cold: [100, 100, 100, 100, 100, 100, 100, 150, 170, 270, 270, 270, 300],
-  warm: [0, 0, 0, 0, 19, 74, 146, 164, 164, 285, 285, 317, 375],
-  // A heated pitched roof takes the flat roof's.
-  flat: [0, 0, 0, 0, 12, 50, 100, 125, 125, 175, 175, 238, 285],
-} as const;
-const FLOOR_THICKNESS = [0, 0, 0, 0, 0, 0, 0, 0, 25, 75, 100, 100, 140] as const;
-/** DESNZ-defined: a blank joist or rafter depth, by age band (mm). */
-const beamDepth = (band: number) => (band < 7 ? 100 : 150);
-/** The roof insulation locations HEMIE reads as a cold roof (at the joists); the others make it warm. */
-const COLD_LOCATIONS = new Set(['at_joists', 'at_joists_and_rafters', 'unknown']);
+/** HEMIE's roof model for a flat or unheated pitched roof insulated at `location` (`roof_model` in `hemie.rs`). */
+function roofModel(tables: HemieBandDefaults, flat: boolean, location: unknown) {
+  const kind = flat ? 'flat' : 'pitched';
+  return `${tables.cold_roof_locations[kind].includes(String(location)) ? 'cold' : 'warm'}_${kind}` as const;
+}
 const NO_INSULATION = new Set(['mini_flat_roof', 'mini_pitched_roof', 'thatched_roof']);
+const ROOF_KIND: Readonly<Record<string, 'flat' | 'pitched'>> = {
+  flat_roof: 'flat', mini_flat_roof: 'flat', unheated_pitched_roof: 'pitched', mini_pitched_roof: 'pitched',
+};
+
+/**
+ * The insulation locations a flat or unheated pitched roof (a bay's too) takes: the cold ones and
+ * the warm one (`ROOF_LOCATIONS` in `hemie.rs`). Undefined for another construction, or until the
+ * host registers the converter's rules.
+ */
+export function hemieRoofLocations(constructionType: string): readonly string[] | undefined {
+  const tables = hemieBandDefaults();
+  return tables ? roofLocations(tables, ROOF_KIND[constructionType]) : undefined;
+}
+const roofLocations = (tables: HemieBandDefaults, kind: 'flat' | 'pitched' | undefined) =>
+  kind ? [...tables.cold_roof_locations[kind], tables.warm_roof_location[kind]] : undefined;
+
+/**
+ * The values a construction field offers out of the schema's: a roof's insulation location only
+ * those that describe the roof (`hemieRoofLocations`); every value until the host registers the
+ * rules, as the converter refuses the others with the fix.
+ */
+export function hemieOfferedValues(constructionType: string, field: string, values: readonly unknown[]): readonly unknown[] {
+  const locations = field === 'insulation_location' ? hemieRoofLocations(constructionType) : undefined;
+  return locations ? values.filter((value) => locations.includes(String(value))) : values;
+}
+
+/**
+ * The location that replaces a roof location which does not describe the roof: the roof's warm
+ * location, as HEMIE makes every location but the cold ones warm (a loft's "above joists" is "at
+ * rafters"; a flat roof's "at rafters" or "at joists and rafters" is "above joists"). Undefined
+ * for a location the roof takes, a value no roof takes, or another construction.
+ */
+function roofLocationEquivalent(tables: HemieBandDefaults, constructionType: string, location: unknown): string | undefined {
+  const kind = ROOF_KIND[constructionType];
+  if (!kind || typeof location !== 'string') return undefined;
+  const takes = (k: 'flat' | 'pitched') => roofLocations(tables, k)!.includes(location);
+  return !takes(kind) && takes(kind === 'flat' ? 'pitched' : 'flat') ? tables.warm_roof_location[kind] : undefined;
+}
+
+/**
+ * Opening a model: a roof insulation location saved before the editor offered only those that
+ * describe the roof takes its equivalent (`roofLocationEquivalent`), in the construction settings
+ * and on each roof element, with one open-notice line each. Undefined until the host registers the
+ * converter's rules; `settings` is undefined when no setting changes.
+ */
+export function roofLocationsOnOpen(
+  hemieSettings: Readonly<Record<string, string>> | undefined,
+  elements: readonly Element[],
+  buildType: string | undefined,
+): { settings?: Record<string, string>; changed: Record<string, Element>; lines: string[] } | undefined {
+  const tables = hemieBandDefaults();
+  if (!tables) return undefined;
+  const lines: string[] = [];
+  const line = (what: string, before: unknown, after: string, type: string) => {
+    const was = hemieValueLabel('insulation_location', before, type);
+    lines.push(openNoticeLine({
+      what: `${what} insulation location`, before: was, after: hemieValueLabel('insulation_location', after, type),
+      // A flat roof's type does not change its result; a loft's sets its thermal mass (`roof_kind` in `hemie.rs`).
+      why: ROOF_KIND[type] === 'flat'
+        ? `${was} is not a location for a flat roof, and HEM:EPC gives both the same result`
+        : `${was} is not a location for a pitched roof. HEM:EPC models both as a warm roof, and the roof now also takes the thermal mass of a warm roof, so the result can change`,
+    }));
+  };
+  let settings: Record<string, string> | undefined;
+  for (const type of Object.keys(ROOF_KIND)) {
+    const key = hemieConstructionSetting(type);
+    const setting = parseHemieConstruction(hemieSettings?.[key]);
+    const after = roofLocationEquivalent(tables, type, setting?.insulation_location);
+    if (!after) continue;
+    settings = { ...(settings ?? hemieSettings), [key]: JSON.stringify({ ...setting, insulation_location: after }) };
+    line(`${hemieConstructionTypeLabel(type)} fabric default`, setting!.insulation_location, after, type);
+  }
+  const changed: Record<string, Element> = {};
+  for (const element of elements) {
+    const type = hemieConstructionType(element, elements, buildType);
+    const before = element.extra_json?.insulation_location;
+    const after = type && roofLocationEquivalent(tables, type, before);
+    if (!after) continue;
+    changed[element.id] = { ...element, extra_json: { ...element.extra_json, insulation_location: after } } as Element;
+    line(element.name, before, after, type);
+  }
+  return { settings, changed, lines };
+}
 
 /**
  * What HEMIE or the converter takes for a construction field left blank, as a placeholder, where
  * the schema states no default (`ConstructionFieldInput` shows the schema's); undefined otherwise.
- * The age band and insulation location give the numbers the band's tables hold; without them the
- * placeholder names the rule. The heat capacities are the converter's (`require` in `hemie.rs`).
+ * The value shows bare: the field's "default" tag names its source (the UI conventions
+ * §1). The age band and insulation location give the numbers of the converter's age-band tables
+ * (`hemieBandDefaults`); until they are known and the host has registered the tables, or where HEMIE
+ * works the value out from more than these, it reads "—". The heat capacities are the
+ * converter's (`require` in `hemie.rs`).
  */
 export function hemieDefaultPlaceholder(constructionType: string, field: string, at: { band?: unknown; location?: unknown } = {}): string | undefined {
   const band = 'ABCDEFGHIJKLM'.indexOf(typeof at.band === 'string' && at.band.length === 1 ? at.band : '-');
-  const byBand = (values: (band: number) => number) => (band < 0 ? 'By age band (default)' : `${values(band)} (default)`);
+  const tables = hemieBandDefaults();
+  const byBand = (values: (defaults: HemieBandDefaults) => readonly number[]) => (band < 0 || !tables ? '—' : `${values(tables)[band]}`);
   // A flat or unheated pitched roof with no insulation location has no insulation.
   const located = !['flat_roof', 'unheated_pitched_roof'].includes(constructionType) || (typeof at.location === 'string' && at.location !== '');
   switch (field) {
     case 'areal_heat_capacity':
-      if (constructionType.endsWith('_door')) return '50,000 (default)';
-      if (constructionType === 'heated_pitched_roof') return '50,000 (default)';
-      return constructionType === 'window' ? '20,000 (default)' : undefined;
+      return DEFAULT_HEAT_CAPACITY[constructionType]?.toString();
     case 'insulation_thickness':
-      if (NO_INSULATION.has(constructionType) || !located) return 'None (default)';
-      if (constructionType.endsWith('_floor')) return byBand((b) => FLOOR_THICKNESS[b]);
-      if (constructionType === 'unheated_pitched_roof') {
-        return byBand((b) => ROOF_THICKNESS[COLD_LOCATIONS.has(String(at.location)) ? 'cold' : 'warm'][b]);
-      }
-      return constructionType.endsWith('_roof') ? byBand((b) => ROOF_THICKNESS.flat[b]) : undefined;
+      if (NO_INSULATION.has(constructionType) || !located) return 'None';
+      if (constructionType.endsWith('_floor')) return byBand((t) => t.floor_insulation_mm);
+      if (!constructionType.endsWith('_roof')) return undefined;
+      return byBand((t) => t.roof_insulation_mm[t.roof_insulation_column[constructionType === 'heated_pitched_roof' ? 'heated_pitched'
+        : roofModel(t, constructionType !== 'unheated_pitched_roof', at.location)]]);
     case 'joist_depth':
     case 'rafter_depth':
-      return byBand(beamDepth);
+      return byBand((t) => t.beam_depth_mm);
     case 'ceiling_thermal_conductivity':
     case 'internal_finish_thermal_conductivity':
-      return 'Plasterboard (default)';
+      return 'Plasterboard';
     case 'percentage_area_of_timber_joists':
     case 'percentage_area_of_timber_rafters':
-      return '13 (default)';
+      return tables ? `${tables.timber_area_percent}` : '—';
     case 'air_gap_thermal_resistance':
-      return 'By roof characteristics (default)';
+      // HEMIE works it out from the roof's characteristics.
+      return '—';
     case 'insulation_type':
-      return 'As built (default)';
+      return 'As built';
     default:
       return undefined;
   }
+}
+
+/** A class as the Fabric tab may state it ("IE"), in the element field's words. */
+const MASS_CLASS_WORDS: Readonly<Record<string, string>> = {
+  I: 'I: Mass concentrated at internal side', E: 'E: Mass concentrated at external side', IE: 'IE: Mass divided over internal and external side',
+  D: 'D: Mass equally distributed', M: 'M: Mass concentrated inside',
+};
+/** The converter's heat capacity for a door, a window or a room in the roof's slopes that states none (`require` in `hemie.rs`). */
+const DEFAULT_HEAT_CAPACITY: Readonly<Record<string, number>> = {
+  external_door: 50_000, party_or_sheltered_door: 50_000, heated_pitched_roof: 50_000, window: 20_000,
+};
+
+/**
+ * The values an existing building's element takes for its own heat capacity and mass distribution
+ * when it states none, so their fields show them as placeholders with the "default" tag
+ * (the UI conventions §2). As the converter builds them (`construction` in
+ * `hemie.rs`): the Fabric tab row (`construction`) over the fixed defaults. A value worked out from
+ * more than the type is left out.
+ */
+export function hemieElementDefaults(constructionType: string | undefined, construction: Readonly<Record<string, unknown>> = {}): Record<string, unknown> {
+  if (!constructionType) return {};
+  const rowCapacity = typeof construction.areal_heat_capacity === 'number' ? construction.areal_heat_capacity : undefined;
+  const rowMass = typeof construction.mass_distribution_class === 'string'
+    ? MASS_CLASS_WORDS[construction.mass_distribution_class.trim().toUpperCase()] ?? construction.mass_distribution_class : undefined;
+  const capacity = rowCapacity ?? DEFAULT_HEAT_CAPACITY[constructionType];
+  // HEMIE's class for a construction that states none (`hemieBandDefaults`); a loft's and a room in the roof's follow the roof.
+  const mass = rowMass ?? hemieBandDefaults()?.default_mass_distribution_class[constructionType];
+  return {
+    ...(capacity !== undefined ? { areal_heat_capacity: capacity } : {}),
+    ...(mass ? { mass_distribution_class: mass } : {}),
+  };
 }
 
 /** The door element flag that marks the front door; one door only. */
@@ -287,15 +407,18 @@ const JOISTS = ['joist_depth', 'percentage_area_of_timber_joists'];
 const RAFTERS = ['rafter_depth', 'percentage_area_of_timber_rafters'];
 /**
  * The details a roof or floor shows for its insulation location, as HEMIE reads them (`roof.py`):
- * a cold roof (at the joists, or unknown) its joists, a warm pitched roof its rafters, a warm flat
- * roof neither; a roof with no location has no insulation, so no beams.
+ * a cold roof its joists, a warm pitched roof its rafters, a warm flat roof neither; a roof with no
+ * location has no insulation, so no beams. Until the host registers the converter's rules
+ * (`hemieBandDefaults`), a located roof shows both, and so hides none.
  */
 export function hemieDetailFields(constructionType: string, location: unknown): readonly string[] {
   const details = HEMIE_DETAIL_FIELDS[constructionType] ?? [];
   const flat = constructionType === 'flat_roof' || constructionType === 'mini_flat_roof';
   if (!flat && constructionType !== 'unheated_pitched_roof' && constructionType !== 'mini_pitched_roof') return details;
   const where = typeof location === 'string' && location !== '' ? location : undefined;
-  const beams = !where ? [] : COLD_LOCATIONS.has(where) ? JOISTS : flat ? [] : RAFTERS;
+  const tables = hemieBandDefaults();
+  if (where && !tables) return details;
+  const beams = !where || !tables ? [] : roofModel(tables, flat, where).startsWith('cold') ? JOISTS : flat ? [] : RAFTERS;
   return details.filter((key) => ![...JOISTS, ...RAFTERS].includes(key) || beams.includes(key));
 }
 
@@ -353,20 +476,6 @@ const UNITS: Readonly<Record<string, string>> = {
 };
 /** A flat roof's insulation location, as the converter takes it: at the joists is a cold roof, above them a warm roof. */
 const FLAT_ROOF_LOCATIONS: Readonly<Record<string, string>> = { at_joists: 'At joists (cold roof)', above_joists: 'Above joists (warm roof)' };
-/** The wording of a field whose key does not read plainly. */
-const FIELD_LABELS: Readonly<Record<string, string>> = {
-  areal_heat_capacity: 'Heat capacity per area',
-  power_limit_battery_import: 'Grid import limit for charging',
-  percentage_area_of_timber_joists: 'Timber joist area',
-  percentage_area_of_timber_rafters: 'Timber rafter area',
-  insulation_thermal_conductivity: 'Insulation conductivity',
-  ceiling_thermal_conductivity: 'Ceiling conductivity',
-  internal_finish_thermal_conductivity: 'Internal finish conductivity',
-  air_gap_thermal_resistance: 'Air gap resistance',
-  roof_characteristics: 'Cold roof characteristics',
-  solar_absorption_coefficient: 'Solar absorption coefficient',
-  solar_absorption_coeff: 'Solar absorption coefficient',
-};
 const words = (value: string) => value.charAt(0).toUpperCase() + value.slice(1).replace(/_/g, ' ');
 
 /** "External wall": a construction type as people read it. */
@@ -378,7 +487,7 @@ export const hemieConstructionTypeLabel = (type: string): string => CONSTRUCTION
 
 /** "Glazing gap (mm)": a construction field with its unit. */
 export function hemieFieldLabel(field: string): string {
-  const label = FIELD_LABELS[field] ?? words(field);
+  const label = fieldLabel(field);
   return UNITS[field] ? `${label} (${UNITS[field]})` : label;
 }
 
@@ -392,7 +501,7 @@ export function hemieValueLabel(field: string, value: unknown, constructionType?
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   // Edited wall layers: their count.
   if (Array.isArray(value)) return `${value.length} layers`;
-  return typeof value === 'number' ? `${value}${UNITS[field] ? ` ${UNITS[field]}` : ''}` : words(String(value));
+  return typeof value === 'number' ? `${value}${UNITS[field] ? ` ${UNITS[field]}` : ''}` : valueLabel(String(value), words(String(value)));
 }
 
 const GROUND_FLOOR_CONSTRUCTIONS: Readonly<Record<string, string>> = {
@@ -422,7 +531,7 @@ const level = (element: Element) => Math.round(element.coordinates?.[0]?.z ?? 0)
 const planePitch = (element: Element) => {
   const pitch = hemieElementValue(element, 'pitch');
   return element.type === 'BuildingElementOpaque' && (element.coordinates?.length ?? 0) >= 3 && !element.extra_json?.dormer_bundle
-    && typeof pitch === 'number' && pitch < 90 ? pitch : undefined;
+    && typeof pitch === 'number' && pitchFacing(pitch) === 'up' ? pitch : undefined;
 };
 const hasProfile = (element: Element) => Boolean((hemieElementValue(element, 'geometry_face') as { top_profile?: unknown } | undefined)?.top_profile);
 
@@ -437,7 +546,7 @@ function isBayRoof(element: Element): boolean {
  * over it, a gable among its walls, and its plain external walls under the common wall height for
  * at least half their length.
  */
-function roomInRoofLevel(elements: readonly Element[]): number | undefined {
+export function roomInRoofLevel(elements: readonly Element[]): number | undefined {
   const walls = elements.filter((element) => (element.coordinates?.length ?? 0) === 2 && hemieElementValue(element, 'is_external_door') !== true
     && !element.extra_json?.dormer_bundle
     && ['BuildingElementOpaque', 'BuildingElementPartyWall', 'BuildingElementAdjacentUnconditionedSpace_Simple'].includes(element.type));
@@ -547,12 +656,12 @@ function hemieBaseConstructionType(element: Element, elements: readonly Element[
       return line ? 'party_wall' : undefined;
     case 'BuildingElementAdjacentUnconditionedSpace_Simple':
       if (line) return 'sheltered_wall';
-      return typeof pitch === 'number' && pitch > 90 ? 'above_internal_unconditioned_area_floor' : undefined;
+      return typeof pitch === 'number' && pitchFacing(pitch) === 'down' ? 'above_internal_unconditioned_area_floor' : undefined;
     case 'BuildingElementGround':
       return GROUND_FLOOR_CONSTRUCTIONS[String(hemieElementValue(element, 'floor_type'))];
     case 'BuildingElementAdjacentConditionedSpace':
       if (line || hemieElementValue(element, '_vulcan_ui_party_element') !== true || typeof pitch !== 'number') return undefined;
-      return pitch > 90 ? 'party_floor' : 'party_ceiling';
+      return pitchFacing(pitch) === 'down' ? 'party_floor' : 'party_ceiling';
     case 'BuildingElementOpaque':
       if (hemieElementValue(element, 'is_external_door') === true) {
         const wall = hostWall(element, elements)?.type;
@@ -563,13 +672,159 @@ function hemieBaseConstructionType(element: Element, elements: readonly Element[
       if (typeof pitch !== 'number') return undefined;
       if (isBayRoof(element)) return pitch === 0 ? 'mini_flat_roof' : 'mini_pitched_roof';
       if (pitch === 0) return isRoomInRoofCeiling(element, elements) ? 'unheated_pitched_roof' : 'flat_roof';
-      if (pitch > 90) return 'above_external_area_floor';
-      if (pitch < 90 && hemieElementValue(element, 'is_unheated_pitched_roof') !== true) return 'heated_pitched_roof';
-      if (pitch < 90) return hemieElementValue(element, 'thatched') === true ? 'thatched_roof' : 'unheated_pitched_roof';
+      if (pitchFacing(pitch) === 'down') return 'above_external_area_floor';
+      if (pitchFacing(pitch) === 'up' && hemieElementValue(element, 'is_unheated_pitched_roof') !== true) return 'heated_pitched_roof';
+      if (pitchFacing(pitch) === 'up') return hemieElementValue(element, 'thatched') === true ? 'thatched_roof' : 'unheated_pitched_roof';
       return undefined;
     default:
       return undefined;
   }
+}
+
+/**
+ * An existing building's loft with no insulation location anywhere (its own or the construction
+ * setting) runs as uninsulated. New models start it at 'unknown' (`applyNewModelStart`), so a load
+ * gives a saved model's blank the same: the patched settings, or undefined when nothing changes.
+ * A loft or setting that states a location or a U-value keeps it.
+ */
+export function unknownLoftLocation(
+  hemieSettings: Readonly<Record<string, string>> | undefined,
+  elements: readonly Element[],
+  buildType: string | undefined,
+): Record<string, string> | undefined {
+  const key = hemieConstructionSetting('unheated_pitched_roof');
+  const setting = parseHemieConstruction(hemieSettings?.[key]);
+  const stated = (value: unknown) => value !== undefined && value !== null && value !== '';
+  // A stated U-value needs no location: the converter takes the U-value (`hemie.rs`), as it takes a build-up's.
+  if (stated(setting?.insulation_location) || stated(setting?.u_value)) return undefined;
+  const blankLoft = elements.some((element) => hemieConstructionType(element, elements, buildType) === 'unheated_pitched_roof'
+    && hemieElementValue(element, 'insulation_location') === undefined && hemieElementValue(element, 'u_value') === undefined
+    && hemieElementValue(element, 'vulcan_assembly_v1') === undefined);
+  return blankLoft ? { ...hemieSettings, [key]: JSON.stringify({ ...setting, insulation_location: 'unknown' }) } : undefined;
+}
+
+/** The roof constructions with an insulation location: blank means no insulation (`roof.py`). */
+export const ROOF_LOCATION_TYPES: readonly string[] = Object.keys(HEMIE_CONSTRUCTION_FIELDS)
+  .filter((type) => HEMIE_CONSTRUCTION_FIELDS[type]!.includes('insulation_location'));
+/** What an existing building's roof starts with: insulation in an unknown location, which takes the age band's thickness. */
+export const ROOF_START: Readonly<Record<string, unknown>> = { insulation_location: 'unknown' };
+
+/**
+ * The settings with every roof construction at `ROOF_START` that states no location or U-value: a
+ * new existing-building model, or one switched to existing building, starts its roofs there. A
+ * saved model keeps its blank, which the Fabric tab and the roof warn about.
+ */
+export function withRoofStart(hemieSettings: Readonly<Record<string, string>> | undefined): Record<string, string> {
+  const next = { ...hemieSettings };
+  for (const type of ROOF_LOCATION_TYPES) {
+    const key = hemieConstructionSetting(type);
+    const setting = parseHemieConstruction(next[key]);
+    if (next[key] !== undefined && !setting) continue;
+    if (setting?.insulation_location !== undefined || setting?.u_value !== undefined) continue;
+    next[key] = JSON.stringify({ ...setting, ...ROOF_START });
+  }
+  return next;
+}
+
+/** A setting that holds only the roof start: no drawn roof of its type needs it listed. */
+export const isRoofStartOnly = (cell: string | undefined): boolean =>
+  JSON.stringify(parseHemieConstruction(cell)) === JSON.stringify(ROOF_START);
+
+/**
+ * A roof whose insulation location is blank (its own, else its row's) has no insulation: the line
+ * that says so where the location is chosen; undefined for any other construction or location.
+ */
+export function noRoofLocationNote(constructionType: string, location: unknown): string | undefined {
+  if (constructionType !== 'flat_roof' && constructionType !== 'unheated_pitched_roof') return undefined;
+  return typeof location === 'string' && location !== '' ? undefined
+    : 'With no location, the roof has no insulation. If you do not know the location, choose Not known.';
+}
+
+/**
+ * What replaces a Fabric tab row on an element, as the converter takes it (`construction` in
+ * `hemie.rs`): a build-up or edited wall layers ("layers"), a U-value or resistance ("U-value"),
+ * a window's U- and g-value ("U and g"); else its own age band or descriptions, which replace only
+ * those values of the row; undefined when it takes the row as it is. An outside surface or heat
+ * capacity does not change the U-value, so it is not counted.
+ */
+export type HemieRowUse = 'layers' | 'U-value' | 'U and g' | 'age band' | 'descriptions';
+export function hemieRowUse(element: Element, constructionType: string): HemieRowUse | undefined {
+  const has = (key: string) => hemieElementValue(element, key) !== undefined;
+  // The converter takes a build-up as layers on a wall only, and edited rows on an external wall only.
+  if (has('vulcan_assembly_v1') && (constructionType === 'external_wall' || constructionType === 'sheltered_wall')) return 'layers';
+  // A ground floor's resistance gives its U-value (`hemie.rs`), as an element's U-value or resistance does.
+  if (has('u_value') || has('thermal_resistance_construction') || has('thermal_resistance_floor_construction')) {
+    return constructionType === 'window' && has('g_value') ? 'U and g' : 'U-value';
+  }
+  const rows = hemieElementValue(element, 'wall_layers');
+  if (constructionType === 'external_wall' && Array.isArray(rows) && rows.length > 0) return 'layers';
+  const descriptions = [...(HEMIE_CONSTRUCTION_FIELDS[constructionType] ?? []), ...(HEMIE_DETAIL_FIELDS[constructionType] ?? [])]
+    .filter((key) => key !== 'areal_heat_capacity');
+  if (descriptions.some(has)) return 'descriptions';
+  return has('age_band') ? 'age band' : undefined;
+}
+
+/** A part of a Fabric tab row's summary; `tone` marks a value the run needs, or one that removes the roof's insulation. */
+export type HemieRowPart = Readonly<{ text: string; tone?: 'error' | 'warning' }>;
+/** The roofs whose stated thickness the converter refuses with no location: a bay roof too. */
+const THICKNESS_NEEDS_LOCATION = new Set(['flat_roof', 'unheated_pitched_roof', 'mini_flat_roof', 'mini_pitched_roof']);
+/** Constructions whose values do not come from the age band. */
+const NOT_BANDED = new Set(['party_floor', 'party_ceiling']);
+const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+
+/**
+ * The values a Fabric tab row gives an element that takes it: each main field as stated, else its
+ * default (`hemieDefaultPlaceholder`, or the schema's through `schemaDefault`), then the stated
+ * details and outside surface, then the age band. A main field with neither a value nor a default
+ * reads "not stated", marked as an error when the run says the row needs it (`blocked`). The heat
+ * capacity is not a description: it stays under the row's More.
+ */
+export function hemieRowSummary(
+  constructionType: string,
+  fields: Readonly<Record<string, unknown>>,
+  at: { band?: string; schemaDefault?: (field: string) => unknown; blocked?: (field: string) => boolean } = {},
+): HemieRowPart[] {
+  const main = (HEMIE_CONSTRUCTION_FIELDS[constructionType] ?? [])
+    .filter((field) => field !== 'areal_heat_capacity' && !(field === 'glazing_gap' && fields.glazing_type === 'single'));
+  const parts: HemieRowPart[] = [];
+  const location = fields.insulation_location;
+  for (const field of main) {
+    const value = fields[field] ?? at.schemaDefault?.(field) ?? undefined;
+    const placeholder = fields[field] === undefined ? hemieDefaultPlaceholder(constructionType, field, { band: at.band, location }) : undefined;
+    if (field === 'insulation_location') {
+      const note = noRoofLocationNote(constructionType, location);
+      if (note) parts.push({ text: 'no location, so no insulation', tone: 'warning' });
+      else if (location === 'unknown') parts.push({ text: 'location not known' });
+      else if (location !== undefined) parts.push({ text: hemieValueLabel(field, location, constructionType) });
+    } else if (field === 'insulation_thickness') {
+      const thickness = fields[field] ?? placeholder;
+      if (fields[field] !== undefined && THICKNESS_NEEDS_LOCATION.has(constructionType) && (location === undefined || location === '')) {
+        parts.push({ text: 'thickness not used: no location', tone: 'warning' });
+        continue;
+      }
+      // A roof with no location already says it has no insulation; a band not yet known gives "—".
+      if (thickness === undefined || thickness === '—' || (thickness === 'None' && noRoofLocationNote(constructionType, location))) continue;
+      parts.push({ text: thickness === 'None' || thickness === '0' ? (constructionType === 'thatched_roof' ? 'no added insulation' : 'no insulation') : `${thickness} mm insulation` });
+    } else if (typeof value === 'boolean') {
+      parts.push({ text: `${value ? '' : 'no '}${lower(hemieFieldLabel(field))}` });
+    } else if (value !== undefined && value !== null) {
+      parts.push({ text: hemieValueLabel(field, value, constructionType) });
+    } else if (placeholder === undefined) {
+      parts.push({ text: `${lower(hemieFieldLabel(field).replace(/ \(.*\)$/, ''))} not stated`, ...(at.blocked?.(field) ? { tone: 'error' as const } : {}) });
+    }
+  }
+  // The stated details and outside surface: a number names its field. A beam the location does not read is left out, as HEMIE ignores it.
+  const unread = hemieHiddenDetails(constructionType, location, fields);
+  const extras = [...hemieConstructionKeys(constructionType).filter((key) => !HEMIE_CONSTRUCTION_FIELDS[constructionType]!.includes(key)), 'solar_absorption_coefficient'];
+  for (const field of extras.filter((key) => fields[key] !== undefined && !unread.includes(key))) {
+    const value = hemieValueLabel(field, fields[field], constructionType);
+    parts.push({ text: typeof fields[field] === 'number' ? `${lower(hemieFieldLabel(field).replace(/ \(.*\)$/, ''))} ${value}` : value });
+  }
+  if (!NOT_BANDED.has(constructionType)) {
+    const band = at.band ? `age band ${at.band}` : 'age band';
+    parts.push({ text: parts.length ? band : `From ${band}` });
+  }
+  return parts.map((part, index) => (index === 0 ? { ...part, text: part.text.charAt(0).toUpperCase() + part.text.slice(1) } : part));
 }
 
 /** A construction setting's fields, or undefined when the setting is absent or not a JSON object. */

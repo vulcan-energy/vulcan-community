@@ -41,14 +41,13 @@ describe('HEM:EPC schema resolvers', () => {
     __setSchemaObjectForTests(null);
   });
 
-  it('reads window shading types from the schema, with no reveal on an existing building', () => {
+  it('reads window shading types from the schema, reveals included', () => {
     const port = {
       availability: 'available',
       getElementSubschema: (_mode: string, type: string) => resolveElementSubschemaForProfile(epc, 'core', type),
       getRootSchema: () => epc,
     } as never;
     expect(allowedWindowShadingTypes(port, 'core')).toEqual(['overhang', 'sidefinright', 'sidefinleft', 'reveal', 'object']);
-    expect(allowedWindowShadingTypes(port, 'core', true)).not.toContain('reveal');
   });
 });
 
@@ -62,7 +61,7 @@ describe('HEM:EPC conditions in the live validation', () => {
       id: 'w1', name: 'Wall', zoneId: 'z', floorId: 'f', type: 'BuildingElementOpaque', width: 3, height: 2.4, area: 7.2,
       pitch: 45, base_height: 0, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 3, y: 0, z: 0 }], isPlaceholder: false,
     };
-    const UR = 'State the U-value or the thermal resistance (one, not both).';
+    const UR = 'Enter the U-value or the thermal resistance.';
     const run = (element: object, complianceSettings = {}) => validateElementCore(element as never, {
       schemaPort: { ...canonicalGeometrySchemaPort, targetSchemaMode: () => 'core' }, elementsById: { w1: element as never }, complianceValidationEnabled: false, complianceSettings,
     } as never).issues.map((issue) => issue.message).join('|');
@@ -70,10 +69,11 @@ describe('HEM:EPC conditions in the live validation', () => {
     expect(none).toContain(UR);
     expect(none).toContain('Enter the orientation (°)');
     expect(none).toContain('Choose yes or no for unheated pitched roof');
-    expect(run({ ...wall, u_value: 0.3, thermal_resistance_construction: 3 })).toContain(UR);
+    expect(run({ ...wall, u_value: 0.3, thermal_resistance_construction: 3 })).toContain(`${UR.slice(0, -1)}, not both.`);
     expect(run({ ...wall, u_value: 0.3 })).not.toContain(UR);
-    // Layers write both; the converter keeps their R, so the element states one.
-    const layers = { schemaVersion: 1, assemblyId: 'a', appliedAt: 't', thermalResistanceConstruction_m2K_W: 3 };
-    expect(run({ ...wall, extra_json: { u_value: 0.3, thermal_resistance_construction: 3, vulcan_assembly_v1: layers } })).not.toContain(UR);
+    // Layers give both (the converter derives them): nothing to state, and no stored copy is asked for.
+    const layers = { schemaVersion: 1, assemblyId: 'a', appliedAt: 't', assemblySnapshot: { layers: [] } };
+    expect(run({ ...wall, extra_json: { vulcan_assembly_v1: layers } })).not.toContain(UR);
+    expect(run({ ...wall, extra_json: { vulcan_assembly_v1: layers } })).not.toMatch(/Enter the (U-value|construction thermal resistance)/i);
   });
 });

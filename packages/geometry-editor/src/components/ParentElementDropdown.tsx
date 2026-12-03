@@ -19,6 +19,8 @@ interface ParentElementDropdownProps {
   selfId?: string;
   /** Offer only the parents this accepts; their names then stand alone, as the type is known. */
   only?: (parent: Element) => boolean;
+  /** Offer only the parents this accepts, each still named with its type. */
+  filter?: (parent: Element) => boolean;
 }
 
 export const ParentElementDropdown: React.FC<ParentElementDropdownProps> = ({
@@ -29,13 +31,15 @@ export const ParentElementDropdown: React.FC<ParentElementDropdownProps> = ({
   placeholder,
   selfId,
   only,
+  filter,
 }) => {
   const getAvailableParentElements = useGeometryStore((s) => s.getAvailableParentElements);
-  const availableParents = getAvailableParentElements(elementType, zoneId, selfId).filter((parent) => !only || only(parent));
+  const availableParents = getAvailableParentElements(elementType, zoneId, selfId).filter((parent) => (!only || only(parent)) && (!filter || filter(parent)));
 
   return (
     <div className="element-input" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-      <div style={{ flex: 1 }}>
+      {/* A long host name shrinks the dropdown, never pushes Unlink out of the panel. */}
+      <div style={{ flex: 1, minWidth: 0 }}>
         <StandardDropdown
           value={value}
           onChange={onChange}
@@ -54,6 +58,7 @@ export const ParentElementDropdown: React.FC<ParentElementDropdownProps> = ({
         <button
           type="button"
           className="btn editor-action-btn editor-action-btn--secondary element-editor-input-action"
+          style={{ flexShrink: 0 }}
           onClick={() => onChange('')}
           title="Unlink parent element"
         >

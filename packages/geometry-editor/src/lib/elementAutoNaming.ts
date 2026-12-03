@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { Element, System } from '../geometry/types';
+import { isVerticalPitch, pitchFacing } from '../geometry/constants';
 
 export const SYSTEM_SUBCATEGORY_AUTO_NAME_LABELS: Record<System['subcategory'], string> = {
   HeatSourceWarmAir: 'Warm air heater',
@@ -110,11 +111,11 @@ export const normalizePitch360 = (pitch: number): number => {
 export const classifyPitch = (pitchRaw: unknown): ElementPitchClass => {
   if (typeof pitchRaw !== 'number' || !Number.isFinite(pitchRaw)) return 'unknown';
   const pitch = normalizePitch360(pitchRaw);
-  if (Math.abs(pitch - 90) <= PITCH_LABEL_EPSILON_DEG) return 'vertical';
+  if (isVerticalPitch(pitch)) return 'vertical';
   if (Math.abs(pitch - 0) <= PITCH_LABEL_EPSILON_DEG) return 'horizontal-up';
   if (Math.abs(pitch - 180) <= PITCH_LABEL_EPSILON_DEG) return 'horizontal-down';
-  if (pitch > 0 && pitch < 90) return 'up-facing-slope';
-  if (pitch > 90 && pitch < 180) return 'down-facing-slope';
+  if (pitch > 0 && pitchFacing(pitch) === 'up') return 'up-facing-slope';
+  if (pitchFacing(pitch) === 'down' && pitch < 180) return 'down-facing-slope';
   return 'unknown';
 };
 

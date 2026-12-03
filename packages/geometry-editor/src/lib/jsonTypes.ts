@@ -18,8 +18,41 @@ export function readRecord(value: unknown): JsonRecord {
   return isRecord(value) ? value : {};
 }
 
+/** A finite number, or a non-blank string that reads as one (typically an extra_json value); otherwise null. */
+export function readFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const t = value.trim();
+    if (t === '') return null;
+    const n = Number(t);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
 export function errorMessageFromUnknown(error: unknown): string {
+  // eslint-disable-next-line no-restricted-syntax -- the one reader of an error's text for logs and classifiers
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * An error whose message is written for the person who reads it (what is wrong, and what to do). Mark a throw with
+ * it only when the whole message is Vulcan's own sentence: never wrap an error's own text (a browser, worker, server
+ * or parse message), which goes in `cause`.
+ */
+export function plainMessageError(message: string, fields: { name?: string; cause?: unknown } = {}): Error {
+  return Object.assign(new Error(message), { plain: true as const }, fields);
+}
+
+export const isPlainMessageError = (error: unknown): error is Error =>
+  error instanceof Error && (error as { plain?: unknown }).plain === true;
+
+/**
+ * The one rule for what a user reads of a failure: a `plainMessageError`'s own message, else `otherwise` (a fixed
+ * sentence). Any other error's text (a JS, browser, worker or server message) is not written for a user.
+ */
+export function shownErrorText(error: unknown, otherwise: string): string {
+  return isPlainMessageError(error) ? error.message : otherwise;
 }
 
 export function cloneJsonValue(value: unknown): unknown {

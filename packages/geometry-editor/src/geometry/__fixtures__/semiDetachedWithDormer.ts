@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { buildDormerBundleDraft } from '../../lib/dormerGeometry';
+import { buildDormerBundleDraft, type DormerType } from '../../lib/dormerGeometry';
 import { parseCsvToGeometry } from '../io/parseCsvToGeometry';
 import type { BuildingElementOpaque, Element, Floor } from '../types';
 
@@ -44,7 +44,7 @@ export function parseSemiDetachedSample() {
  * the dormer builder reads the flag — this is about the scenario being coherent, not about
  * making the geometry work.
  */
-export function buildSemiDetachedWithDormer(): SemiDetachedWithDormer {
+export function buildSemiDetachedWithDormer(dormerType: DormerType = 'gable-front'): SemiDetachedWithDormer {
   const parsed = parseSemiDetachedSample();
   const elements = (parsed.elements as Element[]).map((element) =>
     element.name === HOST_ROOF_NAME
@@ -68,7 +68,7 @@ export function buildSemiDetachedWithDormer(): SemiDetachedWithDormer {
 
   const draft = buildDormerBundleDraft({
     host,
-    dormerType: 'gable-front',
+    dormerType,
     windowCenterPlanPoint,
     existingNames: elements.map((element) => element.name),
     floors,

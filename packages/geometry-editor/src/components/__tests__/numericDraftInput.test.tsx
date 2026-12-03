@@ -35,3 +35,12 @@ describe.each([
     vi.useRealTimers();
   });
 });
+
+// A fraction in a whole-number field is stored as typed, so the element's check names it.
+it('useIntegerInput keeps a typed fraction', () => {
+  const onCommit = vi.fn();
+  const { result } = renderHook(() => useIntegerInput('', onCommit, { commitOnChange: true }));
+  act(() => result.current.handleInputChange(typed('2.5')));
+  expect(onCommit.mock.calls.at(-1)?.[0]).toBe(2.5);
+  expect(result.current.inputValue).toBe('2.5');
+});

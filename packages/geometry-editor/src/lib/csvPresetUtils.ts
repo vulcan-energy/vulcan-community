@@ -7,6 +7,8 @@ import {
   ELEMENT_NAME_AUTO_SYNC_DESCRIPTOR,
   EXTRA_JSON_OVERRIDE_MARKER_KEYS,
 } from './overrideProvenance';
+import { WALL_PRESET_HEAT_CAPACITY_CHECKED_KEY } from '../geometry/io/csvSemanticMigration';
+import { PRESET_ID_KEY } from './fabricPreset';
 
 export { SLOPE_PITCH_AXIS_EXTRA_JSON_KEY } from './slopePitchAxis';
 
@@ -31,7 +33,8 @@ export const NAME_AUTO_SYNC_EXTRA_JSON_KEY = ELEMENT_NAME_AUTO_SYNC_DESCRIPTOR.k
 export const FIELD_EVIDENCE_EXTRA_JSON_KEY = '_evidence';
 
 /**
- * Keys removed from extra_json before WASM → HEM JSON merge.
+ * Editor-only extra_json keys. The converter keeps them out of the HEM input
+ * (`is_ui_only_extra_json_key` in vulcan-model-transform/src/builder.rs).
  * - UI-only: presets, psi picker state, canvas PV footprint flags (`_pv_*`).
  * - Audit-only: large assembly and solver-provenance payloads — HEM does not read them; the saved
  *   geometry CSV (written before strip) retains the full extra_json for evidence / review.
@@ -48,6 +51,8 @@ export const FIELD_EVIDENCE_EXTRA_JSON_KEY = '_evidence';
  */
 export const EXTRA_JSON_UI_KEYS = [
   '_element_preset',
+  /** Save marks a wall drawn from the Standard External Wall preset once open has checked its heat capacity. */
+  WALL_PRESET_HEAT_CAPACITY_CHECKED_KEY,
   '_system_source',
   '_ground_line_height_m',
   'psi_source',
@@ -85,13 +90,22 @@ export const EXTRA_JSON_UI_KEYS = [
    * — on the next reload. `_`-prefixed, so `is_ui_only_extra_json_key` in
    * `vulcan-model-transform/src/builder.rs` already strips it from the merged HEM JSON via the
    * prefix rule alone (no Rust-side registration needed — that crate's `NAMED_UI_ONLY_EXTRA_JSON_KEYS`
-   * is deliberately non-underscore-only, see its doc comment). It is listed here only so
-   * `stripUiKeysFromCsv` — which, unlike `AdvancedFieldsEditor`, has no blanket `_`-prefix rule —
-   * also strips it, matching every other fixed-name `_`-prefixed key above.
+   * is deliberately non-underscore-only, see its doc comment). It is listed here to match every
+   * other fixed-name `_`-prefixed key above.
    */
   ...EXTRA_JSON_OVERRIDE_MARKER_KEYS,
   SLOPE_PITCH_AXIS_EXTRA_JSON_KEY,
 ];
+
+// `product_id`: a radiator's type on FHS, whose schema does not hold it; the picker writes it.
+const KEPT_THROUGH_ADVANCED_FIELDS = new Set<string>([...EXTRA_JSON_UI_KEYS, PRESET_ID_KEY, 'product_id']);
+
+/**
+ * True for an `extra_json` key an Advanced Fields edit keeps although the schema's fields do not
+ * hold it: the editor's own keys (`_` keys and `EXTRA_JSON_UI_KEYS`) and the preset the element
+ * follows (`preset_id`, which the converter reads, so it is not stripped from the CSV).
+ */
+export const keptThroughAdvancedFields = (key: string): boolean => key.startsWith('_') || KEPT_THROUGH_ADVANCED_FIELDS.has(key);
 
 /** Minimal CSV line parser that handles quoted fields. */
 /**
@@ -140,77 +154,3 @@ export function upsertScenariosBaseModelEnabledLine(csv: string, enabled: boolea
 }
 
 export { parseCSVLine };
-
-/**
- * Strip UI-only keys from all extra_json cells in a geometry CSV string.
- * Works by detecting header rows that contain an "extra_json" column, then
- * parsing and cleaning the JSON in that column for every subsequent data row
- * until the next section header (or end of file).
- */
-export function stripUiKeysFromCsv(csv: string): string {
-  const lines = csv.split('\n');
-  let extraJsonColIdx = -1;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    // Skip empty lines
-    if (!line.trim()) continue;
-
-    // Detect header rows: they contain "extra_json" as a column name
-    const cols = parseCSVLine(line);
-    if (cols.includes('extra_json')) {
-      extraJsonColIdx = cols.indexOf('extra_json');
-      continue;
-    }
-
-    // Section headers (e.g. "Exposed Elements,,,,") reset the column index
-    // These are lines where the first cell has content and most others are empty
-    if (extraJsonColIdx >= 0 && cols.length > 2) {
-      const nonEmpty = cols.filter(c => c.trim() !== '');
-      if (nonEmpty.length <= 1 && cols[0].trim() !== '') {
-        extraJsonColIdx = -1;
-        continue;
-      }
-    }
-
-    // If we have a known extra_json column, clean it
-    if (extraJsonColIdx >= 0 && extraJsonColIdx < cols.length) {
-      const cell = cols[extraJsonColIdx].trim();
-      if (cell) {
-        try {
-          const parsed = JSON.parse(cell);
-          if (parsed && typeof parsed === 'object') {
-            let changed = false;
-            for (const key of EXTRA_JSON_UI_KEYS) {
-              if (key in parsed) {
-                delete parsed[key];
-                changed = true;
-              }
-            }
-            for (const key of Object.keys(parsed)) {
-              if (key.startsWith('_pv_')) {
-                delete (parsed as Record<string, unknown>)[key];
-                changed = true;
-              }
-            }
-            if (changed) {
-              const cleaned = Object.keys(parsed).length > 0 ? JSON.stringify(parsed) : '';
-              cols[extraJsonColIdx] = cleaned;
-              lines[i] = cols.map(c => {
-                // Re-escape cells that contain commas, quotes, or newlines
-                if (c.includes(',') || c.includes('"') || c.includes('\n')) {
-                  return `"${c.replace(/"/g, '""')}"`;
-                }
-                return c;
-              }).join(',');
-            }
-          }
-        } catch {
-          // Not valid JSON — leave as-is
-        }
-      }
-    }
-  }
-
-  return lines.join('\n');
-}

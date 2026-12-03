@@ -55,6 +55,7 @@ import {
 } from '../../lib/serviceLineDrawModes';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
+import { Readout } from '../FieldSource';
 import { decimalInputProps, useDecimalInput, type NumericDraftInputBinding } from './formPrimitives';
 import type { ElementFormRenderCtx, ElementFormSelection } from './types';
 
@@ -304,19 +305,9 @@ export function renderServiceLineCoreFields(
       )}
       {opts.showActualLengthWhenSlope && mode === 'slope' && (
         <>
-          {renderFieldLabel('Actual Length (m):', elementType)}
+          {renderFieldLabel('Actual length (m):', elementType)}
           <div className="element-input">
-            <StandardInput
-              type="text"
-              inputMode="numeric"
-              value={actualLength}
-              unit={fieldUnit('length')}
-              readOnly
-              step="0.01"
-              variant="ghost"
-              size="md"
-              className="flex-1"
-            />
+            <Readout value={actualLength} unit={fieldUnit('length')} label="Actual length" />
           </div>
         </>
       )}

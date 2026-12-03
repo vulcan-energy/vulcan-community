@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { withEffectiveStoreyHeights } from '../zoneDerivation';
+import type { StackFloor } from '../elementCanvasFloor';
 import { describe, expect, it, vi } from 'vitest';
-import type { Element, Floor } from '../../geometry/types';
+import type { Element } from '../../geometry/types';
 import { createGeometryStore } from '../../stores/geometryStore';
 import { getServiceLineLengthFromCoordinates as lengthOf } from '../serviceLineDrawModes';
 import { getHoverHintText } from '../drawModeTooltipPill';
@@ -19,7 +21,6 @@ import {
   planConnectedDrag,
   resolveOpeningSegmentParentFromCache,
   doorHostTypes,
-  lineDrawPresetProps,
   resolveDrawSnapPoint,
   getExactSnappedVertices,
   getWallSupportedSnappedVertices,
@@ -650,7 +651,7 @@ describe('getExactSnappedVertices', () => {
     const effectiveFloors = [
       { id: 'f0', name: '0', zIndex: 0, height: 2.5, isRoofSpace: false },
       { id: 'f1', name: '1', zIndex: 1, height: 2.5, isRoofSpace: false },
-    ] as Floor[];
+    ] as StackFloor[];
     const unit = { id: 'unit', name: 'MV', type: 'MechanicalVentilation', floorId: 'f1', coordinates: [{ x: 0, y: 0, z: 1 }] } as unknown as Element;
     const duct = (id: string, z: number) => ({ id, name: id, type: 'MechanicalVentilationDuctwork', parent_element: 'MV',
       coordinates: [{ x: 0, y: 0, z }, { x: 2, y: 0, z }] }) as unknown as Element;
@@ -666,7 +667,7 @@ describe('getExactSnappedVertices', () => {
   });
 
   it('welds, snap-dots and Alt-carries a primary pipe end on paired upper-storey plant in metres, never a combi', () => {
-    const effectiveFloors = [0, 1].map((zIndex) => ({ id: `f${zIndex}`, name: String(zIndex), zIndex, height: 2.5, isRoofSpace: false })) as Floor[];
+    const effectiveFloors = [0, 1].map((zIndex) => ({ id: `f${zIndex}`, name: String(zIndex), zIndex, height: 2.5, isRoofSpace: false })) as StackFloor[];
     const tank = (id: string, type: string, x: number) => ({ id, name: id, type: 'System', subcategory: 'HotWaterSource', floorId: 'f1',
       coordinates: [{ x, y: 0, z: 1 }], extra_json: { HotWaterSource: { hw: { type, HeatSource: { hp: { type: 'HeatSourceWet', name: 'hp' } } } } } }) as unknown as Element;
     const heatPump = { id: 'hp', name: 'hp', type: 'System', subcategory: 'HeatSourceWet', floorId: 'f0', coordinates: [{ x: 9, y: 9, z: 0 }],
@@ -994,7 +995,7 @@ describe('connected drag (Alt)', () => {
       ] as never);
       vi.runAllTimers();
       const state = store.getState();
-      const neighbours = findConnectedDragNeighbours(state.elementsById[unitId!]!, state.elementsById, 2, state.floors);
+      const neighbours = findConnectedDragNeighbours(state.elementsById[unitId!]!, state.elementsById, 2, withEffectiveStoreyHeights(state.floors, Object.values(state.elementsById)));
       expect(neighbours).toEqual([{ elementId: ductId, vertexIndex: 0 }]);
       state.commitConnectedPointDrag(unitId!, [{ x: 0, y: 1, z: 1 }], neighbours);
       vi.runAllTimers();
@@ -1214,11 +1215,21 @@ describe('getNearbySnapWallSegments', () => {
     });
     const cache = buildGeometrySnapCacheFromTargets([], segments);
     const cell = (v: number) => Math.floor(v / 0.5);
+    const segmentCells = segments.map((segment) => ({
+      segment,
+      x: [cell(Math.min(segment.A.x, segment.B.x)), cell(Math.max(segment.A.x, segment.B.x))] as const,
+      y: [cell(Math.min(segment.A.y, segment.B.y)), cell(Math.max(segment.A.y, segment.B.y))] as const,
+    }));
     const distSq = (p: { x: number; y: number }, { A, B }: SnapWallSegmentTarget) => {
       const vx = B.x - A.x; const vy = B.y - A.y; const v2 = vx * vx + vy * vy;
       const t = v2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - A.x) * vx + (p.y - A.y) * vy) / v2));
       return (p.x - A.x - t * vx) ** 2 + (p.y - A.y - t * vy) ** 2;
     };
+    // Mismatches are collected and checked once: 12,000 separate expect calls, and an oracle
+    // that walked every segment in every query cell, were most of the test's time, which a
+    // loaded machine stretched past the 20 s timeout.
+    const orders = (list: readonly SnapWallSegmentTarget[]) => list.map((s) => s.order);
+    const failures: string[] = [];
     for (let i = 0; i < 4000; i += 1) {
       const tolerance = [0.05, 0.3, 1.2, 0.25, 0.5][i % 5]!;
       // Half the queries land within tolerance of a random segment, the rest anywhere.
@@ -1228,26 +1239,34 @@ describe('getNearbySnapWallSegments', () => {
         x: seg.A.x + t * (seg.B.x - seg.A.x) + (rand() * 2 - 1) * tolerance * 0.7,
         y: seg.A.y + t * (seg.B.y - seg.A.y) + (rand() * 2 - 1) * tolerance * 0.7,
       };
-      // The previous index: every segment in every cell of its bounding box.
-      const qx = [cell(point.x - tolerance), cell(point.x + tolerance)];
-      const qy = [cell(point.y - tolerance), cell(point.y + tolerance)];
-      const expected: SnapWallSegmentTarget[] = [];
-      for (let ix = qx[0]!; ix <= qx[1]!; ix += 1) for (let iy = qy[0]!; iy <= qy[1]!; iy += 1) {
-        for (const s of segments) {
-          if (expected.includes(s)) continue;
-          if (ix >= cell(Math.min(s.A.x, s.B.x)) && ix <= cell(Math.max(s.A.x, s.B.x))
-            && iy >= cell(Math.min(s.A.y, s.B.y)) && iy <= cell(Math.max(s.A.y, s.B.y))) expected.push(s);
-        }
-      }
+      // The previous index: every segment in every cell of its bounding box, read cell by cell
+      // (x outer, y inner) and each segment once. A segment is first met in the lowest cell of
+      // the overlap of its box and the query's, so that cell, then the segment's order, gives
+      // the old result order, with each segment visited once per query.
+      const qx = [cell(point.x - tolerance), cell(point.x + tolerance)] as const;
+      const qy = [cell(point.y - tolerance), cell(point.y + tolerance)] as const;
+      const expected = segmentCells
+        .filter(({ x, y }) => x[0] <= qx[1] && x[1] >= qx[0] && y[0] <= qy[1] && y[1] >= qy[0])
+        .map(({ segment, x, y }) => ({ segment, firstX: Math.max(x[0], qx[0]), firstY: Math.max(y[0], qy[0]) }))
+        .sort((a, b) => a.firstX - b.firstX || a.firstY - b.firstY || a.segment.order - b.segment.order)
+        .map(({ segment }) => segment);
       const near = (list: readonly SnapWallSegmentTarget[]) => list.filter((s) => distSq(point, s) <= tolerance * tolerance + 1e-12);
       const actual = getNearbySnapWallSegments(cache, point, tolerance);
       // A point on the segment always queries a cell that holds it.
       const onSegment = { x: seg.A.x + t * (seg.B.x - seg.A.x), y: seg.A.y + t * (seg.B.y - seg.A.y) };
-      expect(getNearbySnapWallSegments(cache, onSegment, 0)).toContain(seg);
-      expect(near(actual)).toEqual(near(expected));
+      if (!getNearbySnapWallSegments(cache, onSegment, 0).includes(seg)) failures.push(`query ${i}: on-segment point misses e${seg.order}`);
+      // The same segments within tolerance, by order.
+      const nearActual = orders(near(actual)).join();
+      const nearExpected = orders(near(expected)).join();
+      if (nearActual !== nearExpected) failures.push(`query ${i}: near ${nearActual} != ${nearExpected}`);
       // Every candidate the old index also gave keeps its old relative order.
-      expect(actual.filter((s) => expected.includes(s))).toEqual(expected.filter((s) => actual.includes(s)));
+      const inExpected = new Set(expected);
+      const inActual = new Set(actual);
+      const sharedActual = orders(actual.filter((s) => inExpected.has(s))).join();
+      const sharedExpected = orders(expected.filter((s) => inActual.has(s))).join();
+      if (sharedActual !== sharedExpected) failures.push(`query ${i}: order ${sharedActual} != ${sharedExpected}`);
     }
+    expect(failures).toEqual([]);
   });
 
   it('indexes a long diagonal wall by the cells it crosses', () => {
@@ -1287,21 +1306,5 @@ describe('vertex coincidence over many elements', () => {
           elements.filter((other) => other.id !== element.id && other.coordinates!.some((q) => pointsConnected(element, coord, other, q))));
       }
     }
-  });
-});
-
-describe('lineDrawPresetProps', () => {
-  const wallPreset = {
-    height: 2.4,
-    u_value: 0.18,
-    extra_json: { areal_heat_capacity: 'Medium', _element_preset: 'cavity_wall' },
-  };
-
-  it('gives a door none of the wall preset picked for External surface', () => {
-    expect(lineDrawPresetProps('door', wallPreset)).toEqual({});
-  });
-
-  it('keeps the preset for a drawn wall', () => {
-    expect(lineDrawPresetProps('line', wallPreset)).toBe(wallPreset);
   });
 });

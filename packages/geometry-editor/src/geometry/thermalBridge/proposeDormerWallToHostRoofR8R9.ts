@@ -10,13 +10,14 @@
  * {@link proposeRoomInRoofRoofToWallR8R9ThermalBridges} only pairs roof **polygon boundary** edges
  * with walls; these lines usually lie **inside** the roof plan, so they are added here.
  */
+import type { StackFloor } from '../../lib/elementCanvasFloor';
 import type { Floor } from '../../geometry/types';
 import type { BuildingElementOpaque, Element } from '../types';
 import { computeThermalBridgeLinearRunLengthM } from '../../lib/thermalBridgeLinearGeometry';
 import { roofTopElevationAtPlanM } from '../../lib/roofTopElevationAtPlanM';
 import { getUnheatedPitchedRoofCeilingElevationM } from '../../lib/unheatedPitchedRoofCeiling';
 import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
-import { roundToTwoDecimals } from '../constants';
+import { roundToTwoDecimals, isVerticalPitch } from '../constants';
 import { opaqueEnvelopeVerticalExtentM, zonesCompatible } from './proposeAdjacentWallJunction';
 import { type FacadeOpeningEdgeRole, type FacadeOpeningTbProposal } from './proposeFacadeOpenings';
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
@@ -46,7 +47,7 @@ function isDormerVerticalWallForHostMeet(w: BuildingElementOpaque): boolean {
     return false;
   }
   const pitch = w.pitch;
-  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || pitch !== 90) return false;
+  if (typeof pitch !== 'number' || !Number.isFinite(pitch) || !isVerticalPitch(pitch)) return false;
   const c = w.coordinates;
   if (!c || c.length !== 2) return false;
   if (Math.hypot(c[1]!.x - c[0]!.x, c[1]!.y - c[0]!.y) < MIN_WALL_PLAN_LEN_M) return false;
@@ -62,17 +63,17 @@ function junctionR8OrR9ForRoof(roof: BuildingElementOpaque): 'R8' | 'R9' {
 function coldPitchedRoofBoundaryZM(
   roof: BuildingElementOpaque,
   elements: Element[],
-  floors: Floor[] | undefined,
+  floors: StackFloor[] | undefined,
 ): number {
   return getUnheatedPitchedRoofCeilingElevationM(roof, elements, floors).value;
 }
 
 export function proposeDormerWallToHostRoofR8R9ThermalBridges(
   elements: Element[],
-  floors?: Floor[],
+  rawFloors?: Floor[],
   globalOrientationOffset?: number,
 ): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const roofs = pitchedRoofsForWalls(elements, globalOrientationOffset);
   const roofByName = new Map<string, BuildingElementOpaque>();
   for (const o of roofs) {

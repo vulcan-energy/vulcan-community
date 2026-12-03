@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-export type CommunitySecurityHeaders = Readonly<Record<string, string>>;
+type CommunitySecurityHeaders = Readonly<Record<string, string>>;
 
 const CONTENT_SECURITY_POLICY = 'Content-Security-Policy';
 

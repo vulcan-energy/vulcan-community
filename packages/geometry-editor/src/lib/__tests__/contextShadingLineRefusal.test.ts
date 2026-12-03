@@ -35,8 +35,19 @@ const plan = (edit: ContextShadingLineEdit) => {
 it('says in plain words why a line edit is refused', () => {
   expect(plan({ field: 'distance', value: 0 })).toEqual({ refusal: 'Distance must be above 0 m.' });
   expect(plan({ field: 'distance', value: -3 })).toEqual({ refusal: 'Distance must be above 0 m.' });
-  // The line is seen from 339 to 21 degrees.
+  // The line is seen from 339.44 to 20.56 degrees; the table shows 339 and 21.
   expect(plan({ field: 'start_angle', value: 21 })).toEqual({ refusal: 'From and To must differ.' });
-  expect(plan({ field: 'start_angle', value: 120 })).toEqual({ refusal: "The line doesn't reach that direction from the centre." });
+  // At the end's own direction: the reason is the object's own, not the dwelling.
+  expect(plan({ field: 'start_angle', value: 20.56 })).toEqual({ refusal: "This object is narrower than 1° seen from the shading centre, so HEM can't take it." });
+  // The line is seen from 339.44 to 20.56 degrees. From 120 or 200 clockwise to its end, or from
+  // its start to 160, is 180 degrees or more: a straight line cannot cover that.
+  const wide = { refusal: 'A line covers less than 180° seen from the shading centre, clockwise from From to To. Check From and To, draw a second line, or draw the object as a polygon.' };
+  expect(plan({ field: 'start_angle', value: 120 })).toEqual(wide);
+  expect(plan({ field: 'start_angle', value: 200 })).toEqual(wide);
+  expect(plan({ field: 'end_angle', value: 160 })).toEqual(wide);
+  // From 210 to its end is 170.56 degrees: the line would run across the house.
+  expect(plan({ field: 'start_angle', value: 210 })).toEqual({ refusal: 'That would move the line through the dwelling.' });
+  // From 290 to its end is 90.56 degrees, clear of the house: the line turns.
+  expect(plan({ field: 'start_angle', value: 290 })).toHaveProperty('coordinates');
   expect(plan({ field: 'distance', value: 6 })).toHaveProperty('coordinates');
 });

@@ -4,11 +4,15 @@
 import type { Element, Floor, Zone } from '../geometry/types';
 import polygonClipping, { type MultiPolygon, type Pair, type Ring } from 'polygon-clipping';
 import { calculatePolygonArea, isAdjacentConditionedInternalFloorDoubled } from './polygonSync';
-import { roundToTwoDecimals } from '../geometry/constants';
-import { canvasFloorToFhsStorey, fhsStoreyToCanvasFloor } from './storeySemantics';
+import { roundToTwoDecimals, isVerticalPitch, pitchFacing } from '../geometry/constants';
+import { canvasFloorToFhsStorey, fhsFloorCodeForCanvasFloor, fhsStoreyToCanvasFloor } from './storeySemantics';
 import { shiftPhysicalPartHeight, type WindowOpeningPart } from './windowOpenings';
 import { getHemieBundle } from './hemieBundles';
-import { calculateDerivedBaseHeight, getElementCanvasFloorZValue, physicalZUsesFloorId } from './elementCanvasFloor';
+import { partEntered } from './groundFloorArea';
+import { convexHull } from './buildingFootprintDimensions';
+import { lineFaceOutline } from './profileLineFace';
+import { roofPartSpaces, roofRoomOverFloor } from './roofPartSpace';
+import { calculateDerivedBaseHeight, getElementCanvasFloorZValue, physicalZUsesFloorId, type StackFloor } from './elementCanvasFloor';
 
 // Lives beside the storey convention (elementCanvasFloor) so connectivity code can use it without
 // importing this module's polygon and 3D dependencies.
@@ -23,7 +27,6 @@ export interface FloorAreaContribution {
 }
 
 export interface DwellingDetailsSuggestion {
-  buildType?: string;
   storeysInDwelling?: number;
   storeyOfDwelling?: number;
   contributingFloorLevels: number[];
@@ -124,8 +127,18 @@ export function partyElementPitchKeepingSurface(el: Element, elements: Element[]
 
 /** A separated or unheated conservatory is not part of the dwelling, so its floor is not treated floor area. */
 function isOutsideDwelling(el: Element): boolean {
-  const bundle = getHemieBundle(el);
-  return bundle?.kind === 'conservatory' && bundle.conservatory_type !== 'non-separated';
+  return !partEntered(getHemieBundle(el));
+}
+
+/** The elements but the floors drawn inside a room in the roof: the room counts its own floor. */
+function withoutRoofRoomFloors(elements: Element[]): Element[] {
+  const rooms = roofPartSpaces(elements).filter((room) => room.use === 'room');
+  if (!rooms.length) return elements;
+  const inRoom = new Set(getTreatedFloorElements(elements).flatMap((floor) => {
+    const level = elementFloorIndex(floor);
+    return level !== null && roofRoomOverFloor(rooms, floor, level) ? [floor.id] : [];
+  }));
+  return elements.filter((element) => !inRoom.has(element.id));
 }
 
 /** Elements whose plan polygons make up treated floor area: ground, pitch-180 and internal floors. */
@@ -143,7 +156,48 @@ export function getTreatedFloorElements(elements: Element[]): Element[] {
       elementFloorIndex(floor) === storey && polygonOverlapArea(el, floor) > area / 2);
     if (!duplicatesFloor) counted.push(el);
   }
+  for (const el of undrawnBayFloors(elements)) {
+    const area = calculatePolygonArea(el.coordinates);
+    if (!counted.some((floor) => elementFloorIndex(floor) === elementFloorIndex(el) && polygonOverlapArea(el, floor) > area / 2)) counted.push(el);
+  }
   return counted;
+}
+
+/**
+ * The floor of each bay drawn without one: a bay above the ground floor over the bay below (or the
+ * dwelling) has its footprint as floor area of its storey, as a storey's floor over the one below
+ * does. The bay bundle draws a floor element only on the ground floor and, as an exposed floor on
+ * this footprint, under a bay over outside air (buildBayBundleDraft, bayOverAir).
+ */
+function undrawnBayFloors(elements: Element[]): Element[] {
+  const bays = new Map<string, Element[]>();
+  for (const el of elements) {
+    const tag = getHemieBundle(el);
+    if (tag?.kind === 'bay') bays.set(tag.bundle_id, [...(bays.get(tag.bundle_id) ?? []), el]);
+  }
+  return [...bays.values()].flatMap((members) => {
+    const member = (role: string) => members.find((m) => getHemieBundle(m)!.role === role);
+    const [left, right, front] = [member('left-wall'), member('right-wall'), member('front-wall')];
+    if (member('floor') || !left || !right || left.coordinates.length !== 2 || right.coordinates.length !== 2) return [];
+    const tag = getHemieBundle(left)!;
+    const z = left.coordinates[0]!.z;
+    // Every bay is convex (a box or splayed): the hull of its side walls' ends is its footprint,
+    // whichever way each wall runs.
+    const coordinates = convexHull([...left.coordinates, ...right.coordinates]).map((c) => ({ x: c.x, y: c.y, z }));
+    return [{
+      id: `${tag.bundle_id}:floor`,
+      name: `${getHemieBundle(front)?.bundle_name ?? front?.name ?? tag.bundle_id} floor`,
+      zoneId: left.zoneId,
+      type: 'BuildingElementAdjacentConditionedSpace',
+      pitch: 180,
+      coordinates,
+      width: 0,
+      height: 0,
+      area: calculatePolygonArea(coordinates),
+      parent_element: null,
+      extra_json: { hemie_bundle: { ...tag, role: 'floor' } },
+    } as Element];
+  });
 }
 
 function pushContribution(
@@ -191,8 +245,13 @@ export function calculateDerivedFloorArea(
 ): { floorArea: number; areaSource: string | undefined; contributingElements: FloorAreaContribution[] } {
   const zoneElements = elements.filter((el) => (el as any).zoneId === zoneId);
   const contributingElements: FloorAreaContribution[] = [];
+  // A room in the roof counts its own floor, once: a floor drawn in it is the room's.
+  const rooms = roofPartSpaces(zoneElements).filter((s) => s.use === 'room');
+  for (const room of rooms) contributingElements.push({ elementId: room.anchorId, elementName: `${room.name} room in the roof`, areaM2: room.floorArea });
 
   for (const element of getTreatedFloorElements(zoneElements)) {
+    const level = elementFloorIndex(element);
+    if (level !== null && roofRoomOverFloor(rooms, element, level)) continue;
     const area = calculatePolygonArea(element.coordinates);
     if (area > 0) {
       pushContribution(contributingElements, element, area);
@@ -206,6 +265,15 @@ export function calculateDerivedFloorArea(
     areaSource: formatAreaSource(contributingElements),
     contributingElements,
   };
+}
+
+/**
+ * The floor area earlier versions derived: the drawn treated floors, with no room in the roof.
+ * Saved files hold it, so import must not read it as typed.
+ */
+export function calculateLegacyDerivedFloorArea(zoneId: string, elements: Element[]): number {
+  const floors = getTreatedFloorElements(elements.filter((el) => (el as any).zoneId === zoneId));
+  return roundToTwoDecimals(floors.reduce((s, el) => s + calculatePolygonArea(el.coordinates), 0));
 }
 
 /**
@@ -233,26 +301,18 @@ export function calculateDwellingDetailsSuggestion(elements: Element[]): Dwellin
   const storeyOfDwelling = sortedFloorLevels.length > 0
     ? canvasFloorToFhsStorey(sortedFloorLevels[0])
     : undefined;
-  const buildType =
-    sortedFloorLevels.length === 0
-      ? undefined
-      : hasGroundElement
-        ? 'house'
-        : 'flat';
+  // No build type: a floor on the ground is also a ground-floor flat's or maisonette's, so the
+  // floors cannot tell house from flat. The assessor states it.
 
   const explanation =
     sortedFloorLevels.length > 0
       ? [
           `Counted ${sortedFloorLevels.length} storey level${sortedFloorLevels.length === 1 ? '' : 's'} with floor geometry: ${sortedFloorLevels.map(canvasFloorToFhsStorey).join(', ')}.`,
-          hasGroundElement
-            ? 'A ground-contact floor was found, so house is suggested.'
-            : 'No ground-contact floor was found, so flat is suggested.',
           'Roof and ceiling surfaces and line walls are not counted.',
         ].join(' ')
       : undefined;
 
   return {
-    buildType,
     storeysInDwelling,
     storeyOfDwelling,
     contributingFloorLevels: sortedFloorLevels,
@@ -274,7 +334,7 @@ export function isVerticalLineWall(element: Element): boolean {
   if (element.type === 'BuildingElementOpaque' && element.is_external_door === true) return false;
 
   const pitch = (element as { pitch?: number }).pitch;
-  return typeof pitch !== 'number' || pitch === 90;
+  return typeof pitch !== 'number' || isVerticalPitch(pitch);
 }
 
 /**
@@ -320,8 +380,9 @@ export function getPerFloorLineWallAverageHeights(zoneId: string, elements: Elem
 
 /**
  * The storey height of each level where `elements` have line walls: the height typed in the floor
- * picker, else the tallest of those walls on that level (as {@link getStrictStoreyHeight}). Short
- * walls such as a parapet or dormer cheek therefore do not lower it.
+ * picker, else the height of the walls carrying the floor above, else the tallest of those walls
+ * on that level (as {@link getStrictStoreyHeight}). Short walls such as a parapet or dormer cheek
+ * therefore do not lower it.
  */
 function storeyHeightsByLevel(elements: Element[], floors: Floor[]): Map<number, number> {
   const levels = new Set<number>();
@@ -444,15 +505,25 @@ export function calculateSharedGroundElementArea(elements: Element[]): number {
  * Without `floors`, storey heights typed in the floor picker are unknown and the walls decide.
  * With no line walls, the stored floor heights are summed, as before.
  */
-export function calculateSuggestedVentilationHeight(elements: Element[], floors: Floor[] = []): number {
+export function calculateSuggestedVentilationHeight(elements: Element[], floors: Floor[] = [], { roofRooms = true } = {}): number {
   const heights = storeyHeightsByLevel(elements, floors);
   for (const floor of floors) {
     if (floor.heightUserOverride && floor.height > 0 && !heights.has(floor.zIndex)) heights.set(floor.zIndex, floor.height);
   }
   const treatedLevels: number[] = [];
-  for (const [level, area] of treatedFloorAreaByLevel(elements)) {
+  for (const [level, area] of treatedFloorAreaByLevel(roofRooms ? withoutRoofRoomFloors(elements) : elements)) {
     if (area > 0) treatedLevels.push(level);
   }
+  // A room in the roof is a treated level of its own, at least its max ceiling height high (walls
+  // or a height typed on its level do not hide it).
+  const anyTreated = treatedLevels.length > 0;
+  const roomLevels = new Set<number>();
+  for (const room of roofRooms ? roofPartSpaces(elements) : []) {
+    if (room.use !== 'room') continue;
+    heights.set(room.level, Math.max(heights.get(room.level) ?? 0, room.ceilingHeight));
+    roomLevels.add(room.level);
+  }
+  if (anyTreated) treatedLevels.push(...roomLevels);
   const lowest = Math.min(...treatedLevels);
   const highest = Math.max(...treatedLevels);
   const counted = treatedLevels.length > 0
@@ -646,19 +717,254 @@ export function getMaxLineWallHeightOnFloor(floorZIndex: number, elements: Eleme
   return max;
 }
 
+/** Plan distance within which a wall stands on a floor polygon's edge (m). */
+const WALL_ON_EDGE_TOL_M = 0.1;
+
+/** Length of the line `[a, b]` that lies along the edge `[c, d]` in plan (0 when they are not on one line). */
+function planOverlapLength(a: Pair, b: Pair, c: Pair, d: Pair): number {
+  const length = Math.hypot(d[0] - c[0], d[1] - c[1]);
+  if (length < 1e-6) return 0;
+  const ux = (d[0] - c[0]) / length;
+  const uy = (d[1] - c[1]) / length;
+  const offset = (p: Pair) => Math.abs(ux * (p[1] - c[1]) - uy * (p[0] - c[0]));
+  if (offset(a) > WALL_ON_EDGE_TOL_M || offset(b) > WALL_ON_EDGE_TOL_M) return 0;
+  const ta = (a[0] - c[0]) * ux + (a[1] - c[1]) * uy;
+  const tb = (b[0] - c[0]) * ux + (b[1] - c[1]) * uy;
+  return Math.max(0, Math.min(length, Math.max(ta, tb)) - Math.max(0, Math.min(ta, tb)));
+}
+
+type PlanSegment = [Pair, Pair];
+
+function ringSegments(rings: Ring[]): PlanSegment[] {
+  return rings.flatMap((ring) => ring.map((point, i) => [point, ring[(i + 1) % ring.length]!] as PlanSegment));
+}
+
+/** The stretches of each segment that do not lie along any of `others` (collinear, in plan). */
+function segmentsOff(segments: PlanSegment[], others: PlanSegment[]): PlanSegment[] {
+  return segments.flatMap(([c, d]) => {
+    const length = Math.hypot(d[0] - c[0], d[1] - c[1]);
+    if (length < 1e-6) return [];
+    const ux = (d[0] - c[0]) / length;
+    const uy = (d[1] - c[1]) / length;
+    const t = (p: Pair) => (p[0] - c[0]) * ux + (p[1] - c[1]) * uy;
+    const offset = (p: Pair) => Math.abs(ux * (p[1] - c[1]) - uy * (p[0] - c[0]));
+    const covered: Array<[number, number]> = [];
+    for (const [e, f] of others) {
+      if (offset(e) > WALL_ON_EDGE_TOL_M || offset(f) > WALL_ON_EDGE_TOL_M) continue;
+      const start = Math.max(0, Math.min(t(e), t(f)));
+      const end = Math.min(length, Math.max(t(e), t(f)));
+      if (end > start) covered.push([start, end]);
+    }
+    covered.sort((x, y) => x[0] - y[0]);
+    const out: PlanSegment[] = [];
+    let at = 0;
+    const point = (v: number): Pair => [c[0] + ux * v, c[1] + uy * v];
+    for (const [a, b] of covered) {
+      if (a > at + 1e-6) out.push([point(at), point(a)]);
+      at = Math.max(at, b);
+    }
+    if (length > at + 1e-6) out.push([point(at), point(length)]);
+    return out;
+  });
+}
+
+/** Each wall on `level` that `isWall` takes (storey-height walls) with its height and the length of it along the segments. */
+function wallsAlongSegments(
+  level: number,
+  segments: PlanSegment[],
+  elements: Element[],
+  isWall: (el: Element) => boolean = isStoreyHeightWall,
+): Array<{ height: number; length: number }> {
+  const out: Array<{ height: number; length: number }> = [];
+  for (const el of elements) {
+    if (!isWall(el) || Math.floor(el.coordinates[0]?.z ?? 0) !== level) continue;
+    const h = meanWallHeight(el);
+    if (!Number.isFinite(h) || h <= 0) continue;
+    const [p, q] = el.coordinates as [Element['coordinates'][number], Element['coordinates'][number]];
+    let length = 0;
+    for (const [c, d] of segments) length += planOverlapLength([p.x, p.y], [q.x, q.y], c, d);
+    if (length > 0.01) out.push({ height: h, length });
+  }
+  return out;
+}
+
+/**
+ * A wall's mean height: under a sloped top (a lean-to conservatory or pitched bay side wall, saved
+ * at its eaves height), the area of its (t, h) outline, t running 0 to 1; else its height.
+ */
+function meanWallHeight(el: Element): number {
+  const outline = lineFaceOutline(el);
+  const height = (el as { height?: unknown }).height;
+  if (!outline) return typeof height === 'number' ? height : NaN;
+  return Math.abs(outline.reduce((sum, p, i) => {
+    const q = outline[(i + 1) % outline.length]!;
+    return sum + p.t * q.h - q.t * p.h;
+  }, 0)) / 2;
+}
+
+/** Each storey-height wall on `level` with its height and the length of it along the rings' edges. */
+function wallsAlongRings(level: number, rings: Ring[], elements: Element[]): Array<{ height: number; length: number }> {
+  return wallsAlongSegments(level, ringSegments(rings), elements);
+}
+
+/** Plan outlines of the treated floors on `level`, from every zone. */
+function treatedFloorRingsOnLevel(level: number, elements: Element[]): Ring[] {
+  // A bay's walls give the floor of a bay drawn without one (undrawnBayFloors).
+  const candidates = elements.filter((el) => elementFloorIndex(el) === level
+    && ((el.coordinates?.length ?? 0) >= 3 || getHemieBundle(el)?.kind === 'bay'));
+  if (candidates.length === 0) return [];
+  // An internal floor counts only with a storey below it, which the walls below give.
+  const below = elements.filter((el) => isVerticalLineWall(el) && Math.floor(el.coordinates[0]?.z ?? 0) === level - 1);
+  const rings: Ring[] = [];
+  for (const floor of getTreatedFloorElements([...candidates, ...below])) {
+    if (elementFloorIndex(floor) === level && isFinitePlan(floor)) rings.push(planRing(floor));
+  }
+  return rings;
+}
+
+/**
+ * The height of the walls on `level` that carry the floor above: the height most of their length
+ * along that floor's outline stands at (ties: the taller). 0 when no floor or no such wall.
+ * A single-storey extension's taller (vaulted) or lower walls beside the house do not carry the
+ * floor above, so they do not set where it sits.
+ */
+function heightOfWallsCarryingFloorAbove(level: number, elements: Element[]): number {
+  const above = treatedFloorRingsOnLevel(level + 1, elements);
+  if (above.length === 0) return 0;
+  const lengthByHeight = new Map<number, number>();
+  for (const { height, length } of wallsAlongRings(level, above, elements)) {
+    const key = roundToTwoDecimals(height);
+    lengthByHeight.set(key, (lengthByHeight.get(key) ?? 0) + length);
+  }
+  let best = 0;
+  let bestLength = -1;
+  for (const [h, length] of lengthByHeight) {
+    if (length > bestLength + 1e-9 || (Math.abs(length - bestLength) <= 1e-9 && h > best)) {
+      best = h;
+      bestLength = length;
+    }
+  }
+  return best;
+}
+
+/** A storey base a saved model held from the tallest-wall rule, as opening it corrects it. */
+export interface StoreyBaseCorrection {
+  floorName: string;
+  from: number;
+  to: number;
+}
+
+/**
+ * Models saved while a storey took the height of its tallest wall (a vaulted or lower single-storey
+ * extension beside the house) hold the storeys above at that lift on their walls, and a wall's
+ * saved base outranks the floor stack. Opening such a model moves each storey whose walls all sit
+ * at the old base to the base of the walls carrying it ({@link getStrictStoreyHeight}), with its
+ * walls, openings and other elements, and says so. A storey whose walls sit anywhere else was
+ * placed by hand and stays. Saving and opening again changes nothing.
+ */
+export function correctTallestWallStoreyBases(
+  floors: Floor[],
+  elements: Element[],
+): { elements: Element[]; corrections: StoreyBaseCorrection[] } {
+  const untyped = (floor: Floor) => floor.heightUserOverride !== true;
+  // The stack from wall heights alone, never the walls' bases: those bases are what this corrects.
+  const oldFloors = floors.map((floor): StackFloor => ({
+    ...floor,
+    height: untyped(floor) ? roundToTwoDecimals(getMaxLineWallHeightOnFloor(floor.zIndex, elements)) : floor.height,
+    wallBase: undefined,
+  }));
+  const newFloors = floors.map((floor): StackFloor => ({ ...floor, height: getStrictStoreyHeight(floor, elements), wallBase: undefined }));
+  const moved = new Set<number>();
+  const corrections: StoreyBaseCorrection[] = [];
+  for (const floor of [...floors].sort((a, b) => a.zIndex - b.zIndex)) {
+    if (floor.zIndex <= 0 || floor.baseHeightUserOverride === true) continue;
+    const from = calculateDerivedBaseHeight(floor.zIndex, oldFloors);
+    const to = calculateDerivedBaseHeight(floor.zIndex, newFloors);
+    const saved = getConsistentAuthoredBaseHeightOnFloor(floor.zIndex, elements);
+    if (Math.abs(from - to) < 0.005) continue;
+    // A storey with no walls with a base (a roof storey) follows the storey below it; one whose
+    // walls disagree on their base was placed by hand, and stays.
+    const hasBasedWalls = elements.some((element) => {
+      if (!isVerticalLineWall(element) || Math.floor(element.coordinates[0]?.z ?? 0) !== floor.zIndex) return false;
+      const record = element as { base_height?: unknown; _base_height?: unknown };
+      return Number.isFinite(record.base_height) || Number.isFinite(record._base_height);
+    });
+    const atOldBase = saved !== undefined
+      ? Math.abs(saved - from) <= 0.005
+      : !hasBasedWalls && moved.has(floor.zIndex - 1);
+    if (!atOldBase) continue;
+    moved.add(floor.zIndex);
+    corrections.push({ floorName: fhsFloorCodeForCanvasFloor(floor.zIndex), from, to });
+  }
+  if (moved.size === 0) return { elements, corrections };
+  const next = elements.map((element) => {
+    if (physicalZUsesFloorId(element)) {
+      const own = getElementCanvasFloorZValue(element, oldFloors);
+      const patch = own !== undefined && moved.has(own) ? metreZPatchForFloorStackChange(element, oldFloors, newFloors) : null;
+      return patch ? ({ ...element, ...patch } as Element) : element;
+    }
+    const z = element.coordinates?.[0]?.z;
+    if (typeof z !== 'number' || !moved.has(Math.floor(z))) return element;
+    const patch = calculateBaseHeightPatchForFloorStackChange(element, oldFloors, newFloors);
+    return patch ? ({ ...element, ...patch } as Element) : element;
+  });
+  return { elements: next, corrections };
+}
+
+/**
+ * A straight wall drawn on a storey above ground at base 0, wholly below that storey's base: the
+ * Standard External Wall preset gave every wall it drew base 0, on any floor. Opening the model
+ * moves it up to its storey's base ({@link calculateDerivedBaseHeight}) and says so. Only that
+ * signature moves: a knee wall or a split-level wall stands where it was drawn. A storey whose
+ * walls all stand at 0 stands there, so only a wall its storey's other walls do not share moves;
+ * a wall that rises past the storey's base (a gable from the ground) stays. Its doors and other
+ * children that sat within the wall's old extent move with it; ones already inside its new extent
+ * stay. Saving and opening again changes nothing.
+ */
+export function raiseWallsBelowTheirStorey(floors: Floor[], elements: Element[]): Element[] {
+  const stack = withEffectiveStoreyHeights(floors, elements);
+  // By zone and name: a name is unique only within its zone.
+  const raisedBy = new Map<string, { top: number; newBase: number }>();
+  const next = elements.map((element) => {
+    if (element.type !== 'BuildingElementOpaque' || !isVerticalLineWall(element) || getHemieBundle(element)) return element;
+    const z = Math.floor(element.coordinates[0]?.z ?? 0);
+    const { base_height: base, height } = element as { base_height?: unknown; height?: unknown };
+    if (z < 1 || base !== 0 || typeof height !== 'number' || !(height > 0)) return element;
+    const storeyBase = calculateDerivedBaseHeight(z, stack);
+    if (!(storeyBase > 0) || height > storeyBase + 0.005) return element;
+    raisedBy.set(`${element.zoneId}|${element.name}`, { top: height, newBase: storeyBase });
+    return { ...element, base_height: storeyBase } as Element;
+  });
+  if (raisedBy.size === 0) return elements;
+  return next.map((element) => {
+    const host = typeof element.parent_element === 'string' ? raisedBy.get(`${element.zoneId}|${element.parent_element}`) : undefined;
+    const classification = host ? classifyAuthoredBaseHeight(element) : null;
+    const base = classification?.storedValue;
+    if (!host || !classification || base == null) return element;
+    // Within the wall's old extent (0 to its height) and not already inside the new one.
+    if (base < -0.005 || base > host.top + 0.005 || base >= host.newBase - 0.005) return element;
+    // The one owner moves a window's mid_height and air-flow heights with its base.
+    return { ...element, ...buildBaseHeightPatch(element, classification, base, roundToTwoDecimals(base + host.newBase)) } as Element;
+  });
+}
+
 /**
  * Strict storey height for user-facing floor-stack semantics.
  *
  * Resolution order:
  * 1. If `floor.heightUserOverride === true` → return the user-typed `floor.height` (sticky override).
- * 2. Else if vertical line walls exist on this floor → return their maximum height.
- * 3. Else → 0. A floor never inherits another floor's height and a stored height is ignored unless
+ * 2. Else if a treated floor lies above and walls on this floor carry it → the height of those
+ *    walls (see {@link heightOfWallsCarryingFloorAbove}).
+ * 3. Else if vertical line walls exist on this floor → return their maximum height.
+ * 4. Else → 0. A floor never inherits another floor's height and a stored height is ignored unless
  *    it is explicitly marked as a user override.
  */
 export function getStrictStoreyHeight(floor: Floor, elements: Element[]): number {
   if (floor.heightUserOverride === true) {
     return Number.isFinite(floor.height) && floor.height > 0 ? floor.height : 0;
   }
+  const carrying = heightOfWallsCarryingFloorAbove(floor.zIndex, elements);
+  if (carrying > 0) return carrying;
   const ownWalls = getMaxLineWallHeightOnFloor(floor.zIndex, elements);
   if (ownWalls > 0) return roundToTwoDecimals(ownWalls);
   return 0;
@@ -755,8 +1061,9 @@ function mostCommonStoreyWallHeight(zIndex: number, elements: Element[]): number
  * wall does not set it), else, for a storey with no walls yet, the nearest storey's towards the
  * ground. 0 when nothing gives one. New walls take it and the walls standing at it follow it.
  *
- * The floor stack, zone and ventilation derivations keep {@link getStrictStoreyHeight} (the tallest
- * wall when untyped); the two agree once the height is typed or the storey's walls are one height.
+ * The floor stack, zone and ventilation derivations keep {@link getStrictStoreyHeight} (when
+ * untyped, the walls carrying the floor above, else the tallest wall); the two agree once the
+ * height is typed or the storey's walls are one height.
  */
 export function getStoreyHeight(zIndex: number, floors: Floor[], elements: Element[]): number {
   const own = (z: number): number => {
@@ -816,102 +1123,68 @@ export function heightlessStoreyWallPatches(
 }
 
 /**
- * Return a shallow-copy of the floors array with each `height` replaced by its *effective* value
- * (see {@link getEffectiveStoreyHeight}). Use this whenever you need to compute cumulative base
- * heights — callers that already pass `floors` into derivation helpers should wrap with this.
+ * The floor stack as derived from the elements: a shallow copy of the floors with each `height`
+ * replaced by its *effective* value (see {@link getEffectiveStoreyHeight}) and, on a storey whose
+ * walls agree on a base, `wallBase` (see {@link getConsistentAuthoredBaseHeightOnFloor}). Pass it
+ * to {@link calculateDerivedBaseHeight}, the owner of a storey's base.
  *
  * Passes `undefined` through unchanged so TB / derivation entry points can call this unconditionally
  * without re-introducing the `if (floors && floors.length > 0)` boilerplate at every site.
  */
-export function withEffectiveStoreyHeights<T extends Floor[] | undefined>(
-  floors: T,
-  elements: Element[],
-): T {
-  if (!floors || floors.length === 0) return floors;
-  return floors.map((floor) => ({
+export function withEffectiveStoreyHeights(floors: readonly Floor[], elements: Element[]): StackFloor[];
+export function withEffectiveStoreyHeights(floors: readonly Floor[] | undefined, elements: Element[]): StackFloor[] | undefined;
+export function withEffectiveStoreyHeights(floors: readonly Floor[] | undefined, elements: Element[]): StackFloor[] | undefined {
+  if (!floors) return undefined;
+  return floors.map((floor): StackFloor => ({
     ...floor,
     height: getEffectiveStoreyHeight(floor, elements),
-  })) as T;
+    wallBase: getConsistentAuthoredBaseHeightOnFloor(floor.zIndex, elements),
+  }));
 }
 
 /**
- * Base elevation (slab elevation) per floor, keyed by floor id for stable lookup. Precedence is:
- * an explicit floor base, a consistent authored base from qualifying vertical line elements on
- * that floor (legacy-model prefill), then the resolvable floor stack. A non-ground floor is
- * `null` when neither authored data nor every required adjacent floor height can resolve it;
- * this prevents an unknown elevation being presented as a real zero or silently guessed.
+ * The base of `element`'s storey ({@link calculateDerivedBaseHeight}) without `element` itself: a
+ * wall's own base never sets the floor base it is offered back. Ground and below give 0, as the
+ * element panel's floor base does.
+ */
+export function storeyBaseWithout(element: Element, floors: Floor[], elements: Element[]): number {
+  const z = Math.floor(element.coordinates?.[0]?.z ?? 0);
+  if (!(z > 0)) return 0;
+  return calculateDerivedBaseHeight(z, withEffectiveStoreyHeights(floors, elements.filter((el) => el.id !== element.id)));
+}
+
+/**
+ * Base elevation per floor, keyed by floor id, for the floor picker and floor-stack validation:
+ * {@link calculateDerivedBaseHeight}, or `null` where the stack cannot resolve it (a storey with no
+ * typed base and no walls with a base, over or under a storey with no drawn or typed height), so an
+ * unknown elevation is never shown as a real zero or a guess.
  */
 export function getCumulativeBaseHeightsByFloorId(
   floors: Floor[],
   elements: Element[],
 ): Map<string, number | null> {
-  const byId = new Map<string, number | null>();
-  const effectiveHeightByZ = new Map(
-    floors.map((floor) => [floor.zIndex, getStrictStoreyHeight(floor, elements)]),
-  );
-  const floorByZ = new Map(floors.map((floor) => [floor.zIndex, floor]));
-  const authoredBaseByZ = new Map(
-    floors.map((floor) => [floor.zIndex, getConsistentAuthoredBaseHeightOnFloor(floor.zIndex, elements)]),
-  );
-  const explicitBase = (floor: Floor | undefined): number | undefined => {
-    if (!floor || floor.baseHeightUserOverride !== true) return undefined;
-    return Number.isFinite(floor.baseHeight) ? floor.baseHeight : undefined;
+  const stack = withEffectiveStoreyHeights(floors, elements);
+  const byZ = new Map(stack.map((floor) => [floor.zIndex, floor]));
+  const resolved = new Map<number, boolean>();
+  const isResolved = (z: number): boolean => {
+    const known = resolved.get(z);
+    if (known !== undefined) return known;
+    const floor = byZ.get(z);
+    let ok = false;
+    if (floor) {
+      if (z === 0 || (floor.baseHeightUserOverride === true && Number.isFinite(floor.baseHeight)) || floor.wallBase !== undefined) {
+        ok = true;
+      } else {
+        // The storey this one stands on (above ground) or hangs from (basement), and whose height spans the gap.
+        const next = z > 0 ? z - 1 : z + 1;
+        const spanning = byZ.get(z > 0 ? z - 1 : z);
+        ok = !!spanning && getStrictStoreyHeight(spanning, elements) > 0 && isResolved(next);
+      }
+    }
+    resolved.set(z, ok);
+    return ok;
   };
-
-  const setBase = (floor: Floor, baseHeight: number | null): void => {
-    byId.set(floor.id, baseHeight === null ? null : roundToTwoDecimals(baseHeight));
-  };
-
-  const ground = floorByZ.get(0);
-  if (ground) setBase(ground, explicitBase(ground) ?? authoredBaseByZ.get(0) ?? 0);
-
-  const positiveFloors = floors
-    .filter((floor) => floor.zIndex > 0)
-    .sort((a, b) => a.zIndex - b.zIndex);
-  for (const floor of positiveFloors) {
-    const authored = explicitBase(floor);
-    if (authored !== undefined) {
-      setBase(floor, authored);
-      continue;
-    }
-    const elementBase = authoredBaseByZ.get(floor.zIndex);
-    if (elementBase !== undefined) {
-      setBase(floor, elementBase);
-      continue;
-    }
-    const lowerBase = byId.get(floorByZ.get(floor.zIndex - 1)?.id ?? '');
-    const lowerHeight = effectiveHeightByZ.get(floor.zIndex - 1);
-    if (lowerBase === undefined || lowerBase === null || lowerHeight === undefined || lowerHeight <= 0) {
-      setBase(floor, null);
-      continue;
-    }
-    setBase(floor, lowerBase + lowerHeight);
-  }
-
-  const basementFloors = floors
-    .filter((floor) => floor.zIndex < 0)
-    .sort((a, b) => b.zIndex - a.zIndex);
-  for (const floor of basementFloors) {
-    const authored = explicitBase(floor);
-    if (authored !== undefined) {
-      setBase(floor, authored);
-      continue;
-    }
-    const elementBase = authoredBaseByZ.get(floor.zIndex);
-    if (elementBase !== undefined) {
-      setBase(floor, elementBase);
-      continue;
-    }
-    const upperBase = byId.get(floorByZ.get(floor.zIndex + 1)?.id ?? '');
-    const ownHeight = effectiveHeightByZ.get(floor.zIndex);
-    if (upperBase === undefined || upperBase === null || ownHeight === undefined || ownHeight <= 0) {
-      setBase(floor, null);
-      continue;
-    }
-    setBase(floor, upperBase - ownHeight);
-  }
-
-  return byId;
+  return new Map(stack.map((floor) => [floor.id, isResolved(floor.zIndex) ? calculateDerivedBaseHeight(floor.zIndex, stack) : null]));
 }
 
 /**
@@ -1009,6 +1282,13 @@ function buildBaseHeightPatch(
     : { _base_height: nextBaseHeight };
 }
 
+/** The patch that puts `element` at `nextBaseHeight`, moving a window's mid_height and air-flow heights with it; null with no base yet. */
+export function baseHeightMovePatch(element: Element, nextBaseHeight: number): FloorMoveBaseHeightPatch | null {
+  const classification = classifyAuthoredBaseHeight(element);
+  if (!classification || classification.storedValue == null) return null;
+  return buildBaseHeightPatch(element, classification, classification.storedValue, nextBaseHeight);
+}
+
 function isRoofLikeOpaqueBaseHeightPlaceholder(element: Element): boolean {
   if (element.type !== 'BuildingElementOpaque') return false;
   const baseHeight = (element as { base_height?: unknown }).base_height;
@@ -1016,7 +1296,7 @@ function isRoofLikeOpaqueBaseHeightPlaceholder(element: Element): boolean {
   const pitch = (element as { pitch?: unknown }).pitch;
   if (typeof pitch === 'number' && Number.isFinite(pitch)) {
     if (pitch === 0) return true;
-    if (Math.abs(pitch - 90) < 1e-3) return false;
+    if (isVerticalPitch(pitch)) return false;
   }
   if ((element as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof) return true;
   const name = (element.name ?? '').trim().toLowerCase();
@@ -1075,7 +1355,7 @@ function ventHeightPatch(element: Element, delta: number): FloorMoveBaseHeightPa
 export function calculateBaseHeightPatchForFloorMove(
   element: Element,
   newFloorZ: number,
-  floors: Floor[],
+  floors: readonly StackFloor[],
 ): FloorMoveBaseHeightPatch | null {
   const coordinates = element.coordinates;
   if (!Array.isArray(coordinates) || coordinates.length === 0) return null;
@@ -1129,8 +1409,8 @@ export const ZONE_OVERRIDE_EPSILON = 0.005;
  */
 export function calculateBaseHeightPatchForFloorStackChange(
   element: Element,
-  oldFloors: Floor[],
-  newFloors: Floor[],
+  oldFloors: readonly StackFloor[],
+  newFloors: readonly StackFloor[],
 ): FloorMoveBaseHeightPatch | null {
   const coordinates = element.coordinates;
   if (!Array.isArray(coordinates) || coordinates.length === 0) return null;
@@ -1185,10 +1465,11 @@ export function cascadeWallChangeIfAny(
  * {@link calculateBaseHeightPatchForFloorStackChange}.
  */
 export function cascadeFloorStackChange(
-  oldFloors: Floor[],
-  newFloors: Floor[],
+  oldFloors: readonly StackFloor[],
+  floors: readonly StackFloor[],
   elements: Element[],
 ): Array<{ elementId: string; patch: FloorMoveBaseHeightPatch }> {
+  const newFloors = carryWallBases(oldFloors, floors);
   const results: Array<{ elementId: string; patch: FloorMoveBaseHeightPatch }> = [];
   for (const el of elements) {
     const basePatch = calculateBaseHeightPatchForFloorStackChange(el, oldFloors, newFloors);
@@ -1198,6 +1479,34 @@ export function cascadeFloorStackChange(
   return results;
 }
 
+/**
+ * Where each storey stands after a stack change, before its elements move: a storey standing on
+ * its walls (`wallBase`) and still without a typed base moves with the storey below it (above
+ * ground) or above it (basements), so its walls keep their place on the stack. A storey whose
+ * typed base was just cleared goes to the stack. Ground keeps its walls' base.
+ */
+function carryWallBases(oldFloors: readonly StackFloor[], newFloors: readonly StackFloor[]): StackFloor[] {
+  const oldByZ = new Map(oldFloors.map((floor) => [floor.zIndex, floor]));
+  const next = newFloors.map((floor): StackFloor => ({ ...floor, wallBase: undefined }));
+  const nextByZ = new Map(next.map((floor) => [floor.zIndex, floor]));
+  const heightAt = (floors: Map<number, StackFloor>, z: number) => floors.get(z)?.height ?? 0;
+  // The base the storey at z would take from its neighbour: the top of the storey below, or the
+  // foot of the storey above less this storey's height.
+  const fromNeighbour = (floors: readonly StackFloor[], byZ: Map<number, StackFloor>, z: number) => (z > 0
+    ? calculateDerivedBaseHeight(z - 1, floors) + heightAt(byZ, z - 1)
+    : calculateDerivedBaseHeight(z + 1, floors) - heightAt(byZ, z));
+  const order = [...next].sort((a, b) => Math.abs(a.zIndex) - Math.abs(b.zIndex));
+  for (const floor of order) {
+    const old = oldByZ.get(floor.zIndex);
+    if (old?.wallBase === undefined || floor.baseHeightUserOverride === true || old.baseHeightUserOverride === true) continue;
+    const moved = floor.zIndex === 0
+      ? 0
+      : fromNeighbour(next, nextByZ, floor.zIndex) - fromNeighbour(oldFloors, oldByZ, floor.zIndex);
+    (floor as { wallBase?: number }).wallBase = roundToTwoDecimals(old.wallBase + moved);
+  }
+  return next;
+}
+
 /** Within this of a storey band's bounds a line end still counts as on that storey. */
 const STOREY_BAND_EPS_M = 0.005;
 
@@ -1205,7 +1514,7 @@ const STOREY_BAND_EPS_M = 0.005;
  * The storey a metre height sits in: the highest storey whose base is at or below it (the lowest
  * storey when below them all, 0 with no floors). `floors` carry effective storey heights.
  */
-export function storeyForMetreZ(z: number, floors: Floor[]): number {
+export function storeyForMetreZ(z: number, floors: readonly StackFloor[]): number {
   let storey = floors.length ? Math.min(...floors.map((floor) => floor.zIndex)) : 0;
   for (const floor of floors) {
     if (floor.zIndex > storey && calculateDerivedBaseHeight(floor.zIndex, floors) <= z + STOREY_BAND_EPS_M) storey = floor.zIndex;
@@ -1226,8 +1535,8 @@ export function storeyForMetreZ(z: number, floors: Floor[]): number {
  */
 function metreZPatchForFloorStackChange(
   element: Element,
-  oldFloors: Floor[],
-  newFloors: Floor[],
+  oldFloors: readonly StackFloor[],
+  newFloors: readonly StackFloor[],
 ): Pick<FloorMoveBaseHeightPatch, 'coordinates' | 'length' | 'mid_height_air_flow_path'> | null {
   const coords = element.coordinates;
   if (!physicalZUsesFloorId(element) || !Array.isArray(coords) || coords.length === 0) return null;
@@ -1279,27 +1588,68 @@ export function calculateDerivedWindowMidHeight(
   openingHeightM: number,
   part: WindowOpeningPart = 'whole',
   freeAreaHeightM?: number,
+  pitchDegrees?: number,
 ): number {
   if (!Number.isFinite(baseHeightM) || !Number.isFinite(openingHeightM)) return 0;
   if (openingHeightM <= 0) return 0;
-  if (part === 'whole') return roundToTwoDecimals(baseHeightM + openingHeightM / 2);
-  const free = typeof freeAreaHeightM === 'number' && Number.isFinite(freeAreaHeightM) && freeAreaHeightM > 0
-    ? Math.min(freeAreaHeightM, openingHeightM)
-    : openingHeightM;
-  return roundToTwoDecimals(part === 'top' ? baseHeightM + openingHeightM - free / 2 : baseHeightM + free / 2);
+  const free = part === 'whole' ? openingHeightM
+    : typeof freeAreaHeightM === 'number' && Number.isFinite(freeAreaHeightM) && freeAreaHeightM > 0
+      ? Math.min(freeAreaHeightM, openingHeightM)
+      : openingHeightM;
+  // The distance up the window from its base to the centre of the part that opens.
+  const along = part === 'whole' ? openingHeightM / 2 : part === 'top' ? openingHeightM - free / 2 : free / 2;
+  return roundToTwoDecimals(baseHeightM + along * windowRise(pitchDegrees));
+}
+
+/**
+ * The heights above ground an opening spans: its mid height less and plus half its free height, which runs up the
+ * window, so a roof window's span is its rise (windowRise). Every reader that turns a mid height into a bottom or a
+ * top uses this, as calculateDerivedWindowMidHeight places the mid height.
+ */
+export function openingSpan(midHeightM: number, freeAreaHeightM: number, pitchDegrees?: number): { low: number; high: number } {
+  const half = (freeAreaHeightM / 2) * windowRise(pitchDegrees);
+  return { low: midHeightM - half, high: midHeightM + half };
+}
+
+/**
+ * How far a window rises per metre of its height: 1 for an upright window, sin(pitch) for a roof window, whose
+ * height runs up the slope. HEM reads the mid height as a height above the ventilation zone base, so a roof window's
+ * mid height is its vertical centre.
+ */
+export function windowRise(pitchDegrees?: number): number {
+  return typeof pitchDegrees === 'number' && Number.isFinite(pitchDegrees) && pitchDegrees >= 0 && pitchFacing(pitchDegrees) === 'up'
+    ? Math.sin((pitchDegrees * Math.PI) / 180)
+    : 1;
 }
 
 /**
  * The zone height: each storey's height ({@link getZoneStoreyHeights}) weighted by that storey's
  * treated floor area, so a level with walls but no treated floor, such as a gable, does not count.
- * With no treated floor on any walled storey, the storeys combine as a plain mean.
+ * A part of a storey with no floor above it counts at its own walls' height
+ * ({@link uncoveredPartVolumeCorrection}), so the zone volume (area x height) holds it at that
+ * height. With no treated floor on any walled storey, the storeys combine as a plain mean.
  *
  * Returns 0 when the zone has no vertical line walls.
  */
 export function calculateDerivedHeight(zoneId: string, elements: Element[], floors: Floor[]): number {
+  return storeyWeightedHeight(zoneId, elements, floors, true);
+}
+
+/**
+ * The storey heights weighted by treated floor area, every part at its storey's height. Older saved
+ * files hold this value, so import must not read it as typed.
+ */
+export function calculateLegacyStoreyWeightedHeight(zoneId: string, elements: Element[], floors: Floor[]): number {
+  return storeyWeightedHeight(zoneId, elements, floors, false);
+}
+
+function storeyWeightedHeight(zoneId: string, elements: Element[], floors: Floor[], parts: boolean): number {
   const perFloor = getZoneStoreyHeights(zoneId, elements, floors);
   if (perFloor.size === 0) return 0;
-  const floorAreas = treatedFloorAreaByLevel(elements.filter((el) => (el as { zoneId?: string }).zoneId === zoneId));
+  // A room in the roof's floor is not a storey's: its volume is its own (deriveZoneProperties), so
+  // it neither weights a storey nor counts as a floor above one.
+  const zoneElements = withoutRoofRoomFloors(elements.filter((el) => (el as { zoneId?: string }).zoneId === zoneId));
+  const floorAreas = treatedFloorAreaByLevel(zoneElements);
   const anyTreated = [...perFloor.keys()].some((level) => (floorAreas.get(level) ?? 0) > 0);
   let weightedSum = 0;
   let totalWeight = 0;
@@ -1308,7 +1658,55 @@ export function calculateDerivedHeight(zoneId: string, elements: Element[], floo
     weightedSum += height * weight;
     totalWeight += weight;
   }
+  if (anyTreated && parts) weightedSum += uncoveredPartVolumeCorrection(perFloor, zoneElements, withoutRoofRoomFloors(elements));
   return roundToTwoDecimals(weightedSum / totalWeight);
+}
+
+/**
+ * method-note: fhs-zone-volume
+ * A part of a storey with no treated floor above it stands at the height of its own walls, not the
+ * storey's: the volume it adds is its area times the difference, summed over such parts. A part is
+ * each drawn floor less the floor above (a single-storey extension or bay beside a two-storey
+ * house), and on a storey with nothing above, each drawn floor (an extension beside a bungalow).
+ * Its own walls are those along its outline but not on the line where it meets the floor above or
+ * another part. A part with no such walls, and a storey drawn as one floor with nothing above,
+ * keep the storey height.
+ */
+function uncoveredPartVolumeCorrection(
+  storeyHeights: Map<number, number>,
+  zoneElements: Element[],
+  elements: Element[],
+): number {
+  // A bay's or a conservatory open to the dwelling's walls are its own part's, though they do not
+  // set the storey height. A separated conservatory has no part: its floor is not treated.
+  const isPartWall = (el: Element) => {
+    if (isStoreyHeightWall(el)) return true;
+    const tag = isVerticalLineWall(el) ? getHemieBundle(el) : null;
+    return tag?.kind === 'bay' || (tag?.kind === 'conservatory' && tag.conservatory_type === 'non-separated');
+  };
+  let correction = 0;
+  for (const [level, storeyHeight] of storeyHeights) {
+    const own = treatedFloorRingsOnLevel(level, zoneElements);
+    const above = treatedFloorRingsOnLevel(level + 1, elements);
+    // ponytail: one floor drawn round parts of different heights on a top storey has no outline
+    // between them, so it keeps the storey height; drawing each part's floor splits it.
+    if (own.length === 0 || (above.length === 0 && own.length === 1)) continue;
+    own.forEach((ring, index) => {
+      // Overlapping floors count once: each part leaves out the floor above and the parts before it.
+      const uncovered = polygonClipping.difference([ring], ...above.map((r) => [r] as [Ring]), ...own.slice(0, index).map((r) => [r] as [Ring]));
+      const meets = ringSegments([...above, ...own.filter((_, other) => other !== index)]);
+      for (const polygon of uncovered) {
+        const area = multiPolygonArea([polygon]);
+        if (area < 0.01) continue;
+        const walls = wallsAlongSegments(level, segmentsOff(ringSegments([polygon[0]!]), meets), zoneElements, isPartWall);
+        const length = walls.reduce((sum, wall) => sum + wall.length, 0);
+        if (length <= 0) continue;
+        const height = walls.reduce((sum, wall) => sum + wall.height * wall.length, 0) / length;
+        correction += area * (height - storeyHeight);
+      }
+    });
+  }
+  return correction;
 }
 
 /** The plain storey mean. Older saved files hold this value, so import must not read it as typed. */
@@ -1379,7 +1777,14 @@ export function deriveZoneProperties(zone: Zone, elements: Element[], floors: Fl
   const effectiveHeight = zone._heightUserOverride ? currentHeight : (derivedHeight > 0 ? derivedHeight : currentHeight);
 
   if (effectiveHeight > 0 && effectiveFloorArea > 0) {
-    const volume = effectiveFloorArea * effectiveHeight;
+    // A room in the roof or vaulted ceiling brings the volume under its slopes, and the storey
+    // height applies to the drawn storeys' floors: a typed floor area (space labels) does not say
+    // how much of it is in the roof.
+    const roofSpaces = roofPartSpaces(zoneElements);
+    const roomFloor = roofSpaces.reduce((s, r) => s + r.floorArea, 0);
+    const volume = roofSpaces.length
+      ? (floorArea - roomFloor) * effectiveHeight + roofSpaces.reduce((s, r) => s + r.volume, 0)
+      : effectiveFloorArea * effectiveHeight;
     updates.volume = roundToTwoDecimals(volume);
   }
 
@@ -1388,5 +1793,8 @@ export function deriveZoneProperties(zone: Zone, elements: Element[], floors: Fl
 
 /** The zone's stored area, height and volume, exactly as the model uses them. */
 export function getVolumeCalculationBreakdown(zone: Zone): string {
-  return `${(zone.floorArea ?? 0).toFixed(2)} m² × ${(zone.height ?? 0).toFixed(2)} m = ${(zone.volume ?? 0).toFixed(2)} m³`;
+  const [area, height, volume] = [zone.floorArea ?? 0, zone.height ?? 0, zone.volume ?? 0];
+  // A room in the roof or vaulted ceiling brings its own volume, not the storey height.
+  if (Math.abs(area * height - volume) > 0.01) return `${area.toFixed(2)} m², with ${height.toFixed(2)} m storeys and the volume under the roof = ${volume.toFixed(2)} m³`;
+  return `${area.toFixed(2)} m² × ${height.toFixed(2)} m = ${volume.toFixed(2)} m³`;
 }

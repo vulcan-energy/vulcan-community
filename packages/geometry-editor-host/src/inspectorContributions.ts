@@ -77,6 +77,8 @@ export type GeometryProductCandidate = Readonly<{
   technology_type: string;
   radiator_type?: string;
   height?: string;
+  /** Why the target cannot run this product, where it cannot: the picker lists it disabled with this reason. */
+  unsupported?: string;
 }>;
 
 /** A system that needs a product, as the selected target's conversion reports it. */
@@ -156,8 +158,10 @@ export type GeometryProductSlotContext = Readonly<{
 
 export type GeometryProductCatalogueContribution = Readonly<{
   hasAppliedSystemData(extraJson: unknown): boolean;
-  /** The picker a product slot's source chip opens; without it the chip only informs. */
+  /** The picker shown under a product slot's source chip; without it the chip only informs. */
   renderProductSlot?(context: GeometryProductSlotContext): ReactNode;
+  /** The picker already shows the slot's product by the chip's name, so the chip would repeat it. */
+  pickerShowsProduct?(slot: GeometryProductSlot, element: Readonly<Record<string, unknown>>): boolean;
   prefetchSystemSource?(): void;
   renderSystemSource(context: GeometryProductCatalogueSystemContext): ReactNode;
   renderAdvancedHotWaterAction(
@@ -278,6 +282,8 @@ export type GeometrySpaceLabelFieldsContext = Readonly<{
 
 export type GeometrySpaceLabelFieldsContribution = Readonly<{
   render: ComponentType<GeometrySpaceLabelFieldsContext>;
+  /** A control above the rows that changes what every row shows; renders nothing when it has nothing to offer. */
+  header?: ComponentType;
 }>;
 
 export type GeometryInspectorContributions = Readonly<{

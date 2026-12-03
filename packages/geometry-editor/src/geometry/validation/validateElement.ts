@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { csvMigrationIssues } from '../io/csvSemanticMigration';
+import { DEFAULT_COORDS_KEY, defaultCoordsMarker } from '../../lib/overrideProvenance';
+import { excludedElementTypes, type UnsupportedChoice } from '../../lib/unsupportedChoices';
+import type { StackFloor } from '../../lib/elementCanvasFloor';
+import { csvMigrationIssues, csvUValueMeaningMessage } from '../io/csvSemanticMigration';
 import { nonNumericCellIssues } from './validateZone';
 import { fieldUnitForAdornment, resolveFieldPresentation } from '../../lib/fieldPresentation';
-import { isElementCsvColumn, ROW_ONLY_ELEMENT_TYPES } from '../io/geometryCsvLayouts';
+import { coordsCellMessage, isElementCsvColumn, readCoordsCell, ROW_ONLY_ELEMENT_TYPES } from '../io/geometryCsvLayouts';
 import { resolveBuildingElementPitch } from '../derivePitchFromGeometry';
 import { ecaasOnlyProductLabels, ecaasOnlyProductMessage } from './ecaasOnlyProducts';
 import { getElementShape } from '../../lib/shapeUtils';
@@ -17,15 +20,17 @@ import {
   resolveContextShadingCentre,
 } from '../../lib/contextShadingGeometry';
 import { isContextGeneratedElement } from '../../lib/developmentContextShading';
-import { elementSchemaTakesField, simplifiedThermalBridgingOffered } from '../../lib/schemaCache';
-import { isConservatoryGlazing, windowSections } from '../../lib/hemieBundles';
+import { elementSchemaTakesField, missingFieldKindFor, simplifiedThermalBridgingOffered } from '../../lib/schemaCache';
+import { bayFloorConstruction, bayFloorGround, isConservatoryGlazing, windowSections } from '../../lib/hemieBundles';
 import { HEM_UNHEATED_PITCHED_ROOF_MAX_PITCH_DEG } from '../../lib/elementArea';
 import {
   targetRules,
   targetSchemaMode,
+  type ArealHeatCapacityScale,
   type GeometrySchemaPort,
 } from '../../../../geometry-editor-host/src/schemaPort';
 import { hasDefaultValue, type DefaultsLookup } from '../../lib/defaultsCache';
+import { fabricPresetForTarget, followedElement, hasFabricPresetRules, type FabricPreset } from '../../lib/fabricPreset';
 import {
   classifyWindowOpenings,
   windowOpeningRepairMessages,
@@ -67,7 +72,6 @@ import { withHostFindings, type HostValidationFindings, type MissingElement, typ
 import { validateZone } from './validateZone';
 import {
   detectMissingElements,
-  hotWaterSourceHeatSourceWetLinkMessagesForElement,
   systemElementProvidesSpaceHeatSystem,
   type PartFDetectionContext,
 } from './detectMissingElements';
@@ -79,11 +83,16 @@ import {
   getCumulativeBaseHeightsByFloorId,
   getEffectiveStoreyHeight,
   isVerticalLineWall,
+  windowRise,
 } from '../../lib/zoneDerivation';
-import { deriveFromHostRoof, isOpeningWithinWallLine, isPanelFullyOnRoof } from '../../lib/pvHostDerivation';
+import { fhsFloorCodeForCanvasFloor } from '../../lib/storeySemantics';
+import { deriveFromHostRoof, findOverlappedRoofId, isOpeningWithinWallLine, isPanelFullyOnRoof } from '../../lib/pvHostDerivation';
 import {
   getAreaBasedElementExportGeometry,
   getElementEffectiveArea,
+  getOpeningAboveStoreyCeiling,
+  getWallAboveStoreyCeiling,
+  type WallAboveStoreyCeiling,
   getElementGrossArea,
 } from '../../lib/elementArea';
 import { lineFaceEdgesAtPoint, readProfiledLineFace, wallFaceBreakpoints, wallFaceProblem } from '../../lib/profileLineFace';
@@ -98,14 +107,15 @@ import {
   roofFootprintIssueMessage,
 } from '../../lib/roofCutouts';
 import { inferPsiSourceFromValue } from '../../lib/simplifiedFabricMap';
-import { type HeatingSizing, type HeatSourceSizing, type SystemSizing } from '../../lib/heatingSizing';
+import { type CylinderSizing, type HeatingSizing, type HeatSourceSizing, type SystemSizing } from '../../lib/heatingSizing';
 import { fmtFlow, subjectOf } from '../../lib/heatingSizingView';
 import { getEffectiveLinearPsiFromWorkspaceSparseMap } from '../../lib/junctionPsiDefaultsCsv';
 import { getPApportionedLinearPsiForEditor } from '../thermalBridge/linearTbPsi';
-import { AREAL_HEAT_CAPACITY_CLASSES, arealHeatCapacityWrite, computeOpaqueUAndTotals, matchesArealHeatCapacityClass } from '../../lib/assemblyCalculator';
+import { AREAL_HEAT_CAPACITY_CLASSES, arealHeatCapacityWrite, computeOpaqueUAndTotals, matchesArealHeatCapacityClass, uValueAboveSurfaceResistancesMessage } from '../../lib/assemblyCalculator';
 import { effectiveFabricDisplayValues } from '../../lib/multiSelectAssemblyApply';
-import { parseVulcanAssemblyV1FromExtraJson } from '../../lib/assemblyAppliedUi';
-import { roundToTwoDecimals } from '../constants';
+import { withStatedIsHeatNetwork } from '../../lib/systemSchemaFlatten';
+import { layerWrittenFields, parseVulcanAssemblyV1FromExtraJson, TYPED_AREAL_HEAT_CAPACITY_KEY } from '../../lib/assemblyAppliedUi';
+import { roundToTwoDecimals, isVerticalPitch } from '../constants';
 import { thermalBridgeLinearHasPositiveRun } from '../../lib/thermalBridgeLinearGeometry';
 import { elementBaseElevationMForTb } from '../../lib/geometry3dMapper';
 import { findSuspendedGroundSurfaceForLineElement } from '../../lib/suspendedFloorGeometry';
@@ -144,28 +154,24 @@ import {
   primaryPipeRunGap,
   terminalConnectsToDuctEndpoint,
 } from '../../lib/mvhrDuctwork';
+import { hostFacing, isFanHost, takesHostFacing } from '../../lib/parentOrientation';
+import { isPointInPolygon2D } from '../../lib/pointInPolygon';
 import { MVHR_DUCT_ROLES, isMvhrDuctRole, isMvhrTerminalRole } from '../../lib/mvhrRoles';
 import { getHemieBundle, hemieBundleHostProblem, hemieBundleMissing } from '../../lib/hemieBundles';
 import { hemieConstructionType, hemieHeatCapacityBands, statedBuildType } from '../../lib/hemieFabric';
-import { resolveFieldLabelContent } from '../../lib/schemaDescriptionOverrides';
+import { enterFieldMessage, resolveFieldLabelContent } from '../../lib/schemaDescriptionOverrides';
+import { numberProblem, type Range } from '../../lib/rangeMessage';
 import { adjacentUnconditionedZone, takesUnconditionedZones, unconditionedZoneIssues, unconditionedZoneNames, ZONE_UNCONDITIONED } from '../../lib/unconditionedZones';
+
+const BATTERY_CAPACITY_KWH: Range = { min: 0, minExclusive: true, max: 50, unit: 'kWh' };
+const FRACTION: Range = { min: 0, max: 1 };
+const ORIENTATION_DEGREES: Range = { min: 0, max: 360, unit: '°' };
+const PITCH_DEGREES: Range = { min: 0, max: 180, unit: '°' };
 
 // ---------------- Module-level pure helpers ----------------
 // Hoisted from inside `validateElementCore` because they have no closure state. Available to
 // per-type validators that move into separate files in subsequent refactors.
 
-
-const plainLabel = (label: string) => label.replace(/\b([A-Z])([a-z]+)/g, (_, first: string, rest: string) => first.toLowerCase() + rest);
-/**
- * "Leakage When Stopped" -> "Enter the leakage when stopped"; a yes/no field ("Is Unheated Pitched Roof")
- * -> "Choose yes or no for unheated pitched roof". Capitalised words go lower case; acronyms (PV, FHS) stay.
- */
-const enterFieldMessage = (label: string, yesNo = false): string =>
-  yesNo ? `Choose yes or no for ${plainLabel(label.replace(/^Is /, ''))}` : `Enter the ${plainLabel(label)}`;
-const isYesNoField = (fieldSchema: unknown): boolean => {
-  const property = fieldSchema as { type?: unknown; anyOf?: Array<{ type?: unknown }> } | undefined;
-  return property?.type === 'boolean' || !!property?.anyOf?.some((branch) => branch.type === 'boolean');
-};
 
 export const geoIssue = (message: string, fieldKey?: string): ValidationIssue =>
   ({ message, source: 'geometry', fieldKey });
@@ -177,6 +183,14 @@ export const fhsIssue = (message: string, fieldKey?: string): ValidationIssue =>
 /** Stable validation metadata shared by canonical validation and the floor-picker projection. */
 export const FLOOR_STACK_WARNING_FIELD_KEY = 'floor_stack';
 export const FLOOR_STACK_WARNING_MESSAGE = 'Floor geometry may overlap or separate.';
+
+/**
+ * The most peak power (kWp) a m² of panels can give. Peak power is rated at 1000 W/m² (IEC 61215
+ * standard test conditions), so it is the module's efficiency in kW/m². The best modules on sale give
+ * 25% (TaiyangNews TOP SOLAR MODULES, October 2026: Aiko and LONGi back-contact modules). 0.26 leaves
+ * room for a width and height measured to the cm.
+ */
+const PV_MOST_KWP_PER_M2 = 0.26;
 
 const FLOOR_STACK_TOLERANCE_M = 0.05;
 
@@ -197,6 +211,7 @@ export function getFloorStackWarningElementIds(elements: Element[], floors: Floo
   const floorByZ = new Map(floors.map((floor) => [floor.zIndex, floor]));
   const byFloorZ = new Map<number, FloorStackInterval[]>();
   const affectedElementIds = new Set<string>();
+  const elementsById = Object.fromEntries(elements.map((element) => [element.id, element]));
 
   for (const element of elements) {
     if (!isVerticalLineWall(element) || isBundlePart(element)) continue;
@@ -238,11 +253,14 @@ export function getFloorStackWarningElementIds(elements: Element[], floors: Floo
     const bottomM = authoredBaseM ?? slabM;
     if (bottomM === null) continue;
 
+    // A wall that runs past the slab above has its own warning (wallIntoStoreyAboveMessage) and
+    // counts only up to that slab, so it does not put every wall of both storeys in doubt.
+    const intoStoreyAbove = getWallAboveStoreyCeiling(element, elementsById, floors);
     const intervals = byFloorZ.get(floorZ) ?? [];
     intervals.push({
       elementId: element.id,
       bottomM,
-      topM: bottomM + height,
+      topM: bottomM + (intoStoreyAbove ? intoStoreyAbove.ceilingAboveFootM : height),
     });
     byFloorZ.set(floorZ, intervals);
   }
@@ -264,6 +282,14 @@ export function getFloorStackWarningElementIds(elements: Element[], floors: Floo
   }
 
   return affectedElementIds;
+}
+
+/**
+ * The warning on a wall that runs past its storey into a storey with walls of its own
+ * (`getWallAboveStoreyCeiling`). The part above the slab is not exported as this wall.
+ */
+export function wallIntoStoreyAboveMessage(above: WallAboveStoreyCeiling): string {
+  return `This wall runs into ${fhsFloorCodeForCanvasFloor(above.storeyAboveZ)}: lower it to the storey height or split it. Its ${formatNumberForIssue(above.areaAboveM2)} m² above the storey's ceiling is not counted.`;
 }
 
 function formatNumberForIssue(value: number): string {
@@ -290,6 +316,7 @@ const strictlyAbove = (a: number, limit: number): boolean => a > limit && !close
 function physicalOpeningLimitIssues(
   rows: readonly WindowOpeningRow[],
   geometry: { width: number; height: number; baseHeight: number },
+  pitch: number | undefined,
 ): ValidationIssue[] {
   const { width, height, baseHeight } = geometry;
   if (!(width > 0) || !(height > 0)) return [];
@@ -302,7 +329,9 @@ function physicalOpeningLimitIssues(
       several ? 'window_part_list' : 'max_window_open_area',
     ));
   }
-  const head = baseHeight + height;
+  // A roof window's height runs up the slope: its head is height x sin(pitch) above its sill (`windowRise`),
+  // as the converter's `sill_and_head` reads it.
+  const head = baseHeight + height * windowRise(pitch);
   rows.forEach((row, index) => {
     const name = (field: string, single: string) => several ? `Part ${index + 1} ${field}` : single;
     if (row.free_area_height !== undefined && strictlyAbove(row.free_area_height, height)) {
@@ -355,7 +384,7 @@ function validateWindowOpenings(
     case 'needs_input':
       return openings.missing.map((field) => windowOpeningFieldIssue(el, field));
     case 'rows':
-      return physicalOpeningLimitIssues(openings.rows, getGeometry());
+      return physicalOpeningLimitIssues(openings.rows, getGeometry(), typeof el.pitch === 'number' ? el.pitch : undefined);
     case 'repair':
       return windowOpeningRepairMessages(openings).map((message) => geoIssue(message, 'window_part_list'));
   }
@@ -488,10 +517,10 @@ export interface ValidationContext {
   complianceValidationEnabled?: boolean;
   /** Part F checks; defaults to `complianceValidationEnabled`. */
   buildingRegulationsChecks?: boolean;
-  /** Checks any target needs, such as heat-source links; defaults to `complianceValidationEnabled`. */
-  modelValidityChecks?: boolean;
   /** Global inputs used to resolve the same ventilation-zone base height written on save. */
   complianceSettings?: GlobalSettingsShape;
+  /** The choices the target cannot run, from its last check (`unsupportedChoices.ts`). */
+  unsupportedChoices?: readonly UnsupportedChoice[];
   /**
    * Load order of `elementsById`: the save and the converter take the last Systems row's base in
    * this order. Without it the base reads `elementsById` order.
@@ -503,6 +532,8 @@ export interface ValidationContext {
   defaultsLoading?: boolean;
   /** Defaults resolver owned by the current editor document. */
   defaultsLookup?: DefaultsLookup;
+  /** The model's presets: an element is checked with the values its preset gives it, as it runs (`followedElement`). */
+  fabricPreset?: FabricPreset | null;
   /** When set, ψ matching workspace default (sparse CSV + Table 3.7 fallback) does not trigger table mismatch warning. */
   junctionPsiWorkspaceByType?: Record<string, number> | null;
   /**
@@ -535,7 +566,7 @@ function systemFragment(element: Element, section: string): Record<string, unkno
  * csv_row_entries, merge_wrapped_system_fragment): every key of its extra_json fragment as it is,
  * else its name, trimmed as the CSV parser trims a cell. Names are never case-folded or deduplicated.
  */
-function systemModelKeys(element: Element, section: 'HeatSourceWet' | 'SpaceHeatSystem'): Set<string> {
+function systemModelKeys(element: Element, section: 'HeatSourceWet' | 'SpaceHeatSystem' | 'HotWaterSource'): Set<string> {
   if (element.type !== 'System' || element.subcategory !== section) return new Set();
   const fragment = systemFragment(element, section);
   if (fragment) return new Set(Object.keys(fragment));
@@ -575,6 +606,16 @@ function spaceHeatSystemKeyResolver(elements: readonly Element[]): (element: Ele
 export function heatSourceSizingsFor(sizing: HeatingSizing, element: Element): HeatSourceSizing[] {
   const keys = systemModelKeys(element, 'HeatSourceWet');
   return sizing.heatSources.filter((s) => keys.has(s.name));
+}
+
+/**
+ * The cylinder sizing of the HotWaterSource System element that writes "hw cylinder": by that key, or as the
+ * model's only hot water source, which HEM:EPC renames to it (vulcan-model-transform names_main_hot_water_source).
+ */
+export function cylinderSizingFor(sizing: HeatingSizing, element: Element, elements: readonly Element[]): CylinderSizing | null {
+  const keys = systemModelKeys(element, 'HotWaterSource');
+  const only = keys.size === 1 && elements.reduce((n, e) => n + systemModelKeys(e, 'HotWaterSource').size, 0) === 1;
+  return keys.has('hw cylinder') || only ? sizing.cylinder : null;
 }
 
 /** The sizing entry of a SpaceHeatSystem's System element, or of the system a WetEmitter links. */
@@ -672,11 +713,20 @@ function requiredSchemaFieldHasValue(
 /**
  * Values the saved row still yields when the element field is unset: what the save derives from the
  * geometry (area, width, height, base height, pitch), and the converter's area (width x height),
- * window mid height (base height + height / 2), vertical pitch for a two-point base line and PV
- * panel size from its polygon.
+ * window mid height (base height + height / 2), vertical pitch for a two-point base line, PV
+ * panel size from its polygon and a hosted element's facing from its host.
  */
-function derivedFromOwnColumns(element: Element, field: string, globalOrientationOffset: number | undefined): boolean {
+function derivedFromOwnColumns(
+  element: Element,
+  field: string,
+  globalOrientationOffset: number | undefined,
+  elementsById: Record<string, Element> | undefined,
+): boolean {
   const row = element as unknown as Record<string, unknown>;
+  // A hosted window, door, vent or fan saves its host's orientation and pitch.
+  if ((field === 'orientation360' || field === 'pitch') && elementsById && takesHostFacing(element)) {
+    return hostFacing(element, elementsById, globalOrientationOffset ?? 0)[field] !== undefined;
+  }
   if (field === 'pitch') {
     return resolveBuildingElementPitch(element as Parameters<typeof resolveBuildingElementPitch>[0]) !== undefined
       || (Array.isArray(element.coordinates) && element.coordinates.length === 2);
@@ -691,6 +741,15 @@ function derivedFromOwnColumns(element: Element, field: string, globalOrientatio
     if (field === 'wet_emitter_type') return !!row.subcategory;
     if (field === 'emitter_floor_area') return isPositiveFiniteNumber(row.area);
     if (field === 'n_units') return isWholeUnitCount(row.unit_number);
+    // A radiator's type gives its n and convective fraction, and its c per metre over the line drawn;
+    // its rated output at ΔT50 gives c too (vulcan-model-transform `radiator_types`, `heat_output_dt50`).
+    // A radiator with no type is asked once, on its Type, by the converter (E_RADIATOR_TYPE).
+    if (row.subcategory === 'radiator' && (field === 'n' || field === 'frac_convective')) return true;
+    if (row.subcategory === 'radiator' && (field === 'c_per_m' || field === 'length')) return drawnLine(element);
+    if (field === 'c') {
+      return isPositiveFiniteNumber(readRecord(row.extra_json).heat_output_dt50) || isPositiveFiniteNumber(row.heat_output_dt50)
+        || (row.subcategory === 'radiator' && drawnLine(element));
+    }
   }
   // The converter derives PV panel width and height from a polygon (derive_pv_dimensions_from_coords).
   if (element.type === 'OnSiteGeneration' && (field === 'width' || field === 'height')) {
@@ -707,6 +766,18 @@ function derivedFromOwnColumns(element: Element, field: string, globalOrientatio
   return false;
 }
 
+/**
+ * A line the user drew, as the converter reads one (`plan_length`, `at_default_coords`): two or more
+ * points, a length above 0, and not still the coords the editor gave it when it added the element.
+ */
+function drawnLine(element: Element): boolean {
+  const points = element.coordinates ?? [];
+  if (points.length < 2) return false;
+  const length = points.slice(1).reduce((sum, point, i) => sum + Math.hypot(point.x - points[i]!.x, point.y - points[i]!.y), 0);
+  const marker = readRecord(element.extra_json)[DEFAULT_COORDS_KEY];
+  return length > 0 && JSON.stringify(marker) !== JSON.stringify(defaultCoordsMarker(points)[DEFAULT_COORDS_KEY]);
+}
+
 const readRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -717,6 +788,9 @@ const MECHANICAL_VENTILATION_TYPICAL_MAX_SFP_IN_USE_FACTOR = 2.5;
 // uncapped. Current project presets and FHS reference inputs are <= 2 W/(l/s), so 5 leaves
 // substantial headroom while still catching lost-decimal inputs before simulation.
 const MECHANICAL_VENTILATION_UNUSUALLY_HIGH_EFFECTIVE_SFP_W_PER_L_S = 5;
+// Advisory as for SFP: the schemas leave the flow uncapped. A dwelling's whole-house flow is a few
+// hundred m³/h at most, so 1000 catches a lost decimal point (5000 for 500) before the run.
+const MECHANICAL_VENTILATION_UNUSUALLY_HIGH_FLOW_M3_H = 1000;
 
 function pushMechanicalVentilationPerformanceValidation(
   element: MechanicalVentilation,
@@ -729,6 +803,16 @@ function pushMechanicalVentilationPerformanceValidation(
   const hasField = (field: string): boolean =>
     Object.prototype.hasOwnProperty.call(elementData, field) ||
     Object.prototype.hasOwnProperty.call(extraJson, field);
+
+  const flow = valueFor('design_outdoor_air_flow_rate');
+  if (typeof flow === 'number' && Number.isFinite(flow) && flow > MECHANICAL_VENTILATION_UNUSUALLY_HIGH_FLOW_M3_H) {
+    warnings.push(
+      geoIssue(
+        `Design outdoor air flow rate ${formatNumberForIssue(flow)} m³/h is unusually high for a dwelling; check the value and the decimal point`,
+        'design_outdoor_air_flow_rate',
+      ),
+    );
+  }
 
   const sfpInUseFactor = valueFor('SFP_in_use_factor');
   if (
@@ -814,6 +898,12 @@ const heatSourceWetReferenceMap = (elements: Element[]): Map<string, Record<stri
   return map;
 };
 
+// "a", "a and b", "a, b and c" (Intl.ListFormat is outside the Community TS lib).
+const LIST_FORMAT = {
+  format: (items: readonly string[]) =>
+    items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`,
+};
+
 // Mirrors the merge's `NAMED_UI_ONLY_EXTRA_JSON_KEYS` / `NAME_KEYED_LEVELS` in
 // `crates/vulcan-model-transform/src/builder.rs`: UI-only keys are stripped from an entry before
 // rows are compared, except at levels whose keys are user-chosen names. Paths are relative to one
@@ -867,10 +957,7 @@ const duplicateSystemDefinitionMessagesForElement = (
     for (const [name, value] of entries) {
       let entry = value;
       // `ensure_fhs_heat_source_wet_defaults` runs before the comparison.
-      if (section === 'HeatSourceWet' && complianceValidationEnabled && entry && typeof entry === 'object'
-        && !Array.isArray(entry) && !('is_heat_network' in entry)) {
-        entry = { ...entry, is_heat_network: false };
-      }
+      if (section === 'HeatSourceWet' && complianceValidationEnabled) entry = withStatedIsHeatNetwork(entry, true);
       const payload = mergeComparableEntry(section, entry);
       const key = `${section}\0${name}`;
       const previous = owners.get(key);
@@ -896,40 +983,6 @@ const duplicateSystemDefinitionMessagesForElement = (
       }
     } else if (subcategory === 'HotWaterSource' || subcategory === 'SpaceCoolSystem') {
       own(subcategory, row, mergeRowEntries(subcategory, row, extra));
-    }
-  }
-  return messages;
-};
-
-const spaceHeatSystemHeatSourceWetLinkMessagesForElement = (
-  element: Element,
-  elements: Element[],
-): string[] => {
-  if (element.type !== 'System' || (element as System).subcategory !== 'SpaceHeatSystem') return [];
-  const heatSources = heatSourceWetReferenceMap(elements);
-  const spaceHeatSystems = readRecord(readRecord(element.extra_json).SpaceHeatSystem);
-  const messages: string[] = [];
-  for (const [name, rawSystem] of Object.entries(spaceHeatSystems)) {
-    const system = readRecord(rawSystem);
-    const systemType = typeof system.type === 'string' ? system.type : '';
-    if (systemType !== 'WetDistribution' && systemType !== 'WarmAir') continue;
-    const linkedName = readRecord(system.HeatSource).name;
-    const linked = typeof linkedName === 'string' ? linkedName.trim() : '';
-    if (!linked) {
-      messages.push(`SpaceHeatSystem "${name}" must link a heat source`);
-      continue;
-    }
-    const heatSource = heatSources.get(linked);
-    if (!heatSource) {
-      messages.push(`SpaceHeatSystem "${name}" links heat source "${linked}" but no matching heat source exists`);
-      continue;
-    }
-    if (systemType === 'WarmAir') {
-      if (heatSource.type !== 'HeatPump') {
-        messages.push(`WarmAir SpaceHeatSystem "${name}" must link a heat pump heat source`);
-      } else if (heatSource.sink_type !== 'Air') {
-        messages.push(`WarmAir SpaceHeatSystem "${name}" must link a heat pump heat source with sink_type "Air"`);
-      }
     }
   }
   return messages;
@@ -980,6 +1033,59 @@ function projectedVerticalHeightForStoreyCheck(
   if (typeof pitch !== 'number' || !Number.isFinite(pitch)) return height;
   const projected = height * Math.abs(Math.sin((pitch * Math.PI) / 180));
   return Number.isFinite(projected) ? projected : height;
+}
+
+/**
+ * The warning for an element whose own heat capacity is below the lightest class on `scale` but
+ * which takes that class: from its layers, or a number set aside when the target changed.
+ */
+function belowLightestClassWarning(extra: Record<string, unknown>, scale: ArealHeatCapacityScale): string | null {
+  const lightest = AREAL_HEAT_CAPACITY_CLASSES[scale]['Very light'];
+  const kJ = (j: number) => `${Math.round(j / 1000)} kJ/m²·K`;
+  const sentence = (source: string, j: number) =>
+    `${source} ${kJ(j)}, but the lightest class is ${kJ(lightest)}, so the run gives this element more thermal mass than it has. HEM has no lighter class.`;
+  const layerSum = parseVulcanAssemblyV1FromExtraJson(extra)?.arealHeatCapacity_J_m2K;
+  if (typeof layerSum === 'number' && layerSum < lightest && layerWrittenFields(extra).includes('areal_heat_capacity')) {
+    return sentence('The layers give', layerSum);
+  }
+  const typed = readRecord(extra[TYPED_AREAL_HEAT_CAPACITY_KEY]);
+  if (typeof typed.value === 'number' && typed.value < lightest && typed.as === 'Very light' && extra.areal_heat_capacity === 'Very light') {
+    return sentence('The stated value is', typed.value);
+  }
+  return null;
+}
+
+/** Above these a value is far outside what a home has, most likely a slip: a warning, and the run goes. */
+const WALL_HEIGHT_CHECK_M = 10;
+/**
+ * The highest tabulated U-value a home's element has is single glazing in a metal frame with no thermal break:
+ * 5.7 W/(m²·K) plus 0.3 (SAP 10.2 Table 6e and its Note 3), 6.0. A single-glazed roof window has no inclination
+ * value in that table and is a little higher in use, so the check is above both.
+ */
+const U_VALUE_CHECK = 7;
+const OPAQUE_U_TO_R_TYPES = ['BuildingElementOpaque', 'BuildingElementAdjacentConditionedSpace', 'BuildingElementAdjacentUnconditionedSpace_Simple'];
+
+/** Warnings on a fabric element's height (a wall's) and U-value far outside what a home has. */
+function pushFarOutWarnings(
+  element: { type: string; height?: unknown; u_value?: unknown; pitch?: unknown; extra_json?: Record<string, unknown> | null },
+  warnings: ValidationIssue[],
+  geo: (message: string, fieldKey?: string) => ValidationIssue,
+  wall: boolean,
+): void {
+  if (wall && typeof element.height === 'number' && element.height > WALL_HEIGHT_CHECK_M) {
+    warnings.push(geo(`The height is more than ${WALL_HEIGHT_CHECK_M} m. Check it.`, 'height'));
+  }
+  // The typed U-value, on the row or in extra_json.
+  const u = element.u_value ?? element.extra_json?.u_value;
+  // HEM turns every element's U-value into a construction resistance (1/U less the surface resistances). A window's
+  // is not checked here: single glazing in a metal frame, 5.7 W/(m²·K), is under the 5.79 limit, and a window up to 7 is
+  // a stated value (U_VALUE_CHECK); HEM still runs it, with a negative resistance.
+  const tooHigh = typeof u === 'number' && OPAQUE_U_TO_R_TYPES.includes(element.type)
+    ? uValueAboveSurfaceResistancesMessage(u, resolveBuildingElementPitch(element as Parameters<typeof resolveBuildingElementPitch>[0]) ?? 90) : null;
+  if (tooHigh) warnings.push(geo(tooHigh, 'u_value'));
+  else if (typeof u === 'number' && u > U_VALUE_CHECK) {
+    warnings.push(geo(`The U-value is more than ${U_VALUE_CHECK} W/(m²·K). Check it.`, 'u_value'));
+  }
 }
 
 /**
@@ -1065,7 +1171,7 @@ function pushOpaqueSemanticFlagShapeIssuesIfNeeded(
 
   if (element.is_external_door === true) {
     const pitch = effectiveElementPitchDeg(element);
-    if (shape !== 'line' || Math.round(pitch) !== 90) {
+    if (shape !== 'line' || !isVerticalPitch(pitch)) {
       issues.push(
         geo(
           'External door must be an opaque vertical line opening',
@@ -1095,7 +1201,7 @@ const OPENING_IN_FACE_TOL_M = 0.01;
  * are straight between bends, so checking at the opening's ends and at every bend of either face
  * between them covers the whole opening. Null when it fits or the wall has no profiled face.
  */
-function openingOutsideWallFaceIssue(opening: Element, wall: Element, floors: Floor[]): string | null {
+function openingOutsideWallFaceIssue(opening: Element, wall: Element, floors: StackFloor[]): string | null {
   const wallFace = readProfiledLineFace(wall.extra_json);
   if (!wallFace || opening.coordinates?.length !== 2 || wall.coordinates?.length !== 2) return null;
   type Plan = { x: number; y: number };
@@ -1133,7 +1239,7 @@ function openingOutsideWallFaceIssue(opening: Element, wall: Element, floors: Fl
 function staleRoofFitWarning(
   element: Element,
   elements: Element[],
-  floors: Floor[],
+  floors: StackFloor[],
   globalOrientationOffset: number | undefined,
 ): string | null {
   const face = readProfiledLineFace((element as { extra_json?: unknown }).extra_json);
@@ -1153,7 +1259,7 @@ function staleRoofFitWarning(
 function roofFootprintIssueWarnings(
   element: Element,
   elements: Element[],
-  floors: Floor[],
+  floors: StackFloor[],
   globalOrientationOffset: number | undefined,
 ): string[] {
   if (element.type !== 'BuildingElementOpaque' && !isFootprintWall(element)) return [];
@@ -1258,12 +1364,33 @@ function isOnHostWall(opening: Element['coordinates'] | undefined, wall: Element
  * a light's `bulbs` (its count, power and efficacy), the hot water outlet sections (one row per outlet)
  * and the adjacent-space flag.
  */
+/**
+ * The PV array whose inverter this one shares (`inverter_shared_with`): the named element when it
+ * is a PV array with its own inverter, else undefined.
+ */
+export function sharedInverterHost(element: Element, elements: readonly Element[]): Element | undefined {
+  const name = (element.extra_json ?? {}).inverter_shared_with;
+  if (typeof name !== 'string') return undefined;
+  return elements.find((other) => other.type === 'OnSiteGeneration' && other.id !== element.id && other.name === name
+    && (other as { generation_type?: string }).generation_type === 'PhotovoltaicSystem'
+    && typeof (other.extra_json ?? {}).inverter_shared_with !== 'string');
+}
+
 const CONVERTER_BUILT_FIELDS: Readonly<Record<string, readonly string[]>> = {
   BuildingElementTransparent: ['shading', 'window_part_list'],
   OnSiteGeneration: ['shading'],
   Lighting: ['bulbs'],
   HotWaterDemand: ['Shower', 'Bath', 'Other', 'Distribution'],
 };
+/**
+ * Inputs an existing building's conversion never reads, so the form does not show them and no check
+ * asks for them: an obstacle's height, distance and transparency (it reads the kind alone). Their stored
+ * values stay. A field it never reads for any element of a type is the target's `hiddenFields`.
+ */
+const existingBuildingIgnores = (element: Element, field: string): boolean =>
+  (element.type === 'WindowShading' && (element as WindowShading).shading_type === 'object'
+    && (field === 'height' || field === 'distance' || field === 'transparency'));
+
 const converterBuilds = (type: string, field: string): boolean =>
   field === 'is_adjacent_space_within_dwelling' || !!CONVERTER_BUILT_FIELDS[type]?.includes(field);
 
@@ -1271,9 +1398,9 @@ const converterBuilds = (type: string, field: string): boolean =>
 const rootSchemaFor = (context: ValidationContext): unknown =>
   context.schemaPort.availability === 'available' ? context.schemaPort.getRootSchema(targetSchemaMode(context.schemaPort)) : undefined;
 
-/** An existing-building model: the EPC conversion reads categories and defaults where a new build reads drawn detail. */
-const isExistingBuildingContext = (context: ValidationContext): boolean =>
-  (context.complianceSettings as { IsExistingBuilding?: boolean } | undefined)?.IsExistingBuilding === true;
+/** The model takes HEMIE form (`constructionBands`): the conversion reads categories and defaults where a new build reads drawn detail. */
+const takesHemieForm = (context: ValidationContext): boolean =>
+  targetRules(context.schemaPort, context.complianceSettings ?? {}).constructionBands;
 
 const ventilationBaseFrames = new WeakMap<Element[], WeakMap<object, WeakMap<object, VentilationZoneBaseFrame | undefined>>>();
 const NO_FLOORS = {};
@@ -1303,12 +1430,22 @@ function ventilationZoneBaseFrameFor(elements: Element[], floors: Floor[] | unde
 }
 
 export const validateElementCore = (
-  element: Element,
+  drawn: Element,
   context: ValidationContext,
 ): ValidationResult => {
+  // Off an existing building, a bay floor joins the ground floor it extends (the converter's join_bay_floors): it is
+  // checked with that floor's construction, as the converter builds it, and its own area is never sent alone.
+  const bayFloor = getHemieBundle(drawn)?.kind === 'bay' && getHemieBundle(drawn)?.role === 'floor';
+  const joinedGround = bayFloor && context.elementsById && !targetRules(context.schemaPort, context.complianceSettings ?? {}).constructionBands
+    ? bayFloorGround(drawn, Object.values(context.elementsById)) : null;
+  const joined = joinedGround ? bayFloorConstruction(drawn, Object.values(context.elementsById!)) : drawn;
+  // Checked as it runs: with the values its preset gives it.
+  const element = context.fabricPreset && hasFabricPresetRules()
+    ? followedElement(joined, fabricPresetForTarget(context.fabricPreset, targetRules(context.schemaPort, context.complianceSettings ?? {})))
+    : joined;
   // A type the target excludes (lighting on an existing building) shows no inputs and the run
   // leaves it out, so it has nothing to check.
-  if (targetRules(context.schemaPort, context.complianceSettings ?? {}).excludedElementTypes[element.type]) {
+  if (excludedElementTypes(context.unsupportedChoices ?? [])[element.type]) {
     return { hasIssues: false, issues: [], hasWarnings: false, warnings: [], hasMissingElements: false, missingElements: [] };
   }
   // Optional debug instrumentation (off by default).
@@ -1323,11 +1460,14 @@ export const validateElementCore = (
   })();
   const t0 = dbg ? performance.now() : 0;
 
-  const issues: ValidationIssue[] = ((context.sourceCsvVersion ?? 3) >= 3 || context.csvUpgradeRequested ? csvMigrationIssues([element], context.sourceCsvVersion) : []).map(issue => ({ source: 'geometry', fieldKey: 'u_value', message: `CSV_U_VALUE_MEANING_REQUIRED: ${issue.elementName} has legacy U-value ${issue.value}; choose its meaning in the migration review before saving.` }));
+  const issues: ValidationIssue[] = ((context.sourceCsvVersion ?? 3) >= 3 || context.csvUpgradeRequested ? csvMigrationIssues([element], context.sourceCsvVersion) : []).map(issue => ({ source: 'geometry', fieldKey: 'u_value', message: csvUValueMeaningMessage([issue.elementName]) }));
   // First, so it is the issue kept for its field.
-  issues.push(...nonNumericCellIssues(element.nonNumericCells).map((issue) => (issue.fieldKey === 'parts'
-    ? { ...issue, message: `Parts is '${element.nonNumericCells!.parts}'. Write start:end:distance for each part, separated by semicolons.` }
-    : issue)));
+  issues.push(...nonNumericCellIssues(element.nonNumericCells).map((issue) => {
+    if (issue.fieldKey === 'parts') return { ...issue, message: `Parts is '${element.nonNumericCells!.parts}'. Write start:end:distance for each part, separated by semicolons.` };
+    // As the converter's E055 (`check_cells`).
+    if (issue.fieldKey === 'coords') return { ...issue, message: coordsCellMessage(element.name, readCoordsCell(element.nonNumericCells!.coords).unreadable ?? '') };
+    return issue;
+  }));
   if (element.name === CONTEXT_SHADING_DEFAULT_CENTRE) issues.push(geoIssue(CONTEXT_SHADING_RESERVED_NAME, 'name'));
   const wallFaceIssue = profiledWallFaceIssue(element);
   if (wallFaceIssue) issues.push(geoIssue(wallFaceIssue, 'height'));
@@ -1338,7 +1478,7 @@ export const validateElementCore = (
   if (bundleHostIssue) issues.push(geoIssue(bundleHostIssue, 'coordinates'));
   // A required input the part still lacks: nothing is drawn or entered for it.
   const bundleMissing = context.elementsById && getHemieBundle(element)?.role === 'front-wall'
-    ? hemieBundleMissing(element, Object.values(context.elementsById), targetRules(context.schemaPort, context.complianceSettings ?? {}).hemieBundles)
+    ? hemieBundleMissing(element, Object.values(context.elementsById), targetRules(context.schemaPort, context.complianceSettings ?? {}).constructionBands)
     : null;
   if (bundleMissing) issues.push(geoIssue(bundleMissing, 'coordinates'));
   const warnings: ValidationIssue[] = [];
@@ -1353,7 +1493,6 @@ export const validateElementCore = (
   const floors = context.floors;
   const complianceValidationEnabled = context.complianceValidationEnabled || false;
   const buildingRegulationsChecks = context.buildingRegulationsChecks ?? complianceValidationEnabled;
-  const modelValidityChecks = context.modelValidityChecks ?? complianceValidationEnabled;
   const numberOfBedrooms = context.numberOfBedrooms;
   const defaultsLoading = context.defaultsLoading || false;
   const schemaPort = context.schemaPort;
@@ -1404,6 +1543,7 @@ export const validateElementCore = (
               ? 'junction_type'
               : undefined;
       const item = geo(li.message, fieldKey);
+      // The finder owns each finding's severity.
       if (li.severity === 'error') issues.push(item);
       else warnings.push(item);
     }
@@ -1412,11 +1552,20 @@ export const validateElementCore = (
   // Shared across a validation pass, so derivations keyed on them (roof cut-outs) run once.
   const allElements = elementsById ? elementsOf(elementsById) : [];
   const elementsForBase = elementsById && context.elementIds ? elementsInLoadOrder(elementsById, context.elementIds) : allElements;
-  const effectiveFloors = (): Floor[] => (floors ? effectiveFloorsOf(floors, allElements) : []);
+  const effectiveFloors = (): StackFloor[] => (floors ? effectiveFloorsOf(floors, allElements) : []);
   const floorStackWarnings = context.floorStackWarningElementIds
     ?? (floors ? getFloorStackWarningElementIds(allElements, floors) : new Set<string>());
   if (floorStackWarnings.has(element.id)) {
     warnings.push(geo(FLOOR_STACK_WARNING_MESSAGE, FLOOR_STACK_WARNING_FIELD_KEY));
+  }
+  const aboveCeiling = elementsById && floors ? getWallAboveStoreyCeiling(element, elementsById, floors) : null;
+  if (aboveCeiling) warnings.push(geo(wallIntoStoreyAboveMessage(aboveCeiling), 'height'));
+  const openingAboveCeiling = elementsById && floors ? getOpeningAboveStoreyCeiling(element, elementsById, floors) : null;
+  if (openingAboveCeiling) {
+    warnings.push(geo(
+      `This opening is above the ceiling of the storey of '${openingAboveCeiling.wallName}', in ${fhsFloorCodeForCanvasFloor(openingAboveCeiling.storeyAboveZ)}: put it in the ${fhsFloorCodeForCanvasFloor(openingAboveCeiling.storeyAboveZ)} wall.`,
+      'base_height',
+    ));
   }
   const roofFitWarning = elementsById
     ? staleRoofFitWarning(element, allElements, effectiveFloors(), context.globalOrientationOffset)
@@ -1435,11 +1584,10 @@ export const validateElementCore = (
     const trimmed = name?.trim();
     return trimmed ? candidates.filter((candidate) => candidate.name.trim() === trimmed) : [];
   };
-  const isVentParent = (candidate: Element): boolean =>
-    candidate.type === 'BuildingElementOpaque' || candidate.type === 'BuildingElementTransparent';
+  const ventParents = allElements.filter((candidate) =>
+    candidate.type === 'BuildingElementOpaque' || candidate.type === 'BuildingElementTransparent');
   const mvhrUnits = allElements.filter((candidate) => candidate.type === 'MechanicalVentilation');
   const terminalHosts = allElements.filter(isMvhrTerminalHost);
-  const ventParents = allElements.filter(isVentParent);
   const linkedMvhrDucts = (mvhrName: string): MechanicalVentilationDuctwork[] =>
     allElements.filter(
       (candidate): candidate is MechanicalVentilationDuctwork =>
@@ -1474,10 +1622,15 @@ export const validateElementCore = (
   // An opening drawn off its host wall: the user moves it or changes its host (it is never moved for them).
   if (elementsById && element.parent_element && (element.type === 'BuildingElementTransparent'
     || (element.type === 'BuildingElementOpaque' && (element as BuildingElementOpaque).is_external_door))) {
-    const host = Object.values(elementsById).find((candidate) => candidate.name === element.parent_element
+    const hosts = Object.values(elementsById).filter((candidate) => candidate.name === element.parent_element
       && candidate.zoneId === element.zoneId && candidate.id !== element.id);
-    if (host && !isOnHostWall(element.coordinates, host.coordinates)) {
-      // Only an existing-building conversion uses the host link for position; elsewhere it changes no result.
+    const host = hosts[0];
+    // A missing host is the converter's E_HOSTED_ELEMENT_HOST, shown on the opening. Two hosts of
+    // one name stop the CSV parse (E007) before any element error, so the editor names them.
+    if (hosts.length > 1) issues.push(geo('Parent reference is ambiguous', 'parent_element'));
+    else if (host && !isOnHostWall(element.coordinates, host.coordinates)) {
+      // Every conversion takes the opening's orientation and pitch from its host; an existing-building
+      // conversion also takes its position from it.
       (targetRules(schemaPort, context.complianceSettings ?? {}).constructionBands ? issues : warnings)
         .push(geo('Not on its host wall: move it onto the wall or change its host.', 'parent_element'));
     }
@@ -1501,7 +1654,7 @@ export const validateElementCore = (
       const shape = getElementShape(el);
       // The converter blocks a drawing that does not place the ventilation zone base (E069).
       const frame = context.complianceSettings && ventilationZoneBaseFrameFor(elementsForBase, floors, context.complianceSettings);
-      if (frame?.problem && frame.problemElementIds?.includes(el.id)) issues.push(geo(frame.problem, 'base_height'));
+      if (frame?.problem && frame.problemElementIds?.includes(el.id)) issues.push(geo(`${frame.problem} ${frame.problemAction}`, 'base_height'));
 
       if (shape === 'sloped-polygon' && el.coordinates && el.coordinates.length >= 3) {
         const derivedDimensions = deriveSlopedElementDimensions(el, context.globalOrientationOffset);
@@ -1514,7 +1667,7 @@ export const validateElementCore = (
           issues.push(geo('Height cannot be 0', 'height'));
         }
         if (!derivedDimensions || derivedDimensions.area === 0) {
-          warnings.push(geo('Area is 0 — check coordinates', 'area'));
+          warnings.push(geo('The area is 0. Check its drawn points.', 'area'));
         }
         pushSlopedDimensionOverrideWarnings(el, warnings, context.globalOrientationOffset);
       } else if (shape === 'polygon' && el.coordinates && el.coordinates.length >= 3) {
@@ -1531,17 +1684,17 @@ export const validateElementCore = (
         }
         // Area is derived from polygon, so only warn if truly problematic
         if (derivedArea === 0) {
-          warnings.push(geo('Area is 0 — check coordinates', 'area'));
+          warnings.push(geo('The area is 0. Check its drawn points.', 'area'));
         }
       } else {
         // Use stored values for line elements
         if (!el.width || el.width === 0) {
           issues.push(geo('Width cannot be 0', 'width'));
         }
-        if (!el.height || el.height === 0) {
-          issues.push(geo('Height cannot be 0', 'height'));
-        }
+        // An empty field asks for a value; only a typed 0 is "cannot be 0".
+        if (!el.height) issues.push(geo(el.height === 0 ? 'Height cannot be 0' : 'Enter a height.', 'height'));
       }
+      pushFarOutWarnings(el, warnings, geo, shape !== 'sloped-polygon' && shape !== 'polygon');
       // Do NOT check window-specific fields for opaque
       pushHorizontalPolygonPitchIssueIfNeeded(element, issues, geo);
       pushOpaqueSemanticFlagShapeIssuesIfNeeded(el, issues, warnings, geo);
@@ -1562,7 +1715,7 @@ export const validateElementCore = (
           issues.push(geo('Height cannot be 0', 'height'));
         }
         if (!derivedDimensions || derivedDimensions.area === 0) {
-          warnings.push(geo('Area is 0 — check coordinates', 'area'));
+          warnings.push(geo('The area is 0. Check its drawn points.', 'area'));
         }
         pushSlopedDimensionOverrideWarnings(el, warnings, context.globalOrientationOffset);
       } else if (shape === 'polygon' && el.coordinates && el.coordinates.length >= 3) {
@@ -1579,17 +1732,17 @@ export const validateElementCore = (
         }
         // Area is derived from polygon, so only warn if truly problematic
         if (derivedArea === 0) {
-          warnings.push(geo('Area is 0 — check coordinates', 'area'));
+          warnings.push(geo('The area is 0. Check its drawn points.', 'area'));
         }
       } else {
         // Use stored values for line elements
         if (!el.width || el.width === 0) {
           issues.push(geo('Width cannot be 0', 'width'));
         }
-        if (!el.height || el.height === 0) {
-          issues.push(geo('Height cannot be 0', 'height'));
-        }
+        // An empty field asks for a value; only a typed 0 is "cannot be 0".
+        if (!el.height) issues.push(geo(el.height === 0 ? 'Height cannot be 0' : 'Enter a height.', 'height'));
       }
+      pushFarOutWarnings(el, warnings, geo, false);
       // Window-specific checks (only for transparent elements)
       if (!isPositiveFiniteNumber(el.frame_area_fraction) && !leftToTarget(el.type, 'frame_area_fraction')) {
         issues.push(geo('Frame Area Fraction is required and must be greater than 0', 'frame_area_fraction'));
@@ -1659,8 +1812,10 @@ export const validateElementCore = (
       if ((!groundElement.perimeter || groundElement.perimeter === 0) && !leftToTarget(element.type, 'perimeter')) {
         issues.push(geo('Perimeter cannot be 0', 'perimeter'));
       }
-      if (!groundElement.floor_type) {
-        issues.push(geo(`${resolveFieldLabelContent('floor_type')} is required`, 'floor_type'));
+      // A bay floor takes the construction of the ground floor under its host wall (the converter gives it); with none, it needs its own.
+      const construction = elementsById ? bayFloorConstruction(groundElement, Object.values(elementsById)) : groundElement;
+      if (!construction.floor_type) {
+        issues.push(geo(`${enterFieldMessage(resolveFieldLabelContent('floor_type'), missingFieldKindFor('floor_type', targetSchemaMode(context.schemaPort)))}.`, 'floor_type'));
       }
       if (!groundElement.isPlaceholder) {
         const layers = elementAssemblyLayers(groundElement);
@@ -1693,6 +1848,8 @@ export const validateElementCore = (
     case 'BuildingElementAdjacentUnconditionedSpace_Simple':
     case 'BuildingElementPartyWall': {
       const adjacentElement = element as BuildingElementAdjacentConditionedSpace | BuildingElementAdjacentUnconditionedSpace_Simple | BuildingElementPartyWall;
+      // A party wall's U-value goes through HEM's own party wall rules, not 1/U less the surface resistances.
+      if (element.type !== 'BuildingElementPartyWall') pushFarOutWarnings(adjacentElement, warnings, geo, false);
       if (element.type === 'BuildingElementPartyWall' && getElementShape(adjacentElement) !== 'line') {
         issues.push(geo('Party wall must be a single wall segment (line), not a polygon', 'coordinates'));
       }
@@ -1747,7 +1904,7 @@ export const validateElementCore = (
 
       const namedZone = element.type === 'BuildingElementAdjacentUnconditionedSpace_Simple' ? adjacentUnconditionedZone(element) : undefined;
       if (namedZone !== undefined && !element.isPlaceholder) {
-        if (!takesUnconditionedZones(rootSchemaFor(context), isExistingBuildingContext(context))) {
+        if (!takesUnconditionedZones(rootSchemaFor(context), takesHemieForm(context))) {
           issues.push(schema('This model cannot have unconditioned zones. Choose Resistance and enter the unheated space\'s resistance.', ZONE_UNCONDITIONED));
         } else if (elementsById && !unconditionedZoneNames(Object.values(elementsById)).includes(namedZone)) {
           issues.push(schema(`Next to unconditioned zone '${namedZone}', which the model does not have. Choose a zone or add one.`, ZONE_UNCONDITIONED));
@@ -1776,7 +1933,11 @@ export const validateElementCore = (
         const extra = adjacentElement.extra_json ?? {};
         const cavityType = extra.party_wall_cavity_type;
         if (typeof cavityType !== 'string' || cavityType.trim() === '') {
-          if (!leftToTarget(element.type, 'party_wall_cavity_type')) issues.push(schema('Party wall cavity type must be set', 'party_wall_cavity_type'));
+          // The defaults template's cavity type is what the converter sends: no message then.
+          if (!leftToTarget(element.type, 'party_wall_cavity_type')
+            && !(context.defaultsLookup?.hasDefaultValue ?? hasDefaultValue)('party_wall_cavity_type', element.type)) {
+            issues.push(schema('Choose the party wall cavity type.', 'party_wall_cavity_type'));
+          }
         } else {
           const layers = elementAssemblyLayers(adjacentElement);
           if (layers.length > 0) {
@@ -1785,7 +1946,7 @@ export const validateElementCore = (
             if (expectsCavityLayer && !hasCavityLayer) {
               issues.push(
                 schema(
-                  'Party wall cavity type expects a cavity, but the applied assembly has no cavity layer',
+                  'Cavity type expects a cavity layer',
                   'party_wall_cavity_type',
                 ),
               );
@@ -1793,7 +1954,7 @@ export const validateElementCore = (
             if (!expectsCavityLayer && hasCavityLayer) {
               issues.push(
                 schema(
-                  'Party wall cavity type is solid, but the applied assembly contains a cavity layer',
+                  'Solid type has a cavity layer',
                   'party_wall_cavity_type',
                 ),
               );
@@ -1858,7 +2019,7 @@ export const validateElementCore = (
           inferPsiSourceFromValue(junctionType, psi) === 'custom'
         ) {
           warnings.push(
-            geo(`ψ mismatch "${junctionType}" (Table 3.7) — check value`, 'linear_thermal_transmittance'),
+            geo(`ψ differs from the Table 3.7 value for ${junctionType}. Check it, or use the table value.`, 'linear_thermal_transmittance'),
           );
         }
       }
@@ -1884,18 +2045,17 @@ export const validateElementCore = (
         issues.push(geo('Shading Type is required', 'shading_type'));
         break;
       }
-      const existingBuilding = isExistingBuildingContext(context);
-      const allowedShadingTypes = allowedWindowShadingTypes(schemaPort, targetSchemaMode(schemaPort), existingBuilding);
+      const allowedShadingTypes = allowedWindowShadingTypes(schemaPort, targetSchemaMode(schemaPort));
       if (allowedShadingTypes && !allowedShadingTypes.includes(shadingElement.shading_type)) {
         const windowName = shadingElement.parent_element?.trim();
-        issues.push(geo(shadingElement.shading_type === 'reveal' && existingBuilding
-          ? `A reveal is not used on an existing building. Remove it, or set the window's overhang and side fins.`
-          : shadingElement.shading_type === 'reveal'
+        issues.push(geo(shadingElement.shading_type === 'reveal'
           ? `Reveal shading${windowName ? ` on window ${windowName}` : ''} does not run on this HEM version. Enter an overhang and two side fins.`
           : `Shading Type ${shadingElement.shading_type} does not run on this HEM version. Choose another type.`, 'shading_type'));
         break;
       }
       if (shadingElement.shading_type === 'object') {
+        // An existing building's conversion reads the obstacle's kind alone.
+        if (takesHemieForm(context)) break;
         if (typeof shadingElement.distance !== 'number' || !Number.isFinite(shadingElement.distance) || shadingElement.distance < 0) {
           issues.push(geo('Distance is required and must be >= 0', 'distance'));
         }
@@ -1920,11 +2080,15 @@ export const validateElementCore = (
     case 'Lighting': {
       const lightingElement = element as Lighting;
       if (!isPositiveFiniteNumber(lightingElement.efficacy)) {
-        issues.push(geo('Efficacy is required and must be greater than 0', 'efficacy'));
+        // Guided entry shows the grade, not the efficacy it sets: name the grade row.
+        const extra = (lightingElement.extra_json ?? {}) as Record<string, unknown>;
+        issues.push(geo(extra._lighting_entry_mode !== 'guided'
+          ? 'Efficacy is required and must be greater than 0'
+          : extra._lighting_grade === 'G' ? 'Choose an efficiency grade above G.' : 'Choose an efficiency grade.', 'efficacy'));
       }
       if (!lightingElement.simplified_lighting) {
-        if (!isPositiveFiniteNumber(lightingElement.count)) {
-          issues.push(geo('Count is required and must be greater than 0', 'count'));
+        if (!isWholeUnitCount(lightingElement.count)) {
+          issues.push(geo('Count must be a whole number of 1 or more', 'count'));
         }
         if (!isPositiveFiniteNumber(lightingElement.power)) {
           issues.push(geo('Power is required and must be greater than 0', 'power'));
@@ -1996,16 +2160,10 @@ export const validateElementCore = (
       const manualOrientation = terminalElement.orientation360;
       const manualPitch = terminalElement.pitch;
       if (!hostName) {
-        if (typeof manualOrientation !== 'number' || !Number.isFinite(manualOrientation)) {
-          issues.push(geo('Manual external orientation is required', 'orientation360'));
-        } else if (manualOrientation < 0 || manualOrientation > 360) {
-          issues.push(geo('Manual external orientation must be between 0 and 360°', 'orientation360'));
-        }
-        if (typeof manualPitch !== 'number' || !Number.isFinite(manualPitch)) {
-          issues.push(geo('Manual external pitch is required', 'pitch'));
-        } else if (manualPitch < 0 || manualPitch > 180) {
-          issues.push(geo('Manual external pitch must be between 0 and 180°', 'pitch'));
-        }
+        const orientationProblem = numberProblem('Manual external orientation', manualOrientation, ORIENTATION_DEGREES);
+        if (orientationProblem) issues.push(geo(orientationProblem, 'orientation360'));
+        const pitchProblem = numberProblem('Manual external pitch', manualPitch, PITCH_DEGREES);
+        if (pitchProblem) issues.push(geo(pitchProblem, 'pitch'));
       } else if (elementsById) {
         if (hostMatches.length === 0) {
           issues.push(geo(findNamedElements(hostName).length > 0
@@ -2016,7 +2174,7 @@ export const validateElementCore = (
         }
       }
 
-      const position = deriveMechanicalVentilationTerminalPosition(terminalElement, host);
+      const position = deriveMechanicalVentilationTerminalPosition(terminalElement, host, elementsById, context.globalOrientationOffset);
       if (!position) {
         const hasCompleteManualAngles =
           !hostName &&
@@ -2058,11 +2216,13 @@ export const validateElementCore = (
     case 'WetEmitter': {
       const emitterElement = element as WetEmitter;
       if (!emitterElement.subcategory) {
-        issues.push(geo('Emitter Type is required', 'subcategory'));
+        issues.push(geo('Emitter type is required', 'subcategory'));
       }
-      // The converter stops on any other unit_number (E055); blank is one unit, and a fancoil then needs n_units.
+      // The converter stops on any other unit_number (E055); blank is one radiator, and a fan coil then needs n_units (E_FAN_COIL_UNITS).
       if (emitterElement.unit_number !== undefined && !isWholeUnitCount(emitterElement.unit_number)) {
-        issues.push(geo('Unit Number must be a whole number of 1 or more, or blank for one unit', 'unit_number'));
+        issues.push(geo(emitterElement.subcategory === 'radiator'
+          ? 'Number of units must be a whole number of 1 or more, or blank for one unit'
+          : 'Number of units must be a whole number of 1 or more', 'unit_number'));
       }
       // A blank area takes extra_json's emitter_floor_area in the converter (schema check below).
       if (emitterElement.subcategory === 'ufh' && emitterElement.area !== undefined && !(emitterElement.area > 0)) {
@@ -2073,7 +2233,7 @@ export const validateElementCore = (
           ? emitterElement.space_heat_system.trim()
           : '';
       if (!linkedSpaceHeatSystemName) {
-        issues.push(geo('Choose its heating system', 'space_heat_system'));
+        issues.push(geo('Choose its space heating.', 'space_heat_system'));
       } else if (elementsById) {
         const linkedSystemExists = Object.values(elementsById).some((candidate) =>
           candidate.type === 'System'
@@ -2081,7 +2241,7 @@ export const validateElementCore = (
           && candidate.name === linkedSpaceHeatSystemName
         );
         if (!linkedSystemExists) {
-          issues.push(geo(`Its heating system '${linkedSpaceHeatSystemName}' was not found`, 'space_heat_system'));
+          issues.push(geo(`Its space heating '${linkedSpaceHeatSystemName}' was not found.`, 'space_heat_system'));
         }
       }
       break;
@@ -2109,7 +2269,7 @@ export const validateElementCore = (
       const applianceKey =
         typeof applianceElement.appliancekey === 'string' ? applianceElement.appliancekey.trim() : '';
       if (!applianceKey) {
-        issues.push(geo('Appliance Key is required', 'appliancekey'));
+        issues.push(geo('Appliance is required', 'appliancekey'));
       }
       if (complianceValidationEnabled && applianceKey && elementsById) {
         const duplicateAppliances = Object.values(elementsById).filter((candidate) => {
@@ -2275,22 +2435,18 @@ export const validateElementCore = (
     // NEW: InfiltrationVentilation validation
     case 'Vents': {
       const ventsElement = element as Vents;
-      if (!ventsElement.mid_height_air_flow_path || ventsElement.mid_height_air_flow_path === 0) {
+      if ((!ventsElement.mid_height_air_flow_path || ventsElement.mid_height_air_flow_path === 0) && !leftToTarget(element.type, 'mid_height_air_flow_path')) {
         issues.push(geo('Mid Height Air Flow Path cannot be 0', 'mid_height_air_flow_path'));
       }
       if (!ventsElement.area_cm2 || ventsElement.area_cm2 === 0) {
         issues.push(geo('Area (cm²) cannot be 0', 'area_cm2'));
       }
+      // A host that is missing or not a wall or window is the converter's E_HOSTED_ELEMENT_HOST.
+      // Two hosts of one name stop the CSV parse (E007) before any element error, so the editor names them.
       if (!ventsElement.parent_element || ventsElement.parent_element.trim() === '') {
-        warnings.push(geo('Link parent (recommended)', 'parent_element'));
-      } else if (elementsById) {
-        const parentMatches = findNamedElements(ventsElement.parent_element, ventParents);
-        if (parentMatches.length === 0) {
-          issues.push(geo(findNamedElements(ventsElement.parent_element).length > 0
-            ? 'Parent must be wall or window' : 'Parent not found', 'parent_element'));
-        } else if (parentMatches.length > 1) {
-          issues.push(geo('Parent reference is ambiguous', 'parent_element'));
-        }
+        warnings.push(geo('Choose the wall or window it sits in.', 'parent_element'));
+      } else if (findNamedElements(ventsElement.parent_element, ventParents).length > 1) {
+        issues.push(geo('Parent reference is ambiguous', 'parent_element'));
       }
       if (buildingRegulationsChecks) appendPartFIssuesForElement(ventsElement.id);
       break;
@@ -2307,12 +2463,16 @@ export const validateElementCore = (
         if (!canMechanicalVentilationInheritHostPlacement(mechVentElement.vent_type)) {
           warnings.push(geo('Parent only applies to hosted MEV fan types', 'parent_element'));
         } else if (elementsById) {
-          const parentMatches = findNamedElements(parentName, ventParents);
+          const parentMatches = findNamedElements(parentName, allElements.filter(isFanHost));
+          const point = mechVentElement.coordinates?.length === 1 ? mechVentElement.coordinates[0] : undefined;
+          // A missing host is the converter's E_HOSTED_ELEMENT_HOST, shown on the fan.
           if (parentMatches.length === 0) {
-            issues.push(geo(findNamedElements(parentName).length > 0
-              ? 'Parent must be wall or window' : 'Parent not found', 'parent_element'));
+            if (findNamedElements(parentName).length > 0) issues.push(geo('Parent must be a wall or roof', 'parent_element'));
           } else if (parentMatches.length > 1) {
             issues.push(geo('Parent reference is ambiguous', 'parent_element'));
+          } else if (parentMatches[0]!.coordinates.length >= 3 && !(point && isPointInPolygon2D(point, parentMatches[0]!.coordinates))) {
+            // Its height is the roof's at its point (roofFanMidHeight): off the roof it has none.
+            issues.push(geo(`Outside ${parentName}: move it onto the roof`, 'coordinates'));
           }
         }
       }
@@ -2321,28 +2481,37 @@ export const validateElementCore = (
         const ducts = linkedMvhrDucts(mechVentElement.name);
         const unitPoint = networkPoint3(mechVentElement, effectiveFloors());
         // An existing building takes MVHR ductwork as the target default, so drawn ducts are not needed.
-        const takesDrawnDucts = !isExistingBuildingContext(context);
-        if (takesDrawnDucts && ducts.length === 0) {
-          issues.push(
-            (complianceValidationEnabled ? fhs : geo)('MVHR needs linked ductwork', 'vent_type'),
-          );
-        }
-        const missingRoles = MVHR_DUCT_ROLES.filter(
+        const takesDrawnDucts = !takesHemieForm(context);
+        const missingRoles = takesDrawnDucts ? MVHR_DUCT_ROLES.filter(
           (role) => !ducts.some((duct) => duct.duct_type === role),
-        );
-        if (takesDrawnDucts && missingRoles.length > 0) {
-          warnings.push(geo(`Missing MVHR duct roles: ${missingRoles.join(', ')}`));
-        }
+        ) : [];
         if (takesDrawnDucts) collectMvhrDuctTopologyWarnings(ducts, { unitPoint }).forEach((warning) => {
           warnings.push(geo(warning.message));
         });
 
         const terminals = linkedMvhrTerminals(mechVentElement.name);
+        const unfilled = (['intake', 'exhaust'] as const).filter((role) => !terminals.some((terminal) => terminal.terminal_type === role));
+        // A linked terminal with no type has its own error ("Terminal Type is required"): until its
+        // type is chosen, the unit does not also ask for terminals.
+        const untyped = terminals.some((terminal) => !isMvhrTerminalRole(terminal.terminal_type));
+        const missingTerminals = untyped ? [] : unfilled;
+        // One fault, one item: what the unit still needs linked, ducts and terminals together.
+        const missing = [
+          ...(missingRoles.length ? [`${LIST_FORMAT.format(missingRoles)} duct${missingRoles.length > 1 ? 's' : ''}`] : []),
+          ...(missingTerminals.length ? [`${LIST_FORMAT.format(missingTerminals)} terminal${missingTerminals.length > 1 ? 's' : ''}`] : []),
+        ];
+        if (missing.length) {
+          const message = `MVHR needs linked ${missing.join(', and ')}`;
+          // No ducts, or a missing terminal, blocks the run; some duct roles missing is a warning.
+          if ((takesDrawnDucts && ducts.length === 0) || missingTerminals.length) {
+            issues.push((takesDrawnDucts && ducts.length === 0 && complianceValidationEnabled ? fhs : geo)(message, 'vent_type'));
+          } else {
+            warnings.push(geo(message));
+          }
+        }
         for (const role of ['intake', 'exhaust'] as const) {
           const roleTerminals = terminals.filter((terminal) => terminal.terminal_type === role);
-          if (roleTerminals.length === 0) {
-            issues.push(geo(`MVHR needs a linked ${role} terminal`));
-          } else if (roleTerminals.length > 1) {
+          if (roleTerminals.length > 1) {
             issues.push(geo(`MVHR accepts one ${role} terminal`));
           }
           const roleDucts = ducts.filter((duct) => duct.duct_type === role);
@@ -2377,26 +2546,8 @@ export const validateElementCore = (
 
     case 'OnSiteGeneration': {
       const onSiteElement = element as OnSiteGeneration;
-      // Unstated, an existing building's converter works out the peak power from the array.
-      const peakPowerLeftToTarget = !Number.isFinite(onSiteElement.peak_power) && leftToTarget('OnSiteGeneration', 'peak_power');
-      if (!peakPowerLeftToTarget && (!onSiteElement.peak_power || onSiteElement.peak_power < 0.001 || onSiteElement.peak_power > 100)) {
-        issues.push(geo('Peak Power must be between 0.001 and 100 kWp', 'peak_power'));
-      }
-      if (onSiteElement.pitch === undefined || onSiteElement.pitch < 0 || onSiteElement.pitch > 90) {
-        issues.push(geo('Pitch must be between 0 and 90 degrees', 'pitch'));
-      }
-      if (onSiteElement.orientation360 === undefined || onSiteElement.orientation360 < 0 || onSiteElement.orientation360 > 360) {
-        issues.push(geo('Orientation must be between 0 and 360 degrees', 'orientation360'));
-      }
-      if (onSiteElement.base_height === undefined || onSiteElement.base_height <= 0 || onSiteElement.base_height > 500) {
-        issues.push(geo(`${resolveFieldLabelContent('base_height')} must be between 0.01 and 500 m`, 'base_height'));
-      }
-      if (!onSiteElement.width || onSiteElement.width <= 0 || onSiteElement.width > 100) {
-        issues.push(geo('Width must be between 0 and 100 m', 'width'));
-      }
-      if (!onSiteElement.height || onSiteElement.height <= 0 || onSiteElement.height > 100) {
-        issues.push(geo('Height must be between 0 and 100 m', 'height'));
-      }
+      // Peak power, pitch, orientation, base height, width and height are the HEM schema's: the
+      // converter names a blank or out-of-range one on the array (/OnSiteGeneration/<name>/<field>).
       // An existing building's panels state their mounting type: it has no default.
       if (targetRules(context.schemaPort, context.complianceSettings ?? {}).constructionBands && !onSiteElement.extra_json?.mounting_type) {
         issues.push(geo('Mounting type is not set', 'mounting_type'));
@@ -2413,6 +2564,30 @@ export const validateElementCore = (
           'PV footprint self-intersects; width, height and footprint area may be misleading',
         );
       }
+      // No array of panels gives more than PV_MOST_KWP_PER_M2 for each m² of its width times its height.
+      if (
+        isPositiveFiniteNumber(onSiteElement.peak_power)
+        && isPositiveFiniteNumber(onSiteElement.width)
+        && isPositiveFiniteNumber(onSiteElement.height)
+      ) {
+        const arrayAreaM2 = onSiteElement.width * onSiteElement.height;
+        const mostKwp = arrayAreaM2 * PV_MOST_KWP_PER_M2;
+        if (onSiteElement.peak_power > mostKwp) {
+          warnings.push(geo(
+            `Peak power ${formatNumberForIssue(onSiteElement.peak_power)} kWp is too high for ${formatNumberForIssue(arrayAreaM2)} m² of panels. Panels give at most ${formatNumberForIssue(mostKwp)} kWp here. Check the peak power, width and height.`,
+            'peak_power',
+          ));
+        }
+      }
+      // A panel past its roof's edge: its host roof, or, stretched until its centre is off the roof (no
+      // host), the roof it still overlaps.
+      if (elementsById && (onSiteElement.coordinates?.length ?? 0) > 0) {
+        const roofId = onSiteElement._pvHostRoofId ?? findOverlappedRoofId(onSiteElement, elementsById);
+        const roof = roofId ? elementsById[roofId] : undefined;
+        if (roof?.type === 'BuildingElementOpaque' && !isPanelFullyOnRoof(onSiteElement, roof as BuildingElementOpaque)) {
+          warnings.push(geo(`Panel extends beyond ${roof.name || 'its roof'}`, 'coordinates'));
+        }
+      }
       // Soft host link: when the panel is attached to a roof, surface non-blocking warnings if
       // the panel hangs off the roof or its (overridden) properties diverge from the roof's.
       if (onSiteElement._pvHostRoofId && elementsById) {
@@ -2420,13 +2595,10 @@ export const validateElementCore = (
         if (host && host.type === 'BuildingElementOpaque') {
           const hostRoof = host as BuildingElementOpaque;
           const hostName = hostRoof.name || 'host roof';
-          if (!isPanelFullyOnRoof(onSiteElement, hostRoof)) {
-            warnings.push(geo(`Panel extends beyond ${hostName}`, 'coordinates'));
-          }
           const derived = deriveFromHostRoof(
             onSiteElement,
             hostRoof,
-            elementsById ? effectiveFloors() : floors,
+            floors ? effectiveFloors() : undefined,
             context.globalOrientationOffset,
           );
           const epsAng = 0.5;
@@ -2472,14 +2644,12 @@ export const validateElementCore = (
 
     case 'ElectricBattery': {
       const batteryElement = element as ElectricBattery;
-      if (elementSchemaTakesField(schemaPort, 'ElectricBattery', 'capacity')
-        && (!batteryElement.capacity || batteryElement.capacity <= 0 || batteryElement.capacity > 50)) {
-        issues.push(geo('Capacity must be between 0 and 50 kWh', 'capacity'));
-      }
-      if (elementSchemaTakesField(schemaPort, 'ElectricBattery', 'charge_discharge_efficiency_round_trip')
-        && (batteryElement.charge_discharge_efficiency_round_trip === undefined || batteryElement.charge_discharge_efficiency_round_trip < 0 || batteryElement.charge_discharge_efficiency_round_trip > 1)) {
-        issues.push(geo('Charge/Discharge Efficiency must be between 0 and 1', 'charge_discharge_efficiency_round_trip'));
-      }
+      const capacityProblem = elementSchemaTakesField(schemaPort, 'ElectricBattery', 'capacity')
+        ? numberProblem('Capacity', batteryElement.capacity, BATTERY_CAPACITY_KWH) : undefined;
+      if (capacityProblem) issues.push(geo(capacityProblem, 'capacity'));
+      const efficiencyProblem = elementSchemaTakesField(schemaPort, 'ElectricBattery', 'charge_discharge_efficiency_round_trip')
+        ? numberProblem('Round-trip efficiency', batteryElement.charge_discharge_efficiency_round_trip, FRACTION) : undefined;
+      if (efficiencyProblem) issues.push(geo(efficiencyProblem, 'charge_discharge_efficiency_round_trip'));
       // Unset is the DESNZ-defined default (outside) for a target that takes the battery's grid inputs.
       const locationDefaulted = !batteryElement.battery_location
         && targetRules(context.schemaPort, context.complianceSettings ?? {}).batteryGridInputs;
@@ -2507,7 +2677,7 @@ export const validateElementCore = (
       }
       if (sysElement.subcategory === ZONE_UNCONDITIONED && !sysElement.isPlaceholder) {
         const root = rootSchemaFor(context);
-        const problems = takesUnconditionedZones(root, isExistingBuildingContext(context))
+        const problems = takesUnconditionedZones(root, takesHemieForm(context))
           ? Object.values(readRecord(readRecord(sysElement.extra_json)[ZONE_UNCONDITIONED])).flatMap((zone) => unconditionedZoneIssues(zone, root))
           : ['This model cannot have unconditioned zones. Delete this row.'];
         // One issue: issues are kept one per field.
@@ -2532,7 +2702,7 @@ export const validateElementCore = (
           for (const field of ['dry_core_min_output', 'dry_core_max_output']) {
             const rows = (heater as Record<string, unknown> | null)?.[field];
             if (Array.isArray(rows) && rows.some((row) => !Array.isArray(row) || row.length !== 2)) {
-              issues.push(geo(`${field}: each row needs two values, charge level and power`, 'system_preset'));
+              issues.push(geo(`${resolveFieldLabelContent(field)}: each row needs two values, charge level and power.`, 'system_preset'));
             }
           }
         }
@@ -2540,7 +2710,10 @@ export const validateElementCore = (
       if (!sysElement.isPlaceholder && isSpaceHeatSystem && !hasSpaceHeatSystemPayload) {
         issues.push(
           geo(
-            'SpaceHeatSystem payload is required — choose a space-heating preset or complete Advanced fields',
+            // A products target (HEM:EPC) has no presets: the heating type and its inputs are what it needs.
+            targetRules(schemaPort, context.complianceSettings ?? {}).hemDatabaseProducts
+              ? 'This space heating has no heating type. Choose the type, then enter its inputs.'
+              : 'This space heating has no inputs. Choose a preset, or enter its inputs in Advanced.',
             'system_preset',
           ),
         );
@@ -2597,28 +2770,15 @@ export const validateElementCore = (
           issues.push(geo(msg, 'extra_json'));
         }
       }
-      if (modelValidityChecks && elementsById) {
-        const linkIssue = complianceValidationEnabled ? fhs : geo;
-        for (const msg of hotWaterSourceHeatSourceWetLinkMessagesForElement(
-          element,
-          Object.values(elementsById),
-        )) {
-          issues.push(linkIssue(msg, 'extra_json'));
-        }
-        for (const msg of spaceHeatSystemHeatSourceWetLinkMessagesForElement(
-          element,
-          Object.values(elementsById),
-        )) {
-          issues.push(linkIssue(msg, 'extra_json'));
-        }
-      }
       break;
     }
   }
 
   // Schema checks are an explicit host capability. The Community composition may
   // omit them while retaining all schema-independent geometry validation.
-  if (schemaPort.availability === 'available') {
+  // A ventilation system's type decides its inputs: until it is chosen, "Vent Type is required" is the one message.
+  const ventTypeUnchosen = element.type === 'MechanicalVentilation' && !(element as MechanicalVentilation).vent_type?.trim();
+  if (schemaPort.availability === 'available' && !ventTypeUnchosen) {
     const schemaSubtype = schemaPort.getSchemaSubtypeForElementData(
       element.type,
       element as unknown as Record<string, unknown>,
@@ -2647,7 +2807,8 @@ export const validateElementCore = (
       );
       const reportedFields = new Set(issues.map((issue) => issue.fieldKey));
       const rules = targetRules(schemaPort, context.complianceSettings ?? {});
-      const hiddenFields = new Set([...(rules.hiddenFields[element.type] ?? []), ...(rules.optionalFields[element.type] ?? [])]);
+      const hiddenFields = new Set([...(rules.hiddenFields[element.type] ?? []), ...(rules.optionalFields[element.type] ?? []),
+        ...(schemaSubtype ? rules.optionalFields[`${element.type}:${schemaSubtype}`] ?? [] : [])]);
       // A schema that takes the U-value or the thermal resistance, not both (`oneOf`): one message, not a "required" on one of them.
       const takesUOrR = Array.isArray(activeSubschema.allOf)
         && activeSubschema.allOf.some((block) => !block?.if && Array.isArray(block?.oneOf)
@@ -2657,13 +2818,29 @@ export const validateElementCore = (
         return value !== undefined && value !== null && value !== '';
       };
       let allRequiredFields = [...new Set([...requiredFields, ...conditionalRequiredFields])];
+      // A wall's, roof's or partition's layers give its U-value and resistance: the converter derives them.
+      const layersGiveUR = element.type !== 'BuildingElementGround' && !!parseVulcanAssemblyV1FromExtraJson(extraJson);
+      if (layersGiveUR) allRequiredFields = allRequiredFields.filter((field) => field !== 'u_value' && field !== 'thermal_resistance_construction');
+      // A PV array on another array's inverter: that array must be a PV array with its own inverter.
+      const sharedWith = element.type === 'OnSiteGeneration' ? extraJson.inverter_shared_with : undefined;
+      const pvSharesAHostInverter = typeof sharedWith === 'string' && !!sharedInverterHost(element, Object.values(elementsById ?? {}));
+      if (typeof sharedWith === 'string' && !pvSharesAHostInverter) {
+        issues.push(issueFactory(`It shares the inverter of '${sharedWith}', which is not a PV array with its own inverter. Choose its inverter.`, 'inverter_shared_with'));
+      }
+      // Shared PV: the dwelling's share is a percentage above 0, at most 100.
+      const share = element.type === 'OnSiteGeneration' ? extraJson.dwelling_share : undefined;
+      if (share !== undefined && !(typeof share === 'number' && share > 0 && share <= 100)) {
+        issues.push(issueFactory('Enter the share for this dwelling as a percentage above 0, at most 100.', 'dwelling_share'));
+      }
       if (takesUOrR) {
         allRequiredFields = allRequiredFields.filter((field) => field !== 'thermal_resistance_construction');
-        // Layers write both, and the converter keeps their R: one stated value.
-        const both = stated('u_value') && stated('thermal_resistance_construction') && !parseVulcanAssemblyV1FromExtraJson(extraJson);
-        const neither = !stated('u_value') && !stated('thermal_resistance_construction') && !hiddenFields.has('u_value')
+        // Layers give both (the converter derives them): nothing to state.
+        const both = !layersGiveUR && stated('u_value') && stated('thermal_resistance_construction');
+        // Neither stated is a missing input: the target's live check says whether the run needs one.
+        const neither = !rules.liveTargetCheck && !layersGiveUR && !stated('u_value') && !stated('thermal_resistance_construction') && !hiddenFields.has('u_value')
           && !(context.defaultsLookup?.hasDefaultValue ?? hasDefaultValue)('u_value', element.type, activeSubschema as unknown as { properties?: Record<string, { default?: unknown } | undefined> }, undefined, opaqueFabricVariant);
-        if (both || neither) issues.push(issueFactory('State the U-value or the thermal resistance (one, not both).', 'u_value'));
+        if (neither) issues.push(issueFactory('Enter the U-value or the thermal resistance.', 'u_value'));
+        if (both) issues.push(issueFactory('Enter the U-value or the thermal resistance, not both.', 'u_value'));
       }
       // Construction bands: a heat capacity band the element's construction has no value for.
       const heatCapacity = elementData.areal_heat_capacity ?? extraJson.areal_heat_capacity;
@@ -2685,10 +2862,20 @@ export const validateElementCore = (
             return common ? new Set([...common].filter((f) => fields.has(f))) : fields;
           }, null)
         : null;
-      for (const field of allRequiredFields) {
+      // A live target check owns which inputs block the run (its items show on the element):
+      // the schema's required list stands in only without one.
+      for (const field of rules.liveTargetCheck ? [] : allRequiredFields) {
         // The converter builds it from other inputs, or the target hides it or leaves it optional:
         // no panel asks for it, so it is never "Enter the …".
         if (converterBuilds(element.type, field) || hiddenFields.has(field)) continue;
+        // A pipe or duct with no insulation (0 mm) takes its conductivity and a surface that is not
+        // reflective from the converter (`insulation_facts`).
+        if ((element.type === 'WaterPipework' || element.type === 'MechanicalVentilationDuctwork')
+          && ['insulation_thermal_conductivity', 'surface_reflectivity', 'reflective'].includes(field)
+          && extraJson?.insulation_thickness_mm === 0) continue;
+        if (rules.constructionBands && existingBuildingIgnores(element, field)) continue;
+        // A PV array on another array's inverter states no inverter of its own (one system).
+        if (pvSharesAHostInverter && field.startsWith('inverter_')) continue;
         if (requiredByEveryFloorType && field !== 'floor_type' && !requiredByEveryFloorType.has(field)) continue;
         // Check if field exists in element directly or in extra_json
         // Also check for null/undefined values (they count as missing)
@@ -2718,7 +2905,7 @@ export const validateElementCore = (
           // A blank cell in the element's own CSV column takes nothing from the defaults template,
           // and nor does any field of a row the converter builds alone (ROW_ONLY_ELEMENT_TYPES).
           const fromRow = isOnSiteTypeCollision || isElementCsvColumn(element.type, field) || ROW_ONLY_ELEMENT_TYPES.has(element.type);
-          if (fromRow && derivedFromOwnColumns(element, field, context.globalOrientationOffset)) continue;
+          if (fromRow && derivedFromOwnColumns(element, field, context.globalOrientationOffset, elementsById)) continue;
           // A field-specific check above already reports it.
           if (reportedFields.has(field)) continue;
           // While defaults are still loading, assume template defaults exist to
@@ -2753,8 +2940,7 @@ export const validateElementCore = (
             const displayName = field === 'leakage_when_stopped'
               ? ['back_draught_protection', 'diameter'].map((part) => resolveFieldLabelContent(part, undefined, element.type)).join(' and ')
               : unit ? `${presentation.label} (${unit})` : presentation.label;
-            const message = `${complianceValidationEnabled ? 'FHS: ' : ''}${enterFieldMessage(displayName, isYesNoField(schemaProperties[field]))}`;
-            issues.push(issueFactory(message, field));
+            issues.push(issueFactory(enterFieldMessage(displayName, missingFieldKindFor(field, schemaMode, schemaProperties[field])), field));
           }
         }
       }
@@ -2772,6 +2958,8 @@ export const validateElementCore = (
               : (elementData[field] ?? extraJson[field])
           );
         if (fieldValue === null || fieldValue === undefined) continue;
+        // A joined bay floor's area is added to its ground floor's: the floor's own limits do not apply to it.
+        if (joinedGround && (field === 'area' || field === 'total_area')) continue;
         // A wall's area comes from its width and height: with no height, the height message says it.
         if (element.type === 'BuildingElementOpaque' && field === 'area' && fieldValue === 0 && !(Number(elementData.height) > 0)) continue;
 
@@ -2787,7 +2975,7 @@ export const validateElementCore = (
 
         if (!hasConstraints) continue;
         // An existing building takes a basement wall height of 0 (a basement wholly below ground).
-        if (field === 'height_basement_walls' && fieldValue === 0 && isExistingBuildingContext(context)) continue;
+        if (field === 'height_basement_walls' && fieldValue === 0 && takesHemieForm(context)) continue;
 
         const v = schemaPort.validateProperty(
           schemaMode,
@@ -2797,14 +2985,9 @@ export const validateElementCore = (
           fieldValue,
         );
         if (!v.valid && v.errors && v.errors.length > 0) {
-          const displayName = field
-            .split('_')
-            .map((word: string) => word.charAt(0).toUpperCase() + word.slice(1))
-            .join(' ');
-          const message = complianceValidationEnabled
-            ? `FHS: ${displayName} — ${v.errors[0]}`
-            : `${displayName} — ${v.errors[0]}`;
-          issues.push(issueFactory(message, field));
+          // The field's label as the editor shows it (one owner), not its key.
+          const displayName = resolveFieldLabelContent(field, undefined, element.type);
+          issues.push(issueFactory(`${displayName} — ${v.errors[0]}`, field));
         }
       }
     }
@@ -2844,6 +3027,14 @@ export const validateElementCore = (
     }
   }
 
+  // method-note: fhs-thermal-mass-class
+  // A class target reads its lightest class as that class's value, so an element whose layers (or
+  // a number set aside when the target changed) give less runs with more thermal mass than it has.
+  if (arealWrite !== 'number' && fabricTypesForArealHeat.includes(element.type)) {
+    const lightWarning = belowLightestClassWarning(readRecord((element as { extra_json?: unknown }).extra_json), arealWrite);
+    if (lightWarning) warnings.push(geo(lightWarning, 'areal_heat_capacity'));
+  }
+
   if (dbg) {
     const dt = performance.now() - t0;
     // Keep a tiny counter on the debug object (stored on window) so it survives HMR.
@@ -2860,9 +3051,8 @@ export const validateElementCore = (
     }
   }
 
-  // u_value vs thermal_resistance_construction: HEM stores construction R (layers only); U includes
-  // ISO 13789 surface resistances — same rule as `assemblyCalculator.computeOpaqueUAndTotals`.
-  // Ground / soil paths use a different U↔R relationship — skip.
+  // A typed u_value vs thermal_resistance_construction: HEM stores construction R (layers only); U
+  // includes ISO 13789 surface resistances. Ground / soil paths use a different U↔R relationship — skip.
   const layeredConstructionFabricTypes = [
     'BuildingElementOpaque',
     'BuildingElementTransparent',
@@ -2870,7 +3060,9 @@ export const validateElementCore = (
     'BuildingElementAdjacentUnconditionedSpace_Simple',
     'BuildingElementPartyWall',
   ];
-  if (layeredConstructionFabricTypes.includes(element.type)) {
+  // An element on Layers takes U and R from its layers (derived, not stored): no mismatch to raise.
+  const onLayers = !!parseVulcanAssemblyV1FromExtraJson((element as { extra_json?: unknown }).extra_json);
+  if (layeredConstructionFabricTypes.includes(element.type) && !onLayers) {
     const elData = element as unknown as Record<string, unknown>;
     const extra = readRecord(elData.extra_json);
     const rValue = elData.thermal_resistance_construction ?? extra.thermal_resistance_construction;
@@ -2888,7 +3080,7 @@ export const validateElementCore = (
         const fmtR = roundToTwoDecimals(rValue).toFixed(2);
         warnings.push(
           geo(
-            `U/R mismatch — expected U≈${fmtU} W/m²K from construction R=${fmtR} m²K/W (incl. ISO 13789 surface resistances)`,
+            `U/R mismatch — expected U≈${fmtU} W/m²·K from construction R=${fmtR} m²·K/W (incl. ISO 13789 surface resistances)`,
             'u_value',
           ),
         );
@@ -2939,11 +3131,12 @@ export const validateElementCore = (
         (element.type === 'BuildingElementOpaque' && (element as BuildingElementOpaque).is_external_door)) {
       if (!element.parent_element || element.parent_element.trim() === '') {
         if (element.coordinates?.length) {
-          // Named as the form labels the control that sets it.
-          const control = element.type === 'BuildingElementTransparent' ? 'Linked Wall' : 'Parent Element';
-          issues.push(geo(`${control} is not set: a drawn opening with no host is not deducted from any wall or roof area`, 'parent_element'));
+          // What is wrong, then what to do: the On row (a window) or Parent element (a door) sets it.
+          issues.push(geo(element.type === 'BuildingElementTransparent'
+            ? 'Pick the wall or roof this window is on. Until then it isn\'t taken off any wall\'s area.'
+            : 'Pick the wall this door is in. Until then it isn\'t taken off any wall\'s area.', 'parent_element'));
         } else {
-          warnings.push(geo('Link wall/roof parent', 'parent_element'));
+          warnings.push(geo('Choose the wall or roof it sits in.', 'parent_element'));
         }
       } else if (elementsById && element.coordinates?.length === 2) {
         // A wall opening must lie on its wall, as a rooflight must lie on its roof.
@@ -2984,7 +3177,7 @@ export const validateElementCore = (
       if (!opaque.is_external_door && opaque.coordinates && opaque.coordinates.length === 2) {
         const snappedCount = getWallSupportedSnappedVertices(opaque, elementsById).size;
         if (snappedCount < 2) {
-          warnings.push(geo('Line ends not snapped'));
+          warnings.push(geo('Its ends do not meet other walls. Snap them to the walls it joins.'));
         }
       }
     }
@@ -3008,7 +3201,7 @@ export const validateElementCore = (
           const minX2 = Math.min(...xs2); const maxX2 = Math.max(...xs2);
           const minY2 = Math.min(...ys2); const maxY2 = Math.max(...ys2);
           if (!(maxX1 < minX2 || maxX2 < minX1 || maxY1 < minY2 || maxY2 < minY1)) {
-            warnings.push(geo('Ground overlaps storey — check Z'));
+            warnings.push(geo('Another ground floor lies under this one. Only the lowest floor touches the ground: make this one an internal or exposed floor.'));
             break;
           }
         }
@@ -3029,7 +3222,7 @@ export const validateElementCore = (
         const snappedCount = getWallSupportedSnappedVertices(element, elementsById).size;
         const totalVertices = element.coordinates.length;
         if (snappedCount < totalVertices) {
-          warnings.push(geo(`${totalVertices - snappedCount} corners not snapped`));
+          warnings.push(geo(`${totalVertices - snappedCount} corners do not meet the walls. Snap them to the walls.`));
         }
       }
     }
@@ -3050,7 +3243,8 @@ export const validateElementCore = (
             const floorZIndex = Math.floor(z);
             const bh = (element as { base_height?: unknown }).base_height;
             const hasBaseHeight = typeof bh === 'number' && Number.isFinite(bh);
-            const effFloors = effectiveFloors();
+            // The storey's own walls set its base, so judge this element against the stack below, not against itself.
+            const effFloors = effectiveFloors().map(floor => (floor.zIndex === floorZIndex ? { ...floor, wallBase: undefined } : floor));
             if (floorZIndex !== 0 && hasBaseHeight) {
               const plate = calculateDerivedBaseHeight(z, effFloors);
               const TOL = 0.05;
@@ -3092,7 +3286,9 @@ export const validateElementCore = (
                       elementHeight,
                     );
                     const top = (bh as number) + verticalHeight;
-                    if (top > ceiling + TOL) {
+                    // A storey wall is checked against the storey above (wallIntoStoreyAboveMessage):
+                    // on the top storey, or with no storey above, it may rise as a gable or vault.
+                    if (top > ceiling + TOL && !isVerticalLineWall(element)) {
                       warnings.push(
                         geo(
                           `Top of element ~${roundToTwoDecimals(top)} m > storey ceiling ~${roundToTwoDecimals(ceiling)} m`,
@@ -3293,6 +3489,7 @@ export const collectGeometryValidation = (
         complianceSettings: options.complianceSettings,
         globalOrientationOffset: options.globalOrientationOffset,
         storeysFromConversion: targetRules(options.schemaPort, options.complianceSettings).constructionBands,
+        targetRoot: options.schemaPort.availability === 'available' ? options.schemaPort.getRootSchema(targetSchemaMode(options.schemaPort)) : undefined,
       }),
     );
   }

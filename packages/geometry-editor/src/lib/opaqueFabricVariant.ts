@@ -1,20 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { isVerticalPitch } from '../geometry/constants';
+
 /**
  * Classifies {@link BuildingElementOpaque} defaults / elements for template and UI default lookup.
  * Matches {@link hem-batch-core} CSV merge rules: external door first, then roof pitch band, else wall.
  */
 export type OpaqueFabricVariant = 'external_door' | 'roof' | 'wall';
 
-const WALL_DEG = 90;
 const FLOOR_DEG = 180;
 const EPS = 1e-3;
 
-/** Same band as hem-batch-core `pitch_degrees_matches_roof_variant`. */
+/** The converter's `pitch_degrees_matches_roof_variant`: neither a vertical wall (`isVerticalPitch`) nor a floor. */
 export function pitchDegreesMatchesRoofVariant(deg: number): boolean {
   if (!Number.isFinite(deg)) return false;
-  if (Math.abs(deg - WALL_DEG) < EPS || Math.abs(deg - FLOOR_DEG) < EPS) return false;
+  if (isVerticalPitch(deg) || Math.abs(deg - FLOOR_DEG) < EPS) return false;
   return deg >= -EPS && deg <= 180 + EPS;
 }
 

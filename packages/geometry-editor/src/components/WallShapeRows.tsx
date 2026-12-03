@@ -18,6 +18,7 @@ import {
   wallFaceBreakpoints,
   wallFaceOverlap,
   wallFaceProblem,
+  type OpeningHost,
   type ProfileLineFace,
   type ProfilePoint,
 } from '../lib/profileLineFace';
@@ -47,7 +48,12 @@ export type WallShapeRowsProps = {
   /** Field ref for the Top row (validation scroll target for `height`). */
   topRef?: (node: HTMLDivElement | null) => void;
   onCommit: (next: WallShapeCommit) => void;
+  /** A window or door: the sketch names it and its base line, and draws it in its wall, if it has one. */
+  opening?: OpeningSketch;
 };
+
+/** What the sketch calls a window or door and its base line, and the wall it sits in (null: none). */
+export type OpeningSketch = { label: 'Window' | 'Door'; baseLabel: 'Sill' | 'Base'; host: OpeningHost | null };
 
 const flat = (h: number): ProfilePoint[] => [{ t: 0, h }, { t: 1, h }];
 const round2 = (v: number) => Math.round(v * 100) / 100;
@@ -162,32 +168,55 @@ function PointsTable({ edge, profile, widthM, onChange, onHover }: {
   );
 }
 
-function Sketch({ profiles, widthM, roofLines, invalid, highlight }: {
+/** A face's outline, along its top then back along its bottom, as [t, h] pairs. */
+function faceOutline(top: ProfilePoint[], bottom: ProfilePoint[]): number[][] {
+  const ts = wallFaceBreakpoints(top, bottom);
+  return [
+    ...ts.map((t) => [t, interpolateProfileHeight(top, t)]),
+    ...[...ts].reverse().map((t) => [t, interpolateProfileHeight(bottom, t)]),
+  ];
+}
+
+function Sketch({ profiles, widthM, roofLines, invalid, highlight, opening }: {
   profiles: Profiles;
   widthM: number;
   roofLines: ProfilePoint[][];
   /** Shows the stretch where the top is not above the bottom. */
   invalid: boolean;
   highlight: { edge: Edge; index: number } | null;
+  opening?: OpeningSketch;
 }) {
   const W = 300;
   const H = 110;
   const pad = 20;
-  const ts = wallFaceBreakpoints(profiles.top, profiles.bottom);
-  const outline = [
-    ...ts.map((t) => [t, interpolateProfileHeight(profiles.top, t)]),
-    ...[...ts].reverse().map((t) => [t, interpolateProfileHeight(profiles.bottom, t)]),
-  ];
-  const maxH = Math.max(1, ...outline.map((p) => p[1]), ...roofLines.flat().map((p) => p.h));
+  // A window or door in a wall is drawn at its place in the wall: x in metres along the wall,
+  // heights above the wall's base. Otherwise the face fills the width, heights above its own base.
+  const host = opening?.host ?? null;
+  const spanM = host ? host.widthM : 1;
+  // Drawn against the wall, the opening's t runs from its far end: start there and step back.
+  const x0 = host ? (host.offsetM + (host.reversed ? widthM : 0)) / spanM : 0;
+  const xScale = host ? (host.reversed ? -widthM : widthM) / spanM : 1;
+  const base = host ? host.baseM : 0;
+  const hostOutline = host ? faceOutline(host.top, host.bottom) : [];
+  const outline = faceOutline(profiles.top, profiles.bottom).map(([t, h]) => [x0 + t * xScale, base + h]);
+  const roofs = roofLines.map((line) => line.map((p) => [x0 + p.t * xScale, base + p.h]));
+  const maxH = Math.max(1, ...outline.map((p) => p[1]), ...hostOutline.map((p) => p[1]), ...roofs.flat().map((p) => p[1]));
   const sx = (t: number) => pad + t * (W - pad * 2);
   const sy = (h: number) => 8 + (1 - h / maxH) * (H - 26);
   const pts = (list: number[][]) => list.map(([t, h]) => `${sx(t)},${sy(h)}`).join(' ');
-  const marked = highlight ? profiles[highlight.edge][highlight.index] : undefined;
-  const overlap = invalid ? wallFaceOverlap(profiles.top, profiles.bottom) : null;
+  const markedPoint = highlight ? profiles[highlight.edge][highlight.index] : undefined;
+  const marked = markedPoint ? { x: x0 + markedPoint.t * xScale, h: base + markedPoint.h } : undefined;
+  const overlapT = invalid ? wallFaceOverlap(profiles.top, profiles.bottom) : null;
+  const overlap = overlapT ? [x0 + overlapT[0] * xScale, x0 + overlapT[1] * xScale].sort((p, q) => p - q) : null;
+  const name = opening ? `${opening.label}${host ? ' in its wall' : ''}, seen face-on` : 'Wall seen face-on';
   return (
-    <svg className="wall-shape-sketch" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Wall seen face-on">
+    <svg className="wall-shape-sketch" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={name}>
       <line x1={4} x2={W - 4} y1={sy(0)} y2={sy(0)} className="wall-shape-sketch-base" />
+      {host ? <polygon points={pts(hostOutline)} className="wall-shape-sketch-host" /> : null}
       <polygon points={pts(outline)} className={invalid ? 'wall-shape-sketch-wall is-invalid' : 'wall-shape-sketch-wall'} />
+      {opening ? (
+        <line x1={sx(x0)} x2={sx(x0 + xScale)} y1={sy(base)} y2={sy(base)} className="wall-shape-sketch-sill" />
+      ) : null}
       {overlap ? (
         <rect
           className="wall-shape-sketch-overlap"
@@ -198,18 +227,20 @@ function Sketch({ profiles, widthM, roofLines, invalid, highlight }: {
           height={sy(0) - 4}
         />
       ) : null}
-      {roofLines.map((line, i) => (
-        <polyline key={i} points={pts(line.map((p) => [p.t, p.h]))} className="wall-shape-sketch-roof" />
+      {roofs.map((line, i) => (
+        <polyline key={i} points={pts(line)} className="wall-shape-sketch-roof" />
       ))}
-      {marked ? <circle cx={sx(marked.t)} cy={sy(marked.h)} r={4.5} className="wall-shape-sketch-point" /> : null}
-      <text x={sx(0)} y={H - 3} textAnchor="middle" className="wall-shape-sketch-label">0 m</text>
-      <text x={sx(1)} y={H - 3} textAnchor="middle" className="wall-shape-sketch-label">{`${widthM.toFixed(2)} m`}</text>
+      {marked ? <circle cx={sx(marked.x)} cy={sy(marked.h)} r={4.5} className="wall-shape-sketch-point" /> : null}
+      <text x={sx(x0)} y={H - 3} textAnchor="middle" className="wall-shape-sketch-label">0 m</text>
+      <text x={sx(x0 + xScale)} y={H - 3} textAnchor="middle" className="wall-shape-sketch-label">{`${widthM.toFixed(2)} m`}</text>
     </svg>
   );
 }
 
-function EdgeRow({ edge, mode, roofModes, hasRoof, roofEndsAtM, onPick, rowRef, children }: {
+function EdgeRow({ edge, mode, roofModes, hasRoof, roofEndsAtM, onPick, rowRef, children, base = 'base' }: {
   edge: Edge;
+  /** What the heights are above: a window's sill, else the base. */
+  base?: string;
   mode: EdgeMode;
   roofModes: boolean;
   hasRoof: boolean;
@@ -234,7 +265,7 @@ function EdgeRow({ edge, mode, roofModes, hasRoof, roofEndsAtM, onPick, rowRef, 
   ];
   return (
     <>
-      <div className="element-label">{edge === 'top' ? 'Top (m above base)' : 'Bottom (m above base)'}</div>
+      <div className="element-label">{`${edge === 'top' ? 'Top' : 'Bottom'} (m above ${base})`}</div>
       <div className="element-input wall-shape-edge" data-testid={`wall-shape-${edge}`} ref={rowRef}>
         <CompactSegmentedControl
           value={mode}
@@ -258,6 +289,7 @@ export function WallShapeRows({
   roofEndsAtM,
   topRef,
   onCommit,
+  opening,
 }: WallShapeRowsProps) {
   const stored: Profiles = { top: face?.top_profile ?? flat(height), bottom: face?.bottom_profile ?? flat(0) };
   // Modes and an invalid draft belong to the stored face they were made against. Undo/redo or an
@@ -355,17 +387,23 @@ export function WallShapeRows({
   return (
     <>
       <div className="wall-shape-sketch-box">
-        <Sketch profiles={draft} widthM={widthM} roofLines={roofLines} invalid={!!problem} highlight={highlight} />
+        <Sketch profiles={draft} widthM={widthM} roofLines={roofLines} invalid={!!problem} highlight={highlight} opening={opening} />
         <div className="wall-shape-legend">
-          <span><i className="wall-shape-legend-wall" />Wall</span>
-          <span><i className="wall-shape-legend-base" />Base</span>
+          {opening ? <>
+            <span><i className="wall-shape-legend-wall" />{opening.label}</span>
+            {opening.host ? <span><i className="wall-shape-legend-host" />Wall</span> : null}
+            <span><i className="wall-shape-legend-sill" />{opening.baseLabel}</span>
+          </> : <>
+            <span><i className="wall-shape-legend-wall" />Wall</span>
+            <span><i className="wall-shape-legend-base" />Base</span>
+          </>}
           {roofLines.length > 0 ? <span><i className="wall-shape-legend-roof" />Roof surface</span> : null}
         </div>
       </div>
-      <EdgeRow edge="top" mode={modes.top} roofModes={roofModes} hasRoof={!!freshTop} roofEndsAtM={roofEndsAtM} onPick={pick} rowRef={topRef}>
+      <EdgeRow edge="top" mode={modes.top} roofModes={roofModes} hasRoof={!!freshTop} roofEndsAtM={roofEndsAtM} onPick={pick} rowRef={topRef} base={opening?.baseLabel.toLowerCase()}>
         {topBody}
       </EdgeRow>
-      <EdgeRow edge="bottom" mode={modes.bottom} roofModes={roofModes} hasRoof={!!freshBottom} onPick={pick}>
+      <EdgeRow edge="bottom" mode={modes.bottom} roofModes={roofModes} hasRoof={!!freshBottom} onPick={pick} base={opening?.baseLabel.toLowerCase()}>
         {bottomBody}
       </EdgeRow>
       {staleEdges.length > 0 ? (

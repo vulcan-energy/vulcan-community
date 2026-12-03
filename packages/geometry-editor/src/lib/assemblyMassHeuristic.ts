@@ -66,6 +66,20 @@ export function toFhsMassDistributionClass(
   return FHS_MASS_DISTRIBUTION_CLASS_BY_CODE[legacyCode];
 }
 
+/**
+ * The form extra_json values are stored and saved in, whoever wrote them (a file, a preset, a
+ * snippet): a mass distribution class code ("IE") as its label, and a number typed as text
+ * ("90000") as the number it says. Open and Save both apply it, so a file this build saved opens
+ * unchanged. Returns `extra` itself when nothing changes.
+ */
+export function storedExtraJsonForm<T extends Record<string, unknown>>(extra: T): T {
+  const mass = typeof extra.mass_distribution_class === 'string' ? toFhsMassDistributionClass(extra.mass_distribution_class) : undefined;
+  const capacity = typeof extra.areal_heat_capacity === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(extra.areal_heat_capacity)
+    ? Number(extra.areal_heat_capacity) : undefined;
+  if ((mass === undefined || mass === extra.mass_distribution_class) && capacity === undefined) return extra;
+  return { ...extra, ...(mass !== undefined ? { mass_distribution_class: mass } : {}), ...(capacity !== undefined ? { areal_heat_capacity: capacity } : {}) };
+}
+
 /** TP-07 heuristic output → exact FHS enum string (envelope / persisted fields). */
 export function fhsMassDistributionFromSuggestion(code: MassDistributionClassSuggestion): FhsMassDistributionClass {
   return FHS_MASS_DISTRIBUTION_CLASS_BY_CODE[code];

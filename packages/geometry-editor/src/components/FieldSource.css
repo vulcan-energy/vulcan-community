@@ -29,31 +29,45 @@
 
 .field-source-note__link:hover,
 .field-source-note__link:focus-visible {
-  color: var(--accent-primary);
+  color: var(--accent-text);
 }
 
+/* The ring sits inside the link: a link at a panel's edge keeps all of it in view. */
+.field-source-note__link:focus-visible,
+.field-source-reset:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+
+/* Flat, at the tag's weight: the same size and colour as "from the drawing", with an accent
+   ↺ to mark it as an action (the UI conventions §1). No border or fill. */
 .field-source-reset {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  align-items: baseline;
+  gap: 3px;
   flex-shrink: 0;
   max-width: 100%;
-  padding: 1px 6px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
-  border-radius: 6px;
+  padding: 0;
+  border: 0;
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
   font-size: var(--font-size-xxs, 11px);
-  line-height: 1.4;
+  line-height: 1.35;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.field-source-reset > [aria-hidden] {
+  color: var(--accent-text);
 }
 
 .field-source-reset:hover,
 .field-source-reset:focus-visible {
   color: var(--text-primary);
-  border-color: var(--accent-primary);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
 }
 
 /* "↺ Clear" on a stated value with no default: there on hover or keyboard focus, so an
@@ -107,4 +121,11 @@
 
 .field-readout__unit {
   color: var(--text-secondary);
+}
+
+/* The field a signpost or a Build Error sent the user to, for a moment (UI_Conventions §9). */
+[data-signposted] {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 4px;
+  border-radius: var(--radius-md);
 }

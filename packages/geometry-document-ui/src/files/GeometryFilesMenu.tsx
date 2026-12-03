@@ -9,10 +9,19 @@ import {
   useState,
 } from 'react';
 import { createPortal } from './reactDomPortal';
+import {
+  formatModifiedAt,
+  FULL_DATE_TIME,
+  modifiedTime,
+  sortGeometryFilesDocuments,
+} from './geometryFilesMenuModel';
+import { GeometryFilesActionMenu } from './GeometryFilesActionMenu';
 import { GeometryFilesConfirmDialog } from './GeometryFilesDialog';
 import { GeometryFilesDirtyDialog } from './GeometryFilesDirtyDialog';
 import type {
+  GeometryFilesMenuAction,
   GeometryFilesMenuDocument,
+  GeometryFilesMenuEntry,
   GeometryFilesMenuProject,
   GeometryFilesMenuProps,
 } from './geometryFilesMenuContracts';
@@ -27,6 +36,45 @@ function filterMatchesProject(
   if (filter.kind === 'shared') return document.shared === true;
   if (filter.kind === 'trash') return false;
   return document.projectGroupIds.includes(filter.projectGroupId);
+}
+
+const searchPlaceholder = (count: number) =>
+  count === 0 ? 'Search models' : `Search ${count} ${count === 1 ? 'model' : 'models'}`;
+
+/** A modal dialog over the menu, or its backdrop. */
+const MODAL_SELECTOR = '[aria-modal="true"], .modal-backdrop, .geometry-files-dialog-backdrop';
+
+const REFRESH_GLYPH = (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+    <polyline points="23,4 23,10 17,10" stroke="currentColor" strokeWidth="2" />
+    <polyline points="1,20 1,14 7,14" stroke="currentColor" strokeWidth="2" />
+    <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15" stroke="currentColor" strokeWidth="2" />
+  </svg>
+);
+
+/** The ⋯ menu's own entries, which run with the props current at the click. */
+const ROW_DUPLICATE = 'files-duplicate';
+const ROW_DELETE = 'files-delete';
+
+const MORE_GLYPH = (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+    <circle cx="5" cy="12" r="1.8" />
+    <circle cx="12" cy="12" r="1.8" />
+    <circle cx="19" cy="12" r="1.8" />
+  </svg>
+);
+
+const CHEVRON_GLYPH = (
+  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden>
+    <path d="m6 9 6 6 6-6" />
+  </svg>
+);
+
+/** The tab stops inside `root`, in order. */
+function tabbables(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(
+    'button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+  )].filter((element) => element.tabIndex >= 0 && !element.closest('[hidden]'));
 }
 
 export function GeometryFilesMenu({
@@ -45,7 +93,7 @@ export function GeometryFilesMenu({
   dirtyDialog = null,
   projectPanel,
   projectFilterTitle = 'Filter local models by project.',
-  filteredEmptyHint = 'Try All models or change project membership.',
+  filteredEmptyHint = 'Choose All models to see every model.',
   onChooseWorkspace,
   onReconnectWorkspace,
   onChangeWorkspace,
@@ -72,11 +120,13 @@ export function GeometryFilesMenu({
   onImportCad,
   projectPresentation,
   renderRowBadges,
-  renderRowActions,
+  rowActions,
   rowDeleteActions,
+  importActions,
   trash,
   projectFilters = true,
   lockedProjectFilter,
+  openRequest,
 }: GeometryFilesMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isPositioned, setIsPositioned] = useState(false);
@@ -91,17 +141,31 @@ export function GeometryFilesMenu({
   const [pendingDeleteProject, setPendingDeleteProject] =
     useState<GeometryFilesMenuProject | null>(null);
   const [position, setPosition] = useState({ left: -9999, top: -9999 });
+  // A row's ⋯ menu, by document, and the button it hangs from.
+  const [rowMenu, setRowMenu] = useState<Readonly<{
+    documentId: string;
+    anchor: HTMLButtonElement;
+  }> | null>(null);
+  // The Import menu; `reveal` opens it at an entry (a host link asks for it), and each request
+  // (`request`) opens it afresh.
+  const [importMenu, setImportMenu] = useState<Readonly<{ reveal: string | null; request: number }> | null>(null);
+  const importButtonRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const projectButtonRef = useRef<HTMLButtonElement>(null);
   const projectMenuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const csvInputRef = useRef<HTMLInputElement>(null);
-  const portableInputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  // The hidden file inputs, held as state so Import's entries can click them.
+  const [csvInput, setCsvInput] = useState<HTMLInputElement | null>(null);
+  const [portableInput, setPortableInput] = useState<HTMLInputElement | null>(null);
 
   const closeMenuWithoutFocus = useCallback(() => {
     setIsOpen(false);
     setIsProjectMenuOpen(false);
+    setRowMenu(null);
+    setImportMenu(null);
     setStartsShown(false);
     if (search === undefined) setSearchQuery('');
     else onSearchChange?.('');
@@ -130,10 +194,32 @@ export function GeometryFilesMenu({
     setIsPositioned(true);
   }, []);
 
+  // A new host request opens the menu (state follows the prop during render, not in an effect).
+  const [seenOpenRequest, setSeenOpenRequest] = useState(openRequest?.id);
+  if (openRequest?.id !== seenOpenRequest) {
+    setSeenOpenRequest(openRequest?.id);
+    if (openRequest) {
+      setIsPositioned(false);
+      setIsOpen(true);
+      setRowMenu(null);
+      setImportMenu(openRequest.importItem ? Object.freeze({ reveal: openRequest.importItem, request: openRequest.id }) : null);
+    }
+  }
+
+  // Each opening tells the host, however the menu was opened. Hosts pass a new onOpen each
+  // render, so only the opening itself triggers it.
+  useEffect(() => {
+    if (isOpen) onOpen?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
   useEffect(() => {
     if (!isOpen) return;
     const positionFrame = requestAnimationFrame(updatePosition);
-    const focusFrame = requestAnimationFrame(() => searchRef.current?.focus());
+    // Search takes focus, unless the menu opened at an Import entry.
+    const focusFrame = requestAnimationFrame(() => {
+      if (!menuRef.current?.querySelector('[data-files-action-menu]')) searchRef.current?.focus();
+    });
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
     return () => {
@@ -150,11 +236,21 @@ export function GeometryFilesMenu({
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      // A confirmation over the menu (Delete's) keeps it open: Cancel returns to the list.
+      if (target instanceof Element && target.closest(MODAL_SELECTOR)) return;
       closeMenu();
     };
+    // Escape closes the innermost layer first: an action menu (which handles its own), the
+    // project filter, then Files.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
+      if (isProjectMenuOpen) {
+        setIsProjectMenuOpen(false);
+        setEditingProjectId(null);
+        projectButtonRef.current?.focus();
+        return;
+      }
       closeMenu(true);
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -163,7 +259,7 @@ export function GeometryFilesMenu({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [closeMenu, isOpen]);
+  }, [closeMenu, isOpen, isProjectMenuOpen]);
 
   useEffect(() => {
     if (!isProjectMenuOpen) return;
@@ -197,14 +293,123 @@ export function GeometryFilesMenu({
     [documents, filter],
   );
   const visibleDocuments = useMemo(
-    () =>
+    () => sortGeometryFilesDocuments(
       normalizedSearch.length === 0
         ? filteredByProject
         : filteredByProject.filter((document) =>
             document.fileName.toLocaleLowerCase().includes(normalizedSearch),
           ),
-    [filteredByProject, normalizedSearch],
+      activeDocumentId,
+    ),
+    [activeDocumentId, filteredByProject, normalizedSearch],
   );
+  const openFromMenu = useCallback((document: GeometryFilesMenuDocument) => {
+    if (isBusy) return;
+    if (document.id === activeDocumentId) {
+      closeMenu(true);
+      return;
+    }
+    if (document.isSaved === false) return;
+    onOpenDocument(document);
+    closeMenu();
+  }, [activeDocumentId, closeMenu, isBusy, onOpenDocument]);
+  const duplicateFromMenu = useCallback((document: GeometryFilesMenuDocument) => {
+    if (!onDuplicateDocument) return;
+    const outcome = onDuplicateDocument(document);
+    if (outcome instanceof Promise) {
+      void outcome.then((result) => {
+        if (result !== 'keep-menu-open') closeMenu();
+      });
+    } else if (outcome !== 'keep-menu-open') {
+      closeMenu();
+    }
+  }, [closeMenu, onDuplicateDocument]);
+  // The ⋯ menu's activate checks the live busy state; this runs only from there.
+  const requestDelete = useCallback((document: GeometryFilesMenuDocument) => {
+    if (!onDeleteDocument) return;
+    if (documentDeleteConfirmation === 'host') onDeleteDocument(document);
+    else setPendingDeleteDocument(document);
+  }, [documentDeleteConfirmation, onDeleteDocument]);
+  /**
+   * A row's ⋯ menu: Duplicate and the host's actions, then Delete… (or the host's action in its
+   * place) set apart under a divider. Only what the row allows. Built at each render from the
+   * current props, so nothing in an open menu goes stale. Duplicate and Delete carry no action
+   * here: the row menu's `onActivate` runs them with the current callbacks.
+   */
+  const rowMenuEntries = (document: GeometryFilesMenuDocument): readonly GeometryFilesMenuEntry[] => {
+    const common: GeometryFilesMenuAction[] = [
+      ...(onDuplicateDocument && !document.cloudOnly ? [Object.freeze({ id: ROW_DUPLICATE, label: 'Duplicate' })] : []),
+      ...(rowActions?.(document) ?? []),
+    ];
+    // A host entry with no action of its own is Delete under the host's word.
+    const apart = rowDeleteActions?.get(document.id)
+      ?? (onDeleteDocument && !document.cloudOnly ? Object.freeze({ id: ROW_DELETE, label: 'Delete…' }) : undefined);
+    if (!apart) return common;
+    return [
+      ...common,
+      ...(common.length > 0 ? [Object.freeze({ kind: 'divider' as const, id: 'apart' })] : []),
+      Object.freeze({ ...apart, danger: true }),
+    ];
+  };
+  /** The action a row's ⋯ entry runs: its own, or by id Duplicate or Delete. */
+  const rowMenuAction = (action: GeometryFilesMenuAction, document: GeometryFilesMenuDocument): GeometryFilesMenuAction => {
+    if (action.id === ROW_DUPLICATE) return Object.freeze({ ...action, onSelect: () => duplicateFromMenu(document) });
+    const hostDelete = rowDeleteActions?.get(document.id);
+    if (action.id === ROW_DELETE || (hostDelete && !hostDelete.onSelect && action.id === hostDelete.id)) {
+      return Object.freeze({ ...action, onSelect: () => requestDelete(document) });
+    }
+    if (!action.onSelect) throw new Error(`Files: "${action.label}" has no action`);
+    return action;
+  };
+  /** Whether a row's ⋯ has anything to offer, without building its entries. */
+  const rowHasActions = (document: GeometryFilesMenuDocument) =>
+    Boolean(onDuplicateDocument && !document.cloudOnly) ||
+    Boolean(onDeleteDocument && !document.cloudOnly) ||
+    Boolean(rowDeleteActions?.has(document.id)) ||
+    (rowActions?.(document).length ?? 0) > 0;
+  // Import: the built-in imports the host offers, then the host's own entries.
+  const importEntries = useMemo((): readonly GeometryFilesMenuEntry[] => [
+    ...(onImportCsv ? [Object.freeze({ id: 'csv', label: 'CSV file…', onSelect: () => csvInput?.click() })] : []),
+    ...(onOpenPortable ? [Object.freeze({ id: 'vulcan', label: 'Vulcan document…', onSelect: () => portableInput?.click() })] : []),
+    ...(onImportCad ? [Object.freeze({ id: 'cad', label: 'CAD file (IFC)…', closesFiles: true, onSelect: onImportCad })] : []),
+    ...(importActions ?? []),
+  ], [csvInput, importActions, onImportCad, onImportCsv, onOpenPortable, portableInput]);
+  /** Runs a chosen action-menu entry: the menu closes and focus goes back to what opened it first. */
+  const activate = useCallback((action: GeometryFilesMenuAction, anchorOf: () => HTMLElement | null, closeActionMenu: () => void) => {
+    if (isBusy || action.disabled) return;
+    const anchor = anchorOf();
+    if (!anchor) throw new Error(`Files: the button that opened "${action.label}" is gone`);
+    closeActionMenu();
+    anchor.focus();
+    if (action.closesFiles) closeMenu();
+    action.onSelect?.(anchor);
+  }, [closeMenu, isBusy]);
+  const closeRowMenu = useCallback((restoreFocus: boolean) => {
+    const anchor = rowMenu?.anchor;
+    setRowMenu(null);
+    if (restoreFocus) anchor?.focus();
+  }, [rowMenu]);
+  const closeImportMenu = useCallback((restoreFocus: boolean) => {
+    setImportMenu(null);
+    if (!restoreFocus) return;
+    // Import is off while Files is busy: focus goes to Search, inside Files, instead.
+    const button = importButtonRef.current;
+    (button && !button.disabled ? button : searchRef.current)?.focus();
+  }, []);
+  const rowMenuAnchor = useCallback(() => rowMenu?.anchor ?? null, [rowMenu]);
+  const importMenuAnchor = useCallback(() => importButtonRef.current, []);
+  const listBottom = useCallback(() => contentRef.current?.getBoundingClientRect().bottom ?? null, []);
+  // Up and Down move between the rows that open (as a click would), and from the first row back to Search.
+  const moveFocus = useCallback((from: Element | null, step: 1 | -1) => {
+    const rows = [...(listRef.current?.querySelectorAll<HTMLButtonElement>('.files-dropdown-item:not(:disabled)') ?? [])];
+    const next = rows.indexOf(from as HTMLButtonElement) + step;
+    if (next < 0) searchRef.current?.focus();
+    else rows[Math.min(next, rows.length - 1)]?.focus();
+  }, []);
+  // A confirmed Delete removes the focused row: focus goes back to Search, not to the page.
+  useEffect(() => {
+    if (isOpen && pendingDeleteDocument === null && document.activeElement === document.body) searchRef.current?.focus();
+  }, [documents, isOpen, pendingDeleteDocument]);
   const catalogueActiveDocument = useMemo(
     () => documents.find((document) => document.id === activeDocumentId) ?? null,
     [activeDocumentId, documents],
@@ -257,45 +462,35 @@ export function GeometryFilesMenu({
     setIsProjectMenuOpen(false);
   }, [isBusy, newProjectName, onCreateProject]);
 
+  // The folder line's one action for the folder's state; none when the host offers none.
   const workspaceCapability = useMemo(() => {
     if (workspace.status === 'permission-required' && onReconnectWorkspace) {
-      return Object.freeze({
-        label: 'Reconnect',
-        title: 'Reconnect',
-        action: onReconnectWorkspace,
-      });
+      return Object.freeze({ label: 'Reconnect', title: `Reconnect to the workspace folder ${workspace.directoryName}`, action: onReconnectWorkspace });
     }
     if (
       (workspace.status === 'disconnected' || workspace.status === 'restoring') &&
       workspace.canChoose &&
       onChooseWorkspace
     ) {
-      return Object.freeze({
-        label: 'Choose folder',
-        title: 'Choose folder',
-        action: onChooseWorkspace,
-      });
+      return Object.freeze({ label: 'Choose', title: 'Choose a workspace folder', action: onChooseWorkspace, opensDialog: true });
     }
     if (workspace.status === 'connected' && onChangeWorkspace) {
-      return Object.freeze({
-        label: 'Change folder',
-        title: `Change folder (${workspace.directoryName})`,
-        action: onChangeWorkspace,
-      });
+      return Object.freeze({ label: 'Change', title: 'Change the workspace folder', action: onChangeWorkspace, opensDialog: true });
     }
     if (workspace.status === 'connected' && onDisconnectWorkspace) {
-      return Object.freeze({
-        label: 'Disconnect',
-        title: `Disconnect from ${workspace.directoryName}`,
-        action: onDisconnectWorkspace,
-      });
+      return Object.freeze({ label: 'Disconnect', title: `Disconnect from ${workspace.directoryName}`, action: onDisconnectWorkspace });
     }
-    return Object.freeze({
-      label: 'Open workspace folder',
-      title: 'Open workspace folder',
-      action: undefined,
-    });
+    return null;
   }, [onChangeWorkspace, onChooseWorkspace, onDisconnectWorkspace, onReconnectWorkspace, workspace]);
+  // The folder line is for a host that chooses its folder here; another host names it elsewhere.
+  const showFolderLine = Boolean(onChooseWorkspace || onReconnectWorkspace || onChangeWorkspace || onDisconnectWorkspace);
+  const folderText = workspace.status === 'connected'
+    ? `Workspace folder: ${workspace.directoryName}`
+    : workspace.status === 'permission-required'
+      ? `Workspace folder: ${workspace.directoryName} (needs permission)`
+      : workspace.status === 'restoring'
+        ? 'Opening the workspace folder…'
+        : 'No workspace folder';
   const resolvedProjectPanel = projectPanel ?? (
     projects.length > 0 || onCreateProject
       ? Object.freeze({ status: 'ready' as const })
@@ -304,118 +499,88 @@ export function GeometryFilesMenu({
   const showFilter = projectFilters
     ? resolvedProjectPanel.status === 'ready'
     : Boolean(lockedProjectFilter) || sharedDocumentCount > 0 || (trash?.count ?? 0) > 0 || filter.kind !== 'all';
+  // The filter sits at the end of the search row. While projects load, fail or need a folder, it
+  // opens on that message.
+  const showScope = resolvedProjectPanel.status !== 'hidden' &&
+    (resolvedProjectPanel.status !== 'ready' || showFilter);
 
+  // The action menus place themselves again when the Files menu moves.
+  const menuLayoutKey = `${position.left},${position.top},${isPositioned}`;
   const menu = isOpen ? (
     <div
       ref={menuRef}
+      role="dialog"
+      aria-label="Files"
       className={`geometry-files-menu files-dropdown ${isProjectMenuOpen ? 'files-dropdown--project-menu-open' : ''}`}
       style={{
         position: 'fixed',
         left: isPositioned ? position.left : -9999,
         top: isPositioned ? position.top : -9999,
+        // The menu ends above the viewport's bottom: its list takes the free height and scrolls.
+        maxHeight: `calc(100vh - ${position.top + 12}px)`,
         zIndex: 1000,
         opacity: isPositioned ? 1 : 0,
         pointerEvents: isPositioned ? 'auto' : 'none',
         transition: 'opacity 0.1s',
       }}
       aria-busy={isBusy}
+      onKeyDown={(event) => {
+        // Tab stays inside the menu while it is open.
+        if (event.key !== 'Tab' || !menuRef.current) return;
+        const stops = tabbables(menuRef.current);
+        if (stops.length === 0) return;
+        const first = stops[0]!;
+        const last = stops[stops.length - 1]!;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }}
     >
       <div className="files-dropdown-header">
-        <input
-          ref={searchRef}
-          type="text"
-          className="files-dropdown-search"
-          aria-label="Search models"
-          placeholder={`Search ${filter.kind === 'trash' ? trash?.count ?? 0 : filteredByProject.length} models`}
-          value={currentSearch}
-          onChange={(event) => {
-            if (search === undefined) setSearchQuery(event.target.value);
-            else onSearchChange?.(event.target.value);
-          }}
-        />
-        <div className="files-dropdown-header-actions">
-          <button
-            type="button"
-            className="files-dropdown-action-btn files-dropdown-header-text-btn"
-            aria-label={workspaceCapability.label}
-            title={workspaceCapability.title}
-            disabled={Boolean(workspaceCapability.action) && isBusy}
-            onClick={() => workspaceCapability.action?.()}
-          >
-            {workspaceCapability.label}
-          </button>
-          {workspace.status === 'connected' && onChangeWorkspace && onDisconnectWorkspace ? (
-            <button
-              type="button"
-              className="files-dropdown-action-btn"
-              aria-label="Disconnect"
-              title={`Disconnect from ${workspace.directoryName}`}
-              disabled={isBusy}
-              onClick={onDisconnectWorkspace}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-                <path d="M9 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4" stroke="currentColor" strokeWidth="2" />
-                <path d="M16 17l5-5-5-5M21 12H9" stroke="currentColor" strokeWidth="2" />
-              </svg>
-            </button>
-          ) : null}
-          {onRefresh ? (
-            <button
-              type="button"
-              className="files-dropdown-refresh"
-              aria-label="Refresh files"
-              title="Refresh files"
-              onClick={onRefresh}
-              disabled={isBusy}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-                <polyline points="23,4 23,10 17,10" stroke="currentColor" strokeWidth="2" />
-                <polyline points="1,20 1,14 7,14" stroke="currentColor" strokeWidth="2" />
-                <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15" stroke="currentColor" strokeWidth="2" />
-              </svg>
-            </button>
-          ) : null}
-        </div>
-      </div>
-
-      {resolvedProjectPanel.status !== 'hidden' ? (
-        <div className="files-dropdown-project-panel">
-          {resolvedProjectPanel.status === 'loading' ? (
-            <p className="files-dropdown-project-panel--status" role="status">
-              Loading project list…
-            </p>
-          ) : null}
-          {resolvedProjectPanel.status === 'error' ? (
-            <div className="files-dropdown-project-panel--error" role="alert">
-              <span>{resolvedProjectPanel.message}</span>
-              {resolvedProjectPanel.onRetry ? (
-                <button
-                  type="button"
-                  className="files-dropdown-project-panel--retry"
-                  disabled={isBusy}
-                  onClick={resolvedProjectPanel.onRetry}
-                >
-                  Retry
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {resolvedProjectPanel.status === 'workspace-required' ? (
-            <p className="files-dropdown-project-panel--status">
-              {resolvedProjectPanel.message}
-            </p>
-          ) : null}
-          {showFilter ? <div className="fproj-toolbar">
+        <div className="files-dropdown-search-row">
+          <input
+            ref={searchRef}
+            type="text"
+            className="files-dropdown-search"
+            aria-label="Search models"
+            placeholder={searchPlaceholder(filter.kind === 'trash' ? trash?.count ?? 0 : filteredByProject.length)}
+            value={currentSearch}
+            onChange={(event) => {
+              if (search === undefined) setSearchQuery(event.target.value);
+              else onSearchChange?.(event.target.value);
+            }}
+            onKeyDown={(event) => {
+              if (filter.kind === 'trash') return;
+              if (event.key === 'Enter') {
+                const first = visibleDocuments.find((document) => document.isSaved !== false || document.id === activeDocumentId);
+                if (!first) return;
+                event.preventDefault();
+                openFromMenu(first);
+              } else if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                moveFocus(null, 1);
+              }
+            }}
+          />
+          {showScope ? (
             <div className="fproj-selector">
               <button
                 ref={projectButtonRef}
                 type="button"
                 className="fproj-scope"
                 title={projectFilters ? projectFilterTitle : 'Filter models'}
-                aria-label={projectFilters ? 'Filter base models by project' : 'Filter models'}
+                aria-label={projectFilters ? 'Show models in a project' : 'Filter models'}
                 aria-haspopup="menu"
                 aria-expanded={isProjectMenuOpen}
-                onClick={() => setIsProjectMenuOpen((open) => !open)}
+                onClick={() => {
+                  setRowMenu(null);
+                  setImportMenu(null);
+                  setIsProjectMenuOpen((open) => !open);
+                }}
               >
                 <span className="fproj-scope-label">
                   {filter.kind === 'all'
@@ -428,7 +593,7 @@ export function GeometryFilesMenu({
                           ? 'Trash'
                           : selectedProject?.name ?? 'All models'}
                 </span>
-                <span aria-hidden>⌄</span>
+                {CHEVRON_GLYPH}
               </button>
               {isProjectMenuOpen ? (
                 <div
@@ -437,6 +602,28 @@ export function GeometryFilesMenu({
                   role="menu"
                   aria-label="Project filter and actions"
                 >
+                  {resolvedProjectPanel.status === 'loading' ? (
+                    <p className="fproj-menu-status" role="status">Loading project list…</p>
+                  ) : null}
+                  {resolvedProjectPanel.status === 'error' ? (
+                    <div className="fproj-menu-status fproj-menu-status--error" role="alert">
+                      <span>{resolvedProjectPanel.message}</span>
+                      {resolvedProjectPanel.onRetry ? (
+                        <button
+                          type="button"
+                          className="files-dropdown-project-panel--retry"
+                          disabled={isBusy}
+                          onClick={resolvedProjectPanel.onRetry}
+                        >
+                          Retry
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {resolvedProjectPanel.status === 'workspace-required' ? (
+                    <p className="fproj-menu-status">{resolvedProjectPanel.message}</p>
+                  ) : null}
+                  {showFilter ? <>
                   <button
                     type="button"
                     className={`fproj-menu-item ${filter.kind === 'all' ? 'fproj-menu-item--selected' : ''}`}
@@ -546,15 +733,15 @@ export function GeometryFilesMenu({
                             className={`fproj-menu-membership-button ${member ? 'fproj-menu-membership-button--added' : ''}`}
                             disabled={isBusy || !canChangeMembership}
                             title={member
-                              ? 'Remove current file'
+                              ? 'Remove this model'
                               : canChangeMembership
-                                ? 'Add current file'
-                                : 'Save this model before adding it to a project'}
+                                ? 'Add this model'
+                                : 'Save this model before you add it to a project'}
                             aria-label={member
-                              ? `Remove current file from ${project.name}`
+                              ? `Remove this model from ${project.name}`
                               : canChangeMembership
-                                ? `Add current file to ${project.name}`
-                                : `Save current model before adding it to ${project.name}`}
+                                ? `Add this model to ${project.name}`
+                                : `Save this model before you add it to ${project.name}`}
                             onClick={(event) => {
                               event.stopPropagation();
                               if (isBusy || !canChangeMembership) return;
@@ -655,18 +842,16 @@ export function GeometryFilesMenu({
                       </div>
                     </>
                   ) : null}
+                  </> : null}
                 </div>
               ) : null}
             </div>
-            <div className="fproj-toolbar-actions">
-              {selectedProject
-                ? projectPresentation?.renderSelectedActions?.(
-                    selectedProject,
-                    projectPresentationContext,
-                  )
-                : null}
-            </div>
-          </div> : null}
+          ) : null}
+        </div>
+      </div>
+      {selectedProject && projectPresentation?.renderSelectedActions ? (
+        <div className="files-dropdown-project-actions">
+          {projectPresentation.renderSelectedActions(selectedProject, projectPresentationContext)}
         </div>
       ) : null}
 
@@ -674,10 +859,11 @@ export function GeometryFilesMenu({
       {notice ? <div className="files-dropdown-notice" role="status">{notice}</div> : null}
 
       <div className="files-dropdown-divider" />
-      <div className="files-dropdown-content">
+      {/* A scrolled list leaves a row's ⋯ menu behind: it closes. */}
+      <div ref={contentRef} className="files-dropdown-content" onScroll={() => setRowMenu(null)}>
         {error ? (
           <div className="files-dropdown-error" role="alert">
-            <p>Error: {error}</p>
+            <p>{error}</p>
             {onRefresh ? (
               <button
                 type="button"
@@ -692,138 +878,130 @@ export function GeometryFilesMenu({
         ) : null}
         {isLoading ? (
           <div className="files-dropdown-loading" role="status">
-            <p>Loading saved files...</p>
+            <p>Loading models…</p>
           </div>
         ) : filter.kind === 'trash' ? (
           trash?.content
         ) : filteredByProject.length === 0 && documents.length === 0 ? (
           <div className="files-dropdown-empty">
-            <p>No saved models found.</p>
-            <p>Save your current model to see it here.</p>
+            <p>No models yet.</p>
+            <p>{onNewDocument ? 'Choose New model to start one.' : 'Save a model to see it here.'}</p>
           </div>
         ) : filteredByProject.length === 0 ? (
           <div className="files-dropdown-empty">
-            <p>No models match the current file list filter.</p>
+            <p>No models in this list.</p>
             <p>{filteredEmptyHint}</p>
           </div>
         ) : visibleDocuments.length === 0 ? (
           <div className="files-dropdown-empty">
-            <p>No matching files.</p>
+            <p>No models match the search.</p>
             <p>Try a different search term.</p>
           </div>
         ) : (
-          <div className="files-dropdown-list">
+          <div ref={listRef} className="files-dropdown-list">
             {visibleDocuments.map((document) => {
               const isActive = document.id === activeDocumentId;
               const isSaved = document.isSaved !== false;
               const canOpen = isSaved || isActive;
-              const hostDelete = rowDeleteActions?.get(document.id);
               const projectNames = projects
                 .filter((project) => document.projectGroupIds.includes(project.id))
                 .map((project) => project.name);
+              const time = modifiedTime(document);
+              const hasActions = isSaved && rowHasActions(document);
+              const menuOpen = rowMenu?.documentId === document.id;
+              // The change date; an empty model says so, in the words the list used before dates.
+              const meta = isSaved && document.summary?.elements === 0
+                ? '0 elements'
+                : time !== null
+                  ? formatModifiedAt(time)
+                  : null;
               return (
                 <div
                   key={document.id}
-                  className={`files-dropdown-item-container ${isActive ? 'files-dropdown-item-container--active' : ''} ${isSaved ? '' : 'files-dropdown-item-container--pending'}`}
+                  className={`files-dropdown-item-container ${isActive ? 'files-dropdown-item-container--active' : ''} ${isSaved ? '' : 'files-dropdown-item-container--pending'} ${menuOpen ? 'files-dropdown-item-container--menu-open' : ''}`}
                 >
                   <button
                     type="button"
                     className={`files-dropdown-item ${isActive ? 'active' : ''} ${isSaved ? '' : 'files-dropdown-item--pending'}`}
                     disabled={isBusy || !canOpen}
-                    aria-label={isSaved
-                      ? `Load ${document.fileName}`
-                      : `${document.fileName} is in this project but has not been saved yet`}
+                    aria-current={isActive ? 'true' : undefined}
                     title={isSaved
-                      ? `Load ${document.fileName}`
-                      : 'This model is in the project, but there is no saved CSV to load yet.'}
+                      ? undefined
+                      : 'This model is in the project, but it is not saved yet.'}
                     onClick={() => {
                       if (isBusy || !canOpen) return;
-                      onOpenDocument(document);
-                      closeMenu();
+                      openFromMenu(document);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        moveFocus(event.currentTarget, event.key === 'ArrowDown' ? 1 : -1);
+                      }
                     }}
                   >
                     <div className="files-dropdown-item-main">
-                      <div className="files-dropdown-item-summary-row">
-                        <div className="files-dropdown-item-name">{document.fileName}</div>
-                        {isSaved && document.summary ? (
-                          <div className="files-dropdown-item-stats">
-                            {document.summary.elements} {document.summary.elements === 1 ? 'element' : 'elements'}
-                          </div>
-                        ) : document.cloudOnly ? (
-                          <div className="files-dropdown-item-stats" title="Not in this folder. Vulcan downloads the model when you open it.">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" role="img" aria-label="Not in this folder">
-                              <path d="M17.5 19H7a5 5 0 1 1 1.1-9.9A6 6 0 0 1 19.5 11a4 4 0 0 1-2 8Z" />
-                            </svg>
-                          </div>
-                        ) : null}
-                      </div>
+                      <div className="files-dropdown-item-name" title={document.fileName}>{document.fileName}</div>
                       {filter.kind === 'all' && projectNames.length > 0 ? (
                         <div className="files-dropdown-item-projects">{projectNames.join(' · ')}</div>
                       ) : null}
                     </div>
                     <div className="files-dropdown-item-right">
+                      {meta ? (
+                        <span
+                          className="files-dropdown-item-stats"
+                          title={time !== null ? `Changed ${FULL_DATE_TIME.format(new Date(time))}` : undefined}
+                        >
+                          {meta}
+                        </span>
+                      ) : null}
+                      {document.cloudOnly ? (
+                        <span className="files-dropdown-item-stats" title="Not in this folder. Vulcan downloads the model when you open it.">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" role="img" aria-label="Not in this folder">
+                            <path d="M17.5 19H7a5 5 0 1 1 1.1-9.9A6 6 0 0 1 19.5 11a4 4 0 0 1-2 8Z" />
+                          </svg>
+                        </span>
+                      ) : null}
                       {!isSaved ? <span className="files-dropdown-chip">Unsaved</span> : null}
                       {isSaved ? renderRowBadges?.(document) : null}
                     </div>
                   </button>
-                  {isSaved ? (
-                    <div className="files-dropdown-item-actions">
-                    {renderRowActions?.(document)}
-                    {/* Not in this folder: no Duplicate or Delete, but their columns stay. */}
-                    {document.cloudOnly ? (
-                      <>
-                        {onDuplicateDocument ? <span className="files-dropdown-action-btn" aria-hidden /> : null}
-                        {onDeleteDocument && hostDelete === undefined ? <span className="files-dropdown-action-btn" aria-hidden /> : null}
-                      </>
-                    ) : null}
-                    {onDuplicateDocument && !document.cloudOnly ? (
+                  {hasActions ? (
+                    <div className="files-dropdown-row-more">
                       <button
                         type="button"
-                        className="files-dropdown-action-btn"
-                        aria-label={`Duplicate ${document.fileName}`}
-                        title={`Duplicate ${document.fileName}`}
-                        disabled={isBusy}
-                        onClick={() => {
-                          const outcome = onDuplicateDocument(document);
-                          if (outcome instanceof Promise) {
-                            void outcome.then((result) => {
-                              if (result !== 'keep-menu-open') closeMenu();
-                            });
-                          } else if (outcome !== 'keep-menu-open') {
-                            closeMenu();
-                          }
+                        className="files-dropdown-action-btn files-dropdown-more-btn"
+                        aria-label={`Actions for ${document.fileName}`}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        onClick={(event) => {
+                          setImportMenu(null);
+                          setIsProjectMenuOpen(false);
+                          setRowMenu(menuOpen ? null : Object.freeze({
+                            documentId: document.id,
+                            anchor: event.currentTarget,
+                          }));
                         }}
                       >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden>
-                          <rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" strokeWidth="2" />
-                          <path d="M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1" stroke="currentColor" strokeWidth="2" />
-                        </svg>
+                        {MORE_GLYPH}
                       </button>
-                    ) : null}
-                    {hostDelete !== undefined ? hostDelete : onDeleteDocument && !document.cloudOnly ? (
-                      <button
-                        type="button"
-                        className="files-dropdown-action-btn files-dropdown-delete-btn"
-                        aria-label={`Delete ${document.fileName}`}
-                        title={`Delete ${document.fileName}`}
-                        disabled={isBusy}
-                        onClick={() => {
-                          if (isBusy) return;
-                          if (documentDeleteConfirmation === 'host') {
-                            onDeleteDocument(document);
-                          } else {
-                            setPendingDeleteDocument(document);
-                          }
-                          closeMenu();
-                        }}
-                      >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden>
-                          <path d="M3 6h18" stroke="currentColor" strokeWidth="2" />
-                          <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" stroke="currentColor" strokeWidth="2" />
-                          <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" stroke="currentColor" strokeWidth="2" />
-                        </svg>
-                      </button>
-                    ) : null}
+                      {menuOpen && rowMenu ? (
+                        <GeometryFilesActionMenu
+                          label={`Actions for ${document.fileName}`}
+                          entries={rowMenuEntries(document)}
+                          anchor={rowMenuAnchor}
+                          placement="below-end"
+                          boundaryBottom={listBottom}
+                          layoutKey={menuLayoutKey}
+                          isBusy={isBusy}
+                          onActivate={(action) => activate(
+                            // Duplicate, Delete, or a host's relabelled Delete, by id, with today's callbacks.
+                            rowMenuAction(action, document),
+                            rowMenuAnchor,
+                            () => setRowMenu(null),
+                          )}
+                          onClose={closeRowMenu}
+                        />
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
@@ -833,8 +1011,7 @@ export function GeometryFilesMenu({
         )}
       </div>
 
-      {onNewDocument || onImportCsv || onOpenPortable || onDownloadCsv ||
-      onDownloadPortable || onImportCad ? (
+      {onNewDocument || importEntries.length > 0 || onDownloadCsv || onDownloadPortable ? (
         <>
           <div className="files-dropdown-divider" />
           {onNewDocument && startsShown && newDocumentStarts ? (
@@ -877,66 +1054,31 @@ export function GeometryFilesMenu({
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
                   <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2" />
                 </svg>
-                New Model
+                New model
               </button>
             ) : null}
-            {onImportCsv ? (
-              <>
-                <input
-                  ref={csvInputRef}
-                  hidden
-                  type="file"
-                  aria-label="Choose CSV file to import"
-                  accept=".csv,text/csv"
-                  disabled={isBusy}
-                  onChange={(event) => {
-                    if (!isBusy && event.currentTarget.files) onImportCsv(event.currentTarget.files);
-                    event.currentTarget.value = '';
-                  }}
-                />
-                <button
-                  type="button"
-                  className="files-dropdown-new-btn"
-                  disabled={isBusy}
-                  onClick={() => csvInputRef.current?.click()}
-                >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="currentColor" strokeWidth="2" />
-                    <polyline points="17,8 12,3 7,8" stroke="currentColor" strokeWidth="2" />
-                    <line x1="12" y1="3" x2="12" y2="15" stroke="currentColor" strokeWidth="2" />
-                  </svg>
-                  Import CSV
-                </button>
-              </>
-            ) : null}
-            {onOpenPortable ? (
-              <>
-                <input
-                  ref={portableInputRef}
-                  hidden
-                  type="file"
-                  aria-label="Choose Vulcan document to open"
-                  accept=".vulcan,application/vnd.vulcan.document+zip"
-                  disabled={isBusy}
-                  onChange={(event) => {
-                    if (!isBusy && event.currentTarget.files) onOpenPortable(event.currentTarget.files);
-                    event.currentTarget.value = '';
-                  }}
-                />
-                <button
-                  type="button"
-                  className="files-dropdown-new-btn"
-                  aria-label="Open Vulcan document"
-                  disabled={isBusy}
-                  onClick={() => portableInputRef.current?.click()}
-                >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" strokeWidth="2" />
-                    <polyline points="14,2 14,8 20,8" stroke="currentColor" strokeWidth="2" />
-                  </svg>
-                  Open .vulcan
-                </button>
-              </>
+            {importEntries.length > 0 ? (
+              <button
+                ref={importButtonRef}
+                type="button"
+                className="files-dropdown-new-btn files-dropdown-import-btn"
+                aria-haspopup="menu"
+                aria-expanded={importMenu !== null}
+                disabled={isBusy}
+                onClick={() => {
+                  setRowMenu(null);
+                  setIsProjectMenuOpen(false);
+                  setImportMenu((open) => (open ? null : Object.freeze({ reveal: null, request: -1 })));
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="currentColor" strokeWidth="2" />
+                  <polyline points="7 10 12 15 17 10" stroke="currentColor" strokeWidth="2" />
+                  <line x1="12" y1="15" x2="12" y2="3" stroke="currentColor" strokeWidth="2" />
+                </svg>
+                Import
+                {CHEVRON_GLYPH}
+              </button>
             ) : null}
             {onDownloadCsv ? (
               <button type="button" className="files-dropdown-new-btn" onClick={onDownloadCsv}>
@@ -958,28 +1100,101 @@ export function GeometryFilesMenu({
                 Download .vulcan
               </button>
             ) : null}
-            {onImportCad ? (
-              <button
-                type="button"
-                className="files-dropdown-new-btn"
+            {onImportCsv ? (
+              <input
+                ref={setCsvInput}
+                hidden
+                type="file"
+                aria-label="Choose CSV file to import"
+                accept=".csv,text/csv"
                 disabled={isBusy}
-                onClick={() => {
-                  if (isBusy) return;
-                  onImportCad();
-                  closeMenu();
+                onChange={(event) => {
+                  if (!isBusy && event.currentTarget.files) onImportCsv(event.currentTarget.files);
+                  event.currentTarget.value = '';
                 }}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="currentColor" strokeWidth="2" />
-                  <polyline points="7 10 12 15 17 10" stroke="currentColor" strokeWidth="2" />
-                  <line x1="12" y1="15" x2="12" y2="3" stroke="currentColor" strokeWidth="2" />
-                </svg>
-                Import from CAD file
-              </button>
+              />
+            ) : null}
+            {onOpenPortable ? (
+              <input
+                ref={setPortableInput}
+                hidden
+                type="file"
+                aria-label="Choose Vulcan document to open"
+                accept=".vulcan,application/vnd.vulcan.document+zip"
+                disabled={isBusy}
+                onChange={(event) => {
+                  if (!isBusy && event.currentTarget.files) onOpenPortable(event.currentTarget.files);
+                  event.currentTarget.value = '';
+                }}
+              />
+            ) : null}
+            {importMenu !== null && importEntries.length > 0 ? (
+              <GeometryFilesActionMenu
+                key={importMenu.request}
+                label="Import"
+                entries={importEntries}
+                anchor={importMenuAnchor}
+                placement="above-end"
+                layoutKey={menuLayoutKey}
+                isBusy={isBusy}
+                reveal={importMenu.reveal}
+                onActivate={(action) => activate(action, importMenuAnchor, () => setImportMenu(null))}
+                onClose={closeImportMenu}
+              />
             ) : null}
           </div>
         </>
       ) : null}
+
+      {showFolderLine ? <>
+      <div className="files-dropdown-divider" />
+      <div className="files-dropdown-folder">
+        <span className="files-dropdown-folder-name" title={folderText}>{folderText}</span>
+        {workspaceCapability ? (
+          <button
+            type="button"
+            className="files-dropdown-folder-btn"
+            aria-label={workspaceCapability.title}
+            title={workspaceCapability.title}
+            disabled={isBusy}
+            onClick={() => {
+              // Choose and Change open a folder dialog over the app: the menu closes first, as Open does.
+              if ('opensDialog' in workspaceCapability) closeMenu(true);
+              workspaceCapability.action();
+            }}
+          >
+            {workspaceCapability.label}
+          </button>
+        ) : null}
+        {workspace.status === 'connected' && onChangeWorkspace && onDisconnectWorkspace ? (
+          <button
+            type="button"
+            className="files-dropdown-refresh"
+            aria-label="Disconnect"
+            title={`Disconnect from ${workspace.directoryName}`}
+            disabled={isBusy}
+            onClick={onDisconnectWorkspace}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+              <path d="M9 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4" stroke="currentColor" strokeWidth="2" />
+              <path d="M16 17l5-5-5-5M21 12H9" stroke="currentColor" strokeWidth="2" />
+            </svg>
+          </button>
+        ) : null}
+        {onRefresh ? (
+          <button
+            type="button"
+            className="files-dropdown-refresh"
+            aria-label="Refresh the list"
+            title="Refresh the list"
+            onClick={onRefresh}
+            disabled={isBusy}
+          >
+            {REFRESH_GLYPH}
+          </button>
+        ) : null}
+      </div>
+      </> : null}
     </div>
   ) : null;
 
@@ -991,14 +1206,13 @@ export function GeometryFilesMenu({
         className="btn btn-nav filename-bar-action files-button"
         aria-label="Files menu"
         title="Files menu"
-        aria-haspopup="true"
+        aria-haspopup="dialog"
         aria-expanded={isOpen}
         onClick={() => {
           if (isOpen) closeMenu();
           else {
             setIsPositioned(false);
             setIsOpen(true);
-            onOpen?.();
           }
         }}
       >
@@ -1019,14 +1233,15 @@ export function GeometryFilesMenu({
           confirmLabel="Delete"
           onCancel={() => {
             setPendingDeleteDocument(null);
-            triggerRef.current?.focus();
+            // Back to the list, which stayed open behind the confirmation.
+            (isOpen ? searchRef.current : triggerRef.current)?.focus();
           }}
           onConfirm={() => {
             if (isBusy) return;
             const target = pendingDeleteDocument;
             setPendingDeleteDocument(null);
             onDeleteDocument?.(target);
-            triggerRef.current?.focus();
+            (isOpen ? searchRef.current : triggerRef.current)?.focus();
           }}
         />
       ) : null}

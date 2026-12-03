@@ -14,6 +14,7 @@ import {
   classifyHoverHandle,
   getDrawModeTooltipText,
   getHoverHintText,
+  ADD_POINT_HINT,
   type HoverHintTarget,
 } from '../../lib/drawModeTooltipPill';
 import { worldToCanvas } from '../../lib/shapeUtils';
@@ -21,7 +22,7 @@ import { calculateDrawingPreviewArrow, calculateArrowPoints } from '../../lib/di
 import { buildPvPanelRectangleCoords } from '../../lib/pvPanelFootprint';
 import type { DrawMode } from '../../hooks/useDrawingMode';
 import type { BuildingElementOpaque, ElementType } from '../../geometry/types';
-import { onHost } from '../../lib/hemieBundles';
+import { arcFacetCorners, bayPlanCorners, bayShapeParameters, onHost, type BayDraft } from '../../lib/hemieBundles';
 import type { DrawingCanvasPalette } from './drawingPreviewPalette';
 
 // Blue dot + hint pill track snap/cursor while drawing; fall back to a committed
@@ -38,7 +39,7 @@ function getPlacementStartPoint(
 
   const snapOrCursor = drawSnapTargetRef.current || drawCursor || null;
 
-  if (drawMode === 'point' || drawMode === 'room' || drawMode === 'dormer' || drawMode === 'bay' || drawMode === 'conservatory') {
+  if (drawMode === 'point' || drawMode === 'room' || drawMode === 'dormer' || drawMode === 'bay' || drawMode === 'conservatory' || drawMode === 'split-wall') {
     return snapOrCursor;
   }
 
@@ -69,8 +70,12 @@ function renderDrawingTooltip(
   position: { x: number; y: number },
   palette: DrawingCanvasPalette,
 ) {
-  const tooltipWidth = Math.max(60, text.length * 8 + 16);
-  const tooltipHeight = 24;
+  // A long message wraps at a readable width instead of running off the canvas.
+  const MAX_TOOLTIP_WIDTH = 320;
+  const oneLine = Math.max(60, text.length * 8 + 16);
+  const tooltipWidth = Math.min(oneLine, MAX_TOOLTIP_WIDTH);
+  const lines = Math.ceil(oneLine / tooltipWidth);
+  const tooltipHeight = 12 + lines * 15;
 
   return (
     <Group key="drawing-tooltip">
@@ -96,7 +101,8 @@ function renderDrawingTooltip(
         fill={palette.tooltipText}
         fontStyle="bold"
         width={tooltipWidth - 16}
-        ellipsis={true}
+        lineHeight={1.25}
+        wrap="word"
         listening={false}
       />
     </Group>
@@ -162,6 +168,10 @@ export interface DrawingPreviewProps {
   bundleDrawHost?: BuildingElementOpaque | null;
   /** Bay or conservatory placement, before the first click: the wall under the cursor that can take the part. */
   bundleHostAt?: (point: { x: number; y: number }) => BuildingElementOpaque | null;
+  /** Conservatory placement: an arc's end clicked (its curve follows the cursor) and the facets, or the footprint closed. */
+  conservatoryDraft?: { arc: boolean; arcEnd: { x: number; y: number } | null; facets: number } | null;
+  /** Bay placement: its shape (box, canted or bow) and a bow's facets. */
+  bayDraft?: BayDraft | null;
   drawingTooltip: { visible: boolean; text: string; position: { x: number; y: number } };
   segmentLengthPreview: { visible: boolean; text: string; position: { x: number; y: number } };
   /** Bends of a Shift route preview (an L or a dog-leg); the preview line runs through them. */
@@ -189,6 +199,8 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
   dormerDrawPreviewCutout,
   bundleDrawHost = null,
   bundleHostAt,
+  conservatoryDraft = null,
+  bayDraft = null,
   drawingTooltip,
   segmentLengthPreview,
   drawBends = NO_BENDS,
@@ -289,6 +301,8 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
           drawElementType,
           multiDrawModifierHeld,
           drawBends.length > 0,
+          conservatoryDraft,
+          bayDraft,
         );
         const tooltipText = baseTooltipText && drawPoints.length === 0 && (drawElementType === 'ThermalBridgeLinear' || drawElementType === 'MechanicalVentilationDuctwork' || drawElementType === 'WaterPipework')
           ? `${baseTooltipText} · Hold A for suggestions`
@@ -305,18 +319,27 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
               fill={palette.snap}
               listening={false}
             />
-            {tooltipText &&
-              renderDrawModeTooltipPill(tooltipText, {
-                // Keep the pill inside the canvas (canvasCenter is half the stage size).
-                x: Math.max(4, Math.min(canvasPos.x - tooltipWidth / 2, canvasCenter.x * 2 - tooltipWidth - 4)),
+            {tooltipText && (() => {
+              // Keep the pill inside the canvas (canvasCenter is half the stage size).
+              const x = Math.max(4, Math.min(canvasPos.x - tooltipWidth / 2, canvasCenter.x * 2 - tooltipWidth - 4));
+              let y = Math.max(4, Math.min(
                 // A bay's or conservatory's projection step: past the cursor and its length label, away from the wall.
-                y: Math.max(4, Math.min(
-                  (drawMode === 'bay' || drawMode === 'conservatory') && drawPoints.length > 1 && canvasPos.y > w2c(drawPoints[1]).y
-                    ? canvasPos.y + 36
-                    : canvasPos.y - 15 - DRAW_MODE_TOOLTIP_PILL_HEIGHT,
-                  canvasCenter.y * 2 - DRAW_MODE_TOOLTIP_PILL_HEIGHT - 4,
-                )),
-              }, palette)}
+                (drawMode === 'bay' || drawMode === 'conservatory') && drawPoints.length > 1 && canvasPos.y > w2c(drawPoints[1]).y
+                  ? canvasPos.y + 36
+                  : canvasPos.y - 15 - DRAW_MODE_TOOLTIP_PILL_HEIGHT,
+                canvasCenter.y * 2 - DRAW_MODE_TOOLTIP_PILL_HEIGHT - 4,
+              ));
+              // The segment's length pill can sit where the hint does (a short door): the hint goes above it.
+              if (segmentLengthPreview.visible) {
+                const lengthWidth = getDrawModeTooltipPillWidth(segmentLengthPreview.text);
+                const lengthX = segmentLengthPreview.position.x - lengthWidth / 2;
+                const lengthY = segmentLengthPreview.position.y - DRAW_MODE_TOOLTIP_PILL_HEIGHT / 2;
+                const overlaps = x < lengthX + lengthWidth && lengthX < x + tooltipWidth
+                  && y < lengthY + DRAW_MODE_TOOLTIP_PILL_HEIGHT && lengthY < y + DRAW_MODE_TOOLTIP_PILL_HEIGHT;
+                if (overlaps) y = Math.max(4, lengthY - DRAW_MODE_TOOLTIP_PILL_HEIGHT - 4);
+              }
+              return renderDrawModeTooltipPill(tooltipText, { x, y }, palette);
+            })()}
           </Group>
         );
       })()}
@@ -339,19 +362,36 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
         return renderDrawingTooltip('inside', { x: at.x - 30, y: at.y - 12 }, palette);
       })()}
 
-      {bundleDrawHost && drawCursor && drawPoints.length > 0 && (() => {
+      {/* A conservatory's footprint: its corners so far, an arc through the cursor, then the cursor. */}
+      {drawMode === 'conservatory' && bundleDrawHost && drawPoints.length > 0 && (() => {
+        const last = drawPoints[drawPoints.length - 1];
+        const arcEnd = conservatoryDraft?.arcEnd ?? null;
+        const tail = !drawCursor ? [] : arcEnd
+          ? [...arcFacetCorners(last, arcEnd, drawCursor, conservatoryDraft?.facets ?? 5), arcEnd]
+          : [drawCursor];
+        const points = [...drawPoints, ...tail];
+        return (
+          <Line
+            points={points.flatMap((p) => [w2c(p).x, w2c(p).y])}
+            stroke={palette.guide}
+            strokeWidth={2}
+            listening={false}
+          />
+        );
+      })()}
+
+      {drawMode === 'bay' && bundleDrawHost && drawCursor && drawPoints.length > 0 && (() => {
         const start = onHost(bundleDrawHost, drawPoints[0]);
         const end = onHost(bundleDrawHost, drawPoints[1] ?? drawCursor);
         const out = drawPoints.length > 1 ? Math.max(0, onHost(bundleDrawHost, drawCursor).out) : 0;
-        const [A, B] = bundleDrawHost.coordinates;
-        const length = Math.hypot(B.x - A.x, B.y - A.y) || 1;
-        const shift = (p: { x: number; y: number }) => ({ x: p.x + ((B.y - A.y) / length) * out, y: p.y - ((B.x - A.x) / length) * out });
-        const points = drawPoints.length > 1
-          ? [start.point, shift(start.point), shift(end.point), end.point]
+        // The footprint the bay is placed with: its shape over the opening and the projection.
+        const width = Math.abs(end.along - start.along);
+        const closed = drawPoints.length > 1 && out > 0 && width > 0;
+        const points = closed
+          ? bayPlanCorners(bundleDrawHost, { centre: (start.along + end.along) / 2, openingWidth: width, depth: out, ...bayShapeParameters(bayDraft ?? { shape: 'box', facets: 5 }, width, out) })
           : [start.point, end.point];
-        const label = drawPoints.length > 1 ? `${out.toFixed(2)} m` : `${Math.abs(end.along - start.along).toFixed(2)} m`;
-        const at = w2c(drawPoints.length > 1 ? shift(end.point) : { x: (start.point.x + end.point.x) / 2, y: (start.point.y + end.point.y) / 2 });
-        const closed = drawPoints.length > 1;
+        const label = drawPoints.length > 1 ? `${out.toFixed(2)} m` : `${width.toFixed(2)} m`;
+        const at = w2c(closed ? points[points.length - 2] : { x: (start.point.x + end.point.x) / 2, y: (start.point.y + end.point.y) / 2 });
         return (
           <>
             <Line
@@ -715,24 +755,17 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
                 fill={palette.guideFill}
                 listening={false}
               />
-              <Text
-                x={topLeft.x + rectWidth / 2}
-                y={topLeft.y - 20}
-                text={`${width.toFixed(2)}m`}
-                fontSize={12}
-                fill={palette.guide}
-                align="center"
-                listening={false}
-              />
-              <Text
-                x={topLeft.x - 50}
-                y={topLeft.y + rectHeight / 2}
-                text={`${height.toFixed(2)}m`}
-                fontSize={12}
-                fill={palette.guide}
-                align="center"
-                listening={false}
-              />
+              {/* The size badges the drawn room keeps: width on the side at the lowest y, length at the lowest x. */}
+              {([
+                ['width', width, w2c({ x: (minX + maxX) / 2, y: minY })],
+                ['length', height, w2c({ x: minX, y: (minY + maxY) / 2 })],
+              ] as const).map(([side, length, mid]) => {
+                const text = `${length.toFixed(2)}m`;
+                return renderDrawModeTooltipPill(text, {
+                  x: mid.x - getDrawModeTooltipPillWidth(text) / 2,
+                  y: mid.y - DRAW_MODE_TOOLTIP_PILL_HEIGHT / 2,
+                }, palette, `orthogonal-room-size-${side}`);
+              })}
             </>
           );
         })()
@@ -874,7 +907,9 @@ export const HoverHintOverlay = memo<{
   palette: DrawingCanvasPalette;
   /** Whether the selected element has connections Alt-drag carries; asked once per hover enter. */
   selectedHasConnections: () => boolean;
-}>(function HoverHintOverlay({ stageRef, enabled, palette, selectedHasConnections }) {
+  /** Where S adds a point (the dotted marker, canvas px), while the pointer is near the selected shape's edge. */
+  addPointAt?: Point | null;
+}>(function HoverHintOverlay({ stageRef, enabled, palette, selectedHasConnections, addPointAt = null }) {
   const [hover, setHover] = useState<Hover | null>(null);
   const hasConnectionsRef = useRef(selectedHasConnections);
   hasConnectionsRef.current = selectedHasConnections;
@@ -964,22 +999,24 @@ export const HoverHintOverlay = memo<{
     };
   }, [stageRef, enabled]);
 
-  const text = hover ? getHoverHintText(hover) : null;
-  if (!hover || !text) return null;
+  // Over a handle: its hint, with S's clause near an edge. Off the handles, near an edge: S's hint at the marker.
+  const pos = hover ? hover.pos : enabled ? addPointAt : null;
+  const text = hover ? getHoverHintText(hover, !!addPointAt) : pos ? ADD_POINT_HINT : null;
+  if (!pos || !text) return null;
   // Usual cursor-tooltip offset: right of and below the pointer, never centred over the target.
   // Near the canvas edge it flips to the pointer's other side so it is never clipped.
   const stage = stageRef.current;
   const width = getDrawModeTooltipPillWidth(text);
-  const right = hover.pos.x + 14;
-  const below = hover.pos.y + 18;
+  const right = pos.x + 14;
+  const below = pos.y + 18;
   return (
     <Group listening={false}>
       {renderDrawModeTooltipPill(
         text,
         {
-          x: stage && right + width > stage.width() - 4 ? Math.max(4, hover.pos.x - 14 - width) : right,
+          x: stage && right + width > stage.width() - 4 ? Math.max(4, pos.x - 14 - width) : right,
           y: stage && below + DRAW_MODE_TOOLTIP_PILL_HEIGHT > stage.height() - 4
-            ? Math.max(4, hover.pos.y - 18 - DRAW_MODE_TOOLTIP_PILL_HEIGHT)
+            ? Math.max(4, pos.y - 18 - DRAW_MODE_TOOLTIP_PILL_HEIGHT)
             : below,
         },
         palette,

@@ -3,22 +3,21 @@
 
 // Heating sizing of a preprocessed HEM core model against its static design heat loss. The CLI
 // runs no HEM target: the design heat loss comes from a Rust HEM:FHS target's design_heat_loss
-// export, which the Vulcan repository's scripts/hem-targets/design-heat-loss.mjs writes with the
-// preprocessed model.
+// export, which the target writes with the preprocessed model.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { sizeHeating, type DesignHeatLoss, type HeatingSizing, type ZoneDesignHeatLoss } from '../../../packages/geometry-editor/src/lib/heatingSizing';
-import { designConditions, emitterOutputSentence, heatSourceExtras, heatSourceGivesSentence, heatSourceView, isSized, systemView } from '../../../packages/geometry-editor/src/lib/heatingSizingView';
+import { cylinderView, designConditions, emitterOutputSentence, heatSourceExtras, heatSourceGivesSentence, heatSourceView, isSized, systemView } from '../../../packages/geometry-editor/src/lib/heatingSizingView';
 
 /** Exit code of a sizing that could not be attempted (no usable design heat loss); 1 stays a real failure. */
 export const SIZING_UNAVAILABLE_EXIT_CODE = 3;
 
-const PRODUCE = 'Write it with the preprocessed model: node scripts/hem-targets/design-heat-loss.mjs in the Vulcan repository, on a Rust HEM:FHS target with design_heat_loss.';
+const PRODUCE = 'A Rust HEM:FHS target gives this file, the design heat loss of the preprocessed model.';
 export const NO_DESIGN_HEAT_LOSS_REASON = `Heating sizing needs the design heat loss: pass --design-heat-loss <file>. ${PRODUCE}`;
 
-export type SizingResult =
+type SizingResult =
   | ({ status: 'sized' } & HeatingSizing)
   | { status: 'unavailable'; reason: string };
 
@@ -90,7 +89,16 @@ export function sizingText(result: SizingResult): string[] {
     if (isSized(entry)) lines.push(`  ${emitterOutputSentence(entry, result.zoneCount)}`);
     for (const text of entry.notes) lines.push(`  Note: ${text}`);
   }
-  if (result.heatSources.length === 0 && result.systems.length === 0) lines.push('', 'No space heating system or heat source to size.');
+  if (result.cylinder) {
+    const view = cylinderView(result.cylinder);
+    if (view.kind === 'note') lines.push('', `Cylinder: ${view.text}`);
+    else {
+      lines.push('', `Cylinder: ${view.pill.label}`);
+      if (view.sentence) lines.push(`  ${view.sentence}`);
+      lines.push(`  ${view.bar.segLabel}. ${view.bar.markerLabel}. ${view.basis}`);
+    }
+  }
+  if (result.heatSources.length === 0 && result.systems.length === 0) lines.push('', 'No space heating or heat source to size.');
   for (const text of result.notes) lines.push('', text);
   return lines;
 }

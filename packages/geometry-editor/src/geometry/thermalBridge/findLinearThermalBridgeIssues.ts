@@ -12,6 +12,7 @@
  * and a **kind** ({@link LinearThermalBridgeIssueKind}) for the specific rule. New junction rules should
  * reuse an existing category where possible; add a new `kind` when the message or predicate is new.
  */
+import type { StackFloor } from '../../lib/elementCanvasFloor';
 import type {
   BuildingElementGround,
   Element,
@@ -190,7 +191,7 @@ export function findLinearThermalBridgeIssues(
           name: tb.name || tb.id,
           junctionType: jt,
           kind: 'mismatch_unknown_junction_type',
-          message: `junction_type "${jt}" is not a Table 3.7 ref (E1–E25, P1–P8, R1–R11).`,
+          message: `Junction type "${jt}" is not a Table 3.7 reference (E1–E25, P1–P8, R1–R11).`,
           severity: 'warning',
         }),
       );
@@ -208,8 +209,8 @@ export function findLinearThermalBridgeIssues(
             name: tb.name || tb.id,
             junctionType: jt,
             kind: 'orphan_unresolved_parent',
-            message: `parent_element "${parentStr}" does not match any element id or name in this zone.`,
-            severity: 'error',
+            message: `The parent element "${parentStr}" does not match any element in this zone.`,
+            severity: 'warning',
           }),
         );
         continue;
@@ -268,7 +269,7 @@ export function findLinearThermalBridgeIssues(
             junctionType: jt,
             kind: 'orphan_e16e17_incomplete_walls',
             message: 'Corner TB needs links to its two host walls. Rebind hosts from geometry or recreate the corner TB.',
-            severity: 'error',
+            severity: 'warning',
           }),
         );
         continue;
@@ -282,7 +283,7 @@ export function findLinearThermalBridgeIssues(
             junctionType: jt,
             kind: 'orphan_e16e17_incomplete_walls',
             message: `Corner TB points to wall links that are not present in this loaded model: ${missing}. Rebind hosts from geometry or recreate the corner TB.`,
-            severity: 'error',
+            severity: 'warning',
           }),
         );
         continue;
@@ -468,7 +469,7 @@ function appendColinearSegmentOverlapIssues(
 ): void {
   // Each duct's unit point once per pass (resolving it rebuilds the unit's runs), and the
   // effective floors only when a duct pair needs them.
-  let effectiveFloors: Floor[] | undefined;
+  let effectiveFloors: StackFloor[] | undefined;
   const unitPointByDuct = new Map<Element, Vec3 | null>();
   const ductUnitPoint = (duct: Element): Vec3 | null => {
     if (!unitPointByDuct.has(duct)) {

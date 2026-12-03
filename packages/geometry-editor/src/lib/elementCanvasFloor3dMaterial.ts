@@ -85,6 +85,41 @@ export function meshStandardFloorDimmingPropsWithBaseOpacity(
   };
 }
 
+/** Glazing's opacity in 3D: see-through, so a conservatory reads as glass and what is behind it shows. */
+export const GLASS_OPACITY = 0.4;
+
+/**
+ * Glazing (a window, a part's glazing, a rooflight) on any storey alike: glass at
+ * {@link GLASS_OPACITY} that never hides what is behind it (a storey below shows through too) and
+ * casts no shadow; a wireframe above the active storey, as walls are.
+ */
+export function glassFloorDimmingProps(isAboveCurrentFloor: boolean = false): {
+  opacity: number;
+  transparent: boolean;
+  depthWrite: boolean;
+  wireframe: boolean;
+} {
+  if (isAboveCurrentFloor) return { opacity: 0.38, transparent: true, depthWrite: false, wireframe: true };
+  return { opacity: GLASS_OPACITY, transparent: true, depthWrite: false, wireframe: false };
+}
+
+/** A wall whose height is not stated draws faint. */
+export const FALLBACK_HEIGHT_WALL_OPACITY = 0.44;
+
+/**
+ * A wall, door or window drawn on a line: a window is glass ({@link glassFloorDimmingProps}); a
+ * wall with no stated height is faint; anything else is a solid shell.
+ */
+export function lineMeshFloorDimmingProps(isWindow: boolean, usesFallbackHeight: boolean, isCurrentFloor: boolean, isAboveCurrentFloor: boolean = false): {
+  opacity: number;
+  transparent: boolean;
+  depthWrite: boolean;
+  wireframe: boolean;
+} {
+  if (usesFallbackHeight) return meshStandardFloorDimmingPropsWithBaseOpacity(isCurrentFloor, FALLBACK_HEIGHT_WALL_OPACITY, isAboveCurrentFloor);
+  return isWindow ? glassFloorDimmingProps(isAboveCurrentFloor) : meshStandardFloorDimmingProps(isCurrentFloor, isAboveCurrentFloor);
+}
+
 /**
  * Planar faces split into two dimming strategies: solid opaque wall faces (profiled-top walls
  * rendered as prisms) dim like ordinary walls, while everything else — dormer cheeks and

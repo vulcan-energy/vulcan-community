@@ -11,6 +11,8 @@ export type SearchableDescribedOption = {
   description?: string;
   /** A short figure at the option's right (a library row's U). */
   aside?: string;
+  /** The aside's unit, shown after it in a quieter size ('W/m²·K'). */
+  asideUnit?: string;
   /** How the figure reads in the option's accessible name (`U 0.20`); defaults to `aside`. */
   asideLabel?: string;
   /** Extra text matched by search only (not shown). */
@@ -498,6 +500,7 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
             aria-labelledby={ariaLabel || listboxLabel ? undefined : ariaLabelledBy}
             aria-activedescendant={searchable ? undefined : activeOptionId}
             onKeyDown={searchable ? undefined : handleMenuKeyDown}
+            className="searchable-described-select__list"
             style={{ overflow: 'auto', flex: '1 1 auto', minHeight: 0 }}
           >
             {showEmpty ? (
@@ -645,11 +648,11 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
                             </div>
                             {opt.aside && (
                               <div style={{ fontSize: 12, color: 'var(--text-secondary)', paddingTop: 2, flexShrink: 0, marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' }}>
-                                {opt.aside}
+                                {opt.aside}{opt.asideUnit ? <span style={{ fontSize: 10, marginLeft: 3, opacity: 0.8 }}>{opt.asideUnit}</span> : null}
                               </div>
                             )}
                             {(isSelected || wrapOptionLabels) && (
-                              <div style={{ color: 'var(--accent-primary)', paddingTop: 2, flexShrink: 0, width: wrapOptionLabels ? 12 : undefined }} aria-hidden="true">
+                              <div style={{ color: 'var(--accent-text)', paddingTop: 2, flexShrink: 0, width: wrapOptionLabels ? 12 : undefined }} aria-hidden="true">
                                 {isSelected ? '✓' : null}
                               </div>
                             )}

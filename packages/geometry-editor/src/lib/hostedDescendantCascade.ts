@@ -3,10 +3,10 @@
 
 import type { Element, Floor, MechanicalVentilation } from '../geometry/types';
 import { createParentElementLookup } from './elementNameRemap';
-import {
-  applyMechanicalVentilationCsvPositionColumns,
-  canMechanicalVentilationInheritHostPlacement,
-} from './mechanicalVentilationBranches';
+import { canMechanicalVentilationInheritHostPlacement } from './mechanicalVentilationBranches';
+import { baseForHeightOnWall } from './parentOrientation';
+import { roundToTwoDecimals } from '../geometry/constants';
+import { baseHeightMovePatch } from './zoneDerivation';
 import { segmentTangentAndOpeningOutwardModelXY } from './openingSegmentOutward';
 import { syncWindowSecurityRiskForStorey } from './windowSecurityRisk';
 
@@ -124,6 +124,36 @@ export function collectHostedDescendantElementIds(
   }
 
   return descendantIds;
+}
+
+/**
+ * Not part of what hosts it, so it stays when its host is deleted (detached, keeping its facing): a
+ * context shading's centre is a reference point, and a fan or ventilation unit is the dwelling's
+ * system, which a wall or window only places (an intermittent extract fan too: it has its own flow
+ * and power inputs, and the assessor redraws a wall far more often than they remove a fan).
+ */
+const OUTLIVES_HOST = new Set(['ContextShading', 'MechanicalVentilation']);
+
+/**
+ * Everything hosted on `ids` (by `parent_element`), at any depth, that has no place without its host:
+ * a wall's windows and doors, their vents and shading, its thermal bridges; an MVHR unit's ducts and
+ * terminals. Read it through `deletionSet`, which adds the bundles a user delete also takes. A move
+ * (`moveSet`) also takes what outlives its host: the host still places it.
+ */
+export function collectDeletedWithHosts(elementsById: Record<string, Element>, ids: Iterable<string>, outliving = false): string[] {
+  const childrenByParentId = buildChildrenByParentId(elementsById);
+  const seen = new Set(ids);
+  const queue = [...seen];
+  const found: string[] = [];
+  for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+    for (const childId of childrenByParentId.get(id) ?? []) {
+      if (seen.has(childId) || (!outliving && OUTLIVES_HOST.has(elementsById[childId]?.type ?? ''))) continue;
+      seen.add(childId);
+      found.push(childId);
+      queue.push(childId);
+    }
+  }
+  return found;
 }
 
 export function shouldSnapToLineParent(element: Element | undefined): boolean {
@@ -249,32 +279,6 @@ function elementPatchChanged(previous: Element, next: Element): boolean {
   return false;
 }
 
-function buildMechanicalVentilationHostPlacementPatch(
-  element: MechanicalVentilation,
-  parent: Element | undefined,
-): Partial<Element> {
-  if (!parent || !canMechanicalVentilationInheritHostPlacement(element.vent_type)) return {};
-
-  const columns: Partial<Record<'orientation360' | 'pitch', number>> = {};
-  const parentOrientation = (parent as { orientation360?: unknown }).orientation360;
-  if (typeof parentOrientation === 'number' && Number.isFinite(parentOrientation)) {
-    columns.orientation360 = Math.round(parentOrientation);
-  }
-  const parentPitch = (parent as { pitch?: unknown }).pitch;
-  if (typeof parentPitch === 'number' && Number.isFinite(parentPitch)) {
-    columns.pitch = Math.round(parentPitch);
-  }
-
-  if (Object.keys(columns).length === 0) return {};
-  const extra_json = applyMechanicalVentilationCsvPositionColumns(
-    element.extra_json,
-    element.vent_type,
-    columns,
-    { preservePositionMode: true },
-  );
-  return Object.keys(extra_json).length > 0 ? { extra_json } as Partial<Element> : {};
-}
-
 function updateLineOpeningChild(
   child: Element,
   previousChild: Element,
@@ -312,35 +316,13 @@ function updateHostedVentChild(
   child: Element,
   previousChild: Element,
   previousParentCoords: [ElementCoordinate, ElementCoordinate],
-  nextParent: Element,
   nextParentCoords: [ElementCoordinate, ElementCoordinate],
 ): Element | null {
   const previousPoint = previousChild.coordinates?.[0] as ElementCoordinate | undefined;
   if (!previousPoint) return null;
   const t = projectionTOnSegment(previousPoint, previousParentCoords);
   const coordinates = [pointOnSegmentAtT(nextParentCoords, t, previousPoint.z)];
-  let nextChild: Element;
-
-  if (child.type === 'MechanicalVentilation') {
-    const placementPatch = buildMechanicalVentilationHostPlacementPatch(child as MechanicalVentilation, nextParent);
-    nextChild = {
-      ...child,
-      ...placementPatch,
-      coordinates,
-      _v: (child._v ?? 0) + 1,
-    } as Element;
-  } else {
-    const parentOrientation = (nextParent as { orientation360?: unknown }).orientation360;
-    const parentPitch = (nextParent as { pitch?: unknown }).pitch;
-    nextChild = {
-      ...child,
-      ...(typeof parentOrientation === 'number' ? { orientation360: parentOrientation } : {}),
-      ...(typeof parentPitch === 'number' ? { pitch: parentPitch } : {}),
-      coordinates,
-      _v: (child._v ?? 0) + 1,
-    } as Element;
-  }
-
+  const nextChild = { ...child, coordinates, _v: (child._v ?? 0) + 1 } as Element;
   return elementPatchChanged(child, nextChild) ? nextChild : null;
 }
 
@@ -432,7 +414,7 @@ export function cascadeHostedDescendantGeometry({
       const nextChild = shouldSnapToLineParent(child)
         ? updateLineOpeningChild(child, previousChild, previousParentCoords, nextParentCoords, floors)
         : isHostedVentPointElement(child)
-          ? updateHostedVentChild(child, previousChild, previousParentCoords, nextParent, nextParentCoords)
+          ? updateHostedVentChild(child, previousChild, previousParentCoords, nextParentCoords)
           : isWindowShadingElement(child)
             ? updateHostedWindowShadingChild(child, previousChild, previousParentCoords, nextParentCoords)
             : null;
@@ -530,4 +512,41 @@ export function cascadeHostedDescendantTranslation({
     elementsById,
     changedElementIds: changedIds,
   };
+}
+
+/**
+ * A host whose base changed: each window and door measured from its foot keeps its height on the
+ * wall (heightOnWall), so its base_height, and a window's mid_height and air-flow heights, move by
+ * the same amount. A bulk call must write hosts before their children (in `changedElementIds`
+ * order, with each host's new base already in `nextElementsById`).
+ */
+export function cascadeHostBaseChange({
+  previousElementsById,
+  nextElementsById,
+  changedElementIds,
+  floors,
+}: {
+  previousElementsById: Record<string, Element>;
+  nextElementsById: Record<string, Element>;
+  changedElementIds: Iterable<string>;
+  floors: Floor[];
+}): Record<string, Element> {
+  let elementsById = nextElementsById;
+  for (const parentId of changedElementIds) {
+    const previousBase = (previousElementsById[parentId] as { base_height?: unknown } | undefined)?.base_height;
+    const parent = nextElementsById[parentId];
+    if (!parent || previousBase === (parent as { base_height?: unknown }).base_height) continue;
+    const before = { elementsById: { ...nextElementsById, [parentId]: { ...parent, base_height: previousBase } as Element }, floors };
+    for (const childId of buildChildrenByParentId(nextElementsById, previousElementsById).get(parentId) ?? []) {
+      const child = elementsById[childId];
+      const base = (child as { base_height?: unknown } | undefined)?.base_height;
+      if (!child || !shouldSnapToLineParent(child) || typeof base !== 'number') continue;
+      const delta = baseForHeightOnWall(child, 0, { elementsById, floors }) - baseForHeightOnWall(child, 0, before);
+      const patch = Math.abs(delta) > 1e-9 ? baseHeightMovePatch(child, roundToTwoDecimals(base + delta)) : null;
+      if (!patch) continue;
+      if (elementsById === nextElementsById) elementsById = { ...nextElementsById };
+      elementsById[childId] = { ...child, ...patch, _v: (child._v ?? 0) + 1 } as Element;
+    }
+  }
+  return elementsById;
 }

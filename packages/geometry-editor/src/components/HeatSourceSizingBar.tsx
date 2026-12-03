@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { StatusPill } from './StatusPill';
-import type { HeatSourceView } from '../lib/heatingSizingView';
+import type { CylinderView, HeatSourceView } from '../lib/heatingSizingView';
 import './HeatingSizing.css';
 
-/** Pill, sentence, working-range bar and basis line of one heat source. */
-export function HeatSourceSizingBar({ view }: { view: HeatSourceView }) {
+/** Pill, sentence, bar and basis line of one heat source (its working range) or of the cylinder (its volume). */
+export function HeatSourceSizingBar({ view }: { view: HeatSourceView | CylinderView }) {
   const { bar } = view;
   return (
     <div className="heating-sizing">

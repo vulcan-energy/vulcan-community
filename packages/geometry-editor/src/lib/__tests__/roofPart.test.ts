@@ -3,14 +3,17 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Element } from '../../geometry/types';
-import { getHemieBundle, hemieBundleDeletion, hemieBundleParts } from '../hemieBundles';
+import { drawHemieBundle, getHemieBundle, getHostSplit, hemieBundleParts } from '../hemieBundles';
+import { deletionSet } from '../deletionSet';
 import {
   drawRoofPart,
   fitRoofPart,
   handDrawnRoofOver,
+  lowestStoreyPoint,
   roofBlankNotice,
   roofOutlineChanged,
   roofParameters,
+  selectPlacedRoof,
   roofShape,
   shapeEdges,
   storeyOutline,
@@ -62,6 +65,41 @@ describe('roof part', () => {
     expect(turnedEdges(outline, { level: 0, at, edges })).toEqual({ Front: 'gable', East: 'eaves', Rear: 'gable', Party: 'eaves' });
   });
 
+  it('a mid-terrace deeper than wide: gable ends are its party walls, and the ridge follows the pitch', () => {
+    // 5.5 wide, 7.3 deep, party walls east and west: the free edges are the short ones.
+    const terrace = [
+      wall('Front', [0, 0], [5.5, 0]),
+      wall('Party E', [5.5, 0], [5.5, 7.3], 0, 'BuildingElementPartyWall'),
+      wall('Rear', [5.5, 7.3], [0, 7.3]),
+      wall('Party W', [0, 7.3], [0, 0], 0, 'BuildingElementPartyWall'),
+    ];
+    const outline = storeyOutline(terrace, 0, { x: 2.75, y: 3.65 })!;
+    const p: RoofParameters = { level: 0, at: { x: 2.75, y: 3.65 } };
+    const fit = fitRoofPart(outline, p);
+    const edges = shapeEdges(outline, 'faces' in fit ? fit : null, 'gable');
+    expect(edges).toEqual({ Front: 'eaves', Rear: 'eaves' });
+    expect(roofShape(outline, p)).toBe('gable');
+    const ridge = (pitchChoice: RoofParameters['pitchChoice']) => {
+      const f = fitRoofPart(outline, { ...p, edges, pitchChoice });
+      return 'ridge' in f ? f.ridge.height : NaN;
+    };
+    expect(ridge('Average')).toBeCloseTo(3.65, 2);
+    expect(ridge('Moderate')).toBeCloseTo(3.65 * Math.tan((35 * Math.PI) / 180), 2);
+  });
+
+  it('a corner house with party walls on two adjacent sides keeps eaves on its gable roof', () => {
+    const corner = [
+      wall('Front', [0, 0], [8, 0]),
+      wall('Party E', [8, 0], [8, 5], 0, 'BuildingElementPartyWall'),
+      wall('Party N', [8, 5], [0, 5], 0, 'BuildingElementPartyWall'),
+      wall('West', [0, 5], [0, 0]),
+    ];
+    const outline = storeyOutline(corner, 0, { x: 4, y: 2.5 })!;
+    const fit = fitRoofPart(outline, { level: 0, at: { x: 4, y: 2.5 } });
+    const edges = shapeEdges(outline, 'faces' in fit ? fit : null, 'gable');
+    expect(Object.values(edges)).toContain('eaves');
+  });
+
   it('a mansard is drawn, and tagged, only with its break height and upper pitch', () => {
     const outline = storeyOutline(semi(), 0, at)!;
     const p: RoofParameters = { level: 0, at, mansard: true };
@@ -74,6 +112,8 @@ describe('roof part', () => {
     expect(roofShape(outline, full)).toBe('mansard');
     expect(roofBlankNotice('Roof 1', outline, full)).toBeNull();
     expect(roofBlankNotice('Roof 1', outline, { level: 0, at, edges: { East: 'half-hip' } })).toBe('Give Roof 1 a half-hip height.');
+    // Every blank field is named at once.
+    expect(roofBlankNotice('Roof 1', outline, { ...p, edges: { East: 'half-hip' } })).toBe('Give Roof 1 a break height, an upper pitch and a half-hip height.');
   });
 
   it('Turn is only offered on a four-edge outline', () => {
@@ -97,6 +137,28 @@ describe('roof part', () => {
     const outline = storeyOutline(house, 0, { x: 4, y: 6.5 })!;
     expect(outline.edges.find((e) => e.fixed === 'abuts')).toBeTruthy();
     expect(storeyOutline(house, 0, { x: 4, y: 2 })).toBeNull();
+  });
+
+  it('fits the house outline on a storey holding a conservatory, without its walls', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Dwelling', floorArea: 48, height: 2.5, volume: 120 });
+    const zoneId = store.getState().zones[0]!.id;
+    store.getState().addElements([
+      wall('South', [0, 0], [8, 0]), wall('East', [8, 0], [8, 6]), wall('North', [8, 6], [0, 6]), wall('West', [0, 6], [0, 0]),
+    ].map((e) => ({ ...e, id: undefined, zoneId })) as never);
+    const south = Object.values(store.getState().elementsById).find((e) => e.name === 'South') as never;
+    const placed = drawHemieBundle(store.getState(), 'conservatory', south, {
+      centre: 4, width: 3, depth: 3, conservatoryType: 'non-separated', wallHeight: 2.4, dwarfWallHeight: 0.6, roof: 'lean-to',
+    });
+    if ('problem' in placed) throw new Error(placed.problem);
+    const all = () => Object.values(store.getState().elementsById);
+    // The south wall is split where the conservatory meets it: the roof still takes its whole line.
+    expect(all().some((e) => getHostSplit(e))).toBe(true);
+    const outline = storeyOutline(all(), 0, { x: 4, y: 3 })!;
+    expect(outline.edges.map((e) => e.wall).sort()).toEqual(['East', 'North', 'South', 'West']);
+    expect(outline.eaves).toBe(2.5);
+    const roof = drawRoofPart(store.getState(), { level: 0, at: { x: 4, y: 3 } });
+    expect('anchorId' in roof).toBe(true);
   });
 
   it('draws, refits by role, shows an outline change and deletes whole', () => {
@@ -125,7 +187,7 @@ describe('roof part', () => {
     store.getState().updateElement(east.id, { coordinates: [{ x: 9, y: 0.03, z: 0 }, { x: 9, y: 5, z: 0 }] } as never);
     expect(roofOutlineChanged(store.getState().elementsById[placed.anchorId], all())).toBe(true);
 
-    expect(hemieBundleDeletion(store.getState().elementsById, [fabric.id]).ids).toHaveLength(3);
+    expect(deletionSet(store.getState().elementsById, [fabric.id]).ids).toHaveLength(3);
   });
 
   it('a slope a refit adds takes the fabric the others agree on', () => {
@@ -164,8 +226,11 @@ describe('roof part', () => {
     expect(replace.map((e) => e.name)).toEqual(['Hand front', 'Hand rear', 'Roof window']);
     const placed = drawRoofPart(store.getState(), { level: 0, at }, undefined, replace);
     if ('problem' in placed) throw new Error(placed.problem);
-    const members = Object.values(store.getState().elementsById).filter((e) => getHemieBundle(e)?.kind === 'roof');
+    const part = Object.values(store.getState().elementsById).filter((e) => getHemieBundle(e)?.kind === 'roof');
+    // Three slopes, and the party gable under the vault.
+    const members = part.filter((m) => !getHemieBundle(m)!.role.startsWith('gable:'));
     expect(members).toHaveLength(3);
+    expect(part.filter((m) => getHemieBundle(m)!.role.startsWith('gable:')).map((m) => [m.name, m.type])).toEqual([['Roof 1 Party gable', 'BuildingElementPartyWall']]);
     expect(roofParameters(store.getState().elementsById[placed.anchorId])?.use).toBe('vaulted');
     expect(members.every((m) => (m as { u_value?: number }).u_value === 0.3 && (m as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof === false)).toBe(true);
     const window = Object.values(store.getState().elementsById).find((e) => e.name === 'Roof window')!;
@@ -176,6 +241,46 @@ describe('roof part', () => {
     expect((window as { base_height?: number }).base_height).toBeCloseTo(3, 1);
     expect((window as { orientation360?: number }).orientation360).toBe((host as { orientation360?: number }).orientation360);
     expect(Object.values(store.getState().elementsById).some((e) => e.name.startsWith('Hand '))).toBe(false);
+  });
+
+  it('a roof window drawn as a line lies on its new slope; one drawn as a shape is in its plane already', () => {
+    const store = createGeometryStore();
+    store.getState().addElements([
+      ...semi().map((e) => ({ ...e, id: undefined })),
+      {
+        name: 'Hand front', type: 'BuildingElementOpaque', zoneId: 'z', parent_element: null, pitch: 30, orientation360: 0, base_height: 2.5,
+        width: 8, height: 5, area: 40, is_unheated_pitched_roof: true,
+        coordinates: [{ x: 0, y: 0, z: 1 }, { x: 8, y: 0, z: 1 }, { x: 8, y: 5, z: 1 }, { x: 0, y: 5, z: 1 }],
+      },
+      {
+        name: 'Line window', type: 'BuildingElementTransparent', zoneId: 'z', parent_element: 'Hand front', pitch: 30, orientation360: 0,
+        base_height: 2.8, width: 2, height: 1, area: 2, coordinates: [{ x: 3, y: 0.5, z: 1 }, { x: 5, y: 0.5, z: 1 }],
+      },
+      {
+        name: 'Shape window', type: 'BuildingElementTransparent', zoneId: 'z', parent_element: 'Hand front', pitch: 30, orientation360: 0,
+        base_height: 2.8, width: 1, height: 1, area: 1,
+        coordinates: [{ x: 6, y: 0.5, z: 1 }, { x: 7, y: 0.5, z: 1 }, { x: 7, y: 1.5, z: 1 }, { x: 6, y: 1.5, z: 1 }],
+      },
+    ] as never);
+    const all = Object.values(store.getState().elementsById);
+    const placed = drawRoofPart(store.getState(), { level: 0, at }, undefined, handDrawnRoofOver(all, storeyOutline(all, 0, at)!, 0));
+    if ('problem' in placed) throw new Error(placed.problem);
+    const byName = (name: string) => Object.values(store.getState().elementsById).find((e) => e.name === name)!;
+    const line = byName('Line window');
+    const slope = byName(line.parent_element!) as Element & { pitch: number; base_height: number };
+    const [a, b] = slope.coordinates;
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    // The slope's height at a plan point: rising at its pitch in from its first edge (its eaves).
+    const onSlope = (q: { x: number; y: number }) => slope.base_height
+      + Math.tan((slope.pitch * Math.PI) / 180) * ((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x)) / len;
+    const points = (line.extra_json?.geometry_face as { kind: string; points: Array<{ x: number; y: number; z: number }> });
+    expect(points.kind).toBe('planar-face-3d');
+    expect(points.points).toHaveLength(4);
+    for (const q of points.points) expect(q.z).toBeCloseTo(onSlope(q) + 0.02, 2);
+    // From its foot edge, its height up the slope.
+    const [p0, , , p3] = points.points;
+    expect(Math.hypot(p3.x - p0.x, p3.y - p0.y, p3.z - p0.z)).toBeCloseTo(1, 2);
+    expect(byName('Shape window').extra_json?.geometry_face).toBeUndefined();
   });
 
   describe('room in the roof', () => {
@@ -299,6 +404,46 @@ describe('roof part', () => {
       expect(fitRoofPart(outline, { ...p, kneeWallHeight: 0.2 })).toEqual(short);
       expect('problem' in fitRoofPart(outline, { ...p, kneeWallHeight: 0.3 })).toBe(false);
       expect(fitRoofPart(outline, { ...p, kneeWallHeight: 2.5 })).toEqual({ problem: 'Make the max ceiling height more than the knee wall height.' });
+    });
+  });
+
+  it('placing a roof selects it and leaves the active storey where the user was', () => {
+    const store = createGeometryStore();
+    store.getState().addElements([...semi(0), ...semi(1).map((e) => ({ ...e, name: `${e.name} F2` }) as Element)].map((e) => ({ ...e, id: undefined })) as never);
+    store.getState().setCurrentFloorZ(1);
+    const placed = drawRoofPart(store.getState(), { level: 1, at });
+    if ('problem' in placed) throw new Error(placed.problem);
+    const members = Object.values(store.getState().elementsById).filter((e) => getHemieBundle(e)?.kind === 'roof').map((e) => e.id);
+    // The roof sits on the storey above (z 2): selecting it the plain way makes that storey active.
+    expect(store.getState().elementsById[placed.anchorId].coordinates[0].z).toBe(2);
+    selectPlacedRoof(store, placed.anchorId);
+    expect(store.getState().currentFloorZ).toBe(1);
+    expect([...store.getState().selectedElementIds].sort()).toEqual([...members].sort());
+  });
+
+  describe('lowestStoreyPoint (where To add puts plant)', () => {
+    const upper = semi(1);
+    it('is on the lowest storey with walls, at the view centre when that is inside it', () => {
+      expect(lowestStoreyPoint([...semi(0), ...upper], { x: 2, y: 2 })).toEqual({ x: 2, y: 2, z: 0 });
+    });
+    it('moves inside the outline when the view centre is outside the dwelling', () => {
+      const p = lowestStoreyPoint(upper, { x: 30, y: -10 })!;
+      expect(p.z).toBe(1);
+      expect(p.x > 0 && p.x < 8 && p.y > 0 && p.y < 5).toBe(true);
+    });
+    it('skips a basement when a storey above ground has walls', () => {
+      const basement = semi(-1).map((e) => ({ ...e, name: `${e.name} B` }) as Element);
+      expect(lowestStoreyPoint([...basement, ...semi(0)], { x: 2, y: 2 })?.z).toBe(0);
+      expect(lowestStoreyPoint(basement, { x: 2, y: 2 })?.z).toBe(-1);
+    });
+    it('has no point before any walls are drawn', () => {
+      expect(lowestStoreyPoint([], { x: 0, y: 0 })).toBeNull();
+    });
+    it('is on the storey being viewed when it has walls, and on the lowest one when that storey is empty', () => {
+      const p = lowestStoreyPoint([...semi(0), ...upper], { x: 30, y: -10 }, 1)!;
+      expect(p.z).toBe(1);
+      expect(p.x > 0 && p.x < 8 && p.y > 0 && p.y < 5).toBe(true);
+      expect(lowestStoreyPoint([...semi(0), ...upper], { x: 2, y: 2 }, 2)).toEqual({ x: 2, y: 2, z: 0 });
     });
   });
 });

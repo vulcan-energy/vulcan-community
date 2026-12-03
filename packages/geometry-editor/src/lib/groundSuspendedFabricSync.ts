@@ -1,22 +1,29 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { readFiniteNumber } from './jsonTypes';
+import { openNoticeLine } from './openNoticeLine';
+import { onSameStoreyOrUnknown } from './storeySemantics';
 import type { AssemblyLayer } from './assemblyTypes';
-import type { Element } from '../geometry/types';
+import type { Element, Floor } from '../geometry/types';
+import { getElementEffectiveArea } from './elementArea';
+import { elementsOf } from './roofCutouts';
 import { parseVulcanAssemblyV1FromExtraJson } from './assemblyAppliedUi';
-import { roundToFourDecimals, roundToTwoDecimals, SUSPENDED_GROUND_DEFAULT_HEIGHT_UPPER_SURFACE_M } from '../geometry/constants';
+import { isVerticalPitch, roundToFourDecimals, roundToTwoDecimals, SUSPENDED_GROUND_DEFAULT_HEIGHT_UPPER_SURFACE_M } from '../geometry/constants';
 import { computeWeightedThermalTransmWallsFromGroundAdjacentWalls } from './suspendedFloorThermalTransmWallsAutofill';
 import { cavityPhysicalThicknessM } from './assemblyCavityModel';
 import {
   computeGroundExposedPerimeterDetails,
   GROUND_EXPOSED_PERIMETER_MANUAL_KEY,
+  isEnteredPartFloor,
 } from './groundExposedPerimeter';
 import { usesGroundThermalTransmWallsAutofill } from './groundFloorSubtype';
 import type { DefaultsLookup } from './defaultsCache';
 import { targetSchemaMode, type GeometrySchemaPort } from '../../../geometry-editor-host/src/schemaPort';
-import { deriveAutomaticGroundTotalAreas } from './groundFloorArea';
+import { deriveAutomaticGroundTotalAreas, groundUValueBasis } from './groundFloorArea';
 import { GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR } from './overrideProvenance';
 import {
+  computeGroundUValueFromElementModel,
   defaultSuspendedAreaPerPerimeterVent,
   parseWindShieldLocation,
 } from './groundFloor';
@@ -25,7 +32,7 @@ import {
 export const THERMAL_TRANSM_WALLS_MANUAL_KEY = '_thermal_transm_walls_manual';
 /** When true, auto-sync must not overwrite top-level `thickness_walls` (user owns the value). */
 export const THICKNESS_WALLS_MANUAL_KEY = '_thickness_walls_manual';
-/** When true, `ElementCreator` must not overwrite `extra_json.u_value` with the ISO 13370 result (user owns the value). */
+/** True when the user typed the floor's `extra_json.u_value`; the floor calculation's own value is not stored. */
 export const GROUND_U_VALUE_MANUAL_KEY = '_ground_u_value_manual';
 export { GROUND_EXPOSED_PERIMETER_MANUAL_KEY };
 
@@ -36,17 +43,6 @@ export function readExtraJsonRecord(value: unknown): Record<string, unknown> {
     return value as Record<string, unknown>;
   }
   return {};
-}
-
-function readFinite(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const t = value.trim();
-    if (t === '') return null;
-    const n = Number(t);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
 }
 
 function numbersClose(a: number | null, b: number | null, eps = 1e-5): boolean {
@@ -86,15 +82,7 @@ function isVerticalOpaqueWallInZone(candidate: Element, zoneId: string | undefin
   if (candidate.type !== 'BuildingElementOpaque') return false;
   if (candidate.zoneId !== zoneId) return false;
   const pitch = (candidate as { pitch?: number }).pitch ?? 90;
-  return Math.abs(pitch - 90) <= 10;
-}
-
-function elementStoreyKey(element: Pick<Element, 'floorId' | 'coordinates'>): string | null {
-  if (typeof element.floorId === 'string' && element.floorId.trim() !== '') {
-    return element.floorId.trim();
-  }
-  const z = element.coordinates?.[0]?.z;
-  return typeof z === 'number' && Number.isFinite(z) ? String(Math.floor(z)) : null;
+  return isVerticalPitch(pitch);
 }
 
 function isVerticalOpaqueWallAdjacentToGroundElement(
@@ -102,18 +90,16 @@ function isVerticalOpaqueWallAdjacentToGroundElement(
   groundElement: Pick<Element, 'zoneId' | 'floorId' | 'coordinates'>,
 ): boolean {
   if (!isVerticalOpaqueWallInZone(candidate, groundElement.zoneId)) return false;
-  const groundStorey = elementStoreyKey(groundElement);
-  const wallStorey = elementStoreyKey(candidate);
-  if (!groundStorey || !wallStorey) return true;
-  return groundStorey === wallStorey;
+  return onSameStoreyOrUnknown(groundElement, candidate);
 }
 
 /** Area-weighted mean assembly thickness (m) for vertical opaque walls in the zone. */
 export function computeWeightedExternalWallAssemblyThicknessM(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   zoneId: string | undefined | null,
 ): number | null {
-  return computeWeightedExternalWallAssemblyThicknessDetails(elementsById, zoneId).valueM;
+  return computeWeightedExternalWallAssemblyThicknessDetails(elementsById, floors, zoneId).valueM;
 }
 
 export interface SuspendedWallThicknessAutofillSource {
@@ -132,9 +118,10 @@ export interface SuspendedWallThicknessAutofillResult {
 
 export function computeWeightedExternalWallAssemblyThicknessForGroundElement(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   groundElement: Pick<Element, 'zoneId' | 'floorId' | 'coordinates'> | null | undefined,
 ): number | null {
-  return computeWeightedExternalWallAssemblyThicknessDetailsForGroundElement(elementsById, groundElement)
+  return computeWeightedExternalWallAssemblyThicknessDetailsForGroundElement(elementsById, floors, groundElement)
     .valueM;
 }
 
@@ -150,6 +137,7 @@ function emptyWallThicknessResult(
 /** Area-weighted mean assembly thickness over whichever walls `isCandidate` accepts. */
 function weightedWallAssemblyThickness(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   isCandidate: (candidate: Element) => boolean,
 ): SuspendedWallThicknessAutofillResult {
   const sources: SuspendedWallThicknessAutofillSource[] = [];
@@ -159,14 +147,9 @@ function weightedWallAssemblyThickness(
     if (!isCandidate(candidate)) continue;
     candidateCount += 1;
     const thicknessM = assemblyTotalThicknessMFromOpaqueElement(candidate);
-    const areaM2 = (candidate as { area?: number }).area;
-    if (
-      thicknessM == null ||
-      thicknessM <= 0 ||
-      typeof areaM2 !== 'number' ||
-      !Number.isFinite(areaM2) ||
-      areaM2 <= 0
-    ) {
+    // The wall's opaque area, net of its openings, as the save writes it.
+    const areaM2 = getElementEffectiveArea(candidate, elementsById, floors);
+    if (thicknessM == null || thicknessM <= 0 || !(areaM2 > 0)) {
       continue;
     }
     sources.push({
@@ -189,20 +172,22 @@ function weightedWallAssemblyThickness(
 
 export function computeWeightedExternalWallAssemblyThicknessDetails(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   zoneId: string | undefined | null,
 ): SuspendedWallThicknessAutofillResult {
   if (!zoneId) return emptyWallThicknessResult();
-  return weightedWallAssemblyThickness(elementsById, (candidate) =>
+  return weightedWallAssemblyThickness(elementsById, floors, (candidate) =>
     isVerticalOpaqueWallInZone(candidate, zoneId),
   );
 }
 
 export function computeWeightedExternalWallAssemblyThicknessDetailsForGroundElement(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   groundElement: Pick<Element, 'zoneId' | 'floorId' | 'coordinates'> | null | undefined,
 ): SuspendedWallThicknessAutofillResult {
   if (!groundElement?.zoneId) return emptyWallThicknessResult();
-  return weightedWallAssemblyThickness(elementsById, (candidate) =>
+  return weightedWallAssemblyThickness(elementsById, floors, (candidate) =>
     isVerticalOpaqueWallAdjacentToGroundElement(candidate, groundElement),
   );
 }
@@ -228,9 +213,9 @@ export function applySuspendedThermalTransmWallsManualTracking(
   nextExtra: Record<string, unknown>,
   autoValue: number | null = null,
 ): Record<string, unknown> {
-  const prevT = readFinite(prevExtra.thermal_transm_walls);
+  const prevT = readFiniteNumber(prevExtra.thermal_transm_walls);
   const raw = nextExtra.thermal_transm_walls;
-  const nextT = readFinite(raw);
+  const nextT = readFiniteNumber(raw);
   const thermalPresent = raw !== undefined && raw !== null && raw !== '';
   const valueChanged = !numbersClose(prevT, nextT);
 
@@ -258,7 +243,7 @@ export function applyGroundThicknessWallsManualTracking(
   nextThicknessWalls: unknown,
   autoValue: number | null = null,
 ): Record<string, unknown> {
-  const nextT = readFinite(nextThicknessWalls);
+  const nextT = readFiniteNumber(nextThicknessWalls);
   const thicknessPresent =
     nextThicknessWalls !== undefined &&
     nextThicknessWalls !== null &&
@@ -324,19 +309,49 @@ function takesDerivedValue(
 
 type GroundElement = Extract<Element, { type: 'BuildingElementGround' }>;
 
+/**
+ * The walls' values for a ground, computed once per (model record, storeys, defaults, ground): an
+ * edit's model before is the previous edit's model after, so its values come from here. The store
+ * replaces the record and the storeys on every change, so a cached value never goes stale.
+ */
+const fromWallsCache = new WeakMap<Record<string, Element>, WeakMap<Floor[], WeakMap<object, Map<string, number | null>>>>();
+const NO_DEFAULTS = {};
+function fromWalls(
+  elementsById: Record<string, Element>,
+  floors: Floor[],
+  defaultsLookup: object | undefined,
+  key: string,
+  compute: () => number | null,
+): number | null {
+  let byFloors = fromWallsCache.get(elementsById);
+  if (!byFloors) fromWallsCache.set(elementsById, (byFloors = new WeakMap()));
+  let byDefaults = byFloors.get(floors);
+  if (!byDefaults) byFloors.set(floors, (byDefaults = new WeakMap()));
+  const defaults = defaultsLookup ?? NO_DEFAULTS;
+  let values = byDefaults.get(defaults);
+  if (!values) byDefaults.set(defaults, (values = new Map()));
+  if (!values.has(key)) values.set(key, compute());
+  return values.get(key)!;
+}
+
 function groundThermalTransmWallsFromWalls(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   ground: GroundElement,
   defaultsLookup?: Pick<DefaultsLookup, 'getDefaultValueForElementField'>,
 ): number | null {
   if (!usesGroundThermalTransmWallsAutofill(ground.floor_type)) return null;
-  const u = computeWeightedThermalTransmWallsFromGroundAdjacentWalls(elementsById, ground, defaultsLookup);
-  return u == null ? null : roundToTwoDecimals(u);
+  return fromWalls(elementsById, floors, defaultsLookup, `u|${ground.id}`, () => {
+    const u = computeWeightedThermalTransmWallsFromGroundAdjacentWalls(elementsById, floors, ground, defaultsLookup);
+    return u == null ? null : roundToTwoDecimals(u);
+  });
 }
 
-function groundThicknessWallsFromWalls(elementsById: Record<string, Element>, ground: GroundElement): number | null {
-  const th = computeWeightedExternalWallAssemblyThicknessForGroundElement(elementsById, ground);
-  return th != null && th > 0 ? th : null;
+function groundThicknessWallsFromWalls(elementsById: Record<string, Element>, floors: Floor[], ground: GroundElement): number | null {
+  return fromWalls(elementsById, floors, undefined, `thickness|${ground.id}`, () => {
+    const th = computeWeightedExternalWallAssemblyThicknessForGroundElement(elementsById, floors, ground);
+    return th != null && th > 0 ? th : null;
+  });
 }
 
 /**
@@ -346,14 +361,17 @@ function groundThicknessWallsFromWalls(elementsById: Record<string, Element>, gr
  * unless the corresponding manual lock is set on `extra_json`.
  *
  * `previous` is the model before the edit. Without it every ground counts as new. `copySources`
- * maps a copy made in this edit to its source.
+ * maps a copy made in this edit to its source; `previousFloors` the storeys before the edit, when
+ * the edit changed them. Walls weigh by their area net of openings (getElementEffectiveArea).
  */
 export function syncSuspendedGroundFabricFromWalls(
   elementsById: Record<string, Element>,
+  floors: Floor[],
   updateElement: (id: string, patch: Partial<Element>) => void,
   defaultsLookup?: Pick<DefaultsLookup, 'getDefaultValueForElementField'>,
   previous?: Record<string, Element>,
   copySources?: ReadonlyMap<string, string>,
+  previousFloors: Floor[] = floors,
 ): void {
   for (const el of Object.values(elementsById)) {
     if (el.type !== 'BuildingElementGround') continue;
@@ -367,25 +385,25 @@ export function syncSuspendedGroundFabricFromWalls(
     let changed = false;
 
     if (!thermalTransmWallsManualFlag(extra)) {
-      const u = groundThermalTransmWallsFromWalls(elementsById, el, defaultsLookup);
+      const u = groundThermalTransmWallsFromWalls(elementsById, floors, el, defaultsLookup);
       const beforeU = prevGround && previous
         ? {
-            stored: readFinite(prevExtra.thermal_transm_walls),
-            derived: groundThermalTransmWallsFromWalls(previous, prevGround, defaultsLookup),
+            stored: readFiniteNumber(prevExtra.thermal_transm_walls),
+            derived: groundThermalTransmWallsFromWalls(previous, previousFloors, prevGround, defaultsLookup),
           }
         : null;
-      if (takesDerivedValue(beforeU, readFinite(extra.thermal_transm_walls), u, 0.005)) {
+      if (takesDerivedValue(beforeU, readFiniteNumber(extra.thermal_transm_walls), u, 0.005)) {
         nextExtra = { ...nextExtra, thermal_transm_walls: u };
         changed = true;
       }
     }
 
     if (!thicknessWallsManualFlag(extra)) {
-      const th = groundThicknessWallsFromWalls(elementsById, el);
+      const th = groundThicknessWallsFromWalls(elementsById, floors, el);
       const beforeTh = prevGround && previous
-        ? { stored: readFinite(prevGround.thickness_walls), derived: groundThicknessWallsFromWalls(previous, prevGround) }
+        ? { stored: readFiniteNumber(prevGround.thickness_walls), derived: groundThicknessWallsFromWalls(previous, previousFloors, prevGround) }
         : null;
-      if (takesDerivedValue(beforeTh, readFinite(el.thickness_walls), th, 1e-5)) {
+      if (takesDerivedValue(beforeTh, readFiniteNumber(el.thickness_walls), th, 1e-5)) {
         nextThickness = th!;
         changed = true;
       }
@@ -445,11 +463,11 @@ export function syncGroundExposedPerimetersFromWalls(
       : null;
     const patch: Partial<Element> = {};
 
-    const totalArea = readFinite(ground.total_area);
+    const totalArea = readFiniteNumber(ground.total_area);
     if (
       next.totalAreaFromDrawing != null
       && takesDerivedValue(
-        prev && prevGround ? { stored: readFinite(prevGround.total_area), derived: prev.totalAreaFromDrawing } : null,
+        prev && prevGround ? { stored: readFiniteNumber(prevGround.total_area), derived: prev.totalAreaFromDrawing } : null,
         totalArea,
         next.totalAreaFromDrawing,
         1e-5,
@@ -458,11 +476,11 @@ export function syncGroundExposedPerimetersFromWalls(
       (patch as { total_area?: number }).total_area = next.totalAreaFromDrawing;
     }
 
-    const perimeter = readFinite(ground.perimeter);
+    const perimeter = readFiniteNumber(ground.perimeter);
     if (
       next.perimeterFromDrawing != null
       && takesDerivedValue(
-        prev && prevGround ? { stored: readFinite(prevGround.perimeter), derived: prev.perimeterFromDrawing } : null,
+        prev && prevGround ? { stored: readFiniteNumber(prevGround.perimeter), derived: prev.perimeterFromDrawing } : null,
         perimeter,
         next.perimeterFromDrawing,
         0.005,
@@ -475,26 +493,6 @@ export function syncGroundExposedPerimetersFromWalls(
       updateElement(ground.id, patch);
     }
   }
-}
-
-/** Element types the ground sync reads: grounds and the line elements on their outline. */
-const GROUND_SYNC_INPUT_TYPES = new Set<Element['type']>([
-  'BuildingElementGround',
-  'BuildingElementOpaque',
-  'BuildingElementPartyWall',
-  'BuildingElementAdjacentConditionedSpace',
-  'BuildingElementAdjacentUnconditionedSpace_Simple',
-]);
-
-function groundSyncInputsChanged(next: Record<string, Element>, previous: Record<string, Element>): boolean {
-  for (const id in next) {
-    const element = next[id];
-    if (element !== previous[id] && GROUND_SYNC_INPUT_TYPES.has(element.type)) return true;
-  }
-  for (const id in previous) {
-    if (!(id in next) && GROUND_SYNC_INPUT_TYPES.has(previous[id].type)) return true;
-  }
-  return false;
 }
 
 /**
@@ -516,15 +514,15 @@ export function fillSuspendedFloorDefaults(
     if (before?.type === 'BuildingElementGround' && before.floor_type === 'Suspended_floor') continue;
     const extra = readExtraJsonRecord(ground.extra_json);
     const next: Record<string, unknown> = { ...extra };
-    if (readFinite(next.height_upper_surface) == null) {
+    if (readFiniteNumber(next.height_upper_surface) == null) {
       next.height_upper_surface = SUSPENDED_GROUND_DEFAULT_HEIGHT_UPPER_SURFACE_M;
     }
     if (acceptsShieldLocation) {
       next.shield_fact_location = parseWindShieldLocation(next.shield_fact_location);
     }
-    const vent = readFinite(next.area_per_perimeter_vent);
-    const area = readFinite(ground.area);
-    const perimeter = readFinite(ground.perimeter);
+    const vent = readFiniteNumber(next.area_per_perimeter_vent);
+    const area = readFiniteNumber(ground.area);
+    const perimeter = readFiniteNumber(ground.perimeter);
     if ((vent == null || vent === 0) && area != null && perimeter != null) {
       const ventDefault = defaultSuspendedAreaPerPerimeterVent(area, perimeter);
       // Not roundToTwoDecimals: 0.0015 m²/m (Part F minimum) would round to 0.
@@ -567,13 +565,68 @@ export interface GroundFabricFollower {
 }
 
 /**
- * Keeps ground fabric that follows the drawing in step with the user's edits. It runs on element
- * edits only: selection, opening and loading never write (see `takesDerivedValue` for which
+ * True when some ground has a field that follows the walls (a thickness, perimeter or total area
+ * not locked, or a suspended floor's wall U-value not locked), or a ground may take defaults.
+ */
+function followsWallsAnywhere(elementsById: Record<string, Element>): boolean {
+  for (const element of elementsOf(elementsById)) {
+    if (element.type !== 'BuildingElementGround') continue;
+    const extra = readExtraJsonRecord(element.extra_json);
+    if (!thicknessWallsManualFlag(extra) || !groundExposedPerimeterManualFlag(extra)) return true;
+    if (element[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag] !== true) return true;
+    if (usesGroundThermalTransmWallsAutofill(element.floor_type) && !thermalTransmWallsManualFlag(extra)) return true;
+    // A suspended floor's blank defaults fill on an edit (fillSuspendedFloorDefaults).
+    if (element.floor_type === 'Suspended_floor') return true;
+  }
+  return false;
+}
+
+/**
+ * Keeps ground fabric that follows the drawing in step with the user's edits. It runs on edits to
+ * the elements or the storeys only: selection, opening and loading never write (see `takesDerivedValue` for which
  * stored values follow). The load and copy state belongs to this store alone.
  */
+/**
+ * An existing building's floor on Layers states the floor calculation's U-value (HEM:EPC reads a
+ * stated one, so `thermalMethodSwitchPatch` stores it): it follows each edit of the calculation's
+ * inputs, the drawing included. A stored U-value equal to the calculation before the edit is the
+ * calculation's; a typed one differs and stays. A floor with layers stores none (the converter
+ * works it out from them).
+ */
+export function syncStatedGroundUFromCalculation(
+  elementsById: Record<string, Element>,
+  before: Record<string, Element>,
+  updateElement: (id: string, patch: Partial<Element>) => void,
+  wholeBasement: boolean,
+  /** A copy's source: a copied floor follows its own calculation. */
+  copySources?: ReadonlyMap<string, string>,
+): void {
+  // The calculation reads only the ground floors (their own fields and the storey's basis): an edit
+  // that changes none of them changes no calculation.
+  const grounds = elementsOf(elementsById).filter((element) => element.type === 'BuildingElementGround');
+  if (grounds.length === elementsOf(before).filter((element) => element.type === 'BuildingElementGround').length
+    && grounds.every((ground) => before[ground.id] === ground)) return;
+  const calculated = (all: Record<string, Element>, ground: GroundElement) => computeGroundUValueFromElementModel(
+    ground, readExtraJsonRecord(ground.extra_json), ground.floor_type, { wholeBasement, ...groundUValueBasis(all, ground.id) });
+  for (const ground of elementsOf(elementsById)) {
+    if (ground.type !== 'BuildingElementGround') continue;
+    const extra = readExtraJsonRecord(ground.extra_json);
+    const u = readFiniteNumber(extra.u_value);
+    const previous = elementBefore(before, copySources, ground.id);
+    if (u == null || extra.vulcan_assembly_v1 !== undefined || !previous || previous.type !== 'BuildingElementGround') continue;
+    if (readFiniteNumber(readExtraJsonRecord(previous.extra_json).u_value) !== u) continue;
+    const was = calculated(before, previous as GroundElement);
+    if (was == null || Math.abs(was - u) >= 5e-4) continue;
+    const now = calculated(elementsById, ground as GroundElement);
+    if (now == null || !(now > 0) || Math.abs(now - u) < 1e-5) continue;
+    updateElement(ground.id, { extra_json: { ...extra, u_value: Number(now.toFixed(4)) } } as Partial<Element>);
+  }
+}
+
 export function followGroundFabricOnEdit<
   S extends {
     elementsById: Record<string, Element>;
+    floors: Floor[];
     updateElement: (id: string, patch: Partial<Element>) => void;
     getDefaultsLookup: () => Pick<DefaultsLookup, 'getDefaultValueForElementField'>;
     writeIntent: () => string;
@@ -581,24 +634,38 @@ export function followGroundFabricOnEdit<
   },
 >(
   store: { subscribe: (listener: (state: S, previous: S) => void) => () => void; getState: () => S },
-  rules: { acceptsShieldLocation: () => boolean },
+  rules: {
+    acceptsShieldLocation: () => boolean;
+    /** An existing building's floor states its calculated U-value (`syncStatedGroundUFromCalculation`). */
+    statedGroundU?: () => { wholeBasement: boolean } | null;
+  },
 ): GroundFabricFollower {
   let copySources: ReadonlyMap<string, string> | undefined;
   let syncing = false;
   store.subscribe((state, previous) => {
     // Only the user's edits move ground fabric: not a load, an undo, a default fill or a derived write.
-    if (syncing || state.writeIntent() !== 'user' || state.elementsById === previous.elementsById) return;
-    if (!groundSyncInputsChanged(state.elementsById, previous.elementsById)) return;
+    // Any edit to the model or its storeys may change a derived value (a window changes a wall's
+    // net area, a storey its ceiling): each sync compares the value before and after the edit.
+    if (syncing || state.writeIntent() !== 'user') return;
+    if (state.elementsById === previous.elementsById && state.floors === previous.floors) return;
+    const statedU = rules.statedGroundU?.() ?? null;
+    // A model whose grounds (before or after the edit) follow nothing from the walls costs nothing.
+    const followsWalls = followsWallsAnywhere(state.elementsById) || followsWallsAnywhere(previous.elementsById);
+    if (!statedU && !followsWalls) return;
     syncing = true;
     try {
       const { updateElement } = state;
       const before = previous.elementsById;
       // A derived follow-up: it rides in the user's step and records no source for the fields it fills.
       state.asEditFollowUp(() => {
-        // Defaults first: the wall U and the U-value of a new suspended floor read them.
-        fillSuspendedFloorDefaults(state.elementsById, updateElement, rules.acceptsShieldLocation(), before, copySources);
-        syncSuspendedGroundFabricFromWalls(store.getState().elementsById, updateElement, state.getDefaultsLookup(), before, copySources);
-        syncGroundExposedPerimetersFromWalls(store.getState().elementsById, updateElement, before, copySources);
+        if (followsWalls) {
+          // Defaults first: the wall U and the U-value of a new suspended floor read them.
+          fillSuspendedFloorDefaults(state.elementsById, updateElement, rules.acceptsShieldLocation(), before, copySources);
+          syncSuspendedGroundFabricFromWalls(store.getState().elementsById, store.getState().floors, updateElement, state.getDefaultsLookup(), before, copySources, previous.floors);
+          syncGroundExposedPerimetersFromWalls(store.getState().elementsById, updateElement, before, copySources);
+        }
+        // Last: the U-value reads the perimeter and fabric the syncs above set.
+        if (statedU) syncStatedGroundUFromCalculation(store.getState().elementsById, before, updateElement, statedU.wholeBasement, copySources);
       });
     } finally {
       syncing = false;
@@ -615,4 +682,91 @@ export function followGroundFabricOnEdit<
       }
     },
   };
+}
+
+/**
+ * A saved ground floor's exposed perimeter that builds before #1456 counted wrongly: they counted
+ * the length where the floor meets a part's ground floor (a conservatory's), which is inside the
+ * dwelling. A stored perimeter equal to that count, and not typed, takes the drawing's value, with
+ * its open-notice line. Null when the stored value stays. The one owner of the rule: the editor's
+ * open (`groundFloorsOnOpen`) and every path that reads a saved file without opening it
+ * (`savedCsvOnOpen`) call it.
+ */
+export function groundPerimeterOnOpen(
+  elementsById: Record<string, Element>,
+  ground: GroundElement,
+): { perimeter: number; line: string } | null {
+  const stored = readFiniteNumber(ground.perimeter);
+  if (stored == null || groundExposedPerimeterManualFlag(readExtraJsonRecord(ground.extra_json))) return null;
+  const before = computeGroundExposedPerimeterDetails(elementsById, ground, { partFloorsInside: false }).valueM;
+  const now = computeGroundExposedPerimeterDetails(elementsById, ground).valueM;
+  if (!(before > 0 && numbersClose(stored, before, 0.005) && !numbersClose(now, before, 0.005))) return null;
+  return {
+    perimeter: now,
+    line: openNoticeLine({ what: `${ground.name} exposed perimeter`, before: `${stored} m`, after: `${now} m`, why: 'the conservatory floor beside it is open to the dwelling, so the shared edge is not exposed' }),
+  };
+}
+
+/**
+ * True when `groundFloorsOnOpen` can change a model whose ground floors hold these `extra_json`
+ * records: one floor is a part's floor (the perimeter of the floor beside it), or one states a
+ * U-value with a build-up on a target with construction bands (that U-value). A path that reads a saved file asks this before it
+ * parses the file.
+ */
+export function groundFloorsOnOpenMayChange(
+  extras: readonly Record<string, unknown>[],
+  options: { constructionBands: boolean },
+): boolean {
+  return extras.some((extra) => isEnteredPartFloor(extra.hemie_bundle as { kind?: unknown } | undefined)
+    || (options.constructionBands && extra.u_value !== undefined && extra.vulcan_assembly_v1 !== undefined));
+}
+
+/**
+ * Saved ground floors whose values earlier builds derived wrongly, corrected on open with a line
+ * each for the open notice. A value the user typed stays.
+ * - Exposed perimeter: `groundPerimeterOnOpen`.
+ * - U-value: with construction bands, those builds stored the floor calculation's U-value as one
+ *   the user typed, from the floor's own perimeter. One equal to that value goes: the converter
+ *   works it out from the build-up and the whole ground floor, as it does on every target.
+ */
+export function groundFloorsOnOpen(
+  elementsById: Record<string, Element>,
+  options: { constructionBands: boolean; wholeBasement: boolean },
+): { lines: string[]; changed: Record<string, Element> } {
+  const lines: string[] = [];
+  const changed: Record<string, Element> = {};
+  const grounds = Object.values(elementsById).filter(
+    (element): element is GroundElement => element.type === 'BuildingElementGround' && !element.isPlaceholder,
+  );
+  const autoTotals = deriveAutomaticGroundTotalAreas(grounds);
+  for (const ground of grounds) {
+    const extra = readExtraJsonRecord(ground.extra_json);
+    const stored = readFiniteNumber(ground.perimeter);
+    let next: GroundElement = ground;
+    const perimeter = groundPerimeterOnOpen(elementsById, ground);
+    if (perimeter) {
+      next = { ...next, perimeter: perimeter.perimeter };
+      lines.push(perimeter.line);
+    }
+    const u = readFiniteNumber(extra.u_value);
+    if (options.constructionBands && u != null && extra.vulcan_assembly_v1 !== undefined) {
+      const rest = { ...extra };
+      delete rest.u_value;
+      const totalArea = ground[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag] === true
+        ? readFiniteNumber(ground.total_area)
+        : autoTotals.get(ground.id) ?? null;
+      const earlier = computeGroundUValueFromElementModel(ground, rest, ground.floor_type, {
+        wholeBasement: options.wholeBasement,
+        totalArea,
+        perimeter: stored,
+      });
+      if (earlier != null && Math.abs(earlier - u) <= 1e-4) {
+        delete rest[GROUND_U_VALUE_MANUAL_KEY];
+        next = { ...next, extra_json: rest } as GroundElement;
+        lines.push(openNoticeLine({ what: `${ground.name} U-value`, before: `${u} W/m²K`, after: 'the value Vulcan calculates from the build-up and the whole ground floor', why: 'an earlier version saved the calculated value as a typed one' }));
+      }
+    }
+    if (next !== ground) changed[ground.id] = next;
+  }
+  return { lines, changed };
 }

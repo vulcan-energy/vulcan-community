@@ -106,6 +106,8 @@ export interface PolygonSlopedPrimitive {
   isOpening: boolean;
   isCurrentFloor: boolean;
   opacity?: number;
+  /** A roof plane (opaque roof or roof part slope, never an opening): 3D draws its ridges, hips, valleys and eaves as edges. */
+  isRoofPlane?: boolean;
   /** Plan polygons to draw (outer ring, then holes) when part of `points` is cut out: a roof under walls standing on it. */
   surface?: Array<Array<Array<[number, number]>>>;
 }
@@ -121,6 +123,8 @@ export interface PlanarFacePrimitive {
   points: Array<[number, number, number]>;
   isOpening: boolean;
   opacity?: number;
+  /** A roof plane (opaque roof or roof part slope, never an opening): 3D draws its ridges, hips, valleys and eaves as edges. */
+  isRoofPlane?: boolean;
   /**
    * When present, the face renders as a solid prism extruded symmetrically about the face plane
    * (±thicknessM/2 along the face normal) instead of a zero-thickness sheet — e.g. opaque

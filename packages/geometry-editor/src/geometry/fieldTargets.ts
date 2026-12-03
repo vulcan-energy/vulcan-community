@@ -10,7 +10,7 @@
  *  - An optional type filter (e.g. only BuildingElementOpaque rows)
  *  - Schema-derived metadata: units, value type, constraints, description
  *
- * Aligned with FHS `input_fhs.schema.json` and `contracts/geometry-csv/geometry_csv_contract.json`
+ * Aligned with FHS `input_fhs.schema.json` and the Geometry CSV contract
  * (not every legacy / SAP field name is batch-editable here).
  */
 

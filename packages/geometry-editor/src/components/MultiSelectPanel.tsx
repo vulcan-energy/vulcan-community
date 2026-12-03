@@ -1,16 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { presetFailureReason } from '../geometry/parameterLibraryCatalog';
+import { useUnsupportedChoices } from '../lib/useUnsupportedChoices';
+import { withUnsupportedOptions } from '../lib/unsupportedChoices';
 import { isInternalFloorElement } from '../lib/zoneDerivation';
+import { baseForHeightOnWall, heightOnWall } from '../lib/parentOrientation';
 import { readProfiledLineFace } from '../lib/profileLineFace';
 import { resolveFieldLabelContent } from '../lib/schemaDescriptionOverrides';
 import { forbiddenFieldKeys, newlyForbiddenFieldKeys } from '../lib/systemSchemaFlatten';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Copy, Pencil, X as XIcon, type IconNode } from 'lucide';
+import { Copy, Pencil, X as XIcon } from 'lucide';
+import { LucideSvgIcon } from './LucideSvgIcon';
 import {
   useGeometryStore,
   useGeometryStoreApi,
   DUCT_TYPES,
+  WET_EMITTER_TYPES,
   isGlobalObject,
   type DuctType,
 } from '../stores/geometryStore';
@@ -25,9 +31,9 @@ import { ASSEMBLY_SET_ASIDE_KEY, MASS_CLASS_LABELS, parseVulcanAssemblyV1FromExt
 import { GROUND_FLOOR_TYPE_LABELS, type GroundFloorType } from '../lib/groundFloor';
 import { getElementTypeDisplayName } from '../lib/displayNames';
 import { isVulcanUiPartyFloorElement, getPartyWallFabricFields, getPartyWallCavityFields, readPartyWallFabricValue, partyWallFabricPatch, PARTY_WALL_LINING_CAVITY_TYPES, PARTY_WALL_LINING_OPTIONS } from '../lib/assemblyMaterialFabric';
+import { assemblyPitchDegForElement } from '../lib/assemblyFabric';
 import {
   assemblyElementMode,
-  assemblyPitchDegForElement,
   computePatchFromSavedAssembly,
   isFabricAssemblyElement,
   libraryElementTypeForElement,
@@ -36,6 +42,8 @@ import {
 import { getElementShape } from '../lib/shapeUtils';
 import { cloneJsonValue as cloneExtraJsonValue, jsonValuesEqual as extraJsonValuesEqual } from '../lib/jsonTypes';
 import { ELEMENT_TYPE_ORDER } from '../lib/elementTypeMetadata';
+import { PresetChooser } from './PresetChooser';
+import { useMultiPresetChooser } from '../hooks/useModelPresetChooser';
 import type { WindowShading, Element, BuildingElementOpaque, BuildingElementTransparent, BuildingElementGround, BuildingElementAdjacentConditionedSpace, BuildingElementAdjacentUnconditionedSpace_Simple, BuildingElementPartyWall, WetEmitter, WaterPipework } from '../geometry/types';
 import {
   AREAL_HEAT_CAPACITY_ENUM,
@@ -49,7 +57,7 @@ import {
 import { getElementCanvasFloorZValue } from '../lib/elementCanvasFloor';
 import { getSchemaParamIdForField } from '../lib/fieldTooltipMap';
 import { formatSchemaInfoForTooltip } from '../utils/schemaTooltipHelpers';
-import { resolveFieldPresentation, type ResolvedFieldPresentation } from '../lib/fieldPresentation';
+import { fieldLabel, resolveFieldPresentation, sentenceCaseLabel, valueLabel, type ResolvedFieldPresentation } from '../lib/fieldPresentation';
 import { classifyOpaqueFabricVariantFromElement } from '../lib/opaqueFabricVariant';
 import {
   groundFloorTypeSupportsViewerElevation,
@@ -68,11 +76,13 @@ import { useGeometrySchemaPort } from '../../../geometry-editor-host/src/editorS
 import { targetSchemaMode } from '../../../geometry-editor-host/src/schemaPort';
 import type { GeometryInspectorContributions } from '../../../geometry-editor-host/src/inspectorContributions';
 import { GroupAccordion } from './jsonformsRenderers';
+import { moreHint } from '../lib/fieldSource';
 import { hemieConstructionKeys, hemieConstructionSetting, hemieConstructionType, hemieHeatCapacityBands, hemieMoreLabels, parseHemieConstruction, sharedRoofPlanes, statedBuildType } from '../lib/hemieFabric';
-import { inferThermalMethod } from '../lib/thermalMethod';
-import { WINDOW_OPENING_TYPES, isConservatoryGlazing, windowSections, withWindowSections } from '../lib/hemieBundles';
+import { hemieWallFieldPlacement, hemieWallMoreLabels, inferThermalMethod } from '../lib/thermalMethod';
+import { WINDOW_OPENING_TYPES, openingTypeBulkWindows, windowSections, withOpeningType } from '../lib/hemieBundles';
 import { useTargetRules } from '../hooks/useTargetRules';
 import { useKeyedState } from '../hooks/useKeyedState';
+import { useFabricPresetRulesVersion } from '../hooks/useFabricPresetRulesVersion';
 import { buildLightingPatch, getLightingFieldValue } from './elementForms/lighting';
 import { projectWindowShadingPointToSegment } from './elementForms/windowShading';
 import {
@@ -80,7 +90,6 @@ import {
   classifyWindowOpenings,
   windowOpeningBulkEditBlocked,
   allowedWindowShadingTypes,
-  isExistingBuilding,
   CLOSE_SHADING_KINDS,
   commonCloseShadingOptions,
   windowTargetInputs,
@@ -93,32 +102,8 @@ import {
   SECURITY_RISK_OPTIONS,
 } from '../lib/windowOpenings';
 
-const LucideSvgIcon: React.FC<{ node: IconNode; size?: number; strokeWidth?: number }> = ({
-  node,
-  size = 12,
-  strokeWidth = 2,
-}) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth={strokeWidth}
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    focusable="false"
-  >
-    {node.map(([tag, attrs], index) =>
-      React.createElement(tag as keyof React.JSX.IntrinsicElements, {
-        key: index,
-        ...(attrs as Record<string, unknown>),
-      }),
-    )}
-  </svg>
-);
 
+import { pitchFacing } from '../geometry/constants';
 function elementRowLabel(el: Element): string {
   const n = typeof el.name === 'string' ? el.name.trim() : '';
   if (n.length > 0) return n;
@@ -168,7 +153,6 @@ const MULTISELECT_FIELD_MAP: Record<string, string> = {
   'pipeInsulationThickness': 'insulation_thickness_mm',
   'ventMidHeight': 'mid_height_air_flow_path',
   'ventAreaCm2': 'area_cm2',
-  'emitterArea': 'area',
   'emitterUnitNumber': 'unit_number',
   'lightingEfficacy': 'efficacy',
   'lightingCount': 'count',
@@ -260,7 +244,6 @@ const LIVE_NUMBER_BOUNDS: Record<string, LiveNumberBounds> = {
   pipeInsulationThickness: { min: 0 },
   ventMidHeight: { min: 1, max: 60 },
   ventAreaCm2: { min: 1, max: 999999 },
-  emitterArea: { min: 0 },
   emitterUnitNumber: { min: 1 },
   lightingEfficacy: { min: 0, exclusiveMin: true },
   lightingCount: { min: 1 },
@@ -316,6 +299,8 @@ const isWallLike = (el: Element): el is WallLikeElement =>
   el.type === 'BuildingElementAdjacentUnconditionedSpace_Simple' ||
   el.type === 'BuildingElementPartyWall';
 
+const isDoor = (el: Element): boolean => el.type === 'BuildingElementOpaque' && el.is_external_door === true;
+
 /** Line-segment walls only: geometry cleanup tools apply to vertical segments (2 points), not polygons. */
 const isLineWallLike = (el: Element): el is WallLikeElement => isWallLike(el) && getElementShape(el) === 'line';
 
@@ -343,7 +328,7 @@ function surfaceGeometryMode(el: Element): SurfaceGeometryMode {
   if (shape === 'sloped-polygon') return 'sloped';
 
   const pitch = (el as { pitch?: number }).pitch;
-  if (typeof pitch === 'number' && Number.isFinite(pitch) && pitch > 0 && pitch < 90) {
+  if (typeof pitch === 'number' && Number.isFinite(pitch) && pitch > 0 && pitchFacing(pitch) === 'up') {
     return 'sloped';
   }
   return 'wall';
@@ -745,7 +730,7 @@ function windowShadingTypeLabel(value: string): string {
 }
 
 function wetEmitterSubcategoryLabel(value: string): string {
-  return optionLabel(WET_EMITTER_SUBCATEGORY_OPTIONS, value);
+  return optionLabel(WET_EMITTER_SUBCATEGORIES, value);
 }
 
 function radiatorThermalModeLabel(value: string): string {
@@ -883,9 +868,6 @@ const describeDistribution = (distribution: PropertyDistribution | null) => {
     return a.label.localeCompare(b.label);
   });
 
-  const previewEntries = sortedEntries.slice(0, 2);
-  const previewText = previewEntries.length > 0 ? previewEntries.map(entryToString).join(', ') : '-';
-  const hasMore = sortedEntries.length > 2;
   const onlyEntry = sortedEntries.length === 1 ? sortedEntries[0] : null;
 
   if (onlyEntry) {
@@ -900,10 +882,11 @@ const describeDistribution = (distribution: PropertyDistribution | null) => {
 
   return {
     kind: 'mixed' as const,
-    text: `Mixed: ${previewText}${hasMore ? ', …' : ''}`,
-    title: `Current values (${distribution.totalEligible} eligible): ${sortedEntries.map(entryToString).join(', ')}`,
+    // The row says Mixed; the values behind it are its hover text.
+    text: 'Mixed',
+    title: `Mixed. Current values (${distribution.totalEligible} eligible): ${sortedEntries.map(entryToString).join(', ')}`,
     inputValue: '',
-    placeholder: `Mixed: ${previewText}${hasMore ? ', …' : ''}`
+    placeholder: 'Mixed'
   };
 };
 
@@ -920,15 +903,8 @@ const CROSS_SECTION_OPTIONS = [
   { value: 'circular', label: 'Circular' },
   { value: 'rectangular', label: 'Rectangular' },
 ] as const;
-const PIPE_CONTENT_OPTIONS = [
-  { value: 'water', label: 'Water' },
-  { value: 'glycol25', label: 'Glycol 25%' },
-] as const;
-const WET_EMITTER_SUBCATEGORY_OPTIONS = [
-  { value: 'radiator', label: 'Radiator' },
-  { value: 'ufh', label: 'Underfloor heating' },
-  { value: 'fancoil', label: 'Fan coil' },
-] as const;
+const PIPE_CONTENT_OPTIONS = (['water', 'glycol25'] as const).map((value) => ({ value, label: valueLabel(value) }));
+const WET_EMITTER_SUBCATEGORIES = WET_EMITTER_TYPES.map((value) => ({ value, label: valueLabel(value) }));
 const RADIATOR_THERMAL_MODE_OPTIONS = [
   { value: 'per_metre', label: 'Per metre' },
   { value: 'lumped', label: 'Lumped' },
@@ -1032,8 +1008,9 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     rotateSelectedElements,
   } = useGeometryStore();
   const windowPartsPhysical = windowPartsArePhysical(schemaPort, schemaMode);
-  const existingBuilding = useGeometryStore(isExistingBuilding);
-  const allowedShadingTypes = allowedWindowShadingTypes(schemaPort, schemaMode, existingBuilding);
+  const { constructionBands, arealHeatCapacity, hiddenFields } = useTargetRules();
+  const unsupportedChoices = useUnsupportedChoices();
+  const allowedShadingTypes = allowedWindowShadingTypes(schemaPort, schemaMode);
   const windowShadingTypeOptions = allowedShadingTypes
     ? WINDOW_SHADING_TYPE_OPTIONS.filter(({ value }) => allowedShadingTypes.includes(value))
     : WINDOW_SHADING_TYPE_OPTIONS;
@@ -1048,6 +1025,8 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     () => buildSelectionTypeGroups(selectedElements),
     [selectedElements],
   );
+  // One preset for several elements of one kind (Mixed while they follow different ones).
+  const multiPresetChooser = useMultiPresetChooser(selectedElements);
   const [activeTypeDraft, setActiveTypeDraft] = useState<Element['type'] | null>(null);
   const activeType = useMemo(() => {
     if (activeTypeDraft && typeGroups.some((group) => group.type === activeTypeDraft)) return activeTypeDraft;
@@ -1172,7 +1151,8 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     }
     const selectedZ = currentFloorValue === '' ? NaN : Number(currentFloorValue);
     if (Number.isFinite(selectedZ)) zValues.add(Math.floor(selectedZ));
-    if (zValues.size === 0) zValues.add(0);
+    // Ground is always a floor to draw on, as the floor picker lists it, before anything is on it.
+    zValues.add(0);
     return [...zValues].sort((a, b) => a - b).map((z) => ({
       value: String(z),
       label: fhsFloorLabelForCanvasFloor(z),
@@ -1207,7 +1187,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
       .catch((e: unknown) => {
         if (!cancelled) {
           setAssemblyLibrary(null);
-          setAssemblyLibraryError(e instanceof Error ? e.message : 'Failed to load assembly library');
+          setAssemblyLibraryError(`The build-up library did not load: ${presetFailureReason(e, 'Vulcan could not read it. Try again')}.`);
         }
       });
     return () => {
@@ -1378,7 +1358,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   const emitterSubcategoryGroups = useMemo(
     () => buildSecondaryGroups(activeWetEmitterElements, (el) => {
       const key: string = el.subcategory || 'uncategorised';
-      const order = WET_EMITTER_SUBCATEGORY_OPTIONS.findIndex((option) => option.value === key);
+      const order = WET_EMITTER_SUBCATEGORIES.findIndex((option) => option.value === key);
       return {
         key,
         label: key === 'uncategorised' ? 'Uncategorised' : wetEmitterSubcategoryLabel(key),
@@ -1547,14 +1527,13 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   );
   // Under construction bands, only the heat capacity bands every target's construction takes;
   // none (a door or window among them, or one that takes no heat capacity) leaves it to each element.
-  const { constructionBands, arealHeatCapacity, hiddenFields } = useTargetRules();
   // What the window form hides, bulk edit does not offer either.
   const windowHidden = new Set(hiddenFields.BuildingElementTransparent ?? []);
   const windowDetailKeys = WINDOW_DETAIL_VISIBLE_KEYS.filter((key) => !windowHidden.has(key));
   // Under construction bands, the window form's opening type: one per window. Conservatory glazing
   // and a window of several sections are set one at a time, as there.
   const openingTypeWindows = constructionBands
-    ? activeWindowSurfaceElements.filter((el) => windowSections(el).length <= 1 && !isConservatoryGlazing(el, elementsById))
+    ? openingTypeBulkWindows(activeWindowSurfaceElements, elementsById)
     : [];
   const openingTypeSummary = describeDistribution(computeScalarDistribution(openingTypeWindows, isTransparent, (el) => windowSections(el)[0]?.windowType));
   const buildType = useGeometryStore((s) => statedBuildType(s.complianceSettings));
@@ -1570,7 +1549,10 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   // Under construction bands, the host's element fields for active elements of one construction
   // type: shown with the extra_json values they share; a change applies to each (one undo step).
   const ElementFieldsRenderer = inspectorContributions?.elementFields?.render;
+  // The roof details HEMIE reads come with the host's rules, which may arrive after the first render.
+  const fabricRulesVersion = useFabricPresetRulesVersion();
   const sharedFabricElement = useMemo(() => {
+    void fabricRulesVersion;
     if (!constructionBands || !ElementFieldsRenderer || activeElements.length < 2) return null;
     if (!inspectorContributions?.elementFields?.elementTypes.includes(activeElements[0]!.type)) return null;
     const all = Object.values(elementsById) as Element[];
@@ -1588,8 +1570,8 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     const thermalMethod = methods.size === 1 ? [...methods][0] : undefined;
     const location = shared.insulation_location ?? parseHemieConstruction(hemieSettings?.[hemieConstructionSetting(type)])?.insulation_location;
     return { element: { ...first!, extra_json: shared } as Element, mixed, oneRoof, oneRoofMixed: oneRoof && mixed.some((key) => roofFields.has(key)),
-      thermalMethod, more: hemieMoreLabels(type, thermalMethod === 'band', location).length > 0 };
-  }, [ElementFieldsRenderer, activeElements, buildType, constructionBands, elementsById, hemieSettings, inspectorContributions]);
+      thermalMethod, more: [...hemieWallMoreLabels(hemieWallFieldPlacement(type, thermalMethod, shared)), ...hemieMoreLabels(type, thermalMethod === 'band', location)] };
+  }, [ElementFieldsRenderer, activeElements, buildType, constructionBands, elementsById, fabricRulesVersion, hemieSettings, inspectorContributions]);
   // Under construction bands, selected fabric of several construction types (a building part):
   // one age band for its walls, floors and roofs. Windows and doors follow their wall.
   const sharedAgeBand = useMemo(() => {
@@ -1666,7 +1648,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
             groundFloorType: el.type === 'BuildingElementGround' ? el.floor_type : null,
           },
         );
-        if (!comp || comp.errors.length > 0 || Object.keys(comp.patch).length === 0) continue rows;
+        if (comp.errors.length > 0 || Object.keys(comp.patch).length === 0) continue rows;
         figures.push(mode === 'BuildingElementGround' ? comp.preview.r : comp.preview.u);
         patches[el.id] = setAsideAssemblyEnvelope(el.extra_json)
           ? { [ASSEMBLY_SET_ASIDE_KEY]: comp.patch.vulcan_assembly_v1 }
@@ -1698,10 +1680,13 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     () => computeDistribution(wallDimensionElements, isWallLike, (el) => el.height),
     [wallDimensionElements]
   );
+  // A door's Base is its height on its wall, as the door panel shows it (heightOnWall). Doors are
+  // their own subtype (opaqueSurfaceMode), so this row never holds doors and walls together.
+  const wallBaseShowsDoors = wallDimensionElements.some(isDoor);
   const wallBaseHeightDistribution = useMemo(
     () =>
-      computeDistribution(wallDimensionElements, isWallLike, (el) => wallPlotBaseHeightM(el)),
-    [wallDimensionElements]
+      computeDistribution(wallDimensionElements, isWallLike, (el) => (isDoor(el) ? heightOnWall(el, { elementsById, floors }) : wallPlotBaseHeightM(el))),
+    [wallDimensionElements, elementsById, floors]
   );
   const wallPitchDistribution = useMemo(
     () =>
@@ -1717,10 +1702,11 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
       ),
     [nonOpaqueSurfaceFacingElements]
   );
+  // Sills are shown and typed above each window's wall foot, as the window panel shows them, so one
+  // value sets the same sill on every floor.
   const windowBaseHeightDistribution = useMemo(
-    () =>
-      computeDistribution(activeWindowSurfaceElements, isTransparent, (el) => (el as { base_height?: number }).base_height),
-    [activeWindowSurfaceElements]
+    () => computeDistribution(activeWindowSurfaceElements, isTransparent, (el) => heightOnWall(el, { elementsById, floors })),
+    [activeWindowSurfaceElements, elementsById, floors]
   );
   const windowHeightDistribution = useMemo(
     () => computeDistribution(activeWindowSurfaceElements, isTransparent, (el) => el.height),
@@ -2002,6 +1988,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         commit(fieldKey, e.target.value, bounds, buildPatch, targetIds),
       onBlur: () => clearLiveDraft(fieldKey),
       placeholder: liveNumberPlaceholder(summary, enabled, fallbackPlaceholder),
+      title: enabled ? summary.title : undefined,
       disabled: !enabled,
       min: bounds?.min,
       max: bounds?.max,
@@ -2223,6 +2210,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         commitExtraJsonNumber(fieldKey, e.target.value, bounds, buildPatch, targetIds),
       onBlur: () => clearLiveDraft(fieldKey),
       placeholder: liveNumberPlaceholder(summary, true, fallbackPlaceholder),
+      title: summary.title,
       min: bounds?.min,
       max: bounds?.max,
       error: error ?? undefined,
@@ -2296,7 +2284,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         ? summary.text
         : summary.kind === 'empty'
           ? 'Not stated'
-          : summary.inputValue || 'Set value...';
+          : summary.inputValue || 'Choose';
 
     return (
       <div className="batch-row multi-select-row">
@@ -2308,24 +2296,20 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
           targetIds,
         )}
         <div className="multi-select-row__control">
-        <select
-          className="standard-input-ghost multi-select-field-select"
-          aria-label={label}
-          value={currentOption?.value ?? ''}
-          disabled={!enabled}
-          onChange={(e) => {
-            const value = e.target.value;
-            if (!value) return;
-            applyExtraJsonChoice((el) => buildPatch(el, value), targetIds);
-          }}
-        >
-          <option value="">{placeholder}</option>
-          {options.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
+        <div title={summary.title}>
+          <StandardDropdown
+            aria-label={label}
+            value={currentOption?.value ?? ''}
+            disabled={!enabled}
+            onChange={(value) => {
+              if (!value) return;
+              applyExtraJsonChoice((el) => buildPatch(el, value), targetIds);
+            }}
+            options={[{ value: '', label: placeholder }, ...options]}
+            variant="ghost"
+            size="md"
+          />
+        </div>
         </div>
       </div>
     );
@@ -2335,7 +2319,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     label: string,
     summary: ReturnType<typeof describeDistribution>,
     enabled: boolean,
-    options: readonly { value: string; label: string }[],
+    options: readonly { value: string; label: string; disabled?: boolean; title?: string }[],
     onSelect: (value: string) => void,
     hint?: string,
     targetIds?: string[],
@@ -2350,28 +2334,25 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         ? summary.text
         : summary.kind === 'empty'
           ? 'Not stated'
-          : currentOption ? 'Set value...' : summary.inputValue || 'Set value...';
+          : currentOption ? 'Choose' : summary.inputValue || 'Choose';
     return (
       <div className="batch-row multi-select-row">
         {renderTooltipRowLabel(undefined, label, enabled, hint, targetIds)}
         <div className="multi-select-row__control">
-          <select
-            className="standard-input-ghost multi-select-field-select"
-            aria-label={label}
-            value={currentOption?.value ?? '__placeholder__'}
-            disabled={!enabled}
-            onChange={(e) => {
-              if (e.target.value === '__placeholder__') return;
-              onSelect(e.target.value);
-            }}
-          >
-            <option value="__placeholder__">{placeholder}</option>
-            {options.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+          <div title={summary.title}>
+            <StandardDropdown
+              aria-label={label}
+              value={currentOption?.value ?? '__placeholder__'}
+              disabled={!enabled}
+              onChange={(value) => {
+                if (value === '__placeholder__') return;
+                onSelect(value);
+              }}
+              options={[{ value: '__placeholder__', label: placeholder }, ...options]}
+              variant="ghost"
+              size="md"
+            />
+          </div>
         </div>
       </div>
     );
@@ -2395,23 +2376,20 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
       <div className="batch-row multi-select-row">
         {renderTooltipRowLabel(fieldKey, label, enabled, hint, targetIds)}
         <div className="multi-select-row__control">
-          <select
-            className="standard-input-ghost multi-select-field-select"
-            aria-label={label}
-            value={currentOption?.value ?? ''}
-            disabled={!enabled}
-            onChange={(e) => {
-              if (!e.target.value) return;
-              onSelect(e.target.value);
-            }}
-          >
-            <option value="">{summary.kind === 'mixed' ? summary.text : summary.kind === 'empty' ? 'Not stated' : currentOption ? 'Set value...' : summary.inputValue || 'Set value...'}</option>
-            {options.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+          <div title={summary.title}>
+            <StandardDropdown
+              aria-label={label}
+              value={currentOption?.value ?? ''}
+              disabled={!enabled}
+              onChange={(value) => {
+                if (!value) return;
+                onSelect(value);
+              }}
+              options={[{ value: '', label: summary.kind === 'mixed' ? summary.text : summary.kind === 'empty' ? 'Not stated' : currentOption ? 'Choose' : summary.inputValue || 'Choose' }, ...options]}
+              variant="ghost"
+              size="md"
+            />
+          </div>
         </div>
       </div>
     );
@@ -2432,32 +2410,27 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         ? summary.text
         : summary.kind === 'empty'
           ? 'Not stated'
-          : currentOption ? 'Set value...' : summary.inputValue || 'Set value...';
+          : currentOption ? 'Choose' : summary.inputValue || 'Choose';
     return (
       <div className="batch-row multi-select-row">
         {renderTooltipRowLabel('pitch', 'Surface', enabled, undefined, targetIds)}
         <div className="multi-select-row__control">
-          <select
-            className="standard-input-ghost multi-select-field-select"
+          <StandardDropdown
             aria-label="Surface"
             value={currentOption?.value ?? '__placeholder__'}
             disabled={!enabled}
-            onChange={(e) => {
-              if (e.target.value === '__placeholder__') return;
-              const pitch = e.target.value === '180' ? 180 : 0;
+            onChange={(value) => {
+              if (value === '__placeholder__') return;
+              const pitch = value === '180' ? 180 : 0;
               applyElementPatches(
                 (el) => (isEligible(el) ? { pitch } as Partial<Element> : null),
                 targetIds,
               );
             }}
-          >
-            <option value="__placeholder__">{placeholder}</option>
-            {HORIZONTAL_POLYGON_PITCH_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+            options={[{ value: '__placeholder__', label: placeholder }, ...HORIZONTAL_POLYGON_PITCH_OPTIONS]}
+            variant="ghost"
+            size="md"
+          />
         </div>
       </div>
     );
@@ -2594,9 +2567,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   );
   const emitterSystemSummary = describeDistribution(
     computeScalarDistribution(activeEmitterGroupElements, isWetEmitter, (el) => el.space_heat_system),
-  );
-  const emitterAreaSummary = describeDistribution(
-    computeDistribution(activeEmitterGroupElements, isWetEmitter, (el) => el.area),
   );
   const emitterUnitNumberSummary = describeDistribution(
     computeDistribution(activeEmitterGroupElements, isWetEmitter, (el) => el.unit_number),
@@ -2852,6 +2822,12 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
 
       {/* Scrollable content: floor + inputs (reuse details-panel form scroller) */}
       <div className="element-form details-form-scroll multi-select-panel__body">
+        {multiPresetChooser ? (
+          <div className="multi-select-field-group batch-row multi-select-row">
+            <div className="multi-select-row__label">Preset</div>
+            <div className="multi-select-row__control"><PresetChooser {...multiPresetChooser} /></div>
+          </div>
+        ) : null}
         <div className="multi-select-field-group multi-select-floor-row batch-row multi-select-row">
           <Tooltip
             content="Assigns the selected elements to a project floor/storey. Elements controlled by a parent use the parent floor."
@@ -2993,7 +2969,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
             )}
             {partyWallCavityFields.supportsResistance && renderExtraJsonNumberRow(
               'partyWallCavityResistance',
-              `${resolveFieldLabelContent('thermal_resistance_cavity')} (m²K/W)`,
+              `${resolveFieldLabelContent('thermal_resistance_cavity')} (m²·K/W)`,
               partyWallCavityResistanceSummary,
               wallDimensionIds.length > 0,
               'e.g. 0.18',
@@ -3023,9 +2999,10 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
             `${resolveFieldLabelContent('base_height')} (m)`,
             wallBaseHeightSummary,
             wallDimensionIds.length > 0,
-            'e.g. 0 — bottom edge above ground',
+            wallBaseShowsDoors ? 'e.g. 0 — height above the bottom of its wall' : 'e.g. 0 — bottom edge above ground',
             (el, value) => {
               if (!isWallLike(el)) return null;
+              if (isDoor(el)) return { base_height: baseForHeightOnWall(el, value, { elementsById, floors }) };
               const patch: Record<string, number> = {};
               patch[el.type === 'BuildingElementOpaque' ? 'base_height' : '_base_height'] = value;
               return patch;
@@ -3070,11 +3047,11 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         )}
         {renderNumberRow(
           'winBaseHeight',
-          `${resolveFieldLabelContent('base_height')} (m)`,
+          'Sill (m)',
           windowBaseHeightSummary,
           activeWindowSurfaceIds.length > 0,
-          'e.g. 0.90 — sill above ground',
-          (el, value) => buildTransparentLivePatch(el, { base_height: value }),
+          'e.g. 0.90',
+          (el, value) => buildTransparentLivePatch(el, { base_height: baseForHeightOnWall(el, value, { elementsById, floors }) }),
           undefined,
           undefined,
           activeWindowSurfaceIds,
@@ -3147,8 +3124,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
           'Security risk',
           windowSecurityRiskSummary,
           activeWindowSurfaceIds.length > 0,
-          // Short in the narrow bulk column; the row's tooltip says what yes means.
-          SECURITY_RISK_OPTIONS.map((option) => ({ ...option, label: option.value === 'true' ? 'Yes' : 'No' })),
+          SECURITY_RISK_OPTIONS,
           (value) =>
             applyExtraJsonChoice((el) =>
               isTransparent(el) ? { security_risk: value === 'true' } : null,
@@ -3157,7 +3133,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
           undefined,
           activeWindowSurfaceIds,
         )}
-        {windowTargetInputs(constructionBands, existingBuilding).map((input) => activeWindowSurfaceElements.length > 0 && (
+        {windowTargetInputs(constructionBands).map((input) => activeWindowSurfaceElements.length > 0 && (
           <React.Fragment key={input}>
             {input === 'opening_type' ? <>
               {openingTypeWindows.length > 0 && renderSelectRow(
@@ -3166,12 +3142,12 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                 true,
                 WINDOW_OPENING_TYPES.map((type) => ({ value: type, label: type.charAt(0).toUpperCase() + type.slice(1) })),
                 (value) => applyExtraJsonMergeBulk(Object.fromEntries(openingTypeWindows.map((el) => [el.id, {
-                  window_sections: withWindowSections(el, [{ ...windowSections(el)[0], windowType: value }]).window_sections,
+                  window_sections: withOpeningType(el, value).window_sections,
                 }]))),
               )}
               {openingTypeWindows.length < activeWindowSurfaceElements.length && (
                 <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  {countLabel(activeWindowSurfaceElements.length - openingTypeWindows.length, 'window')} not changed. Select each one to set its opening type.
+                  {countLabel(activeWindowSurfaceElements.length - openingTypeWindows.length, 'window')} not changed. {activeWindowSurfaceElements.length - openingTypeWindows.length === 1 ? 'Select it' : 'Select each one'} to set its opening type.
                 </div>
               )}
             </> : renderSelectRow(
@@ -3451,7 +3427,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               'Duct Type',
               ductTypeSummary,
               true,
-              DUCT_TYPES.map((value) => ({ value, label: value })),
+              DUCT_TYPES.map((value) => ({ value, label: valueLabel(value) })),
               (value) => applyElementPatches((el) =>
                 isDuctwork(el) ? { duct_type: value as DuctType } as Partial<Element> : null,
               ),
@@ -3535,10 +3511,11 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         {selectionKinds.has('WetEmitter') && (
           <div className="multi-select-field-group">
             {renderSelectRow(
-              'Subcategory',
+              'Emitter type',
               emitterSubcategorySummary,
               activeEmitterIds.length > 0,
-              WET_EMITTER_SUBCATEGORY_OPTIONS,
+              // A type the target cannot run is listed disabled, with the reason.
+              withUnsupportedOptions(WET_EMITTER_SUBCATEGORIES, unsupportedChoices, 'WetEmitter', 'subcategory'),
               (value) => applyElementPatches((el) =>
                 isWetEmitter(el) ? buildWetEmitterSubcategoryPatch(el, value as WetEmitter['subcategory']) : null,
                 activeEmitterIds,
@@ -3567,17 +3544,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
             )}
             {activeEmitterSubcategory === 'ufh' && (
               <>
-                {renderElementNumberRow(
-                  `emitterArea:${activeEmitterSubcategory}`,
-                  'Area (m²)',
-                  emitterAreaSummary,
-                  activeEmitterIds.length > 0,
-                  'e.g. 12',
-                  (el, value) => isWetEmitter(el) ? { area: value } as Partial<Element> : null,
-                  undefined,
-                  LIVE_NUMBER_BOUNDS.emitterArea,
-                  activeEmitterIds,
-                )}
+                {/* Each one's area is its drawn outline's (the store sets it), so none is typed here. */}
                 {renderExtraJsonNumberRow(
                   `emitterEquivalentSpecificThermalMass:${activeEmitterSubcategory}`,
                   'Equivalent Specific Thermal Mass',
@@ -3604,7 +3571,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
             )}
             {(activeEmitterSubcategory === 'radiator' || activeEmitterSubcategory === 'fancoil') && renderElementNumberRow(
               `emitterUnitNumber:${activeEmitterSubcategory}`,
-              'Unit Number',
+              fieldLabel('unit_number'),
               emitterUnitNumberSummary,
               activeEmitterIds.length > 0,
               'e.g. 1',
@@ -3711,7 +3678,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         {selectionKinds.has('Lighting') && (
           <div className="multi-select-field-group">
             {renderElementNumberRow('lightingEfficacy', 'Efficacy', lightingEfficacySummary, true, 'e.g. 80', (el, value) => isLighting(el) ? buildLightingPatch(el, { efficacy: value }, { finiteFallback: true, markDetailed: true }) : null, undefined, LIVE_NUMBER_BOUNDS.lightingEfficacy)}
-            {renderElementNumberRow('lightingCount', 'Count', lightingCountSummary, true, 'e.g. 4', (el, value) => isLighting(el) ? buildLightingPatch(el, { count: Math.round(value) }, { finiteFallback: true }) : null, undefined, LIVE_NUMBER_BOUNDS.lightingCount)}
+            {renderElementNumberRow('lightingCount', fieldLabel('count'), lightingCountSummary, true, 'e.g. 4', (el, value) => isLighting(el) ? buildLightingPatch(el, { count: Math.round(value) }, { finiteFallback: true }) : null, undefined, LIVE_NUMBER_BOUNDS.lightingCount)}
             {renderElementNumberRow('lightingPower', 'Power (W)', lightingPowerSummary, true, 'e.g. 8', (el, value) => isLighting(el) ? buildLightingPatch(el, { power: value }, { finiteFallback: true, markDetailed: true }) : null, undefined, LIVE_NUMBER_BOUNDS.lightingPower)}
           </div>
         )}
@@ -3733,14 +3700,15 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                     figure={(row) => assemblyPicks.get(row.id)?.figure ?? null}
                     offeredOnly
                     value={currentAssembly.id}
-                    placeholder={currentAssembly.mixed ? 'Mixed' : 'Search assemblies…'}
+                    placeholder={currentAssembly.mixed ? 'Mixed' : 'Search assemblies'}
                     triggerVariant="standard"
+                    triggerSize="md"
                     onPick={handleAssemblyPick}
                   />
                 ) : (
                   <SearchableDescribedSelect
                     value=""
-                    placeholder="Loading assemblies…"
+                    placeholder="Loading assemblies"
                     disabled
                     minWidth="100%"
                     sections={[]}
@@ -3773,7 +3741,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               constructionFieldScopeKey,
               constructionTargetIds,
               'u',
-              resolveFieldLabelContent('u_value'),
+              sentenceCaseLabel(resolveFieldLabelContent('u_value')),
               constructionUValueSummary,
               'Set U',
               (_el, value) => ({ u_value: value }),
@@ -3825,8 +3793,8 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
             <ElementFieldsRenderer multiple mixed={sharedFabricElement.mixed} mustMatch={sharedFabricElement.oneRoof} elements={activeElements as unknown as Readonly<Record<string, unknown>>[]}
               element={sharedFabricElement.element as unknown as Readonly<Record<string, unknown>>}
               thermalMethod={sharedFabricElement.thermalMethod} omitAgeBand={!!sharedAgeBand} onPatchExtraJson={patchActiveExtraJson} />
-            {sharedFabricElement.more && (
-              <GroupAccordion label="More" openInitially={sharedFabricElement.oneRoofMixed}>
+            {sharedFabricElement.more.length > 0 && (
+              <GroupAccordion label="More" hint={moreHint(sharedFabricElement.more)} openInitially={sharedFabricElement.oneRoofMixed}>
                 <ElementFieldsRenderer multiple section="more" mixed={sharedFabricElement.mixed} mustMatch={sharedFabricElement.oneRoof}
                   elements={activeElements as unknown as Readonly<Record<string, unknown>>[]}
                   element={sharedFabricElement.element as unknown as Readonly<Record<string, unknown>>}
@@ -3934,6 +3902,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                     >
                       Mirror
                     </button>
+                    {/* eslint-disable-next-line vulcan/design-system-controls -- the geometry operations toolbar */}
                     <select
                       aria-label="Mirror direction"
                       className="multi-select-operation-select"
@@ -3953,6 +3922,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                     >
                       Rotate
                     </button>
+                    {/* eslint-disable-next-line vulcan/design-system-controls -- the geometry operations toolbar */}
                     <select
                       aria-label="Rotate direction"
                       className="multi-select-operation-select"

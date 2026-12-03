@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { Element } from '../geometry/types';
+import type { GeometryWorkspaceResourcePort } from '../../../geometry-editor-host/src/workspaceResourcePort';
+import { listCategoryJsonOptions } from '../geometry/parameterLibraryCatalog';
+import { MECHANICAL_VENTILATION_FLAT_POSITION_FIELDS, MECHANICAL_VENTILATION_POSITION_OBJECT_FIELDS } from '../lib/mechanicalVentilationBranches';
 
 export type SystemElementSource = 'pcdb' | 'presets' | 'custom';
 export const SYSTEM_SOURCE_META_KEY = '_system_source';
@@ -53,11 +56,14 @@ export function systemExtraJsonHasSamplePlant(extra: unknown): boolean {
   return !!(o.HeatSourceWet || o.HotWaterSource || o.SpaceCoolSystem || o.SpaceHeatSystem);
 }
 
+/**
+ * Whether the system holds inputs of its own. The editor's own keys (`_`-prefixed: the source tag, the placed
+ * point's default coordinates) are not inputs, as the converter reads them: a new plant system holds none.
+ */
 export function systemExtraJsonIsMeaningfulSampleSide(extra: unknown): boolean {
   if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return false;
   if (systemExtraJsonHasPcdb(extra)) return false;
-  const keys = Object.keys(extra as Record<string, unknown>).filter((k) => k !== SYSTEM_SOURCE_META_KEY);
-  return keys.length > 0;
+  return Object.keys(extra as Record<string, unknown>).some((k) => !k.startsWith('_'));
 }
 
 export function getSystemElementSourceFromState(
@@ -252,6 +258,69 @@ export function buildSpaceHeatSystemSampleBaselineExtraJson(
   };
 }
 
+/** The folders of preset files the Draw toolbar lists for a plant system or a ventilation unit it places. */
+const PLACED_PRESET_FOLDERS: Readonly<Record<string, readonly { dir: string; subcategory?: string }[]>> = {
+  System: Object.entries(SYSTEM_SUBCATEGORY_TO_DIR).map(([subcategory, dir]) => ({ dir, subcategory })),
+  MechanicalVentilation: [{ dir: 'mechanical_ventilation_unit' }],
+};
+
+/**
+ * The preset files the Draw toolbar lists for a plant system or a ventilation unit: library files
+ * first, then the user's. A system's names its kind ("Heat source: Heat pump"), as the toolbar has no
+ * kind picker. The value is the file's place under `input/batch_parameters` (`<folder>/<id>`).
+ */
+export async function listPlacedPresetOptions(port: GeometryWorkspaceResourcePort, elementType: string): Promise<{ value: string; label: string; source: 'system' | 'user' }[]> {
+  const folders = PLACED_PRESET_FOLDERS[elementType] ?? [];
+  const lists = await Promise.all(folders.map(async ({ dir, subcategory }) => (await listCategoryJsonOptions(port, dir)).map((option) => ({
+    value: `${dir}/${option.id}`,
+    label: subcategory ? `${SYSTEM_SUBCATEGORY_LABELS[subcategory]}: ${option.label}` : option.label,
+    source: option.source === 'library' ? 'system' as const : 'user' as const,
+  }))));
+  const all = lists.flat();
+  return [...all.filter((option) => option.source === 'system'), ...all.filter((option) => option.source === 'user')];
+}
+
+/** The subcategory and preset id of a placed system's option value (`<folder>/<id>`). */
+export function placedSystemPreset(value: string): { subcategory: string; id: string } | null {
+  const [dir, id] = value.split('/');
+  const subcategory = Object.entries(SYSTEM_SUBCATEGORY_TO_DIR).find(([, folder]) => folder === dir)?.[0];
+  return subcategory && id ? { subcategory, id } : null;
+}
+
+/** Where a placed space heating system is: its name, its zone's name and the model's only wet heat source, if one. */
+export type PlacedSystem = Readonly<{ systemName: string; zoneName: string | null; heatSourceName: string | null }>;
+
+/**
+ * A plant system placed with a preset file (the Draw toolbar): it copies the file, as Source:
+ * Sample > Preset does (`applySystemPresetChange`), without a cylinder's primary pipework (the drawn
+ * pipes are the pipework). Space heating takes its zone and the model's only heat source.
+ */
+export function systemPresetPatch(subcategory: string, id: string, file: Record<string, unknown>, place: PlacedSystem): Partial<Element> {
+  const raw = withoutPresetPrimaryPipework(file);
+  const extra = subcategory === 'SpaceHeatSystem'
+    ? buildSpaceHeatSystemSampleBaselineExtraJson(raw, undefined, place.systemName, place.zoneName, place.heatSourceName)
+    : raw;
+  return { subcategory, system_preset: id, extra_json: { ...extra, [SYSTEM_SOURCE_META_KEY]: 'presets' } } as Partial<Element>;
+}
+
+/** Keys of a ventilation preset the drawing gives, not the file: where the unit and its air paths are, and its ducts. */
+const VENTILATION_PLACEMENT_KEYS: ReadonlySet<string> = new Set([
+  ...MECHANICAL_VENTILATION_FLAT_POSITION_FIELDS, ...MECHANICAL_VENTILATION_POSITION_OBJECT_FIELDS, 'ductwork',
+]);
+
+/**
+ * A ventilation unit placed with a preset file (`mechanical_ventilation_unit`): the file's one unit,
+ * its type in its column and the rest in `extra_json`, without where it is or its ductwork (drawn
+ * ducts are the ductwork). Null for a file that holds no unit.
+ */
+export function ventilationPresetPatch(file: Record<string, unknown>): Partial<Element> | null {
+  const unit = firstRecordEntry(readRecord(readRecord(file.InfiltrationVentilation).MechanicalVentilation))?.[1];
+  if (!unit) return null;
+  const { vent_type: ventType, ...rest } = unit;
+  const extra = Object.fromEntries(Object.entries(rest).filter(([key]) => !VENTILATION_PLACEMENT_KEYS.has(key)));
+  return { ...(typeof ventType === 'string' ? { vent_type: ventType } : {}), extra_json: extra } as Partial<Element>;
+}
+
 export function updateSpaceHeatSystemHeatSourceNameInExtraJson(
   extraJson: unknown,
   systemName: string,
@@ -302,13 +371,19 @@ export function remapSpaceHeatSystemHeatSourceInExtraJson(
   return changed ? { ...extra, SpaceHeatSystem: nextSystems } : null;
 }
 
-/** A new build picks each product with its chip, so the raw product id is a second surface; a slot with no candidates (no product rule) has no picker, so the id stays. */
-export function newBuildPickerOwnsProductId(
-  existing: boolean,
-  slots: readonly { row?: string; candidates?: readonly unknown[] | null }[] | undefined,
+/** The converter's `rule` of a slot it has no product rule for: nothing but the raw id can set its product. */
+export const NO_PRODUCT_RULE = 'no rule';
+
+/**
+ * The form picks each product with the picker under its type, so the raw product id is a second surface. A slot
+ * with a product rule owns the id even while its list is empty (a boiler with no fuel, or a fuel no product burns):
+ * the converter's message for the slot says what to change. A slot with no rule keeps the id.
+ */
+export function pickerOwnsProductId(
+  slots: readonly { row?: string | null; rule?: string }[] | undefined,
   name: unknown,
 ): boolean {
-  return !existing && !!slots?.some((slot) => slot.row === name && !!slot.candidates?.length);
+  return !!slots?.some((slot) => slot.row != null && slot.row === name && slot.rule !== NO_PRODUCT_RULE);
 }
 
 /** The default supplies' names as an assessor reads them; a supply the user named stays as named. */
@@ -340,3 +415,60 @@ const COLLAPSED_EXISTING_HEATING_FIELDS: ReadonlySet<string> = new Set([...COLLA
 /** What a heating circuit puts under "More". */
 export const collapsedHeatingFields = (existingBuildingProducts: boolean): ReadonlySet<string> =>
   existingBuildingProducts ? COLLAPSED_EXISTING_HEATING_FIELDS : COLLAPSED_HEATING_FIELDS;
+
+/**
+ * The heating circuits whose linked emitters are all non-radiators, one per line. A circuit's
+ * thermal mass is read only with radiators (the converter drops it otherwise), and a circuit
+ * with no linked emitter yet keeps it in view.
+ */
+export function circuitsWithoutRadiators(elementsById: Readonly<Record<string, Element>>): string {
+  const linked = new Map<string, boolean>();
+  for (const element of Object.values(elementsById)) {
+    if (element.type !== 'WetEmitter') continue;
+    const circuit = element.space_heat_system?.trim();
+    if (!circuit) continue;
+    linked.set(circuit, (linked.get(circuit) ?? false) || element.subcategory === 'radiator');
+  }
+  const names: string[] = [];
+  for (const [name, hasRadiator] of linked) if (!hasRadiator) names.push(name);
+  return names.sort().join('\n');
+}
+
+/** Drops the circuit thermal mass from the named wet circuits' schema (the stored value stays). */
+export function pruneCircuitThermalMass(
+  schema: Record<string, unknown>,
+  circuits: string,
+  extraJson: unknown,
+): Record<string, unknown> {
+  const names = new Set(circuits.split('\n').filter(Boolean));
+  const systems = readRecord(readRecord(schema.properties).SpaceHeatSystem);
+  const systemProps = readRecord(systems.properties);
+  const data = readRecord(readRecord(extraJson).SpaceHeatSystem);
+  let changed = false;
+  const next: Record<string, unknown> = { ...systemProps };
+  for (const name of names) {
+    const circuit = readRecord(systemProps[name]);
+    const props = readRecord(circuit.properties);
+    if (!('thermal_mass' in props) || readRecord(data[name]).type !== 'WetDistribution') continue;
+    const rest = { ...props };
+    delete rest.thermal_mass;
+    next[name] = {
+      ...circuit,
+      properties: rest,
+      ...(Array.isArray(circuit.required) ? { required: circuit.required.filter((key) => key !== 'thermal_mass') } : {}),
+    };
+    changed = true;
+  }
+  if (!changed) return schema;
+  return {
+    ...schema,
+    properties: { ...readRecord(schema.properties), SpaceHeatSystem: { ...systems, properties: next } },
+  };
+}
+
+/** The converter's "set" test (`csv_cell_is_set`): null, an empty string and whitespace are not set. */
+const csvCellIsSet = (value: unknown): boolean => !(value == null || (typeof value === 'string' && value.trim() === ''));
+
+/** The catalogue output gives a radiator's c only while it states no c or c_per_m: a stated one wins (the converter). */
+export const radiatorOutputGivesC = (extra: Record<string, unknown>): boolean =>
+  !['c', 'c_per_m'].some((key) => csvCellIsSet(extra[key]));

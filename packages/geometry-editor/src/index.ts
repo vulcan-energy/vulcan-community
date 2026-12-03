@@ -33,6 +33,7 @@ export {
   GlobalSettingsFilenameAction,
   type GlobalSettingsFilenameActionProps,
 } from './components/GlobalSettingsFilenameAction';
+export { blockingFocusKey } from './lib/globalSettingsValidation';
 export {
   GlobalSettingsModal,
   type GlobalSettingsDefaultsCompatibility,

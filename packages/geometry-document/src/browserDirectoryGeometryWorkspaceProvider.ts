@@ -7,6 +7,7 @@ import type {
 } from './contracts';
 import { captureGeometryDocumentContents } from './documentContents';
 import {
+  containsControlCharacter,
   geometryDocumentNameKey,
   geometryProjectGroupNameKey,
   nextDuplicateGeometryDocumentName,
@@ -1310,13 +1311,7 @@ function captureDescription(value: unknown): string {
     normalized !== value ||
     Array.from(normalized).length >
       BROWSER_DIRECTORY_WORKSPACE_METADATA_LIMITS.maximumProjectDescriptionCharacters ||
-    Array.from(normalized).some((character) => {
-      const codePoint = character.codePointAt(0);
-      return (
-        codePoint !== undefined &&
-        (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f))
-      );
-    })
+    containsControlCharacter(normalized)
   ) {
     throw providerError(
       'invalid-request',

@@ -10,6 +10,7 @@
 import {
   MIN_FLOW_SEARCH_MAX_C,
   NO_TARGET_SIZING_REASON_PREFIX,
+  type CylinderSizing,
   type HeatingSizing,
   type HeatSourceSizing,
   type SystemSizing,
@@ -34,10 +35,11 @@ export function fmtTemp(v: number): string {
  */
 export const fmtFlow = (v: number, enough = true): string => fmtTemp(enough ? Math.ceil(v - 1e-9) : Math.floor(v + 1e-9));
 
-export type PillTone = 'success' | 'error' | 'warning';
+export type PillTone = 'success' | 'error' | 'warning' | 'neutral';
 export interface SizingPill { label: string; tone: PillTone }
 
-export interface SizingNote { kind: 'note'; text: string }
+/** `link`: after the text, opens the Global Settings field that fixes it. */
+export interface SizingNote { kind: 'note'; text: string; link?: { text: string; settingsField: string } }
 
 const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
 const note = (reason: string | null): SizingNote => ({ kind: 'note', text: reason ? `Not sized: ${sentence(reason)}` : 'Not sized.' });
@@ -48,12 +50,13 @@ export type SizingGate =
   | { kind: 'result'; result: HeatingSizing };
 
 /** What the store state allows: nothing, one dim line, or the (possibly previous) result. */
-export function sizingGate(state: { status: string; result?: HeatingSizing; reason?: string }): SizingGate {
+export function sizingGate(state: { status: string; result?: HeatingSizing; reason?: string; sizingTarget?: string }): SizingGate {
   switch (state.status) {
     case 'ready':
     case 'computing':
       return state.result ? { kind: 'result', result: state.result } : { kind: 'hidden' };
     case 'unavailable':
+      if (state.sizingTarget) return { kind: 'note', text: `The heating sizing check needs ${state.sizingTarget}.`, link: { text: 'Change the HEM model version', settingsField: 'TargetBundleId' } };
       return state.reason?.startsWith(NO_TARGET_SIZING_REASON_PREFIX) ? { kind: 'hidden' } : note(state.reason ?? null);
     case 'error':
       return note(state.reason ?? null);
@@ -177,14 +180,36 @@ export function designConditions(sizing: Pick<HeatingSizing, 'coldestHourC' | 's
   return `Coldest hour in ${file}: ${fmtTemp(sizing.coldestHourC)} outside, ${fmtTemp(sizing.setpointC)} inside.`;
 }
 
+/** The backup heater against what it must give on the design day (HeatSourceSizing.backupNeedKw). */
+function backupClause(entry: HeatSourceSizing, zoneCount: number): string | null {
+  const { backup, backupNeedKw } = entry;
+  if (!backup || backupNeedKw === null) return null;
+  const need = backup.replacesHeatPump || entry.stopsAtC !== null
+    ? `the ${fmtKw(backupNeedKw)} the ${subjectOf(zoneCount)} needs` : `the ${fmtKw(backupNeedKw)} gap`;
+  return `the ${fmtKw(backup.kw)} backup heater ${entry.verdict === 'uses-backup' ? 'covers' : 'cannot cover'} ${need}`;
+}
+
+const upperFirst = (text: string): string => text[0].toUpperCase() + text.slice(1);
+
 /** What a too small or too big heat source means; null for a source that is big enough. */
-export function heatSourceSentence(entry: HeatSourceSizing): string | null {
-  if (entry.verdict === 'too-small' && entry.balancePointC !== null) {
-    const below = `Below ${fmtTemp(entry.balancePointC)} outside,`;
-    if (entry.hasBackupHeater) return `${below} the backup heater covers the gap.`;
-    return entry.otherSystemsInZone ? `${below} another heating system in the zone must cover the gap.` : `${below} rooms run below set-point.`;
+export function heatSourceSentence(entry: HeatSourceSizing, coldestHourC: number, zoneCount: number): string | null {
+  const backup = backupClause(entry, zoneCount);
+  const covered = entry.verdict === 'uses-backup';
+  if (entry.verdict !== 'too-small' && !covered) return entry.verdict === 'too-big' ? 'It will switch on and off all year.' : null;
+  // A heat pump at or below its lowest operating temperature on the design day gives no heat (stopsAtC).
+  if (entry.stopsAtC !== null) {
+    const stops = `It stops at ${fmtTemp(entry.stopsAtC)} and below, so it gives no heat on the design day.`;
+    if (covered) return `${stops} ${upperFirst(backup!)}.`;
+    if (entry.otherSystemsInZone) return `${stops} Another space heating system in the zone must cover the gap.`;
+    if (backup) return `${stops} ${upperFirst(backup)}. Rooms run below set-point.`;
+    return `${stops} Use a heat pump that runs at ${fmtTemp(coldestHourC)}, or add a backup heater.`;
   }
-  return entry.verdict === 'too-big' ? 'It will switch on and off all year.' : null;
+  if (entry.balancePointC === null) return null;
+  const below = `Below ${fmtTemp(entry.balancePointC)} outside,`;
+  if (covered) return `${below} ${backup}.`;
+  if (entry.otherSystemsInZone) return `${below} another space heating system in the zone must cover the gap.`;
+  if (backup) return `${below} rooms run below set-point. ${upperFirst(backup)}.`;
+  return `${below} rooms run below set-point.`;
 }
 
 const sourceName = (entry: Pick<HeatSourceSizing, 'kind'>): string => (entry.kind === 'HeatPump' ? 'Heat pump' : 'Boiler');
@@ -196,7 +221,6 @@ export const heatSourceGivesSentence = (entry: Pick<HeatSourceSizing, 'kind' | '
 /** The basis line after the design conditions. */
 export function heatSourceExtras(entry: HeatSourceSizing): string[] {
   const extras: string[] = [];
-  if (entry.designBelowTestPointK !== null && entry.testPointC !== null) extras.push(`Output declared at ${fmtTemp(entry.testPointC)}.`);
   if (entry.systems.length > 1) extras.push(`Serves ${entry.systems.length} systems.`);
   return extras;
 }
@@ -223,8 +247,8 @@ export const systemSentence = (s: SystemSizing): string =>
     : `You could lower the design flow temperature to ${fmtFlow(s.suggestedFlowC)}. The radiators still give enough heat, and the heat pump runs more efficiently.`;
 
 /** The emitters' output at the design flow temperature against the need. */
-export function emitterOutputSentence(s: SizedSystem, zoneCount: number): string {
-  return `Radiators give ${fmtKw(s.outputAtDesignKw)} at ${fmtFlow(s.flowTempAtDesignC, s.verdict === 'ok')} flow. ${subject(zoneCount)} needs ${fmtKw(s.designLossKw)}.`;
+export function emitterOutputSentence(s: SizedSystem, zoneCount: number, radiators = 'Radiators'): string {
+  return `${radiators} give ${fmtKw(s.outputAtDesignKw)} at ${fmtFlow(s.flowTempAtDesignC, s.verdict === 'ok')} flow. ${subject(zoneCount)} needs ${fmtKw(s.designLossKw)}.`;
 }
 
 // ---- Heat source ----
@@ -234,7 +258,8 @@ export interface HeatSourceBar {
   segStartPct: number;
   segEndPct: number;
   markerPct: number;
-  tone: PillTone;
+  /** 'info': the cylinder's blue, which is not a verdict. */
+  tone: PillTone | 'info';
   markerLabel: string;
   segLabel: string;
   /** translateX of each label, in percent of its own width: keeps it inside the track (0 at the left end, -100 at the right). */
@@ -261,7 +286,7 @@ export function heatSourceView(
   if (designLossKw === null || maxKw === null || verdict === null) return note('The result is incomplete');
 
   const tone: PillTone = verdict === 'ok' ? 'success' : verdict === 'too-small' ? 'error' : 'warning';
-  const label = verdict === 'ok' ? 'Big enough' : verdict === 'too-small' ? 'Too small' : 'Too big';
+  const label = { ok: 'Big enough', 'too-small': 'Too small', 'uses-backup': 'Uses backup', 'too-big': 'Too big' }[verdict];
 
   const trackMax = Math.max(designLossKw, maxKw) * 1.08;
   const pct = (kw: number) => (kw / trackMax) * 100;
@@ -273,7 +298,7 @@ export function heatSourceView(
   return {
     kind: 'heatSource',
     pill: { label, tone },
-    sentence: heatSourceSentence(entry),
+    sentence: heatSourceSentence(entry, sizing.coldestHourC, sizing.zoneCount),
     basis: [designConditions(sizing), ...heatSourceExtras(entry)].join(' '),
     bar: {
       segStartPct,
@@ -284,6 +309,45 @@ export function heatSourceView(
       segLabel: `${fmtKw(maxKw)} on the design day${entry.minKw === null ? '' : ` · min ${fmtKw(entry.minKw)}`}`,
       markerLabelShiftPct: -markerPct,
       segLabelShiftPct: -segCentrePct,
+    },
+  };
+}
+
+// ---- Cylinder ----
+
+const fmtL = (v: number): string => `${Math.round(v)}${NBSP}L`;
+
+export interface CylinderView {
+  kind: 'cylinder';
+  pill: SizingPill;
+  sentence: string | null;
+  bar: HeatSourceBar;
+  basis: string;
+}
+
+/** The cylinder against the standard size for the dwelling's hot water demand: a neutral pill (no verdict), a blue bar. */
+export function cylinderView(entry: CylinderSizing): CylinderView | SizingNote {
+  if (entry.status !== 'ok') return note(entry.reason);
+  const { volumeL, standardVolumeL, dailyHotWaterP75Kwh } = entry;
+  if (volumeL === null || standardVolumeL === null || dailyHotWaterP75Kwh === null) return note('The result is incomplete');
+  const diff = Math.round(volumeL) - Math.round(standardVolumeL);
+  const trackMax = Math.max(volumeL, standardVolumeL) * 1.08;
+  const pct = (l: number) => (l / trackMax) * 100;
+  const [segEndPct, markerPct] = [Math.max(pct(volumeL), MIN_SEGMENT_PCT), pct(standardVolumeL)];
+  return {
+    kind: 'cylinder',
+    pill: { label: diff === 0 ? 'Standard size' : diff < 0 ? 'Smaller than standard' : 'Larger than standard', tone: 'neutral' },
+    sentence: diff === 0 ? null : `The cylinder is ${fmtL(Math.abs(diff))} ${diff < 0 ? 'smaller' : 'larger'} than the standard size for this home's hot water use.`,
+    basis: `The standard size comes from the hot water use on a busy day: ${dailyHotWaterP75Kwh.toFixed(1)}${NBSP}kWh (75th percentile).`,
+    bar: {
+      segStartPct: 0,
+      segEndPct,
+      markerPct,
+      tone: 'info',
+      markerLabel: `Standard ${fmtL(standardVolumeL)}`,
+      segLabel: `This cylinder ${fmtL(volumeL)}`,
+      markerLabelShiftPct: -markerPct,
+      segLabelShiftPct: -segEndPct / 2,
     },
   };
 }
@@ -469,8 +533,17 @@ function weatherCompensatedFlow(s: SizedSystem): string | null {
   return `In the coldest hour, weather compensation runs ${flow} flow, not the ${fmtFlow(s.designFlowTempC)} design flow temperature.`;
 }
 
-export function systemView(entry: SystemSizing, sizing: Pick<HeatingSizing, 'zoneCount'>): SystemView | SizingNote {
-  if (!isSized(entry)) return note(entry.status === 'ok' ? 'The result is incomplete' : entry.reason);
+export function systemView(
+  entry: SystemSizing,
+  sizing: Pick<HeatingSizing, 'zoneCount' | 'coldestHourC' | 'setpointC' | 'weatherName'>,
+): SystemView | SizingNote {
+  if (!isSized(entry)) {
+    const unsized = note(entry.status === 'ok' ? 'The result is incomplete' : entry.reason);
+    // A system type that is not sized yet (direct electric heaters, a heat battery) still shows what its zone needs.
+    return entry.status === 'unsupported' && entry.designLossKw !== null && entry.designLossKw > 0
+      ? { kind: 'note', text: `${subject(sizing.zoneCount)} needs ${fmtKw(entry.designLossKw)}. ${designConditions(sizing)} ${unsized.text}` }
+      : unsized;
+  }
   return {
     kind: 'system',
     pill: systemPill(entry),
@@ -480,10 +553,23 @@ export function systemView(entry: SystemSizing, sizing: Pick<HeatingSizing, 'zon
   };
 }
 
-const lowerFirst = (text: string): string => text[0].toLowerCase() + text.slice(1);
-
-/** The WetEmitter panel: its system's verdict in one line; nothing unless the system was sized. */
-export function emitterLineView(entry: SystemSizing, sizing: Pick<HeatingSizing, 'zoneCount'>): EmitterLineView | null {
+/**
+ * The WetEmitter panel: its system's verdict in one line; nothing unless the system was sized.
+ * `radiator`: this radiator's output per metre (kW/K^n) and exponent. When the radiators fall short,
+ * one more sentence says about how much more of this radiator gives the shortfall, at the design
+ * mean water temperature.
+ */
+export function emitterLineView(
+  entry: SystemSizing,
+  sizing: Pick<HeatingSizing, 'zoneCount' | 'setpointC'>,
+  radiator?: { cPerM: number; n: number },
+): EmitterLineView | null {
   if (!isSized(entry)) return null;
-  return { kind: 'emitterLine', pill: systemPill(entry), sentence: `Its system: ${lowerFirst(emitterOutputSentence(entry, sizing.zoneCount))}` };
+  const line = emitterOutputSentence(entry, sizing.zoneCount, 'The radiators on this circuit');
+  const shortKw = entry.designLossKw - entry.outputAtDesignKw;
+  const perMetreKw = radiator && entry.meanWaterAtDesignC !== undefined
+    ? radiator.cPerM * Math.max(0, entry.meanWaterAtDesignC - sizing.setpointC) ** radiator.n : 0;
+  const more = entry.verdict === 'too-small' && shortKw > 0 && perMetreKw > 0
+    ? ` About ${(Math.ceil((shortKw / perMetreKw) * 10) / 10).toFixed(1)}${NBSP}m more of this radiator gives the ${fmtKw(shortKw)} it is short.` : '';
+  return { kind: 'emitterLine', pill: systemPill(entry), sentence: line + more };
 }

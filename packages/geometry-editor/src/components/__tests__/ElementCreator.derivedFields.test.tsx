@@ -51,7 +51,9 @@ it('names the only zone as a source note, not a choice', () => {
   renderSelected(heating('z1'), [zone('z1', 'Zone 1')]);
   expect(screen.getByText('Zone 1')).toBeInTheDocument();
   expect(screen.getByText('the only zone')).toBeInTheDocument();
-  expect(screen.queryByText('Select a zone')).not.toBeInTheDocument();
+  // No zone picker: the only zone is a source, not a choice.
+  expect(screen.queryByText('Choose')).not.toBeInTheDocument();
+  expect(screen.queryByRole('combobox', { name: /zone/i })).not.toBeInTheDocument();
 });
 
 it('offers the zones as a choice when there are several', () => {
@@ -67,7 +69,7 @@ it('says a sizing verdict once, in the Sizing block', () => {
   act(() => store.setState({ heatingSizing: { status: 'ready', result: {
     coldestHourC: -6.5, setpointC: 21, weatherName: 'Bedford', zoneCount: 1, systems: [], notes: [],
     heatSources: [{ name: 'hp', kind: 'HeatPump', systems: [], status: 'ok', reason: null, designLossKw: 2, flowTempC: 45, minKw: 3.5, maxKw: 6.5,
-      verdict: 'too-big', shortfallKw: null, balancePointC: null, hasBackupHeater: null, otherSystemsInZone: false, testPointC: -7, designBelowTestPointK: null, notes: [] }],
+      verdict: 'too-big', shortfallKw: null, backupNeedKw: null, balancePointC: null, backup: null, otherSystemsInZone: false, stopsAtC: null, notes: [] }],
   } } } as never));
   expect(store.getState().validateElement(hp, store.getState().elementsById).warnings.map((warning) => warning.message))
     .toContain('hp (System): The heat pump is too big for the house. It switches on and off all year.');

@@ -83,6 +83,7 @@ describe('normalizeFieldUnit', () => {
     ['kWh/m^2/yr', 'kWh/m²/yr'],
     ['kgCO2/m2/yr', 'kgCO₂/m²/yr'],
     ['kWh/yr', 'kWh/yr'],
+    ['kgCO2/yr', 'kgCO₂/yr'],
     ['W/m2.K', 'W/m²·K'],
     ['W/m²K', 'W/m²·K'],
     ['W/m².K', 'W/m²·K'],
@@ -338,7 +339,7 @@ describe('resolveFieldLabelContent (R4.6b-3 label content rule)', () => {
     // Same letters, same word boundaries — KEPT, and then spelled (amendment (a)).
     ['SFP_in_use_factor', 'Sfp In Use Factor', 'SFP In-Use Factor'],
     // Same letters, and casing the key cannot express: kept, not degraded to "Hlc".
-    ['first_order_hlc', 'First Order HLC', 'First Order HLC'],
+    ['first_order_hlc', 'First Order HLC', 'First-order heat loss coefficient'],
     // One title word covering two key words, but "kJ" earns it.
     [
       'heat_storage_kJ_per_K_above_Phase_transition',
@@ -350,13 +351,13 @@ describe('resolveFieldLabelContent (R4.6b-3 label content rule)', () => {
     // Step 1: stripped where the row demonstrably still shows `mm`...
     ['external_diameter_mm', undefined, 'External Diameter'],
     // ...and NOT stripped where nothing else would show it.
-    ['inlet_diameter_mm', undefined, 'Inlet Diameter Mm'],
+    ['inlet_diameter_mm', undefined, 'Inlet diameter'],
     // Step 0: an override beats a title the rule would otherwise have to derive around.
     ['sup_air_flw_ctrl', 'SupplyAirFlowRateControlType', 'Supply Air Flow Rate Control'],
     ['test_data_EN14825', 'Test Data En14825', 'Test Data EN14825'],
     // Step 3 on a key-derived label, both spellings and both profiles' `u_value`.
     ['time_constant_onoff_operation', undefined, 'Time Constant On/Off Operation'],
-    ['min_temp_diff_flow_return_for_hp_to_operate', undefined, 'Min Temp Diff Flow Return For HP To Operate'],
+    ['min_temp_diff_flow_return_for_hp_to_operate', undefined, 'Minimum flow-return temperature difference'],
     ['u_value', undefined, 'U-Value'],
     ['u_value', 'U-Value', 'U-Value'],
   ] as const)('labels %s (title %s) as %s', (propertyKey, title, expected) => {
@@ -371,5 +372,21 @@ describe('sentenceCaseLabel', () => {
     expect(sentenceCaseLabel('MVHR unit:')).toBe('MVHR unit');
     expect(sentenceCaseLabel('Efficiency (Round Trip):')).toBe('Efficiency (Round Trip)');
     expect(sentenceCaseLabel('Heat Pump · Energy Supply')).toBe('Heat Pump · Energy supply');
+  });
+});
+
+describe('window opening tooltips', () => {
+  // HEM: free_area_height is "corrected for obstruction due to the window frame of the openable
+  // section"; max_window_open_area "ignor[es] the obstructing affect of the frame of the openable
+  // part" (hem_engine_upstream/src/input.rs). The area is geometric: HEM applies its own Cd.
+  it('asks for the geometric area of the part that opens, not an airflow area', async () => {
+    const { TOOLTIP_OVERRIDES } = await import('../schemaDescriptionOverrides');
+    const area = TOOLTIP_OVERRIDES.max_window_open_area.description;
+    expect(area).not.toMatch(/airflow|free area/i);
+    expect(area).toMatch(/height × width of the part that opens/);
+    expect(area).toMatch(/Do not take off its frame/);
+    const height = TOOLTIP_OVERRIDES.free_area_height.description;
+    expect(height).not.toMatch(/free/i);
+    expect(height).toMatch(/part that opens/);
   });
 });

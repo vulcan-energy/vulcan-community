@@ -3,7 +3,7 @@
 
 import type { Element, ThermalBridgeLinear } from '../types';
 import { createElementNameLookup } from '../../lib/elementNameRemap';
-import type { FacadeOpeningTbProposal } from './proposeFacadeOpenings';
+import { proposalMatchesOnPlanOnly, type FacadeOpeningTbProposal } from './proposeFacadeOpenings';
 import { proposeAutoThermalBridges } from './autoThermalBridgePipeline';
 import { tbPlanAnchorXY } from './linearTbCornerValidation';
 import { VULCAN_UI_TB_ADJACENT_ELEMENT_ID_KEY } from './linearTbPsi';
@@ -177,8 +177,11 @@ function segmentsSubstantiallyMatch(
     coordinates: proposal.coordinates,
   });
   if (!proposalAnchor) return false;
+  // The plan anchor alone would tie a row to the same line on another storey: the heights must meet
+  // too, except on a flat-roof edge, whose saved rows may carry an old height.
   return Math.hypot(tbAnchor.x - proposalAnchor.x, tbAnchor.y - proposalAnchor.y) <= DEFAULT_TB_DEDUPE_TOLERANCE_M &&
-    Math.abs(segmentLength(tb.coordinates) - proposal.suggestedLengthM) <= 0.02;
+    Math.abs(segmentLength(tb.coordinates) - proposal.suggestedLengthM) <= 0.02 &&
+    (proposalMatchesOnPlanOnly(proposal) || spansOverlap(zSpan(tb.coordinates), zSpan(proposal.coordinates)));
 }
 
 type NameLookup = ReturnType<typeof createElementNameLookup>;

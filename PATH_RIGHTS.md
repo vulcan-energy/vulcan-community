@@ -3,10 +3,9 @@
 Status: approved for public source release. First-party rights, outbound licence
 choices and the Table 3.7 and fetch-only IFC decisions are final.
 
-This document is the human-readable policy summary. `licence-manifest.json` is
-the machine-readable allowlist and defaults every unknown path to exclusion.
-The repository's licence validator enumerates the current Community sources;
-all classified first-party `rights_status` values must remain `approved`.
+This document is the path policy. Every first-party source file also carries an
+SPDX header, and `scripts/validate-licensing.mjs` checks each header against
+this policy.
 
 ## Selected split
 
@@ -17,9 +16,10 @@ all classified first-party `rights_status` values must remain `approved`.
 | `README.md`, cleared prose/diagrams and HEF starter catalogue data | `CC-BY-4.0` | Include with attribution |
 | `data/junction_psi_defaults/table_3_7_default_psi.csv` | `OGL-UK-3.0` | Include with HEM guidance Building Fabric Table 3.7/Crown attribution |
 | Exact HEM/FHS upstream material and schemas | Upstream `MIT` | Include at pinned revisions with upstream notices |
+| `crates/vulcan-model-transform/tests/fixtures/desnz_demo_inputs/**` (DESNZ HEM:EPC demo inputs, Crown Copyright) | Upstream `MIT`; `PROVENANCE.md` is first-party `AGPL-3.0-only` | Include unchanged with each folder's `LICENCE.txt` and `PROVENANCE.md` |
 | `apps/geometry-editor/src/assets/ifc/ifc_parser.py` | `AGPL-3.0-only` plus Vulcan Origin Terms | First-party HEF parser; include in the public source release |
 | Fetched `ifcopenshell-0.8.3+34a1bc6-cp313-cp313-emscripten_4_0_9_wasm32.whl` | Effective `GPL-3.0-or-later` binary | Excluded from Git and source releases; users or deployers may fetch the pinned artifact with `scripts/fetch-ifc-wheel.sh`, which verifies its SHA-256 |
-| Unlisted material | Excluded | Never export by default |
+| Material with no SPDX header and no named exception | Excluded | Licence validation fails, so it is never published |
 
 The owner confirms all included first-party work is Home Energy Foundry
 Limited/Vulcan work with no further contributor-rights clearance required.
@@ -68,7 +68,7 @@ mechanically. This decision is complete and is not a remaining release gate.
 - Table 3.7 source evidence copy (HEM guidance Building Fabric, draft) SHA-256:
   `6bfeeb31bf1bf3296722f393745ccda895f4bfed9f39b70e8e3abecd12d1f7c9`.
 - IFC parser SHA-256:
-  `e4c66dbfe61db5a8c4e385253fa96aac3d601b313b369f61f8419ede6ed4a176`.
+  `94c3629322f1eecda08abe60c0b584478458a4393de6f0cebd2882398dc2eb36`.
 - Fetched wheel SHA-256:
   `0092a71cfd56753b16f78541e1b9ea74446c2f51f9cbf0897aeaef615a5c89ab`.
 - Exact IFC/Pyodide dependency inventory: `third_party/ifc/dependencies.json`.
@@ -76,7 +76,7 @@ mechanically. This decision is complete and is not a remaining release gate.
 ## Release controls
 
 No rights or provenance decision remains open. Public source releases must pass
-the allowlist/licence validator, deterministic SBOM check, clean build and test
+the licence validator, deterministic SBOM check, clean build and test
 suites, and secret/identity scans. The IFC wheel remains outside Git and source
 archives; a deployment that fetches and serves it must preserve its notices and
 offer the Corresponding Source recorded in `third_party/ifc/dependencies.json`.

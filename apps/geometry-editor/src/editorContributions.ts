@@ -8,7 +8,7 @@ import {
   type FilenameBarActionContext,
 } from '../../../packages/geometry-editor/src';
 
-export type CommunityGeometryEditorContributionRenderers = Readonly<{
+type CommunityGeometryEditorContributionRenderers = Readonly<{
   renderFilesAction: () => ReactNode;
 }>;
 

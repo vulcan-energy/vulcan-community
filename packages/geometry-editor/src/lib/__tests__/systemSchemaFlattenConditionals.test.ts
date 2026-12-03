@@ -53,7 +53,8 @@ describe('flattenIfThenAllOfProperties', () => {
   });
 
   // A target whose heaters' thermostats sit in tank controls (HEM:EPC): each heater but a solar
-  // one shows a thermostat position, which the converter moves into its tank control.
+  // one shows a thermostat position, which the converter moves into its tank control, and the
+  // cylinder shows no tank controls list.
   it('gives each heater of a cylinder with tank controls a thermostat position', () => {
     const root = { $defs: {
       TankControl: { properties: { heat_source: { type: 'string' }, thermostat_position: { type: 'number', minimum: 0, exclusiveMaximum: 1, title: 'Thermostat Position' } } },
@@ -67,8 +68,10 @@ describe('flattenIfThenAllOfProperties', () => {
       },
     };
     const flat = flattenIfThenAllOfProperties(tank, { HeatSource: { linked_heat_source: { type: 'HeatSourceWet' }, solar: { type: 'SolarThermalSystem' } } }, root) as {
-      properties: { HeatSource: { properties: Record<string, { properties: Record<string, unknown> }> } };
+      properties: { HeatSource: { properties: Record<string, { properties: Record<string, unknown> }> }; tank_controls?: unknown };
     };
+    // The thermostats are typed on the heaters, so the tank controls list is not a field.
+    expect(flat.properties.tank_controls).toBeUndefined();
     const heaters = flat.properties.HeatSource.properties;
     expect(heaters.linked_heat_source!.properties.thermostat_position).toEqual({ type: 'number', minimum: 0, exclusiveMaximum: 1, title: 'Thermostat Position' });
     expect(heaters.solar!.properties.thermostat_position).toBeUndefined();
@@ -121,5 +124,30 @@ describe('forbidden values', () => {
     const duct = { properties: { shape: {}, d: { type: 'number' } }, allOf: [{ if: { properties: { shape: { const: 'r' } } }, then: { properties: { d: false } } }] };
     expect(newlyForbiddenFieldKeys(duct, { shape: 'c', d: 1 }, { shape: 'r', d: 1 })).toEqual(['d']);
     expect(newlyForbiddenFieldKeys(duct, { shape: 'r', d: 1 }, { shape: 'r', d: 2 })).toEqual([]);
+  });
+});
+
+describe('a branch that allows only null', () => {
+  // HEMIE's heating circuit: with fixed flow the minimum and maximum flow rates must be null, and with
+  // variable flow the design flow rate.
+  const circuit = {
+    properties: { variable_flow: { type: 'boolean' }, min_flow_rate: { type: 'number' }, max_flow_rate: { type: 'number' }, design_flow_rate: { type: 'number' } },
+    allOf: [{
+      if: { properties: { variable_flow: { const: true } }, required: ['variable_flow'] },
+      then: { properties: { design_flow_rate: { type: 'null' }, max_flow_rate: { not: { type: 'null' } }, min_flow_rate: { not: { type: 'null' } } }, required: ['min_flow_rate', 'max_flow_rate'] },
+      else: { properties: { max_flow_rate: { type: 'null' }, min_flow_rate: { type: 'null' } } },
+    }],
+  };
+  const fields = (data: unknown) => Object.keys(readFields(flattenIfThenAllOfProperties(circuit, data)));
+  const readFields = (node: unknown) => (node as { properties: Record<string, unknown> }).properties;
+
+  it('forbids the field: the form leaves it out', () => {
+    expect(fields({ variable_flow: false })).toEqual(['variable_flow', 'design_flow_rate']);
+    expect(fields({ variable_flow: true })).toEqual(['variable_flow', 'min_flow_rate', 'max_flow_rate']);
+  });
+
+  it('clears its value when a switch forbids it', () => {
+    expect(newlyForbiddenFieldKeys(circuit, { variable_flow: true, max_flow_rate: 21 }, { variable_flow: false, max_flow_rate: 21 }).sort())
+      .toEqual(['max_flow_rate', 'min_flow_rate']);
   });
 });

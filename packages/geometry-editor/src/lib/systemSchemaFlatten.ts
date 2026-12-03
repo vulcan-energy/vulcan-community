@@ -9,7 +9,7 @@
 
 import { dereferenceSchemaNodeInRoot } from './subschemaCache';
 import { isRecord, readRecord } from './jsonTypes';
-import { isForbiddenSchemaNode, unwrapNullableSchema } from './schemaShape';
+import { isBareNullSchema, isForbiddenSchemaNode, unwrapNullableSchema } from './schemaShape';
 import type { TargetSystemDefaults } from '../types/buildErrors';
 
 /** Marks the keys a flatten removed as forbidden, so edits can tell forbidden from not applicable. */
@@ -73,9 +73,9 @@ export function newlyForbiddenFieldKeys(subschema: unknown, before: unknown, aft
 }
 
 /** {@link forbiddenFieldKeys} for one plant of an expanded System subtype map. */
-export function forbiddenPlantKeys(subschema: unknown, subtype: string, plantName: string, plant: unknown, root?: unknown, existingBuilding = false): string[] {
+export function forbiddenPlantKeys(subschema: unknown, subtype: string, plantName: string, plant: unknown, root?: unknown, existingBuilding = false, hiuIsHeatNetwork = false): string[] {
   const node = readRecord(readRecord(readRecord(readRecord(subschema).properties)[subtype]).properties)[plantName];
-  const instance = plantInstanceForFlatten(subtype, plant);
+  const instance = plantInstanceForFlatten(subtype, plant, hiuIsHeatNetwork);
   return forbiddenFieldKeys(plantVariantForFlatten(node, plant, instance, root, existingBuilding), instance, root);
 }
 
@@ -270,9 +270,10 @@ export function flattenIfThenAllOfProperties(
     const base = baseProps[key];
     (out.properties as Record<string, unknown>)[key] = isNotNullOnly(branchSchema) && isRecord(base) ? unwrapNullableSchema(base) : branchSchema;
   }
-  // A branch forbids a key with `false` or `{not: {}}`: it is absent for this instance, not a control.
+  // A branch forbids a key with `false` or `{not: {}}`, or allows it only null (HEMIE's flow rates):
+  // it is absent for this instance, not a control. Finalization omits it the same way (finalization.rs).
   const properties = out.properties as Record<string, unknown>;
-  const forbidden = Object.keys(properties).filter((key) => isForbiddenSchemaNode(properties[key]));
+  const forbidden = Object.keys(properties).filter((key) => isForbiddenSchemaNode(properties[key]) || (key in merged && isBareNullSchema(merged[key])));
   for (const key of forbidden) {
     delete properties[key];
     required.delete(key);
@@ -289,6 +290,9 @@ export function flattenIfThenAllOfProperties(
         instanceData && typeof instanceData === 'object' && !Array.isArray(instanceData)
           ? (instanceData as Record<string, unknown>)[k]
           : undefined;
+      // A cylinder's thermostats are typed on its heaters (below), so its tank controls are not a field:
+      // open moves a saved list onto the heaters (tankControlsOnHeaters).
+      if (k === 'tank_controls' && isRecord(pr.HeatSource)) continue;
       if (k === 'test_data' && isRecord(v)) {
         const profile = readRecord(v.patternProperties)['M|L'];
         const profiles = isRecord(profile) ? { M: profile, L: profile } : readRecord(v.properties);
@@ -330,16 +334,29 @@ export function flattenIfThenAllOfProperties(
   return out;
 }
 
-/** FHS `HeatSourceWet` top-level `if` keys off `is_heat_network`; presets often omit it (non-network). */
-function normalizeHeatSourceWetPlantInstanceForFlatten(plant: unknown): unknown {
-  if (!plant || typeof plant !== 'object' || Array.isArray(plant)) return plant;
-  const p = plant as Record<string, unknown>;
-  if (p.is_heat_network !== undefined) return plant;
-  return { ...p, is_heat_network: false };
+/**
+ * Whether a plant is a heat interface unit, which on HEM:FHS takes its heat from the network whatever a
+ * preset it started from stored, so the form offers no choice on it. The one editor owner of the
+ * converter's rule (`ensure_fhs_heat_source_wet_defaults`, builder.rs). It does not check the target:
+ * each caller applies it only on HEM:FHS (`withStatedIsHeatNetwork`'s `fhs`; the System form and
+ * `withHeatNetworkFactorFields` behind `fhsHeatNetworks` in AdvancedFieldsEditor.tsx).
+ */
+export const hiuTakesHeatNetwork = (plant: unknown): boolean => isRecord(plant) && plant.type === 'HIU';
+
+/**
+ * A `HeatSourceWet` plant with `is_heat_network` stated as the converter states it: false unless
+ * stated, and always true for a heat interface unit on HEM:FHS (`fhs`). The FHS `HeatSourceWet`
+ * top-level `if` keys off it, and presets often omit it.
+ */
+export function withStatedIsHeatNetwork(plant: unknown, fhs: boolean): unknown {
+  if (!isRecord(plant)) return plant;
+  if (fhs && hiuTakesHeatNetwork(plant)) return plant.is_heat_network === true ? plant : { ...plant, is_heat_network: true };
+  if (plant.is_heat_network !== undefined) return plant;
+  return { ...plant, is_heat_network: false };
 }
 
-function plantInstanceForFlatten(subtype: string, plant: unknown): unknown {
-  return subtype === 'HeatSourceWet' ? normalizeHeatSourceWetPlantInstanceForFlatten(plant) : plant;
+function plantInstanceForFlatten(subtype: string, plant: unknown, hiuIsHeatNetwork: boolean): unknown {
+  return subtype === 'HeatSourceWet' ? withStatedIsHeatNetwork(plant, hiuIsHeatNetwork) : plant;
 }
 
 function plantVariantForFlatten(node: unknown, plant: unknown, instance: unknown, root?: unknown, existingBuilding = false): unknown {
@@ -431,6 +448,7 @@ export function listAbsentOptionalPlantParts(
   plantDataMap?: Record<string, unknown> | null,
   fullRoot?: unknown,
   existingBuilding = false,
+  hiuIsHeatNetwork = false,
 ): { plant: string; part: string; title: string }[] {
   const inner = (subschema.properties as Record<string, unknown> | undefined)?.[subtype] as Record<string, unknown> | undefined;
   const plantProps = inner?.properties as Record<string, unknown> | undefined;
@@ -438,7 +456,7 @@ export function listAbsentOptionalPlantParts(
   const out: { plant: string; part: string; title: string }[] = [];
   for (const [plant, v] of Object.entries(plantProps)) {
     const raw = plantDataMap[plant];
-    const plantInstance = plantInstanceForFlatten(subtype, raw);
+    const plantInstance = plantInstanceForFlatten(subtype, raw, hiuIsHeatNetwork);
     if (!isRecord(plantInstance)) continue;
     const selected = plantVariantForFlatten(v, raw, plantInstance, fullRoot, existingBuilding);
     const flat = flattenIfThenAllOfProperties(cloneForFlatten(selected), plantInstance, fullRoot) as Record<string, unknown>;
@@ -459,6 +477,7 @@ export function flattenSystemSubtypePlantSchemas(
   plantDataMap?: Record<string, unknown> | null,
   fullRoot?: unknown,
   existingBuilding = false,
+  hiuIsHeatNetwork = false,
 ): Record<string, unknown> {
   const rootProps = subschema.properties as Record<string, unknown> | undefined;
   const inner = rootProps?.[subtype] as Record<string, unknown> | undefined;
@@ -471,7 +490,7 @@ export function flattenSystemSubtypePlantSchemas(
       plantDataMap && typeof plantDataMap === 'object' && !Array.isArray(plantDataMap)
         ? plantDataMap[k]
         : undefined;
-    const plantInstance = plantInstanceForFlatten(subtype, raw);
+    const plantInstance = plantInstanceForFlatten(subtype, raw, hiuIsHeatNetwork);
     const selected = plantVariantForFlatten(v, raw, plantInstance, fullRoot, existingBuilding);
     let flat = flattenIfThenAllOfProperties(cloneForFlatten(selected), plantInstance, fullRoot) as Record<string, unknown>;
     if (plantInstance && typeof plantInstance === 'object' && !Array.isArray(plantInstance)) {
@@ -493,6 +512,12 @@ export function flattenSystemSubtypePlantSchemas(
       },
     },
   };
+}
+
+/** The target's derived values for one row's own fields (`/Wet Emitters/Radiator`, `/OnSiteGeneration/South`), by field; undefined when none. */
+export function rowDerivedDefaults(derived: TargetSystemDefaults['derived'] | undefined, rowPath: string): Record<string, unknown> | undefined {
+  const applied = (derived ?? []).filter((item) => item.path === rowPath);
+  return applied.length ? Object.fromEntries(applied.map((item) => [item.field, item.value])) : undefined;
 }
 
 /**

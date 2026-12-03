@@ -14,8 +14,8 @@ import {
   type WindowOpeningSource,
 } from '../../lib/windowOpenings';
 import { WINDOW_SECURITY_RISK_HELPER } from '../../lib/schemaDescriptionOverrides';
-import { StandardDropdown } from '../StandardDropdown';
 import { StandardInput } from '../StandardInput';
+import { CompactSegmentedControl } from '../WindowDetailControls';
 import { Tooltip } from '../Tooltip';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { readExtraJsonRecord } from './formPrimitives';
@@ -120,12 +120,12 @@ export function SecurityRiskField({ element, fieldRef, commit }: Readonly<{
   const stored = typeof extra.security_risk === 'boolean' ? String(extra.security_risk) : '';
   return <>
     <Tooltip content={WINDOW_SECURITY_RISK_HELPER} position="right" maxWidth={350}>
-      <label className="element-label" htmlFor="window-security-risk" style={{ fontWeight: 500 }}>Security risk</label>
+      <div className="element-label" style={{ fontWeight: 500 }}>Security risk</div>
     </Tooltip>
     <div className="element-input" ref={fieldRef}>
-      <StandardDropdown id="window-security-risk" value={stored} options={SECURITY_RISK_OPTIONS} placeholder="Choose"
-        variant="ghost" size="md"
-        onChange={(value) => { if (value) commit(value === 'true'); }} />
+      <CompactSegmentedControl ariaLabel="Security risk" value={stored} options={SECURITY_RISK_OPTIONS}
+        onChange={(value) => { if (value !== stored) commit(value === 'true'); }} />
     </div>
+    {stored ? <div className="field-source-note">{SECURITY_RISK_OPTIONS.find((option) => option.value === stored)!.title}.</div> : null}
   </>;
 }

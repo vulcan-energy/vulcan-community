@@ -15,14 +15,14 @@ const slot = (row: string, slot: Partial<GeometryProductSlot>): GeometryProductS
   technology_types: ['Air Source Heat Pump'], candidates: [], row, ...slot,
 });
 
-function renderChips(name: string, slots: GeometryProductSlot[] | undefined, withPicker = true) {
+function renderChips(name: string, slots: GeometryProductSlot[] | undefined, withPicker = true, pickerShows = false) {
   const store = createGeometryStore();
   store.getState().setTargetValidation({ hemVersion: '0.13.2', items: [], productSlots: slots });
   const productCatalogue = {
     hasAppliedSystemData: () => false,
     renderSystemSource: () => null,
     renderAdvancedHotWaterAction: () => null,
-    ...(withPicker && { renderProductSlot: ({ slot }: { slot: GeometryProductSlot }) => <div>picker for {slot.path}</div> }),
+    ...(withPicker && { pickerShowsProduct: () => pickerShows, renderProductSlot: ({ slot }: { slot: GeometryProductSlot }) => <div>picker for {slot.path}</div> }),
   };
   return render(
     <GeometryStoreProvider store={store}>
@@ -36,11 +36,11 @@ it('renders nothing when the conversion reports no slot for the element', () => 
   expect(renderChips('Heat pump', [slot('Other', { product_id: 1 })]).container.innerHTML).toBe('');
 });
 
-it('names the source, gives the product and rule on hover, and opens the picker', () => {
+it('names the source, gives the product and rule on hover, and shows the picker with no click', () => {
   renderChips('Heat pump', [slot('Heat pump', { product_id: 600001, source: 'default', label: 'HEM Default MEV', rule: 'the only CentralisedMev product' })]);
-  const chip = screen.getByRole('button', { name: 'Default: HEM Default MEV' });
+  const chip = screen.getByRole('button', { name: 'HEM Default MEV · default' });
   expect(chip.title).toBe('HEM Default MEV. The only CentralisedMev product.');
-  expect(screen.queryByText(/picker for/)).toBeNull();
+  expect(screen.getByText('picker for /HeatSourceWet/Heat pump')).toBeTruthy();
   fireEvent.click(chip);
   expect(screen.getByText('picker for /HeatSourceWet/Heat pump')).toBeTruthy();
 });
@@ -50,10 +50,39 @@ it('shows a picked product as Product', () => {
   expect(screen.getByRole('button', { name: 'HEM Default ASHP 6kW' }).title).toBe('HEM Default ASHP 6kW. Picked on the element.');
 });
 
-it('shows a needed pick as an error naming what to pick, and informs only without a picker', () => {
-  renderChips('Heat pump', [slot('Heat pump', { product_id: null, rule: 'pick the heat-pump size' })], false);
-  const chip = screen.getByRole('button', { name: 'Pick a product: Air source heat pump' });
-  expect(chip.title).toBe('Pick the heat-pump size.');
-  fireEvent.click(chip);
-  expect(screen.queryByText(/picker for/)).toBeNull();
+// The conversion's error on the slot's path says what to pick: one message for one fault.
+it('gives a needed pick no chip, only its picker', () => {
+  renderChips('Heat pump', [slot('Heat pump', { product_id: null, rule: 'pick the heat-pump size' })]);
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.getByText('picker for /HeatSourceWet/Heat pump')).toBeTruthy();
+});
+
+it('hides the chip of an element changed since the check, and keeps its picker', () => {
+  const store = createGeometryStore();
+  const pump = { id: 'hp', name: 'Heat pump' };
+  store.setState({ elementsById: { hp: { ...pump, extra_json: { a: 1 } } } } as never);
+  store.getState().setTargetValidation({ hemVersion: '0.13.2', items: [], productSlots: [slot('Heat pump', { product_id: 1 })], elementsById: { hp: {} } });
+  render(
+    <GeometryStoreProvider store={store}>
+      <ProductSlotChips element={pump} onPatchExtraJson={() => {}}
+        productCatalogue={{ hasAppliedSystemData: () => false, renderSystemSource: () => null, renderAdvancedHotWaterAction: () => null, renderProductSlot: () => <div>picker</div> }} />
+    </GeometryStoreProvider>,
+  );
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.getByText('picker')).toBeTruthy();
+});
+
+// The picker shows the element's own pick; the chip would say the same, so only the picker stays.
+it('gives no chip where the picker shows the pick, and keeps the picker', () => {
+  renderChips('Heat pump', [slot('Heat pump', { product_id: 693003, label: 'HEM Default ASHP 6kW' })], true, true);
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.getByText('picker for /HeatSourceWet/Heat pump')).toBeTruthy();
+});
+
+// The converter names a Wet Emitter's missing type on its product_id (E_RADIATOR_TYPE): the message sits under Type.
+it('marks a slot on the row itself as the row\'s product_id field', () => {
+  const { container } = renderChips('Radiator', [slot('Radiator', { path: '/Wet Emitters/Radiator', row_path: '/Wet Emitters/Radiator', product_id: null })]);
+  expect(container.querySelector('[data-field-key="product_id"]')?.textContent).toBe('picker for /Wet Emitters/Radiator');
+  cleanup();
+  expect(renderChips('Heat pump', [slot('Heat pump', { row_path: '/HeatSourceWet', product_id: null })]).container.querySelector('[data-field-key]')).toBeNull();
 });

@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ReactDOM from 'react-dom';
 import './HideElementsDropdown.css';
 import type { Element } from '../../geometry/types';
+import { placeBelowAnchor, type PopoverPlacement } from '../../lib/anchoredPopover';
 import {
   ELEMENT_CATEGORY_GHOST_OPTIONS,
   type ElementCategoryGhostKey,
@@ -29,7 +30,7 @@ export const HideElementsDropdown: React.FC<HideElementsDropdownProps> = ({
   buttonText = 'Hide Elements',
 }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [dropdownPosition, setDropdownPosition] = useState({ x: 0, y: 0 });
+  const [dropdownPosition, setDropdownPosition] = useState<PopoverPlacement>({ left: 0, top: 0, maxHeight: 0 });
   const [isPositioned, setIsPositioned] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -45,8 +46,7 @@ export const HideElementsDropdown: React.FC<HideElementsDropdownProps> = ({
 
   const updatePosition = useCallback(() => {
     if (!buttonRef.current) return;
-    const r = buttonRef.current.getBoundingClientRect();
-    setDropdownPosition({ x: r.left, y: r.bottom + 8 });
+    setDropdownPosition(placeBelowAnchor(buttonRef.current.getBoundingClientRect(), { width: dropdownRef.current?.offsetWidth ?? 200 }));
     setIsPositioned(true);
   }, []);
 
@@ -89,13 +89,12 @@ export const HideElementsDropdown: React.FC<HideElementsDropdownProps> = ({
       ref={dropdownRef}
       className="files-dropdown hide-elements-dropdown"
       style={{
-        left: isPositioned ? dropdownPosition.x : -9999,
-        top: isPositioned ? dropdownPosition.y : -9999,
+        ...(isPositioned ? dropdownPosition : { left: -9999, top: -9999 }),
         position: 'fixed',
         zIndex: 10000,
         opacity: isPositioned ? 1 : 0,
         pointerEvents: isPositioned ? 'auto' : 'none',
-        maxHeight: 'min(70vh, 420px)',
+        maxHeight: isPositioned ? Math.min(dropdownPosition.maxHeight, 420) : 420,
         display: 'flex',
         flexDirection: 'column',
         boxSizing: 'border-box',

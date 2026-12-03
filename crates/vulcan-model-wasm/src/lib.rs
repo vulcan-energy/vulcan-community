@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Dedicated public browser boundary: model conversion and FHS preflight only.
+//! Dedicated public browser boundary: model conversion, FHS preflight and the fabric preset
+//! rules the editor reads (`vulcan_model_transform` owns them; the hosted app's WASM exports the
+//! same functions).
 
 use hem_fhs_upstream::{run_wrappers, FhsFlags, HemError, SinkOutputWriter};
 use hem_upstream::OutputFormat;
@@ -9,7 +11,9 @@ use serde_json::{json, Value};
 use std::io::Cursor;
 use vulcan_model_transform::{
     clone_for_hem_validation,
-    preflight_diagnostics::{extract_fhs_preflight_errors, generic_fhs_preflight_error},
+    preflight_diagnostics::{
+        extract_fhs_preflight_errors, generic_fhs_preflight_error, internal_preflight_error,
+    },
     transform_geometry_csv, TransformError, TransformRequest,
 };
 use wasm_bindgen::prelude::*;
@@ -130,7 +134,7 @@ fn invalid_preflight_response(technical: &str) -> String {
     json!({
         "ok": false,
         "is_valid": false,
-        "errors": [generic_fhs_preflight_error(technical)],
+        "errors": [internal_preflight_error(technical)],
     })
     .to_string()
 }
@@ -151,6 +155,69 @@ fn format_hem_error_report(error: &HemError) -> String {
         | HemError::GeneralPanic(_)
         | HemError::NotImplemented(_) => error.to_string(),
     }
+}
+
+/// The built-in fabric presets, the values a preset sets per construction type and each value's
+/// name (`vulcan_model_transform::fabric_presets`), for the editor's Fabric tab. JSON.
+#[wasm_bindgen]
+pub fn fabric_presets() -> String {
+    vulcan_model_transform::fabric_presets()
+}
+
+/// What is wrong with a fabric preset's JSON text (`vulcan_model_transform::fabric_preset_check`):
+/// JSON `{"message", "reason"}`, empty for a valid preset.
+#[wasm_bindgen]
+pub fn fabric_preset_check(text: &str) -> String {
+    vulcan_model_transform::fabric_preset_check(text)
+}
+
+/// The family of fabric presets a target takes (`vulcan_model_transform::fabric_preset_family_name`):
+/// `fhs`, `epc`, or empty for none. An error for a profile the converter does not know.
+#[wasm_bindgen]
+pub fn fabric_preset_family(profile: &str, hemie_form: bool) -> Result<String, JsValue> {
+    vulcan_model_transform::fabric_preset_family_name(profile, hemie_form)
+        .map_err(|e| JsValue::from_str(&format!("fabric_preset_family: {e}")))
+}
+
+/// What the converter gives an element under a preset
+/// (`vulcan_model_transform::fabric_preset_element_json`). An error when the arguments are not JSON.
+#[wasm_bindgen]
+pub fn fabric_preset_element(
+    preset_json: Option<String>,
+    element_type: &str,
+    element_json: &str,
+) -> Result<String, JsValue> {
+    vulcan_model_transform::fabric_preset_element_json(
+        preset_json.as_deref(),
+        element_type,
+        element_json,
+    )
+    .map_err(|e| JsValue::from_str(&format!("fabric_preset_element: {e}")))
+}
+
+/// A ground floor's U-value (W/m²K) from its HEM element fields
+/// (`vulcan_model_transform::ground_floor_u_value`, BS EN ISO 13370 as BR 443 directs), for a
+/// host's floor calculation: the command line reads it to correct a saved model as the editor's
+/// open does. `undefined` when an input it needs is missing; an error when `element_json` is not a
+/// JSON object. `whole_basement`: the target takes a heated basement's U-value as the floor and its
+/// walls below ground (HEM:EPC).
+#[wasm_bindgen]
+pub fn ground_floor_u_value(
+    element_json: &str,
+    wind_speed_mps: Option<f64>,
+    whole_basement: bool,
+) -> Result<Option<f64>, JsValue> {
+    let element: serde_json::Map<String, serde_json::Value> = serde_json::from_str(element_json)
+        .map_err(|e| {
+            JsValue::from_str(&format!(
+                "ground_floor_u_value: element is not a JSON object: {e}"
+            ))
+        })?;
+    Ok(vulcan_model_transform::ground_floor_u_value(
+        &element,
+        wind_speed_mps,
+        whole_basement,
+    ))
 }
 
 /// FHS preprocessing uses Rayon in browser builds. Hosts must await this before

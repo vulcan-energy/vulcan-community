@@ -14,7 +14,10 @@ import {
   yTickStep,
   type HeatSourceView,
   type SystemView,
+  type SizingNote,
   heatSourceGivesSentence,
+  cylinderView,
+  type CylinderView,
 } from '../heatingSizingView';
 
 /** Non-breaking spaces read as spaces. */
@@ -22,8 +25,8 @@ const plain = (text: string | null | undefined): string => (text ?? '').replace(
 const conditions = { coldestHourC: -6.5, setpointC: 21, weatherName: 'Bedford', zoneCount: 1 };
 const src = (over: Partial<HeatSourceSizing> = {}): HeatSourceSizing => ({
   name: 'hp', kind: 'HeatPump', systems: ['rads'], status: 'ok', reason: null, designLossKw: 5.6, flowTempC: 45,
-  minKw: 3.5, maxKw: 6.5, verdict: 'ok', shortfallKw: null, balancePointC: null, hasBackupHeater: null, otherSystemsInZone: false,
-  testPointC: -7, designBelowTestPointK: null, notes: [], ...over,
+  minKw: 3.5, maxKw: 6.5, verdict: 'ok', shortfallKw: null, backupNeedKw: null, balancePointC: null, backup: null, otherSystemsInZone: false,
+  stopsAtC: null, notes: [], ...over,
 });
 /** Emitter output rising 0.2 kW per K from 1.6 kW at 30 C, 1 K steps from 30 C to `to` C. */
 const curve = (to = 70, at: (f: number) => number = (f) => 0.2 * (f - 30) + 1.6) =>
@@ -35,7 +38,7 @@ const sys = (over: Partial<SystemSizing> = {}): SystemSizing => ({
 });
 const hsv = (v: unknown) => v as HeatSourceView;
 const chartOf = (v: unknown) => (v as SystemView).chart;
-const sv = (entry: SystemSizing, zoneCount = 1) => systemView(entry, { zoneCount });
+const sv = (entry: SystemSizing, zoneCount = 1) => systemView(entry, { ...conditions, zoneCount });
 
 describe('fmtTemp', () => {
   it('uses the typographic minus, one decimal at most and a degree sign', () => {
@@ -50,6 +53,11 @@ describe('sizingGate', () => {
     expect(sizingGate({ status: 'idle' }).kind).toBe('hidden');
     expect(sizingGate({ status: 'unavailable', reason: `${NO_TARGET_SIZING_REASON_PREFIX} This model uses Python FHS.` }).kind).toBe('hidden');
     expect(sizingGate({ status: 'computing' }).kind).toBe('hidden');
+  });
+  it('names the HEM version that sizes when the pinned one cannot, with a link to change it', () => {
+    expect(sizingGate({ status: 'unavailable', reason: `${NO_TARGET_SIZING_REASON_PREFIX} No export.`, sizingTarget: 'HEM:FHS 1.0.0a9' })).toEqual({
+      kind: 'note', text: 'The heating sizing check needs HEM:FHS 1.0.0a9.', link: { text: 'Change the HEM model version', settingsField: 'TargetBundleId' },
+    });
   });
   it('gives one line for another unavailable reason or an error', () => {
     expect(sizingGate({ status: 'unavailable', reason: 'HEM 1.0.0a9 is not downloaded.' })).toEqual({ kind: 'note', text: 'Not sized: HEM 1.0.0a9 is not downloaded.' });
@@ -69,18 +77,42 @@ describe('heatSourceView', () => {
     expect(plain(v.bar.segLabel)).toBe('6.5 kW on the design day · min 3.5 kW');
     expect(plain(v.basis)).toBe('Coldest hour in the Bedford weather file: \u22126.5 \u00b0C outside, 21 \u00b0C inside.');
   });
-  it('too small: the temperature leads, then the backup heater or the cold rooms', () => {
-    const small = { verdict: 'too-small' as const, designLossKw: 9.1, maxKw: 6.5, balancePointC: -2.1 };
-    expect(plain(hsv(heatSourceView(src({ ...small, hasBackupHeater: true }), conditions)).sentence))
-      .toBe('Below \u22122.1 \u00b0C outside, the backup heater covers the gap.');
-    const none = hsv(heatSourceView(src({ ...small, hasBackupHeater: false }), conditions));
-    expect(plain(none.sentence)).toBe('Below \u22122.1 \u00b0C outside, rooms run below set-point.');
-    expect(plain(hsv(heatSourceView(src({ ...small, hasBackupHeater: false, otherSystemsInZone: true }), conditions)).sentence))
-      .toBe('Below \u22122.1 \u00b0C outside, another heating system in the zone must cover the gap.');
-    expect(plain(hsv(heatSourceView(src({ ...small, hasBackupHeater: true, otherSystemsInZone: true }), conditions)).sentence))
-      .toBe('Below \u22122.1 \u00b0C outside, the backup heater covers the gap.');
-    expect(none.pill.tone).toBe('error');
+  it('too small: the temperature leads, then the cold rooms, another system, or a backup heater that cannot cover the gap', () => {
+    const small = { verdict: 'too-small' as const, designLossKw: 9.1, maxKw: 6.5, shortfallKw: 2.6, balancePointC: -2.1 };
+    const below = 'Below −2.1 °C outside,';
+    const none = hsv(heatSourceView(src({ ...small, backup: null }), conditions));
+    expect(none.pill).toEqual({ label: 'Too small', tone: 'error' });
+    expect(plain(none.sentence)).toBe(`${below} rooms run below set-point.`);
+    expect(plain(hsv(heatSourceView(src({ ...small, backup: null, otherSystemsInZone: true }), conditions)).sentence))
+      .toBe(`${below} another space heating system in the zone must cover the gap.`);
+    const short = hsv(heatSourceView(src({ ...small, backup: { kw: 2, replacesHeatPump: false }, backupNeedKw: 2.6 }), conditions));
+    expect(short.pill.tone).toBe('error');
+    expect(plain(short.sentence)).toBe(`${below} rooms run below set-point. The 2.0 kW backup heater cannot cover the 2.6 kW gap.`);
+    // Substitute: the backup must give the whole need.
+    expect(plain(hsv(heatSourceView(src({ ...small, backup: { kw: 3, replacesHeatPump: true }, backupNeedKw: 9.1 }), conditions)).sentence))
+      .toBe(`${below} rooms run below set-point. The 3.0 kW backup heater cannot cover the 9.1 kW the house needs.`);
     expect(none.bar.markerPct).toBeCloseTo(100 / 1.08, 6);
+  });
+  it('uses backup: amber pill, the backup heater covers the gap or the whole need', () => {
+    const covered = { verdict: 'uses-backup' as const, designLossKw: 9.1, maxKw: 6.5, shortfallKw: 2.6, balancePointC: -2.1 };
+    const v = hsv(heatSourceView(src({ ...covered, backup: { kw: 3, replacesHeatPump: false }, backupNeedKw: 2.6 }), conditions));
+    expect(v.pill).toEqual({ label: 'Uses backup', tone: 'warning' });
+    expect(plain(v.sentence)).toBe('Below −2.1 °C outside, the 3.0 kW backup heater covers the 2.6 kW gap.');
+    expect(plain(hsv(heatSourceView(src({ ...covered, backup: { kw: 10, replacesHeatPump: true }, backupNeedKw: 9.1 }), { ...conditions, zoneCount: 2 })).sentence))
+      .toBe('Below −2.1 °C outside, the 10.0 kW backup heater covers the 9.1 kW the zone needs.');
+  });
+  it('a heat pump that stops on the design day: says so, then what covers the gap, and the fix when nothing does', () => {
+    const stopped = { verdict: 'too-small' as const, designLossKw: 9.1, maxKw: 0, minKw: null, shortfallKw: 9.1, balancePointC: null, stopsAtC: -5 };
+    const stops = 'It stops at −5 °C and below, so it gives no heat on the design day.';
+    expect(plain(hsv(heatSourceView(src({ ...stopped, verdict: 'uses-backup', backup: { kw: 10, replacesHeatPump: false }, backupNeedKw: 9.1 }), conditions)).sentence))
+      .toBe(`${stops} The 10.0 kW backup heater covers the 9.1 kW the house needs.`);
+    expect(plain(hsv(heatSourceView(src({ ...stopped, backup: { kw: 3, replacesHeatPump: false }, backupNeedKw: 9.1 }), conditions)).sentence))
+      .toBe(`${stops} The 3.0 kW backup heater cannot cover the 9.1 kW the house needs. Rooms run below set-point.`);
+    expect(plain(hsv(heatSourceView(src({ ...stopped, backup: null, otherSystemsInZone: true }), conditions)).sentence))
+      .toBe(`${stops} Another space heating system in the zone must cover the gap.`);
+    expect(plain(hsv(heatSourceView(src({ ...stopped, backup: null }), conditions)).sentence))
+      .toBe(`${stops} Use a heat pump that runs at −6.5 °C, or add a backup heater.`);
+    expect(plain(hsv(heatSourceView(src({ ...stopped, backup: null }), conditions)).bar.segLabel)).toBe('0.0 kW on the design day');
   });
   it('too big: amber and one sentence', () => {
     const v = hsv(heatSourceView(src({ verdict: 'too-big', designLossKw: 2, minKw: 3 }), conditions));
@@ -96,9 +128,9 @@ describe('heatSourceView', () => {
     expect(heatSourceGivesSentence({ kind: 'HeatPump', minKw: 3.5 }, 8.8)).toBe('Heat pump gives 8.8\u00a0kW on the design day and turns down to 3.5\u00a0kW.');
     expect(heatSourceGivesSentence({ kind: 'Boiler', minKw: null }, 8.8)).toBe('Boiler gives 8.8\u00a0kW on the design day.');
   });
-  it('basis adds the test point and the system count', () => {
-    const v = hsv(heatSourceView(src({ designBelowTestPointK: 0.5, systems: ['a', 'b'] }), conditions));
-    expect(plain(v.basis)).toBe('Coldest hour in the Bedford weather file: \u22126.5 \u00b0C outside, 21 \u00b0C inside. Output declared at \u22127 \u00b0C. Serves 2 systems.');
+  it('basis adds the system count', () => {
+    const v = hsv(heatSourceView(src({ systems: ['a', 'b'] }), conditions));
+    expect(plain(v.basis)).toBe('Coldest hour in the Bedford weather file: \u22126.5 \u00b0C outside, 21 \u00b0C inside. Serves 2 systems.');
   });
   it('says zone, not house, when the model has several zones', () => {
     const v = hsv(heatSourceView(src(), { ...conditions, zoneCount: 2 }));
@@ -152,6 +184,14 @@ describe('chart height', () => {
 });
 
 describe('systemView', () => {
+  it('says what the house needs for a system type that is not sized yet, such as direct electric heaters', () => {
+    const heaters = sys({ kind: 'InstantElecHeater', status: 'unsupported', reason: 'Direct electric heaters are not sized yet.', designLossKw: 1.87, verdict: null, curve: [], minFlowC: null });
+    expect(plain((sv(heaters) as SizingNote).text)).toBe(
+      'The house needs 1.9 kW. Coldest hour in the Bedford weather file: −6.5 °C outside, 21 °C inside. Not sized: Direct electric heaters are not sized yet.');
+    // A zone of several, and a system with no loss to give, as before.
+    expect(plain((sv(heaters, 2) as SizingNote).text)).toMatch(/^The zone needs 1.9 kW\. /);
+    expect(sv(sys({ status: 'error', reason: 'The system has no Zone.', designLossKw: null }))).toEqual({ kind: 'note', text: 'Not sized: The system has no Zone.' });
+  });
   it('says when weather compensation runs a lower flow than the design flow temperature on the coldest hour', () => {
     const caption = (over: Partial<SystemSizing>) => plain((sv(sys({ verdict: 'ok', minFlowC: 40, ...over })) as SystemView).caption);
     expect(caption({ designFlowTempC: 55, flowTempAtDesignC: 50.2 }))
@@ -272,16 +312,25 @@ describe('the suggested lower flow', () => {
 
 describe('emitterLineView', () => {
   it('states its system in one line', () => {
-    const line = emitterLineView(sys(), { zoneCount: 1 })!;
+    const line = emitterLineView(sys(), { zoneCount: 1, setpointC: 21 })!;
     expect(line.pill.tone).toBe('error');
     expect(plain(line.pill.label)).toBe('Too small at 45 \u00b0C');
-    expect(plain(line.sentence)).toBe('Its system: radiators give 4.6 kW at 45 \u00b0C flow. The house needs 5.6 kW.');
+    expect(plain(line.sentence)).toBe('The radiators on this circuit give 4.6 kW at 45 \u00b0C flow. The house needs 5.6 kW.');
   });
   it('says zone when the model has several', () => {
-    expect(plain(emitterLineView(sys(), { zoneCount: 3 })!.sentence)).toContain('The zone needs 5.6 kW.');
+    expect(plain(emitterLineView(sys(), { zoneCount: 3, setpointC: 21 })!.sentence)).toContain('The zone needs 5.6 kW.');
   });
   it('says nothing unless the system was sized', () => {
-    expect(emitterLineView(sys({ status: 'unsupported', reason: 'x', verdict: null }), { zoneCount: 1 })).toBeNull();
+    expect(emitterLineView(sys({ status: 'unsupported', reason: 'x', verdict: null }), { zoneCount: 1, setpointC: 21 })).toBeNull();
+  });
+  it('says about how much more of this radiator gives the shortfall, only when the radiators fall short', () => {
+    // A double panel 600 mm (T22) at a mean water temperature 30 K above the room: 0.0093671 x 30^1.3295 = 0.86 kW/m.
+    const t22 = { cPerM: 0.0093671, n: 1.3295 };
+    const short = emitterLineView(sys({ meanWaterAtDesignC: 51 }), { zoneCount: 1, setpointC: 21 }, t22)!;
+    expect(plain(short.sentence)).toBe('The radiators on this circuit give 4.6 kW at 45 °C flow. The house needs 5.6 kW. About 1.2 m more of this radiator gives the 1.0 kW it is short.');
+    const enough = emitterLineView(sys({ meanWaterAtDesignC: 51, verdict: 'ok', outputAtDesignKw: 6 }), { zoneCount: 1, setpointC: 21 }, t22)!;
+    expect(plain(enough.sentence)).not.toContain('more of this radiator');
+    expect(plain(emitterLineView(sys({ meanWaterAtDesignC: 51 }), { zoneCount: 1, setpointC: 21 })!.sentence)).not.toContain('more of this radiator');
   });
 });
 
@@ -461,5 +510,31 @@ describe('chooseLabel with another label', () => {
     const candidates = [at(10, 20), at(10, 60)];
     const obstacles = { rects: [{ x: 0, y: 8, w: 300, h: 20, soft: true }], points: [{ x: 50, y: 55 }] };
     expect(chooseLabel(candidates, 12, bounds, obstacles)).toBe(candidates[1]);
+  });
+});
+
+describe('cylinderView', () => {
+  const cyl = (volumeL: number) => ({ status: 'ok' as const, reason: null, volumeL, standardVolumeL: 180, dailyHotWaterP75Kwh: 8.24 });
+  it('smaller: a neutral pill, the difference in litres, a blue bar with the standard size as the marker', () => {
+    const v = cylinderView(cyl(150)) as CylinderView;
+    expect(v.pill).toEqual({ label: 'Smaller than standard', tone: 'neutral' });
+    expect(plain(v.sentence)).toBe("The cylinder is 30 L smaller than the standard size for this home's hot water use.");
+    expect(v.bar.tone).toBe('info');
+    expect(v.bar.segStartPct).toBe(0);
+    expect(v.bar.segEndPct).toBeCloseTo((150 / (180 * 1.08)) * 100, 6);
+    expect(v.bar.markerPct).toBeCloseTo(100 / 1.08, 6);
+    expect(plain(v.bar.markerLabel)).toBe('Standard 180 L');
+    expect(plain(v.bar.segLabel)).toBe('This cylinder 150 L');
+    expect(plain(v.basis)).toBe('The standard size comes from the hot water use on a busy day: 8.2 kWh (75th percentile).');
+  });
+  it('larger says so; the same size in whole litres has no sentence', () => {
+    expect(plain((cylinderView(cyl(210)) as CylinderView).sentence)).toBe("The cylinder is 30 L larger than the standard size for this home's hot water use.");
+    const same = cylinderView(cyl(180.2)) as CylinderView;
+    expect(same.pill.label).toBe('Standard size');
+    expect(same.sentence).toBeNull();
+  });
+  it('not compared: one dim line with the reason', () => {
+    expect(cylinderView({ status: 'no-data', reason: 'The cylinder has no volume.', volumeL: null, standardVolumeL: null, dailyHotWaterP75Kwh: null }))
+      .toEqual({ kind: 'note', text: 'Not sized: The cylinder has no volume.' });
   });
 });

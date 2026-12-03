@@ -1,0 +1,10 @@
+{
+  "separate": [
+    {"name": "Main", "elements": ["Front", "Main E", "Main N", "Main S", "Main W", "Main floor", "Roof N", "Roof S", "Up E", "Up N", "Up S", "Up W"]},
+    {"name": "Extension 1", "elements": ["Ext E", "Ext N", "Ext W", "Ext floor", "Ext roof", "Ext window"]}
+  ],
+  "shared": [
+    {"name": "Main", "elements": ["Front", "Ground", "Main E", "Main N", "Main S", "Roof N", "Roof S", "Up E", "Up N", "Up S", "Up W", "West"]},
+    {"name": "Extension 1", "elements": ["Ext E", "Ext N", "Ext roof", "Ext window", "Ground", "West"]}
+  ]
+}

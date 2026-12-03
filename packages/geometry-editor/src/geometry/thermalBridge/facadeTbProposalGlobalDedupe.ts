@@ -116,7 +116,11 @@ function proposalsCanDedupeByHostIdentity(
   b: FacadeOpeningTbProposal,
   byId: Record<string, Element>,
 ): boolean {
-  if (a.junctionCode.trim().toUpperCase() === b.junctionCode.trim().toUpperCase()) return true;
+  const codes = new Set([a.junctionCode.trim().toUpperCase(), b.junctionCode.trim().toUpperCase()]);
+  if (codes.size === 1) return true;
+  // A lower roof against a wall that stands on an intermediate floor: the floor junction inside
+  // (E6) and the roof junction outside (E24) are two junctions on one line.
+  if (codes.has('E6') && codes.has('E24')) return false;
   const aIds = proposalHostIds(a, byId);
   const bIds = proposalHostIds(b, byId);
   if (aIds.size === 0 || bIds.size === 0) return true;

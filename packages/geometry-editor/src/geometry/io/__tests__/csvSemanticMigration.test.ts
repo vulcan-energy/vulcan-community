@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { StackFloor } from '../../../lib/elementCanvasFloor';
 import { describe, expect, it, vi } from 'vitest';
-import { assertCsvMigrationResolved, csvMigrationIssues, liftStoreyIndexDuctsToMetres, resolveCsvUValueMeaning, normalizeCsvConstructionProvenance } from '../csvSemanticMigration';
+import { assertCsvMigrationResolved, clearOldCircuitPresetValues, csvMigrationIssues, liftStoreyIndexDuctsToMetres, resolveCsvUValueMeaning, normalizeCsvConstructionProvenance, templateFabricOnOpen } from '../csvSemanticMigration';
 import { createGeometryStore } from '../../../stores/geometryStore';
 import { parseCsvToGeometry } from '../parseCsvToGeometry';
 import { deriveFloorsFromElements, editorFloorsAndElementsForParsedCsv } from '../../../lib/floorDerivation';
@@ -15,7 +16,7 @@ import type { Element, Floor } from '../../types';
 const wall = (id = 'p'): Element => ({ id, name: `Party ${id}`, type: 'BuildingElementPartyWall', zoneId: 'z', width: 2, height: 3, area: 6, parent_element: null, coordinates: [], extra_json: { u_value: .25, advanced: 'keep' } });
 
 describe('CSV v3 explicit U-value migration', () => {
-  const rustA7 = 'rust-fhs-a7-62d3df70-c5ba2673-v1';
+  const rustA7 = 'rust-fhs-a7-62d3df70-c5ba2673';
   const importWall = (metadata: string, extra: Record<string, unknown> = { u_value: .25 }) => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     store.getState().loadFromCSV(`Metadata
@@ -42,7 +43,7 @@ TargetBundleId,${rustA7}`])(
       store.getState().requestCsvUpgrade();
       expect(store.getState().getCsvMigrationIssues()).toEqual([]);
       const saved = store.getState().generateCSV();
-      expect(saved).toContain('VulcanCsvVersion,4');
+      expect(saved).toContain('VulcanCsvVersion,5');
       const reopened = createGeometryStore({ defaultDefaultsPath: null });
       reopened.getState().loadFromCSV(saved);
       expect(reopened.getState().getCsvMigrationIssues()).toEqual([]);
@@ -78,8 +79,14 @@ TargetBundleId,${rustA7}`, { u_value: .25, u_value_interpretation: meaning, u_va
   it('does not acknowledge an unchanged or edited legacy number, validation, or a version stamp', () => {
     const element = wall();
     expect(csvMigrationIssues([element])).toHaveLength(1);
-    expect(() => assertCsvMigrationResolved([element])).toThrow('CSV_U_VALUE_MEANING_REQUIRED');
+    expect(() => assertCsvMigrationResolved([element])).toThrow(/a U-value from an older version of Vulcan/);
     expect(() => assertCsvMigrationResolved([{ ...element, extra_json: { u_value: .3 } }])).toThrow('Party p');
+  });
+  it('says what to do in plain words, and keeps the code on the error, not in the message', () => {
+    let thrown: unknown;
+    try { assertCsvMigrationResolved([wall()]); } catch (error) { thrown = error; }
+    expect(thrown).toMatchObject({ code: 'CSV_U_VALUE_MEANING_REQUIRED' });
+    expect((thrown as Error).message).toBe('Party p has a U-value from an older version of Vulcan. Save the model in Geometry and choose what the U-value covers.');
   });
   it('retains authored values and unknown advanced fields after an explicit whole-wall decision', () => {
     const original = wall();
@@ -98,7 +105,7 @@ TargetBundleId,${rustA7}`, { u_value: .25, u_value_interpretation: meaning, u_va
     const resolved = resolveCsvUValueMeaning(wall(), 'half_construction');
     const changed = { ...resolved, extra_json: { ...resolved.extra_json, u_value: .3 } };
     expect(csvMigrationIssues([changed], 2)).toHaveLength(1);
-    expect(() => assertCsvMigrationResolved([changed], 2)).toThrow('CSV_U_VALUE_MEANING_REQUIRED');
+    expect(() => assertCsvMigrationResolved([changed], 2)).toThrow(/a U-value from an older version of Vulcan/);
     expect(csvMigrationIssues([changed], 3)).toEqual([]);
     expect(csvMigrationIssues([resolveCsvUValueMeaning(changed, 'half_construction')], 2)).toEqual([]);
   });
@@ -141,7 +148,7 @@ TargetBundleId,${rustA7}`, { u_value: .25, u_value_interpretation: meaning, u_va
     const store = createGeometryStore({ defaultDefaultsPath: null });
     const element = wall();
     store.setState({ sourceCsvVersion: 2, elementsById: { p: element }, elementIds: ['p'] });
-    const hasMigrationIssue = () => JSON.stringify(store.getState().validateElement(element)).includes('CSV_U_VALUE_MEANING_REQUIRED');
+    const hasMigrationIssue = () => JSON.stringify(store.getState().validateElement(element)).includes('a U-value from an older version of Vulcan');
     expect(hasMigrationIssue()).toBe(false);
     store.getState().requestCsvUpgrade();
     expect(hasMigrationIssue()).toBe(true);
@@ -153,14 +160,14 @@ TargetBundleId,${rustA7}`, { u_value: .25, u_value_interpretation: meaning, u_va
     store.setState({ sourceCsvVersion: 2, zones: [{ id: 'z', name: 'Living', floorArea: 10, height: 3 }], elementsById: { p: wall(), q: wall('q') }, elementIds: ['p', 'q'] });
     expect(store.getState().generateCSV()).toContain('VulcanCsvVersion,2');
     store.getState().requestCsvUpgrade();
-    expect(() => store.getState().generateCSV()).toThrow('CSV_U_VALUE_MEANING_REQUIRED');
+    expect(() => store.getState().generateCSV()).toThrow(/a U-value from an older version of Vulcan/);
     expect(store.getState().generateCSV({ allowUnresolvedMigration: true })).toContain('VulcanCsvVersion,2');
     store.getState().resolveCsvUValueInterpretation(['p'], 'whole_wall');
     expect(store.getState().getCsvMigrationIssues()).toHaveLength(1);
     store.getState().resolveCsvUValueInterpretation(['q'], 'half_construction');
     store.getState().setTargetBundleId('test:immutable-pin');
     const csv = store.getState().generateCSV();
-    expect(csv).toContain('VulcanCsvVersion,4');
+    expect(csv).toContain('VulcanCsvVersion,5');
     const reopened = createGeometryStore();
     reopened.getState().loadFromCSV(csv);
     expect(reopened.getState().getCsvMigrationIssues()).toEqual([]);
@@ -196,7 +203,7 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,,"{""u_value"":0.25}"
     expect(state.generateCSV()).toContain('VulcanCsvVersion,1');
     state.requestCsvUpgrade();
     const upgraded = store.getState().generateCSV();
-    expect(upgraded).toContain('VulcanCsvVersion,4');
+    expect(upgraded).toContain('VulcanCsvVersion,5');
     expect(upgraded).not.toContain('ProvenanceMarkers,');
     const reopened = createGeometryStore({ defaultDefaultsPath: null });
     reopened.getState().loadFromCSV(upgraded);
@@ -243,7 +250,7 @@ Window,Living,BuildingElementTransparent,2,90,1,2,0,1,,0.25,1,2,0.6,,"{""securit
   });
 
   it('does not use an old provenance row to accept an unknown CSV format', () => {
-    expect(() => parseCsvToGeometry('Metadata\nVulcanCsvVersion,5\nProvenanceMarkers,3\n')).toThrow('Unsupported VulcanCsvVersion: 5');
+    expect(() => parseCsvToGeometry('Metadata\nVulcanCsvVersion,6\nProvenanceMarkers,3\n')).toThrow('This model file is file version 6.');
   });
 
   it.each([
@@ -318,8 +325,17 @@ describe('ECaaS product reference load upgrade', () => {
   const loadSystem = (productReference: string, productID: unknown) => {
     const extra = { HeatSourceWet: { hp: { type: 'HeatPump', product_reference: productReference } }, _pcdb: { productType: 'AirSourceHeatPump', productID } };
     const store = createGeometryStore({ defaultDefaultsPath: null });
+    // The design facts a saved file states, so open writes nothing in (templateRowsOnOpen).
     store.getState().loadFromCSV(`Metadata
 VulcanCsvVersion,3
+PartGcompliance,TRUE
+HeatingControlType,SeparateTempControl
+General_build_type,house
+General_storeys_in_dwelling,1
+Ventilation_altitude,30
+Ventilation_shield_class,Normal
+Ventilation_noise_nuisance,FALSE
+AirPermeability_test_pressure,Standard
 
 Zone
 Name,Type,volume,floor_area,height,simplified thermal bridging
@@ -348,7 +364,7 @@ describe('storey-index duct load fix', () => {
   const floors = [
     { id: 'f0', name: '0', zIndex: 0, height: 2.5, isRoofSpace: false },
     { id: 'f1', name: '1', zIndex: 1, height: 2.5, isRoofSpace: false },
-  ] as Floor[];
+  ] as StackFloor[];
   const unit = (z: number): Element => ({ id: 'mv', name: 'MV', type: 'MechanicalVentilation', vent_type: 'MVHR', coordinates: [{ x: 0, y: 0, z }] }) as unknown as Element;
   const duct = (z0: number, z1 = z0): Element => ({ id: 'd', name: 'D', type: 'MechanicalVentilationDuctwork', duct_type: 'supply', parent_element: 'MV', length: 3,
     coordinates: [{ x: 0, y: 0, z: z0 }, { x: 3, y: 0, z: z1 }] }) as unknown as Element;
@@ -396,13 +412,13 @@ describe('storey-index duct load fix', () => {
 
 describe('storey-index duct load fix: ground base override', () => {
   it('lifts a ground-floor network to a ground base override, so it meets the unit again', () => {
-    const floors = [{ id: 'f0', name: 'G', zIndex: 0, height: 2.5, isRoofSpace: false, baseHeight: 0.45, baseHeightUserOverride: true }] as Floor[];
+    const floors = [{ id: 'f0', name: 'G', zIndex: 0, height: 2.5, isRoofSpace: false, baseHeight: 0.45, baseHeightUserOverride: true }] as StackFloor[];
     const unit = { id: 'mv', name: 'MV', type: 'MechanicalVentilation', vent_type: 'MVHR', floorId: 'f0', coordinates: [{ x: 0, y: 0, z: 0 }] } as unknown as Element;
     const duct = { id: 'd', name: 'D', type: 'MechanicalVentilationDuctwork', duct_type: 'supply', parent_element: 'MV', floorId: 'f0', length: 3,
       coordinates: [{ x: 0, y: 0, z: 0 }, { x: 3, y: 0, z: 0 }] } as unknown as Element;
     const [, lifted] = liftStoreyIndexDuctsToMetres([unit, duct], floors);
     expect(lifted!.coordinates.map((p) => p.z)).toEqual([0.45, 0.45]);
-    const plain = [{ ...floors[0]!, baseHeight: undefined, baseHeightUserOverride: undefined }] as Floor[];
+    const plain = [{ ...floors[0]!, baseHeight: undefined, baseHeightUserOverride: undefined }] as StackFloor[];
     const untouched = [unit, duct];
     expect(liftStoreyIndexDuctsToMetres(untouched, plain)).toBe(untouched);
   });
@@ -418,8 +434,9 @@ describe('CSV-side validation matches the editor', () => {
       const f1 = addFloor('First', 2.5, false, 1);
       addZone({ name: 'Zone', floorArea: 20, height: 5, volume: 100 });
       const zoneId = source.getState().zones[0]!.id;
+      // Each wall stands on its storey, as drawn: a wall's base places its storey.
       const wall = (name: string, z: number, floorId: string) => ({ type: 'BuildingElementOpaque', name, zoneId, height: 2.5, width: 10,
-        area: 25, pitch: 90, floorId, parent_element: null, coordinates: [{ x: -5, y: -5, z }, { x: 5, y: -5, z }] });
+        area: 25, pitch: 90, base_height: 2.5 * z, floorId, parent_element: null, coordinates: [{ x: -5, y: -5, z }, { x: 5, y: -5, z }] });
       addElements([
         wall('W0', 0, f0), wall('W1', 1, f1),
         { type: 'MechanicalVentilation', name: 'MV', vent_type: 'MVHR', floorId: f1, coordinates: [{ x: 0, y: 0, z: 1 }] },
@@ -453,9 +470,9 @@ describe('CSV-side validation matches the editor', () => {
       const expected = findings(Object.values(editorState.elementsById), editorState.floors);
       expect(findings(csvSide.elements, csvSide.floors)).toEqual(expected);
       expect(expected.every(([, messages]) => messages.length === 0)).toBe(true);
-      // Floors guessed from coordinates alone (no overrides) put the unit at 2.5 m: the old disagreement.
+      // Floors guessed from coordinates alone (no overrides) agree too: the first floor stands on its walls' base.
       const parsed = parseCsvToGeometry(csv);
-      expect(findings(parsed.elements, deriveFloorsFromElements(parsed.elements))).not.toEqual(expected);
+      expect(findings(parsed.elements, deriveFloorsFromElements(parsed.elements))).toEqual(expected);
     } finally {
       vi.useRealTimers();
     }
@@ -499,5 +516,76 @@ Floor,Zone 1,BuildingElementGround,20,0,0,18,Slab_no_edge_insulation,,0.3,,"0,0,
     const fhs = load({ u_value: calculated, vulcan_assembly_v1: { schemaVersion: 1 } }, false);
     expect(fhs.extra.u_value).toBe(calculated);
     expect(fhs.extra[GROUND_U_VALUE_MANUAL_KEY]).toBeUndefined();
+  });
+});
+
+describe('values a saved model took from the defaults template', () => {
+  const none = () => new Set<string>();
+  const el = (fields: Record<string, unknown>) => ({ id: String(fields.name), zoneId: 'z', extra_json: {}, ...fields }) as unknown as Element;
+
+  it('writes the template meaning with it: a whole-construction partition, no U-value on a solid party wall', () => {
+    const partition = el({ name: 'Internal Wall', type: 'BuildingElementAdjacentConditionedSpace', pitch: 90 });
+    const party = el({ name: 'Party Wall', type: 'BuildingElementPartyWall', pitch: 90, extra_json: { party_wall_cavity_type: 'solid' } });
+    const { changed } = templateFabricOnOpen([partition, party], none, true);
+    expect(changed['Internal Wall']!.extra_json).toMatchObject({ u_value: 0.15, construction_basis: 'full' });
+    expect(changed['Party Wall']!.extra_json).not.toHaveProperty('u_value');
+    // An older target (1.0.0a7) asks every party wall for a U-value: the file ran with the template's.
+    expect(templateFabricOnOpen([party], none).changed['Party Wall']!.extra_json).toMatchObject({ u_value: 0.15 });
+  });
+
+  it('opens with the fabric values each element ran with, one line per element, and keeps what it states', () => {
+    const wall = el({ name: 'Wall (N)', type: 'BuildingElementOpaque', pitch: 90 });
+    const roof = el({ name: 'Roof', type: 'BuildingElementOpaque', pitch: 45, extra_json: { u_value: 0.11 } });
+    const floor = el({ name: 'Floor', type: 'BuildingElementGround', extra_json: { thermal_resistance_floor_construction: 4 } });
+    const { changed, lines, count } = templateFabricOnOpen([wall, roof, floor], none);
+    expect(changed['Wall (N)']!.extra_json).toMatchObject({ u_value: 0.18, colour: 'Intermediate', areal_heat_capacity: 'Medium' });
+    expect(changed.Roof!.extra_json).toMatchObject({ u_value: 0.11, areal_heat_capacity: 'Medium' });
+    // The roof's colour is the method's (a convention), never written.
+    expect(changed.Roof!.extra_json).not.toHaveProperty('colour');
+    // A floor that states its resistance takes its U-value from the floor calculation.
+    expect(changed.Floor!.extra_json).not.toHaveProperty('u_value');
+    expect(changed.Floor!.extra_json).toMatchObject({ psi_wall_floor_junc: 0.16 });
+    // A floor that is not a basement takes no basement wall resistance.
+    expect(changed.Floor!.extra_json).not.toHaveProperty('thermal_resist_walls_base');
+    expect(lines).toHaveLength(3);
+    expect(count).toBe(Object.values(changed).reduce((n, e) => n + Object.keys(e.extra_json ?? {}).length, 0) - 2);
+    expect(lines[0]).toBe('Wall (N): colour Intermediate, U-value 0.18, heat capacity Medium, mass distribution IE: Both sides');
+    // Elements given the same values share one line.
+    expect(templateFabricOnOpen([wall, { ...wall, id: 'w2', name: 'Wall (S)' } as Element], none).lines)
+      .toEqual([expect.stringMatching(/^Wall \(N\), Wall \(S\): colour Intermediate, /)]);
+    // A value the build-up or preset gives stays theirs.
+    expect(templateFabricOnOpen([wall], () => new Set(['u_value'])).changed['Wall (N)']!.extra_json).not.toHaveProperty('u_value');
+  });
+
+  it('opens a primary pipe and an MVHR duct with the template size and insulation they ran with', () => {
+    const fan = el({ name: 'MVHR', type: 'MechanicalVentilation', vent_type: 'MVHR' });
+    const pipe = el({ name: 'Pipe', type: 'WaterPipework', pipework_type: 'primary' });
+    const half = el({ name: 'Pipe 1', type: 'WaterPipework', pipework_type: 'primary', extra_json: { insulation_thickness_mm: 0 } });
+    const distribution = el({ name: 'Tap run', type: 'WaterPipework', pipework_type: 'distribution' });
+    const duct = el({ name: 'Supply', type: 'MechanicalVentilationDuctwork', parent_element: 'MVHR' });
+    const mevDuct = el({ name: 'Other', type: 'MechanicalVentilationDuctwork', parent_element: 'MEV' });
+    const { changed, lines } = templateFabricOnOpen([fan, pipe, half, distribution, duct, mevDuct], none);
+    expect(changed.Pipe!.extra_json).toEqual({ internal_diameter_mm: 31, external_diameter_mm: 33,
+      insulation_thermal_conductivity: 0.033, insulation_thickness_mm: 36, surface_reflectivity: false });
+    // A stated value stays: a pipe with no insulation keeps none.
+    expect(changed['Pipe 1']!.extra_json).toMatchObject({ insulation_thickness_mm: 0, internal_diameter_mm: 31 });
+    expect(changed.Supply!.extra_json).toEqual({ internal_diameter_mm: 200, external_diameter_mm: 300,
+      insulation_thermal_conductivity: 0.023, insulation_thickness_mm: 100, reflective: false });
+    // Only primary pipes and MVHR ducts ran with the template's.
+    expect(changed).not.toHaveProperty('Tap run');
+    expect(changed).not.toHaveProperty('Other');
+    expect(lines).toContain('Pipe: internal diameter 31 mm, external diameter 33 mm, insulation thermal conductivity 0.033 W/m·K, insulation thickness 36 mm, reflective surface No');
+  });
+
+  it('a circuit from the old preset loses its demo values; a typed value keeps them', () => {
+    const circuit = (values: Record<string, unknown>) => el({ name: 'Circuit', type: 'System', subcategory: 'SpaceHeatSystem', system_preset: 'wet_distribution',
+      extra_json: { SpaceHeatSystem: { Circuit: { type: 'WetDistribution', HeatSource: { name: 'hp' }, design_flow_temp: 55, temp_diff_emit_dsgn: 10,
+        variable_flow: true, min_flow_rate: 3, max_flow_rate: 18,
+        ecodesign_controller: { ecodesign_control_class: 2, min_outdoor_temp: -4, max_outdoor_temp: 20, min_flow_temp: 30 }, ...values } } } });
+    const cleared = clearOldCircuitPresetValues([circuit({})], {});
+    expect((cleared.changed.Circuit!.extra_json as { SpaceHeatSystem: Record<string, unknown> }).SpaceHeatSystem.Circuit)
+      .toEqual({ type: 'WetDistribution', HeatSource: { name: 'hp' } });
+    expect(cleared.lines).toHaveLength(1);
+    expect(clearOldCircuitPresetValues([circuit({ design_flow_temp: 50 })], {}).lines).toEqual([]);
   });
 });

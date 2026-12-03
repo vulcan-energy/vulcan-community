@@ -13,7 +13,7 @@ import {
   GeometryStoreProvider,
 } from '../../stores/geometryStore';
 
-function documentHostHarness(persistedRevision: number | null = 0): GeometryDocumentHostPort {
+function documentHostHarness(persistedRevision: number | null = 0, isDirty = false): GeometryDocumentHostPort {
   const completed = async () => Object.freeze({ status: 'completed' as const });
   const document = Object.freeze({
     fileName: 'Model.csv',
@@ -22,7 +22,7 @@ function documentHostHarness(persistedRevision: number | null = 0): GeometryDocu
     sourceFiles: Object.freeze([]),
     revision: 0,
     persistedRevision,
-    isDirty: false,
+    isDirty,
   });
   const snapshot = Object.freeze({
     document,
@@ -33,7 +33,7 @@ function documentHostHarness(persistedRevision: number | null = 0): GeometryDocu
     getSnapshot: () => snapshot,
     subscribe: () => () => undefined,
     updateFileName: vi.fn(),
-    isDirty: () => false,
+    isDirty: () => isDirty,
     save: vi.fn(completed),
     newDocument: vi.fn(completed),
     open: vi.fn(completed),
@@ -178,18 +178,33 @@ describe('FilenameBar validation readiness', () => {
     expect(heading.compareDocumentPosition(screen.getAllByText('Opening the model updated 1 value.')[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('a new model with nothing entered yet does not shout its live check\'s errors; the first entry shows them', () => {
+    const store = createGeometryStore();
+    store.getState().setTargetValidation({ hemVersion: '0.13.2', items: [{ source: 'schema', path: '/Postcode', message: 'Enter the postcode.' }] });
+    const bar = (isDirty: boolean) => (
+      <GeometryStoreProvider store={store}>
+        <FilenameBar documentHost={documentHostHarness(null, isDirty)} saveStatus="idle" saveError={null} />
+      </GeometryStoreProvider>
+    );
+    const view = render(bar(false));
+    // As the FHS empty model: no Build Error chip before anything is drawn or entered.
+    expect(screen.queryByRole('button', { name: /Build Error/ })).not.toBeInTheDocument();
+    view.rerender(bar(true));
+    expect(screen.getByRole('button', { name: 'Build Error (1)' })).toBeInTheDocument();
+  });
+
   it('shows a long notice\'s first line, with the rest under Details', () => {
     const store = createGeometryStore();
     store.getState().setTargetValidation({ hemVersion: '0.13.2', items: [{ source: 'schema', path: '/OnSiteGeneration/PV/mounting_type', message: 'PV: mounting type is required.' }] });
     render(
       <GeometryStoreProvider store={store}>
         <FilenameBar documentHost={documentHostHarness()} saveStatus="idle" saveError={null}
-          buildErrorItems={[{ source: 'build', severity: 'warning', message: 'Opening the model updated 2 values. Save to keep them.\nWall 1 area 1 → 2; Wall 2 area 3 → 4.' }]} />
+          buildErrorItems={[{ source: 'build', severity: 'warning', message: 'Opening the model updated 2 values. Save to keep them.\nWall 1 area changed from 1 to 2; Wall 2 area 3 → 4.' }]} />
       </GeometryStoreProvider>,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Build Error (1)' }));
     expect(screen.getByText('Opening the model updated 2 values. Save to keep them.')).toBeInTheDocument();
-    expect(screen.getByText(/Wall 1 area 1 → 2/).closest('details')).not.toBeNull();
+    expect(screen.getByText(/Wall 1 area changed from 1 to 2/).closest('details')).not.toBeNull();
   });
 
   it.each([true, undefined])('renders no readiness chip for a %s verdict', (verdict) => {
@@ -322,5 +337,53 @@ describe('FilenameBar rejected save', () => {
       </GeometryStoreProvider>,
     );
     expect(screen.getByRole('button', { name: /^Build Error/ })).toHaveClass('status-chip--error');
+  });
+
+  it('shows no Build Error chip beside a contribution that replaces it; the list opens under its anchor, titled and grouped by the host', () => {
+    const store = createGeometryStore();
+    store.getState().setTargetValidation({ hemVersion: '1.0.0a9', items: [{ source: 'schema', path: '/SpaceHeatSystem', message: 'Add a space heating system.' }] });
+    store.getState().setComplianceSettings({ scenariosBaseModelEnabled: false });
+    const contributions = defineFilenameActionContributions<FilenameBarActionContext, ReactNode>({
+      filenameActions: [{ id: 'run', placement: 'save', replacesBuildErrorChip: true, render: () => <span data-testid="host-run">Run</span> }],
+    });
+    render(
+      <GeometryStoreProvider store={store}>
+        <FilenameBar documentHost={documentHostHarness()} saveStatus="idle" saveError={null} filenameActionContributions={contributions}
+          hostIssues={{ title: 'Run blockers', errorsHeading: 'Energy', heading: 'Overheating',
+            rows: [{ key: 'w', location: 'Window 2', message: 'Enter a measured equivalent area.' }] }} />
+      </GeometryStoreProvider>,
+    );
+    expect(screen.getByTestId('host-run')).toBeInTheDocument();
+    // Neither the error chip nor the saved file's Not validated chip: the host's control says it.
+    expect(screen.queryByRole('button', { name: /Build Error|Not validated/ })).not.toBeInTheDocument();
+    const anchor = screen.getByTestId('host-run');
+    anchor.getBoundingClientRect = () => ({ left: 548, bottom: 170 } as DOMRect);
+    act(() => { window.dispatchEvent(new CustomEvent('open-build-errors', { detail: { anchor } })); });
+    const list = document.querySelector('.save-error-dropdown') as HTMLElement;
+    expect(list.style.left).toBe('548px');
+    expect(list.querySelector('.files-dropdown-title')).toHaveTextContent(/^Run blockers2$/);
+    expect([...list.querySelectorAll('.save-error-notices-heading')].map(heading => heading.textContent)).toEqual(['Energy', 'Overheating']);
+  });
+
+  it('counts a save rejected with no items as one in the host\'s title, as the host\'s control counts it', () => {
+    const store = createGeometryStore();
+    const contributions = defineFilenameActionContributions<FilenameBarActionContext, ReactNode>({
+      filenameActions: [{ id: 'run', placement: 'save', replacesBuildErrorChip: true, render: () => <span>Run</span> }],
+    });
+    render(
+      <GeometryStoreProvider store={store}>
+        <FilenameBar documentHost={documentHostHarness()} saveStatus="idle" saveError={null} buildError="Conversion failed: the walls do not close."
+          filenameActionContributions={contributions} hostIssues={{ title: 'Run blockers', errorsHeading: 'Energy', heading: 'Overheating', rows: [] }} />
+      </GeometryStoreProvider>,
+    );
+    act(() => { window.dispatchEvent(new CustomEvent('open-build-errors')); });
+    expect(document.querySelector('.save-error-dropdown .files-dropdown-title')).toHaveTextContent(/^Run blockers1$/);
+  });
+
+  it('keeps the chip and its own title for a host without a replacing contribution', () => {
+    renderFilenameBar(undefined, true);
+    fireEvent.click(screen.getByRole('button', { name: /^Build Error/ }));
+    expect(screen.getByText('HEM input build failed')).toBeInTheDocument();
+    expect(screen.queryByText('Energy')).not.toBeInTheDocument();
   });
 });

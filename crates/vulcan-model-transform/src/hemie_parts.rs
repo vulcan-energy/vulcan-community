@@ -19,7 +19,9 @@ fn horizontal(e: &El, ty: &str) -> bool {
 fn party(e: &El, floor: bool) -> bool {
     horizontal(e, "BuildingElementAdjacentConditionedSpace")
         && e.flag(PARTY_FLAG)
-        && (e.num("pitch").unwrap_or(0.0) > 90.0) == floor
+        && (crate::builder::pitch_facing(e.num("pitch").unwrap_or(0.0))
+            == crate::builder::PitchFacing::Down)
+            == floor
 }
 
 pub(super) fn is_party_ceiling(e: &El) -> bool {
@@ -29,8 +31,10 @@ pub(super) fn is_party_ceiling(e: &El) -> bool {
 /// A drawn floor that can be a building part's floor other than a ground floor: over outside
 /// air, over an unheated space, or over another dwelling (derived from the model).
 fn is_raised_floor(e: &El) -> bool {
-    let down = e.num("pitch").is_some_and(|p| p > 90.0);
-    (horizontal(e, "BuildingElementOpaque") && e.bundle().is_none() && down)
+    let down = e
+        .num("pitch")
+        .is_some_and(|p| crate::builder::pitch_facing(p) == crate::builder::PitchFacing::Down);
+    (horizontal(e, "BuildingElementOpaque") && e.bundle().is_none() && !is_bay_member(e) && down)
         || (horizontal(e, "BuildingElementAdjacentUnconditionedSpace_Simple") && down)
         || party(e, true)
 }
@@ -152,6 +156,7 @@ pub(super) fn basement_storey(
                 && floor.iter().any(|w| e.host() == Some(w.name))
         })
         .collect();
+    // method-note: epc-shapes-not-taken
     if !openings.is_empty() {
         ctx.errors.push(error("FLOOR", openings[0].path(), format!("Windows or doors {} are in walls of basement '{}'. The existing-building EPC has no basement walls, so it cannot take openings in them; remove them, or draw the basement as a storey.", names(&openings), basement.name)));
         return Err(());
@@ -164,6 +169,62 @@ pub(super) fn basement_storey(
         .map(|b| -b);
     ctx.notices.push(notice(&basement.path(), format!("Floor {level} is basement '{}'. The existing-building EPC enters it as the floor of floor {}, its storey 0, and takes the basement walls' U-value and thickness from that storey's external walls, so the constructions of walls {} are not used.", basement.name, level + 1, names(&floor))));
     Ok(Some(Basement { level, depth }))
+}
+
+/// The zone's rest-of-dwelling area as the existing-building EPC takes it. Its floor area and
+/// volume count storeys only, never a basement (DESNZ-defined; HEMIE 0.18.1), so a heated
+/// basement's area leaves the rest of the dwelling, reported, and the zone's areas sum to the
+/// storeys'. Ours: the zone's areas include every heated floor, the basement too.
+pub(super) fn rest_of_dwelling_area(
+    ctx: &mut Ctx,
+    els: &[El],
+    basement: Option<&Basement>,
+    storeys: f64,
+    room_in_roof: bool,
+    living: &Value,
+    stated: &Value,
+) -> Value {
+    let Some(basement) = basement else {
+        return stated.clone();
+    };
+    let heated: Vec<&El> = els
+        .iter()
+        .filter(|e| {
+            is_ground(e)
+                && e.level == basement.level
+                && e.text("floor_type") == Some("Heated_basement")
+        })
+        .collect();
+    let (Some(first), Some(rest), Some(living)) =
+        (heated.first(), stated.as_f64(), living.as_f64())
+    else {
+        return stated.clone();
+    };
+    let area: f64 = heated.iter().map(|e| signed_area(&e.pts).abs()).sum();
+    let names = quoted(&heated.iter().map(|e| e.name).collect::<Vec<_>>());
+    let label = if heated.len() == 1 {
+        format!("Heated basement {names}")
+    } else {
+        format!("Heated basements {names}")
+    };
+    // The storeys' area less the living room; a room in the roof's floor, which HEMIE also
+    // counts, is not known here, so with one the basement's own area comes off instead. That
+    // assumes the stated area includes the basement, as the editor's does; one typed without it
+    // loses the basement twice, and the notice shows both figures.
+    let left = if room_in_roof {
+        rest - area
+    } else {
+        storeys - living
+    };
+    if left <= 0.0 {
+        ctx.errors.push(error("FLOOR", "/Zone".into(), format!("{label} ({area} m²) leaves no rest-of-dwelling area: the existing-building EPC counts the storeys' floor area only, {storeys} m², and the zone's living area is {living} m². Correct the zone's living and rest-of-dwelling areas.")));
+        return stated.clone();
+    }
+    let left = (left * 1e6).round() / 1e6;
+    if (left - rest).abs() > 1e-6 {
+        ctx.notices.push(notice(&first.path(), format!("{label} ({area} m²) is not a storey of the existing-building EPC, which leaves its floor area and volume out of the dwelling. The zone's rest-of-dwelling area goes from {rest} to {left} m², so the living and rest-of-dwelling areas sum to the storeys' floor area.")));
+    }
+    json!(left)
 }
 
 /// A construction from the model setting alone, for a floor no element describes.
@@ -211,14 +272,379 @@ pub(super) struct PartFloor<'p> {
     pub bottom: usize,
     /// The drawn floor of the part's lowest storey.
     pub level: i64,
-    pub point: P,
     pub ring: &'p [P],
     pub basement: Option<&'p Basement>,
+}
+
+/// Ours: a drawn floor is under a part when it covers more of it than this (m²), or half of a
+/// smaller part, so that a floor drawn a little past the wall line is not under the next part.
+const FLOOR_OVERLAP: f64 = 0.5;
+/// Ours: a floor's corner this close to a corner of the part's outline is on it (m): floors are
+/// often drawn to the inside face of the walls.
+const FLOOR_SNAP: f64 = 0.3;
+
+/// The drawn floors that can be the floor of a part whose lowest storey is on `level`: ground
+/// floors, the basement floor under the dwelling's lowest storey, and raised floors. A bay's floor
+/// is its bay's.
+fn floor_candidates<'e>(
+    els: &'e [El<'e>],
+    bottom: usize,
+    level: i64,
+    basement: Option<&Basement>,
+) -> Vec<&'e El<'e>> {
+    els.iter()
+        .filter(|e| {
+            let basement = bottom == 0 && basement.is_some_and(|b| b.level == e.level);
+            (is_ground(e) && (e.level == level || basement))
+                || (is_raised_floor(e) && e.level == level)
+        })
+        .collect()
+}
+
+fn is_ground(e: &El) -> bool {
+    horizontal(e, "BuildingElementGround") && !is_bay_member(e)
+}
+
+/// A bay's floor is the bay's (HEMIE's `bay_window`), not a building part's: a ground floor, or
+/// the exposed floor of an upper bay over outside air.
+fn is_bay_member(e: &El) -> bool {
+    e.get("hemie_bundle").and_then(|t| t.get("kind")) == Some(&json!("bay"))
+}
+
+/// A floor's outline with its corners near the part's outline moved onto it.
+fn snapped(floor: &[P], ring: &[P]) -> Vec<P> {
+    snap(floor, ring, TOL)
+}
+
+/// `floor` with each corner off `ring` moved onto its nearest corner of `ring` within
+/// `FLOOR_SNAP`, else onto its nearest edge of `ring` within `edge`. A corner already on `ring`
+/// stays, so a floor drawn exactly is never moved, whichever floor was drawn first.
+fn snap(floor: &[P], ring: &[P], edge: f64) -> Vec<P> {
+    let nearest = |candidates: Vec<(f64, P)>| {
+        candidates
+            .into_iter()
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|(_, p)| p)
+    };
+    floor
+        .iter()
+        .map(|v| {
+            if boundary_dist(*v, ring) <= TOL {
+                return *v;
+            }
+            nearest(
+                ring.iter()
+                    .map(|r| (dist(*r, *v), *r))
+                    .filter(|(d, _)| *d <= FLOOR_SNAP)
+                    .collect(),
+            )
+            .or_else(|| {
+                nearest(
+                    edges(ring)
+                        .map(|(a, b)| (seg_dist(*v, a, b), project(*v, a, b)))
+                        .filter(|(d, _)| *d <= edge)
+                        .collect(),
+                )
+            })
+            .unwrap_or(*v)
+        })
+        .collect()
+}
+
+/// What makes two floors one floor to HEMIE: every stated value but the element's own name,
+/// measurements and outline (ours).
+fn floor_key(e: &El) -> String {
+    const OWN: [&str; 9] = [
+        "Name",
+        "area",
+        "total_area",
+        "perimeter",
+        "width",
+        "height",
+        "coords",
+        "extra_json",
+        "Zone",
+    ];
+    let mut key: BTreeMap<String, Value> = e
+        .row
+        .iter()
+        .filter(|(k, v)| !OWN.contains(&k.as_str()) && !v.is_null() && v.as_str() != Some(""))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if let Some(Value::Object(extra)) = e.row.get("extra_json") {
+        for (k, v) in extra
+            .iter()
+            // The preset an element names is not HEM input: an existing building uses none.
+            .filter(|(k, v)| {
+                !k.starts_with('_')
+                    && k.as_str() != crate::fabric_preset::PRESET_ID_KEY
+                    && !v.is_null()
+            })
+        {
+            key.insert(k.clone(), v.clone());
+        }
+    }
+    key.insert("level".into(), json!(e.level));
+    serde_json::to_string(&key).unwrap_or_default()
+}
+
+/// method-note: epc-ceiling-height
+/// Each storey's length-weighted wall height along a plan cell's outline.
+fn cell_heights(
+    cell: &[P],
+    walls: &[(&El, Kind)],
+    levels: std::ops::RangeInclusive<i64>,
+) -> Vec<f64> {
+    levels
+        .map(|level| {
+            let on: Vec<&El> = walls
+                .iter()
+                .filter(|(w, _)| w.level == level)
+                .map(|(w, _)| *w)
+                .collect();
+            let (mut length, mut sum) = (0.0, 0.0);
+            for (a, b) in edges(cell) {
+                if let Some(h) = wall_on_edge(a, b, &on).and_then(|w| w.num("height")) {
+                    length += dist(a, b);
+                    sum += h * dist(a, b);
+                }
+            }
+            if length > 0.0 {
+                sum / length
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+fn same_edge(x: (P, P), y: (P, P)) -> bool {
+    (dist(x.0, y.1) < 1e-6 && dist(x.1, y.0) < 1e-6)
+        || (dist(x.0, y.0) < 1e-6 && dist(x.1, y.1) < 1e-6)
+}
+
+fn shared_length(a: &[P], b: &[P]) -> f64 {
+    edges(a)
+        .filter(|x| edges(b).any(|y| same_edge(*x, y)))
+        .map(|(p, q)| dist(p, q))
+        .sum()
+}
+
+/// The plan area two outlines share.
+fn overlap(a: &[P], b: &[P]) -> f64 {
+    match faces(&[a.to_vec(), b.to_vec()]) {
+        Ok(cells) => cells
+            .iter()
+            .filter(|c| {
+                let p = interior_point(c);
+                inside(p, a) && inside(p, b)
+            })
+            .map(|c| signed_area(c))
+            .sum(),
+        // One lies inside the other without touching it.
+        Err(_) if inside(interior_point(b), a) => signed_area(b).abs(),
+        Err(_) if inside(interior_point(a), b) => signed_area(a).abs(),
+        Err(_) => 0.0,
+    }
+}
+
+fn is_under(ring: &[P], floor: &[P]) -> bool {
+    overlap(ring, &snapped(floor, ring)) > FLOOR_OVERLAP.min(0.5 * signed_area(ring).abs())
+}
+
+/// Ours, following DESNZ's model of one floor per building part: a part over drawn floors that
+/// differ (a suspended front room and a solid kitchen, a cellar under half the house), or over
+/// floors whose walls differ in height by more than 0.1 m, is split along those floors' edges
+/// inside it, one part per floor, each keeping the part's storeys. Floors that HEMIE would take
+/// as one floor (the same type, construction and age band; the Room tool draws one per room)
+/// stay one part, and a piece under 0.5 m² joins its neighbour. A part holding the room in the
+/// roof is never split (`room`: a point in the room and the top floor's index); its largest
+/// floor is its floor (`part_floor`).
+pub(super) fn split_by_floors(
+    els: &[El],
+    walls: &[(&El, Kind)],
+    parts: Vec<Part>,
+    first: i64,
+    basement: Option<&Basement>,
+    room: Option<(P, usize)>,
+) -> Vec<Part> {
+    let mut out = Vec::new();
+    for part in parts {
+        if room.is_some_and(|(at, top)| part.top == top && inside(at, &part.poly)) {
+            out.push(part);
+            continue;
+        }
+        let level = part.bottom as i64 + first;
+        let under: Vec<&El> = floor_candidates(els, part.bottom, level, basement)
+            .into_iter()
+            .filter(|e| is_under(&part.poly, &e.pts))
+            .collect();
+        if under.len() < 2 {
+            out.push(part);
+            continue;
+        }
+        // Each floor onto the part's outline, then onto the floors drawn before it.
+        let mut floors: Vec<Vec<P>> = under.iter().map(|e| snapped(&e.pts, &part.poly)).collect();
+        for i in 0..floors.len() {
+            for j in 0..i {
+                let other = floors[j].clone();
+                floors[i] = snap(&floors[i], &other, FLOOR_SNAP);
+            }
+        }
+        let keys: Vec<String> = under.iter().map(|e| floor_key(e)).collect();
+        let mut arrangement = vec![part.poly.clone()];
+        for floor in &floors {
+            for (a, b) in edges(floor) {
+                let m = mid(a, b);
+                if inside(m, &part.poly) && boundary_dist(m, &part.poly) > TOL {
+                    arrangement.push(vec![a, b]);
+                }
+            }
+        }
+        let cells: Vec<Vec<P>> = faces(&arrangement)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| inside(interior_point(c), &part.poly))
+            .collect();
+        if cells.len() < 2 {
+            out.push(part);
+            continue;
+        }
+        // Each piece's floor: the one covering most of it.
+        let mut label: Vec<Option<&str>> = cells
+            .iter()
+            .map(|c| {
+                (0..floors.len())
+                    .map(|k| (k, overlap(c, &floors[k])))
+                    .filter(|(_, a)| *a > 1e-6)
+                    .max_by(|x, y| x.1.total_cmp(&y.1))
+                    .map(|(k, _)| keys[k].as_str())
+            })
+            .collect();
+        let levels = level..=(part.top as i64 + first);
+        let heights: Vec<Vec<f64>> = cells
+            .iter()
+            .map(|c| cell_heights(c, walls, levels.clone()))
+            .collect();
+        let sliver: Vec<bool> = cells
+            .iter()
+            .map(|c| signed_area(c).abs() < FLOOR_OVERLAP)
+            .collect();
+        // A sliver, or a piece no floor covers (rooms drawn to the inside faces of their walls
+        // leave a strip under each wall), takes the floor of the neighbour it shares most edge
+        // with.
+        let joins: Vec<bool> = (0..cells.len())
+            .map(|i| sliver[i] || label[i].is_none())
+            .collect();
+        let mut joined: Vec<Option<usize>> = vec![None; cells.len()];
+        for i in (0..cells.len()).filter(|&i| joins[i]) {
+            joined[i] = (0..cells.len())
+                .filter(|&j| j != i && !joins[j])
+                .map(|j| (j, shared_length(&cells[i], &cells[j])))
+                .filter(|(_, l)| *l > 1e-6)
+                .max_by(|x, y| x.1.total_cmp(&y.1))
+                .map(|(j, _)| j);
+            if let Some(j) = joined[i] {
+                label[i] = label[j];
+            }
+        }
+        // Pieces in one set become one part.
+        let mut set: Vec<usize> = (0..cells.len()).collect();
+        fn root(set: &mut [usize], i: usize) -> usize {
+            let mut r = i;
+            while set[r] != r {
+                r = set[r];
+            }
+            set[i] = r;
+            r
+        }
+        for i in 0..cells.len() {
+            for j in (i + 1)..cells.len() {
+                if shared_length(&cells[i], &cells[j]) < 1e-6 {
+                    continue;
+                }
+                let forced = joined[i] == Some(j) || joined[j] == Some(i);
+                let alike = label[i] == label[j]
+                    && heights[i]
+                        .iter()
+                        .zip(&heights[j])
+                        .all(|(a, b)| *a == 0.0 || *b == 0.0 || (a - b).abs() <= 0.1);
+                if forced || alike {
+                    let (a, b) = (root(&mut set, i), root(&mut set, j));
+                    set[a] = b;
+                }
+            }
+        }
+        let mut kept = vec![part.poly.clone()];
+        for i in 0..cells.len() {
+            for j in (i + 1)..cells.len() {
+                if root(&mut set, i) == root(&mut set, j) {
+                    continue;
+                }
+                for (a, b) in edges(&cells[i]) {
+                    if edges(&cells[j]).any(|y| same_edge((a, b), y)) {
+                        kept.push(vec![a, b]);
+                    }
+                }
+            }
+        }
+        if kept.len() == 1 {
+            out.push(part);
+            continue;
+        }
+        let split: Vec<Vec<P>> = faces(&kept)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| inside(interior_point(c), &part.poly))
+            .collect();
+        if split.len() < 2 {
+            out.push(part);
+            continue;
+        }
+        for poly in split {
+            out.push(Part {
+                poly,
+                storeys: Vec::new(),
+                ceilings: Vec::new(),
+                ..part
+            });
+        }
+    }
+    out
+}
+
+/// Ours: a part split from its column by its floors keeps the roof drawn over the column, so it
+/// takes each roof plane of the column that covers it.
+pub(super) fn share_column_roofs<'e>(
+    parts: &[Part],
+    roofs: &mut [Vec<&'e El<'e>>],
+    room_part: Option<usize>,
+) {
+    let given: Vec<Vec<&El>> = roofs.to_vec();
+    for i in 0..parts.len() {
+        let column: Vec<usize> = (0..parts.len())
+            .filter(|&j| parts[j].column == parts[i].column)
+            .collect();
+        // A room in the roof is its part's alone.
+        if column.len() < 2 || column.iter().any(|j| Some(*j) == room_part) {
+            continue;
+        }
+        for &j in column.iter().filter(|&&j| j != i) {
+            for plane in &given[j] {
+                if !roofs[i].iter().any(|p| std::ptr::eq(*p, *plane))
+                    && is_under(&parts[i].poly, &plane.pts)
+                {
+                    roofs[i].push(plane);
+                }
+            }
+        }
+    }
 }
 
 /// The floor under a building part's lowest storey, by what is drawn there (derived from the
 /// model; DESNZ-defined: the floor type is what is under the floor). A part starting above the
 /// lowest floor with no floor drawn under it is over outside air (ours).
+/// method-note: epc-parts
 pub(super) fn part_floor<'e>(
     ctx: &mut Ctx,
     els: &'e [El<'e>],
@@ -226,15 +652,9 @@ pub(super) fn part_floor<'e>(
     ground_total: f64,
     used: &mut BTreeSet<&'e str>,
 ) -> Option<Value> {
-    let under: Vec<&El> = els
-        .iter()
-        .filter(|e| {
-            // A part on the dwelling's lowest storey also takes the basement floor under it.
-            let basement = part.bottom == 0 && part.basement.is_some_and(|b| b.level == e.level);
-            ((horizontal(e, "BuildingElementGround") && (e.level == part.level || basement))
-                || (is_raised_floor(e) && e.level == part.level))
-                && inside(part.point, &e.pts)
-        })
+    let under: Vec<&El> = floor_candidates(els, part.bottom, part.level, part.basement)
+        .into_iter()
+        .filter(|e| is_under(part.ring, &e.pts))
         .collect();
     used.extend(under.iter().map(|e| e.name));
     for e in &under {
@@ -253,6 +673,31 @@ pub(super) fn part_floor<'e>(
             return Some(
                 json!({"floor_type": "not next to ground (external)", "construction": key}),
             );
+        }
+        many if many.iter().all(|e| is_ground(e)) => {
+            // Ours: floors left under one part (a room in the roof over two, or floors HEMIE
+            // takes as one) give it the largest; one of another kind is reported.
+            let largest = *many
+                .iter()
+                .max_by(|a, b| {
+                    overlap(part.ring, &snapped(&a.pts, part.ring))
+                        .total_cmp(&overlap(part.ring, &snapped(&b.pts, part.ring)))
+                })
+                .expect("floors");
+            let others: Vec<&str> = many
+                .iter()
+                .filter(|e| floor_key(e) != floor_key(largest))
+                .map(|e| e.name)
+                .collect();
+            if !others.is_empty() {
+                let kind = largest
+                    .text("floor_type")
+                    .unwrap_or("its type")
+                    .replace('_', " ")
+                    .to_lowercase();
+                ctx.notices.push(notice(&largest.path(), format!("Building part '{name}' has floors {} that differ. The existing-building EPC takes one floor per building part, so {} goes as '{}' does: {kind}.", quoted(&many.iter().map(|e| e.name).collect::<Vec<_>>()), quoted(&others), largest.name)));
+            }
+            largest
         }
         many => {
             ctx.errors.push(error("FLOOR", many[0].path(), format!("Building part '{name}' has floors {} under it. The existing-building EPC gives each building part one floor; draw one floor under it.", quoted(&many.iter().map(|e| e.name).collect::<Vec<_>>()))));
@@ -362,7 +807,7 @@ fn ground_floor(ctx: &mut Ctx, g: &El, part: &PartFloor, ground_total: f64) -> O
 pub(super) fn unused_floors(ctx: &mut Ctx, els: &[El], used: &BTreeSet<&str>) {
     for e in els
         .iter()
-        .filter(|e| is_raised_floor(e) && !used.contains(e.name))
+        .filter(|e| (is_raised_floor(e) || is_ground(e)) && !used.contains(e.name))
     {
         ctx.errors.push(error("FLOOR", e.path(), format!("Floor '{}' on floor {} is under no building part's lowest storey. The existing-building EPC gives each building part one floor, under its lowest storey; move it under the storey it carries or delete it.", e.name, e.level)));
     }
@@ -700,6 +1145,33 @@ Basement floor,Z,BuildingElementGround,48,,,,,Heated_basement,2.5,,,,"0.000,0.00
             .contains("so the constructions of walls 'B0', 'B1', 'B2', 'B3' are not used")));
     }
 
+    /// The pinned HEMIE counts storeys only, so a heated basement's 48 m² is not in its floor area
+    /// or volume. The zone's living and rest-of-dwelling areas (20 + 76 m², drawn with the
+    /// basement) must agree with HEMIE's storeys: rest of dwelling 76 - 48 = 28 m² (by hand).
+    #[test]
+    fn a_heated_basements_area_leaves_the_rest_of_dwelling_area_hemie_counts() {
+        let (model, errors, notices) = run(&editor_basement_below(&[], EDITOR_BASEMENT_FLOOR));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let zone = &model["Zone"];
+        assert_eq!(zone["livingroom_area"], 20.0);
+        assert_eq!(zone["restofdwelling_area"], 28.0);
+        let storeys: f64 = zone["building_parts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|p| p["storeys"].as_array().unwrap().clone())
+            .map(|s| signed_area(&linear_ring(s["floorplan"].as_str().unwrap()).unwrap()).abs())
+            .sum();
+        assert_eq!(storeys, 20.0 + 28.0);
+        assert!(
+            notices.iter().any(|n| n
+                .message
+                .contains("Heated basement 'Basement floor' (48 m²)")
+                && n.message.contains("76 to 28 m²")),
+            "{notices:#?}"
+        );
+    }
+
     #[test]
     fn basement_depth_comes_from_the_walls_when_the_floor_states_none() {
         let floor = EDITOR_BASEMENT_FLOOR.replace(",Heated_basement,2.5,", ",Heated_basement,,");
@@ -835,6 +1307,515 @@ Basement floor,Z,BuildingElementGround,48,,,,,Heated_basement,2.5,,,,"0.000,0.00
         assert!(messages
             .iter()
             .any(|m| m.contains("has no roof or party ceiling drawn over it")));
+    }
+
+    /// Ground floors from (name, floor type, extra columns' values, level, outline).
+    fn grounds(floors: &[(&str, &str, &str, i64, &[P])]) -> String {
+        let rows: Vec<String> = floors
+            .iter()
+            .map(|(name, floor_type, depth, level, pts)| {
+                format!(
+                    "{name},Z,BuildingElementGround,{},{floor_type},{depth},\"{}\"",
+                    signed_area(pts).abs(),
+                    coords(*level, pts)
+                )
+            })
+            .collect();
+        format!(
+            "Ground Elements\nName,Zone,Type,area,floor_type,depth_basement_floor,coords\n{}",
+            rows.join("\n")
+        )
+    }
+
+    const FRONT_HALF: [P; 4] = [[0.0, 0.0], [8.0, 0.0], [8.0, 3.0], [0.0, 3.0]];
+    const REAR_HALF: [P; 4] = [[0.0, 3.0], [8.0, 3.0], [8.0, 6.0], [0.0, 6.0]];
+    const WEST_HALF: [P; 4] = [[0.0, 0.0], [4.0, 0.0], [4.0, 6.0], [0.0, 6.0]];
+    const EAST_HALF: [P; 4] = [[4.0, 0.0], [8.0, 0.0], [8.0, 6.0], [4.0, 6.0]];
+
+    fn two_storeys_flat_roof() -> Vec<String> {
+        let mut exposed = box_walls(&BOX, &[0, 1]);
+        exposed.push(plane("Roof", 2, &BOX, 0.0, 0.0, false));
+        exposed
+    }
+
+    /// Each part's (floor type, footprint area), in part order.
+    fn floors_of(model: &Value) -> Vec<(String, f64)> {
+        let parts = model["Zone"]["building_parts"].as_object().unwrap();
+        parts
+            .values()
+            .map(|p| {
+                let ring = linear_ring(p["storeys"][0]["floorplan"].as_str().unwrap()).unwrap();
+                (
+                    p["floor"]["floor_type"]
+                        .as_str()
+                        .unwrap_or("none")
+                        .to_string(),
+                    signed_area(&ring).abs(),
+                )
+            })
+            .collect()
+    }
+
+    /// The audit's mixed floor: an 8 x 6 m two-storey house, suspended front half and solid rear
+    /// half. HEMIE gives a part one floor, so the house is two parts, one per floor: 24 m²
+    /// suspended and 24 m² slab (by hand), not 48 m² of whichever floor holds one test point.
+    #[test]
+    fn a_part_over_two_ground_floors_is_one_part_per_floor() {
+        let text = csv(
+            SETTINGS,
+            &two_storeys_flat_roof(),
+            &grounds(&[
+                ("Suspended front", "Suspended_floor", "", 0, &FRONT_HALF),
+                ("Solid rear", "Slab_no_edge_insulation", "", 0, &REAR_HALF),
+            ]),
+        );
+        let (model, errors, _) = run(&text);
+        assert!(errors.is_empty(), "{errors:#?}");
+        let mut floors = floors_of(&model);
+        floors.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            floors,
+            vec![
+                ("slab no edge insulation".to_string(), 24.0),
+                ("suspended".to_string(), 24.0)
+            ]
+        );
+        let parts = model["Zone"]["building_parts"].as_object().unwrap();
+        for part in parts.values() {
+            // Both storeys over each floor, and the one roof drawn over the house.
+            assert_eq!(part["storeys"].as_array().unwrap().len(), 2);
+            assert_eq!(part["roof"]["roof_type"], "Unknown Flat");
+            // The dwelling's ground floor area, as HEMIE takes it.
+            assert_eq!(part["floor"]["total_area"], 48.0);
+        }
+        // Every wall edge over 2 storeys: the shared edge at y = 3 carries none.
+        let walls: usize = parts
+            .values()
+            .map(|p| p["walls"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(walls, 2 * 6);
+    }
+
+    /// The audit's partial cellar: an unheated cellar under the east half (floor -1, 2.4 m deep)
+    /// and a slab under the west half. Each half is its own part over its own floor, whichever
+    /// half holds the old test point.
+    #[test]
+    fn a_cellar_under_half_the_house_is_the_floor_of_that_half_only() {
+        for (cellar, slab) in [(EAST_HALF, WEST_HALF), (WEST_HALF, EAST_HALF)] {
+            let mut exposed: Vec<String> = box_walls(&cellar, &[-1])
+                .into_iter()
+                .map(|w| w.replace(",90,1,2.8,0,0,", ",90,1,2.4,0,-2.4,"))
+                .collect();
+            exposed.extend(two_storeys_flat_roof());
+            let text = csv(
+                SETTINGS,
+                &exposed,
+                &grounds(&[
+                    ("Cellar floor", "Unheated_basement", "2.4", -1, &cellar),
+                    ("Slab", "Slab_no_edge_insulation", "", 0, &slab),
+                ]),
+            );
+            let (model, errors, _) = run(&text);
+            assert!(errors.is_empty(), "{errors:#?}");
+            let mut floors = floors_of(&model);
+            floors.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                floors,
+                vec![
+                    ("slab no edge insulation".to_string(), 24.0),
+                    ("unheated basement".to_string(), 24.0)
+                ]
+            );
+            let parts = model["Zone"]["building_parts"].as_object().unwrap();
+            let over_cellar = parts
+                .values()
+                .find(|p| p["floor"]["floor_type"] == "unheated basement")
+                .unwrap();
+            assert_eq!(over_cellar["floor"]["depth_basement_floor"], 2.4);
+        }
+    }
+
+    /// The audit's two-storey extension flush with the house: main walls 2.9 m, extension walls
+    /// 2.5 m, on both storeys, under roofs of their own.
+    fn flush_extension(floors: &str, split_west_wall: bool) -> String {
+        let l: [P; 6] = [
+            [0.0, 0.0],
+            [8.0, 0.0],
+            [8.0, 6.0],
+            [4.0, 6.0],
+            [4.0, 9.0],
+            [0.0, 9.0],
+        ];
+        let mut exposed = Vec::new();
+        for level in [0, 1] {
+            let name = |i: usize| {
+                if level == 0 && i == 0 {
+                    "W00".to_string()
+                } else {
+                    format!("L{level} {i}")
+                }
+            };
+            for i in 0..5 {
+                let h = if i < 3 { 2.9 } else { 2.5 };
+                exposed.push(wall(&name(i), level, l[i], l[(i + 1) % 6], h));
+            }
+            if split_west_wall {
+                exposed.push(wall(&name(5), level, l[5], [0.0, 6.0], 2.5));
+                exposed.push(wall(&format!("L{level} 6"), level, [0.0, 6.0], l[0], 2.9));
+            } else {
+                exposed.push(wall(&name(5), level, l[5], l[0], 2.5));
+            }
+        }
+        exposed.push(plane("Roof", 2, &BOX, 0.0, 0.0, false));
+        exposed.push(plane("Ext roof", 2, &EXT, 0.0, 0.0, false));
+        csv(SETTINGS, &exposed, floors)
+    }
+
+    const EXT: [P; 4] = [[0.0, 6.0], [4.0, 6.0], [4.0, 9.0], [0.0, 9.0]];
+
+    fn volume(model: &Value) -> f64 {
+        model["Zone"]["building_parts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|p| p["storeys"].as_array().unwrap().clone())
+            .map(|s| {
+                let ring = linear_ring(s["floorplan"].as_str().unwrap()).unwrap();
+                signed_area(&ring).abs() * s["ceiling_height"].as_f64().unwrap()
+            })
+            .sum()
+    }
+
+    /// Drawn as the Room tool draws them (a floor and walls per room), the house and the extension
+    /// are two parts with their own ceilings, 2.65 m and 2.25 m: volume (48 x 2.65 + 12 x 2.25) x 2
+    /// = 308.4 m³ by hand, not one part at the averaged ceiling (295.4 m³).
+    #[test]
+    fn a_flush_extension_with_its_own_floor_keeps_its_own_ceiling_height() {
+        let floors = grounds(&[
+            ("Main floor", "Slab_no_edge_insulation", "", 0, &BOX),
+            ("Ext floor", "Slab_no_edge_insulation", "", 0, &EXT),
+        ]);
+        let (model, errors, notices) = run(&flush_extension(&floors, true));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let mut ceilings: Vec<Vec<f64>> = model["Zone"]["building_parts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|p| {
+                p["storeys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| s["ceiling_height"].as_f64().unwrap())
+                    .collect()
+            })
+            .collect();
+        ceilings.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(ceilings, vec![vec![2.25, 2.25], vec![2.65, 2.65]]);
+        assert!((volume(&model) - 308.4).abs() < 1e-9, "{}", volume(&model));
+        assert!(!notices
+            .iter()
+            .any(|n| n.message.contains("length-weighted mean")));
+    }
+
+    /// Drawn as one L-shaped floor with one west wall along both, the extension is not a part of
+    /// its own: the averaged ceiling is reported naming the walls of each height and how to give
+    /// each part its own.
+    #[test]
+    fn an_averaged_ceiling_names_the_walls_of_each_height() {
+        let l: [P; 6] = [
+            [0.0, 0.0],
+            [8.0, 0.0],
+            [8.0, 6.0],
+            [4.0, 6.0],
+            [4.0, 9.0],
+            [0.0, 9.0],
+        ];
+        let floors = grounds(&[("Ground", "Slab_no_edge_insulation", "", 0, &l)]);
+        let (_, errors, notices) = run(&flush_extension(&floors, false));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert!(
+            notices.iter().any(|n| n.message.contains(
+                "Main, floor 0: walls 'L0 3', 'L0 4', 'L0 5' are 2.5 m high and walls 'L0 1', 'L0 2', 'W00' 2.9 m"
+            ) && n.message.contains("draw each part's own floor")),
+            "{notices:#?}"
+        );
+    }
+
+    /// A ground floor that no part takes is never dropped silently.
+    #[test]
+    fn a_ground_floor_under_no_part_fails_naming_it() {
+        let stray: [P; 4] = [[20.0, 0.0], [24.0, 0.0], [24.0, 4.0], [20.0, 4.0]];
+        let text = csv(
+            SETTINGS,
+            &two_storeys_flat_roof(),
+            &grounds(&[
+                ("Floor", "Slab_no_edge_insulation", "", 0, &BOX),
+                ("Stray", "Slab_no_edge_insulation", "", 0, &stray),
+            ]),
+        );
+        let (_, errors, _) = run(&text);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.path.ends_with("/Stray") && e.message.contains("'Stray'")),
+            "{errors:#?}"
+        );
+    }
+
+    /// The converter's parts for the rear-extension fixtures, which the editor's "Select this
+    /// part" test reads: the extension apart, and with one L-shaped floor and one west wall that
+    /// both parts share.
+    #[test]
+    fn the_rear_extension_parts_are_the_editors_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/hemie_rear_extension_parts.json"
+        ))
+        .unwrap();
+        for (key, text) in [
+            (
+                "separate",
+                include_str!("../tests/fixtures/hemie_rear_extension.csv"),
+            ),
+            (
+                "shared",
+                include_str!("../tests/fixtures/hemie_rear_extension_shared.csv"),
+            ),
+        ] {
+            let parts: Vec<Value> = run_parts(text)
+                .into_iter()
+                .map(|(name, elements)| json!({"name": name, "elements": elements}))
+                .collect();
+            assert_eq!(Value::Array(parts), fixture[key], "{key}");
+        }
+    }
+
+    /// A terrace with a loft conversion over a suspended front and a solid rear: the room in the
+    /// roof keeps the house one part, over its larger floor (28 m² of 48), reported.
+    #[test]
+    fn a_room_in_the_roof_over_two_floors_stays_one_part_over_the_larger() {
+        let front: [P; 4] = [[0.0, 0.0], [8.0, 0.0], [8.0, 3.5], [0.0, 3.5]];
+        let rear: [P; 4] = [[0.0, 3.5], [8.0, 3.5], [8.0, 6.0], [0.0, 6.0]];
+        let west: [P; 4] = [[0.0, 0.0], [4.5, 0.0], [4.5, 6.0], [0.0, 6.0]];
+        let east: [P; 4] = [[4.5, 0.0], [8.0, 0.0], [8.0, 6.0], [4.5, 6.0]];
+        for (larger, smaller) in [(front, rear), (west, east)] {
+            let mut exposed = box_walls(&BOX, &[0, 1]);
+            exposed.extend(super::super::tests::heated_roof());
+            exposed.push(super::super::tests::gable("G W", [0.0, 0.0], [0.0, 6.0]));
+            exposed.push(super::super::tests::gable("G E", [8.0, 0.0], [8.0, 6.0]));
+            let text = csv(
+                SETTINGS,
+                &exposed,
+                &grounds(&[
+                    ("Floor front", "Suspended_floor", "", 0, &larger),
+                    ("Floor rear", "Slab_no_edge_insulation", "", 0, &smaller),
+                ]),
+            );
+            let (model, errors, notices) = run(&text);
+            assert!(errors.is_empty(), "{errors:#?}");
+            let parts = model["Zone"]["building_parts"].as_object().unwrap();
+            assert_eq!(parts.len(), 1, "{parts:#?}");
+            assert_eq!(parts["Main"]["roof"]["roof_type"], "Room In Roof");
+            assert_eq!(parts["Main"]["floor"]["floor_type"], "suspended");
+            assert!(
+                notices.iter().any(|n| n.message
+                    == "Building part 'Main' has floors 'Floor front', 'Floor rear' that differ. The existing-building EPC takes one floor per building part, so 'Floor rear' goes as 'Floor front' does: suspended floor."),
+                "{notices:#?}"
+            );
+        }
+    }
+
+    /// The preset a floor names (`preset_id`) is kept, unused, on an existing building: two
+    /// floors that differ only in it are one floor, and the model is as without it.
+    #[test]
+    fn a_floor_that_names_a_preset_is_the_same_floor() {
+        let front: [P; 4] = [[0.0, 0.0], [8.0, 0.0], [8.0, 3.5], [0.0, 3.5]];
+        let rear: [P; 4] = [[0.0, 3.5], [8.0, 3.5], [8.0, 6.0], [0.0, 6.0]];
+        let mut exposed = box_walls(&BOX, &[0, 1]);
+        exposed.extend(super::super::tests::heated_roof());
+        exposed.push(super::super::tests::gable("G W", [0.0, 0.0], [0.0, 6.0]));
+        exposed.push(super::super::tests::gable("G E", [8.0, 0.0], [8.0, 6.0]));
+        let text = csv(
+            SETTINGS,
+            &exposed,
+            &grounds(&[
+                ("Floor front", "Suspended_floor", "", 0, &front),
+                ("Floor rear", "Suspended_floor", "", 0, &rear),
+            ]),
+        );
+        let named = text
+            .replacen(
+                "depth_basement_floor,coords\n",
+                "depth_basement_floor,coords,extra_json\n",
+                1,
+            )
+            .lines()
+            .map(|line| {
+                if line.starts_with("Floor front,") {
+                    format!("{line},\"{{\"\"preset_id\"\":\"\"p1\"\"}}\"")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(named.contains("preset_id"));
+        let (model, errors, notices) = run(&named);
+        let (plain, _, plain_notices) = run(&text);
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert_eq!(model, plain);
+        assert_eq!(notices, plain_notices);
+    }
+
+    /// The rear floor drawn 0.1 m over the front one (the review's case), and drawn with a
+    /// 0.8 x 0.5 m nib into it: two parts, one per floor, with no sliver part. The 0.1 m overlap
+    /// is drawn under both floors, so its 0.8 m² goes to one of them: 24.8 + 23.2 or 24 + 24 m².
+    #[test]
+    fn floors_drawn_a_little_over_one_another_make_no_sliver_part() {
+        let overlapping: [P; 4] = [[0.0, 2.9], [8.0, 2.9], [8.0, 6.0], [0.0, 6.0]];
+        let nib: [P; 6] = [
+            [0.0, 2.5],
+            [0.8, 2.5],
+            [0.8, 3.0],
+            [8.0, 3.0],
+            [8.0, 6.0],
+            [0.0, 6.0],
+        ];
+        for rear in [&overlapping[..], &nib[..]] {
+            let text = csv(
+                SETTINGS,
+                &two_storeys_flat_roof(),
+                &grounds(&[
+                    ("Suspended front", "Suspended_floor", "", 0, &FRONT_HALF),
+                    ("Solid rear", "Slab_no_edge_insulation", "", 0, rear),
+                ]),
+            );
+            let (model, errors, _) = run(&text);
+            assert!(errors.is_empty(), "{errors:#?}");
+            let mut floors = floors_of(&model);
+            floors.sort_by(|a, b| a.0.cmp(&b.0));
+            let kinds: Vec<&str> = floors.iter().map(|f| f.0.as_str()).collect();
+            assert_eq!(
+                kinds,
+                ["slab no edge insulation", "suspended"],
+                "{floors:?}"
+            );
+            assert!(
+                (floors[0].1 + floors[1].1 - 48.0).abs() < 1e-9,
+                "{floors:?}"
+            );
+            assert!(floors.iter().all(|f| f.1 >= 23.2 - 1e-9), "{floors:?}");
+        }
+    }
+
+    /// Floors meeting along a 0.2 m step, or a 3 x 0.25 m bump, are taken as drawn whichever was
+    /// drawn first: no corner already on the other floor moves. By hand: 24.8 m² suspended and
+    /// 23.2 m² slab for the step, 23.25 and 24.75 m² for the bump.
+    #[test]
+    fn floors_meeting_exactly_keep_their_outlines_in_either_order() {
+        let step_front: [P; 6] = [
+            [0.0, 0.0],
+            [8.0, 0.0],
+            [8.0, 3.2],
+            [4.0, 3.2],
+            [4.0, 3.0],
+            [0.0, 3.0],
+        ];
+        let step_rear: [P; 6] = [
+            [0.0, 3.0],
+            [4.0, 3.0],
+            [4.0, 3.2],
+            [8.0, 3.2],
+            [8.0, 6.0],
+            [0.0, 6.0],
+        ];
+        let bump_front: [P; 8] = [
+            [0.0, 0.0],
+            [8.0, 0.0],
+            [8.0, 3.0],
+            [5.0, 3.0],
+            [5.0, 2.75],
+            [2.0, 2.75],
+            [2.0, 3.0],
+            [0.0, 3.0],
+        ];
+        let bump_rear: [P; 8] = [
+            [0.0, 3.0],
+            [2.0, 3.0],
+            [2.0, 2.75],
+            [5.0, 2.75],
+            [5.0, 3.0],
+            [8.0, 3.0],
+            [8.0, 6.0],
+            [0.0, 6.0],
+        ];
+        for (front, rear, suspended, slab) in [
+            (&step_front[..], &step_rear[..], 24.8, 23.2),
+            (&bump_front[..], &bump_rear[..], 23.25, 24.75),
+        ] {
+            let front = ("Front", "Suspended_floor", "", 0, front);
+            let rear = ("Rear", "Slab_no_edge_insulation", "", 0, rear);
+            for order in [[front, rear], [rear, front]] {
+                let (model, errors, _) =
+                    run(&csv(SETTINGS, &two_storeys_flat_roof(), &grounds(&order)));
+                assert!(errors.is_empty(), "{errors:#?}");
+                let mut floors = floors_of(&model);
+                floors.sort_by(|a, b| a.0.cmp(&b.0));
+                assert_eq!(floors.len(), 2, "{floors:?}");
+                assert!(
+                    (floors[0].1 - slab).abs() < 1e-9 && (floors[1].1 - suspended).abs() < 1e-9,
+                    "{floors:?}"
+                );
+            }
+        }
+    }
+
+    /// Two slab rooms drawn to the inside faces of a 350 mm wall leave a 2.1 m² strip under it
+    /// that no floor covers: it joins a room, and the house is the one part a single floor gives.
+    #[test]
+    fn rooms_drawn_to_the_inside_faces_of_a_wall_are_one_part() {
+        let west: [P; 4] = [[0.0, 0.0], [4.5, 0.0], [4.5, 6.0], [0.0, 6.0]];
+        let east: [P; 4] = [[4.85, 0.0], [8.0, 0.0], [8.0, 6.0], [4.85, 6.0]];
+        let (model, errors, _) = run(&csv(
+            SETTINGS,
+            &two_storeys_flat_roof(),
+            &grounds(&[
+                ("West room", "Slab_no_edge_insulation", "", 0, &west),
+                ("East room", "Slab_no_edge_insulation", "", 0, &east),
+            ]),
+        ));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert_eq!(
+            floors_of(&model),
+            vec![("slab no edge insulation".to_string(), 48.0)]
+        );
+    }
+
+    /// Two rooms drawn with a slab floor each, as the Room tool draws them, are the one part a
+    /// single floor gives: the same storeys, walls and floor (so the same B' from the whole
+    /// part's area and exposed perimeter).
+    #[test]
+    fn two_rooms_with_the_same_floor_are_one_part() {
+        let (single, errors, _) = run(&csv(
+            SETTINGS,
+            &two_storeys_flat_roof(),
+            &grounds(&[("Floor", "Slab_no_edge_insulation", "", 0, &BOX)]),
+        ));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let (rooms, errors, _) = run(&csv(
+            SETTINGS,
+            &two_storeys_flat_roof(),
+            &grounds(&[
+                ("Floor", "Slab_no_edge_insulation", "", 0, &WEST_HALF),
+                ("Floor 2", "Slab_no_edge_insulation", "", 0, &EAST_HALF),
+            ]),
+        ));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert_eq!(
+            rooms["Zone"]["building_parts"], single["Zone"]["building_parts"],
+            "{:#}",
+            rooms["Zone"]["building_parts"]
+        );
     }
 
     /// The editor's "Select this part" selects each part's elements as the converter gives them.

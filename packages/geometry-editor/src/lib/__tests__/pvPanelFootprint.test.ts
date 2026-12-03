@@ -6,6 +6,7 @@ import {
   buildPvPanelRectangleCoords,
   rebuildPvRectangleFromBottomEdgeDimensions,
   derivePvDimensionsFromCoords,
+  pvDimensionNotes,
   getPvFootprintDimensionsFromPreset,
   readPvFootprintFlags,
   rebuildPvRectangleFromBottomEdge,
@@ -77,10 +78,35 @@ describe('pvPanelFootprint', () => {
         { x: 0, y: 1 },
       ],
       60,
+      180,
     );
 
     expect(derived?.width).toBeCloseTo(2, 6);
     expect(derived?.height).toBeCloseTo(2, 6);
+  });
+
+  it('derivePvDimensionsFromCoords takes the width along the contour when the first edge runs up the slope', () => {
+    // A 3 m (east–west) × 2 m (north–south) footprint at 30°, drawn starting on its 2 m edge.
+    // Facing south (or north): 3 m wide, 2 / cos 30° high; facing east: 2 m wide.
+    const footprint = [{ x: 1, y: -3 }, { x: 1, y: -1 }, { x: 4, y: -1 }, { x: 4, y: -3 }];
+    for (const bearing of [0, 180]) {
+      const derived = derivePvDimensionsFromCoords(footprint, 30, bearing);
+      expect(derived?.width).toBeCloseTo(3, 6);
+      expect(derived?.height).toBeCloseTo(2 / Math.cos(Math.PI / 6), 6);
+    }
+    expect(derivePvDimensionsFromCoords(footprint, 30, 90)?.width).toBeCloseTo(2, 6);
+    // With no bearing the width is the first drawn edge, as before.
+    expect(derivePvDimensionsFromCoords(footprint, 30, undefined)?.width).toBeCloseTo(2, 6);
+  });
+
+  it('pvDimensionNotes says the size is equivalent only when the footprint is not a rectangle', () => {
+    // A rectangle drawn from up the slope: its size is as drawn, whichever edge came first.
+    expect(pvDimensionNotes([{ x: 1, y: -3 }, { x: 1, y: -1 }, { x: 4, y: -1 }, { x: 4, y: -3 }], 30, 180)).toBeNull();
+    // A trapezoid: the width is the 4 m eaves edge, the ridge-side edge is 2 m.
+    expect(pvDimensionNotes([{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 3, y: 2 }, { x: 1, y: 2 }], 30, 180)).toEqual({
+      width: 'Width is the edge of this PV footprint along the slope.',
+      height: 'Height is equivalent: plan footprint area divided by that width, then pitch-corrected.',
+    });
   });
 
   it('derivePvDimensionsFromCoords uses the first edge rather than the axis-aligned bbox', () => {
@@ -92,6 +118,7 @@ describe('pvPanelFootprint', () => {
         { x: -1, y: 1 },
       ],
       0,
+      135,
     );
 
     expect(derived?.width).toBeCloseTo(Math.sqrt(8), 6);

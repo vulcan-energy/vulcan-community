@@ -179,7 +179,7 @@ export const NAMING_RULE_DEFINITIONS: ReadonlyArray<NamingRuleDefinition> = [
   { id: 'ventilationDuctwork', label: 'Ventilation ductwork', defaultLabel: 'Duct', labelMode: 'editable', preview: { ruleId: 'ventilationDuctwork', defaultLabel: 'Duct', floor: 'GF' } },
   { id: 'ventilationTerminal', label: 'MVHR terminals', defaultLabel: 'Terminal', labelMode: 'editable', preview: { ruleId: 'ventilationTerminal', defaultLabel: 'Terminal', floor: 'GF' } },
   { id: 'waterPipework', label: 'Water pipework', defaultLabel: 'Pipe', labelMode: 'editable', preview: { ruleId: 'waterPipework', defaultLabel: 'Pipe', floor: 'GF' } },
-  { id: 'contextShading', label: 'Context shading', defaultLabel: 'Context', labelMode: 'editable', preview: { ruleId: 'contextShading', defaultLabel: 'Context', floor: 'GF' } },
+  { id: 'contextShading', label: 'External shading', defaultLabel: 'External shading', labelMode: 'editable', preview: { ruleId: 'contextShading', defaultLabel: 'External shading', floor: 'GF' } },
   { id: 'vent', label: 'Vents', defaultLabel: 'Vent', labelMode: 'editable', preview: { ruleId: 'vent', defaultLabel: 'Vent', floor: 'GF' } },
   { id: 'onSiteGeneration', label: 'On-site generation', defaultLabel: 'Solar Panel', labelMode: 'editable', preview: { ruleId: 'onSiteGeneration', defaultLabel: 'Solar Panel', floor: 'F1' } },
   { id: 'electricBattery', label: 'Electric batteries', defaultLabel: 'Electric Battery', labelMode: 'editable', preview: { ruleId: 'electricBattery', defaultLabel: 'Electric Battery', floor: 'GF' } },

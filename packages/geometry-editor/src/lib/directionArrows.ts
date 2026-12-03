@@ -29,7 +29,7 @@ export interface ArrowHeadPoints {
 
 /**
  * Direction arrow for line elements and sloped polygons.
- * Tip direction = opening-outward from segment sense A→B (same as 3D window shading); `orientation360` is only required to exist.
+ * Tip direction = opening-outward from segment sense A→B (same as 3D window shading); a polygon must have `orientation360`.
  * Orientation-axis slopes use their authored fall line; bottom-edge slopes retain the first-edge convention.
  */
 export function calculateDirectionArrow(element: Element, globalOrientationOffset?: number): DirectionArrow | null {
@@ -43,13 +43,14 @@ export function calculateDirectionArrow(element: Element, globalOrientationOffse
     return null;
   }
 
-  // Must have orientation360 property
-  if (element.orientation360 === undefined || element.orientation360 === null) {
+  // A polygon needs its orientation360; a line points out of its own segment (a hosted window
+  // stores none: it faces its host).
+  if (element.coordinates.length > 2 && (element.orientation360 === undefined || element.orientation360 === null)) {
     return null;
   }
 
   if (isOrientationPitchAxis(element)) {
-    if (element.coordinates.length < 3 || !Number.isFinite(globalOrientationOffset)) return null;
+    if (element.coordinates.length < 3 || element.orientation360 == null || !Number.isFinite(globalOrientationOffset)) return null;
     const centroid = polygonPlanCentroid(element.coordinates);
     if (!centroid) return null;
     const { x: centerX, y: centerY } = centroid;
@@ -73,12 +74,8 @@ export function calculateDirectionArrow(element: Element, globalOrientationOffse
   const centerY = (point1.y + point2.y) / 2;
 
   const arrowLength = FIXED_ARROW_LENGTH_M;
-  const dx = point2.x - point1.x;
-  const dy = point2.y - point1.y;
-
-  if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
-    return null;
-  }
+  // An arrow shows wherever the line has a bearing (orientation360FromSegmentOutwardModelXY).
+  if (orientation360FromSegmentOutwardModelXY(point1.x, point1.y, point2.x, point2.y) === null) return null;
 
   const { openingOutward } = segmentTangentAndOpeningOutwardModelXY(point1.x, point1.y, point2.x, point2.y);
   const arrowX = centerX + arrowLength * openingOutward[0];
@@ -88,7 +85,7 @@ export function calculateDirectionArrow(element: Element, globalOrientationOffse
   const orientation =
     shape === 'sloped-polygon' && typeof element.orientation360 === 'number'
       ? element.orientation360
-      : orientation360FromSegmentOutwardModelXY(point1.x, point1.y, point2.x, point2.y) ?? 0;
+      : orientation360FromSegmentOutwardModelXY(point1.x, point1.y, point2.x, point2.y)!;
 
   return {
     centerX,
@@ -155,12 +152,8 @@ export function calculateDrawingPreviewArrow(
 
   const arrowLength = FIXED_ARROW_LENGTH_M;
 
-  const dx = point2.x - point1.x;
-  const dy = point2.y - point1.y;
-
-  if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
-    return null;
-  }
+  // An arrow shows wherever the line has a bearing (orientation360FromSegmentOutwardModelXY).
+  if (orientation360FromSegmentOutwardModelXY(point1.x, point1.y, point2.x, point2.y) === null) return null;
 
   const { openingOutward } = segmentTangentAndOpeningOutwardModelXY(point1.x, point1.y, point2.x, point2.y);
   const arrowX = centerX + arrowLength * openingOutward[0];
@@ -173,6 +166,6 @@ export function calculateDrawingPreviewArrow(
     centerY,
     arrowX,
     arrowY,
-    orientation: orientation ?? 0,
+    orientation: orientation!,
   };
 }

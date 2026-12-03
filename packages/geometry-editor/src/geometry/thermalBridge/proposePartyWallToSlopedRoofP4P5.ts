@@ -7,6 +7,7 @@
  *
  * **Flat** (`pitch` 0°) party wall × roof edges use {@link proposePartyWallToFlatRoofP4ThermalBridges} (**P4** only).
  */
+import type { StackFloor } from '../../lib/elementCanvasFloor';
 import { isRoofLikeOpaqueElement } from '../../lib/roofElement';
 import { elementBaseElevationMForTb } from '../../lib/geometry3dMapper';
 import { isOrientationPitchAxis, slopedPolygonPlaneBasis } from '../../lib/slopePitchAxis';
@@ -16,7 +17,7 @@ import { computeThermalBridgeLinearRunLengthM } from '../../lib/thermalBridgeLin
 import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
 import type { Floor } from '../../geometry/types';
 import type { BuildingElementOpaque, Element } from '../types';
-import { roundToTwoDecimals } from '../constants';
+import { roundToTwoDecimals, pitchFacing } from '../constants';
 import { zonesCompatible } from './proposeAdjacentWallJunction';
 import { overlapEndpointsOnRoofPlanEdgeForPartyWall } from './partyWallRoofOverlap';
 import { isPartyWallVerticalEnvelopeLine } from './proposePartyWallToExternalE18';
@@ -25,7 +26,7 @@ import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
 
 function isPitchSlopedNotFlat(o: BuildingElementOpaque): boolean {
   const p = o.pitch;
-  return typeof p === 'number' && Number.isFinite(p) && p > 0 && p < 90;
+  return typeof p === 'number' && Number.isFinite(p) && p > 0 && pitchFacing(p) === 'up';
 }
 
 function defaultP4P5CodeForRoof(o: BuildingElementOpaque): 'P4' | 'P5' {
@@ -41,7 +42,7 @@ export function isSlopedRoofOpaqueForP4P5(o: BuildingElementOpaque): boolean {
   return isPitchSlopedNotFlat(o);
 }
 
-function zEavesM(o: BuildingElementOpaque, floors: Floor[] | undefined): number {
+function zEavesM(o: BuildingElementOpaque, floors: StackFloor[] | undefined): number {
   if (floors && floors.length > 0) return elementBaseElevationMForTb(o, floors);
   const c = o.coordinates;
   const bh = o.base_height;
@@ -58,10 +59,10 @@ function zEavesM(o: BuildingElementOpaque, floors: Floor[] | undefined): number 
 
 export function proposePartyWallToSlopedRoofP4P5ThermalBridges(
   elements: Element[],
-  floors?: Floor[] | undefined,
+  rawFloors?: Floor[] | undefined,
   globalOrientationOffset?: number,
 ): FacadeOpeningTbProposal[] {
-  floors = withEffectiveStoreyHeights(floors, elements);
+  const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const out: FacadeOpeningTbProposal[] = [];
   const partyWalls = elements.filter((e) => isPartyWallVerticalEnvelopeLine(e));
 

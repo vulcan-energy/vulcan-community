@@ -11,7 +11,7 @@ import { targetSchemaMode } from '../../../geometry-editor-host/src/schemaPort';
 import { fieldUnitForAdornment, resolveFieldPresentation } from '../lib/fieldPresentation';
 import {
   CompactSegmentedControl,
-  CompactSwitch,
+  YesNoControl,
   WindowDetailSection,
   WINDOW_DETAIL_ROW_MARGIN,
 } from './WindowDetailControls';
@@ -35,6 +35,8 @@ export interface WindowTreatmentFieldsProps {
   flat?: boolean;
   /** A host note on what a check makes of this treatment; shown under the fields. */
   note?: string | null;
+  /** Why the target cannot run a window treatment (`unsupportedChoices.ts`): it cannot be turned on. */
+  unsupported?: string;
 }
 
 const ROW = WINDOW_DETAIL_ROW_MARGIN;
@@ -90,6 +92,7 @@ export const WindowTreatmentFields: React.FC<WindowTreatmentFieldsProps> = ({
   elementType,
   flat = false,
   note,
+  unsupported,
 }) => {
   const schemaPort = useGeometrySchemaPort();
   const schemaMode = targetSchemaMode(schemaPort);
@@ -173,34 +176,32 @@ export const WindowTreatmentFields: React.FC<WindowTreatmentFieldsProps> = ({
       fieldKey="treatment"
       compact={compact}
       label={renderFieldLabelWithTooltip('Blinds / curtains', elementType)}
-      actions={
-        <>
-          {form.enabled ? (
-            <CompactSegmentedControl
-              compact
-              ariaLabel="Blinds or curtains source"
-              value={tableMode ? 'table' : 'custom'}
-              onChange={(value) => (value === 'custom' ? goCustom() : goTable())}
-              options={[
-                { value: 'table', label: 'Table' },
-                { value: 'custom', label: 'Custom' },
-              ]}
-            />
-          ) : null}
-          <CompactSwitch
-            checked={form.enabled}
-            onChange={(checked) => apply({ ...form, enabled: checked })}
-            label="On"
-          />
-        </>
-      }
+      actions={form.enabled ? (
+        <CompactSegmentedControl
+          compact
+          ariaLabel="Blinds or curtains source"
+          value={tableMode ? 'table' : 'custom'}
+          onChange={(value) => (value === 'custom' ? goCustom() : goTable())}
+          options={[
+            { value: 'table', label: 'Table' },
+            { value: 'custom', label: 'Custom' },
+          ]}
+        />
+      ) : null}
     >
+      <YesNoControl
+        ariaLabel="Blinds or curtains"
+        value={form.enabled}
+        onChange={(enabled) => apply({ ...form, enabled })}
+        yesBlocked={unsupported}
+      />
       {form.enabled && (
         <div
           style={{
             border: 'var(--border-width-thin) solid var(--border-subtle)',
             borderRadius: 'var(--radius-lg)',
             padding: compact ? '6px 10px' : '8px 12px',
+            marginTop: compact ? '6px' : '8px',
             boxSizing: 'border-box',
           }}
         >
@@ -302,7 +303,7 @@ export const WindowTreatmentFields: React.FC<WindowTreatmentFieldsProps> = ({
                     <ResolvedFieldLabel presentation={transmittancePresentation} useFHSSchema={schemaMode === 'fhs'} />,
                     '0–1. Higher = more sun gets in.',
                   )}
-                  title="Fraction of solar heat that still enters the zone when closed (0–1). HEM trans_red."
+                  title="Fraction of solar heat that still enters the zone when closed (0–1)."
                   type="number"
                   unit={fieldUnitForAdornment(transmittancePresentation)}
                   step="any"
@@ -318,7 +319,7 @@ export const WindowTreatmentFields: React.FC<WindowTreatmentFieldsProps> = ({
           <div style={{ margin: ROW(compact) }}>
             <StandardInput
               label={<ResolvedFieldLabel presentation={deltaRPresentation} useFHSSchema={schemaMode === 'fhs'} />}
-              title="HEM delta_r: added thermal resistance (fabric and air gap), in m²·K/W."
+              title="Added thermal resistance of the fabric and air gap, in m²·K/W."
               type="number"
               unit={fieldUnitForAdornment(deltaRPresentation)}
               step="any"

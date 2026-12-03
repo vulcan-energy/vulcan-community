@@ -391,7 +391,7 @@ describe('public schema and defaults authoring', () => {
     });
     await user.click(screen.getByRole('button', { name: /Save full defaults/i }));
 
-    expect(await screen.findByText('disk full')).toBeInTheDocument();
+    expect(await screen.findByText('The defaults file was not saved: Vulcan could not write the file. Try again.')).toBeInTheDocument();
   });
 
   it('resets the session and rereads defaults when reopened', async () => {

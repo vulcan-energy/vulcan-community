@@ -249,11 +249,94 @@ describe('ground fields a target does not read', () => {
     );
   };
 
-  it('shows no total area or perimeter where the target hides them', () => {
-    expect(renderFloor(canonicalGeometrySchemaPort).container.textContent).toMatch(/Total area.*Perimeter/);
+  it('shows the total area as the one field where it equals the area, and neither repeated nor lost where the target hides it', () => {
+    const single = renderFloor(canonicalGeometrySchemaPort).container.textContent ?? '';
+    expect(single).toContain('Total area');
+    expect(single).toContain('Perimeter');
+    // The Area readout would repeat the number the Total area field shows as its placeholder.
+    expect(single).not.toContain('Areafrom the drawing');
     const hiding = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hiddenFields: { BuildingElementGround: ['total_area', 'perimeter'] } }) };
     const text = renderFloor(hiding).container.textContent ?? '';
     expect(text).not.toContain('Total area');
     expect(text).not.toContain('Perimeter (m)');
+    expect(text).toContain('Areafrom the drawing');
+  });
+});
+
+it('a suspended floor saved with its walls weighed net of their openings follows a wall U-value edit after open', () => {
+  const builder = openedModel();
+  const zoneId = builder.getState().zones[0]!.id;
+  builder.getState().addElements([{
+    type: 'BuildingElementTransparent', name: 'Window', zoneId, parent_element: 'Wall (S)', pitch: 90,
+    width: 2, height: 2, base_height: 0.5, coordinates: line(1, 0, 3, 0),
+  }] as never);
+  for (const [name, u] of [['Wall (S)', 0.3], ['Wall (N)', 0.6], ['Wall (W)', 0.6]] as const) {
+    const wall = builder.getState().elementsById[idOf(builder, name)]!;
+    builder.getState().updateElement(wall.id, { extra_json: { ...wall.extra_json, u_value: u } } as never);
+  }
+  builder.getState().updateElement(idOf(builder, 'Floor'), { floor_type: 'Suspended_floor' } as never);
+  // As a build that weighed the walls net of openings saved it: (7.2 × 0.3 + 11.2 × 0.6 + 24.92 × 0.6) / 43.32.
+  const csv = builder.getState().generateCSV({ allowUnresolvedMigration: true })
+    .replace(/""thermal_transm_walls"":[\d.]+/, '""thermal_transm_walls"":0.55');
+  expect(csv).toContain('""thermal_transm_walls"":0.55');
+  expect(csv).not.toContain('_thermal_transm_walls_manual');
+
+  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+  store.getState().loadFromCSV(csv);
+  const north = store.getState().elementsById[idOf(store, 'Wall (N)')]!;
+  store.getState().updateElement(north.id, { extra_json: { ...north.extra_json, u_value: 0.2 } } as never);
+  // (7.2 × 0.3 + 11.2 × 0.2 + 24.92 × 0.6) / 43.32.
+  expect((store.getState().elementsById[idOf(store, 'Floor')]!.extra_json as Record<string, unknown>).thermal_transm_walls).toBe(0.45);
+});
+
+describe('a suspended floor follows what its walls weigh', () => {
+  const ttw = (store: Store) =>
+    (store.getState().elementsById[idOf(store, 'Floor')]!.extra_json as Record<string, unknown>).thermal_transm_walls;
+  const setWall = (store: Store, name: string, patch: Record<string, unknown>) => {
+    const wall = store.getState().elementsById[idOf(store, name)]!;
+    const { u_value, ...rest } = patch;
+    store.getState().updateElement(wall.id, {
+      ...rest,
+      ...(u_value === undefined ? {} : { extra_json: { ...wall.extra_json, u_value } }),
+    } as never);
+  };
+  const suspended = (walls: Record<string, Record<string, unknown>>) => {
+    const store = openedModel();
+    for (const [name, patch] of Object.entries(walls)) setWall(store, name, patch);
+    store.getState().updateElement(idOf(store, 'Floor'), { floor_type: 'Suspended_floor' } as never);
+    return store;
+  };
+
+  it('follows a window added to a wall, and then a wall U-value edit', () => {
+    const store = suspended({ 'Wall (S)': { u_value: 0.3 }, 'Wall (N)': { u_value: 0.6 }, 'Wall (W)': { u_value: 0.6 } });
+    // (11.2 × 0.3 + 11.2 × 0.6 + 24.92 × 0.6) / 47.32.
+    expect(ttw(store)).toBe(0.53);
+    store.getState().addElements([{
+      type: 'BuildingElementTransparent', name: 'Window', zoneId: store.getState().zones[0]!.id, parent_element: 'Wall (S)',
+      pitch: 90, width: 2, height: 2, base_height: 0.5, coordinates: line(1, 0, 3, 0),
+    }] as never);
+    // (7.2 × 0.3 + 11.2 × 0.6 + 24.92 × 0.6) / 43.32.
+    expect(ttw(store)).toBe(0.55);
+    setWall(store, 'Wall (N)', { u_value: 0.2 });
+    // (7.2 × 0.3 + 11.2 × 0.2 + 24.92 × 0.6) / 43.32.
+    expect(ttw(store)).toBe(0.45);
+  });
+
+  it('follows a storey height edit, and then a wall U-value edit', () => {
+    // Wall (N) and Wall (W) take the storey's typed 2.8 m and follow its height; Wall (S) stops below it.
+    const store = suspended({
+      'Wall (S)': { u_value: 0.3, height: 2.4 }, 'Wall (N)': { u_value: 0.6, height: 3 }, 'Wall (W)': { u_value: 0.6, height: 3 },
+    });
+    const ground = store.getState().floors.find((floor) => floor.zIndex === 0)!;
+    store.getState().addFloor('First floor', 2.8, false, 1);
+    store.getState().updateFloor(ground.id, { height: 2.8, heightUserOverride: true });
+    // (9.6 × 0.3 + 11.2 × 0.6 + 24.92 × 0.6) / 45.72.
+    expect(ttw(store)).toBe(0.54);
+    store.getState().updateFloor(ground.id, { height: 2.6 });
+    // (9.6 × 0.3 + 10.4 × 0.6 + 23.14 × 0.6) / 43.14.
+    expect(ttw(store)).toBe(0.53);
+    setWall(store, 'Wall (N)', { u_value: 0.2 });
+    // (9.6 × 0.3 + 10.4 × 0.2 + 23.14 × 0.6) / 43.14.
+    expect(ttw(store)).toBe(0.44);
   });
 });

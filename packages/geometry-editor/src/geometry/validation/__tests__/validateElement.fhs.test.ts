@@ -143,7 +143,7 @@ describe('electric storage heater output tables', () => {
   } as unknown as Element);
   const issues = (rows: unknown) => validateElementCore(heater(rows), { schemaPort: unavailableGeometrySchemaPort } as never).issues.map((issue) => issue.message);
   it('reports a row that is not a charge and power pair', () => {
-    expect(issues([[1.2]])).toEqual([expect.stringContaining('dry_core_min_output')]);
+    expect(issues([[1.2]])).toEqual([expect.stringContaining('Dry Core Min Output: each row needs two values, charge level and power.')]);
   });
   it('accepts pairs', () => {
     expect(issues([[0, 0.1], [1, 0.3]]).filter((message) => message.includes('dry_core'))).toEqual([]);
@@ -154,7 +154,7 @@ it('blocks a drawn window with no host wall or roof', () => {
   const element = window(1);
   expect(validateElementCore(element, baseContext(element)).issues).toContainEqual(expect.objectContaining({
     fieldKey: 'parent_element',
-    message: expect.stringContaining('Linked Wall is not set'),
+    message: expect.stringContaining('Pick the wall or roof this window is on. Until then it isn\'t taken off any wall\'s area.'),
   }));
 });
 
@@ -533,11 +533,17 @@ describe('duplicate Systems definitions (merge E060)', () => {
     expect(e060(a, [a, b])).toEqual([]);
   });
 
-  it('names heat sources in plain words for linking messages', () => {
-    const circuit = plant('s', 'Warm air', { SpaceHeatSystem: { wa: { type: 'WarmAir', HeatSource: { name: 'hp' } } } }, 'SpaceHeatSystem');
-    const hp = plant('h', 'HP', { HeatSourceWet: { hp: { type: 'HeatPump', sink_type: 'Water' } } });
-    expect(validateElementCore(circuit, { ...validationContext([circuit, hp]), complianceValidationEnabled: true }).issues)
-      .toContainEqual(expect.objectContaining({ message: 'Warm air (System): WarmAir SpaceHeatSystem "wa" must link a heat pump heat source with sink_type "Air"' }));
+  it('compares a heat interface unit as the converter states it: always a heat network', () => {
+    const a = plant('a', 'A', { HeatSourceWet: { hiu: { type: 'HIU', power_max: 20 } } });
+    const b = plant('b', 'B', { HeatSourceWet: { hiu: { type: 'HIU', power_max: 20, is_heat_network: false } } });
+    const c = plant('c', 'C', { HeatSourceWet: { hp: { type: 'HeatPump', power_max: 5 } } });
+    const d = plant('d', 'D', { HeatSourceWet: { hp: { type: 'HeatPump', power_max: 5, is_heat_network: true } } });
+    const fhs = (element: Element, elements: Element[]) => validateElementCore(element, { ...validationContext(elements), complianceValidationEnabled: true })
+      .issues.filter((issue) => issue.message.includes('both define'));
+    expect(fhs(a, [a, b])).toEqual([]);
+    expect(fhs(c, [c, d])).toHaveLength(1);
+    // Off HEM:FHS the stored value stands.
+    expect(e060(a, [a, b])).toHaveLength(1);
   });
 });
 
@@ -570,7 +576,58 @@ describe('window section width fractions', () => {
 describe('element types the target excludes', () => {
   it('checks nothing on a type the target leaves out of the run', () => {
     const lighting = { id: 'l', name: 'Lights', type: 'Lighting', coordinates: [] } as unknown as Element;
-    const schemaPort = { ...unavailableGeometrySchemaPort, targetRules: () => ({ excludedElementTypes: { Lighting: { reason: 'An existing building does not take this.' } } }) };
-    expect(validateElementCore(lighting, { schemaPort, complianceValidationEnabled: true } as never)).toMatchObject({ hasIssues: false, issues: [] });
+    // The converter's list (`unsupported.rs`), as the target's check gives it.
+    const unsupportedChoices = [{ on: 'Lighting', reason: 'An existing building does not take this.', method_note: 'epc-existing-left-out' }];
+    expect(validateElementCore(lighting, { schemaPort: unavailableGeometrySchemaPort, complianceValidationEnabled: true, unsupportedChoices } as never)).toMatchObject({ hasIssues: false, issues: [] });
+  });
+});
+
+describe('an empty height', () => {
+  it('asks for a height; only a 0 reads "cannot be 0"', () => {
+    const wall = (height: number | undefined) => ({
+      id: 'w', name: 'Wall', zoneId: 'zone-1', type: 'BuildingElementOpaque', width: 4, height, area: 0, pitch: 90,
+      parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
+    }) as unknown as Element;
+    const messages = (height: number | undefined) => validateElementCore(wall(height), {
+      schemaPort: unavailableGeometrySchemaPort, elementsById: {}, floors: [], globalOrientationOffset: 0,
+    }).issues.filter((issue) => issue.fieldKey === 'height').map((issue) => issue.message);
+    expect(messages(undefined)).toEqual(['Wall (BuildingElementOpaque): Enter a height.']);
+    expect(messages(0)).toEqual(['Wall (BuildingElementOpaque): Height cannot be 0']);
+  });
+});
+
+describe('U/R mismatch on a party wall', () => {
+  it('is not raised on Layers, where U and R both come from the layers and neither can be edited', () => {
+    const party = (extra: Record<string, unknown>) => ({
+      id: 'p', name: 'Party', zoneId: 'zone-1', type: 'BuildingElementPartyWall', width: 4, height: 2.5, area: 10, pitch: 90,
+      u_value: 0.5, thermal_resistance_construction: 1, parent_element: null, extra_json: extra,
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
+    }) as unknown as Element;
+    const mismatch = (extra: Record<string, unknown>) => validateElementCore(party(extra), {
+      schemaPort: unavailableGeometrySchemaPort, elementsById: {}, floors: [], globalOrientationOffset: 0,
+    }).warnings.some((warning) => warning.message.includes('U/R mismatch'));
+    expect(mismatch({})).toBe(true);
+    expect(mismatch({ vulcan_assembly_v1: { schemaVersion: 1, assemblyId: 'a', appliedAt: '2026-11-18', thermalResistanceConstruction_m2K_W: 1 } })).toBe(false);
+  });
+});
+
+describe('a value far outside what a home has', () => {
+  it('warns on a wall over 10 m high and a U-value over 7 W/(m²·K), and runs', () => {
+    const wall = (fields: Record<string, number>) => ({
+      id: 'w', name: 'Wall', zoneId: 'zone-1', type: 'BuildingElementOpaque', width: 4, height: 2.4, area: 9.6, pitch: 90,
+      parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }], ...fields,
+    }) as unknown as Element;
+    const warnings = (fields: Record<string, number>) => validateElementCore(wall(fields), {
+      schemaPort: unavailableGeometrySchemaPort, elementsById: {}, floors: [], globalOrientationOffset: 0,
+    }).warnings.filter((issue) => issue.fieldKey === 'height' || issue.fieldKey === 'u_value').map((issue) => issue.message);
+    expect(warnings({ height: 2.4, u_value: 0.18 })).toEqual([]);
+    // HEM takes 1/U less the surface resistances (0.17 m²K/W for a wall) as its construction resistance.
+    expect(warnings({ height: 2.4, u_value: 5.79 })).toEqual([]);
+    expect(warnings({ height: 2.4, u_value: 6 })).toEqual([
+      'Wall (BuildingElementOpaque): The U-value is 5.79 W/(m²·K) or more. HEM cannot use this U-value at this pitch, because the surface resistances alone give it. Enter a lower U-value.',
+    ]);
+    // A roof's upward surface resistance is lower, so it can take more.
+    expect(warnings({ height: 2.4, u_value: 6, pitch: 30 })).toEqual([]);
+    expect(warnings({ height: 100, u_value: 0.18 })).toEqual(['Wall (BuildingElementOpaque): The height is more than 10 m. Check it.']);
   });
 });

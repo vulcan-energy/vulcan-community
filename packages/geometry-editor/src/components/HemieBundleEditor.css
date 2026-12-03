@@ -3,7 +3,7 @@
 
 /* The bay and conservatory part editor: the element editor's header and footer around one box of fields. */
 .part-editor__kind {
-  color: var(--accent-primary);
+  color: var(--accent-text);
   text-transform: uppercase;
 }
 
@@ -39,23 +39,26 @@
   font-weight: 500;
 }
 
-.part-editor__note {
-  color: var(--text-muted);
-  font-size: var(--font-size-caption);
-  font-weight: 400;
-  white-space: nowrap;
-}
-
-.part-editor__required {
-  color: var(--accent-primary);
-  font-size: var(--font-size-caption);
-  font-weight: 400;
-}
-
 .part-editor__two {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+
+/* A bay's windows: a row per facet, label then width and height, under one header row. */
+.part-editor__windows {
+  display: grid;
+  grid-template-columns: minmax(48px, auto) 1fr 1fr;
+  gap: 4px 8px;
+  align-items: center;
+}
+
+.part-editor__window-row {
+  display: contents;
+}
+
+.part-editor__window-label {
+  color: var(--text-muted);
 }
 
 .part-editor__readout {
@@ -98,55 +101,6 @@
   flex: 1 1 auto;
   /* "Conservatory 1" stays whole; the host text wraps instead. */
   min-width: 8em;
-}
-
-/* The conservatory tool's first question: two answer cards, before anything is drawn. */
-.part-question {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.part-question__ask {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-}
-
-.part-question__q {
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-}
-
-.part-question__choice {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-}
-
-.part-question__choice b {
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-}
-
-.part-question__choice span {
-  color: var(--text-muted);
-  font-size: var(--font-size-caption);
-}
-
-.part-question__choice.is-on {
-  border-color: var(--row-highlight-border);
-  background: var(--selected-bg);
 }
 
 /* Roof part: the pitch control (category over its angle, or degrees) and the chips on the plan. */
@@ -223,4 +177,32 @@ button.roof-chip:hover {
 .roof-chip--quiet {
   color: var(--text-secondary);
   pointer-events: none;
+}
+
+/* A part's roof: what it is, and the way into the roof editor. */
+.part-editor__roof-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  color: var(--text-primary);
+}
+
+.part-editor__roof-row.is-missing {
+  border-color: var(--error-text);
+}
+
+.part-editor__roof-row .field-source-note__link {
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+
+/* How the glazing opens: three short choices on one line in a half-width field. */
+.part-editor__opens [role="group"] > button {
+  flex: 1 1 auto !important;
+  padding-inline: 4px !important;
+  white-space: nowrap;
 }

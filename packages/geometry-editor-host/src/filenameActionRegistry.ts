@@ -24,6 +24,11 @@ export type FilenameActionContribution<HostContext, RenderResult> = Readonly<{
    * decision (a conflict bar). The first available contribution with it wins.
    */
   renderSaveButton?: (context: HostContext, button: RenderResult) => RenderResult | null;
+  /**
+   * The contribution shows the model's build errors itself (a host's run control), so the bar shows no Build Error
+   * chip. The list opens from the contribution by the `open-build-errors` event, with `detail.anchor` to place it.
+   */
+  replacesBuildErrorChip?: boolean;
 }>;
 
 export type FilenameActionContributions<HostContext, RenderResult> = Readonly<{

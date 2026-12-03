@@ -10,7 +10,7 @@
 //   node scripts/quality-gate.mjs --enforce  # fail if any metric worsened
 //   node scripts/quality-gate.mjs --update   # lower the baseline to current results
 
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,25 +25,33 @@ const TARGET = {
 function runJson(cmd, args, cwd) {
   // Both tools exit non-zero when they find problems, which is the normal case here, so
   // status is ignored and only unparseable output is treated as a runner failure.
-  let stdout = ''
-  try {
-    stdout = execFileSync(cmd, args, {
-      cwd,
-      encoding: 'utf8',
-      maxBuffer: 256 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
+  return new Promise((resolve, reject) => {
+    const child = execFile(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error && !stdout.trim()) {
+        reject(new Error(`${cmd} produced no output in ${cwd}: ${stderr || error.message}`))
+        return
+      }
+      try {
+        resolve(JSON.parse(stdout))
+      } catch (parseError) {
+        reject(parseError)
+      }
     })
-  } catch (error) {
-    stdout = error.stdout ?? ''
-    if (!stdout.trim()) {
-      throw new Error(`${cmd} produced no output in ${cwd}: ${error.stderr || error.message}`)
-    }
-  }
-  return JSON.parse(stdout)
+    child.stdin.end()
+  })
 }
 
-function measureEslint(root) {
-  const results = runJson('npx', ['eslint', '.', '-f', 'json'], join(REPO_ROOT, root))
+// ESLint and React Doctor run concurrently. Every run is awaited before a failure is thrown,
+// so none is left running after the gate exits.
+async function all(runs) {
+  const settled = await Promise.allSettled(runs)
+  const failure = settled.find(({ status }) => status === 'rejected')
+  if (failure) throw failure.reason
+  return settled.map(({ value }) => value)
+}
+
+async function measureEslint(root) {
+  const results = await runJson('npx', ['eslint', '.', '-f', 'json'], join(REPO_ROOT, root))
   if (!Array.isArray(results)) {
     throw new Error('quality-gate: eslint output must be a JSON array')
   }
@@ -63,8 +71,8 @@ function measureEslint(root) {
   return { errors, warnings, filesWithProblems, byRule }
 }
 
-function measureReactDoctor(root) {
-  const report = runJson(
+async function measureReactDoctor(root) {
+  const report = await runJson(
     'npx',
     ['react-doctor', '--json', '--no-dead-code', '-y', '.'],
     join(REPO_ROOT, root),
@@ -165,10 +173,11 @@ const enforce = flags.includes('--enforce')
 const update = flags.includes('--update')
 
 console.log('quality-gate: community')
-const current = {
-  eslint: measureEslint(TARGET.eslintRoot),
-  reactDoctor: measureReactDoctor(TARGET.doctorRoot),
-}
+const [eslint, reactDoctor] = await all([
+  measureEslint(TARGET.eslintRoot),
+  measureReactDoctor(TARGET.doctorRoot),
+])
+const current = { eslint, reactDoctor }
 validateSnapshot(current, 'current')
 
 console.log(

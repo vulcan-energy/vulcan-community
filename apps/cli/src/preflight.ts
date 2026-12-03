@@ -14,19 +14,24 @@ import type {
 import { convertCsv, type ConvertOptions } from './convert';
 import { loadModelWasm } from './wasm';
 
-export type PreflightResult = Readonly<{
+type PreflightResult = Readonly<{
   validation?: CommunityModelValidation | null;
   conversionError?: string;
   preflight?: CommunityModelPreflight;
+  /** As `ConvertResponse.notice`. */
+  notice?: string;
 }>;
 
 export async function preflightModel(path: string, options: ConvertOptions): Promise<PreflightResult> {
   let modelJson: string;
   let validation: CommunityModelValidation | undefined;
+  let notice: string | undefined;
   if (path.toLowerCase().endsWith('.csv')) {
     const converted = await convertCsv(path, options);
-    if (!converted.ok) return { validation: converted.validation, conversionError: converted.error };
-    if (options.profile === 'epc') return { validation: converted.validation };
+    notice = converted.notice;
+    const noticed = notice ? { notice } : {};
+    if (!converted.ok) return { validation: converted.validation, conversionError: converted.error, ...noticed };
+    if (options.profile === 'epc') return { validation: converted.validation, ...noticed };
     modelJson = JSON.stringify(converted.json);
     validation = converted.validation;
   } else if (options.profile === 'epc') {
@@ -36,7 +41,7 @@ export async function preflightModel(path: string, options: ConvertOptions): Pro
   }
   const wasm = await loadModelWasm();
   const preflight = JSON.parse(wasm.validate_fhs_preflight(modelJson)) as CommunityModelPreflight;
-  return { ...(validation === undefined ? {} : { validation }), preflight };
+  return { ...(validation === undefined ? {} : { validation }), preflight, ...(notice ? { notice } : {}) };
 }
 
 export function preflightPassed(result: PreflightResult, options: ConvertOptions = {}): boolean {

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { containsControlCharacter } from './documentNaming';
 import {
   BrowserDirectoryWorkspaceError,
   type BrowserDirectoryWorkspaceAccess,
@@ -68,13 +69,7 @@ function captureSafeDirectoryName(value: unknown): string {
     normalized !== value ||
     normalized.trim() !== normalized ||
     Array.from(normalized).length > 255 ||
-    Array.from(normalized).some((character) => {
-      const codePoint = character.codePointAt(0);
-      return (
-        codePoint !== undefined &&
-        (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f))
-      );
-    })
+    containsControlCharacter(normalized)
   ) {
     throw new BrowserDirectoryWorkspaceError(
       'invalid-selection',
