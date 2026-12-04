@@ -88,7 +88,6 @@ export type ElementType =
   // NEW: InfiltrationVentilation types
   | 'Vents'
   | 'MechanicalVentilation'
-  | 'CombustionAppliances'
   | 'OnSiteGeneration'
   | 'ElectricBattery'
   // NEW: PCDB System element
@@ -391,16 +390,6 @@ export interface MechanicalVentilation extends BaseElement {
   zoneId?: string; // Not required for global objects
 }
 
-export interface CombustionAppliances extends BaseElement {
-  type: 'CombustionAppliances';
-  appliance_type: 'open_fireplace' | 'closed_with_fan' | 'open_gas_flue_balancer' | 'open_gas_kitchen_stove' | 'open_gas_fire' | 'closed_fire';
-  exhaust_situation: 'into_room' | 'into_separate_duct' | 'into_mech_vent';
-  fuel_type: 'wood' | 'gas' | 'oil' | 'coal';
-  supply_situation: 'room_air' | 'outside';
-  // Override zoneId to be optional for global objects
-  zoneId?: string; // Not required for global objects
-}
-
 // OnSiteGeneration (Polygon or Slope)
 export interface OnSiteGeneration extends BaseElement {
   type: 'OnSiteGeneration';
@@ -477,7 +466,6 @@ export type Element =
   // NEW: InfiltrationVentilation elements
   | Vents
   | MechanicalVentilation
-  | CombustionAppliances
   | OnSiteGeneration
   | ElectricBattery
   | System;

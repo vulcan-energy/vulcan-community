@@ -85,7 +85,6 @@ export const CANVAS_CONSTANTS = {
       'Vents',
       'MechanicalVentilation',
       'MechanicalVentilationTerminal',
-      'CombustionAppliances',
       'WindowShading',
       'ElectricBattery',
       'System'

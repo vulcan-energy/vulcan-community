@@ -17,6 +17,7 @@ import {
 } from '../lib/groundFloor';
 import { useKeyedState } from '../hooks/useKeyedState';
 import { useTargetRules } from '../hooks/useTargetRules';
+import { fieldLabel } from '../lib/fieldPresentation';
 
 export interface GroundUValueCalculatorApplyPatch {
   u_value: number;
@@ -172,16 +173,16 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
         : []),
       ...(floorType === 'Suspended_floor'
         ? [
-            { key: 'height_upper_surface', label: 'Height upper surface', ok: (suspendedInputs?.heightUpperSurface ?? 0) > 0 },
-            { key: 'thermal_transm_walls', label: 'U-value adjacent walls', ok: (suspendedInputs?.thermalTransmWalls ?? 0) > 0 },
+            { key: 'height_upper_surface', label: fieldLabel('height_upper_surface'), ok: (suspendedInputs?.heightUpperSurface ?? 0) > 0 },
+            { key: 'thermal_transm_walls', label: fieldLabel('thermal_transm_walls'), ok: (suspendedInputs?.thermalTransmWalls ?? 0) > 0 },
             {
               key: 'area_per_perimeter_vent',
-              label: 'Vent area per perimeter',
+              label: fieldLabel('area_per_perimeter_vent'),
               ok: (readFiniteNumber(advancedFieldsData?.area_per_perimeter_vent) ?? -1) >= 0,
             },
             {
               key: 'thermal_resist_insul',
-              label: 'Thermal resistance insulation',
+              label: fieldLabel('thermal_resist_insul'),
               ok: (readFiniteNumber(advancedFieldsData?.thermal_resist_insul) ?? -1) >= 0,
             },
             {
@@ -337,9 +338,8 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
             {followsCalculation ? 'The floor U-value follows this calculation.' : 'Fill the fields, then apply the calculated U-value'}
             {model.floorType === 'Suspended_floor' && !followsCalculation ? (
               <>
-                {' '}
-                (and <code style={{ fontSize: 11 }}>wind_speed_mps</code> below). Thermal resistance insulation (under
-                void) is read from Advanced Fields — including when set by the assembly calculator.
+                {'. Also fill the wind speed below. '}
+                {`Vulcan reads the ${fieldLabel('thermal_resist_insul').toLowerCase()} from the floor's fields.`}
               </>
             ) : model.floorType === 'Heated_basement' && wholeBasement ? (
               <>

@@ -18,28 +18,37 @@ const MENU_KEYS: Readonly<Record<string, (items: HTMLElement[], at: number) => H
 };
 
 /** One of the dwelling's presets of the element's kind, as the chooser lists it. */
-export type ChooserEntry = Readonly<{ id: string | null; name: string; keyValue?: string }>;
+export type ChooserEntry = Readonly<{ id: string | null; name: string; keyValue?: string;
+  /** The user's own preset file (PV): the menu offers Delete <name> beside it. */
+  deletable?: boolean }>;
 
 /**
- * The preset chooser in the element editor's name row: the preset the element follows, and a menu
+ * The preset chooser in the element editor's header: the preset the element follows, and a menu
  * with this dwelling's presets of its kind (each with its key value), then Edit <preset>… (its
  * row in the Fabric tab), Save as preset… and, when the element has values of its own,
- * ↻ Update <preset> from this <kind>. While a name is asked for (Save as preset…), the name box
- * takes the chooser's place. A long name ends in "…", with the full name in the hover. The Draw
- * toolbar uses it too, with Edit presets… (`editLabel`); its menu opens above when there is no room below.
+ * ↻ Update <preset> from this <kind>. PV's preset files have no Fabric tab row: no Edit item, a
+ * Delete beside each of the user's own files (`onDelete`), and the files left out with the reason
+ * (`problems`). While a name is asked for (Save as preset…), the name box takes the chooser's
+ * place. A long name ends in "…", with the full name in the hover. The Draw toolbar uses it too,
+ * with Edit presets… (`editLabel`); its menu opens above when there is no room below.
  */
-export function PresetChooser({ entries, currentId, kindWord, onChoose, onEdit, editLabel, onSaveAs, onUpdate, saving, mixed = false, size = 'md' }: {
+export function PresetChooser({ entries, currentId, kindWord, onChoose, onEdit, editLabel, onSaveAs, onUpdate, onDelete, problems, saving, mixed = false, size = 'md' }: {
   entries: readonly ChooserEntry[];
   currentId: string | null;
   /** The element's kind in the Update item: "wall", "window". */
   kindWord: string;
   onChoose: (id: string | null) => void;
-  onEdit: () => void;
+  /** Opens the preset's row in the Fabric tab; none where the presets have no row (PV's files). */
+  onEdit?: () => void;
   /** The Edit item's words, where it is not "Edit <preset>…" (the Draw toolbar's "Edit presets…"). */
   editLabel?: string;
   onSaveAs?: () => void;
   /** Only when the element has values of its own. */
   onUpdate?: () => void;
+  /** Deletes a `deletable` entry's file (it asks first); the element keeps its preset until then. */
+  onDelete?: (id: string) => void;
+  /** Preset files left out of the list, each with its reason: shown at the end of the menu. */
+  problems?: readonly string[];
   saving?: { value: string; onChange: (value: string) => void; onConfirm: () => void; onCancel: () => void };
   /** Several elements that follow different presets (the multi-select panel). */
   mixed?: boolean;
@@ -154,9 +163,6 @@ export function PresetChooser({ entries, currentId, kindWord, onChoose, onEdit, 
         <div
           ref={panelRef}
           className="preset-dropdown-panel preset-chooser__panel"
-          role="menu"
-          tabIndex={-1}
-          aria-label="Presets"
           style={{ left: position.x, top: position.y, minWidth: Math.max(position.width, 240) }}
           onKeyDown={(event) => {
             const next = MENU_KEYS[event.key];
@@ -167,25 +173,43 @@ export function PresetChooser({ entries, currentId, kindWord, onChoose, onEdit, 
             next(items, items.indexOf(document.activeElement as HTMLElement))?.focus();
           }}
         >
-          {entries.map((entry) => (
-            <button
-              key={entry.id ?? ''}
-              type="button"
-              role="menuitemradio"
-              aria-checked={!mixed && entry.id === current?.id}
-              className={`preset-dropdown-option preset-chooser__option${!mixed && entry.id === current?.id ? ' preset-dropdown-option-selected' : ''}`}
-              onClick={pick(() => onChoose(entry.id))}
-            >
-              <span className="preset-dropdown-option-label">{entry.name}</span>
-              {entry.keyValue ? <span className="preset-dropdown-option-badge">{entry.keyValue}</span> : null}
-            </button>
-          ))}
-          <div className="preset-dropdown-separator" />
-          {mixed ? null : <button type="button" role="menuitem" className="preset-dropdown-option preset-chooser__option" onClick={pick(onEdit)}>{editLabel ?? `Edit ${current?.name ?? ''}…`}</button>}
+          <div role="menu" tabIndex={-1} aria-label="Presets">
+          {entries.map((entry) => {
+            const choice = (
+              <button
+                key={entry.id ?? ''}
+                type="button"
+                role="menuitemradio"
+                aria-checked={!mixed && entry.id === current?.id}
+                className={`preset-dropdown-option preset-chooser__option${!mixed && entry.id === current?.id ? ' preset-dropdown-option-selected' : ''}`}
+                onClick={pick(() => onChoose(entry.id))}
+              >
+                <span className="preset-dropdown-option-label">{entry.name}</span>
+                {entry.keyValue ? <span className="preset-dropdown-option-badge">{entry.keyValue}</span> : null}
+              </button>
+            );
+            if (!(entry.deletable && entry.id && onDelete)) return choice;
+            const id = entry.id;
+            return (
+              <div key={id} role="none" className="preset-chooser__deletable">
+                {choice}
+                <button type="button" role="menuitem" className="preset-dropdown-option-delete" title="Delete preset" aria-label={`Delete ${entry.name}`} onClick={pick(() => onDelete(id))}>
+                  &#x2715;
+                </button>
+              </div>
+            );
+          })}
+          <div className="preset-dropdown-separator" role="separator" />
+          {mixed || !onEdit ? null : <button type="button" role="menuitem" className="preset-dropdown-option preset-chooser__option" onClick={pick(onEdit)}>{editLabel ?? `Edit ${current?.name ?? ''}…`}</button>}
           {onSaveAs ? <button type="button" role="menuitem" className="preset-dropdown-option preset-chooser__option" onClick={pick(onSaveAs)}>Save as preset…</button> : null}
           {onUpdate && !mixed ? (
             <button type="button" role="menuitem" className="preset-dropdown-option preset-chooser__option" onClick={pick(onUpdate)}>{`↻ Update ${current?.name ?? ''} from this ${kindWord}`}</button>
           ) : null}
+          </div>
+          {/* The files left out, with the reason: notes under the menu, not items in it. */}
+          {problems?.map((problem) => (
+            <div key={problem} className="preset-dropdown-problem" role="note">{problem}</div>
+          ))}
         </div>,
         document.body,
       )}

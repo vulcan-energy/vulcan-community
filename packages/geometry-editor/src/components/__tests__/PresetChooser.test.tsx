@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PresetChooser } from '../PresetChooser';
@@ -38,5 +38,42 @@ describe('PresetChooser keys', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Preset: Standard template' })).toHaveFocus();
+  });
+});
+
+// PV's preset files (the element editor and the Draw toolbar's other kinds use the dwelling's presets).
+describe('PresetChooser for preset files', () => {
+  const entries = [
+    { id: null, name: 'None (manual)' },
+    { id: 'pv_typical', name: 'Typical 415 W panel', keyValue: 'Library' },
+    { id: 'roof_panel', name: 'Roof panel', deletable: true },
+  ];
+
+  it('deletes a user preset from its menu without choosing it', async () => {
+    const user = userEvent.setup();
+    const onChoose = vi.fn();
+    const onDelete = vi.fn();
+    render(<PresetChooser entries={entries} currentId={null} kindWord="solar panel" onChoose={onChoose} onDelete={onDelete} onSaveAs={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Preset: None (manual)' }));
+    // A library preset is read-only: only the user's own has Delete.
+    expect(screen.queryByRole('menuitem', { name: 'Delete Typical 415 W panel' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('menuitem', { name: 'Delete Roof panel' }));
+    expect(onDelete).toHaveBeenCalledWith('roof_panel');
+    expect(onChoose).not.toHaveBeenCalled();
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('has no Edit item where the presets have no row to edit, and lists the files it left out', async () => {
+    const user = userEvent.setup();
+    render(<PresetChooser entries={entries} currentId="roof_panel" kindWord="solar panel" onChoose={vi.fn()} onSaveAs={vi.fn()} onUpdate={vi.fn()}
+      problems={['broken.json could not be read.']} />);
+    await user.click(screen.getByRole('button', { name: 'Preset: Roof panel' }));
+    expect(screen.queryByRole('menuitem', { name: /^Edit/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '↻ Update Roof panel from this solar panel' })).toBeInTheDocument();
+    // The files left out are notes under the menu, not items in it.
+    expect(screen.getByRole('note')).toHaveTextContent('broken.json could not be read.');
+    expect(within(screen.getByRole('menu')).queryByRole('note')).toBeNull();
+    expect(within(screen.getByRole('menu')).getByRole('separator')).toBeInTheDocument();
+    expect(screen.getByRole('menuitemradio', { name: /Typical 415 W panel/ })).toHaveTextContent('Library');
   });
 });

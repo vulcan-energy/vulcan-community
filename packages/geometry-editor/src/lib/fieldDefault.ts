@@ -402,7 +402,6 @@ export function assemblySourceNeedsCalculator(element: Pick<Element, 'type'> & {
 const SUBTYPE_FIELD: Partial<Record<Element['type'], string>> = {
   Appliance: 'appliancekey',
   BuildingElementGround: 'floor_type',
-  CombustionAppliances: 'appliance_type',
   ContextShading: 'shading_type',
   HotWaterDemand: 'subcategory',
   MechanicalVentilation: 'vent_type',

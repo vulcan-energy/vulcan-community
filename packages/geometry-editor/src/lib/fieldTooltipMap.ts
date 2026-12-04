@@ -49,7 +49,6 @@ export function getContextPathForElementType(elementType: string): string[] | un
     'ContextShading': ['$defs', 'ContextShading'],
     'Vents': ['$defs', 'Vents'],
     'MechanicalVentilation': ['$defs', 'MechanicalVentilation'],
-    'CombustionAppliances': ['$defs', 'CombustionAppliances'],
     // Systems / On-site generation
     'OnSiteGeneration': ['$defs', 'PhotovoltaicSystem'],
     'ElectricBattery': ['$defs', 'ElectricBattery'],
@@ -105,6 +104,7 @@ const ELEMENT_TYPE_FIELD_MAP: Record<string, Record<string, string>> = {
     'area': 'area',
     'total_area': 'total_area',
     'perimeter': 'perimeter',
+    'exposed_perimeter': 'perimeter',
     'floor_type': 'floor_type',
     'depth_basement_floor': 'depth_basement_floor',
     'thickness_walls': 'thickness_walls',
@@ -275,12 +275,6 @@ const ELEMENT_TYPE_FIELD_MAP: Record<string, Record<string, string>> = {
     'Measured Air Flow Rate': 'measured_air_flow_rate', // Handle title case variant
     'measured_fan_power': 'measured_fan_power',
     'Measured Fan Power': 'measured_fan_power', // Handle title case variant
-  },
-  'CombustionAppliances': {
-    'appliance_type': 'appliance_type',
-    'exhaust_situation': 'exhaust_situation',
-    'fuel_type': 'fuel_type',
-    'supply_situation': 'supply_situation',
   },
   // On-site generation (PV) - Advanced Fields UI
   'OnSiteGeneration': {

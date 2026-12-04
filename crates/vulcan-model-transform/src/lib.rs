@@ -432,7 +432,7 @@ impl ModelProfile {
     /// Systems the converter cannot express fail naming each one, and references between
     /// systems must name an entry that exists. EPC differs: its full input has system types
     /// (unconditioned zones, warm-air heaters, flues, heat-pump cooling) whose references the
-    /// JSON schema cannot check, and no combustion appliance input. `HeatSourceWarmAir` and
+    /// JSON schema cannot check. `HeatSourceWarmAir` and
     /// `ZoneUnconditioned` Systems rows and the `Positive input ventilation` vent type route
     /// only here: Vulcan converts them for no other schema.
     pub(crate) fn checks_system_catalogue(self) -> bool {

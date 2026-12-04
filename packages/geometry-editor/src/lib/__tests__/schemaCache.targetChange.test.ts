@@ -165,12 +165,12 @@ describe('elementTypeAvailability', () => {
 
   // Exact lists: a resolver gap fails here instead of hiding a type. Each is a section the schema lacks.
   it.each([
-    ['fhs', 'hem_fhs_upstream/schema/input_fhs.schema.json', ['CombustionAppliances']],
-    ['fhs', 'data/schemas/input_fhs.schema.json', ['CombustionAppliances']],
-    ['core', 'hem_engine_upstream/schemas/core-input.schema.json', ['Lighting', 'Appliance', 'CombustionAppliances']],
-    ['core', 'data/schemas/core-input.schema.json', ['Lighting', 'Appliance', 'CombustionAppliances']],
+    ['fhs', 'hem_fhs_upstream/schema/input_fhs.schema.json', []],
+    ['fhs', 'data/schemas/input_fhs.schema.json', []],
+    ['core', 'hem_engine_upstream/schemas/core-input.schema.json', ['Lighting', 'Appliance']],
+    ['core', 'data/schemas/core-input.schema.json', ['Lighting', 'Appliance']],
     // The oven and hob are HEM:EPC appliances, so a drawn house needs the Appliance type.
-    ['core', 'data/schemas/hem_epc_orchestrator_input.schema.json', ['MechanicalVentilationDuctwork', 'CombustionAppliances']],
+    ['core', 'data/schemas/hem_epc_orchestrator_input.schema.json', ['MechanicalVentilationDuctwork']],
   ] as const)('%s %s offers every type it has a section for', (mode, path, absent) => {
     expect(unavailable(port(mode, root(path)))).toEqual(absent);
   });

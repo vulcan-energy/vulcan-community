@@ -839,7 +839,7 @@ describe('R4.6a standing invariant: nullable-wrapped schemas dispatch on their i
  * mounts System through `buildSystemAdvancedUischema`, keyed on a SUBCATEGORY subtype, so
  * every one of those 30 routes hands the builder a fabric subtype it has no plants for
  * and renders zero rows. Measured, not assumed — dropping the `System` filter moves
- * the swept-route total 674 -> 704 and leaves the rendering-route total and the inventory below untouched.
+ * the swept-route total 644 -> 674 and leaves the rendering-route total and the inventory below untouched.
  * Every other route is shared with the sweep above.
  *
  * FIXTURE-BOUNDED, exactly as the sweep above is, and for the same reason: the System
@@ -891,7 +891,7 @@ function renderedControlKind(row: HTMLElement): string {
 /**
  * One swept container: a profile x flat element type (every `SWEPT_SUBTYPES` route), or a
  * profile x System subcategory (one route). Each container is its own test, so no single
- * test mounts all 674 routes; the totals are asserted over this list and the pinned
+ * test mounts all 644 routes; the totals are asserted over this list and the pinned
  * inventory below instead.
  */
 type SweptContainer = { container: string; routes: { subtype: string; props: MountArgs }[] };
@@ -1439,8 +1439,8 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
 describe('R4.6b-1 standing invariant: what every Advanced Fields row actually renders', () => {
   // Floors would let this pass vacuously; these are the exact populations the pinned
   // inventory below was captured from, so they are equalities.
-  it('sweeps 674 routes, 387 of which render rows, and pins no container it does not sweep', () => {
-    expect(SWEPT_CONTAINERS.reduce((total, { routes }) => total + routes.length, 0)).toBe(674);
+  it('sweeps 644 routes, 387 of which render rows, and pins no container it does not sweep', () => {
+    expect(SWEPT_CONTAINERS.reduce((total, { routes }) => total + routes.length, 0)).toBe(644);
     const pinned = Object.keys(EXPECTED_RENDERED_ROWS);
     expect(pinned.reduce((total, key) => total + inventoryKeyRoutes(key), 0)).toBe(387);
     const swept = new Set(SWEPT_CONTAINERS.map(({ container }) => container));

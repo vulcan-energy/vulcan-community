@@ -50,4 +50,13 @@ describe('Shading close to the window', () => {
     expect(screen.getByLabelText('Window 1 overhang')).toBeInTheDocument();
     expect(screen.queryByText('Shading close to the window')).toBeNull();
   });
+
+  it('a balcony front says in its hover text that HEM:EPC treats every front as opaque', () => {
+    const text = 'HEM:EPC treats every balcony front as opaque, including frosted, barred and Juliet fronts.';
+    render(<CloseShadingFields windowName="Window 1" elementsById={{ w: window1({ obstacle: 'front balcony facade' }) }} updateElement={vi.fn()} />);
+    expect(screen.getByLabelText('Window 1 balcony front')).toHaveAttribute('title', text);
+    expect(screen.getByRole('option', { name: 'Balcony front (opaque)' })).toHaveAttribute('title', text);
+    // Not an amber warning: an opaque front is entered right.
+    expect(screen.queryByText(text)).toBeNull();
+  });
 });

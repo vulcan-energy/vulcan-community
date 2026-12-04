@@ -187,7 +187,7 @@ describe('FIELD_TARGETS', () => {
       'Metadata', 'Exposed Elements', 'Window Elements', 'Ground Elements',
       'Non-Exposed Elements', 'Thermal Bridging Elements', 'Zone',
       'Window Shading', 'Lighting', 'Ventilation Systems',
-      'Combustion Appliances', 'Water Pipework', 'Wet Emitters',
+      'Water Pipework', 'Wet Emitters',
       'Appliances', 'Hot Water Outlets', 'Context Shading',
       'On-Site Generation', 'Systems', 'Space Labels', 'Test Section',
     ]);

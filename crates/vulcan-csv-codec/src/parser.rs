@@ -504,6 +504,8 @@ impl CSVParser {
         "Window Shading",
         "Lighting",
         "Ventilation Systems",
+        // Vulcan no longer has combustion appliances. An older file's section still reads as a
+        // section; the editor removes its rows on open and the converter leaves them out.
         "Combustion Appliances",
         "Water Pipework",
         "Wet Emitters",
@@ -526,7 +528,6 @@ impl CSVParser {
         ("Window Shading", &["Name", "Zone", "Type"]),
         ("Lighting", &["Name", "Zone"]),
         ("Ventilation Systems", &["Name", "Type"]),
-        ("Combustion Appliances", &["Name", "Type"]),
         ("Water Pipework", &["Name", "Type"]),
         ("Wet Emitters", &["Name", "Zone", "Type"]),
         ("Appliances", &["Name", "Type"]),

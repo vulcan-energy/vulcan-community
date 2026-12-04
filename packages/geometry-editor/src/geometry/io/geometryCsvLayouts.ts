@@ -192,17 +192,6 @@ export const EXPECTED_SECTION_HEADERS: Record<string, readonly string[]> = {
     'coords',
     'extra_json',
   ],
-  'Combustion Appliances': [
-    'Name',
-    'Type',
-    'appliance_type',
-    'exhaust_situation',
-    'fuel_type',
-    'supply_situation',
-    'base_height',
-    'coords',
-    'extra_json',
-  ],
   'Water Pipework': ['Name', 'Type', 'length', 'location', 'pipework_type', 'coords', 'extra_json'],
   'Wet Emitters': [
     'Name',
@@ -273,7 +262,6 @@ const ELEMENT_CSV_SECTION: Partial<Record<ElementType, string>> = {
   MechanicalVentilation: 'Ventilation Systems',
   MechanicalVentilationDuctwork: 'Ventilation Systems',
   Vents: 'Ventilation Systems',
-  CombustionAppliances: 'Combustion Appliances',
   WaterPipework: 'Water Pipework',
   OnSiteGeneration: 'On-Site Generation',
 };
@@ -306,7 +294,6 @@ const ADDITIVE_OPTIONAL_COLUMNS: Record<string, ReadonlySet<string>> = {
   Lighting: new Set(['base_height']),
   'Ground Elements': new Set(['base_height', 'total_area']),
   'Ventilation Systems': new Set(['terminal_type', 'host_element', 'coords']),
-  'Combustion Appliances': new Set(['base_height']),
   'Wet Emitters': new Set(['space_heat_system', 'base_height']),
   Appliances: new Set(['base_height', 'coords', 'extra_json']),
   'Hot Water Outlets': new Set(['allow_low_flowrate', 'base_height', 'coords', 'extra_json']),

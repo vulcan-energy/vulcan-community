@@ -31,7 +31,8 @@ import { numericInputProps, useDecimalInput, type NumericDraftInputBinding } fro
 import type { ElementFormModule, ElementFormStateCtx } from './types';
 
 /** Said under an existing building's reveal: the EPC leaves it out, and the overheating run reads it. */
-const REVEAL_EXISTING_NOTE = 'The EPC leaves a reveal out, but overheating uses it.';
+// The guidance lists reveal categories; the HEM:EPC version Vulcan runs refuses them. method-note: epc-window-reveals
+const REVEAL_EXISTING_NOTE = 'Vulcan leaves a reveal out of the EPC run. Overheating uses it.';
 
 type WindowShadingType = '' | 'object' | 'overhang' | 'sidefinright' | 'sidefinleft' | 'reveal';
 type WindowShadingCoordinate = { x: number; y: number; z: number };
@@ -147,7 +148,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
 
     return (
       <>
-        {renderFieldLabel('Linked Window:', elementType)}
+        {renderFieldLabel('Linked window:', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['parentElement', 'parent_element', 'linked_window'])}>
           <StandardDropdown
             value={linkedWindow}
@@ -186,7 +187,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
             size="md"
           />
         </div>
-        {renderFieldLabel('Shading Type:', elementType)}
+        {renderFieldLabel('Shading type:', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['shadingType', 'shading_type'])}>
           <StandardDropdown
             value={shadingType}
@@ -224,7 +225,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
             size="md"
           />
           {/* An existing building's EPC leaves a reveal out (`hemie_shading.rs` NO_REVEAL); overheating reads it. */}
-          {closeShadingExisting && shadingType === 'reveal' ? <div className="field-source-note">{REVEAL_EXISTING_NOTE}</div> : null}
+          {closeShadingExisting && shadingType === 'reveal' ? <div className="element-editor-message">{REVEAL_EXISTING_NOTE}</div> : null}
         </div>
         {shadingType === '' ? null : shadingType === 'object' ? (
           // An existing building's conversion reads the obstacle's kind alone: no size is asked.

@@ -691,6 +691,7 @@ export interface GeometryCanvasProps {
     buildError?: string | null;
     buildErrorItems?: readonly BuildErrorItem[];
     hostIssues?: FilenameBarProps['hostIssues'];
+    failureAction?: FilenameBarProps['failureAction'];
     onOpenDefaults?: () => void;
     defaultsPath?: string | undefined;
     defaultsInvalid?: boolean;
@@ -9368,6 +9369,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               buildError={fileControls.buildError}
               buildErrorItems={fileControls.buildErrorItems}
               hostIssues={fileControls.hostIssues}
+              failureAction={fileControls.failureAction}
               onOpenDefaults={fileControls.onOpenDefaults}
               defaultsPath={fileControls.defaultsPath}
               defaultsInvalid={fileControls.defaultsInvalid}

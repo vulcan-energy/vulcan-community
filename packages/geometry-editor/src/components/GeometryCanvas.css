@@ -845,6 +845,20 @@
   z-index: 3;
 }
 
+/*
+ * The element editor's first row is the drag handle's line: the handle sits on its centre, also
+ * under a part's "‹ Back to" link (22 px: its 16 px line and 6 px margin, HemieBundleEditor.css).
+ * Under a notice the editor's header moves down and the handle stays at the top.
+ */
+.details-panel:has(> .details-panel-body > .element-creator:first-child > .element-editor-header--rows:first-child) > .panel-drag-handle-overlay {
+  top: 17px;
+}
+
+.details-panel:has(> .details-panel-body > .part-back-link:first-child + .element-creator > .element-editor-header--rows:first-child) > .panel-drag-handle-overlay,
+.details-panel:has(> .details-panel-body > .element-creator:first-child > .part-back-link:first-child + .element-editor-header--rows) > .panel-drag-handle-overlay {
+  top: 39px;
+}
+
 .overlay-panel-drag-handle {
   position: absolute;
   top: 6px;
@@ -1464,7 +1478,9 @@
   min-height: 0;
   font-size: var(--font-size-xs);
   max-height: 100%;
-  overflow: hidden;
+  /* Into the body's padding, no further: the header's text starts at the other panels' title inset, and its quiet controls' boxes reach past it. */
+  overflow: clip;
+  overflow-clip-margin: 10px;
   display: flex;
   flex-direction: column;
 }
@@ -1679,35 +1695,11 @@
   min-width: 0;
 }
 
-/* With a preset chooser beside it, the name gives way: the chooser keeps about 150 px. */
-.element-editor-header__name:has(.preset-chooser) > :first-child {
-  flex: 1 1 0;
-  min-width: 0;
-}
-
 .element-editor-name-input {
   width: 100%;
   font-weight: 650;
 }
 
-/* PV's preset files beside its name, as the other kinds' preset chooser (PresetChooser). */
-.element-editor-header__preset {
-  display: inline-flex;
-  flex: 0 1 150px;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.element-editor-header__preset-pick {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.element-editor-reset-name-button {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
 
 .element-editor-standard-fields {
   padding: 0 10px 10px;
@@ -1727,18 +1719,176 @@
   min-width: 0;
 }
 
-.element-editor-meta-control--type {
+/* The type and the shape show in full; the floor is its code. */
+.element-editor-meta-control--type,
+.element-editor-meta-control--shape,
+.element-editor-meta-control--floor {
+  flex: 0 0 auto;
+}
+
+/*
+ * The element editor's header, two rows (`element-editor-header--rows`). Row 1, on the panel's
+ * drag-handle line: EDIT, the name and the floor. Row 2: the preset, the type and the shape, as
+ * quiet controls (`StandardDropdown quiet`: no border at rest, a box on hover and keyboard focus).
+ * Every text is the panel's 12 px, so the controls' centres line up their baselines too. EDIT
+ * starts at the Elements panel's title inset, and row 2's first text starts under it.
+ * The playwright spec `element-editor-header.spec.ts` measures it.
+ */
+.element-creator {
+  --editor-header-inset: -2px;
+  --editor-quiet-pad: 6px;
+}
+
+.element-editor-header--rows {
+  gap: 8px;
+  height: 32px;
+  margin-left: var(--editor-header-inset);
+  padding: 0 22px 0 0;
+  flex-wrap: nowrap;
+}
+
+.element-editor-header--rows .element-editor-header__title {
+  line-height: 1.2;
+}
+
+.element-editor-header--rows .element-editor-header__name .standard-input {
+  height: 32px;
+}
+
+/* The reset to the automatic name: an icon in the name box's end, a button of its own. */
+.element-editor-name-field {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+}
+
+/* Room for the reset button: above the panel's own input padding (`.details-panel .element-creator input`). */
+.details-panel .element-editor-name-field--reset .standard-input {
+  padding-right: 30px;
+}
+
+.element-editor-reset-name-button {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  /* A quiet mark at rest: the name is what the row shows. The placeholder's colour, not --text-muted,
+     which a host's accessible colours can make near-white on the dark themes. */
+  color: var(--text-placeholder, var(--text-secondary));
+  cursor: pointer;
+}
+
+.element-editor-reset-name-button svg {
+  width: 14px;
+  height: 14px;
+}
+
+.element-editor-reset-name-button:hover,
+.element-editor-reset-name-button:focus-visible {
+  color: var(--text-primary);
+}
+
+.element-editor-reset-name-button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 0;
+}
+
+/* A zone's name: text in the name's place, on EDIT's baseline. */
+.element-editor-header--rows .element-editor-header__name > .field-readout {
+  min-height: 0;
+  font-size: inherit;
+  line-height: 1.2;
+}
+
+/* A floor a host or part sets: text, at the quiet controls' text position. */
+.element-editor-floor-readout {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 var(--editor-quiet-pad);
+  border: var(--border-width-thin) solid transparent;
+}
+
+.element-editor-floor-readout .field-readout {
+  min-height: 0;
+  font-size: inherit;
+  line-height: 1.2;
+}
+
+.element-editor-header--rows ~ .element-editor-standard-fields {
+  padding-top: 6px;
+}
+
+.element-editor-header--rows ~ .element-editor-standard-fields .element-editor-meta-row {
+  gap: 2px;
+  flex-wrap: nowrap;
+  /* Under EDIT: less the standard fields' 10 px padding and the quiet control's padding and border. */
+  margin-left: calc(var(--editor-header-inset) - 10px - var(--editor-quiet-pad) - var(--border-width-thin));
+}
+
+/* The preset gives way first: it ends in "…" (its full name on hover and in its menu). */
+.element-editor-meta-control--preset {
+  flex: 0 1 auto;
+  min-width: 84px;
+}
+
+.element-editor-meta-control--preset:has(.preset-chooser--saving) {
   flex: 1 1 auto;
 }
 
-.element-editor-meta-control--shape {
-  flex: 0 0 76px;
-  width: 76px;
+.element-editor-meta-control--preset .preset-chooser {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
-.element-editor-meta-control--floor {
-  flex: 0 0 78px;
-  width: 78px;
+/* The preset's and the type's triggers, quiet as the shape's list. */
+.element-editor-meta-row .preset-chooser__trigger.standard-dropdown,
+.element-editor-meta-row .element-type-picker__trigger.standard-dropdown {
+  height: 28px;
+  padding: 0 20px 0 var(--editor-quiet-pad);
+  border-color: transparent;
+  border-radius: var(--radius-md);
+  background-color: transparent;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    calc(100% - 12px) 52%,
+    calc(100% - 7px) 52%;
+  font-size: inherit;
+  line-height: 1.2;
+}
+
+.element-editor-meta-row .preset-chooser__trigger.standard-dropdown:hover:not(:disabled),
+.element-editor-meta-row .element-type-picker__trigger.standard-dropdown:hover:not(:disabled) {
+  border-color: var(--border-medium);
+  background-color: var(--hover-bg);
+}
+
+.element-editor-meta-row .preset-chooser__trigger.standard-dropdown:focus-visible,
+.element-editor-meta-row .element-type-picker__trigger.standard-dropdown:focus-visible,
+.element-editor-meta-row .preset-chooser__trigger.preset-dropdown-open {
+  border-color: var(--accent-primary);
+  background-color: var(--hover-bg);
+  box-shadow: 0 0 0 var(--focus-ring-width) var(--focus-ring-color);
+}
+
+.element-editor-meta-row .element-type-picker__trigger.standard-dropdown:focus:not(:focus-visible),
+.element-editor-meta-row .preset-chooser__trigger.standard-dropdown:focus:not(:focus-visible):not(.preset-dropdown-open) {
+  border-color: transparent;
+  background-color: transparent;
+  box-shadow: none;
 }
 
 .element-editor-row {
@@ -1774,12 +1924,6 @@
 .element-editor-shape-control {
   flex: 0 0 90px;
   width: 90px;
-}
-
-.element-editor-preset-actions {
-  display: flex;
-  gap: 2px;
-  flex-shrink: 0;
 }
 
 .element-editor-status-row {

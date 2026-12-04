@@ -553,7 +553,7 @@ describe("GlobalSettingsModal HEM:EPC Global values", () => {
     const more = shelter.closest("details")!;
     expect(more).not.toBeNull();
     // The summary lists what is inside.
-    expect(within(more.querySelector("summary")!).getByText("shelter, zone height, zone base height")).toBeInTheDocument();
+    expect(within(more.querySelector("summary")!).getByText("shelter, ventilation zone height, ventilation zone base height")).toBeInTheDocument();
     // No terrain yet: the class is not known.
     expect(shelter.selectedOptions[0]).toHaveTextContent("—");
     expect(screen.getByText("from the terrain")).toBeInTheDocument();
@@ -877,7 +877,7 @@ describe("GlobalSettingsModal ventilation zone height", () => {
     store.getState().setComplianceSettings({ IsExistingBuilding: true });
     store.getState().setTargetValidation({ hemVersion: "x", items: [], ventilationZoneHeight: 5.35 });
     renderEpc(store, "AirPermeability_ventilation_zone_height", { derivedMetadataRows: ["General_build_type", "Ventilation_shield_class", "AirPermeability_ventilation_zone_height"] });
-    const field = await screen.findByRole("textbox", { name: /^Zone height/ });
+    const field = await screen.findByRole("textbox", { name: /^Ventilation zone height/ });
     expect(field).toHaveDisplayValue("5.35");
     expect(store.getState().complianceSettings.AirPermeability_ventilation_zone_height).toBeUndefined();
     await user.clear(field);
@@ -893,7 +893,7 @@ describe("GlobalSettingsModal ventilation zone height", () => {
     const store = createGeometryStore();
     store.getState().setComplianceSettings({ IsExistingBuilding: true });
     renderEpc(store, "AirPermeability_ventilation_zone_height", { derivedMetadataRows: ["General_build_type", "Ventilation_shield_class", "AirPermeability_ventilation_zone_height"] });
-    const field = await screen.findByRole("textbox", { name: /^Zone height/ });
+    const field = await screen.findByRole("textbox", { name: /^Ventilation zone height/ });
     expect(field).toHaveDisplayValue("");
     expect(field).toHaveAttribute("placeholder", "—");
     expect(screen.getAllByText("from the drawing").length).toBeGreaterThan(0);

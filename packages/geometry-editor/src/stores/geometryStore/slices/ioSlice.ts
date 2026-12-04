@@ -48,7 +48,7 @@ import {
 import { formatGeometryCsvField } from '../../../../../geometry-document/src/geometryCsvSections';
 import { parseCsvLine, parseCsvSections } from '../../../geometry/io/csvSectionRows';
 import { derivePvDimensionsFromCoords } from '../../../lib/pvPanelFootprint';
-import { BUILDING_ALIASES } from '../../../geometry/io/ingestGeometryTabularSections';
+import { BUILDING_ALIASES, REMOVED_GEOMETRY_CSV_SECTIONS } from '../../../geometry/io/ingestGeometryTabularSections';
 import { ADJACENT_UNCONDITIONED_ZONE_TYPE, adjacentUnconditionedZone } from '../../../lib/unconditionedZones';
 import { absentMetadataRowFill, METADATA_INPUT_LABELS, metadataRowValues, savedMetadataReason, templateRowsOnOpen, withoutTargetInitialValues } from '../../../lib/globalSettingsValidation';
 import { csvModelProfile } from '../../../geometry/io/modelSchemaProfile';
@@ -834,10 +834,10 @@ const withExtraJsonAsOpened = (
 const NOT_REPLACEABLE_COLUMNS = new Set(['Name', 'Zone', 'coords', 'extra_json']);
 /**
  * How the converter reads a row's Type (and, in Systems, the cells that route the row): rows that
- * read the same give it the same model. It does not read the Type of these four sections' rows.
+ * read the same give it the same model. It does not read the Type of these three sections' rows.
  */
 const convertedType = (section: string, row: Record<string, string>): string | undefined => {
-  if (['Wet Emitters', 'Water Pipework', 'Combustion Appliances', 'Hot Water Outlets'].includes(section)) return '';
+  if (['Wet Emitters', 'Water Pipework', 'Hot Water Outlets'].includes(section)) return '';
   const type = row.Type?.trim() ?? '';
   if (section.endsWith(' Elements')) return BUILDING_ALIASES[type] ?? type;
   if (section !== 'Systems') return undefined;
@@ -991,10 +991,11 @@ const TELEMETRY_COLUMN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
  * What a model open changed or warned about, by kind (telemetry's `notice_kinds`): fixed words, never the lines.
  * `values`: cells the load saves differently; `data_loss`: values or rows a Save deletes; the rest name one open fix each.
  */
-export type OpenNoticeKind = 'values' | 'data_loss' | 'parse_warning' | 'duplicate_name' | 'roof_location' | 'loft_location'
-  | 'bay_floor' | 'part_window' | 'bay_floor_copy' | 'added_emitter' | 'flat_roof_flag' | 'template_value' | 'preset_rename' | 'roof_glazing'
-  | 'layer_fill' | 'derived_fabric' | 'ground_floor' | 'storey_base_value' | 'typed_ceiling' | 'shading' | 'storey_base'
-  | 'method' | 'write_in' | 'project_shading';
+export const OPEN_NOTICE_KINDS = ['values', 'data_loss', 'parse_warning', 'duplicate_name', 'roof_location', 'loft_location',
+  'bay_floor', 'part_window', 'bay_floor_copy', 'added_emitter', 'flat_roof_flag', 'template_value', 'preset_rename', 'roof_glazing',
+  'layer_fill', 'derived_fabric', 'ground_floor', 'storey_base_value', 'typed_ceiling', 'shading', 'storey_base',
+  'method', 'write_in', 'project_shading', 'removed_row'] as const;
+export type OpenNoticeKind = (typeof OPEN_NOTICE_KINDS)[number];
 
 /** The kinds with at least one line, in a fixed order. */
 const openNoticeKinds = (counts: Readonly<Record<OpenNoticeKind, number>>): OpenNoticeKind[] =>
@@ -1141,6 +1142,8 @@ const replacedValuesNotice = (authoredCsv: string, loadedCsv: string, renamed: R
     const newName = renamedTo(authored.Zone, authored.Name);
     const saved = loaded.get(newName ? `${key.slice(0, -authored.Name.length)}${newName}` : key);
     if (!saved) {
+      // A row of a section Vulcan no longer has: open removed it and the open notice lists it.
+      if (REMOVED_GEOMETRY_CSV_SECTIONS.has(key.split('|')[0]!)) continue;
       lost.push(openNoticeLeftOut({ what: `${authored.Name} row in ${key.split('|')[0]}`, why: missingRowReason(key.split('|')[0]!, loadedSections) }));
       continue;
     }
@@ -2095,32 +2098,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       lines.push('');
     }
 
-    // 10. Combustion Appliances section
-    const combustionElements = getElementsOfType(exportElements, 'CombustionAppliances');
-    if (combustionElements.length > 0) {
-      const combustionHeader = [...EXPECTED_SECTION_HEADERS['Combustion Appliances']];
-      const combustionColumnCount = combustionHeader.length;
-
-      lines.push('Combustion Appliances,,,,,,,,,');
-      lines.push(ensureColumnCount(combustionHeader, combustionColumnCount));
-      combustionElements.forEach(element => {
-        const combustionRow = [
-          escapeCSV(element.name),
-          escapeCSV(element.type),
-          escapeCSV(element.appliance_type),
-          escapeCSV(element.exhaust_situation),
-          escapeCSV(element.fuel_type),
-          escapeCSV(element.supply_situation),
-          escapeCSV(formatViewerBaseHeightForCsv(element)),
-          formatElementCoordsForCsv(element),
-          escapeCSVJson(element.extra_json ? JSON.stringify(element.extra_json) : '')
-        ];
-        lines.push(ensureColumnCount(combustionRow, combustionColumnCount, combustionHeader, element.nonNumericCells));
-      });
-      lines.push('');
-    }
-
-    // 11. Water Pipework section
+    // 10. Water Pipework section
     const pipeworkElements = exportElements.filter((e): e is ElementByType<'WaterPipework'> => e.type === 'WaterPipework');
     if (pipeworkElements.length > 0) {
       const pipeworkHeader = [...EXPECTED_SECTION_HEADERS['Water Pipework']];
@@ -2143,7 +2121,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       lines.push('');
     }
 
-    // 12. Wet Emitters section
+    // 11. Wet Emitters section
     const wetEmitterElements = getElementsOfType(exportElements, 'WetEmitter');
     if (wetEmitterElements.length > 0) {
       // A legacy table has no link column, and the converter then builds the zone's wet system.
@@ -2176,7 +2154,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       lines.push('');
     }
 
-    // 13. Appliances section
+    // 12. Appliances section
     const applianceElements = getElementsOfType(exportElements, 'Appliance');
     if (applianceElements.length > 0) {
       const appliancesHeader = [...EXPECTED_SECTION_HEADERS.Appliances];
@@ -2198,7 +2176,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       lines.push('');
     }
 
-    // 14. Hot Water Outlets section
+    // 13. Hot Water Outlets section
     const hotWaterElements = getElementsOfType(exportElements, 'HotWaterDemand');
     if (hotWaterElements.length > 0) {
       const hotWaterHeader = [...EXPECTED_SECTION_HEADERS['Hot Water Outlets']];
@@ -2231,7 +2209,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       lines.push('');
     }
 
-    // 15. Context Shading section (headers from `geometryCsvLayouts`)
+    // 14. Context Shading section (headers from `geometryCsvLayouts`)
     const contextShadingElements = getElementsOfType(exportElements, 'ContextShading');
     if (contextShadingElements.length > 0) {
       const withParts = contextShadingElements.some((element) => (element.parts?.length ?? 0) > 0 || element.nonNumericCells?.parts !== undefined);
@@ -2261,7 +2239,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       lines.push('');
     }
 
-    // 16. On-Site Generation section
+    // 15. On-Site Generation section
     const onSiteElements = getElementsOfType(exportElements, 'OnSiteGeneration');
     if (onSiteElements.length > 0) {
       const onSiteHeader = [...EXPECTED_SECTION_HEADERS['On-Site Generation']];
@@ -2294,7 +2272,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       lines.push('');
     }
 
-    // 17. Systems section (ElectricBattery + System)
+    // 16. Systems section (ElectricBattery + System)
     const batteryElements = getElementsOfType(exportElements, 'ElectricBattery');
     const systemElements = getElementsOfType(exportElements, 'System');
     if (batteryElements.length > 0 || systemElements.length > 0) {
@@ -3253,7 +3231,9 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     set({ openedDevelopment: loadOptions?.projectShading?.development ?? null } as Partial<GeometryState>);
     const upgraded = projectShading.lines.length > 0 || elementsUpgraded || loftSettings !== undefined || typedCeilings.length > 0 || Boolean(roofLocations?.lines.length) || bayFloors.length > 0 || partWindows.length > 0 || bayFloorCopies.length > 0 || addedEmitters.lines.length > 0 || flatRoofFlags.lines.length > 0 || templateValues.upgraded || presetRename.length > 0 || roofGlazing.length > 0 || layerFill.lines.length > 0 || derivedFabricChanged || groundFloors.lines.length > 0
       // Saving writes the version that stops the ceiling-height notice.
-      || ceilingUnderRoof.length > 0;
+      || ceilingUnderRoof.length > 0
+      // Saving leaves out the rows of a section Vulcan no longer has.
+      || metadata.removedRows.length > 0;
     // Load is a history boundary: the loaded document is the only entry.
     rememberIds(get(), knownIds);
     set({ lastSavedCsv: loadedCsvBaseline });
@@ -3266,7 +3246,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     const shadingChanges = rederivedShadingChanges(loadedElements, upgradedElements);
     return {
       warnings: [...parseWarnings, ...duplicateNameWarnings, ...lost],
-      notices: openedNotice([...updated, ...(roofLocations?.lines ?? []), ...(loftSettings ? [openNoticeLine({ what: 'Loft insulation location', after: 'unknown', why: 'the file states no insulation location, U-value or build-up for the loft' })] : []), ...bayFloors, ...partWindows, ...bayFloorCopies, ...addedEmitters.lines, ...flatRoofFlags.lines, ...templateValues.lines, ...presetRename, ...roofGlazing, ...layerFill.lines, ...derivedFabric.lines, ...groundFloors.lines, ...storeyBaseValues, ...typedCeilings], shadingChanges, storeyBases.corrections, { method: ceilingUnderRoof, fromOtherPlots: projectShading.lines }, templateValues.writeIns)
+      notices: openedNotice([...updated, ...(roofLocations?.lines ?? []), ...(loftSettings ? [openNoticeLine({ what: 'Loft insulation location', after: 'unknown', why: 'the file states no insulation location, U-value or build-up for the loft' })] : []), ...bayFloors, ...partWindows, ...bayFloorCopies, ...addedEmitters.lines, ...flatRoofFlags.lines, ...templateValues.lines, ...presetRename, ...roofGlazing, ...layerFill.lines, ...derivedFabric.lines, ...groundFloors.lines, ...storeyBaseValues, ...typedCeilings, ...metadata.removedRows], shadingChanges, storeyBases.corrections, { method: ceilingUnderRoof, fromOtherPlots: projectShading.lines }, templateValues.writeIns)
         .concat(projectShading.notes),
       upgraded,
       noticeKinds: openNoticeKinds({
@@ -3278,6 +3258,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         storey_base_value: storeyBaseValues.length, typed_ceiling: typedCeilings.length, shading: shadingChanges.length,
         storey_base: storeyBases.corrections.length, method: ceilingUnderRoof.length, write_in: templateValues.writeIns.count,
         project_shading: projectShading.lines.length + projectShading.notes.length,
+        removed_row: metadata.removedRows.length,
       }),
       noticeColumns: columns,
     };

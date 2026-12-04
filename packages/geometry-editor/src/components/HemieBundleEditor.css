@@ -10,9 +10,12 @@
 .part-editor__host {
   flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
   color: var(--text-muted);
   font-size: var(--font-size-caption);
   line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .part-editor__body {
@@ -93,13 +96,15 @@
 }
 
 .part-back-link {
+  height: 16px;
   margin-bottom: 6px;
   font-size: var(--font-size-caption);
+  line-height: 16px;
 }
 
 .part-editor .element-editor-header__name {
   flex: 1 1 auto;
-  /* "Conservatory 1" stays whole; the host text wraps instead. */
+  /* "Conservatory 1" stays whole; the host text ends in "…" instead. */
   min-width: 8em;
 }
 

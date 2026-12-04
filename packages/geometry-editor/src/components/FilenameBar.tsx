@@ -79,6 +79,8 @@ export type FilenameBarProps = Omit<FilenameBarActionContext, 'filename'> & Read
     /** The host's own rows that stop the run with the build errors, listed under `errorsHeading` after them. */
     energyRows?: readonly HostIssueRow[] }>;
   defaultsPath?: string | undefined;
+  /** The host's action for a failure the list shows (a save, open or conversion that failed), below the rows. */
+  failureAction?: React.ReactNode;
   /** Starts drawing the walls: a Run blockers row for a model with no rooms opens it. Without it the row is text. */
   onDrawWalls?: () => void;
   /** Where a To add element goes when the model has no storey to put it in (the view's centre); else the origin. */
@@ -247,6 +249,7 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
   buildError,
   buildErrorItems: reportedBuildErrorItems = EMPTY_BUILD_ERROR_ITEMS,
   hostIssues,
+  failureAction,
   onDrawWalls,
   toAddNear,
   filenameActionContributions = EMPTY_FILENAME_ACTION_CONTRIBUTIONS,
@@ -796,6 +799,10 @@ export const FilenameBar: React.FC<FilenameBarProps> = ({
             </div>
           )}
         </div>
+        {failureAction && <>
+          <div className="files-dropdown-divider" />
+          {failureAction}
+        </>}
       </div>
     </div>
   ) : null;

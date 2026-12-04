@@ -52,6 +52,13 @@ interface StandardDropdownProps {
   name?: string;
   /** Tooltip on the list itself. */
   title?: string;
+  /**
+   * A quiet list (the element editor's header): its text alone, the width of the text, with no
+   * border at rest and a box on hover and keyboard focus. The native list stays the control.
+   */
+  quiet?: boolean;
+  /** A quiet list's closed text in place of the chosen option's label: the floor code "F1" of "F1: Ground". */
+  valueLabel?: string;
   'aria-label'?: string;
   'aria-describedby'?: string;
 }
@@ -80,6 +87,8 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
   id,
   name,
   title,
+  quiet = false,
+  valueLabel,
   'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
 }) => {
@@ -147,7 +156,9 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
       disabled={disabled}
       required={required}
       aria-invalid={invalid || undefined}
-      className={`standard-dropdown standard-dropdown-${size} ${variant === 'ghost' ? 'standard-dropdown-ghost' : ''} ${error || invalid ? 'standard-dropdown-error' : ''} ${warningId ? 'standard-dropdown-warning' : ''} ${showPlaceholder ? 'placeholder-shown' : ''}`}
+      className={quiet
+        ? 'standard-dropdown-quiet__select'
+        : `standard-dropdown standard-dropdown-${size} ${variant === 'ghost' ? 'standard-dropdown-ghost' : ''} ${error || invalid ? 'standard-dropdown-error' : ''} ${warningId ? 'standard-dropdown-warning' : ''} ${showPlaceholder ? 'placeholder-shown' : ''}`}
     >
       {showPlaceholder && (
         <option value="" disabled>
@@ -163,6 +174,20 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
         group === undefined ? items : <optgroup key={key} label={group}>{items}</optgroup>)}
     </select>
   );
+
+  // A quiet list: the text it shows, under the native list, which is transparent and covers it: the
+  // list keeps its name, keys and menu, and the box is as wide as the text.
+  const renderQuiet = (controlDescribedBy: string | undefined) => {
+    const select = renderSelect(controlDescribedBy);
+    return (
+      <span className={`standard-dropdown-quiet${error || invalid ? ' standard-dropdown-quiet--error' : ''}${disabled ? ' standard-dropdown-quiet--disabled' : ''}`}>
+        <span className={`standard-dropdown-quiet__label${showPlaceholder ? ' placeholder-shown' : ''}`} aria-hidden="true">
+          {valueLabel ?? options.find((option) => option.value === value)?.label ?? (value || placeholder)}
+        </span>
+        {select}
+      </span>
+    );
+  };
 
   return (
     <div className={`standard-dropdown-container ${inlineLabel ? 'standard-dropdown-container--inline' : ''} ${className}`}>
@@ -186,7 +211,7 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
         error={!!error}
         describedBy={describedBy}
       >
-        {renderSelect}
+        {quiet ? renderQuiet : renderSelect}
       </StandardControlShell>
       {error && (
         <div id={errorId} className="standard-dropdown-error-text">

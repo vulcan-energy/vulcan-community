@@ -457,7 +457,7 @@ export const EPC_FORM_LABELS: Readonly<Record<string, string>> = {
   Ventilation_terrain_class: "Terrain",
   Ventilation_shield_class: "Shelter",
   Ventilation_cross_vent_possible: "Cross ventilation",
-  AirPermeability_ventilation_zone_height: "Zone height",
+  AirPermeability_ventilation_zone_height: "Ventilation zone height",
 };
 
 /** The HEM:EPC form's Property rows; the other dwelling rows are under Rooms and services. */

@@ -9,12 +9,6 @@
       "method_note": "epc-unsupported-heating"
     },
     {
-      "on": "CombustionAppliances",
-      "code": "E_EPC_UNSUPPORTED_SYSTEM",
-      "reason": "HEM:EPC has no input for a combustion appliance. Enter the fire or stove as a room heater whose flue names a passive duct.",
-      "method_note": "epc-combustion-appliance"
-    },
-    {
       "on": "ZoneUnconditioned",
       "field": "method",
       "value": "Direct",
@@ -104,12 +98,6 @@
       "code": "E_EPC_UNSUPPORTED_SYSTEM",
       "reason": "This HEM:EPC version cannot run a back boiler, and there is no other way to enter one.",
       "method_note": "epc-unsupported-heating"
-    },
-    {
-      "on": "CombustionAppliances",
-      "code": "E_EPC_UNSUPPORTED_SYSTEM",
-      "reason": "HEM:EPC has no input for a combustion appliance. Enter the fire or stove as a room heater whose flue names a passive duct.",
-      "method_note": "epc-combustion-appliance"
     },
     {
       "on": "BuildingElementAdjacentUnconditionedZone",

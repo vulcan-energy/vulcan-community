@@ -71,7 +71,6 @@ describe('targetValidationIssues', () => {
     const saved = {
       zones: [{ id: 'z1', name: 'Room' }],
       elements: [
-        { id: 'fire', name: 'Fire', zoneId: 'z1' },
         { id: 'bb', name: 'Back boiler', zoneId: 'z1', extra_json: { HeatSourceWet: { 'back boiler': { type: 'BackBoiler' } } } },
         { id: 'tank', name: 'Smart tank', zoneId: 'z1', extra_json: { HotWaterSource: { smart: { type: 'SmartHotWaterTank' } } } },
       ],
@@ -79,12 +78,11 @@ describe('targetValidationIssues', () => {
     const { elements } = targetValidationIssues({
       hemVersion: '0.13.2',
       items: [
-        { source: 'schema', code: 'E_EPC_UNSUPPORTED_SYSTEM', path: '/InfiltrationVentilation/CombustionAppliances/Fire', message: "'Fire': HEM:EPC has no input for a combustion appliance." },
         { source: 'schema', code: 'E_EPC_UNSUPPORTED_SYSTEM', path: '/HeatSourceWet/back boiler', message: "'back boiler': This HEM:EPC version cannot run a back boiler." },
         { source: 'schema', code: 'E_EPC_UNSUPPORTED_SYSTEM', path: '/HotWaterSource/smart/HeatSource/hp', message: "'smart': This HEM:EPC version cannot run a hot-water-only heat pump that heats a smart hot water tank." },
       ],
     }, saved);
-    expect([...elements.keys()].sort()).toEqual(['bb', 'fire', 'tank']);
+    expect([...elements.keys()].sort()).toEqual(['bb', 'tank']);
   });
 
   it('turns a clean live result into a badged one only when issues exist', () => {
@@ -459,7 +457,7 @@ describe('displayBuildErrorRows', () => {
       { epcForm: true },
     )[0]?.userMessage;
     expect(message('/Metadata/Ventilation_shield_class')).toBe('Enter the shelter.');
-    expect(message('/Metadata/AirPermeability_ventilation_zone_height')).toBe('Enter the zone height.');
+    expect(message('/Metadata/AirPermeability_ventilation_zone_height')).toBe('Enter the ventilation zone height.');
     expect(message('/Metadata/Ventilation_cross_vent_possible')).toBe('Choose yes or no for cross ventilation.');
     expect(message('/Metadata/HasElectricitySmartMeter')).toBe('Choose yes or no for smart electricity meter.');
   });

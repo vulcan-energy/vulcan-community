@@ -13,6 +13,9 @@ const ADD_GROUPS: readonly { label: string; kinds: readonly CloseShadingKind[] }
   { label: 'Balcony front', kinds: ['obstacle'] },
 ];
 const NO_KINDS: readonly CloseShadingKind[] = [];
+/** The chosen category's hover text, so the field shows it too (a balcony front's: HEM:EPC treats it as opaque). */
+const optionTitle = (kind: CloseShadingKind, depth: number | undefined, stated: string) =>
+  closeShadingOptions(kind, depth).find((option) => option.value === stated)?.title;
 
 /**
  * A window's close-shading categories on an existing-building model, stated on the window.
@@ -66,7 +69,8 @@ export function CloseShadingFields({ windowName, kinds, elementsById, updateElem
       <div className="element-input" style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-xs)' }}>
         <StandardDropdown aria-label={`${windowName} ${label.toLowerCase()}`} value={stated}
           placeholder={shown[0]!.drawnFeature ? `Drawn${depth === undefined ? '' : ` ${depth} m`}: choose what it is` : 'None'}
-          options={closeShadingOptions(kind, depth)} onChange={(value) => write(kind, value)} variant="ghost" size="md" />
+          options={closeShadingOptions(kind, depth)} onChange={(value) => write(kind, value)} variant="ghost" size="md"
+          title={optionTitle(kind, depth, stated)} />
         {stated && <button type="button" className="btn btn-ghost btn-sm element-editor-input-action" onClick={() => write(kind, undefined)}
           aria-label={`Clear the window ${label.toLowerCase()}`} title="Clear">✕</button>}
       </div>
@@ -79,7 +83,8 @@ export function CloseShadingFields({ windowName, kinds, elementsById, updateElem
         <div style={{ flex: 1, minWidth: 0 }}>
           <StandardDropdown aria-label={`${windowName} ${label.toLowerCase()}`} value={stated}
             placeholder={drawnFeature ? `Drawn${depth === undefined ? '' : ` ${depth} m`}: choose what it is` : 'Choose'}
-            options={closeShadingOptions(kind, depth)} onChange={(value) => write(kind, value)} variant="ghost" size="md" />
+            options={closeShadingOptions(kind, depth)} onChange={(value) => write(kind, value)} variant="ghost" size="md"
+            title={optionTitle(kind, depth, stated)} />
         </div>
         {(stated || !drawnFeature) && (
           <button type="button" className="btn btn-ghost btn-sm element-editor-input-action" onClick={() => remove(kind)}

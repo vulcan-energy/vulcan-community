@@ -238,7 +238,7 @@ describe('the preset chooser in the name row', () => {
     open({ i: { ...wall('i'), type: 'BuildingElementAdjacentConditionedSpace' } as Element }, 'i');
     await screen.findByDisplayValue('Wall i');
     expect(screen.queryByRole('button', { name: /^Preset: / })).not.toBeInTheDocument();
-    // With no preset list in the name row, the caption stays.
-    expect(screen.getByText(/^Edit Element$/i)).toBeInTheDocument();
+    // The header still says what the panel does.
+    expect(document.querySelector('.element-editor-header__title')).toHaveTextContent(/^Edit$/);
   });
 });

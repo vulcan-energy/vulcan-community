@@ -4,7 +4,10 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cleanup, render, screen } from '@testing-library/react';
+import { createElement } from 'react';
 import { describe, expect, it } from 'vitest';
+import { PresetChooser } from '../PresetChooser';
 
 const componentDirectory = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -79,10 +82,13 @@ describe('geometry editor authoring-control radius contract', () => {
   });
 
   it('keeps the bespoke preset-name field on the authoring-field radius', () => {
-    const elementCreator = readFileSync(join(componentDirectory, 'ElementCreator.tsx'), 'utf8');
-    expect(elementCreator).toContain(
-      'className="standard-input standard-input-md standard-input-ghost"',
-    );
+    // The preset chooser's name box (Save as preset…), for every kind PV included.
+    render(createElement(PresetChooser, {
+      entries: [{ id: null, name: 'None (manual)' }], currentId: null, kindWord: 'solar panel', onChoose: () => undefined,
+      saving: { value: '', onChange: () => undefined, onConfirm: () => undefined, onCancel: () => undefined },
+    }));
+    expect(screen.getByRole('textbox', { name: 'Name of the new preset' })).toHaveClass('standard-input', 'standard-input-md', 'standard-input-ghost');
+    cleanup();
   });
 
   it('uses the authoring-field radius and height for searchable select triggers', () => {

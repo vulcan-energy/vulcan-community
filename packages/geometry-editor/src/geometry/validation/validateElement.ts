@@ -63,7 +63,6 @@ import type {
   ContextShading,
   Vents,
   MechanicalVentilation,
-  CombustionAppliances,
   OnSiteGeneration,
   ElectricBattery,
   System,
@@ -1807,10 +1806,10 @@ export const validateElementCore = (
         issues.push(geo('Area cannot be 0', 'area'));
       }
       if ((!groundElement.total_area || groundElement.total_area === 0) && !leftToTarget(element.type, 'total_area')) {
-        issues.push(geo('Total Area cannot be 0', 'total_area'));
+        issues.push(geo('Total area cannot be 0', 'total_area'));
       }
       if ((!groundElement.perimeter || groundElement.perimeter === 0) && !leftToTarget(element.type, 'perimeter')) {
-        issues.push(geo('Perimeter cannot be 0', 'perimeter'));
+        issues.push(geo('Exposed perimeter cannot be 0', 'perimeter'));
       }
       // A bay floor takes the construction of the ground floor under its host wall (the converter gives it); with none, it needs its own.
       const construction = elementsById ? bayFloorConstruction(groundElement, Object.values(elementsById)) : groundElement;
@@ -2040,9 +2039,9 @@ export const validateElementCore = (
     case 'WindowShading': {
       const shadingElement = element as WindowShading;
       // The converter cannot place shading that names no window.
-      if (!shadingElement.parent_element?.trim()) issues.push(geo('Linked Window is not set', 'parent_element'));
+      if (!shadingElement.parent_element?.trim()) issues.push(geo('Linked window is not set', 'parent_element'));
       if (!shadingElement.shading_type) {
-        issues.push(geo('Shading Type is required', 'shading_type'));
+        issues.push(geo('Shading type is required', 'shading_type'));
         break;
       }
       const allowedShadingTypes = allowedWindowShadingTypes(schemaPort, targetSchemaMode(schemaPort));
@@ -2050,7 +2049,7 @@ export const validateElementCore = (
         const windowName = shadingElement.parent_element?.trim();
         issues.push(geo(shadingElement.shading_type === 'reveal'
           ? `Reveal shading${windowName ? ` on window ${windowName}` : ''} does not run on this HEM version. Enter an overhang and two side fins.`
-          : `Shading Type ${shadingElement.shading_type} does not run on this HEM version. Choose another type.`, 'shading_type'));
+          : `Shading type ${shadingElement.shading_type} does not run on this HEM version. Choose another type.`, 'shading_type'));
         break;
       }
       if (shadingElement.shading_type === 'object') {
@@ -2366,7 +2365,7 @@ export const validateElementCore = (
     case 'ContextShading': {
       const contextElement = element as ContextShading;
       if (contextElement.shading_type !== 'obstacle' && contextElement.shading_type !== 'overhang') {
-        issues.push(geo('Shading Type is required', 'shading_type'));
+        issues.push(geo('Shading type is required', 'shading_type'));
       }
       // Wholly in stated distant shading quadrants it changes nothing, so its size is not checked.
       const unused = context.unusedContextShading?.includes(contextElement.name) ?? false;
@@ -2523,23 +2522,6 @@ export const validateElementCore = (
             warnings.push(geo(`${role} terminal is not near a matching duct endpoint`));
           }
         }
-      }
-      break;
-    }
-
-    case 'CombustionAppliances': {
-      const combustionElement = element as CombustionAppliances;
-      if (!combustionElement.appliance_type || combustionElement.appliance_type.trim() === '') {
-        issues.push(geo('Appliance Type is required', 'appliance_type'));
-      }
-      if (!combustionElement.exhaust_situation || combustionElement.exhaust_situation.trim() === '') {
-        issues.push(geo('Exhaust Situation is required', 'exhaust_situation'));
-      }
-      if (!combustionElement.fuel_type || combustionElement.fuel_type.trim() === '') {
-        issues.push(geo('Fuel Type is required', 'fuel_type'));
-      }
-      if (!combustionElement.supply_situation || combustionElement.supply_situation.trim() === '') {
-        issues.push(geo('Supply Situation is required', 'supply_situation'));
       }
       break;
     }

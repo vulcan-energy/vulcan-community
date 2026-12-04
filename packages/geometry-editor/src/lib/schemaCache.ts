@@ -592,7 +592,6 @@ const ELEMENT_TYPE_TO_SCHEMA_KEY: Record<string, string> = {
   'HotWaterDemand': 'HotWaterDemand',
   'ContextShading': 'ContextShading',
   'Vents': 'Vents',
-  'CombustionAppliances': 'CombustionAppliances',
   'OnSiteGeneration': 'OnSiteGeneration',
   'ElectricBattery': 'ElectricBattery',
   'System': 'System',
@@ -991,8 +990,8 @@ function resolveFhsElementSubschemaFromRoot(schema: SchemaNode | null, elementTy
     // For FHS schema, prefer FHS variants (e.g., MechanicalVentilationFHS)
     if (elementType === 'MechanicalVentilation') {
       baseSchema = resolveFhsMechanicalVentilationBaseSchema(schema, schemaKey);
-    } else if (schemaKey === 'Vents' || schemaKey === 'CombustionAppliances') {
-      // Vents and CombustionAppliances are in InfiltrationVentilation.properties
+    } else if (schemaKey === 'Vents') {
+      // Vents are in InfiltrationVentilation.properties
       baseSchema = getFhsInfiltrationVentilationPropertySchema(schema, schemaKey);
     } else if (schemaKey === 'ThermalBridgingDetails') {
       baseSchema = resolveFhsThermalBridgingBaseSchema(schema, schemaKey);
@@ -1493,8 +1492,8 @@ function resolveCoreElementSubschemaFromRoot(schema: SchemaNode | null, elementT
     // Special handling for MechanicalVentilation - check InfiltrationVentilation.properties path
     if (elementType === 'MechanicalVentilation') {
       baseSchema = resolveCoreMechanicalVentilationBaseSchema(schema, schemaKey);
-    } else if (schemaKey === 'Vents' || schemaKey === 'CombustionAppliances') {
-      // Core declares these under $defs.InfiltrationVentilation.properties, as maps of a $ref.
+    } else if (schemaKey === 'Vents') {
+      // Core declares them under $defs.InfiltrationVentilation.properties, as maps of a $ref.
       baseSchema = resolveRefNode(schema, unwrapAdditionalProperties(coreInfiltrationVentilationSchema(schema)?.properties?.[schemaKey]));
     } else {
       // For other element types, prefer $defs entry when available
@@ -2001,9 +2000,6 @@ export function getBaseFieldsForElementType(elementType: string): string[] {
     ],
     'MechanicalVentilation': [
       'vent_type'
-    ],
-    'CombustionAppliances': [
-      'appliance_type', 'exhaust_situation', 'fuel_type', 'supply_situation'
     ],
     // On-site PV: keep core geometric + primary capacity fields in the main UI,
     // everything else (ventilation, inverter, EnergySupply, shading, etc.)

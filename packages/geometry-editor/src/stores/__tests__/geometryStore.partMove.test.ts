@@ -296,7 +296,7 @@ describe('a part with a fitted roof, drawn again where it meets its wall', () =>
 describe('an element with no coordinates yet beside a part', () => {
   // A placeholder of a type drawn later (External shading, a vent, an appliance) has no
   // coordinates until it is drawn; each edit with a part in the model reads every element.
-  it.each(['ContextShading', 'Vents', 'Appliance', 'WaterPipework', 'MechanicalVentilation', 'CombustionAppliances'] as const)(
+  it.each(['ContextShading', 'Vents', 'Appliance', 'WaterPipework', 'MechanicalVentilation'] as const)(
     'creating a %s placeholder and drawing it does not throw', (type) => {
       for (const build of [bay, part('bay', { level: 1 }), part('conservatory')]) {
         const store = build();
