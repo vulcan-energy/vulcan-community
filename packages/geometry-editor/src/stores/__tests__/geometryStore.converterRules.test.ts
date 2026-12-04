@@ -311,8 +311,6 @@ const CASES: Case[] = [
     noNotice: 'Type Wall', saves: { 'Exposed Elements|Wall (N)|Type': 'BuildingElementOpaque' } },
   { name: 'a Systems row of Type SpaceHeatSystem', edit: replace('Zone 1 circuit,Zone 1,System,', 'Zone 1 circuit,Zone 1,SpaceHeatSystem,'),
     noNotice: 'Type SpaceHeatSystem', saves: { 'Systems|Zone 1 circuit|Type': 'System', 'Systems|Zone 1 circuit|subcategory': 'SpaceHeatSystem' } },
-  { name: 'combustion appliance with another Type', saves: { 'Combustion Appliances|Fire|fuel_type': 'wood' },
-    edit: appendSection('Combustion Appliances,,,,,,,,\nName,Type,appliance_type,exhaust_situation,fuel_type,supply_situation,base_height,coords,extra_json\nFire,Appliance,open_fireplace,into_room,wood,room_air,,"0,0,0",') },
   // A row the save leaves out is named.
   { name: 'a row the editor does not keep', edit: appendSection('Test Section,\nName,Value\nProbe,1'), notice: 'Probe row in Test Section is left out' },
   { name: 'a host with targets does not save ComplianceValidationEnabled FALSE', targetHost: true,

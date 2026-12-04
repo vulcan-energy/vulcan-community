@@ -420,7 +420,13 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   // A party wall's fabric inputs, as its form names them: the rule's "U Value Whole Wall" says neither which side nor which part.
   'BuildingElementPartyWall:u_value': { label: 'Half-construction U-value' },
   'BuildingElementPartyWall:u_value_whole_wall': { label: 'Whole-wall U-value' },
-  'BuildingElementPartyWall:thermal_resistance_construction': { label: 'Construction resistance to midpoint' },
+  // HEM reads it as the layers before the cavity, and adds the cavity's own resistance from the cavity type.
+  'BuildingElementPartyWall:thermal_resistance_construction': {
+    label: 'Construction resistance',
+    description: 'Thermal resistance of the layers from the room to the cavity (unit: m²·K/W). For a solid wall or a filled and sealed cavity, measure to the middle of the wall. HEM adds the resistance of the cavity. The cavity type gives it, or you type it for a defined resistance.',
+    type: 'number',
+    units: 'm²·K/W',
+  },
   'WetEmitter:c': {
     label: 'Constant c',
     description:
@@ -1023,7 +1029,13 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'degrees',
   },
   'distance': {
-    description: 'Distance measurement. For ContextShading: distance measured at right angles from the dwelling\'s nearest wall to the obstacle\'s nearest face (unit: m). Vulcan derives it from the drawing.',
+    description: 'Distance measurement. For a shading object: the distance at right angles from the dwelling\'s nearest wall to the middle of the object\'s nearest face (unit: m). Vulcan derives it from the drawing.',
+    type: 'number',
+    units: 'm',
+  },
+  // A window's own shading: HEM takes the gap from the glass's edge (an overhang's from its top, a fin's from its side).
+  'WindowShading:distance': {
+    description: 'Distance from the edge of the glass, not the frame, to the near edge of the shading (unit: m). For an overhang, measure up from the top of the glass. For a side fin, measure across from the side of the glass. For an obstacle, measure out from the glass.',
     type: 'number',
     units: 'm',
   },
@@ -1047,7 +1059,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'm',
   },
   'height_ContextShading': {
-    description: 'Height of the shading object above ground level (unit: m). Used together with distance and angles to calculate the shading effect on solar gains for the parent element.',
+    description: 'Height above the ground of the top of an obstacle, or of the underside of an overhang (unit: m).',
     type: 'number',
     units: 'm',
   },
@@ -1056,12 +1068,12 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'string',
   },
   'context_shading_distance': {
-    description: 'Distance measured at right angles from the dwelling\'s nearest wall to the obstacle\'s nearest face (unit: m). Vulcan derives it from the drawing.',
+    description: 'Distance at right angles from the dwelling\'s nearest wall to the middle of the object\'s nearest face (unit: m). Vulcan derives it from the drawing.',
     type: 'number',
     units: 'm',
   },
   'context_shading_height': {
-    description: 'Height of the shading object above ground level (unit: m). Used together with distance and angles to calculate the shading effect on solar gains for the parent element.',
+    description: 'Height above the ground of the top of an obstacle, or of the underside of an overhang (unit: m).',
     type: 'number',
     units: 'm',
   },
@@ -1312,23 +1324,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'number',
     units: 'W',
   },
-  // CombustionAppliances
-  'appliance_type': {
-    description: 'Type of combustion appliance: "open_fireplace", "closed_with_fan", "open_gas_flue_balancer", "open_gas_kitchen_stove", "open_gas_fire", or "closed_fire". Used to determine combustion air requirements and ventilation needs.',
-    type: 'string',
-  },
-  'exhaust_situation': {
-    description: 'How flue gases are exhausted: "into_room" (flue gases enter the room, e.g., open fires), "into_separate_duct" (dedicated flue/duct system), or "into_mech_vent" (exhausted through mechanical ventilation system). Affects indoor air quality and ventilation requirements.',
-    type: 'string',
-  },
-  'fuel_type': {
-    description: 'Type of fuel burned: "wood", "gas", "oil", or "coal". Used to calculate combustion air requirements, flue gas characteristics, and ventilation needs based on fuel-specific combustion properties.',
-    type: 'string',
-  },
-  'supply_situation': {
-    description: 'Source of combustion air: "room_air" (air drawn from the room) or "outside" (air supplied directly from outside via dedicated intake). Affects ventilation requirements and indoor air quality calculations.',
-    type: 'string',
-  },
   // OnSiteGeneration
   'peak_power': {
     description: 'Peak power of the photovoltaic system (unit: kWp). Electrical power output at 1 kW/m² solar irradiance and 25°C. Used to calculate electricity generation.',
@@ -1366,7 +1361,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'm',
   },
   'mid_height': {
-    description: 'Mid-height of the window opening relative to the ventilation zone (unit: m, range: 1-60). Used in natural ventilation calculations to determine pressure differences and airflow rates.',
+    description: 'Height from the ground to the middle of the clear opening of the part that opens (unit: m). Do not count the frames. Vulcan takes off the base height of the ventilation zone for HEM. Vulcan does not know the frame width. For a Top part, it measures half the free area height down from the head. For a Bottom part, it measures half the free area height up from the sill. If you measured the middle of the clear opening, type that value.',
     type: 'number',
     units: 'm',
   },
@@ -1420,7 +1415,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     unitSemantic: 'fraction',
   },
   'depth': {
-    description: 'Depth of the shading object (unit: m). For overhangs: horizontal projection distance from window plane. For side fins/reveals: depth perpendicular to window surface.',
+    description: 'How far the shading sticks out from the face of the glass (unit: m). Measure it at right angles to the glass, for an overhang, a side fin or a reveal.',
     type: 'number',
     units: 'm',
   },
@@ -1633,11 +1628,11 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'string',
   },
   'party_wall_cavity_type': {
-    description: 'Party wall cavity treatment used by the upstream schema.',
+    description: 'How the cavity of the party wall is built: solid, or unfilled or filled, and sealed at its edges or not. HEM gives the cavity a resistance from this type. For a defined resistance, you type the cavity resistance.',
     type: 'string',
   },
   'party_wall_lining_type': {
-    description: 'Party wall lining treatment used when the chosen cavity type requires it.',
+    description: 'How the party wall is lined on the room side: wet plaster or dry lined. Only an unfilled cavity, or a filled cavity that is not sealed, needs a lining.',
     type: 'string',
   },
   'thermal_resistance_cavity': {

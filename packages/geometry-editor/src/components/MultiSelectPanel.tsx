@@ -3268,7 +3268,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         {selectionKinds.has('WindowShading') && (
           <div className="multi-select-field-group">
             {renderSelectRow(
-              'Linked Window',
+              'Linked window',
               windowShadingParentSummary,
               activeWindowShadingIds.length > 0,
               windowShadingParentOptions,
@@ -3282,7 +3282,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               }, activeWindowShadingIds),
             )}
             {renderSelectRow(
-              'Shading Type',
+              'Shading type',
               windowShadingTypeSummary,
               activeWindowShadingIds.length > 0,
               windowShadingTypeOptions,

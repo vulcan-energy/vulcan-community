@@ -65,7 +65,6 @@ it('lists the cases the converter refuses on each form', () => {
     expect(on(form, 'HeatSourceWet', 'type', 'BackBoiler')).toBe(true);
     expect(on(form, 'HeatSourceWet', 'product_id', 693000)).toBe(true);
     expect(on(form, 'HeatSourceWarmAir', 'type', 'WarmAirElectric')).toBe(true);
-    expect(on(form, 'CombustionAppliances')).toBe(true);
   }
   expect(on('new_build', 'BuildingElementTransparent', 'treatment')).toBe(true);
   expect(on('new_build', 'BuildingElementGround', 'has_smart_air_brick', true)).toBe(true);

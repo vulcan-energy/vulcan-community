@@ -80,7 +80,6 @@ describe('useKeyboardShortcuts global element selection', () => {
     'HotWaterDemand',
     'ContextShading',
     'MechanicalVentilation',
-    'CombustionAppliances',
     'Vents',
     'MechanicalVentilationDuctwork',
     'MechanicalVentilationTerminal',

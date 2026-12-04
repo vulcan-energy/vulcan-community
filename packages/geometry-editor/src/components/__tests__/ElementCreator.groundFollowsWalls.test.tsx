@@ -252,13 +252,13 @@ describe('ground fields a target does not read', () => {
   it('shows the total area as the one field where it equals the area, and neither repeated nor lost where the target hides it', () => {
     const single = renderFloor(canonicalGeometrySchemaPort).container.textContent ?? '';
     expect(single).toContain('Total area');
-    expect(single).toContain('Perimeter');
+    expect(single).toContain('Exposed perimeter');
     // The Area readout would repeat the number the Total area field shows as its placeholder.
     expect(single).not.toContain('Areafrom the drawing');
     const hiding = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hiddenFields: { BuildingElementGround: ['total_area', 'perimeter'] } }) };
     const text = renderFloor(hiding).container.textContent ?? '';
     expect(text).not.toContain('Total area');
-    expect(text).not.toContain('Perimeter (m)');
+    expect(text).not.toContain('Exposed perimeter');
     expect(text).toContain('Areafrom the drawing');
   });
 });

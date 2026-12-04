@@ -1703,12 +1703,6 @@ fn csv_owned_fields(section: &str) -> &'static [&'static str] {
             "pitch",
             "vent_type",
         ],
-        "Combustion Appliances" => &[
-            "appliance_type",
-            "exhaust_situation",
-            "fuel_type",
-            "supply_situation",
-        ],
         "Water Pipework" => &["length", "location"],
         "On-Site Generation" => &[
             "pitch",
@@ -3889,7 +3883,7 @@ impl JSONBuilder {
         // Every InfiltrationVentilation input merges first, in precedence order: the sections,
         // then Systems rows, then Metadata rows. Nothing later writes these fields.
         self.merge_ventilation_systems(&mut result, &sanitized_csv_data)?;
-        self.merge_combustion_appliances(&mut result, &sanitized_csv_data)?;
+        self.report_combustion_appliances(&mut result, &sanitized_csv_data);
         Self::merge_systems_infiltration_ventilation_rows(&mut result, &sanitized_csv_data)?;
         self.merge_ventilation_env_from_metadata(&mut result, &sanitized_csv_data)?;
         let merged_base_height = ventilation_zone_base_height(&result);
@@ -8209,65 +8203,44 @@ impl JSONBuilder {
         Ok(())
     }
 
-    fn merge_combustion_appliances(
+    /// Vulcan no longer has combustion appliances: no target takes them (HEM:FHS and Core have no
+    /// field, HEM:EPC forbids it). A row an older file still holds is left out, with a warning
+    /// that names it; the editor removes the rows when it opens the file. A container a template
+    /// seeds is not the user's and is removed too.
+    fn report_combustion_appliances(
         &self,
         result: &mut Value,
         csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
-    ) -> Result<(), BuildError> {
-        if let Some(section_data) = csv_data.get("Combustion Appliances") {
-            let mut combustion_appliances = serde_json::Map::new();
-
-            // Derive allowed keys from schema (Core/FHS) to avoid brittle allowlists.
-            // Defaults template seed (first available appliance)
-            let defaults_inf_vent = self.defaults.get("InfiltrationVentilation");
-            let default_appliance_obj = defaults_inf_vent
-                .and_then(|iv| iv.get("CombustionAppliances"))
-                .and_then(|v| v.as_object())
-                .and_then(|m| m.values().next())
-                .and_then(|v| v.as_object())
-                .cloned();
-
-            for appliance_row in section_data {
-                let appliance_name = appliance_row
-                    .get("Name")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| {
-                        BuildError::new(
-                            "E023",
-                            "Combustion Appliances missing required 'Name' field",
-                        )
-                    })?;
-
-                // Seed from defaults template, then overlay extra_json < CSV columns, then prune.
-                let appliance_obj = overlay_row_onto_seed(
-                    default_appliance_obj
-                        .clone()
-                        .unwrap_or_else(serde_json::Map::new),
-                    appliance_row,
-                    "Combustion Appliances",
-                    &["Name", "Type", "coords"],
-                );
-
-                combustion_appliances
-                    .insert(appliance_name.to_string(), Value::Object(appliance_obj));
-            }
-
-            // Merge into InfiltrationVentilation
-            if let Some(inf_vent) = result.get_mut("InfiltrationVentilation") {
-                if let Some(inf_vent_obj) = inf_vent.as_object_mut() {
-                    inf_vent_obj.insert(
-                        "CombustionAppliances".to_string(),
-                        Value::Object(combustion_appliances),
-                    );
-                }
-            }
-        } else if let Some(inf_vent) = result.get_mut("InfiltrationVentilation") {
-            if let Some(inf_vent_obj) = inf_vent.as_object_mut() {
-                inf_vent_obj.remove("CombustionAppliances");
-            }
+    ) {
+        // A row with no name is named by its position in the section (row 1 is the first row).
+        for (index, row) in csv_data
+            .get("Combustion Appliances")
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let name = match row.get("Name").and_then(Value::as_str).map(str::trim) {
+                Some(name) if !name.is_empty() => format!("'{name}'"),
+                _ => format!("row {}", index + 1),
+            };
+            self.schema_omissions
+                .borrow_mut()
+                .push(crate::finalization::SchemaOmission {
+                    condition: None,
+                    label: None,
+                    code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
+                    path: crate::json_pointer(&["InfiltrationVentilation"]),
+                    message: format!(
+                        "Combustion appliance {name} is left out, because no calculation uses combustion appliances. Open and save the model in Vulcan to remove the row."
+                    ),
+                });
         }
-
-        Ok(())
+        if let Some(ventilation) = result
+            .get_mut("InfiltrationVentilation")
+            .and_then(Value::as_object_mut)
+        {
+            ventilation.remove("CombustionAppliances");
+        }
     }
 
     fn merge_water_pipework(

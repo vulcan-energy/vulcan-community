@@ -46,7 +46,6 @@ export const ELEMENT_TYPE_ORDER = [
   'ContextShading',
   'Vents',
   'MechanicalVentilation',
-  'CombustionAppliances',
   'OnSiteGeneration',
   'ElectricBattery',
   'System',
@@ -72,7 +71,6 @@ export const ELEMENT_TYPE_COMPACT_LABELS: Record<ElementType, string> = {
   ContextShading: 'External shading',
   Vents: 'Air vent',
   MechanicalVentilation: 'Ventilation system',
-  CombustionAppliances: 'Combustion appliance',
   OnSiteGeneration: 'Solar panel',
   ElectricBattery: 'Battery storage',
   System: 'Plant system',
@@ -151,10 +149,6 @@ const ELEMENT_TYPE_DETAILS: Record<ElementType, Omit<ElementTypeMenuOption, 'typ
     subtitle: 'Connects heat source and hot water cylinder',
     section: 'heating-hot-water',
   },
-  CombustionAppliances: {
-    subtitle: 'Legacy appliance and flue',
-    section: 'heating-hot-water',
-  },
   Lighting: {
     subtitle: 'Lighting points and controls',
     section: 'lighting-appliances',
@@ -209,7 +203,7 @@ export const ELEMENT_TYPE_SECTIONS: readonly ElementTypeMenuSection[] = [
     id: 'heating-hot-water',
     label: 'Heating & Hot Water',
     summary: 'Systems, emitters and pipework',
-    types: ['System', 'WetEmitter', 'HotWaterDemand', 'WaterPipework', 'CombustionAppliances'],
+    types: ['System', 'WetEmitter', 'HotWaterDemand', 'WaterPipework'],
   },
   {
     id: 'lighting-appliances',

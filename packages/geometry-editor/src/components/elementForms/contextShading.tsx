@@ -192,7 +192,7 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
         )}
         {/* An object from another plot is that plot's: it reads as text here. */}
         {generated && shading && <div className="element-editor-note" role="note">{contextGeneratedNote(shading)}</div>}
-        {renderFieldLabel('Shading Type:', elementType)}
+        {renderFieldLabel('Shading type:', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['shadingType', 'shading_type'])}>
           {generated ? (
             <Readout value={contextShadingType === 'overhang' ? 'Overhang' : contextShadingType === 'obstacle' ? 'Obstacle' : ''} label="Shading type" />
@@ -214,7 +214,7 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
           )}
         </div>
 
-        {renderFieldLabel('Shading Centre:', elementType, 'parent_element')}
+        {renderFieldLabel('Shading centre:', elementType, 'parent_element')}
         <div className="element-input" ref={registerBaseFieldRefs(['parentElement', 'parent_element'])}>
           <StandardDropdown
             value={parentElement || ''}

@@ -92,10 +92,6 @@ describe('namingStore', () => {
     expect(NAMING_RULE_DEFINITIONS.map((definition) => definition.id)).not.toContain('generic');
   });
 
-  it('does not expose unused combustion appliance naming', () => {
-    expect(NAMING_RULE_DEFINITIONS.map((definition) => definition.id)).not.toContain('combustionAppliance');
-  });
-
   it('does not group hot water demand or infiltration ventilation under system naming options', () => {
     const systemDefinition = NAMING_RULE_DEFINITIONS.find((definition) => definition.id === 'systemDerived');
     const systemOptionIds = systemDefinition?.options?.map((option) => option.id) ?? [];

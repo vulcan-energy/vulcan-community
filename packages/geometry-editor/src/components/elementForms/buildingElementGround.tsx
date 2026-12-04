@@ -650,7 +650,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
 
     return (
       <>
-        {renderFieldLabel('Floor Type:', elementType)}
+        {renderFieldLabel('Floor type:', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['floorType', 'floor_type'])}>
           <StandardDropdown
             value={floorType}
@@ -698,7 +698,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         </>}
         {!ctx.hidden('total_area') && <>
         {renderFieldLabel(
-          'Total Area (m²):',
+          'Total area (m²):',
           elementType,
           undefined,
           groundTotalAreaManual ? (
@@ -733,7 +733,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         </>}
         {!ctx.hidden('perimeter') && <>
         {renderFieldLabel(
-          'Perimeter (m):',
+          'Exposed perimeter (m):',
           elementType,
           undefined,
           hasReliableGroundExposedPerimeter(groundPerimeterDetails) ? (
@@ -741,7 +741,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
               <ResetFieldButton
                 align="note"
                 title={`Use the drawing: ${formatConditionalDecimals(groundPerimeterDetails?.valueM ?? 0)} m`}
-                ariaLabel={`Perimeter: use the drawing, ${formatConditionalDecimals(groundPerimeterDetails?.valueM ?? 0)} m`}
+                ariaLabel={`Exposed perimeter: use the drawing, ${formatConditionalDecimals(groundPerimeterDetails?.valueM ?? 0)} m`}
                 label={`Use the drawing: ${formatConditionalDecimals(groundPerimeterDetails?.valueM ?? 0)} m`}
                 onClick={resetGroundPerimeterToAuto}
               />
@@ -768,7 +768,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         </>}
         {selectedGroundShape === 'line' && (
           <>
-            {renderFieldLabel('Ground Wall Height (m):', elementType)}
+            {renderFieldLabel('Ground wall height (m):', elementType)}
             <div className="element-input">
               <StandardInput
                 {...numericInputProps(groundLineHeightInput)}

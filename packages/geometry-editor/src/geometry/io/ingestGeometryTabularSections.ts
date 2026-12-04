@@ -32,7 +32,6 @@ import type {
   ContextShading,
   Vents,
   MechanicalVentilation,
-  CombustionAppliances,
   OnSiteGeneration,
   ElectricBattery,
   System,
@@ -222,10 +221,20 @@ export const BUILDING_SECTIONS = new Set(['Exposed Elements', 'Window Elements',
 export const BUILDING_ALIASES: Readonly<Record<string, string>> = { ...CSV_ROW_TYPES.buildingAliases, ...CSV_ROW_TYPES.epcBuildingAliases };
 const UNKEPT_TYPES: Readonly<Record<string, Readonly<Record<string, string>>>> = CSV_ROW_TYPES.unkeptTypes;
 /**
+ * Sections an older file may hold that Vulcan no longer has. The parsers still read the section so
+ * the file opens; open removes its rows and lists each one, and the next save leaves the section out.
+ * Combustion appliances: no target took them (HEM:FHS and Core leave them out, HEM:EPC has no input).
+ */
+const REMOVED_SECTIONS: Readonly<Record<string, { noun: string; why: string }>> = {
+  'Combustion Appliances': { noun: 'Combustion appliance', why: 'no calculation uses combustion appliances' },
+};
+export const REMOVED_GEOMETRY_CSV_SECTIONS: ReadonlySet<string> = new Set(Object.keys(REMOVED_SECTIONS));
+
+/**
  * The row types the editor reads (CSV_ROW_TYPES), where the converter routes the row by its Type
  * and rejects or leaves out any other (E056, E028, E065). The load stops on another Type, naming the
- * row, so no row is dropped unseen. Sections not listed (Wet Emitters, Water Pipework, Combustion
- * Appliances, Hot Water Outlets) are read whatever their Type says, as the converter reads them.
+ * row, so no row is dropped unseen. Sections not listed (Wet Emitters, Water Pipework, Hot Water
+ * Outlets) are read whatever their Type says, as the converter reads them.
  */
 const ROW_TYPES: Readonly<Record<string, readonly string[]>> = {
   ...Object.fromEntries([...BUILDING_SECTIONS].map((name) => [name, [...CSV_ROW_TYPES.buildingTypes, ...Object.keys(BUILDING_ALIASES)]])),
@@ -286,9 +295,11 @@ export function ingestGeometryTabularSections(
   sections: CsvSection[],
   parseExtraJson: (jsonString: string, elementName?: string) => Record<string, unknown> | undefined,
   globalOrientationOffset: number,
-): { zones: Zone[]; elements: Element[]; spaceLabels: SpaceLabel[]; leftOut: string[] } {
+): { zones: Zone[]; elements: Element[]; spaceLabels: SpaceLabel[]; leftOut: string[]; removed: string[] } {
   /** Open-notice lines for the label outlines Vulcan cannot read (openNoticeLeftOut). */
   const leftOut: string[] = [];
+  /** Open-notice lines for the rows of a section Vulcan no longer has (REMOVED_SECTIONS): open removes them. */
+  const removed: string[] = [];
   const newZones: Zone[] = [];
   const zoneNameToId: Record<string, string> = {};
   const newElements: Element[] = [];
@@ -380,6 +391,19 @@ export function ingestGeometryTabularSections(
           ...(height_override !== undefined ? { height_override } : {}),
           ...(extra && Object.keys(extra).length > 0 ? { extra_json: extra } : {}),
         });
+      }
+      continue;
+    }
+
+    const removedReason = REMOVED_SECTIONS[section.name];
+    if (removedReason) {
+      // A row with no name is named by its position in the section (row 1 is the first row).
+      let position = 0;
+      for (const row of section.rows) {
+        const rowName = V(row.data, 'Name');
+        if (rowName === 'Name' || Object.values(row.data).every((cell) => !cell?.trim())) continue;
+        position += 1;
+        removed.push(`${removedReason.noun} ${rowName ? `'${rowName}'` : `row ${position}`} is removed, because ${removedReason.why}`);
       }
       continue;
     }
@@ -845,33 +869,6 @@ export function ingestGeometryTabularSections(
           }
           break;
         }
-        case 'Combustion Appliances': {
-          newElements.push({
-            id: generateId(),
-            name,
-            type: 'CombustionAppliances',
-            appliance_type: parseRequiredEnumColumn<CombustionAppliances['appliance_type']>(V(d, 'appliance_type'), [
-              'open_fireplace',
-              'closed_with_fan',
-              'open_gas_flue_balancer',
-              'open_gas_kitchen_stove',
-              'open_gas_fire',
-              'closed_fire',
-            ]),
-            exhaust_situation: parseRequiredEnumColumn<CombustionAppliances['exhaust_situation']>(V(d, 'exhaust_situation'), [
-              'into_room',
-              'into_separate_duct',
-              'into_mech_vent',
-            ]),
-            fuel_type: parseRequiredEnumColumn<CombustionAppliances['fuel_type']>(V(d, 'fuel_type'), ['wood', 'gas', 'oil', 'coal']),
-            supply_situation: parseRequiredEnumColumn<CombustionAppliances['supply_situation']>(V(d, 'supply_situation'), ['room_air', 'outside']),
-            parent_element: null,
-            coordinates: parseOptionalCoordsColumn(V(d, 'coords')),
-            ...viewerBaseHeightPatch(d),
-            extra_json: parseExtraJson(V(d, 'extra_json'), V(d, 'Name')),
-          });
-          break;
-        }
         case 'Water Pipework': {
           // The converter reads every row of this section as pipework, whatever its Type says.
           newElements.push({
@@ -959,5 +956,5 @@ export function ingestGeometryTabularSections(
     }
   }
 
-  return { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut };
+  return { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut, removed };
 }

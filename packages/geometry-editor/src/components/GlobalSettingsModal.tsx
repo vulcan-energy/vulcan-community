@@ -2417,7 +2417,7 @@ export function GlobalSettingsModal({
           {shelterInMore ? null : shelterField}
         </div>
         {distantShadingSection}
-        <GroupAccordion flush label="More" hint={moreHint([...(shelterInMore ? ["shelter"] : []), "zone height", "zone base height"])}
+        <GroupAccordion flush label="More" hint={moreHint([...(shelterInMore ? ["shelter"] : []), "ventilation zone height", "ventilation zone base height"])}
           // Open while one of them is stated: a stated value is never folded away.
           openInitially={(shelterInMore && complianceSettings.Ventilation_shield_class !== undefined)
             || complianceSettings.AirPermeability_ventilation_zone_height !== undefined
@@ -2437,7 +2437,7 @@ export function GlobalSettingsModal({
                 // A typed height takes the converter's place; clearing the field returns to the drawing.
                 sourceBeforeValue={ventHeightFromConverter}
                 resetTitle={`Use the drawn zone height (${shownVentHeight} m)`}
-                resetAriaLabel="Zone height: use the drawing"
+                resetAriaLabel="Ventilation zone height: use the drawing"
                 error={fieldIssues["AirPermeability_ventilation_zone_height"]}
               />
               <div style={EPC_FIELD}>
@@ -2445,10 +2445,10 @@ export function GlobalSettingsModal({
                   type="number"
                   unit="m"
                   label={<FieldLabelRow
-                    label={<span data-field-key="Ventilation_ventilation_zone_base_height">Zone base height</span>}
+                    label={<span data-field-key="Ventilation_ventilation_zone_base_height">Ventilation zone base height</span>}
                     labelExtra={isVentBaseHeightManualOverride ? (
                       <ResetFieldButton align="note" label={`Use the drawing: ${suggestedVentBaseHeight} m`}
-                        title={`Use the drawn base height (${suggestedVentBaseHeight} m)`} ariaLabel="Zone base height: use the drawing"
+                        title={`Use the drawn base height (${suggestedVentBaseHeight} m)`} ariaLabel="Ventilation zone base height: use the drawing"
                         onClick={() => setComplianceSettings({ Ventilation_ventilation_zone_base_height: undefined })} />
                     ) : <SourceNote>from the drawing</SourceNote>}
                   />}

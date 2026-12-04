@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-/* PresetDropdown Component Styles */
+/* Preset menu styles: the preset chooser (PresetChooser) and Global Settings' preset lists */
 
 .preset-dropdown-container {
   position: relative;
@@ -82,8 +82,9 @@
 /* Delete button on option row */
 .preset-dropdown-option-delete {
   flex-shrink: 0;
-  width: 20px;
-  height: 20px;
+  /* A 24 px target at least (WCAG 2.5.8). */
+  width: 24px;
+  height: 24px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -153,7 +154,7 @@
   border-top: 1px solid var(--border-subtle);
 }
 
-/* The preset chooser in the element editor's name row: about 150 px beside the name. */
+/* The preset chooser: about 150 px in a row (the element editor's header sizes it to its text). */
 .preset-chooser {
   display: inline-flex;
   flex: 0 1 150px;
@@ -167,6 +168,23 @@
 .preset-chooser--saving {
   flex: 1 1 60%;
   max-width: none;
+}
+
+/* A user's own preset file (PV) with its Delete beside it: shown on hover or keyboard focus. */
+.preset-chooser__deletable {
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+}
+
+.preset-chooser__deletable > .preset-chooser__option {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.preset-chooser__deletable:hover .preset-dropdown-option-delete,
+.preset-chooser__deletable .preset-dropdown-option-delete:focus-visible {
+  opacity: 1;
 }
 
 /* A long item wraps inside the menu, which stays on screen. */

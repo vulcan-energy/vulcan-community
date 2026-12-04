@@ -42,7 +42,6 @@ export type ElementCanvasPalette = Partial<{
   hotWaterStroke: string;
   ventStroke: string;
   mechanicalVentilationStroke: string;
-  combustionStroke: string;
   onsiteGenerationStroke: string;
   batteryStroke: string;
   systemStroke: string;
@@ -109,7 +108,6 @@ export function getCompatibleElementTypes(shape: CanvasShape): ElementType[] {
         'Vents',
         'MechanicalVentilation',
         'MechanicalVentilationTerminal',
-        'CombustionAppliances',
         // Shading objects are point-placed
         'WindowShading',
         // System elements
@@ -254,8 +252,6 @@ export function getElementColor(
       return { stroke: highlight || palette.ventStroke || '#22D3EE' };
     case 'MechanicalVentilation':
       return { stroke: highlight || palette.mechanicalVentilationStroke || '#2DD4BF' };
-    case 'CombustionAppliances':
-      return { stroke: highlight || palette.combustionStroke || '#FF7A3D' };
     case 'OnSiteGeneration':
       return {
         stroke: highlight || palette.onsiteGenerationStroke || '#FACC15',

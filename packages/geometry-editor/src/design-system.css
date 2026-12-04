@@ -320,7 +320,6 @@
   --canvas-element-hot-water-stroke: #fb7185;
   --canvas-element-vent-stroke: #22d3ee;
   --canvas-element-mechanical-ventilation-stroke: #2dd4bf;
-  --canvas-element-combustion-stroke: #ff7a3d;
   --canvas-element-onsite-generation-stroke: #facc15;
   --canvas-element-battery-stroke: #a78bfa;
   --canvas-element-system-stroke: #fb923c;
@@ -355,7 +354,6 @@
   --canvas-element-light-hot-water-stroke: var(--canvas-element-hot-water-stroke);
   --canvas-element-light-vent-stroke: var(--canvas-element-vent-stroke);
   --canvas-element-light-mechanical-ventilation-stroke: var(--canvas-element-mechanical-ventilation-stroke);
-  --canvas-element-light-combustion-stroke: var(--canvas-element-combustion-stroke);
   --canvas-element-light-onsite-generation-stroke: var(--canvas-element-onsite-generation-stroke);
   --canvas-element-light-battery-stroke: var(--canvas-element-battery-stroke);
   --canvas-element-light-system-stroke: var(--canvas-element-system-stroke);

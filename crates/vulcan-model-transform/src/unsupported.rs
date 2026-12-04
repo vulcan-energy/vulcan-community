@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 /// A choice the target cannot run, as the editor names it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UnsupportedChoice {
-    /// Where the assessor makes the choice: an element type (`CombustionAppliances`), a System
+    /// Where the assessor makes the choice: an element type (`Lighting`), a System
     /// row's subcategory (`HeatSourceWet`), or an existing building's construction type
     /// (`park_home_wall`).
     pub on: String,
@@ -249,7 +249,7 @@ pub(crate) fn refuses_slot(choices: &[UnsupportedChoice], pattern: &str, kind: &
 /// Refusals that need no product data: what the pinned engine cannot run.
 fn fixed(existing: bool) -> Vec<Refusal> {
     let mut out = Vec::new();
-    // method-note: epc-unsupported-heating, epc-combustion-appliance, epc-existing-unconditioned-zone
+    // method-note: epc-unsupported-heating, epc-existing-unconditioned-zone
     // method-note: epc-unconditioned-zone-direct, epc-hot-water-heat-pump-store
     // method-note: epc-weather-compensation-class, epc-park-home-paint, epc-existing-left-out
     // method-note: epc-curtains-blinds, epc-smart-air-brick, epc-existing-fancoil
@@ -262,15 +262,6 @@ fn fixed(existing: bool) -> Vec<Refusal> {
         model: Some(&["HeatSourceWet", "*"]),
         kind: None,
         fix: REMOVE,
-    });
-    // epc_wrapper models/infiltration_ventilation.py:331 (extra="forbid", base.py:14-16) and
-    // hemie models/infiltration_ventilation.py:22 have no CombustionAppliances.
-    out.push(Refusal {
-        choice: choice("CombustionAppliances", None, None, None, UNSUPPORTED,
-            "HEM:EPC has no input for a combustion appliance. Enter the fire or stove as a room heater whose flue names a passive duct.", "epc-combustion-appliance"),
-        model: Some(&["InfiltrationVentilation", "CombustionAppliances", "*"]),
-        kind: None,
-        fix: "Remove the combustion appliance.",
     });
     // hemie models/building_part.py:744-746: an existing building's elements have none next to
     // an unconditioned zone.

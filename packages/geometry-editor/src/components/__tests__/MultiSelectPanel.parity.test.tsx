@@ -258,19 +258,19 @@ describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
     ], ['shade']);
 
     expect(fieldLabels()).toEqual([
-      'Linked Window', 'Shading Type', 'Distance', 'Height', 'Transparency',
+      'Linked window', 'Shading type', 'Distance', 'Height', 'Transparency',
     ]);
-    expect(Array.from(screen.getByRole('combobox', { name: 'Linked Window' }).querySelectorAll('option'))
+    expect(Array.from(screen.getByRole('combobox', { name: 'Linked window' }).querySelectorAll('option'))
       .map((option) => [option.value, option.textContent]))
       .toEqual([
         ['__placeholder__', 'Choose'], ['', 'None'], ['Window', 'Window'],
       ]);
-    expect(Array.from(screen.getByRole('combobox', { name: 'Shading Type' }).querySelectorAll('option'))
+    expect(Array.from(screen.getByRole('combobox', { name: 'Shading type' }).querySelectorAll('option'))
       .map((option) => [option.value, option.textContent]))
       .toEqual([
         ['__placeholder__', 'Choose'],
-        ['object', 'Obstacle'], ['overhang', 'Overhang'], ['sidefinleft', 'Left fin'],
-        ['sidefinright', 'Right fin'], ['reveal', 'Reveal'],
+        ['object', 'Obstacle'], ['overhang', 'Overhang'], ['sidefinleft', 'Left side fin'],
+        ['sidefinright', 'Right side fin'], ['reveal', 'Reveal'],
       ]);
     expect(input('Distance (m)')).toHaveAttribute('placeholder', 'Not stated');
     expect(input('Height (m)')).toHaveAttribute('placeholder', 'Not stated');
@@ -279,7 +279,7 @@ describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
 
     cleanup();
     mount([windowShading('shade', { shading_type: 'overhang' })]);
-    expect(fieldLabels()).toEqual(['Linked Window', 'Shading Type', 'Distance', 'Depth']);
+    expect(fieldLabels()).toEqual(['Linked window', 'Shading type', 'Distance', 'Depth']);
     expect(input('Depth (m)')).toHaveAttribute('placeholder', 'Not stated');
     expect(screen.queryByRole('textbox', { name: 'Height (m)' })).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: 'Transparency' })).not.toBeInTheDocument();
@@ -300,7 +300,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const updateElement = vi.fn((...args: Parameters<typeof originalUpdateElement>) => originalUpdateElement(...args));
     act(() => store.setState({ updateElement }));
 
-    fireEvent.change(screen.getByRole('combobox', { name: 'Linked Window' }), {
+    fireEvent.change(screen.getByRole('combobox', { name: 'Linked window' }), {
       target: { value: 'Window' },
     });
 
@@ -333,7 +333,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const updateElement = vi.fn((...args: Parameters<typeof originalUpdateElement>) => originalUpdateElement(...args));
     act(() => store.setState({ updateElement }));
 
-    fireEvent.change(screen.getByRole('combobox', { name: 'Shading Type' }), {
+    fireEvent.change(screen.getByRole('combobox', { name: 'Shading type' }), {
       target: { value: 'overhang' },
     });
 
@@ -357,10 +357,10 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
   });
 
   it.each([
-    ['object linked-window guard', windowShading('shade', { shading_type: 'object' }), 'Linked Window', 'Window', { parent_element: 'Window' }],
-    ['missing point linked-window guard', windowShading('shade', { coordinates: [] }), 'Linked Window', 'Window', { parent_element: 'Window' }],
-    ['missing parent subtype guard', windowShading('shade', { parent_element: 'Missing', shading_type: 'object' }), 'Shading Type', 'overhang', { shading_type: 'overhang', height: undefined, transparency: undefined }],
-    ['object subtype guard', windowShading('shade', { shading_type: 'overhang', depth: 2 }), 'Shading Type', 'object', { shading_type: 'object', depth: undefined }],
+    ['object linked-window guard', windowShading('shade', { shading_type: 'object' }), 'Linked window', 'Window', { parent_element: 'Window' }],
+    ['missing point linked-window guard', windowShading('shade', { coordinates: [] }), 'Linked window', 'Window', { parent_element: 'Window' }],
+    ['missing parent subtype guard', windowShading('shade', { parent_element: 'Missing', shading_type: 'object' }), 'Shading type', 'overhang', { shading_type: 'overhang', height: undefined, transparency: undefined }],
+    ['object subtype guard', windowShading('shade', { shading_type: 'overhang', depth: 2 }), 'Shading type', 'object', { shading_type: 'object', depth: undefined }],
   ] as const)('keeps the %s free of coordinate changes', (_case, shading, label, value, expectedPatch) => {
     const { store } = mount([
       transparentWindow([{ x: 0, y: 0, z: 0 }, { x: 10, y: 0, z: 0 }]),

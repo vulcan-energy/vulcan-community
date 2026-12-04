@@ -317,7 +317,6 @@ import type {
   ContextShading,
   Vents,
   MechanicalVentilation,
-  CombustionAppliances,
   OnSiteGeneration,
   ElectricBattery,
   System,
@@ -363,7 +362,6 @@ export type {
   ContextShading,
   Vents,
   MechanicalVentilation,
-  CombustionAppliances,
   OnSiteGeneration,
   ElectricBattery,
   System,
@@ -1107,8 +1105,8 @@ function missingElementFields({ type, path = '' }: Pick<MissingElement, 'type'> 
   return {};
 }
 
-export const isGlobalObject = (obj: any): obj is WaterPipework | Appliance | HotWaterDemand | ContextShading | MechanicalVentilation | CombustionAppliances | Vents | MechanicalVentilationDuctwork | MechanicalVentilationTerminal | OnSiteGeneration | ElectricBattery | System => {
-  return obj.type === 'WaterPipework' || obj.type === 'Appliance' || obj.type === 'HotWaterDemand' || obj.type === 'ContextShading' || obj.type === 'MechanicalVentilation' || obj.type === 'CombustionAppliances' || obj.type === 'Vents' || obj.type === 'MechanicalVentilationDuctwork' || obj.type === 'MechanicalVentilationTerminal' || obj.type === 'OnSiteGeneration' || obj.type === 'ElectricBattery' || obj.type === 'System';
+export const isGlobalObject = (obj: any): obj is WaterPipework | Appliance | HotWaterDemand | ContextShading | MechanicalVentilation | Vents | MechanicalVentilationDuctwork | MechanicalVentilationTerminal | OnSiteGeneration | ElectricBattery | System => {
+  return obj.type === 'WaterPipework' || obj.type === 'Appliance' || obj.type === 'HotWaterDemand' || obj.type === 'ContextShading' || obj.type === 'MechanicalVentilation' || obj.type === 'Vents' || obj.type === 'MechanicalVentilationDuctwork' || obj.type === 'MechanicalVentilationTerminal' || obj.type === 'OnSiteGeneration' || obj.type === 'ElectricBattery' || obj.type === 'System';
 };
 
 /**
@@ -1858,7 +1856,7 @@ export interface GeometryState extends
 
   // NEW: Enhanced element management methods
   getZoneSpecificElements: (zoneId: string) => (WindowShading | Lighting | WetEmitter)[];
-  getGlobalElements: () => (WaterPipework | Appliance | HotWaterDemand | ContextShading | MechanicalVentilation | CombustionAppliances | Vents | MechanicalVentilationDuctwork | MechanicalVentilationTerminal | OnSiteGeneration | ElectricBattery | System)[];
+  getGlobalElements: () => (WaterPipework | Appliance | HotWaterDemand | ContextShading | MechanicalVentilation | Vents | MechanicalVentilationDuctwork | MechanicalVentilationTerminal | OnSiteGeneration | ElectricBattery | System)[];
   getElementsByType: (type: ElementType) => Element[];
 
   // CSV generation and loading
@@ -4328,20 +4326,6 @@ const createGeometryState = (
           parent_element: parentElementName || null,
           isPlaceholder: true
         } as MechanicalVentilation;
-        break;
-      case 'CombustionAppliances':
-        newElement = {
-          id,
-	          name: defaultName,
-	          type: 'CombustionAppliances',
-	          appliance_type: undefined as any,
-	          exhaust_situation: undefined as any,
-	          fuel_type: undefined as any,
-	          supply_situation: undefined as any,
-          zoneId: undefined,
-          parent_element: parentElementName || null,
-          isPlaceholder: true
-        } as CombustionAppliances;
         break;
       case 'OnSiteGeneration':
         newElement = {
@@ -8021,7 +8005,7 @@ const createGeometryState = (
       // For all other global objects, show them normally
       return isGlobalObject(element);
     });
-    return filteredElements as (WaterPipework | Appliance | HotWaterDemand | ContextShading | MechanicalVentilation | CombustionAppliances | Vents | MechanicalVentilationDuctwork | MechanicalVentilationTerminal | OnSiteGeneration | ElectricBattery | System)[];
+    return filteredElements as (WaterPipework | Appliance | HotWaterDemand | ContextShading | MechanicalVentilation | Vents | MechanicalVentilationDuctwork | MechanicalVentilationTerminal | OnSiteGeneration | ElectricBattery | System)[];
   },
 
   getElementsByType: (type: ElementType) => {

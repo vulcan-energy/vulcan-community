@@ -501,8 +501,6 @@ function getColorForElement3D(element: Element): string {
       return readRootCssVar('--canvas-element-vent-stroke', '#22D3EE');
     case 'MechanicalVentilation':
       return readRootCssVar('--canvas-element-mechanical-ventilation-stroke', '#2DD4BF');
-    case 'CombustionAppliances':
-      return readRootCssVar('--canvas-element-combustion-stroke', '#FF7A3D');
     case 'OnSiteGeneration':
       return readRootCssVar('--canvas-element-onsite-generation-stroke', '#FACC15');
     case 'ElectricBattery':

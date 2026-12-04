@@ -28,7 +28,6 @@ const BASE_NAME_MAP: Record<ElementType, string> = {
   ContextShading: 'External shading',
   Vents: 'Vent',
   MechanicalVentilation: 'Ventilation',
-  CombustionAppliances: 'Heater',
   OnSiteGeneration: 'Solar Panel',
   ElectricBattery: 'Electric Battery',
   System: 'System',

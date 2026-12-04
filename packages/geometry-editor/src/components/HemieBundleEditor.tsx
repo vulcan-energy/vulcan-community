@@ -296,6 +296,7 @@ export function HemieBundleEditor({
 
   const parts = hemieBundleParts([...members, ...ownRoof]);
   const marked = parts.find((part) => part.ids.includes(markedId));
+  const where = roof ? (roofOf ? 'over the footprint' : `over ${fhsFloorCodeForCanvasFloor(roof.parameters.level)}`) : host ? `on ${host.name}` : null;
 
   return (
     <div className="element-creator part-editor">
@@ -306,7 +307,8 @@ export function HemieBundleEditor({
           </button>
         </div>
       ) : null}
-      <div className="element-editor-header">
+      {/* Row 1, as the element editor's: the part's kind, its name and where it stands, on the drag handle's line. */}
+      <div className="element-editor-header element-editor-header--rows">
         <span className="controls-label element-editor-header__title part-editor__kind">{isRoof ? 'Roof' : isBay ? 'Bay' : 'Conservatory'}</span>
         <div className="element-editor-header__name">
           <StandardInput
@@ -321,7 +323,8 @@ export function HemieBundleEditor({
             className="element-editor-name-input"
           />
         </div>
-        <span className="part-editor__host">{roof ? (roofOf ? 'over the footprint' : `over ${fhsFloorCodeForCanvasFloor(roof.parameters.level)}`) : host ? `on ${host.name}` : null}</span>
+        {/* One line: a long host name ends in "…", in full on hover. */}
+        <span className="part-editor__host" title={where ?? undefined}>{where}</span>
       </div>
       {/* Just after placing, GeometryCanvas focuses this field (a choice: its first option). */}
       <div className="part-editor__body" data-first-blank={firstBlank}>

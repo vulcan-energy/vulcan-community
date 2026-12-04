@@ -210,8 +210,6 @@ export function getPointElementIconNode(element: Element): IconNode {
       return Fan;
     case 'MechanicalVentilationTerminal':
       return Wind;
-    case 'CombustionAppliances':
-      return Flame;
     case 'ElectricBattery':
       return Battery;
     case 'Vents':

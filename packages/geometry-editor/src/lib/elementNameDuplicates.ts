@@ -9,7 +9,6 @@ export const GLOBAL_ELEMENT_TYPES_FOR_NAME_SCOPE = new Set<Element['type']>([
   'HotWaterDemand',
   'ContextShading',
   'MechanicalVentilation',
-  'CombustionAppliances',
   'Vents',
   'MechanicalVentilationDuctwork',
   'OnSiteGeneration',

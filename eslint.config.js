@@ -141,7 +141,10 @@ export const designSystemControls = {
       },
       Property(node) {
         const key = node.computed ? undefined : (node.key.name ?? node.key.value);
-        if (key === 'label' || key === 'placeholder') checkChoice(node, node.value);
+        // A `label` is an option's when its object has a `value` too; a menu action's ("Share…") opens a dialog and keeps its ellipsis.
+        const isOption = node.parent?.type === 'ObjectExpression'
+          && node.parent.properties.some((property) => property.type === 'Property' && !property.computed && (property.key.name ?? property.key.value) === 'value');
+        if ((key === 'label' && isOption) || key === 'placeholder') checkChoice(node, node.value);
         if (!yesNo || key !== 'label') return;
         if (node.value.type === 'Literal' && typeof node.value.value === 'string' && YES_NO_LABEL.test(node.value.value)) {
           context.report({ node, messageId: 'yesNo' });

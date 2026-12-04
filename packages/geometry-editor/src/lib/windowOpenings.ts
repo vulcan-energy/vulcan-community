@@ -225,8 +225,8 @@ export function windowPartsArePhysical(
 export const WINDOW_SHADING_TYPE_LABELS: Readonly<Record<WindowShading['shading_type'], string>> = {
   object: 'Obstacle',
   overhang: 'Overhang',
-  sidefinleft: 'Left fin',
-  sidefinright: 'Right fin',
+  sidefinleft: 'Left side fin',
+  sidefinright: 'Right side fin',
   reveal: 'Reveal',
 };
 
@@ -488,7 +488,7 @@ export function commonCloseShadingOptions(elements: readonly Element[], windowNa
 }
 
 /** The categories a kind takes; a drawn overhang's size picks the canopy band. */
-export function closeShadingOptions(kind: CloseShadingKind, drawnDepth: number | undefined) {
+export function closeShadingOptions(kind: CloseShadingKind, drawnDepth: number | undefined): readonly { value: string; label: string; title?: string }[] {
   if (kind === 'overhang') {
     const canopies = drawnDepth === undefined
       ? [
@@ -505,7 +505,8 @@ export function closeShadingOptions(kind: CloseShadingKind, drawnDepth: number |
       { value: 'balcony', label: 'Balcony above' },
     ];
   }
-  if (kind === 'obstacle') return [{ value: 'front balcony facade', label: 'Balcony front (opaque)' }];
+  // HEM:EPC has one balcony front category, opaque: its hover text says so. method-note: epc-balcony-front
+  if (kind === 'obstacle') return [{ value: 'front balcony facade', label: 'Balcony front (opaque)', title: 'HEM:EPC treats every balcony front as opaque, including frosted, barred and Juliet fronts.' }];
   return FINS;
 }
 

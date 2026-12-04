@@ -63,10 +63,16 @@ function renderPv(workspace: GeometryWorkspaceResourcePort, extra: Record<string
   );
 }
 
+// The preset chooser's menu (PresetChooser), as for the other kinds.
+async function openPresets() {
+  fireEvent.click(await screen.findByRole('button', { name: /^Preset: / }));
+}
+
 async function saveAs(name: string) {
-  fireEvent.click(await screen.findByTitle('Save current element as new preset'));
+  await openPresets();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Save as preset…' }));
   fireEvent.change(screen.getByPlaceholderText('Preset name'), { target: { value: name } });
-  fireEvent.click(screen.getByTitle('Confirm save'));
+  fireEvent.click(screen.getByRole('button', { name: 'Save the preset' }));
 }
 
 // A refused name stays in the open name box, so the user can change it and save again.
@@ -93,7 +99,7 @@ it('saves a new preset under a name no library file has', async () => {
   await vi.waitFor(() => expect(screen.queryByPlaceholderText('Preset name')).toBeNull());
 });
 
-// Save as new never replaces a file: the Update button changes an existing preset.
+// Save as new never replaces a file: ↻ Update changes an existing preset.
 it('refuses a new preset name whose file exists', async () => {
   const writeText = vi.fn(async () => undefined);
   const alert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
@@ -178,7 +184,8 @@ it('says when a new preset is not saved, and why', async () => {
 it('says when a preset is not updated, and why', async () => {
   const writeText = vi.fn(async () => { throw new DOMException('The file is locked.', 'NoModificationAllowedError'); });
   renderPv(workspaceWith(writeText), { _element_preset: 'roof_panel' });
-  fireEvent.click(await screen.findByTitle('Update preset with current values'));
+  await openPresets();
+  fireEvent.click(await screen.findByRole('menuitem', { name: '↻ Update Roof panel from this solar panel' }));
   await vi.waitFor(() => expect(currentUndoToast()?.message).toBe('The preset Roof panel was not updated: another program or tab is using it.'));
 });
 
@@ -195,8 +202,8 @@ it('says when a preset cannot be opened, and why', async () => {
   };
   renderPv(broken);
   await vi.waitFor(() => expect(screen.getByText('None (manual)')).toBeInTheDocument());
-  fireEvent.click(screen.getByText('None (manual)'));
-  const option = await screen.findByText('Roof panel');
+  await openPresets();
+  const option = await screen.findByRole('menuitemradio', { name: 'Roof panel' });
   applying = true;
   fireEvent.click(option);
   await vi.waitFor(() => expect(currentUndoToast()?.message).toBe('Vulcan could not open the preset Roof panel: it is not in your workspace folder.'));
@@ -206,9 +213,8 @@ it('says when a preset is not deleted, and why', async () => {
   const workspace = { ...workspaceWith(vi.fn(async () => undefined)), removeFile: async () => { throw new DOMException('The file is locked.', 'NoModificationAllowedError'); } };
   renderPv(workspace);
   await vi.waitFor(() => expect(screen.getByText('None (manual)')).toBeInTheDocument());
-  fireEvent.click(screen.getByText('None (manual)'));
-  const option = (await screen.findByText('Roof panel')).closest('.preset-dropdown-option')!;
-  fireEvent.click(option.querySelector('button[title="Delete preset"]')!);
+  await openPresets();
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete Roof panel' }));
   fireEvent.click((await screen.findAllByRole('button', { name: 'Delete' })).at(-1)!);
   await vi.waitFor(() => expect(currentUndoToast()?.message).toBe('The preset Roof panel was not deleted: another program or tab is using it.'));
 });

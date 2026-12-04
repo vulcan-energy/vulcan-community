@@ -4,7 +4,8 @@
 /* Where a value comes from: one quiet note, one "↺ Use …" control, one read-out. */
 
 .field-source-note,
-.element-editor-note {
+.element-editor-note,
+.element-editor-message {
   font-size: var(--font-size-xxs, 11px);
   line-height: 1.35;
   color: var(--text-secondary);
@@ -12,7 +13,9 @@
   overflow-wrap: anywhere;
 }
 
-.element-editor-note {
+/* A message (why a control is missing, what a state means) may be a sentence; a note stays one short line (UI conventions §6). */
+.element-editor-note,
+.element-editor-message {
   padding-top: 4px;
 }
 

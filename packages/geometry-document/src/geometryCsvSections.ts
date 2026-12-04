@@ -16,6 +16,7 @@ export const KNOWN_GEOMETRY_CSV_SECTIONS: ReadonlySet<string> = new Set([
   'Window Shading',
   'Lighting',
   'Ventilation Systems',
+  // Vulcan no longer has combustion appliances: an older file's section still reads, and open removes its rows.
   'Combustion Appliances',
   'Water Pipework',
   'Wet Emitters',

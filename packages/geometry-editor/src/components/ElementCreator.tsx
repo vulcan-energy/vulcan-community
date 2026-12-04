@@ -37,7 +37,6 @@ import { thermalBridgePointFormModule } from './elementForms/thermalBridgePoint'
 import { buildLightingPatch, lightingFormModule } from './elementForms/lighting';
 import { applianceFormModule } from './elementForms/appliance';
 import { hotWaterDemandFormModule } from './elementForms/hotWaterDemand';
-import { combustionAppliancesFormModule } from './elementForms/combustionAppliances';
 import { onSiteGenerationFormModule } from './elementForms/onSiteGeneration';
 import { windowShadingFormModule } from './elementForms/windowShading';
 import { contextShadingFormModule } from './elementForms/contextShading';
@@ -173,7 +172,7 @@ import {
   pvDimensionNotes,
 } from '../lib/pvPanelFootprint';
 import { deriveFromHostRoof } from '../lib/pvHostDerivation';
-import { fhsFloorLabelForCanvasFloor } from '../lib/storeySemantics';
+import { fhsFloorCodeForCanvasFloor, fhsFloorLabelForCanvasFloor } from '../lib/storeySemantics';
 import {
   baseForHeightOnWall,
   getParentByName,
@@ -482,7 +481,6 @@ import { formatSourceValue } from '../lib/fieldSource';
 import { analyzeZoneSpaceLabels } from '../lib/spaceLabelGeometry';
 import { StandardDropdown } from './StandardDropdown';
 import { ElementTypePicker } from './ElementTypePicker';
-import { PresetDropdown } from './PresetDropdown';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { contextGeneratedNote, isContextGeneratedElement } from '../lib/developmentContextShading';
 import { LazyInlineFallback } from './LazyModuleFallback';
@@ -709,7 +707,7 @@ interface ElementCreatorProps {
 
 // Helper function to check if element type is global
 const isGlobalElementType = (type: ElementType): boolean => {
-  return ['WaterPipework', 'Appliance', 'HotWaterDemand', 'ContextShading', 'Vents', 'MechanicalVentilation', 'CombustionAppliances', 'MechanicalVentilationDuctwork', 'MechanicalVentilationTerminal'].includes(type);
+  return ['WaterPipework', 'Appliance', 'HotWaterDemand', 'ContextShading', 'Vents', 'MechanicalVentilation', 'MechanicalVentilationDuctwork', 'MechanicalVentilationTerminal'].includes(type);
 };
 
 const SelectedElementValidationRows = React.memo(function SelectedElementValidationRows({
@@ -1696,8 +1694,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   const applianceFormState = applianceFormModule.useFormState(elementFormStateCtx);
   // HotWaterDemand
   const hotWaterDemandFormState = hotWaterDemandFormModule.useFormState(elementFormStateCtx);
-  // CombustionAppliances
-  const combustionAppliancesFormState = combustionAppliancesFormModule.useFormState(elementFormStateCtx);
   // OnSiteGeneration
   const onSiteGenerationFormState = onSiteGenerationFormModule.useFormState(elementFormStateCtx);
   // WindowShading
@@ -1746,7 +1742,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     Lighting: bindElementFormModule(lightingFormModule, lightingFormState),
     Appliance: bindElementFormModule(applianceFormModule, applianceFormState),
     HotWaterDemand: bindElementFormModule(hotWaterDemandFormModule, hotWaterDemandFormState),
-    CombustionAppliances: bindElementFormModule(combustionAppliancesFormModule, combustionAppliancesFormState),
     OnSiteGeneration: bindElementFormModule(onSiteGenerationFormModule, onSiteGenerationFormState),
     WindowShading: bindElementFormModule(windowShadingFormModule, windowShadingFormState),
     ContextShading: bindElementFormModule(contextShadingFormModule, contextShadingFormState),
@@ -2432,7 +2427,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       }
   };
 
-  // The dwelling's presets of the selected element's kind: the chooser in the name row.
+  // The dwelling's presets of the selected element's kind: the chooser in the header's second row.
   const presetChooserElement = useGeometryStore((s) => (selection && (selection.type === 'element' || selection.type === 'global') && selection.id ? s.elementsById[selection.id] : undefined));
   // After a preset action every field shows the element as the store now holds it.
   // A toast's action can come after another element is selected: only the open element's form is filled.
@@ -2449,7 +2444,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   // ── Save / update element presets ───────────────────────────────────────────
   const [isSavingPreset, setIsSavingPreset] = useState(false);
   const [presetLabelInput, setPresetLabelInput] = useState('');
-  const presetLabelInputRef = useRef<HTMLInputElement>(null);
 
   // The preset file from the element: its kind's fields (PRESET_FIELDS). A window keeps its sill, not its height above the ground.
   const buildPresetJson = (el: any, label: string): Record<string, any> | null => presetFileOf(
@@ -2460,7 +2454,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     if (!selection || !selection.id) return;
     setPresetLabelInput('');
     setIsSavingPreset(true);
-    setTimeout(() => presetLabelInputRef.current?.focus(), 50);
   };
 
   const confirmSavePreset = async () => {
@@ -2682,7 +2675,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
           case 'MechanicalVentilationDuctwork':
           case 'MechanicalVentilationTerminal':
           case 'MechanicalVentilation':
-          case 'CombustionAppliances':
           case 'OnSiteGeneration':
           case 'ElectricBattery':
           case 'System':
@@ -2832,15 +2824,15 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
           }
           return null;
         case 'freeAreaHeight':
-          return value === 0 && ['BuildingElementOpaque', 'BuildingElementTransparent'].includes(elementType) ? 'Free Area Height should not be 0' : null;
+          return value === 0 && ['BuildingElementOpaque', 'BuildingElementTransparent'].includes(elementType) ? 'Free area height should not be 0' : null;
         case 'midHeight':
-          return value === 0 && ['BuildingElementOpaque', 'BuildingElementTransparent'].includes(elementType) ? 'Mid Height should not be 0' : null;
+          return value === 0 && ['BuildingElementOpaque', 'BuildingElementTransparent'].includes(elementType) ? 'Mid height should not be 0' : null;
         case 'maxWindowOpenArea':
           return value === 0 && ['BuildingElementOpaque', 'BuildingElementTransparent'].includes(elementType) ? 'Open area should not be 0' : null;
         case 'totalArea':
-          return (!value || value === 0) && elementType === 'BuildingElementGround' ? 'Total Area cannot be 0' : null;
+          return (!value || value === 0) && elementType === 'BuildingElementGround' ? 'Total area cannot be 0' : null;
         case 'perimeter':
-          return (!value || value === 0) && elementType === 'BuildingElementGround' ? 'Perimeter cannot be 0' : null;
+          return (!value || value === 0) && elementType === 'BuildingElementGround' ? 'Exposed perimeter cannot be 0' : null;
         case 'length':
           if (elementType === 'ThermalBridgeLinear' && selection?.type === 'element') {
             const el = getElementById(selection.id) as ThermalBridgeLinear | undefined;
@@ -4327,182 +4319,146 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     );
   };
 
-  // PV's preset files show once listed; the chooser shows for kinds that follow a preset. One fact for the caption and the row.
+  // PV's preset files show once listed, in the same chooser as the dwelling's presets of the other kinds.
   const pvPresetList = PRESET_ELEMENT_TYPES.includes(elementType) && (elementPresetOptions.length > 0 || elementPresetProblems.length > 0);
-  const nameRowHasPresetList = !!presetChooser || pvPresetList;
+  const pvPresetChooser: React.ComponentProps<typeof PresetChooser> | null = pvPresetList ? {
+    entries: [
+      { id: null, name: 'None (manual)' },
+      ...elementPresetOptions.map((option) => ({
+        id: option.value,
+        name: option.label,
+        keyValue: option.source === 'system' ? 'Library' : undefined,
+        deletable: option.source === 'user',
+      })),
+    ],
+    currentId: elementPreset || null,
+    kindWord: 'solar panel',
+    onChoose: (id) => {
+      setElementPreset(id ?? '');
+      if (id) applyElementPreset(id);
+    },
+    onSaveAs: handleSaveAsPreset,
+    // The chosen preset is the user's own: Update writes the panel's values into its file.
+    onUpdate: elementPresetOptions.find((option) => option.value === elementPreset)?.source === 'user' ? () => void handleUpdatePreset() : undefined,
+    onDelete: handleDeletePreset,
+    problems: elementPresetProblems,
+    saving: isSavingPreset ? {
+      value: presetLabelInput,
+      onChange: setPresetLabelInput,
+      onConfirm: () => void confirmSavePreset(),
+      onCancel: () => setIsSavingPreset(false),
+    } : undefined,
+  } : null;
+  const headerPresetChooser = presetChooser ?? pvPresetChooser;
+  // The floor code ("F1") on the closed control; its list names each floor in full ("F1: Ground").
+  const selectedFloorCode = selectedElementFloorValue === '' ? '' : fhsFloorCodeForCanvasFloor(Number(selectedElementFloorValue));
+  // Its full name ("F1: Ground", "F0: Basement 1") on hover and for a screen reader.
+  const selectedFloorLabel = selectedElementFloorValue === '' ? '' : fhsFloorLabelForCanvasFloor(Number(selectedElementFloorValue));
   const body = (
       <div ref={setEditorRoot} className={`element-creator${selection && selection.isPlaceholder ? ' placeholder' : ''}`}>
-        {/* Header label when editing an element/global */}
+        {/* Row 1, on the panel's drag-handle line: EDIT, the name and the floor. A dormer's anchor edits the whole dormer: it says so. */}
         {(selection.type === 'element' || selection.type === 'global') && (
-          <div className="element-editor-header">
-            {/* The caption gives its room to a preset list in the name row (UI conventions §10): the open panel says what it is. */}
-            {!nameRowHasPresetList
-              ? (selectedIsDormerAnchor
-                ? <span className="controls-label element-editor-header__title part-editor__kind">Dormer</span>
-                : <span className="controls-label element-editor-header__title">Edit Element</span>)
-              : null}
+          <div className="element-editor-header element-editor-header--rows">
+            {selectedIsDormerAnchor
+              ? <span className="controls-label element-editor-header__title part-editor__kind">Dormer</span>
+              : <span className="controls-label element-editor-header__title">Edit</span>}
             {remoteSelections ? <ColleagueDiscs colleagues={remoteSelections.filter((remote) => remote.elementIds.includes(selection.id))} /> : null}
             <div className="element-editor-header__name" ref={registerBaseFieldRefs('name')}>
-              <StandardInput
-                id={ELEMENT_NAME_INPUT_ID}
-                type="text"
-                value={elementName}
-                readOnly={selectedIsCopy}
-                onChange={(e) => {
-                  elementNameEditingRef.current = true;
-                  setElementName(e.target.value);
-                }}
-                onFocus={() => {
-                  elementNameEditingRef.current = true;
-                }}
-                onBlur={(e) => {
-                  const nextName = e.currentTarget.value;
-                  elementNameEditingRef.current = false;
-                  if (selectedIsCopy) return;
-                  setElementName(nextName);
-                  if (selectedIsDormerAnchor) {
-                    commitDormerAnchorChanges({ bundleName: nextName.trim() });
-                  } else {
-                    commitExistingElementDraft({ name: nextName.trim() });
-                  }
-                }}
-                placeholder="Unique identifier"
-                required
-                variant="ghost"
-                size="md"
-                className="element-editor-name-input"
-              />
-              {showResetNameButton && !selectedIsCopy ? (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-small element-editor-reset-name-button element-editor-input-action"
-                  title="Replace this manual name with the automatic name"
-                  aria-label="Reset name to automatic"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={handleResetName}
-                >
-                  {/* Icon only, as the field reset buttons draw it: the name keeps the row's width. */}
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <polyline points="23,4 23,10 17,10" stroke="currentColor" strokeWidth="2" />
-                    <polyline points="1,20 1,14 7,14" stroke="currentColor" strokeWidth="2" />
-                    <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15" stroke="currentColor" strokeWidth="2" />
-                  </svg>
-                </button>
-              ) : null}
+              <div className={`element-editor-name-field${showResetNameButton && !selectedIsCopy ? ' element-editor-name-field--reset' : ''}`}>
+                <StandardInput
+                  id={ELEMENT_NAME_INPUT_ID}
+                  type="text"
+                  value={elementName}
+                  readOnly={selectedIsCopy}
+                  onChange={(e) => {
+                    elementNameEditingRef.current = true;
+                    setElementName(e.target.value);
+                  }}
+                  onFocus={() => {
+                    elementNameEditingRef.current = true;
+                  }}
+                  onBlur={(e) => {
+                    const nextName = e.currentTarget.value;
+                    elementNameEditingRef.current = false;
+                    if (selectedIsCopy) return;
+                    setElementName(nextName);
+                    if (selectedIsDormerAnchor) {
+                      commitDormerAnchorChanges({ bundleName: nextName.trim() });
+                    } else {
+                      commitExistingElementDraft({ name: nextName.trim() });
+                    }
+                  }}
+                  placeholder="Name"
+                  required
+                  variant="ghost"
+                  size="md"
+                  className="element-editor-name-input"
+                />
+                {showResetNameButton && !selectedIsCopy ? (
+                  <button
+                    type="button"
+                    className="element-editor-reset-name-button"
+                    title="Replace this manual name with the automatic name"
+                    aria-label="Reset name to automatic"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={handleResetName}
+                  >
+                    {/* An icon inside the name box's end, as the field reset buttons draw it. */}
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <polyline points="23,4 23,10 17,10" stroke="currentColor" strokeWidth="2" />
+                      <polyline points="1,20 1,14 7,14" stroke="currentColor" strokeWidth="2" />
+                      <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15" stroke="currentColor" strokeWidth="2" />
+                    </svg>
+                  </button>
+                ) : null}
+              </div>
               <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('name', elementName)} issue={getFieldValidationIssue('name', elementName) || undefined} />
-              {presetChooser ? <PresetChooser {...presetChooser} /> : null}
-              {/* PV's preset files, copied into the panel, beside its name. */}
-              {pvPresetList && (
-              <span className="element-editor-header__preset">
-                <span className="element-editor-header__preset-pick">
-                  <PresetDropdown
-                    value={elementPreset}
-                    onChange={(value) => {
-                      setElementPreset(value);
-                      if (value) {
-                        applyElementPreset(value);
-                      }
-                    }}
-                    options={elementPresetOptions}
-                    problems={elementPresetProblems}
-                    onDelete={handleDeletePreset}
-                    placeholder="None (manual)"
-                    size="md"
-                  />
-                </span>
-                {!isSavingPreset ? (
-                  <div className="element-editor-preset-actions">
-                    {/* Update current user preset in-place */}
-                    {elementPreset && elementPresetOptions.find(o => o.value === elementPreset)?.source === 'user' && (
-                      <button
-                        type="button"
-                        className="preset-icon-btn"
-                        title="Update preset with current values"
-                        onClick={handleUpdatePreset}
-                      >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M21.5 2v6h-6" /><path d="M2.5 22v-6h6" />
-                          <path d="M2.5 11.5a10 10 0 0 1 16.5-5.5L21.5 8" />
-                          <path d="M21.5 12.5a10 10 0 0 1-16.5 5.5L2.5 16" />
-                        </svg>
-                      </button>
-                    )}
-                    {/* Save as new preset */}
-                    <button
-                      type="button"
-                      className="preset-icon-btn"
-                      title="Save current element as new preset"
-                      onClick={handleSaveAsPreset}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
-                        <polyline points="17 21 17 13 7 13 7 21" />
-                        <polyline points="7 3 7 8 15 8" />
-                      </svg>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="element-editor-preset-actions">
-                    <input
-                      ref={presetLabelInputRef}
-                      type="text"
-                      className="standard-input standard-input-md standard-input-ghost"
-                      placeholder="Preset name"
-                      value={presetLabelInput}
-                      onChange={(e) => setPresetLabelInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') confirmSavePreset();
-                        if (e.key === 'Escape') setIsSavingPreset(false);
-                      }}
-                      style={{ width: 120 }}
-                    />
-                    {/* Confirm save */}
-                    <button
-                      type="button"
-                      className="preset-icon-btn preset-icon-btn-confirm"
-                      title="Confirm save"
-                      onClick={confirmSavePreset}
-                      disabled={!presetLabelInput.trim()}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="20 6 9 17 4 12" />
-                      </svg>
-                    </button>
-                    {/* Cancel */}
-                    <button
-                      type="button"
-                      className="preset-icon-btn"
-                      title="Cancel"
-                      onClick={() => setIsSavingPreset(false)}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-                      </svg>
-                    </button>
-                  </div>
-                )}
-              </span>
-            )}
-
             </div>
+            {/* A dormer is a part: its storey is the dormer's, not a choice (as a bay's or conservatory's). */}
+            {selectedIsDormerAnchor ? null : (
+              <div className="element-editor-meta-control element-editor-meta-control--floor" ref={registerBaseFieldRefs(['floorId', 'floor_id'])}>
+                {/* A host or part sets the floor: it reads as text (UI conventions §1). */}
+                {selectedElementFloorState.parentControlled ? (
+                  <span className="element-editor-floor-readout" title={selectedFloorLabel}><Readout value={selectedFloorCode} label={`Floor ${selectedFloorLabel}`} /></span>
+                ) : (
+                  <StandardDropdown
+                    value={selectedElementFloorValue}
+                    onChange={handleElementFloorChange}
+                    options={floorDropdownOptions}
+                    valueLabel={selectedFloorCode || undefined}
+                    title={selectedFloorLabel || undefined}
+                    placeholder="Floor"
+                    variant="ghost"
+                    size="md"
+                    quiet
+                    aria-label="Floor"
+                  />
+                )}
+              </div>
+            )}
             <span ref={setIssueBadgeSlot} className="element-editor-header__issue-slot" />
           </div>
         )}
         {selection.type === 'zone' && (
-          <div className="element-editor-header">
-            <span className="controls-label element-editor-header__title">Edit zone</span>
+          <div className="element-editor-header element-editor-header--rows">
+            <span className="controls-label element-editor-header__title">Edit</span>
             <div className="element-editor-header__name">
               <Readout value={zoneName} label="Zone name" />
             </div>
             <span ref={setIssueBadgeSlot} className="element-editor-header__issue-slot" />
           </div>
         )}
-        {/* Type/Shape/Floor metadata */}
+        {/* Row 2: the preset, the type and the shape, as quiet controls. */}
         {(selection.type === 'element' || selection.type === 'global') && (
           <div className="element-editor-standard-fields">
-            {/* A dormer is a part: its type, shape and storey are the dormer's, not choices (as a bay's or conservatory's). */}
+            {/* A dormer is a part: its type and shape are the dormer's, not choices (as a bay's or conservatory's). */}
             {selectedIsDormerAnchor ? null : (
             <div className="element-editor-meta-row">
+              {headerPresetChooser ? (
+                <div className="element-editor-meta-control element-editor-meta-control--preset">
+                  <PresetChooser {...headerPresetChooser} />
+                </div>
+              ) : null}
               <div className="element-editor-meta-control element-editor-meta-control--type" ref={registerBaseFieldRefs('type')}>
                 <ElementTypePicker
                   value={elementType}
@@ -4533,9 +4489,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                   ariaLabel="Element type"
                   className="element-editor-type-picker"
                 />
-                {elementTypeExclusion ? (
-                  <div className="field-source-note">{elementTypeExclusion}</div>
-                ) : null}
               </div>
               {(selection.type === 'element' || selection.type === 'global') && (
                 <div className="element-editor-meta-control element-editor-meta-control--shape" ref={registerBaseFieldRefs('shape')}>
@@ -4622,24 +4575,16 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                     })()}
                     size="md"
                     variant="ghost"
-                  />
-                </div>
-              )}
-              {(selection.type === 'element' || selection.type === 'global') && (
-                <div className="element-editor-meta-control element-editor-meta-control--floor" ref={registerBaseFieldRefs(['floorId', 'floor_id'])}>
-                  <StandardDropdown
-                    value={selectedElementFloorValue}
-                    onChange={handleElementFloorChange}
-                    options={floorDropdownOptions}
-                    placeholder="Floor"
-                    variant="ghost"
-                    size="md"
-                    disabled={selectedElementFloorState.parentControlled}
+                    quiet
+                    aria-label="Shape"
                   />
                 </div>
               )}
             </div>
             )}
+            {elementTypeExclusion && !selectedIsDormerAnchor ? (
+              <div className="field-source-note">{elementTypeExclusion}</div>
+            ) : null}
 
             {/* Delete preset confirmation modal */}
             <DeleteConfirmModal

@@ -306,6 +306,8 @@ export type ParsedCsvMetadata = {
   floorHeightOverrides: readonly FloorHeightOverrideRow[];
   /** Editor-only Metadata values the editor cannot read: dropped, one open-notice line each (openNoticeLeftOut). */
   droppedValues: readonly string[];
+  /** Rows of a section Vulcan no longer has, which open removed: one open-notice line each (REMOVED_SECTIONS). */
+  removedRows: readonly string[];
   floorBaseHeightOverrides: readonly FloorBaseHeightOverrideRow[];
   floorZones: readonly FloorZoneRow[];
   /** The plots of the Development project the model leaves out of its shading (DEVELOPMENT_LEFT_OUT_METADATA_KEY). */
@@ -942,7 +944,7 @@ export const parseCsvToGeometry = (
   };
 
   const sections = parseCsvSections(tabularCsv);
-  const { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut } = ingestGeometryTabularSections(
+  const { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut, removed: removedRows } = ingestGeometryTabularSections(
     sections,
     parseExtraJson,
     globalOffset,
@@ -1070,6 +1072,7 @@ export const parseCsvToGeometry = (
       guideOverlaySourceByFloor: detectedGuideOverlaySourceByFloor,
       floorHeightOverrides: detectedFloorHeightOverrides,
       droppedValues,
+      removedRows,
       floorBaseHeightOverrides: detectedFloorBaseHeightOverrides,
       floorZones: detectedFloorZones,
       developmentLeftOutStems: [...detectedDevelopmentLeftOut],
