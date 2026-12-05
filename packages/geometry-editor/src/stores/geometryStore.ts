@@ -2731,7 +2731,6 @@ const applyCoordinateDerivedElementFields = (
   if (coordsChanged && isWallLikeLineElement(element)) {
     const d = deriveWallProperties(element, globalOrientationOffset);
     (element as any).width = d.width;
-    (element as any).perimeter = d.perimeter;
     // An opening with exposed fabric as its host faces it (hostFacing), not its own line. In a
     // Non-Exposed wall, or with no host in the model, it faces its line, as an unhosted one does.
     if (!facingHost(element, elementsById)) (element as any).orientation360 = d.orientation360;
@@ -3382,9 +3381,11 @@ const createGeometryState = (
     const applied = applySpaceLabelsToZonesAndCompliance(state.zones, labels, geometryAnalysis).zones;
     // An area the labels gave goes with them (an early return of the apply included: the last label deleted).
     const stops = primary && labelsStopGivingLivingArea(before, labels, primary.id, (list) => analyzeZoneSpaceLabels(primary.id, list, elements));
-    const nextZones = stops
-      ? applied.map((zone) => (zone.id === primary.id ? { ...zone, livingroom_area: undefined, restofdwelling_area: undefined } : zone))
-      : applied;
+    // The volume follows the area the labels gave, by the zone's own rule.
+    const nextZones = applied.map((labelled) => {
+      const zone = stops && labelled.id === primary.id ? { ...labelled, livingroom_area: undefined, restofdwelling_area: undefined } : labelled;
+      return { ...zone, volume: deriveZoneProperties(zone, elements, state.floors).volume ?? zone.volume };
+    });
     set({ zones: nextZones });
 
     if (labels.length > 0) {
@@ -5301,6 +5302,14 @@ const createGeometryState = (
       if (prevZone.nonNumericCells) normalizedUpdates.nonNumericCells = uneditedNonNumericCells(prevZone, updates);
       if (typeof normalizedUpdates.name === 'string') {
         normalizedUpdates.name = normalizedUpdates.name.trim();
+        // A saved row with no name does not open again: the name stays until the user enters one.
+        if (!normalizedUpdates.name && prevZone.name) throw plainMessageError('Enter a name for the zone.');
+      }
+      // The file keeps two decimals. The zone holds what it saves, so what the zone derives from
+      // these (volume, the rest of the dwelling) is what reopening the saved file derives.
+      for (const key of ['floorArea', 'height', 'livingroom_area'] as const) {
+        const value = normalizedUpdates[key];
+        if (typeof value === 'number') normalizedUpdates[key] = roundToTwoDecimals(value);
       }
 
       const nextName = normalizedUpdates.name ?? prevZone.name;
@@ -5897,6 +5906,8 @@ const createGeometryState = (
         return state;
       }
       const requestedName = typeof updates.name === 'string' ? updates.name.trim() : prevElement.name;
+      // A saved row with no name does not open again: the name stays until the user enters one.
+      if (!requestedName && prevElement.name) throw plainMessageError('Enter a name for the element.');
       const requestedElement = { ...prevElement, ...updates, name: requestedName } as Element;
       const hostedZoneMoves = requestedElement.zoneId !== prevElement.zoneId
         // Its part goes with it whole, as a delete takes it (`moveSet`).
@@ -6282,10 +6293,9 @@ const createGeometryState = (
         const tentative = { ...prevElement, ...normalizedUpdates } as Element;
         const coords = (tentative as any).coordinates as Array<{x:number,y:number,z:number}> | undefined;
         const coordsMissing = !Array.isArray(coords) || coords.length === 0;
-        // A Context Shading row with no drawing is its typed values: an edit invents no shape.
-        if (coordsMissing && tentative.type !== 'ContextShading') {
-          (normalizedUpdates as any).coordinates = generateDefaultCoordinates(tentative);
-        } else if (!coordsMissing) {
+        // A row the file holds with no drawing (a heating circuit, a Context Shading row of typed
+        // values) opens with none: an edit invents no shape, which reopening would not give.
+        if (!coordsMissing) {
           if (tentative.type === 'BuildingElementPartyWall' && coords.length > 2) {
             (normalizedUpdates as any).coordinates = convertShapeCoordinates(tentative as Element, 'line');
           }

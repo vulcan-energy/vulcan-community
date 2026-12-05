@@ -1770,6 +1770,10 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
       }
     }
 
+    if (elementType === 'System' && subtype === 'PreHeatedWaterSource' && result && useFHSSchema) {
+      // The conversion gives the pre-heated water source the model's cold water source (Global values).
+      result = applyEcodesignControlClassEnum(result as Record<string, unknown>, { dropKeys: new Set(['ColdWaterSource']) }) as typeof result;
+    }
     if (elementType === 'System' && subtype === 'HotWaterSource' && result) {
       inlineCylinderHeaterNameChoices(result as Record<string, unknown>, projectHeatSourceWetNames, projectHeatSourceWetLabels);
     }
@@ -3111,6 +3115,21 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
           ))}
         </div>
       )}
+
+      {elementType === 'System' &&
+        subtype === 'PreHeatedWaterSource' &&
+        currentElementData?.type === 'System' && (
+          <DhwStorageHeatSourcePicker
+            elementsById={elementsById}
+            systemElement={currentElementData as System}
+            flat={flat}
+            section="PreHeatedWaterSource"
+            onPatchExtraJson={(fn) => {
+              const base = readExtraJsonRecord(currentData.extra_json);
+              onChange({ ...currentData, extra_json: fn(base) });
+            }}
+          />
+        )}
 
       {elementType === 'System' &&
         subtype === 'HotWaterSource' &&

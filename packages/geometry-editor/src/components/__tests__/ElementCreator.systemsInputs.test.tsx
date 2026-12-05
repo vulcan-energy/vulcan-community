@@ -85,13 +85,15 @@ it('underfloor heating created from its heating system is saved as not drawn', a
   expect(written[1]!.split('|').map((p) => p.split(',').map(Number))).toEqual(marked);
 });
 
-// A saved underfloor heating with an area but no outline gets an outline of that area when edited.
+// A saved underfloor heating with an area but no outline keeps its area when edited, and stays
+// undrawn: reopening the file gives no outline, so an edit invents none.
 it('underfloor heating saved with no outline keeps its area when edited', async () => {
   const ufh = { id: 'u1', type: 'WetEmitter', name: 'UFH', zoneId: 'z1', floorId: 'ground', subcategory: 'ufh', area: 40, coordinates: [] } as unknown as Element;
   const store = renderElement(ufh);
   store.getState().updateElement('u1', { name: 'UFH lounge' });
   const stored = store.getState().elementsById.u1 as Element & { area: number };
-  expect(stored.coordinates).toHaveLength(4);
+  expect(stored.name).toBe('UFH lounge');
+  expect(stored.coordinates).toEqual([]);
   expect(stored.area).toBeCloseTo(40, 2);
 });
 

@@ -11,6 +11,7 @@ import { baseForHeightOnWall, heightOnWall } from '../lib/parentOrientation';
 import { readProfiledLineFace } from '../lib/profileLineFace';
 import { isPartGeometry, PART_GEOMETRY_LOCKED, PART_WALL_SIZES, partDuplicateRefusal, partGeometryLocked } from '../lib/partGeometryLock';
 import { resolveFieldLabelContent } from '../lib/schemaDescriptionOverrides';
+import { bulkNumberRefusal, type BulkNumberBounds } from '../lib/bulkNumberRefusal';
 import { forbiddenFieldKeys, newlyForbiddenFieldKeys } from '../lib/systemSchemaFlatten';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, Pencil, X as XIcon } from 'lucide';
@@ -166,6 +167,23 @@ const MULTISELECT_FIELD_MAP: Record<string, string> = {
   'windowShadingDepth': 'depth',
   'windowShadingHeight': 'height',
   'windowShadingTransparency': 'transparency',
+  'windowBaseHeight': 'base_height',
+  'ductPerimeter': 'duct_perimeter_mm',
+  'emitterFracConvective': 'frac_convective',
+  'emitterEquivalentSpecificThermalMass': 'equivalent_specific_thermal_mass',
+  'emitterSystemPerformanceFactor': 'system_performance_factor',
+  'emitterN': 'n',
+  'emitterLength': 'length',
+  'emitterCPerM': 'c_per_m',
+  'emitterThermalMassPerM': 'thermal_mass_per_m',
+  'emitterC': 'c',
+  'emitterThermalMass': 'thermal_mass',
+};
+
+/** The stored field a bulk number row edits: its key, less any `:subtype` scope, through the map above. */
+const rowFieldKey = (fieldKey: string): string => {
+  const base = fieldKey.split(':')[0]!;
+  return MULTISELECT_FIELD_MAP[base] ?? base;
 };
 
 const MANUAL_METRIC_TOOLTIP_FIELD_KEY: Record<string, string> = {
@@ -214,54 +232,40 @@ type SecondaryGroup = {
 type OpaqueSurfaceMode = 'wall' | 'flat' | 'sloped' | 'door';
 type SurfaceGeometryMode = 'wall' | 'flat' | 'sloped';
 
-type LiveNumberBounds = {
-  min?: number;
-  max?: number;
-  exclusiveMin?: boolean;
+type LiveNumberBounds = BulkNumberBounds & {
   /** Why the selection cannot take a number in range (a method's own range), or undefined. */
   refuse?: (value: number) => string | undefined;
 };
 
-const LIVE_NUMBER_BOUNDS: Record<string, LiveNumberBounds> = {
+/**
+ * Vulcan's own limits for a bulk number, used only where the edit changes no number the element's
+ * schema lists (a non-opaque wall's height, a window part, a light, shading, a fan coil's units).
+ * They are the HEM:FHS 1.0.0a7 schema's ranges for those inputs, and Save's own checks
+ * (`validateElement`) where it is stricter. Wherever the pinned target's schema lists the field, Save's
+ * check decides (`bulkNumberRefusal`).
+ */
+const LIVE_NUMBER_BOUNDS: Record<string, BulkNumberBounds> = {
   wallHeight: { min: 0.001, max: 50 },
   wallBaseHeight: { min: 0, max: 500 },
-  winHeight: { min: 0.001, max: 50 },
   windowBaseHeight: { min: 0, max: 500 },
-  winWidth: { min: 0.001, max: 100 },
   freeAreaHeight: { min: 0, max: 100 },
   midHeight: { min: 0, exclusiveMin: true, max: 100 },
   maxOpenArea: { min: 0, max: 100 },
-  frameAreaFraction: { min: 0, max: 1 },
-  manualUValue: { min: 0, exclusiveMin: true },
-  manualThermalResistanceConstruction: { min: 0, exclusiveMin: true },
   pitch: { min: 0, max: 180 },
-  depthBasementFloor: { min: 0, max: 20 },
-  thicknessWalls: { min: 0, max: 5 },
-  psiWallFloorJunc: { min: 0, max: 2 },
-  thermalResistanceUnconditionedSpace: { min: 0, max: 3 },
   partyWallCavityResistance: { min: 0, exclusiveMin: true },
-  linearThermalTransmittance: { min: 0 },
-  thermalBridgeLength: { min: 0 },
-  heatTransferCoeff: { min: 0 },
   ductDiameter: { min: 0, max: 1000 },
   ductInsulationConductivity: { min: 0 },
   ductInsulationThickness: { min: 0, max: 100 },
-  pipeDiameter: { min: 5, max: 50 },
-  pipeInsulationConductivity: { min: 0, exclusiveMin: true },
-  pipeInsulationThickness: { min: 0 },
-  ventMidHeight: { min: 1, max: 60 },
-  ventAreaCm2: { min: 1, max: 999999 },
   emitterUnitNumber: { min: 1 },
   lightingEfficacy: { min: 0, exclusiveMin: true },
   lightingCount: { min: 1 },
   lightingPower: { min: 0, exclusiveMin: true },
-  windowShadingDistance: { min: 0, exclusiveMin: true },
+  windowShadingDistance: { min: 0 },
   windowShadingDepth: { min: 0, exclusiveMin: true },
   windowShadingHeight: { min: 0, exclusiveMin: true },
   windowShadingTransparency: { min: 0, max: 1 },
   emitterFracConvective: { min: 0, max: 1 },
   emitterN: { min: 0, exclusiveMin: true, max: 2 },
-  emitterLength: { min: 0, exclusiveMin: true },
   emitterCPerM: { min: 0, exclusiveMin: true },
   emitterC: { min: 0, exclusiveMin: true, max: 2 },
   emitterThermalMassPerM: { min: 0, exclusiveMin: true },
@@ -970,22 +974,12 @@ const SecondaryGroupPills: React.FC<{
 };
 
 /**
- * The range message for a bulk number draft. The draft reaches here only as text that reads as a
- * number or blank: the `type="number"` field holds and names any other text itself.
+ * The message for a bulk number draft. The draft reaches here only as text that reads as a number or
+ * blank: the `type="number"` field holds and names any other text itself.
  */
 const validateLiveNumberDraft = (raw: string, bounds: LiveNumberBounds | undefined): string | null => {
   const parsed = typedNumber(raw);
   if (Number.isNaN(parsed)) return null;
-  if (bounds?.min !== undefined) {
-    if (bounds.exclusiveMin ? parsed <= bounds.min : parsed < bounds.min) {
-      return bounds.exclusiveMin
-        ? `Must be greater than ${bounds.min}`
-        : `Must be at least ${bounds.min}`;
-    }
-  }
-  if (bounds?.max !== undefined && parsed > bounds.max) {
-    return `Must be at most ${bounds.max}`;
-  }
   return bounds?.refuse?.(parsed) ?? null;
 };
 
@@ -1996,12 +1990,39 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         clearLiveDraft(fieldKey);
       },
       placeholder,
-      min: bounds?.min,
-      max: bounds?.max,
       error: error ?? undefined,
       'aria-invalid': error ? true : undefined,
     };
   };
+
+  /**
+   * A bulk field's check: the method's own refusal first, then each target element's as Save checks it
+   * (`bulkNumberRefusal`), with the patch on the element or, `inExtraJson`, in its extra_json.
+   */
+  const bulkChecked = <TPatch,>(
+    fieldKey: string,
+    bounds: LiveNumberBounds | undefined,
+    buildPatch: (el: Element, value: number) => TPatch | null,
+    targetIds: string[],
+    inExtraJson: boolean,
+    keyFor: (el: Element) => string = () => rowFieldKey(fieldKey),
+  ): LiveNumberBounds => ({
+    ...bounds,
+    refuse: (value) => bounds?.refuse?.(value) ?? bulkNumberRefusal(
+      schemaPort,
+      targetIds.flatMap((id) => elementsById[id] ?? []),
+      value,
+      (el) => {
+        const patch = buildPatch(el, value) as Record<string, unknown> | null;
+        if (!patch) return null;
+        return (inExtraJson ? { ...el, extra_json: { ...extraJsonRecord(el), ...patch } } : { ...el, ...patch }) as Element;
+      },
+      // ponytail: Save's check runs per element on each keystroke (~1.4 ms per element under load); a per-key check if large selections feel slow.
+      (el) => geometryStore.getState().validateElement(el),
+      keyFor,
+      bounds,
+    ),
+  });
 
   /**
    * Shared props for the panel's bulk number inputs. The three variants differ only in
@@ -2014,6 +2035,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
       buildPatch: (el: Element, value: number) => TPatch | null,
       targetIds: string[],
     ) => void,
+    inExtraJson: boolean,
   ) => (
     fieldKey: string,
     summary: ReturnType<typeof describeDistribution>,
@@ -2022,14 +2044,17 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     buildPatch: (el: Element, value: number) => TPatch | null,
     bounds: LiveNumberBounds | undefined = LIVE_NUMBER_BOUNDS[fieldKey],
     targetIds: string[] = activeElementIds,
-  ) => ({
-    ...bulkNumberFieldProps(
-      fieldKey, summary, enabled, liveNumberPlaceholder(summary, enabled, fallbackPlaceholder), bounds,
-      (raw) => commit(raw, bounds, buildPatch, targetIds),
-    ),
-    title: enabled ? summary.title : undefined,
-    disabled: !enabled,
-  });
+  ) => {
+    const checked = bulkChecked(fieldKey, bounds, buildPatch, targetIds, inExtraJson);
+    return {
+      ...bulkNumberFieldProps(
+        fieldKey, summary, enabled, liveNumberPlaceholder(summary, enabled, fallbackPlaceholder), checked,
+        (raw) => commit(raw, checked, buildPatch, targetIds),
+      ),
+      title: enabled ? summary.title : undefined,
+      disabled: !enabled,
+    };
+  };
 
   // An existing building's wall lines take only the converter's wall pitch range.
   const wallPitchBounds = (targets: readonly Element[]): LiveNumberBounds => ({
@@ -2038,9 +2063,9 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
       'For a flatter surface, draw a roof or a floor.'),
   });
 
-  const liveNumberInputProps = numberInputProps<Partial<Element>>(commitLiveNumber);
-  const elementNumberInputProps = numberInputProps<Partial<Element>>(commitElementNumber);
-  const extraJsonNumberInputProps = numberInputProps<Record<string, unknown>>(commitExtraJsonNumber);
+  const liveNumberInputProps = numberInputProps<Partial<Element>>(commitLiveNumber, false);
+  const elementNumberInputProps = numberInputProps<Partial<Element>>(commitElementNumber, false);
+  const extraJsonNumberInputProps = numberInputProps<Record<string, unknown>>(commitExtraJsonNumber, true);
 
   const renderNumberRow = (
     fieldKey: string,
@@ -2060,7 +2085,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         <StandardInput
           type="number"
           unit={rowFieldUnit(fieldKey, label, targetIds)}
-          step="0.01"
           variant="ghost"
           size="md"
           {...liveNumberInputProps(
@@ -2095,7 +2119,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         <StandardInput
           type="number"
           unit={rowFieldUnit(fieldKey, label, targetIds)}
-          step="0.01"
           variant="ghost"
           size="md"
           {...elementNumberInputProps(
@@ -2130,7 +2153,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
         <StandardInput
           type="number"
           unit={rowFieldUnit(fieldKey, label, targetIds)}
-          step="0.01"
           variant="ghost"
           size="md"
           {...extraJsonNumberInputProps(
@@ -2242,11 +2264,15 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     buildPatch: (el: Element, value: number) => Record<string, unknown> | null,
     bounds: LiveNumberBounds | undefined,
   ) => {
+    const fieldKey = rowFieldKey(MANUAL_METRIC_TOOLTIP_FIELD_KEY[metricKey] ?? metricKey);
+    // A ground floor's construction resistance has its own field (the R row's patch writes it).
+    const checked = bulkChecked(fieldKey, bounds, buildPatch, targetIds, true, (el) =>
+      fieldKey === 'thermal_resistance_construction' && isGround(el) ? 'thermal_resistance_floor_construction' : fieldKey);
     return {
       ...bulkNumberFieldProps(
         `manual:${scopeKey}:${metricKey}`, summary, targetIds.length > 0,
-        liveNumberPlaceholder(summary, true, fallbackPlaceholder), bounds,
-        (raw) => commitExtraJsonNumber(raw, bounds, buildPatch, targetIds),
+        liveNumberPlaceholder(summary, true, fallbackPlaceholder), checked,
+        (raw) => commitExtraJsonNumber(raw, checked, buildPatch, targetIds),
       ),
       title: summary.title,
     };
@@ -2260,7 +2286,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
     summary: ReturnType<typeof describeDistribution>,
     fallbackPlaceholder: string,
     buildPatch: (el: Element, value: number) => Record<string, unknown> | null,
-    bounds: LiveNumberBounds | undefined,
+    bounds?: LiveNumberBounds,
     unit?: string,
   ) => (
     <div className="batch-row multi-select-row">
@@ -2279,7 +2305,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
             label,
             targetIds,
           )}
-          step="0.01"
           variant="ghost"
           size="md"
           aria-label={label}
@@ -2968,7 +2993,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               'e.g. 1.50',
               (el, value) => (isAdjacentUnconditioned(el) ? { thermal_resistance_unconditioned_space: value } : null),
               undefined,
-              LIVE_NUMBER_BOUNDS.thermalResistanceUnconditionedSpace,
+              undefined,
               wallDimensionIds,
             )}
           </div>
@@ -3379,8 +3404,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                 true,
                 'e.g. 2.50',
                 (el, value) => (isGround(el) && isBasementGroundFloorType(el.floor_type) ? { depth_basement_floor: value } : null),
-                undefined,
-                LIVE_NUMBER_BOUNDS.depthBasementFloor,
               )
             )}
             {renderNumberRow(
@@ -3390,8 +3413,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               true,
               'e.g. 0.30',
               (el, value) => (isGround(el) ? { thickness_walls: value } : null),
-              undefined,
-              LIVE_NUMBER_BOUNDS.thicknessWalls,
             )}
             {renderExtraJsonNumberRow(
               'psiWallFloorJunc',
@@ -3400,8 +3421,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               true,
               'e.g. 0.16',
               (el, value) => (isGround(el) ? { psi_wall_floor_junc: value } : null),
-              undefined,
-              LIVE_NUMBER_BOUNDS.psiWallFloorJunc,
             )}
           </div>
         )}
@@ -3417,8 +3436,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                   true,
                   'e.g. 3.00',
                   (el, value) => (isThermalBridgeLinear(el) ? { length: value } : null),
-                  undefined,
-                  LIVE_NUMBER_BOUNDS.thermalBridgeLength,
                 )}
                 {renderNumberRow(
                   'linearThermalTransmittance',
@@ -3427,8 +3444,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                   true,
                   'e.g. 0.05',
                   (el, value) => (isThermalBridgeLinear(el) ? { linear_thermal_transmittance: value } : null),
-                  undefined,
-                  LIVE_NUMBER_BOUNDS.linearThermalTransmittance,
                 )}
                 {renderSelectRow(
                   'Junction Type',
@@ -3446,8 +3461,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               true,
               'e.g. 5.00',
               (el, value) => (isThermalBridgePoint(el) ? { heat_transfer_coeff: value } : null),
-              undefined,
-              LIVE_NUMBER_BOUNDS.heatTransferCoeff,
             )}
           </div>
         )}
@@ -3513,10 +3526,10 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               ),
               'Primary pipework fields are used by FHS.',
             )}
-            {renderExtraJsonNumberRow('pipeInternalDiameter', 'Internal Diameter (mm)', pipeInternalDiameterSummary, true, 'e.g. 15', (el, value) => isWaterPipework(el) ? { internal_diameter_mm: value } : null, undefined, LIVE_NUMBER_BOUNDS.pipeDiameter)}
-            {renderExtraJsonNumberRow('pipeExternalDiameter', 'External Diameter (mm)', pipeExternalDiameterSummary, true, 'e.g. 22', (el, value) => isWaterPipework(el) ? { external_diameter_mm: value } : null, undefined, LIVE_NUMBER_BOUNDS.pipeDiameter)}
-            {renderExtraJsonNumberRow('pipeInsulationConductivity', 'Insulation Conductivity', pipeInsulationConductivitySummary, true, 'e.g. 0.04', (el, value) => isWaterPipework(el) ? { insulation_thermal_conductivity: value } : null, undefined, LIVE_NUMBER_BOUNDS.pipeInsulationConductivity)}
-            {renderExtraJsonNumberRow('pipeInsulationThickness', 'Insulation Thickness (mm)', pipeInsulationThicknessSummary, true, 'e.g. 10', (el, value) => isWaterPipework(el) ? { insulation_thickness_mm: value } : null, undefined, LIVE_NUMBER_BOUNDS.pipeInsulationThickness)}
+            {renderExtraJsonNumberRow('pipeInternalDiameter', 'Internal Diameter (mm)', pipeInternalDiameterSummary, true, 'e.g. 15', (el, value) => isWaterPipework(el) ? { internal_diameter_mm: value } : null)}
+            {renderExtraJsonNumberRow('pipeExternalDiameter', 'External Diameter (mm)', pipeExternalDiameterSummary, true, 'e.g. 22', (el, value) => isWaterPipework(el) ? { external_diameter_mm: value } : null)}
+            {renderExtraJsonNumberRow('pipeInsulationConductivity', 'Insulation Conductivity', pipeInsulationConductivitySummary, true, 'e.g. 0.04', (el, value) => isWaterPipework(el) ? { insulation_thermal_conductivity: value } : null)}
+            {renderExtraJsonNumberRow('pipeInsulationThickness', 'Insulation Thickness (mm)', pipeInsulationThicknessSummary, true, 'e.g. 10', (el, value) => isWaterPipework(el) ? { insulation_thickness_mm: value } : null)}
             {renderSelectRow(
               'Reflective pipe surface',
               pipeReflectivitySummary,
@@ -3543,8 +3556,8 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               ventParentOptions,
               (value) => applyElementPatches((el) => (isVent(el) ? { parent_element: value || null } as Partial<Element> : null)),
             )}
-            {renderNumberRow('ventMidHeight', 'Mid height air flow path (m)', ventMidHeightSummary, true, 'e.g. 1.50', (el, value) => isVent(el) ? { mid_height_air_flow_path: value } : null, undefined, LIVE_NUMBER_BOUNDS.ventMidHeight)}
-            {renderNumberRow('ventAreaCm2', 'Area (cm²)', ventAreaSummary, true, 'e.g. 4000', (el, value) => isVent(el) ? { area_cm2: value } : null, undefined, LIVE_NUMBER_BOUNDS.ventAreaCm2)}
+            {renderNumberRow('ventMidHeight', 'Mid height air flow path (m)', ventMidHeightSummary, true, 'e.g. 1.50', (el, value) => isVent(el) ? { mid_height_air_flow_path: value } : null)}
+            {renderNumberRow('ventAreaCm2', 'Area (cm²)', ventAreaSummary, true, 'e.g. 4000', (el, value) => isVent(el) ? { area_cm2: value } : null)}
           </div>
         )}
 
@@ -3658,7 +3671,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                       'e.g. 0.6',
                       (el, value) => (isWetEmitter(el) ? { length: value } : null),
                       undefined,
-                      LIVE_NUMBER_BOUNDS.emitterLength,
+                      undefined,
                       activeRadiatorModeIds,
                     )}
                     {renderExtraJsonNumberRow(
@@ -3772,7 +3785,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                   describeDistribution(computeDistribution(constructionTargetElements, isAnyElement, (el) => readPartyWallFabricValue(extraJsonRecord(el), field.key))),
                   'Set value',
                   (_el, value) => partyWallFabricPatch(field.key, value),
-                  { min: field.min },
+                  undefined,
                   field.unit,
                 )}
               </React.Fragment>
@@ -3785,7 +3798,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               constructionUValueSummary,
               'Set U',
               (_el, value) => ({ u_value: value }),
-              LIVE_NUMBER_BOUNDS.manualUValue,
             )}
             {renderManualNumberRow(
               constructionFieldScopeKey,
@@ -3799,7 +3811,6 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                   ? 'thermal_resistance_floor_construction'
                   : 'thermal_resistance_construction']: value,
               }),
-              LIVE_NUMBER_BOUNDS.manualThermalResistanceConstruction,
             )}
             </>}
             </>}
@@ -3883,11 +3894,9 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                     value={snapTolerance}
                     unreadable={snapTolerance.trim() !== '' && Number.isNaN(typedNumber(snapTolerance))}
                     onChange={(e) => setSnapTolerance(e.target.value)}
-                    step="0.01"
                     variant="ghost"
                     size="sm"
                     placeholder="0.02"
-                    min="0"
                     className="multi-select-tolerance-input--snap"
                   />
                   <span className="multi-select-operation-unit">m</span>
@@ -3926,11 +3935,9 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                     value={angleTolerance}
                     unreadable={angleTolerance.trim() !== '' && Number.isNaN(typedNumber(angleTolerance))}
                     onChange={(e) => setAngleTolerance(e.target.value)}
-                    step="1"
                     variant="ghost"
                     size="sm"
                     placeholder="5"
-                    min="0"
                     className="multi-select-tolerance-input--angle"
                   />
                   <span className="multi-select-operation-unit">°</span>
@@ -3986,11 +3993,9 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                       value={rotateAngle}
                       unreadable={rotateAngle.trim() !== '' && Number.isNaN(typedNumber(rotateAngle))}
                       onChange={(event) => setRotateAngle(event.target.value)}
-                      step="1"
                       variant="ghost"
                       size="sm"
                       placeholder="90"
-                      min="0"
                       className="multi-select-rotate-angle"
                     />
                     <span className="multi-select-operation-unit">°</span>

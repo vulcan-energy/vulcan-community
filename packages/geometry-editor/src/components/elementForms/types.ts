@@ -356,7 +356,7 @@ export interface ElementFormRenderCtx {
    * precedent as renderMvhrDuctAndTerminalManager above. */
   renderLinearDimensionsFields: (
     fieldRef: (fieldKey: string) => (node: HTMLDivElement | null) => void,
-    options: { widthStep: string; heightStep: string; includeWallShape?: boolean; sill?: { label: ReactNode; field: ReactNode } },
+    options: { includeWallShape?: boolean; sill?: { label: ReactNode; field: ReactNode } },
   ) => ReactNode;
   /** Sloped-polygon rectangle dimensions derived from the selected element's
    * coordinates + pitch (null when not a sloped-polygon or dimensions can't

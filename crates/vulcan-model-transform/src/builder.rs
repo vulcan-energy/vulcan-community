@@ -419,6 +419,7 @@ const NAME_KEYED_LEVELS: &[(&str, &[&[&str]])] = &[
         // A storage tank's immersion heaters and coils are a name-keyed map of their own.
         &[&[], &[ANY_NAME, "HeatSource"]],
     ),
+    ("PreHeatedWaterSource", &[&[], &[ANY_NAME, "HeatSource"]]),
     ("SpaceCoolSystem", &[&[]]),
     ("SpaceHeatSystem", &[&[]]),
     ("WWHRS", &[&[]]),
@@ -1221,11 +1222,13 @@ fn check_cells(csv: &BTreeMap<String, Vec<BTreeMap<String, Value>>>) -> Result<(
 }
 
 fn normalize_orientation360(value: f64) -> f64 {
-    let mut n = value % 360.0;
-    if n < 0.0 {
-        n += 360.0;
+    // A tiny negative value rounds up to exactly 360.0, which is the same bearing as 0.
+    let n = value.rem_euclid(360.0);
+    if n >= 360.0 {
+        0.0
+    } else {
+        n
     }
-    n
 }
 
 /// A two-point line shorter than this (m) has no direction, so it gives no bearing: half the saved
@@ -2246,7 +2249,10 @@ pub(crate) fn context_shading_parts(
     Some(Ok(parts))
 }
 const LEGACY_VULCAN_CSV_VERSION: u64 = 1;
-const CURRENT_VULCAN_CSV_VERSION: u64 = 6;
+/// The newest model file version the converter reads. The editor writes
+/// `CURRENT_VULCAN_CSV_VERSION` in `parseCsvToGeometry.ts`; a test keeps the two equal, and the
+/// app's development start-up refuses a WASM whose `vulcan_csv_version` is not this.
+pub const CURRENT_VULCAN_CSV_VERSION: u64 = 6;
 
 /// Ours: a bay roof that runs on past the house wall over a cold loft encloses loft there: the
 /// editor draws that piece behind the wall line on its own (`hemie_bundle.run_on` "loft"). By the
@@ -2503,18 +2509,28 @@ fn vulcan_csv_version(
     let version = raw_version
         .as_u64()
         .or_else(|| raw_version.as_str().and_then(parse_number::<u64>));
+    // The editor says the same words when it opens the file (parseCsvToGeometry.ts parseVulcanCsvVersion).
     let Some(version) = version else {
+        let shown = raw_version
+            .as_str()
+            .map_or_else(|| raw_version.to_string(), str::to_string);
         return Err(BuildError::new(
             "E055",
-            &format!("Invalid {VULCAN_CSV_VERSION}: '{raw_version}'"),
+            &format!("The file version of this model file is \"{shown}\", not a whole number. Correct it in the file and open it again."),
         ));
     };
-    if !(LEGACY_VULCAN_CSV_VERSION..=CURRENT_VULCAN_CSV_VERSION).contains(&version) {
+    if version > CURRENT_VULCAN_CSV_VERSION {
         return Err(BuildError::new(
             "E055",
             &format!(
-                "Unsupported {VULCAN_CSV_VERSION}: {version}; supported versions are {LEGACY_VULCAN_CSV_VERSION}-{CURRENT_VULCAN_CSV_VERSION}"
+                "A newer version of Vulcan saved this model file (file version {version}). Update Vulcan to the latest version, then open the file again."
             ),
+        ));
+    }
+    if version < LEGACY_VULCAN_CSV_VERSION {
+        return Err(BuildError::new(
+            "E055",
+            &format!("The file version of this model file is {version}. File versions start at {LEGACY_VULCAN_CSV_VERSION}. Correct it in the file and open it again."),
         ));
     }
     Ok(version)
@@ -3878,6 +3894,7 @@ impl JSONBuilder {
             self.report_bay_floors(crate::shared_walls::join_bay_floors(
                 &mut sanitized_csv_data,
                 self.type_templates.get("BuildingElementGround"),
+                self.profile.smallest_floor_m2(),
             ));
         }
         // Every InfiltrationVentilation input merges first, in precedence order: the sections,
@@ -8575,13 +8592,16 @@ impl JSONBuilder {
         root.insert("ColdWaterSource".to_string(), root_source);
 
         if self.profile.fills_hot_water_cold_water_source() {
-            if let Some(sources) = root
-                .get_mut("HotWaterSource")
-                .and_then(Value::as_object_mut)
-            {
-                for hot_water in sources.values_mut().filter_map(Value::as_object_mut) {
-                    hot_water
-                        .entry("ColdWaterSource")
+            // A pre-heated water source is a tank too: it takes the model's when it states none.
+            for section in ["HotWaterSource", "PreHeatedWaterSource"] {
+                for tank in root
+                    .get_mut(section)
+                    .and_then(Value::as_object_mut)
+                    .into_iter()
+                    .flat_map(|sources| sources.values_mut())
+                    .filter_map(Value::as_object_mut)
+                {
+                    tank.entry("ColdWaterSource")
                         .or_insert_with(|| Value::String(source.clone()));
                 }
             }
@@ -8593,12 +8613,60 @@ impl JSONBuilder {
             }
             Self::replace_cold_water_source_string_references(value, &source);
         }
+
+        // A pre-heated water source feeds the cylinder. Only a tank can take water from one, the
+        // schemas allow one `preheated tank` and one hot water source, so the link follows; the
+        // editor offers no choice.
+        let preheated: Vec<String> = root
+            .get("PreHeatedWaterSource")
+            .and_then(Value::as_object)
+            .map(|sources| sources.keys().cloned().collect())
+            .unwrap_or_default();
+        // HEM:EPC refuses a pre-heated water source (`unsupported.rs`): that is its one message.
+        let [name] = preheated.as_slice() else {
+            return;
+        };
+        if self.profile.checks_system_catalogue() {
+            return;
+        }
+        let mut fed = false;
+        for hot_water in root
+            .get_mut("HotWaterSource")
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flat_map(|sources| sources.values_mut())
+            .filter(|hw| {
+                matches!(
+                    hw["type"].as_str(),
+                    Some("StorageTank" | "SmartHotWaterTank")
+                )
+            })
+        {
+            if hot_water["ColdWaterSource"] == source.as_str() {
+                hot_water["ColdWaterSource"] = Value::String(name.clone());
+            }
+            fed |= hot_water["ColdWaterSource"] == name.as_str();
+        }
+        if !fed {
+            self.push_non_fatal(
+                "E_PRE_HEATED_WATER_UNUSED",
+                &crate::json_pointer(&["PreHeatedWaterSource", name]),
+                "The pre-heated water source feeds no cylinder. Make the hot water source a storage tank or a smart hot water tank, or remove the pre-heated water source.",
+            );
+        }
     }
 
     fn replace_cold_water_source_string_references(value: &mut Value, source: &str) {
         match value {
             Value::Object(obj) => {
-                if matches!(obj.get("ColdWaterSource"), Some(Value::String(_))) {
+                // Only a cold water supply takes the model's: a tank fed by a pre-heated
+                // water source or a WWHRS keeps naming it.
+                if obj
+                    .get("ColdWaterSource")
+                    .and_then(Value::as_str)
+                    .and_then(Self::normalize_cold_water_source)
+                    .is_some()
+                {
                     obj.insert(
                         "ColdWaterSource".to_string(),
                         Value::String(source.to_string()),
@@ -10564,12 +10632,16 @@ impl JSONBuilder {
                                     }
                                 }
                             }
-                            "WWHRS" => {
+                            // A pre-heated water source passes through as entered: the target
+                            // schema states its form; HEM:EPC refuses it (`unsupported.rs`).
+                            "WWHRS" | "PreHeatedWaterSource" => {
                                 if let Some(extra_json) =
                                     row.get("extra_json").and_then(|v| v.as_object())
                                 {
                                     Self::merge_wrapped_system_fragment(
-                                        result_obj, extra_json, "WWHRS",
+                                        result_obj,
+                                        extra_json,
+                                        subcategory,
                                     );
                                 }
                             }
@@ -15112,21 +15184,45 @@ window 0,Living,BuildingElementTransparent,1.2,90,1,1.2,90,3.2,{stored_mid_heigh
     fn vulcan_csv_version_rejects_unsupported_future_versions() {
         let csv = r#"Metadata
 GlobalOrientationOffset,0
-VulcanCsvVersion,7
+VulcanCsvVersion,{newer}
 
 Zone
 Name,Type,volume,floor_area
 Living,Zone,100,50
 "#;
+        let newer = CURRENT_VULCAN_CSV_VERSION + 1;
+        let csv = csv.replace("{newer}", &newer.to_string());
         let mut parser = CSVParser::new();
-        let data = parser.parse_csv(csv).expect("CSV should parse");
+        let data = parser.parse_csv(&csv).expect("CSV should parse");
         let mut builder =
             JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
 
         let error = builder
             .build_json(&data)
             .expect_err("future CSV version must fail");
-        assert!(error.message.contains("Unsupported VulcanCsvVersion: 7"));
+        assert_eq!(error.code, "E055");
+        assert_eq!(
+            error.message,
+            format!("A newer version of Vulcan saved this model file (file version {newer}). Update Vulcan to the latest version, then open the file again.")
+        );
+        assert!(!error.message.contains("VulcanCsvVersion"));
+    }
+
+    /// The editor writes the version the converter reads: a bump of one without the other would
+    /// write files this converter refuses, or read newer files with older migrations.
+    #[test]
+    fn vulcan_csv_version_equals_the_editor_writer() {
+        let writer =
+            include_str!("../../../packages/geometry-editor/src/geometry/io/parseCsvToGeometry.ts");
+        let line = writer
+            .lines()
+            .find_map(|line| line.strip_prefix("export const CURRENT_VULCAN_CSV_VERSION = "))
+            .expect("parseCsvToGeometry.ts states CURRENT_VULCAN_CSV_VERSION");
+        assert_eq!(
+            parse_number::<u64>(line.trim_end_matches(';').trim()),
+            Some(CURRENT_VULCAN_CSV_VERSION),
+            "parseCsvToGeometry.ts CURRENT_VULCAN_CSV_VERSION differs from builder.rs: change both"
+        );
     }
 
     #[test]
@@ -15147,7 +15243,11 @@ Living,Zone,100,50
         let error = builder
             .build_json(&data)
             .expect_err("fractional CSV version must fail");
-        assert!(error.message.contains("Invalid VulcanCsvVersion"));
+        assert_eq!(error.code, "E055");
+        assert_eq!(
+            error.message,
+            "The file version of this model file is \"2.5\", not a whole number. Correct it in the file and open it again."
+        );
     }
 
     #[test]
@@ -15439,10 +15539,16 @@ mod schema_cleanup_tests {
         let mut json = json!({
             "HotWaterSource": {
                 "hw cylinder": {"type": "StorageTank", "volume": 80.0},
-                "combi": {"type": "CombiBoiler", "ColdWaterSource": "mains water"}
+                "combi": {"type": "CombiBoiler", "ColdWaterSource": "mains water"},
+                "fed": {"type": "StorageTank", "ColdWaterSource": "shower wwhrs"}
             }
         });
         builder.apply_wrapper_cold_water_source(&mut json);
+        // A tank fed by a WWHRS keeps naming it: only a cold water supply takes the model's.
+        assert_eq!(
+            json["HotWaterSource"]["fed"]["ColdWaterSource"],
+            "shower wwhrs"
+        );
         assert_eq!(
             json["HotWaterSource"]["hw cylinder"]["ColdWaterSource"],
             "header tank"
@@ -20949,3 +21055,6 @@ Name,Type
         assert!(migrate_vulcan_csv_to_current(&mut data, 0.0).is_ok());
     }
 }
+
+#[cfg(test)]
+mod props;

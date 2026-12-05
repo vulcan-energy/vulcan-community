@@ -2134,7 +2134,7 @@ export function calculateLegacyMeanZoneHeight(zoneId: string, elements: Element[
  * - Floor area (TFA-oriented): sum of **all** qualifying storey floors — BuildingElementGround polygons
  *   **plus** walkable horizontal polygons (opaque / transparent / adjacent, **pitch 180°** only; not pitch 0°).
  * - Height: storey heights weighted by treated floor area; see calculateDerivedHeight
- * - Volume: floor area × height
+ * - Volume: floor area × the drawing's mean height (storeys, and a room in the roof's own volume)
  *
  * Returns updates object with derived metadata.
  * Auto-updates `floorArea` and `height` from geometry unless the respective user-override flag is set.
@@ -2204,15 +2204,17 @@ export function deriveZoneProperties(zone: Zone, elements: Element[], floors: Fl
   const effectiveHeight = zone._heightUserOverride ? currentHeight : (derivedHeight > 0 ? derivedHeight : currentHeight);
 
   if (effectiveHeight > 0 && effectiveFloorArea > 0) {
-    // A room in the roof or vaulted ceiling brings the volume under its slopes, and the storey
-    // height applies to the drawn storeys' floors: a typed floor area (space labels) does not say
-    // how much of it is in the roof.
+    // method-note: fhs-zone-volume
+    // Volume = the zone's floor area x the drawing's mean height. The drawing's storeys stand at the
+    // storey height and a room in the roof or vaulted ceiling holds the volume under its slopes; its
+    // mean height is that volume over the drawn floor area. One area basis: a floor area the labels
+    // or the assessor give (internal) does not say how much is in the roof, so it takes the drawn mean height.
     const roofSpaces = roofPartSpaces(zoneElements);
     const roomFloor = roofSpaces.reduce((s, r) => s + r.floorArea, 0);
-    const volume = roofSpaces.length
-      ? (floorArea - roomFloor) * effectiveHeight + roofSpaces.reduce((s, r) => s + r.volume, 0)
-      : effectiveFloorArea * effectiveHeight;
-    updates.volume = roundToTwoDecimals(volume);
+    const meanHeight = roofSpaces.length && floorArea > 0
+      ? ((floorArea - roomFloor) * effectiveHeight + roofSpaces.reduce((s, r) => s + r.volume, 0)) / floorArea
+      : effectiveHeight;
+    updates.volume = roundToTwoDecimals(effectiveFloorArea * meanHeight);
   }
 
   return updates;

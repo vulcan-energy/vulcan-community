@@ -275,11 +275,12 @@ const CASES: Case[] = [
   { name: 'thermal bridges in the older layout', saves: { 'Thermal Bridging Elements|TB_E5|length': '8.9', 'Thermal Bridging Elements|TB_E5|linear_thermal_transmittance': '0.32' },
     edit: (csv) => csv.replace(/Name,Zone,Type,heat_transfer_coeff,length,linear_thermal_transmittance,parent_element,coords,extra_json\n(?:Auto_TB[^\n]*\n)+/,
       'Name,Zone,Type,length,linear_thermal_transmittance,extra_json\nTB_E5,Zone 1,ThermalBridgeLinear,8.9,0.32,"{""junction_type"":""E5""}"\n') },
-  // A row the converter stops on (E008-E029) stops the load, naming the row.
+  // A row the converter stops on (E008-E029) stops the load, naming the row. A row with no name
+  // (written before 4 Dec 2026) opens with one, and the notice gives it.
   { name: 'element in an unknown zone', edit: replace('Wall (S),Zone 1,BuildingElementOpaque', 'Wall (S),Zone 9,BuildingElementOpaque'), refuses: "names zone 'Zone 9'" },
-  { name: 'element with no name', edit: replace('Wall (S),Zone 1,BuildingElementOpaque', ',Zone 1,BuildingElementOpaque'), refuses: 'An Exposed Elements row has no Name' },
+  { name: 'element with no name', edit: replace('Wall (S),Zone 1,BuildingElementOpaque', ',Zone 1,BuildingElementOpaque'), notice: 'An Exposed Elements row with no name is now named' },
   { name: 'hot water outlet with no Type', edit: replace('Tap,HotWaterDemand,', 'Tap,,'), refuses: "Hot Water Outlets row 'Tap' has no Type" },
-  { name: 'Systems row with no Name', edit: replace('Heat Pump,Zone 1,System,', ',Zone 1,System,'), refuses: 'A Systems row has no Name' },
+  { name: 'Systems row with no Name', edit: replace('Heat Pump,Zone 1,System,', ',Zone 1,System,'), notice: 'A Systems row with no name is now named' },
   // The converter rejects or leaves out a row whose Type it does not route (E056, E028, E065): the
   // load stops, naming the row and its Type, rather than dropping the row.
   { name: 'thermal bridge with an unknown Type', edit: replace('Auto_TB_1,Zone 1,ThermalBridgeLinear,', 'Auto_TB_1,Zone 1,ThermalBridgeLiner,'),
@@ -289,7 +290,7 @@ const CASES: Case[] = [
   { name: 'Systems row with an unknown Type', edit: replace('Heat Pump,Zone 1,System,', 'Heat Pump,Zone 1,Systm,'), refuses: "Systems row 'Heat Pump' has Type 'Systm'" },
   { name: 'ventilation row with an unknown Type', edit: replace('Background Vent 1,Vents,', 'Background Vent 1,Vent,'),
     refuses: "Ventilation Systems row 'Background Vent 1' has Type 'Vent'" },
-  { name: 'a row with no Name', edit: replace('Light,Zone 1,80,', ',Zone 1,80,'), refuses: 'A Lighting row has no Name' },
+  { name: 'a row with no Name', edit: replace('Light,Zone 1,80,', ',Zone 1,80,'), notice: 'A Lighting row with no name is now named' },
   // The converter reads these sections whatever the Type cell says: the row is kept, and the new Type
   // is not named because the model does not change.
   { name: 'emitter with another Type', edit: replace('Underfloor Heating,Zone 1,WetEmitter,', 'Underfloor Heating,Zone 1,Radiator,'),

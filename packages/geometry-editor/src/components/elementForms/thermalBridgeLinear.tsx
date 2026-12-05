@@ -240,7 +240,6 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
             <StandardInput
               {...numericInputProps(linearThermalTransmittanceInput)}
               unit={fieldUnit('linear_thermal_transmittance')}
-              step="any"
               variant="ghost"
               size="md"
               style={{ flex: 1 }}

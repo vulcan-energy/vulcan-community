@@ -143,6 +143,7 @@ const SYSTEM_SUBCATEGORY_ICONS: Record<SystemSubcategory, IconNode> = {
   HotWaterSource: Cylinder,
   HotWaterDemand: ShowerHead,
   InfiltrationVentilation: Fan,
+  PreHeatedWaterSource: Cylinder,
   SpaceCoolSystem: Snowflake,
   SpaceHeatSystem: Heater,
   WWHRS: Recycle,

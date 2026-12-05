@@ -382,9 +382,6 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
       <div ref={registerBaseFieldRefs('dwelling_share')}>
       <StandardInput
         type="number"
-        min="1"
-        max="100"
-        step="1"
         label="Share for this dwelling"
         aria-label="Share for this dwelling"
         labelExtra={dwellingShare === undefined ? <SourceNote>default</SourceNote> : undefined}
@@ -566,9 +563,6 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
           {...numericInputProps(onSitePitchInput)}
           autoFocus={autoFocus}
           unit={fieldUnit('pitch')}
-          step="0.5"
-          min="0"
-          max="90"
           variant="ghost"
           size="md"
           className="flex-1"
@@ -589,9 +583,6 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
           {...numericInputProps(onSiteOrientationInput)}
           autoFocus={autoFocus}
           unit={fieldUnit('orientation360')}
-          step="1"
-          min="0"
-          max="360"
           variant="ghost"
           size="md"
           className="flex-1"
@@ -614,9 +605,6 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
               <StandardInput
                 {...numericInputProps(onSiteBaseHeightInput)}
                 unit={fieldUnit('base_height')}
-                step="0.01"
-                min="0"
-                max="500"
                 variant="ghost"
                 size="md"
                 className="flex-1"
@@ -649,9 +637,6 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
           <StandardInput
             {...numericInputProps(onSiteWidthInput)}
             unit={fieldUnit('width')}
-            step="0.01"
-            min="0"
-            max="100"
             variant="ghost"
             size="md"
             className="flex-1"
@@ -668,9 +653,6 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
           <StandardInput
             {...numericInputProps(onSiteHeightInput)}
             unit={fieldUnit('height')}
-            step="0.01"
-            min="0"
-            max="100"
             variant="ghost"
             size="md"
             className="flex-1"
@@ -730,8 +712,6 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
                   {/* Blank, the drawn area gives the array size; a count replaces it (`hemie_systems.rs`). */}
                   <StandardInput
                     type="number"
-                    min="1"
-                    step="1"
                     aria-label="Panels"
                     value={panelCount === undefined ? '' : String(panelCount)}
                     placeholder="Not stated"
@@ -771,9 +751,6 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
                 aria-label="Peak power"
                 placeholder="—"
                 unit="kWp"
-                step="0.001"
-                min="0.001"
-                max="100"
                 variant="ghost"
                 size="md"
                 className="flex-1"
@@ -821,9 +798,6 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
               aria-label="Peak power"
               placeholder={newBuildPeakDefault === undefined ? undefined : String(newBuildPeakDefault)}
               unit={fieldUnit('peak_power')}
-              step="0.001"
-              min="0.001"
-              max="100"
               variant="ghost"
               size="md"
               className="flex-1"

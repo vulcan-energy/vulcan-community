@@ -91,6 +91,15 @@ impl ModelProfile {
         }
     }
 
+    /// The smallest floor area (m²) the target's schema takes. FHS: 5 (`input_fhs.schema.json`).
+    /// EPC full input and Core take any area above 0.
+    pub(crate) fn smallest_floor_m2(self) -> Option<f64> {
+        match self {
+            Self::Fhs => Some(5.0),
+            Self::Core | Self::Epc => None,
+        }
+    }
+
     /// Merged JSON must also parse as the HEM engine's own `Input` (E049).
     /// EPC: the input is wrapper input for Core 2.0, not the pinned engine's `Input`.
     pub(crate) fn parses_as_core_engine_input(self) -> bool {
@@ -1254,6 +1263,7 @@ fn systems_row_states(row: &BTreeMap<String, Value>, path: &str, segments: &[Str
                 | "HotWaterDemand"
                 | "SpaceHeatSystem"
                 | "WWHRS"
+                | "PreHeatedWaterSource"
                 | "HeatSourceWarmAir"
                 | "ZoneUnconditioned"),
             ),

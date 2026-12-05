@@ -739,7 +739,7 @@ describe('a storey whose parts stand at different heights', () => {
     const opened = store.getState().loadFromCSV(csv(2.4, 144));
     const zone = store.getState().zones.find((candidate) => !candidate.isPlaceholder)!;
     expect([zone.height, zone.volume, zone._heightUserOverride === true]).toEqual([2.36, 141.6, false]);
-    expect(opened.notices.join('\n')).toContain('Z volume changed from 144 to 141.6, because the floors and storey heights of its drawing give it\nZ height changed from 2.4 to 2.36, because the floors and storey heights of its drawing give it');
+    expect(opened.notices.join('\n')).toContain('Z volume changed from 144 to 141.6, because its floor area and the mean height of its drawing give it\nZ height changed from 2.4 to 2.36, because the floors and storey heights of its drawing give it');
     // A height the user typed stays.
     if (version >= 3) {
       store.getState().loadFromCSV(csv(2.4, 144, true));
@@ -876,7 +876,7 @@ describe('a storey whose parts stand at different heights', () => {
     const store = createGeometryStore();
     const opened = store.getState().loadFromCSV(csv);
     expect(store.getState().zones.find((candidate) => !candidate.isPlaceholder)!.volume).toBe(217.05);
-    expect(opened.notices.join('\n')).toContain('Zone 1 volume changed from 215.26 to 217.05, because the floors and storey heights of its drawing give it\nZone 1 height changed from 2.4 to 2.42, because the floors and storey heights of its drawing give it');
+    expect(opened.notices.join('\n')).toContain('Zone 1 volume changed from 215.26 to 217.05, because its floor area and the mean height of its drawing give it\nZone 1 height changed from 2.4 to 2.42, because the floors and storey heights of its drawing give it');
     // A height the user typed stays.
     store.getState().loadFromCSV(csv.replace('VulcanCsvVersion,1,', 'VulcanCsvVersion,1,\n_height_user_override,Zone 1,TRUE'));
     expect(store.getState().zones.find((candidate) => !candidate.isPlaceholder)!.volume).toBe(215.26);

@@ -226,7 +226,10 @@ export function flattenIfThenAllOfProperties(
   fullRoot?: unknown,
 ): unknown {
   if (node == null || typeof node !== 'object' || Array.isArray(node)) return node;
-  const n = node as Record<string, unknown>;
+  // A plant that is a `$ref` with its own fields (a7's pre-heated tank: a `StorageTank` with its own
+  // cold water source) takes the target's fields too.
+  const n = (fullRoot && typeof (node as { $ref?: unknown }).$ref === 'string'
+    ? dereferenceSchemaNodeInRoot(node, fullRoot) : node) as Record<string, unknown>;
   const out: Record<string, unknown> = { ...n };
 
   const hadPropertiesKey = Object.prototype.hasOwnProperty.call(n, 'properties');

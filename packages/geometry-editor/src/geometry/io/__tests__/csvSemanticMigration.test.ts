@@ -250,7 +250,7 @@ Window,Living,BuildingElementTransparent,2,90,1,2,0,1,,0.25,1,2,0.6,,"{""securit
   });
 
   it('does not use an old provenance row to accept an unknown CSV format', () => {
-    expect(() => parseCsvToGeometry('Metadata\nVulcanCsvVersion,7\nProvenanceMarkers,3\n')).toThrow('This model file is file version 7.');
+    expect(() => parseCsvToGeometry('Metadata\nVulcanCsvVersion,7\nProvenanceMarkers,3\n')).toThrow('A newer version of Vulcan saved this model file (file version 7). Reload the page to get the latest Vulcan, then open the file again.');
   });
 
   it.each([

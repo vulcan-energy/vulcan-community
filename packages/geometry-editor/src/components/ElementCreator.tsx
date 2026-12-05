@@ -717,8 +717,11 @@ const SelectedElementValidationRows = React.memo(function SelectedElementValidat
   onFocusField,
   sourceComparisonPort,
   selectionId,
+  nameIssue,
 }: {
   activeFilename: string;
+  /** The name field's own message (a blank name, or one in use): the store refuses it, so only the form knows. */
+  nameIssue: string | null;
   /** The editor's form, where each issue's message goes under its field. */
   fieldRoot: HTMLElement | null;
   /** Beside the element's name: the issue count badges. */
@@ -787,6 +790,7 @@ const SelectedElementValidationRows = React.memo(function SelectedElementValidat
   const focus = (fieldKey?: string) => (fieldKey ? () => onFocusField(fieldKey) : undefined);
   const compact = (message: string) => compactElementMessage(message, selectedElement);
   const fieldIssues: FieldIssue[] = [
+    ...(nameIssue ? [{ message: nameIssue, fieldKey: 'name', variant: 'error' as const }] : []),
     ...(validation.hasIssues ? validation.issues : []).map((issue) => ({ message: compact(issue.message), fieldKey: issue.fieldKey, variant: 'error' as const })),
     ...warnings.map((warning) => ({ message: compact(warning.message), fieldKey: warning.fieldKey, variant: 'warning' as const })),
     ...schemaIssues.map((issue) => ({ message: `Saved: ${compact(issue.text)}`, fieldKey: issue.fieldKey, variant: 'warning' as const })),
@@ -1263,7 +1267,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   function commitExistingZoneDraft(overrides: Partial<Zone> = {}) {
     if (!isExistingZoneSelection()) return;
     const currentSelection = selection as Exclude<Selection, null>;
-    if (Object.prototype.hasOwnProperty.call(overrides, 'name') && getDuplicateNameIssueRef.current()) return;
+    if (Object.prototype.hasOwnProperty.call(overrides, 'name') && (!String(overrides.name ?? '').trim() || getDuplicateNameIssueRef.current())) return;
     try {
       updateZone(currentSelection.id, overrides);
     } catch { /* swallow: best-effort */ }
@@ -1272,7 +1276,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   function commitExistingElementDraft(overrides: Partial<Element> = {}) {
     if (!isExistingElementSelection()) return;
     const currentSelection = selection as Exclude<Selection, null>;
-    if (Object.prototype.hasOwnProperty.call(overrides, 'name') && getDuplicateNameIssueRef.current()) return;
+    // The name field shows why: a blank name or one another element has.
+    if (Object.prototype.hasOwnProperty.call(overrides, 'name') && (!String(overrides.name ?? '').trim() || getDuplicateNameIssueRef.current())) return;
 
     const existingElement = getElementById(currentSelection.id);
     if (!existingElement) return;
@@ -2788,7 +2793,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       // Zone validation
       switch (fieldName) {
 	        case 'name':
-	          return !zoneName || zoneName.trim() === '' ? 'Name is required' : getDuplicateNameIssue();
+	          return !zoneName || zoneName.trim() === '' ? 'Enter a name for the zone.' : getDuplicateNameIssue();
 	        case 'floorArea':
 	          return !Number.isFinite(numericValue) || numericValue <= 0 ? 'Floor Area cannot be 0' : null;
         case 'livingroom_area':
@@ -2805,7 +2810,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
       // Element validation
       switch (fieldName) {
         case 'name':
-          return !elementName || elementName.trim() === '' ? 'Name is required' : getDuplicateNameIssue();
+          return !elementName || elementName.trim() === '' ? 'Enter a name for the element.' : getDuplicateNameIssue();
         case 'width':
           return (!value || value === 0) && ['BuildingElementOpaque', 'BuildingElementTransparent', ...ADJACENT_LIKE_ELEMENT_TYPES].includes(elementType) ? 'Width cannot be 0' : null;
         case 'height':
@@ -4304,7 +4309,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
             {...numericInputProps(elementElevationInput)}
             onFocus={() => setElevationEditedFor(el.id)}
             unit={fieldUnit('_base_height')}
-            step="0.01"
             variant="ghost"
             size="md"
             className="flex-1"
@@ -4634,6 +4638,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                 onFocusField={focusFieldKey}
                 sourceComparisonPort={sourceComparisonPort}
                 selectionId={selection.id}
+                nameIssue={getFieldValidationIssue('name', elementName)}
               />
             )}
           </div>
@@ -4843,8 +4848,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                                     );
                                   }
                                 }}
-                                step="0.1"
-                                min="0"
                                 variant="ghost"
                                 size="md"
                                 placeholder={derivedValue > 0 ? String(derivedValue) : '—'}
@@ -4994,8 +4997,6 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                                   );
                                 }
                               }}
-                              step="0.1"
-                              min="0"
                               required
                               variant="ghost"
                               size="md"
@@ -5009,7 +5010,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                     );
                   })()}
                 <div className="element-label">
-                  {renderFieldLabelWithComparisonIndicator('Volume (m³):', 'Zone', zoneComparisonFieldIndicators.volume, 'volume', <SourceNote>from floor area × height</SourceNote>)}
+                  {renderFieldLabelWithComparisonIndicator('Volume (m³):', 'Zone', zoneComparisonFieldIndicators.volume, 'volume', <SourceNote>from floor area × mean height of the drawing</SourceNote>)}
                 </div>
                 <div className="element-input" ref={registerBaseFieldRef('volume')}>
                   {/* Set by floor area and height: to reach a volume, change the height. */}

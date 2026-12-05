@@ -413,8 +413,6 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
               value={formula.sumAeUe}
               onChange={(e) => setFormula((f) => ({ ...f, sumAeUe: e.target.value }))}
                 onUnreadableChange={unreadableIn('sumAeUe')}
-              step="0.01"
-              min="0"
               variant="ghost"
               size="md"
               helperText="Total of the exposed surfaces you count."
@@ -428,8 +426,6 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
                 value={formula.exposedAe}
                 onChange={(e) => setFormula((f) => ({ ...f, exposedAe: e.target.value }))}
                 onUnreadableChange={unreadableIn('exposedAe')}
-                step="0.01"
-                min="0"
                 variant="ghost"
                 size="md"
               />
@@ -473,8 +469,6 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
                 value={formula.uManual}
                 onChange={(e) => setFormula((f) => ({ ...f, uManual: e.target.value }))}
                 onUnreadableChange={unreadableIn('uManual')}
-                step="0.01"
-                min="0"
                 variant="ghost"
                 size="md"
                 disabled={Boolean(formula.exposedAssemblyId.trim())}
@@ -488,8 +482,6 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
             value={formula.vol}
             onChange={(e) => setFormula((f) => ({ ...f, vol: e.target.value }))}
                 onUnreadableChange={unreadableIn('vol')}
-            step="0.01"
-            min="0"
             variant="ghost"
             size="md"
           />
@@ -499,8 +491,6 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
             value={formula.n}
             onChange={(e) => setFormula((f) => ({ ...f, n: e.target.value }))}
                 onUnreadableChange={unreadableIn('n')}
-            step="0.1"
-            min="0"
             variant="ghost"
             size="md"
           />

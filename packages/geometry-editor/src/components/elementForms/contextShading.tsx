@@ -239,8 +239,6 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
           <StandardInput
             {...numericInputProps(heightInput)}
             unit={fieldUnit('height')}
-            step="0.01"
-            min="0"
             required
             variant="ghost"
             size="md"

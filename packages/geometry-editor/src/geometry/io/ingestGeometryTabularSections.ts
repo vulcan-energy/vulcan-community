@@ -3,7 +3,9 @@
 
 import { plainMessageError } from '../../lib/jsonTypes';
 import { roundToTwoDecimals } from '../constants';
-import { openNoticeLeftOut } from '../../lib/openNoticeLine';
+import { openNoticeLeftOut, openNoticeLine } from '../../lib/openNoticeLine';
+import { getElementTypeBaseName } from '../../lib/displayNames';
+import { generateUniqueElementName } from '../../lib/elementAutoNaming';
 import { spaceLabelStorey } from '../../lib/storeySemantics';
 import { resolveBuildingElementPitch } from '../derivePitchFromGeometry';
 import { calculatePolygonArea } from '../../lib/polygonSync';
@@ -37,6 +39,7 @@ import type {
   System,
   SystemSubcategory,
 } from '../types';
+import { SYSTEM_SUBCATEGORIES } from '../types';
 import type { CsvRow, CsvSection } from './csvSectionRows';
 import { wallFootFromExportedBaseHeight } from '../../lib/profileLineFace';
 import {
@@ -258,7 +261,7 @@ function assertRowKeys(section: CsvSection, d: CsvRow['data'], zoneNames: Readon
   if (Object.values(d).every((cell) => !cell?.trim())) return;
   const name = V(d, 'Name');
   const row = name ? `${section.name} row '${name}'` : `${/^[AEIOU]/.test(section.name) ? 'An' : 'A'} ${section.name} row`;
-  for (const key of ['Name', ...(REQUIRED_ROW_KEYS[section.name] ?? [])]) {
+  for (const key of REQUIRED_ROW_KEYS[section.name] ?? []) {
     if (!V(d, key)) throw plainMessageError(`${row} has no ${key}. Enter the ${key} in the file and open it again.`, { messageId: 'csv_row_missing_value' });
   }
   const types = ROW_TYPES[section.name];
@@ -278,6 +281,38 @@ function assertRowKeys(section: CsvSection, d: CsvRow['data'], zoneNames: Readon
   }
 }
 
+/** A row open gave a name: its zone (blank for a Zone row or a row with no zone) and the name it gave. */
+export interface NamedRow { what: string; zone?: string; name: string }
+
+/** The open-notice line for a named row, with the name the element ends with (open may then give it its automatic name). */
+export const namedRowLine = (row: NamedRow, name: string): string =>
+  openNoticeLine({ what: row.what, after: `named '${name}'`, why: 'each row needs a name' });
+
+/**
+ * Before 4 Dec 2026 the name fields took a blank name, and save wrote it. Open names such a row as a
+ * new one is named (its type's name, made unique among `taken`: the zone names for a zone, every element
+ * section's names for an element, as elements are looked up by name across sections). Returns the name,
+ * or undefined for a row with a name or a spacer row.
+ */
+function nameBlankRow(taken: Set<string>, d: Record<string, string>, base: string): string | undefined {
+  if (V(d, 'Name') || Object.values(d).every((cell) => !cell?.trim())) return undefined;
+  d.Name = generateUniqueElementName(base, [...taken]);
+  taken.add(d.Name);
+  return d.Name;
+}
+
+/** The names already in the file's rows, for the sections `inScope` picks. */
+function namesIn(sections: CsvSection[], inScope: (name: string) => boolean): Set<string> {
+  const taken = new Set<string>();
+  for (const section of sections) {
+    if (!inScope(section.name)) continue;
+    for (const row of section.rows) if (V(row.data, 'Name')) taken.add(V(row.data, 'Name'));
+  }
+  return taken;
+}
+
+const rowWithNoName = (section: CsvSection) => `${/^[AEIOU]/.test(section.name) ? 'An' : 'A'} ${section.name} row with no name`;
+
 function findOverflowCoordsCell(
   section: CsvSection,
   row: CsvRow,
@@ -295,10 +330,17 @@ export function ingestGeometryTabularSections(
   sections: CsvSection[],
   parseExtraJson: (jsonString: string, elementName?: string) => Record<string, unknown> | undefined,
   globalOrientationOffset: number,
-): { zones: Zone[]; elements: Element[]; spaceLabels: SpaceLabel[]; leftOut: string[]; removed: string[] } {
+): { zones: Zone[]; elements: Element[]; spaceLabels: SpaceLabel[]; leftOut: string[]; removed: string[]; named: NamedRow[] } {
   /** Open-notice lines for the label outlines Vulcan cannot read (openNoticeLeftOut). */
   const leftOut: string[] = [];
   /** Open-notice lines for the rows of a section Vulcan no longer has (REMOVED_SECTIONS): open removes them. */
+  /** Rows saved with a blank name that open named (namedRowLine). */
+  const named: NamedRow[] = [];
+  /** The names open gave zones saved with a blank name. With exactly one, a row's blank Zone is that zone (what the
+   * old save wrote); with more, a blank Zone cell is refused, as before. */
+  const namedZones: string[] = [];
+  const zoneNamesTaken = namesIn(sections, (name) => name === 'Zone');
+  const elementNamesTaken = namesIn(sections, (name) => name !== 'Zone');
   const removed: string[] = [];
   const newZones: Zone[] = [];
   const zoneNameToId: Record<string, string> = {};
@@ -311,8 +353,13 @@ export function ingestGeometryTabularSections(
       validateGeometrySectionHeaders(section.name, section.columnHeaders);
       for (const row of section.rows) {
         const d = row.data;
+        if (V(d, 'Name') === 'Name') continue;
+        const givenName = nameBlankRow(zoneNamesTaken, d, 'Zone');
+        if (givenName) {
+          namedZones.push(givenName);
+          named.push({ what: rowWithNoName(section), name: givenName });
+        }
         const zoneName = V(d, 'Name');
-        if (zoneName === 'Name') continue;
         assertRowKeys(section, d, zoneNameToId);
         if (!zoneName) continue;
         rowText = {};
@@ -412,8 +459,10 @@ export function ingestGeometryTabularSections(
 
     for (const row of section.rows) {
       const d = row.data;
+      if (V(d, 'Name') === 'Name') continue;
+      if (namedZones.length === 1 && 'Zone' in d && !V(d, 'Zone')) d.Zone = namedZones[0];
+      const givenName = nameBlankRow(elementNamesTaken, d, V(d, 'Type') ? getElementTypeBaseName(V(d, 'Type') as ElementType) : 'Row');
       const name = V(d, 'Name');
-      if (name === 'Name') continue;
       assertRowKeys(section, d, zoneNameToId);
       if (!name) continue;
       rowText = {};
@@ -716,17 +765,7 @@ export function ingestGeometryTabularSections(
           const zoneName = V(d, 'Zone');
           const rowType = systemsRowType(d);
           if (rowType === 'System' || rowType === 'SpaceHeatSystem') {
-            const subcategory = rowType === 'SpaceHeatSystem' ? 'SpaceHeatSystem' : parseOptionalEnumColumn<SystemSubcategory>(V(d, 'subcategory'), [
-              'HeatSourceWarmAir',
-              'HeatSourceWet',
-              'HotWaterSource',
-              'HotWaterDemand',
-              'InfiltrationVentilation',
-              'SpaceCoolSystem',
-              'SpaceHeatSystem',
-              'WWHRS',
-              'ZoneUnconditioned',
-            ]);
+            const subcategory = rowType === 'SpaceHeatSystem' ? 'SpaceHeatSystem' : parseOptionalEnumColumn<SystemSubcategory>(V(d, 'subcategory'), SYSTEM_SUBCATEGORIES);
             const systemPreset = V(d, 'system_preset');
             const extraJson = parseExtraJson(V(d, 'extra_json'), V(d, 'Name')) || {};
             // Systems are point-only editor elements. Older CSVs can contain a
@@ -953,8 +992,10 @@ export function ingestGeometryTabularSections(
       }
       const nonNumericCells = takeRowText();
       if (nonNumericCells && newElements.length > elementCount) newElements[newElements.length - 1].nonNumericCells = nonNumericCells;
+      // The line is made where the row becomes an element: a row no element comes from gets none.
+      if (givenName && newElements.length > elementCount) named.push({ what: rowWithNoName(section), zone: V(d, 'Zone'), name: givenName });
     }
   }
 
-  return { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut, removed };
+  return { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut, removed, named };
 }

@@ -235,8 +235,6 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
               <StandardInput
                 {...numericInputProps(heightInput)}
                 unit={fieldUnit('height')}
-                step="0.01"
-                min="0"
                 required
                 variant="ghost"
                 size="md"
@@ -247,8 +245,6 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
               <StandardInput
                 {...numericInputProps(distanceInput)}
                 unit={fieldUnit('distance')}
-                step="0.01"
-                min="0"
                 required
                 variant="ghost"
                 size="md"
@@ -261,9 +257,6 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
               <StandardInput
                 {...numericInputProps(transparencyInput)}
                 unit={fieldUnit('transparency')}
-                step="0.01"
-                min="0"
-                max="1"
                 required
                 variant="ghost"
                 size="md"
@@ -278,8 +271,6 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
               <StandardInput
                 {...numericInputProps(depthInput)}
                 unit={fieldUnit('depth')}
-                step="0.01"
-                min="0"
                 required
                 variant="ghost"
                 size="md"
@@ -291,8 +282,6 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
               <StandardInput
                 {...numericInputProps(distanceInput)}
                 unit={fieldUnit('distance')}
-                step="0.01"
-                min="0"
                 required
                 variant="ghost"
                 size="md"

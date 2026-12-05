@@ -207,8 +207,6 @@ export const wetEmitterFormModule: ElementFormModule<WetEmitterFormState> = {
                 {...numericInputProps(unitNumberInput)}
                 aria-label={fieldLabel('unit_number')}
                 unit={fieldUnit('unit_number')}
-                step="1"
-                min="0"
                 required
                 variant="ghost"
                 size="md"

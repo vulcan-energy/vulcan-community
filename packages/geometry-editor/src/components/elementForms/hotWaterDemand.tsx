@@ -149,8 +149,6 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
               <StandardInput
                 {...numericInputProps(sizeInput)}
                 unit={fieldUnit('size')}
-                step="1"
-                min="0"
                 required
                 variant="ghost"
                 size="md"
@@ -165,8 +163,6 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
               <StandardInput
                 {...numericInputProps(flowrateInput)}
                 unit={fieldUnit('flowrate')}
-                step="0.1"
-                min="0"
                 required
                 variant="ghost"
                 size="md"
@@ -185,8 +181,6 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
               <StandardInput
                 {...numericInputProps(ratedPowerInput)}
                 unit={fieldUnit('rated_power')}
-                step="1"
-                min="0"
                 required
                 variant="ghost"
                 size="md"

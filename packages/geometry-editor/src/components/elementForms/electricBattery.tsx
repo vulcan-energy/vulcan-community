@@ -138,9 +138,6 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
           <StandardInput
             {...numericInputProps(batteryCapacityInput)}
             unit={fieldUnit('capacity')}
-            step="0.1"
-            min="0"
-            max="50"
             variant="ghost"
             size="md"
             className="flex-1"
@@ -152,9 +149,6 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
           <StandardInput
             {...numericInputProps(batteryEfficiencyInput)}
             unit={fieldUnit('charge_discharge_efficiency_round_trip')}
-            step="0.01"
-            min="0"
-            max="1"
             variant="ghost"
             size="md"
             className="flex-1"
@@ -189,7 +183,6 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
                   commitExtra('battery_age', value === '' || !Number.isFinite(Number(value)) ? undefined : Number(value));
                 }}
                 placeholder={derived.battery_age === undefined ? undefined : String(derived.battery_age)}
-                min="0"
                 variant="ghost"
                 size="md"
                 className="flex-1"
@@ -223,8 +216,6 @@ export const electricBatteryFormModule: ElementFormModule<ElectricBatteryFormSta
                 }}
                 // Blank: an existing building takes DESNZ's 18.4 kW; a new build has no limit.
                 placeholder={constructionBands ? '18.4' : 'No limit'}
-                min="0"
-                step="any"
                 variant="ghost"
                 size="md"
                 className="flex-1"

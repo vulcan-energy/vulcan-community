@@ -137,8 +137,6 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
           <StandardInput
             {...numericInputProps(midHeightAirFlowPathInput)}
             unit={fieldUnit('mid_height_air_flow_path')}
-            step="0.1"
-            min="0"
             required
             variant="ghost"
             size="md"
@@ -152,8 +150,6 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
           <StandardInput
             {...numericInputProps(areaCm2Input)}
             unit={fieldUnit('area_cm2')}
-            step="1"
-            min="0"
             required
             variant="ghost"
             size="md"
@@ -167,9 +163,6 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
           <StandardInput
             {...numericInputProps(orientationInput)}
             unit={fieldUnit('orientation360')}
-            step="1"
-            min="0"
-            max="360"
             variant="ghost"
             size="md"
           />
@@ -181,8 +174,6 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
           <StandardInput
             {...numericInputProps(pitchInput)}
             unit={fieldUnit('pitch')}
-            min="0"
-            max="180"
             variant="ghost"
             size="md"
           />

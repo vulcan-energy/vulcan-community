@@ -221,11 +221,16 @@ describe('the header row', () => {
   it('shows its fields\' messages in the list under it, styled as field messages, not in the row', async () => {
     const store = model([...walls, groundFloor({ thickness_walls: 0.3, floor_type: 'Slab_no_edge_insulation' })]);
     const { container } = open(store, 'Floor');
-    act(() => store.getState().updateElement(idOf(store, 'Floor'), { name: '' } as never));
-    await waitFor(() => expect(container.querySelector('[data-rowless-issues]')?.textContent).toMatch(/Name/));
+    const id = idOf(store, 'Floor');
+    // The user clears the name. The store refuses a blank name (a saved row with no name does not
+    // open), so the form keeps the blank draft, shows why, and writes nothing.
+    const name = fieldRow(container, 'name')!.querySelector('input')!;
+    fireEvent.change(name, { target: { value: '' } });
+    fireEvent.blur(name);
+    await waitFor(() => expect(container.querySelector('[data-rowless-issues]')?.textContent).toContain('Enter a name for the element.'));
+    expect(store.getState().elementsById[id]!.name).toBe('Floor');
     expect(container.querySelector('[data-rowless-issues] .field-issue-message--error')).not.toBeNull();
     // The name's control is still outlined and names its message.
-    const name = fieldRow(container, 'name')!.querySelector('input')!;
     await waitFor(() => expect(name).toHaveAttribute('aria-invalid', 'true'));
     expect(name).toHaveAttribute('data-field-issue', 'error');
     expect(name.getAttribute('aria-describedby')).toContain(container.querySelector('[data-rowless-issues] .field-issue-message')!.id);

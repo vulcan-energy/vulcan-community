@@ -285,6 +285,16 @@ fn fixed(existing: bool) -> Vec<Refusal> {
             fix: "",
         });
     }
+    // method-note: epc-pre-heated-water
+    // Question E71: the HEM:EPC method has no section on a pre-heated water source, so nothing
+    // says which installations it describes or what its inputs take. HEM:FHS takes one.
+    out.push(Refusal {
+        choice: choice("PreHeatedWaterSource", None, None, None, UNSUPPORTED,
+            "The HEM:EPC method does not yet say which installations are a pre-heated water source, so Vulcan cannot send one.", "epc-pre-heated-water"),
+        model: Some(&["PreHeatedWaterSource", "*"]),
+        kind: None,
+        fix: REMOVE,
+    });
     // shared_substitution.py:279-283 has no substitution for a hot-water-only heat pump in a
     // smart hot water tank or primary thermal store; the parent passes it on without its
     // product's fields (types.py:392-397, shared_substitution.py:611-612), which then fail

@@ -113,7 +113,7 @@
 // and it affects nothing but an opt-in developer console payload.
 
 import { useUnsupportedChoices } from '../../lib/useUnsupportedChoices';
-import { withUnsupportedOptions } from '../../lib/unsupportedChoices';
+import { unsupportedReason, withUnsupportedOptions } from '../../lib/unsupportedChoices';
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import type { Element } from '../../geometry/types';
 import { listCategoryJsonOptions, type WorkspaceSnippetOption } from '../../geometry/parameterLibraryCatalog';
@@ -229,7 +229,7 @@ export interface SystemFormState {
   /** The type is offered only for a row holding no plant or one. */
   systemPlantCount: number;
   /** The categories the target schema takes (a warm-air heater only where it has one). */
-  systemCategoryOptions: Array<{ value: string; label: string }>;
+  systemCategoryOptions: Array<{ value: string; label: string; disabled?: boolean; title?: string }>;
   /** The target's root schema: the categories it takes. */
   rootSchema: unknown;
 }
@@ -488,7 +488,13 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
     (value: string) => {
       // A zone takes the Calculated method: the only one HEM:EPC accepts at present.
       const name = selection?.id ? ctx.getElementById(selection.id)?.name : undefined;
-      const extraJson = value === ZONE_UNCONDITIONED ? { [ZONE_UNCONDITIONED]: { [name || 'Unconditioned zone']: { method: 'Calculated' } } } : undefined;
+      // A pre-heated water source starts as one empty tank, so its form and heaters show; FHS keys it
+      // itself (`preheated tank`), another schema by the row's name.
+      const fixedTankKeys = Object.keys(readRecord(readRecord(readRecord(readRecord(
+        ctx.schemaPort.availability === 'available' ? ctx.schemaPort.getRootSchema(ctx.schemaMode) : undefined).properties).PreHeatedWaterSource).properties));
+      const extraJson = value === ZONE_UNCONDITIONED ? { [ZONE_UNCONDITIONED]: { [name || 'Unconditioned zone']: { method: 'Calculated' } } }
+        : value === 'PreHeatedWaterSource' ? { PreHeatedWaterSource: { [fixedTankKeys.length === 1 ? fixedTankKeys[0]! : name || 'Pre-heated water']: {} } }
+        : undefined;
       setSystemSubcategory(value);
       setSystemPreset('');
       if (
@@ -503,7 +509,7 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see commitSystemSelectionUpdate's dep-array comment above.
-    [selection, ctx.updateElement, ctx.getElementById],
+    [selection, ctx.updateElement, ctx.getElementById, ctx.schemaPort, ctx.schemaMode],
   );
 
   const handleSystemSubcategoryChange = useCallback(
@@ -716,11 +722,16 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
   }, [isSystemElementType, systemSubcategory, ctx.schemaPort, ctx.schemaMode, unsupportedChoices]);
 
   const systemCategoryOptions = useMemo(() => {
-    const warmAir = ctx.schemaPort.availability === 'available'
-      && systemPlantTypes(ctx.schemaPort.getRootSchema(ctx.schemaMode), 'HeatSourceWarmAir').length > 0;
-    return ['HeatSourceWet', ...(warmAir ? ['HeatSourceWarmAir'] : []), 'HotWaterSource', 'SpaceCoolSystem', 'SpaceHeatSystem']
-      .map((value) => ({ value, label: SYSTEM_SUBCATEGORY_LABELS[value] }));
-  }, [ctx.schemaPort, ctx.schemaMode]);
+    const root = ctx.schemaPort.availability === 'available' ? ctx.schemaPort.getRootSchema(ctx.schemaMode) : undefined;
+    const warmAir = !!root && systemPlantTypes(root, 'HeatSourceWarmAir').length > 0;
+    // A pre-heated water source where the target schema takes one; a target that cannot run it lists it disabled.
+    const preHeated = 'PreHeatedWaterSource' in readRecord(readRecord(root).properties);
+    return ['HeatSourceWet', ...(warmAir ? ['HeatSourceWarmAir'] : []), 'HotWaterSource', ...(preHeated ? ['PreHeatedWaterSource'] : []), 'SpaceCoolSystem', 'SpaceHeatSystem']
+      .map((value) => {
+        const reason = unsupportedReason(unsupportedChoices, value);
+        return { value, label: SYSTEM_SUBCATEGORY_LABELS[value]!, ...(reason ? { disabled: true, title: reason } : {}) };
+      });
+  }, [ctx.schemaPort, ctx.schemaMode, unsupportedChoices]);
 
   // The row holds one plant, named for the row. A row with several plants keeps them: no type is offered.
   const selectedPlants = readRecord(readRecord(selectedSystemElementFull?.extra_json)[systemSubcategory]);

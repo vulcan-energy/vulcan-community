@@ -766,8 +766,8 @@ export function useDormerBundleEditor(args: {
         />
       ))}
       <div className="part-editor__two">
-        {field('Width', 'width', <StandardInput {...numericInputProps(dormerWidthInput)} unit={fieldUnit('width')} step="0.1" min="0" variant="ghost" size="md" />)}
-        {field('Front height', 'frontHeight', <StandardInput {...numericInputProps(dormerFrontWallHeightInput)} unit={fieldUnit('height')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Width', 'width', <StandardInput {...numericInputProps(dormerWidthInput)} unit={fieldUnit('width')} variant="ghost" size="md" />)}
+        {field('Front height', 'frontHeight', <StandardInput {...numericInputProps(dormerFrontWallHeightInput)} unit={fieldUnit('height')} variant="ghost" size="md" />)}
       </div>
       {/* The roof in one row, as a part's roof row: its shape, pitch and the space below, with Edit to change them. */}
       {field('Roof', 'roof', (
@@ -793,7 +793,7 @@ export function useDormerBundleEditor(args: {
           ))}
           {selectedDormerType === 'flat' ? null : (
             <div className="part-editor__two">
-              {field('Roof pitch', 'roofPitch', <StandardInput {...numericInputProps(pitchInput)} unit="°" step="1" min="0" max="89" variant="ghost" size="md" />)}
+              {field('Roof pitch', 'roofPitch', <StandardInput {...numericInputProps(pitchInput)} unit="°" variant="ghost" size="md" />)}
             </div>
           )}
           {roofIsSloped ? field('Space below', 'roofSpace', (
@@ -826,13 +826,13 @@ export function useDormerBundleEditor(args: {
       {/* The side windows take the front window's size, so its size shows while either is there. */}
       {dormerFrontWindow || dormerSideWindows ? <>
       <div className="part-editor__two">
-        {field('Window width', 'windowWidth', <StandardInput {...numericInputProps(dormerWindowWidthInput)} unit={fieldUnit('width', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
-        {field('Window height', 'windowHeight', <StandardInput {...numericInputProps(dormerWindowHeightInput)} unit={fieldUnit('height', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Window width', 'windowWidth', <StandardInput {...numericInputProps(dormerWindowWidthInput)} unit={fieldUnit('width', 'BuildingElementTransparent')} variant="ghost" size="md" />)}
+        {field('Window height', 'windowHeight', <StandardInput {...numericInputProps(dormerWindowHeightInput)} unit={fieldUnit('height', 'BuildingElementTransparent')} variant="ghost" size="md" />)}
       </div>
       <div className="part-editor__two">
-        {field('Sill height', 'sillHeight', <StandardInput {...numericInputProps(dormerWindowSillHeightInput)} unit={fieldUnit('base_height', 'BuildingElementTransparent')} step="0.1" min="0" variant="ghost" size="md" />)}
+        {field('Sill height', 'sillHeight', <StandardInput {...numericInputProps(dormerWindowSillHeightInput)} unit={fieldUnit('base_height', 'BuildingElementTransparent')} variant="ghost" size="md" />)}
         {!constructionBands
-          ? field('Frame fraction', 'frameFraction', <StandardInput {...numericInputProps(dormerFrameAreaFractionInput)} unit={fieldUnit('frame_area_fraction', 'BuildingElementTransparent')} step="0.01" min="0" max="1" variant="ghost" size="md" />)
+          ? field('Frame fraction', 'frameFraction', <StandardInput {...numericInputProps(dormerFrameAreaFractionInput)} unit={fieldUnit('frame_area_fraction', 'BuildingElementTransparent')} variant="ghost" size="md" />)
           : null}
       </div>
       </> : null}

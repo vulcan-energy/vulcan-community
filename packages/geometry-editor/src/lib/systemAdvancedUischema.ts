@@ -110,6 +110,8 @@ type PlantControlCtx = {
    * "VentilationLeaks" is exactly the pydantic type name the leaf rule would reject.
    */
   pathLabels: string[];
+  /** The plant's own type is a field here: no preset or product picker chooses it (a pre-heated water source). */
+  typeIsField?: boolean;
 };
 
 /**
@@ -231,7 +233,7 @@ function buildControlsForSchema(schema: unknown, scopePrefix: string, ctx: Plant
           });
         }
       } else {
-        const isPlantRootType = key === 'type' && (ctx.pathLabels.length === 0 || s['x-vulcan-cylinder-heater'] === true);
+        const isPlantRootType = key === 'type' && ((ctx.pathLabels.length === 0 && !ctx.typeIsField) || s['x-vulcan-cylinder-heater'] === true);
         if (isPlantRootType) {
           continue;
         }
@@ -307,6 +309,7 @@ export function buildSystemAdvancedUischema(
         multiPlant,
         plantKeysAreUserNames,
         pathLabels: [],
+        typeIsField: subtype === 'PreHeatedWaterSource',
       }),
     );
   }

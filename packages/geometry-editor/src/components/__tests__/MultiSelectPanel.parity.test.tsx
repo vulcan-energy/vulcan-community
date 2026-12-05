@@ -226,9 +226,8 @@ describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
     expect(input('Efficacy')).toHaveAttribute('placeholder', 'Mixed');
     expect(input('Number of lamps')).toHaveAttribute('placeholder', 'Mixed');
     expect(input('Power (W)')).toHaveAttribute('placeholder', 'Mixed');
-    expect(input('Efficacy')).toHaveAttribute('min', '0');
-    expect(input('Number of lamps')).toHaveAttribute('min', '1');
-    expect(input('Power (W)')).toHaveAttribute('min', '0');
+    // The limits are the schema's, checked by validateElement: a text field carries none.
+    for (const name of ['Efficacy', 'Number of lamps', 'Power (W)']) expect(input(name)).not.toHaveAttribute('min');
     expect(input('Efficacy')).toHaveAttribute('inputmode', 'decimal');
 
     cleanup();

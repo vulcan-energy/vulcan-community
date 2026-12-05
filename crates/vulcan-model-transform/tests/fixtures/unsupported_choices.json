@@ -17,6 +17,12 @@
       "method_note": "epc-unconditioned-zone-direct"
     },
     {
+      "on": "PreHeatedWaterSource",
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "The HEM:EPC method does not yet say which installations are a pre-heated water source, so Vulcan cannot send one.",
+      "method_note": "epc-pre-heated-water"
+    },
+    {
       "on": "HotWaterSource",
       "field": "HeatSource/*/type",
       "value": "HeatPump_HWOnly",
@@ -104,6 +110,12 @@
       "code": "E_EPC_UNSUPPORTED_SYSTEM",
       "reason": "An existing building's EPC input has no element next to an unconditioned zone. Draw it as an element next to an unheated space, with that space's thermal resistance.",
       "method_note": "epc-existing-unconditioned-zone"
+    },
+    {
+      "on": "PreHeatedWaterSource",
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "The HEM:EPC method does not yet say which installations are a pre-heated water source, so Vulcan cannot send one.",
+      "method_note": "epc-pre-heated-water"
     },
     {
       "on": "HotWaterSource",

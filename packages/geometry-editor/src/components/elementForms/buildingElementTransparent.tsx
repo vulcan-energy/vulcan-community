@@ -684,8 +684,6 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
       <StandardInput
         {...numericInputProps(state.sillInput)}
         unit={fieldUnit('base_height')}
-        step="0.01"
-        min="0"
         variant="ghost"
         size="md"
         className={lineWindow ? 'flex-1' : undefined}
@@ -742,8 +740,6 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
             state.setOrientation360(typed);
             state.applyOrientationToGeometry(typed);
           }}
-          min="0"
-          max="360"
           variant="ghost"
           size="md"
         />
@@ -765,9 +761,6 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
             {...numericInputProps(state.freeAreaFractionInput)}
             placeholder={presetFrame !== undefined ? String(presetFrame) : frameAreaFractionDefault === undefined ? undefined : String(frameAreaFractionDefault)}
             unit={fieldUnit('frame_area_fraction')}
-            step="0.01"
-            min="0"
-            max="1"
             variant="ghost"
             size="md"
           />
@@ -780,8 +773,6 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
         {ownFacing}
         {selectedShape !== 'polygon' && (
           renderLinearDimensionsFields(registerBaseFieldRef, {
-            widthStep: '0.01',
-            heightStep: '0.01',
             includeWallShape: true,
             sill: lineWindow ? {
               label: renderFieldLabel('Sill (m):', elementType, 'base_height'),
@@ -846,8 +837,6 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
             {...numericInputProps(state.freeAreaHeightInput)}
             placeholder={presetFree === undefined ? undefined : String(presetFree)}
             unit={fieldUnit('free_area_height')}
-            step="0.01"
-            min="0"
             variant="ghost"
             size="md"
             className="flex-1"
@@ -921,9 +910,6 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
                           type="number"
                           label="Width fraction"
                           placeholder="Equal share"
-                          min="0.01"
-                          max="1"
-                          step="0.05"
                           value={section.widthFraction?.toString() ?? ''}
                           onChange={(e) => {
                             const value = e.target.value === '' ? undefined : Number(e.target.value);
@@ -1042,8 +1028,6 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
             <StandardInput
               {...numericInputProps(state.midHeightInput)}
               unit={fieldUnit('mid_height')}
-              step="0.01"
-              min="0"
               variant="ghost"
               size="md"
               className={state.derivedWindowMidHeight > 0 && !isOverridden(state.derivedWindowMidHeight, state.midHeightInput.value) ? 'flex-1 field-value--source' : 'flex-1'}
@@ -1089,8 +1073,6 @@ function windowView(state: BuildingElementTransparentFormState, ctx: ElementForm
             <StandardInput
               {...numericInputProps(state.maxWindowOpenAreaInput)}
               unit={fieldUnit('max_window_open_area')}
-              step="0.01"
-              min="0"
               variant="ghost"
               size="md"
               className={(state.freeAreaHeightInput.value !== '' || presetFree !== undefined) && !isOverridden(state.derivedWindowMaxOpenArea, state.maxWindowOpenAreaInput.value) ? 'flex-1 field-value--source' : 'flex-1'}

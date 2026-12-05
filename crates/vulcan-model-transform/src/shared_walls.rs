@@ -741,10 +741,6 @@ const FLOOR_BUILD_UP: [&str; 10] = [
     "area_per_perimeter_vent",
 ];
 
-/// The schemas' smallest ground floor area (m²): a bay floor that cannot join its floor and is
-/// smaller is refused with one message saying why.
-const SMALLEST_FLOOR_M2: f64 = 5.0;
-
 /// A floor row's build-up: each [`FLOOR_BUILD_UP`] input, from its cell or `extra_json`, else the
 /// defaults' ground floor (`template`), which the merge fills it from. Blank and absent are the
 /// same; a number compares as a number, rounded.
@@ -838,12 +834,17 @@ pub(crate) struct BayFloors {
 /// as a derived one does. A typed total area on the floor stays;
 /// one on the bay floor is not used, with a notice, as the floor's total area includes the bay.
 ///
-/// A bay floor that cannot join stays as drawn when HEM takes it as a floor of its own (5 m² or
-/// more). A smaller one is refused with one message saying why, and its row goes, so the schema
-/// does not also refuse its size. With an area or perimeter missing it stays, so its own errors
-/// say so.
+/// A bay floor that cannot join stays as drawn when the target takes it as a floor of its own.
+/// `smallest_floor_m2` is the target's smallest floor (`ModelProfile::smallest_floor_m2`: HEM:FHS
+/// only, 5 m²). A smaller one there is refused with one message saying why, and its row goes, so
+/// the schema does not also refuse its size. A target with no smallest floor refuses none. With
+/// an area or perimeter missing it stays, so its own errors say so.
 /// method-note: fhs-bay-floor
-pub(crate) fn join_bay_floors(csv: &mut Rows, template: Option<&Value>) -> BayFloors {
+pub(crate) fn join_bay_floors(
+    csv: &mut Rows,
+    template: Option<&Value>,
+    smallest_floor_m2: Option<f64>,
+) -> BayFloors {
     let mut out = BayFloors::default();
     let Some(rows) = csv.get("Ground Elements") else {
         return out;
@@ -858,15 +859,16 @@ pub(crate) fn join_bay_floors(csv: &mut Rows, template: Option<&Value>) -> BayFl
     let stated = |row: &Row| number(row, "area").is_some() && number(row, "perimeter").is_some();
     let mut joins = Vec::new();
     let mut gone = BTreeSet::new();
-    // A conservatory open to the dwelling has a floor of its own: one under 5 m² is refused with
-    // one message naming that rule, and its row goes, so the schema does not also refuse its size.
+    // A conservatory open to the dwelling has a floor of its own: where the target sets a smallest
+    // floor, one under it is refused with one message naming that rule, and its row goes, so the
+    // schema does not also refuse its size.
     for (i, row) in rows.iter().enumerate() {
         let conservatory_floor = extra(row, "hemie_bundle").is_some_and(|b| {
             b.get("kind").and_then(Value::as_str) == Some("conservatory")
                 && b.get("role").and_then(Value::as_str) == Some("floor")
         });
-        if let Some(area) =
-            number(row, "area").filter(|a| conservatory_floor && *a < SMALLEST_FLOOR_M2)
+        if let Some(area) = number(row, "area")
+            .filter(|a| conservatory_floor && smallest_floor_m2.is_some_and(|m| *a < m))
         {
             let (zone, name) = (text(row, "Zone"), text(row, "Name"));
             out.refused.push([
@@ -902,7 +904,7 @@ pub(crate) fn join_bay_floors(csv: &mut Rows, template: Option<&Value>) -> BayFl
                 (shared > 0.0).then_some((j, lines, shared))
             })
             .max_by(|a, b| a.2.total_cmp(&b.2));
-        let small = number(bay, "area").is_some_and(|a| a < SMALLEST_FLOOR_M2);
+        let small = number(bay, "area").is_some_and(|a| smallest_floor_m2.is_some_and(|m| a < m));
         let mut refuse = |code: &str, message: String| {
             if small {
                 out.refused
@@ -1496,7 +1498,7 @@ mod tests {
                 ),
             ]));
             let mut csv: Rows = [("Ground Elements".to_string(), grounds)].into();
-            join_bay_floors(&mut csv, None);
+            join_bay_floors(&mut csv, None, Some(5.0));
             let chosen = csv["Ground Elements"]
                 .iter()
                 .find(|r| text(r, "Name") == "Bay floor")

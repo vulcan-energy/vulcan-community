@@ -49,7 +49,7 @@ import {
   metadataSettingKey,
 } from "../lib/globalSettingsValidation";
 import { KeptValuesLine } from "./KeptValuesLine";
-import { APPLIANCE_ROWS, EPC_FORM_ROWS, FHS_FORM_ROWS } from "../lib/globalSettingsFormRows";
+import { APPLIANCE_ROWS, choiceOptions, EPC_FORM_ROWS, FHS_FORM_ROWS } from "../lib/globalSettingsFormRows";
 import { keptTargetName, type KeptItem } from "../lib/keptValues";
 import {
   DEFAULT_JUNCTION_PSI_CSV_RELATIVE_PATH,
@@ -1630,9 +1630,6 @@ export function GlobalSettingsModal({
                                 }}
                                 placeholder={dwellingDetailsSuggestion.storeyOfDwelling?.toString() ?? "—"}
                                 helperText={epcTarget ? "The ground floor is 1." : undefined}
-                                min="-50"
-                                max="199"
-                                step="1"
                                 variant="ghost"
                                 size="md"
                                 error={fieldIssues["General_storey_of_dwelling"]}
@@ -1664,8 +1661,6 @@ export function GlobalSettingsModal({
                                 });
                               }}
                               placeholder="Required for flats"
-                              min="1"
-                              step="1"
                               variant="ghost"
                               size="md"
                               error={fieldIssues["General_storeys_in_building"]}
@@ -2062,9 +2057,7 @@ export function GlobalSettingsModal({
       }}
       options={[
         ...(shelterInMore && !terrainShelter ? [{ value: "", label: "—" }] : []),
-        { value: "Open", label: "Open" },
-        { value: "Normal", label: "Normal" },
-        { value: "Shielded", label: "Shielded" },
+        ...choiceOptions("Ventilation_shield_class"),
       ]}
       placeholder="Choose"
       variant="ghost"
@@ -2199,8 +2192,6 @@ export function GlobalSettingsModal({
                 })}
                 // Unset, the save writes the space-label count: show it.
                 placeholder={dwellingRoomCounts ? String(Math.max(0, Math.round(dwellingRoomCounts[row.field]))) : "—"}
-                min="0"
-                step="1"
                 variant="ghost"
                 size="md"
               />
@@ -2215,10 +2206,7 @@ export function GlobalSettingsModal({
             onChange={(value) => setComplianceSettings({
               HeatingControlType: (value || undefined) as "SeparateTempControl" | "SeparateTimeAndTempControl" | undefined,
             })}
-            options={[
-              { value: "SeparateTempControl", label: "Separate temperature control" },
-              { value: "SeparateTimeAndTempControl", label: "Separate time and temperature control" },
-            ]}
+            options={choiceOptions("HeatingControlType")}
             placeholder="Choose"
             variant="ghost"
             size="md"
@@ -2231,10 +2219,7 @@ export function GlobalSettingsModal({
               ariaLabel={REQUIRED_SETTINGS_LABELS.ColdWaterSource}
               value={complianceSettings.ColdWaterSource ?? ""}
               onChange={(value) => { if (value && value !== complianceSettings.ColdWaterSource) setComplianceSettings({ ColdWaterSource: value }); }}
-              options={[
-                { value: "mains water", label: "Mains" },
-                { value: "header tank", label: "Header tank" },
-              ]}
+              options={choiceOptions("ColdWaterSource")}
             />
             {fieldIssues["ColdWaterSource"] ? <div className="standard-input-error-text">{fieldIssues["ColdWaterSource"]}</div> : null}
           </div>
@@ -2301,8 +2286,6 @@ export function GlobalSettingsModal({
               helperText="Open to the outside, for example a chimney."
               value={complianceSettings.hemieSettings?.[HEMIE_OPEN_FIREPLACES] ?? ""}
               onChange={(e) => setHemieSetting(HEMIE_OPEN_FIREPLACES, e.target.value)}
-              min="0"
-              step="1"
               variant="ghost"
               size="md"
             />
@@ -2349,8 +2332,6 @@ export function GlobalSettingsModal({
                 const value = e.target.value === "" ? undefined : parseFloat(e.target.value);
                 setComplianceSettings({ AirPermeability_test_result: value === undefined || isNaN(value) ? undefined : value });
               }}
-              min="0"
-              step="0.1"
               variant="ghost"
               size="md"
               error={fieldIssues["AirPermeability_test_result"]}
@@ -2362,7 +2343,6 @@ export function GlobalSettingsModal({
                 derivedValue={drawnEnvelopeArea}
                 manualValue={complianceSettings.AirPermeability_env_area}
                 onChange={(next) => setComplianceSettings({ AirPermeability_env_area: next })}
-                step="0.1"
                 resetTitle={`Use the drawn envelope area (${drawnEnvelopeArea} m²)`}
                 resetAriaLabel="Envelope area: use the drawing"
                 error={fieldIssues["AirPermeability_env_area"]}
@@ -2381,12 +2361,7 @@ export function GlobalSettingsModal({
             onChange={(value) => setComplianceSettings({
               Ventilation_terrain_class: (value || undefined) as "OpenWater" | "OpenField" | "Suburban" | "Urban" | undefined,
             })}
-            options={[
-              { value: "OpenWater", label: "Open water" },
-              { value: "OpenField", label: "Open field" },
-              { value: "Suburban", label: "Suburban" },
-              { value: "Urban", label: "Urban" },
-            ]}
+            options={choiceOptions("Ventilation_terrain_class")}
             placeholder="Choose"
             variant="ghost"
             size="md"
@@ -2402,8 +2377,6 @@ export function GlobalSettingsModal({
               setComplianceSettings({ Ventilation_altitude: value === undefined || isNaN(value) ? undefined : value });
             }}
             placeholder="Above sea level"
-            min="0"
-            step="1"
             variant="ghost"
             size="md"
             error={fieldIssues["Ventilation_altitude"]}
@@ -2433,7 +2406,6 @@ export function GlobalSettingsModal({
                 derivedValue={shownVentHeight}
                 manualValue={complianceSettings.AirPermeability_ventilation_zone_height}
                 onChange={(next) => setComplianceSettings({ AirPermeability_ventilation_zone_height: next })}
-                step="0.1"
                 // A typed height takes the converter's place; clearing the field returns to the drawing.
                 sourceBeforeValue={ventHeightFromConverter}
                 resetTitle={`Use the drawn zone height (${shownVentHeight} m)`}
@@ -2461,9 +2433,6 @@ export function GlobalSettingsModal({
                     });
                   }}
                   placeholder={suggestedVentBaseHeight.toString()}
-                  min="-150"
-                  max="750"
-                  step="0.1"
                   variant="ghost"
                   size="md"
                   error={fieldIssues["Ventilation_ventilation_zone_base_height"]}
@@ -2937,8 +2906,6 @@ export function GlobalSettingsModal({
                               });
                             }}
                             placeholder={dwellingDetailsSuggestion.storeysInDwelling?.toString() ?? "—"}
-                            min="1"
-                            step="1"
                             variant="ghost"
                             size="md"
                             error={fieldIssues["General_storeys_in_dwelling"]}
@@ -3037,8 +3004,6 @@ export function GlobalSettingsModal({
                                       : Number(e.target.value);
                                   setComplianceSettings({ [row.field]: val });
                                 }}
-                                min="0"
-                                step="1"
                                 // Unset, the save writes the space-label count: show it.
                                 placeholder={dwellingRoomCounts ? String(derived) : "—"}
                                 variant="ghost"
@@ -3149,16 +3114,7 @@ export function GlobalSettingsModal({
                               | undefined,
                           })
                         }
-                        options={[
-                          {
-                            value: "SeparateTempControl",
-                            label: "Separate temperature control",
-                          },
-                          {
-                            value: "SeparateTimeAndTempControl",
-                            label: "Separate time and temperature control",
-                          },
-                        ]}
+                        options={choiceOptions("HeatingControlType")}
                         placeholder="Choose"
                         variant="ghost"
                         size="md"
@@ -3193,10 +3149,7 @@ export function GlobalSettingsModal({
                               : (value as "mains water" | "header tank");
                           setComplianceSettings({ ColdWaterSource: next });
                         }}
-                        options={[
-                          { value: "mains water", label: "Mains water" },
-                          { value: "header tank", label: "Header tank" },
-                        ]}
+                        options={choiceOptions("ColdWaterSource")}
                         placeholder="Choose"
                         variant="ghost"
                         size="md"
@@ -3326,8 +3279,6 @@ export function GlobalSettingsModal({
                           AirPermeability_test_result: e.target.value === "" ? undefined : Number(e.target.value),
                         });
                       }}
-                      min="0"
-                      step="0.1"
                       variant="ghost"
                       size="md"
                       error={fieldIssues["AirPermeability_test_result"]}
@@ -3405,8 +3356,6 @@ export function GlobalSettingsModal({
                       }}
                       placeholder={shownVentHeight > 0 ? shownVentHeight.toString() : "—"}
                       className={isVentHeightManualOverride ? "" : "field-value--source"}
-                      min="0"
-                      step="0.1"
                       variant="ghost"
                       size="md"
                       error={fieldIssues["AirPermeability_ventilation_zone_height"]}
@@ -3432,9 +3381,7 @@ export function GlobalSettingsModal({
                       }}
                       options={[
                         { value: "", label: derivedRows.has("Ventilation_shield_class") ? terrainShelter ?? "—" : requiredRows.has("Ventilation_shield_class") ? "Choose" : "Normal" },
-                        { value: "Open", label: "Open" },
-                        { value: "Normal", label: "Normal" },
-                        { value: "Shielded", label: "Shielded" },
+                        ...choiceOptions("Ventilation_shield_class"),
                       ]}
                       variant="ghost"
                       size="md"
@@ -3463,10 +3410,7 @@ export function GlobalSettingsModal({
                       }}
                       options={[
                         { value: "", label: requiredRows.has("Ventilation_terrain_class") ? "Choose" : "Suburban" },
-                        { value: "OpenWater", label: "Open Water" },
-                        { value: "OpenField", label: "Open Field" },
-                        { value: "Suburban", label: "Suburban" },
-                        { value: "Urban", label: "Urban" },
+                        ...choiceOptions("Ventilation_terrain_class"),
                       ]}
                       variant="ghost"
                       size="md"
@@ -3493,8 +3437,6 @@ export function GlobalSettingsModal({
                             val !== undefined && isNaN(val) ? undefined : val,
                         });
                       }}
-                      min="0"
-                      step="1"
                       variant="ghost"
                       size="md"
                       placeholder={requiredRows.has("Ventilation_altitude") ? "Above sea level" : "30"}
@@ -3532,9 +3474,6 @@ export function GlobalSettingsModal({
                             isNaN(val) || Math.abs(val - suggestedVentBaseHeight) < 1e-9 ? undefined : val,
                         });
                       }}
-                      min="-150"
-                      max="750"
-                      step="0.1"
                       variant="ghost"
                       size="md"
                       placeholder={suggestedVentBaseHeight.toString()}

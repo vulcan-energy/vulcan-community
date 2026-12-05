@@ -77,19 +77,23 @@ export const DhwStorageHeatSourcePicker: React.FC<{
    * (`apply_desnz_defaults`, method-note: epc-hp-coil-flow-temp), and an immersion heater or coil its
    * positions for the default. */
   epcDefaulted?: boolean;
-}> = ({ elementsById, systemElement, onPatchExtraJson, flat, epcDefaulted = false }) => {
+  /** The tanks' section: the cylinder, or a pre-heated water source (a solar pre-heat tank). */
+  section?: 'HotWaterSource' | 'PreHeatedWaterSource';
+}> = ({ elementsById, systemElement, onPatchExtraJson, flat, epcDefaulted = false, section = 'HotWaterSource' }) => {
+  const preHeated = section === 'PreHeatedWaterSource';
   const setSelection = useGeometryStore((state) => state.setSelection);
   // The heater picked to add: a keyboard moving through a closed select changes it, so adding waits for "Add".
   const [choices, setChoices] = React.useState<Record<string, string>>({});
   const wetNames = collectHeatSourceWetNamesFromProject(elementsById);
   const wetLabels = collectHeatSourceWetNameLabelsFromProject(elementsById);
-  const tanks = Object.entries(readRecord(readRecord(systemElement.extra_json).HotWaterSource))
-    .filter(([, tank]) => readRecord(tank).type === 'StorageTank');
+  // A tank not yet typed (a new one) is still a storage tank.
+  const tanks = Object.entries(readRecord(readRecord(systemElement.extra_json)[section]))
+    .filter(([, tank]) => readRecord(tank).type === 'StorageTank' || (preHeated && readRecord(tank).type === undefined));
   const patchHeaters = (tankName: string, update: (heaters: Record<string, unknown>) => Record<string, unknown>) => {
     onPatchExtraJson((prev) => {
-      const sources = readRecord(prev.HotWaterSource);
+      const sources = readRecord(prev[section]);
       const tank = readRecord(sources[tankName]);
-      return { ...prev, HotWaterSource: { ...sources, [tankName]: { ...tank, HeatSource: update(readRecord(tank.HeatSource)) } } };
+      return { ...prev, [section]: { ...sources, [tankName]: { ...tank, HeatSource: update(readRecord(tank.HeatSource)) } } };
     });
   };
   const isHeatPump = (name: string) => Object.values(elementsById)
@@ -97,12 +101,12 @@ export const DhwStorageHeatSourcePicker: React.FC<{
   const addHeater = (tankName: string, choice: string) => {
     if (!choice) return;
     onPatchExtraJson((prev) => {
-      const sources = readRecord(prev.HotWaterSource);
+      const sources = readRecord(prev[section]);
       const tank = readRecord(sources[tankName]);
       const heaters = readRecord(tank.HeatSource);
-      const usedNames = new Set(Object.values(elementsById).flatMap((element) =>
-        Object.values(readRecord(readRecord(element.extra_json).HotWaterSource)).flatMap((source) => Object.keys(readRecord(readRecord(source).HeatSource))),
-      ));
+      const usedNames = new Set(Object.values(elementsById).flatMap((element) => ['HotWaterSource', 'PreHeatedWaterSource'].flatMap((key) =>
+        Object.values(readRecord(readRecord(element.extra_json)[key])).flatMap((source) => Object.keys(readRecord(readRecord(source).HeatSource))),
+      )));
       Object.values(sources).forEach((source) => Object.keys(readRecord(readRecord(source).HeatSource)).forEach((key) => usedNames.add(key)));
       const base = choice === IMMERSION_VALUE ? 'immersion' : choice === HWOHP_VALUE ? HWOHP_KEY : choice === SOLAR_VALUE ? SOLAR_KEY : 'linked_heat_source';
       let name = base;
@@ -111,7 +115,7 @@ export const DhwStorageHeatSourcePicker: React.FC<{
         : choice === HWOHP_VALUE ? defaultHwohp(epcDefaulted)
         : choice === SOLAR_VALUE ? { type: 'SolarThermalSystem', EnergySupply: 'mains elec' }
         : defaultWetHeaterSource(choice.slice(4), !(epcDefaulted && isHeatPump(choice.slice(4))), epcDefaulted);
-      return { ...prev, HotWaterSource: { ...sources, [tankName]: {
+      return { ...prev, [section]: { ...sources, [tankName]: {
         ...(choice === HWOHP_VALUE ? { heat_exchanger_surface_area: DEFAULT_HWOHP_CYLINDER_HEAT_EXCHANGER_AREA } : {}),
         ...tank, HeatSource: { ...heaters, [name]: heater },
       } } };
@@ -149,12 +153,12 @@ export const DhwStorageHeatSourcePicker: React.FC<{
         <StandardDropdown value={choices[tankName] ?? ''} onChange={(value) => setChoices((current) => ({ ...current, [tankName]: value || '' }))} aria-label={`Heater to add to ${tankName}`} options={[
           { value: IMMERSION_VALUE, label: 'Immersion heater' },
           { value: HWOHP_VALUE, label: 'Hot-water-only heat pump' },
-          ...(epcDefaulted ? [{ value: SOLAR_VALUE, label: 'Solar thermal' }] : []),
+          ...(epcDefaulted || preHeated ? [{ value: SOLAR_VALUE, label: 'Solar thermal' }] : []),
           ...wetNames.map((name) => ({ value: `wet:${name}`, label: `Coil from ${wetLabels[name] ?? name}` })),
         ]} placeholder={none ? 'Choose' : 'Add a heater'} size="md" variant="ghost" />
         {choices[tankName] ? <button type="button" className="btn btn-nav btn-small" onClick={() => addHeater(tankName, choices[tankName]!)}>Add</button> : null}
         </div>
-        {none && <p role="alert" style={{ margin: 0 }}>Choose what heats the cylinder.</p>}
+        {none && <p role="alert" style={{ margin: 0 }}>{preHeated ? 'Choose what heats the pre-heated tank.' : 'Choose what heats the cylinder.'}</p>}
       </div>;
     })}
   </div>;

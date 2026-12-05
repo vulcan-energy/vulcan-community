@@ -131,7 +131,6 @@ const MODEL_SECTION_LABELS: Readonly<Record<string, string>> = {
   EnergySupply: 'Energy supply',
   OnSiteGeneration: 'Solar panels',
   ApplianceGains: 'Appliances',
-  PreHeatedWaterSource: 'Pre-heated water',
   WWHRS: 'WWHRS',
 };
 
@@ -216,8 +215,8 @@ const buildErrorLocation = (path: string | undefined, epcForm: boolean, keyword?
   // whose entry key is HEM's own (the cylinder) is named by the section alone.
   const systemSection = SYSTEM_SUBCATEGORY_LABELS[segments[0] ?? ''];
   const section = systemSection ?? MODEL_SECTION_LABELS[segments[0] ?? ''] ?? titleCaseToken(segments[0] ?? '');
-  // HEM keys the cylinder itself ("hw cylinder"), not the user: the section names it.
-  const entry = segments[0] === 'HotWaterSource' ? [] : [systemSection ? segments[1] : titleCaseToken(segments[1] ?? '')];
+  // HEM keys the cylinder and the pre-heated tank itself ("hw cylinder"), not the user: the section names it.
+  const entry = segments[0] === 'HotWaterSource' || segments[0] === 'PreHeatedWaterSource' ? [] : [systemSection ? segments[1] : titleCaseToken(segments[1] ?? '')];
   if (segments.length >= 2) {
     // The field is the path's last name; the names between are the objects that hold it, as the
     // model names them (`/InfiltrationVentilation/MechanicalVentilation/MVHR/SFP`).

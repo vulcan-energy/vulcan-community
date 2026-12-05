@@ -20,6 +20,7 @@ export const SYSTEM_SUBCATEGORY_LABELS: Record<string, string> = {
   HeatSourceWarmAir: 'Warm air heater',
   HeatSourceWet: 'Heat source',
   HotWaterSource: 'Hot water',
+  PreHeatedWaterSource: 'Pre-heated water',
   SpaceCoolSystem: 'Space cooling',
   SpaceHeatSystem: 'Space heating',
   ZoneUnconditioned: 'Unconditioned zone',
