@@ -102,6 +102,7 @@ export const designSystemControls = {
       blankChoice: 'An option or placeholder shows the value alone, or —, Choose or Not stated (UI conventions §7); the source is the label row\'s tag (§1).',
       hiddenLabel: 'Name a list by its visible text: pass it as StandardDropdown `label` (`inlineLabel` to sit beside the list), UI conventions §8. Hidden text and an aria-label leave a click on the text dead.',
       helper: `A helper or source note is one line of at most ${HELPER_MAX_CHARS} characters (UI conventions §6): put the explanation in the field's tooltip.`,
+      limit: "StandardInput renders a text field, so min, max and step do nothing: a field's limits come from the target's schema (validateElement, targetFieldRange), and a method's own range from the field's refuse rule.",
     },
   },
   create: (context) => {
@@ -131,6 +132,15 @@ export const designSystemControls = {
       JSXOpeningElement(node) {
         if (node.name.type !== 'JSXIdentifier') return;
         if (node.name.name === 'select') context.report({ node, messageId: 'select' });
+        // A second copy of the schema's limits that nothing reads (UI conventions §5); a date field keeps its own.
+        if (node.name.name === 'StandardInput') {
+          const attribute = (name) => node.attributes.find((a) => a.type === 'JSXAttribute' && a.name.name === name);
+          const type = attribute('type')?.value;
+          const kind = type?.type === 'Literal' ? type.value : type?.expression?.value;
+          if (!/^(date|time|datetime-local|month|week)$/.test(kind ?? '')) {
+            for (const name of ['min', 'max', 'step']) if (attribute(name)) context.report({ node: attribute(name), messageId: 'limit' });
+          }
+        }
         if (!yesNo) return;
         if (node.name.name === 'CompactSwitch') context.report({ node, messageId: 'yesNo' });
         if (node.name.name !== 'input') return;

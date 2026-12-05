@@ -334,8 +334,6 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
           <StandardInput
             {...numericInputProps(countInput)}
             unit={fieldUnit('count')}
-            step="1"
-            min="1"
             required
             variant="ghost"
             size="md"
@@ -391,8 +389,6 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
               <StandardInput
                 {...numericInputProps(efficacyInput)}
                 unit={fieldUnit('efficacy')}
-                step="0.01"
-                min="0"
                 required
                 variant="ghost"
                 size="md"
@@ -403,8 +399,6 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
               <StandardInput
                 {...numericInputProps(powerInput)}
                 unit={fieldUnit('power')}
-                step="0.1"
-                min="0"
                 required
                 variant="ghost"
                 size="md"

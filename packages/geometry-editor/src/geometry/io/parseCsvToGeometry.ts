@@ -55,7 +55,7 @@ import {
   stripLegacyBuildingServicesBlocks,
   findTabularGeometryCsvStart,
 } from './csvSectionRows';
-import { ingestGeometryTabularSections } from './ingestGeometryTabularSections';
+import { ingestGeometryTabularSections, type NamedRow } from './ingestGeometryTabularSections';
 import { NUMBER_CELL } from './geometryCsvLayouts';
 import { normalizeCsvConstructionProvenance } from './csvSemanticMigration';
 import { systemsRowVentilationBaseHeight, ventilationZoneBaseDrawingZ } from '../../lib/effectiveDwellingDetails';
@@ -69,6 +69,8 @@ import { WALL_DRAWN_HEIGHT_EXTRA_JSON_KEY, WALL_EXPORTED_HEIGHT_EXTRA_JSON_KEY }
 
 export const VULCAN_CSV_VERSION_METADATA_KEY = 'VulcanCsvVersion';
 export const LEGACY_VULCAN_CSV_VERSION = 1;
+/** The model file version the editor writes. The converter reads up to its own CURRENT_VULCAN_CSV_VERSION
+ * (vulcan-model-transform builder.rs; a test there keeps the two equal). */
 export const CURRENT_VULCAN_CSV_VERSION = 6;
 /** A file of this version was saved after HEM:EPC took the wall height as the ceiling height under a
  * roof (the floor zone sits only between storeys). The converter reads every version that way;
@@ -187,11 +189,15 @@ function parseVulcanCsvVersion(rawVersion: string | undefined): number {
     throw plainMessageError(`The file version of this model file is "${rawVersion}", not a whole number. Correct it in the file and open it again.`);
   }
   const version = Number.parseInt(rawVersion, 10);
-  if (version < LEGACY_VULCAN_CSV_VERSION || version > CURRENT_VULCAN_CSV_VERSION) {
+  // The converter says the same (vulcan-model-transform builder.rs vulcan_csv_version), with "Update Vulcan to the
+  // latest version" for every host; this page updates by a reload.
+  if (version > CURRENT_VULCAN_CSV_VERSION) {
     throw plainMessageError(
-      `This model file is file version ${version}. ` +
-      `This version of Vulcan opens file versions ${LEGACY_VULCAN_CSV_VERSION} to ${CURRENT_VULCAN_CSV_VERSION}. Reload the page to get the latest Vulcan.`,
+      `A newer version of Vulcan saved this model file (file version ${version}). Reload the page to get the latest Vulcan, then open the file again.`,
     );
+  }
+  if (version < LEGACY_VULCAN_CSV_VERSION) {
+    throw plainMessageError(`The file version of this model file is ${version}. File versions start at ${LEGACY_VULCAN_CSV_VERSION}. Correct it in the file and open it again.`);
   }
   return version;
 }
@@ -308,6 +314,8 @@ export type ParsedCsvMetadata = {
   droppedValues: readonly string[];
   /** Rows of a section Vulcan no longer has, which open removed: one open-notice line each (REMOVED_SECTIONS). */
   removedRows: readonly string[];
+  /** Rows saved with a blank name, which open named (namedRowLine gives the notice line). */
+  namedRows: readonly NamedRow[];
   floorBaseHeightOverrides: readonly FloorBaseHeightOverrideRow[];
   floorZones: readonly FloorZoneRow[];
   /** The plots of the Development project the model leaves out of its shading (DEVELOPMENT_LEFT_OUT_METADATA_KEY). */
@@ -944,7 +952,7 @@ export const parseCsvToGeometry = (
   };
 
   const sections = parseCsvSections(tabularCsv);
-  const { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut, removed: removedRows } = ingestGeometryTabularSections(
+  const { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut, removed: removedRows, named: namedRows } = ingestGeometryTabularSections(
     sections,
     parseExtraJson,
     globalOffset,
@@ -1073,6 +1081,7 @@ export const parseCsvToGeometry = (
       floorHeightOverrides: detectedFloorHeightOverrides,
       droppedValues,
       removedRows,
+      namedRows,
       floorBaseHeightOverrides: detectedFloorBaseHeightOverrides,
       floorZones: detectedFloorZones,
       developmentLeftOutStems: [...detectedDevelopmentLeftOut],

@@ -2143,11 +2143,13 @@ const TYPE_WORDS: Readonly<Record<string, string>> = {
 
 /**
  * The schema errors in words, one per cause: a union's own "no branch matched" and a "null"
- * branch's type error only repeat the cause the other branches give.
+ * branch's type error only repeat the cause the other branches give. A branch of the value's own
+ * type gives the cause (a number out of range): another branch's type error then says nothing more.
  */
 function readableSchemaErrors(errors: readonly { keyword: string; params: Record<string, unknown>; message?: string }[]): string[] {
   const causes = errors.filter((e) => !['anyOf', 'oneOf'].includes(e.keyword) && !(e.keyword === 'type' && e.params.type === 'null'));
-  return [...new Set((causes.length ? causes : errors).map(readableSchemaError))];
+  const own = causes.filter((e) => e.keyword !== 'type');
+  return [...new Set((own.length ? own : causes.length ? causes : errors).map(readableSchemaError))];
 }
 
 /** One schema error in words, with the fix: never the validator's own text. */

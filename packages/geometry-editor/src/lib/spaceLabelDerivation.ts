@@ -439,13 +439,14 @@ export const FLOOR_AREA_MATCH_EPSILON_M2 = 0.005;
 /**
  * Apply Space label metrics to the primary (first non-placeholder) zone and its living-room split.
  * Sets floor area driven by labels so geometry derivation does not overwrite until user clears override behaviour.
+ * The zone's volume is not the labels': the caller derives it after (deriveZoneProperties, its one owner).
  *
  * `preserveManualFloorAreaOverride`: import-only escape hatch (see stores/geometryStore/slices/ioSlice.ts
  * `loadFromCSV`). CSV-vs-geometry reconstruction (which runs before this) can mark the primary zone's
  * floor area as a genuine user override; without this flag, a hand-typed floor area that happens to
  * differ from the label aggregate would be silently replaced by that aggregate on every import even
  * though the user never touched a label. When set, and the primary zone is already flagged as a user
- * override with a floor area that does not match the label aggregate, the floor area / volume are left
+ * override with a floor area that does not match the label aggregate, the floor area is left
  * alone (the aggregate is still recorded in `_derivedFloorArea` / `_areaSource` for the reset button).
  * In-session label edits (stores/geometryStore.ts `syncDerivedValuesFromSpaceLabels`) never pass this —
  * there, editing a label IS the user's intent, so the aggregate should always win, matching prior
@@ -478,8 +479,6 @@ export function applySpaceLabelsToZonesAndCompliance(
     Object.assign(compliancePatch, fullDwellingCountsCompliancePatch(counts.dwellingCounts));
   }
 
-  const height = primary.height || 0;
-
   // Before 2 Dec 2026 the labels left out a label with no room type, and saved the area they gave
   // as the zone's own: an area equal to that is the labels', not typed, and open corrects it.
   const legacyLabelsM2 = roundToTwoDecimals(agg.totalFloorAreaM2 - agg.untypedAreaM2);
@@ -489,11 +488,6 @@ export function applySpaceLabelsToZonesAndCompliance(
     primary._floorAreaUserOverride === true &&
     Math.abs((primary.floorArea || 0) - agg.totalFloorAreaM2) > FLOOR_AREA_MATCH_EPSILON_M2 &&
     !(agg.untypedAreaM2 > 0 && Math.abs((primary.floorArea || 0) - legacyLabelsM2) <= FLOOR_AREA_MATCH_EPSILON_M2);
-
-  const volume =
-    hasFloor && height > 0 && !keepManualFloorAreaOverride
-      ? roundToTwoDecimals(agg.totalFloorAreaM2 * height)
-      : primary.volume;
 
   // The labels give the living room area only when a label is a living room. Otherwise the stored area stays:
   // the assessor's (the zone asks for it while the labels do not give it). A label edit that stops the labels
@@ -507,7 +501,6 @@ export function applySpaceLabelsToZonesAndCompliance(
             ? {}
             : {
                 floorArea: agg.totalFloorAreaM2,
-                volume: volume && volume > 0 ? volume : primary.volume,
               }),
           _derivedFloorArea: agg.totalFloorAreaM2,
           _areaSource: 'Space labels',

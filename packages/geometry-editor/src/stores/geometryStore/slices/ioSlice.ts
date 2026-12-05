@@ -48,7 +48,7 @@ import {
 import { formatGeometryCsvField } from '../../../../../geometry-document/src/geometryCsvSections';
 import { parseCsvLine, parseCsvSections } from '../../../geometry/io/csvSectionRows';
 import { derivePvDimensionsFromCoords } from '../../../lib/pvPanelFootprint';
-import { BUILDING_ALIASES, REMOVED_GEOMETRY_CSV_SECTIONS } from '../../../geometry/io/ingestGeometryTabularSections';
+import { BUILDING_ALIASES, namedRowLine, REMOVED_GEOMETRY_CSV_SECTIONS } from '../../../geometry/io/ingestGeometryTabularSections';
 import { ADJACENT_UNCONDITIONED_ZONE_TYPE, adjacentUnconditionedZone } from '../../../lib/unconditionedZones';
 import { absentMetadataRowFill, METADATA_INPUT_LABELS, metadataRowValues, savedMetadataReason, templateRowsOnOpen, withoutTargetInitialValues } from '../../../lib/globalSettingsValidation';
 import { csvModelProfile } from '../../../geometry/io/modelSchemaProfile';
@@ -104,6 +104,7 @@ import {
 import {
   getAreaBasedElementExportGeometry,
   exposedOpaqueCsvBaseHeight,
+  getElementEffectiveArea,
   getElementGrossArea,
   getDrawnStoredArea,
   hasStoredGeometryFace,
@@ -510,6 +511,22 @@ const isOriginPoint = (point: unknown): boolean => {
   const coord = point as { x?: unknown; y?: unknown; z?: unknown };
   return coord.x === 0 && coord.y === 0 && coord.z === 0;
 };
+
+/**
+ * Each element's points as the file holds them (formatCoords keeps 1 mm), so what the save derives
+ * from them (an area, a width) is what reopening the file derives.
+ */
+function withSavedCoordinates(elementsById: Record<string, Element>): Record<string, Element> {
+  const saved = (value: number) => Number(value.toFixed(3));
+  let next = elementsById;
+  for (const [id, element] of Object.entries(elementsById)) {
+    const coordinates = element.coordinates;
+    if (!coordinates?.some((c) => c.x !== saved(c.x) || c.y !== saved(c.y) || c.z !== saved(c.z))) continue;
+    if (next === elementsById) next = { ...elementsById };
+    next[id] = { ...element, coordinates: coordinates.map((c) => ({ ...c, x: saved(c.x), y: saved(c.y), z: saved(c.z) })) } as Element;
+  }
+  return next;
+}
 
 const formatCoordsForCsv = (coords: Array<{ x: number; y: number; z: number }> | undefined | null): string => {
   return Array.isArray(coords) && coords.length > 0 ? formatCoords(coords) : '';
@@ -994,7 +1011,7 @@ const TELEMETRY_COLUMN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 export const OPEN_NOTICE_KINDS = ['values', 'data_loss', 'parse_warning', 'duplicate_name', 'roof_location', 'loft_location',
   'bay_floor', 'part_window', 'bay_floor_copy', 'added_emitter', 'flat_roof_flag', 'template_value', 'preset_rename', 'roof_glazing',
   'layer_fill', 'derived_fabric', 'ground_floor', 'storey_base_value', 'typed_ceiling', 'shading', 'storey_base',
-  'method', 'write_in', 'project_shading', 'removed_row'] as const;
+  'method', 'write_in', 'project_shading', 'removed_row', 'named_row'] as const;
 export type OpenNoticeKind = (typeof OPEN_NOTICE_KINDS)[number];
 
 /** The kinds with at least one line, in a fixed order. */
@@ -1007,7 +1024,7 @@ const NO_LIVING_ROOM_LABEL_REASON = 'no space is labelled living room, so enter 
 
 /** Why open changed a Zone row's value, by column. */
 const ZONE_REASONS: Readonly<Record<string, string>> = {
-  volume: 'the floors and storey heights of its drawing give it',
+  volume: 'its floor area and the mean height of its drawing give it',
   height: 'the floors and storey heights of its drawing give it',
   floor_area: 'the floors of its drawing give it',
   livingroom_area: 'the rooms labelled in its drawing give it',
@@ -1395,7 +1412,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       ...rawState,
       elementsById: projectOverrideMarkersForExport(
         deriveForExport(
-          withExtraJsonAsOpened(markWallPresetHeatCapacityChecked(rawState.elementsById), documentArealHeatCapacity(rawState.targetBundleId, options.arealHeatCapacityForPin)),
+          withExtraJsonAsOpened(markWallPresetHeatCapacityChecked(withSavedCoordinates(rawState.elementsById)), documentArealHeatCapacity(rawState.targetBundleId, options.arealHeatCapacityForPin)),
           options.hemDatabaseProductsForTarget
             ? options.hemDatabaseProductsForTarget(rawState.targetBundleId)
             : targetRules(options.schemaPort, rawState.complianceSettings).hemDatabaseProducts,
@@ -1658,7 +1675,9 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       return zone;
     };
 
-    const exportZones = currentState.zones;
+    // A zone's derived values from the points as the file holds them (withSavedCoordinates), as reopening derives them.
+    const savedElements = Object.values(currentState.elementsById);
+    const exportZones = currentState.zones.map((zone) => ({ ...zone, ...deriveZoneProperties(zone, savedElements, currentState.floors) }));
     if (exportZones.length > 0) {
       // The converter reads the living-room split from the first zone.
       const primaryZoneId = exportZones[0]?.id;
@@ -1738,7 +1757,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       opaqueElements.forEach(element => {
         const zone = resolveZoneForExport(element);
         if (zone) {
-          const exportedArea = currentState.getEffectiveArea(element.id);
+          const exportedArea = getElementEffectiveArea(element, state.elementsById, state.floors, state.globalOrientationOffset);
           const exportedGeometry = getOpaqueElementExportGeometry(element, state.globalOrientationOffset);
           const exposedRow = [
             escapeCSV(element.name),
@@ -1979,7 +1998,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
             // A party or sheltered wall nets its doors and stops at the storey above, as an external wall does.
             escapeCSV(formatPositiveFiniteNumberForCsv(element.type === 'BuildingElementAdjacentConditionedSpace'
               ? getElementGrossArea(element)
-              : currentState.getEffectiveArea(element.id))),
+              : getElementEffectiveArea(element, state.elementsById, state.floors, state.globalOrientationOffset))),
             escapeCSV(formatBuildingElementPitchForCsv(resolveBuildingElementPitch(element))),
             escapeCSV(formatPositiveFiniteNumberForCsv(element.width)),
             escapeCSV(formatPositiveFiniteNumberForCsv(typeof element.height === 'number' && typeof element.width === 'number'
@@ -2968,8 +2987,12 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         preserveManualFloorAreaOverride: true,
       });
       // A 0 saved by labels with no living room is not an area, so the zone asks for one.
-      zonesForStore = applied.zones.map((zone) => (zone.id === primaryForLabels?.id && isLegacyLabelLivingArea(zone, labelList, geometryAnalysis)
-        ? { ...zone, livingroom_area: undefined, restofdwelling_area: undefined } : zone));
+      // The volume follows the area the labels gave, by the zone's own rule.
+      zonesForStore = applied.zones.map((labelled) => {
+        const zone = labelled.id === primaryForLabels?.id && isLegacyLabelLivingArea(labelled, labelList, geometryAnalysis)
+          ? { ...labelled, livingroom_area: undefined, restofdwelling_area: undefined } : labelled;
+        return { ...zone, volume: deriveZoneProperties(zone, allElements, get().floors).volume ?? zone.volume };
+      });
     }
 
     set({
@@ -3233,7 +3256,9 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       // Saving writes the version that stops the ceiling-height notice.
       || ceilingUnderRoof.length > 0
       // Saving leaves out the rows of a section Vulcan no longer has.
-      || metadata.removedRows.length > 0;
+      || metadata.removedRows.length > 0
+      // Saving writes the names open gave.
+      || metadata.namedRows.length > 0;
     // Load is a history boundary: the loaded document is the only entry.
     rememberIds(get(), knownIds);
     set({ lastSavedCsv: loadedCsvBaseline });
@@ -3244,9 +3269,11 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       new Set(templateValues.clearedWalls.map((element) => zoneRowKey(get().zones.find((zone) => zone.id === element.zoneId)?.name, element.name))),
       metadata.droppedValues, new Set(get().zones.flatMap((zone) => zone._areaSource === 'Space labels' ? [zone.name] : [])));
     const shadingChanges = rederivedShadingChanges(loadedElements, upgradedElements);
+    // A named element may then take its automatic name: the line gives the name it ends with.
+    const namedRows = metadata.namedRows.map((row) => namedRowLine(row, renamed.get(zoneRowKey(row.zone || undefined, row.name)) ?? row.name));
     return {
       warnings: [...parseWarnings, ...duplicateNameWarnings, ...lost],
-      notices: openedNotice([...updated, ...(roofLocations?.lines ?? []), ...(loftSettings ? [openNoticeLine({ what: 'Loft insulation location', after: 'unknown', why: 'the file states no insulation location, U-value or build-up for the loft' })] : []), ...bayFloors, ...partWindows, ...bayFloorCopies, ...addedEmitters.lines, ...flatRoofFlags.lines, ...templateValues.lines, ...presetRename, ...roofGlazing, ...layerFill.lines, ...derivedFabric.lines, ...groundFloors.lines, ...storeyBaseValues, ...typedCeilings, ...metadata.removedRows], shadingChanges, storeyBases.corrections, { method: ceilingUnderRoof, fromOtherPlots: projectShading.lines }, templateValues.writeIns)
+      notices: openedNotice([...updated, ...(roofLocations?.lines ?? []), ...(loftSettings ? [openNoticeLine({ what: 'Loft insulation location', after: 'unknown', why: 'the file states no insulation location, U-value or build-up for the loft' })] : []), ...bayFloors, ...partWindows, ...bayFloorCopies, ...addedEmitters.lines, ...flatRoofFlags.lines, ...templateValues.lines, ...presetRename, ...roofGlazing, ...layerFill.lines, ...derivedFabric.lines, ...groundFloors.lines, ...storeyBaseValues, ...typedCeilings, ...metadata.removedRows, ...namedRows], shadingChanges, storeyBases.corrections, { method: ceilingUnderRoof, fromOtherPlots: projectShading.lines }, templateValues.writeIns)
         .concat(projectShading.notes),
       upgraded,
       noticeKinds: openNoticeKinds({
@@ -3258,7 +3285,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         storey_base_value: storeyBaseValues.length, typed_ceiling: typedCeilings.length, shading: shadingChanges.length,
         storey_base: storeyBases.corrections.length, method: ceilingUnderRoof.length, write_in: templateValues.writeIns.count,
         project_shading: projectShading.lines.length + projectShading.notes.length,
-        removed_row: metadata.removedRows.length,
+        removed_row: metadata.removedRows.length, named_row: namedRows.length,
       }),
       noticeColumns: columns,
     };

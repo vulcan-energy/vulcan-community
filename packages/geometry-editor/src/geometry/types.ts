@@ -424,16 +424,19 @@ export interface ElectricBattery extends BaseElement {
 }
 
 // System rows are a PCDB authoring shell: subcategory is the resolved FHS root family.
-export type SystemSubcategory =
-  | 'HeatSourceWarmAir'
-  | 'HeatSourceWet'
-  | 'HotWaterSource'
-  | 'HotWaterDemand'
-  | 'InfiltrationVentilation'
-  | 'SpaceCoolSystem'
-  | 'SpaceHeatSystem'
-  | 'WWHRS'
-  | 'ZoneUnconditioned';
+export const SYSTEM_SUBCATEGORIES = [
+  'HeatSourceWarmAir',
+  'HeatSourceWet',
+  'HotWaterSource',
+  'HotWaterDemand',
+  'InfiltrationVentilation',
+  'PreHeatedWaterSource',
+  'SpaceCoolSystem',
+  'SpaceHeatSystem',
+  'WWHRS',
+  'ZoneUnconditioned',
+] as const;
+export type SystemSubcategory = typeof SYSTEM_SUBCATEGORIES[number];
 
 // System element (PCDB MVP) – point-based, global
 export interface System extends BaseElement {

@@ -430,8 +430,6 @@ export function useWallFamilyFormState({
   const renderLinearDimensionsFields = (
     fieldRef: (fieldKey: string) => (el: HTMLDivElement | null) => void,
     options: {
-      widthStep: string;
-      heightStep: string;
       includeWallShape?: boolean;
       /** A window's sill: width, height and sill share one row. */
       sill?: { label: ReactNode; field: ReactNode };
@@ -463,14 +461,14 @@ export function useWallFamilyFormState({
           {shapeHeader}
           <div data-opening-size-row style={{ display: 'grid', gridTemplateColumns: `repeat(${options.sill ? 3 : 2}, minmax(0, 1fr))`, gap: 8 }}>
             {cell('width', renderFieldLabel('Width (m):', elementType, 'width', selectedWallFace ? <SourceNote>from the drawing</SourceNote> : undefined), <>
-              {widthReadout ?? <StandardInput {...numericInputProps(wallShared.widthInput)} unit={fieldUnit('width')} step={options.widthStep} min="0"
+              {widthReadout ?? <StandardInput {...numericInputProps(wallShared.widthInput)} unit={fieldUnit('width')}
                 variant="ghost" size="md" className="flex-1" aria-label="Width" />}
               <FieldValidationIndicator hasIssue={!!widthValidation} issue={widthValidation?.message} variant={widthValidation?.variant} />
             </>)}
             {cell('height', renderFieldLabel('Height (m):', elementType, 'height', selectedWallFace ? undefined : heightSource), <>
               {/* A shaped outline sets the height (its Top row): it reads as text. */}
               {selectedWallFace ? <Readout value={wallShared.heightInput.value} unit="m" label="Height" />
-                : <StandardInput {...numericInputProps(wallShared.heightInput)} unit={fieldUnit('height')} step={options.heightStep} min="0"
+                : <StandardInput {...numericInputProps(wallShared.heightInput)} unit={fieldUnit('height')}
                   variant="ghost" size="md" className={followsStorey ? 'flex-1 field-value--source' : 'flex-1'} aria-label="Height" />}
               <FieldValidationIndicator hasIssue={!!heightValidation} issue={heightValidation?.message} variant={heightValidation?.variant} />
             </>)}
@@ -509,13 +507,13 @@ export function useWallFamilyFormState({
           {options.includeWallShape ? shapeHeader : null}
           <div data-window-size-row style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
             {cell('width', renderFieldLabel('Width (m):', elementType, 'width', selectedWallFace ? <SourceNote>from the drawing</SourceNote> : slopedSource('width')), <>
-              {widthReadout ?? <StandardInput {...numericInputProps(wallShared.widthInput)} unit={fieldUnit('width')} step={options.widthStep} min="0"
+              {widthReadout ?? <StandardInput {...numericInputProps(wallShared.widthInput)} unit={fieldUnit('width')}
                 variant="ghost" size="md" className="flex-1" aria-label="Width" />}
               <FieldValidationIndicator hasIssue={!!widthValidation} issue={widthValidation?.message} variant={widthValidation?.variant} />
             </>)}
             {cell('height', renderFieldLabel('Height (m):', elementType, 'height', selectedWallFace ? undefined : heightSource), <>
               {selectedWallFace ? <Readout value={wallShared.heightInput.value} unit="m" label="Height" />
-                : <StandardInput {...numericInputProps(wallShared.heightInput)} unit={fieldUnit('height')} step={options.heightStep} min="0"
+                : <StandardInput {...numericInputProps(wallShared.heightInput)} unit={fieldUnit('height')}
                   variant="ghost" size="md" className="flex-1" aria-label="Height" />}
               <FieldValidationIndicator hasIssue={!!heightValidation} issue={heightValidation?.message} variant={heightValidation?.variant} />
             </>)}
@@ -530,8 +528,6 @@ export function useWallFamilyFormState({
         {selectedWallFace ? <Readout value={wallShared.heightInput.value} unit="m" label="Height" /> : <StandardInput
           {...numericInputProps(wallShared.heightInput)}
           unit={fieldUnit('height')}
-          step={options.heightStep}
-          min="0"
           variant="ghost"
           size="md"
           className={(selectedSlopedDimensions && !showSlopedHeightReset) || followsStorey ? 'flex-1 field-value--source' : 'flex-1'}
@@ -555,8 +551,6 @@ export function useWallFamilyFormState({
           {widthReadout ?? <StandardInput
             {...numericInputProps(wallShared.widthInput)}
             unit={fieldUnit('width')}
-            step={options.widthStep}
-            min="0"
             variant="ghost"
             size="md"
             className={selectedSlopedDimensions && !showSlopedWidthReset ? 'flex-1 field-value--source' : 'flex-1'}

@@ -59,7 +59,7 @@ import { paintLucideIconOnCanvas } from '../../lib/lucideIconCanvas';
 import { isServiceLineElementType } from '../../lib/serviceLineDrawModes';
 import { selectionForElement } from '../../lib/drawnElementSelection';
 import { mergeUnheatedPitchedRoofCeilingElevationExtraJson } from '../../lib/unheatedPitchedRoofCeiling';
-import { useKeyedState } from '../../hooks/useKeyedState';
+import { DEFAULT_CAMERA_OFFSET, frameOrbitOn, useDocumentSceneFrame } from './documentSceneFrame';
 import { createGeometryCanvasRenderer } from './geometryCanvasRenderer';
 import {
   cascadeHostedDescendantGeometry,
@@ -780,8 +780,6 @@ function withStablePrimitives(primitives: Geometry3DPrimitive[], elementsById: R
   return out;
 }
 
-const CAMERA_FRAME_OFFSET = new THREE.Vector3(10, 8, 10);
-
 function isPrimitiveAboveActiveFloor(floorZ: number, currentFloorZ?: number): boolean {
   return currentFloorZ !== undefined && floorZ > currentFloorZ;
 }
@@ -805,7 +803,7 @@ const InitialPerspectiveCamera: React.FC<{
     p.fov = 45;
     p.near = 0.1;
     p.far = 1000;
-    p.position.set(t[0] + 10, t[1] + 8, t[2] + 10);
+    p.position.set(t[0] + DEFAULT_CAMERA_OFFSET[0], t[1] + DEFAULT_CAMERA_OFFSET[1], t[2] + DEFAULT_CAMERA_OFFSET[2]);
     p.updateProjectionMatrix();
   }, [camera, orbitTargetRef]);
   return null;
@@ -813,29 +811,31 @@ const InitialPerspectiveCamera: React.FC<{
 
 const OrbitControlsWithFrame = memo(function OrbitControlsWithFrame({
   orbitTargetRef,
+  sceneTarget,
   frameRequest,
   primitivesRef,
   onFrameRequestConsumed,
   disabled = false,
 }: {
   orbitTargetRef: React.MutableRefObject<[number, number, number]>;
+  /** A new array when the scene must be framed again (another model, or an empty model's first element). */
+  sceneTarget: [number, number, number];
   frameRequest: { elementId: string; nonce: number } | null;
   primitivesRef: React.MutableRefObject<Geometry3DPrimitive[]>;
   onFrameRequestConsumed?: () => void;
   disabled?: boolean;
 }) {
   const orbitRef = useRef<OrbitControlsImpl>(null);
-  const targetInitialized = useRef(false);
 
-  /** Do not pass `target` to OrbitControls — R3F reapplies props and fights user orbit. Set once after ref attaches. */
+  /**
+   * Do not pass `target` to OrbitControls — R3F reapplies props and fights user orbit. Frame the
+   * scene imperatively once per `sceneTarget`: on mount and when another model opens, never on an edit.
+   */
   useEffect(() => {
     const orbit = orbitRef.current;
-    if (!orbit || targetInitialized.current) return;
-    targetInitialized.current = true;
-    const t = orbitTargetRef.current;
-    orbit.target.set(t[0], t[1], t[2]);
-    orbit.update();
-  }, [orbitTargetRef]);
+    if (!orbit) return;
+    frameOrbitOn(orbit, sceneTarget);
+  }, [sceneTarget]);
 
   /**
    * Run only when the user requests a new frame (nonce / elementId). Do NOT depend on `primitives`:
@@ -858,12 +858,7 @@ const OrbitControlsWithFrame = memo(function OrbitControlsWithFrame({
         return;
       }
       const pos = computeElement3DFrameTarget(elementId, primitivesRef.current);
-      const t = orbitTargetRef.current;
-      const target = new THREE.Vector3(...(pos ?? t));
-      orbit.target.copy(target);
-      const cam = orbit.object;
-      cam.position.copy(target).add(CAMERA_FRAME_OFFSET);
-      orbit.update();
+      frameOrbitOn(orbit, pos ?? orbitTargetRef.current);
       onFrameRequestConsumed?.();
     }, 0);
     return () => window.clearTimeout(handle);
@@ -3042,13 +3037,13 @@ export const GeometryCanvas3D = memo<GeometryCanvas3DProps>(function GeometryCan
     return [avg[0] / points.length, avg[1] / points.length, avg[2] / points.length];
   }, [primitives]);
 
-  /** Keep orbit target / default camera fixed while geometry edits change the live centroid (avoids view reset). */
-  const [stableSceneCenter] = useKeyedState<[number, number, number] | null>(
-    primitives.length === 0 ? 'empty' : 'populated',
-    primitives.length === 0 ? null : [center[0], center[1], center[2]],
+  /** Keep orbit target / default camera fixed while geometry edits change the live centroid; frame another model when it opens. */
+  const documentKey = useGeometryStore((state) => state.canvasViewResetKey);
+  const orbitTarget = useDocumentSceneFrame(
+    documentKey,
+    primitives.length === 0 ? null : center,
+    paused,
   );
-
-  const orbitTarget = stableSceneCenter ?? center;
 
   /** Mutable ref so Canvas children can read latest target without reactive props (which reset camera/orbit). */
   const orbitTargetRef = useRef(orbitTarget);
@@ -3316,6 +3311,7 @@ export const GeometryCanvas3D = memo<GeometryCanvas3DProps>(function GeometryCan
 
         <OrbitControlsWithFrame
           orbitTargetRef={orbitTargetRef}
+          sceneTarget={orbitTarget}
           frameRequest={frameRequest}
           primitivesRef={primitivesRef}
           onFrameRequestConsumed={onFrameRequestConsumed}

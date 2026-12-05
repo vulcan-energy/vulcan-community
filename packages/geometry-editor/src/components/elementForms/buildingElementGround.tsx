@@ -680,8 +680,6 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
           <StandardInput
             {...numericInputProps(depthBasementFloorInput)}
             unit={fieldUnit('depth_basement_floor')}
-            step="0.01"
-            min="0"
             variant="ghost"
             size="md"
           />
@@ -722,8 +720,6 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
           <StandardInput
             {...numericInputProps(totalAreaInput)}
             unit={fieldUnit('total_area')}
-            step="0.01"
-            min="0"
             variant="ghost"
             size="md"
             className={groundTotalAreaManual ? 'flex-1' : 'flex-1 field-value--source'}
@@ -752,8 +748,6 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
           <StandardInput
             {...numericInputProps(perimeterInput)}
             unit={fieldUnit('perimeter')}
-            step="0.01"
-            min="0"
             variant="ghost"
             size="md"
             className={!groundPerimeterManual && hasReliableGroundExposedPerimeter(groundPerimeterDetails) ? 'flex-1 field-value--source' : 'flex-1'}
@@ -773,8 +767,6 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
               <StandardInput
                 {...numericInputProps(groundLineHeightInput)}
                 unit={fieldUnit('height')}
-                step="0.01"
-                min="0"
                 variant="ghost"
                 size="md"
               />
@@ -821,8 +813,6 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
           <StandardInput
             {...numericInputProps(thicknessWallsInput)}
             unit={fieldUnit('thickness_walls')}
-            step="0.01"
-            min="0"
             variant="ghost"
             size="md"
             className={thicknessFollowsWalls ? 'field-value--source' : undefined}

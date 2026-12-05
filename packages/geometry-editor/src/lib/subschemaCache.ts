@@ -63,8 +63,14 @@ function derefSchema(node: unknown, root: unknown, seen = new WeakSet<object>(),
     const resolved = derefSchema(deepClone(target), root, seen, depth + 1);
     const siblings: SchemaRecord = { ...node };
     delete siblings.$ref;
-    // Merge siblings over resolved target (common pattern even if not spec-pure)
-    return derefSchema({ ...(isSchemaRecord(resolved) ? resolved : {}), ...siblings }, root, seen, depth + 1);
+    const base: SchemaRecord = isSchemaRecord(resolved) ? resolved : {};
+    // Merge siblings over resolved target (common pattern even if not spec-pure). Sibling
+    // `properties` and `required` add to the target's, as a validator applies both (FHS
+    // `StorageTank` is `Tank` plus its heat sources).
+    const merged: SchemaRecord = { ...base, ...siblings };
+    if (isSchemaRecord(base.properties) && isSchemaRecord(siblings.properties)) merged.properties = { ...base.properties, ...siblings.properties };
+    if (Array.isArray(base.required) && Array.isArray(siblings.required)) merged.required = [...new Set([...base.required, ...siblings.required])];
+    return derefSchema(merged, root, seen, depth + 1);
   }
 
   if (Array.isArray(node)) {

@@ -257,7 +257,8 @@ describe('spaceLabelDerivation', () => {
       labels,
     );
     expect(zones[0].floorArea).toBe(12);
-    expect(zones[0].volume).toBe(30);
+    // The volume is the zone's rule's (deriveZoneProperties), not the labels'.
+    expect(zones[0].volume).toBe(primaryZone.volume);
     expect(zones[0].livingroom_area).toBe(12);
     expect(zones[0].restofdwelling_area).toBe(0);
     expect(zones[0]._floorAreaUserOverride).toBe(true);

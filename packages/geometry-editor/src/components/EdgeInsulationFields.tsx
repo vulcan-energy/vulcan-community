@@ -120,7 +120,6 @@ export const EdgeInsulationFields: React.FC<EdgeInsulationFieldsProps> = ({
           labelExtra={placeholder !== undefined && form[type][key] === '' ? <SourceNote>{source}</SourceNote> : undefined}
           type="number"
           unit={unit}
-          step="any"
           size="md"
           variant="ghost"
           placeholder={placeholder}

@@ -28,7 +28,7 @@
  */
 
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import coreSchema from '../../../../../data/schemas/core-input.schema.json';
@@ -63,7 +63,7 @@ import {
   type AdvancedFieldsLayoutNode,
 } from '../../lib/systemAdvancedUischema';
 import { GroupAccordion, validateAdvancedFieldPrimitive, WindowPartListControl } from '../jsonformsRenderers';
-import { getElementSubschemaForMode, validatePropertyValueForMode } from '../../lib/schemaCache';
+import { __setFHSSchemaObjectForTests, getElementSubschemaForMode, validatePropertyValueForMode } from '../../lib/schemaCache';
 import { sentenceCaseLabel } from '../../lib/fieldPresentation';
 
 beforeAll(async () => {
@@ -1737,6 +1737,65 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
     // The coil sits under More, open here because a required setting is empty.
     for (const key of ['name', 'heater_position']) expect(fieldRow(container, key).closest('details')).not.toBeNull();
     expect(fieldRow(container, 'volume').closest('details')).toBeNull();
+  });
+
+  it('builds a pre-heated water source form from the target schema', () => {
+    // a9's form: an explicit type, whose branch gives the tank's fields, and a required start temperature.
+    const a9Shaped = structuredClone(fhsSchema) as { properties: Record<string, unknown> };
+    a9Shaped.properties.PreHeatedWaterSource = { type: 'object', properties: { 'preheated tank': {
+      type: 'object',
+      properties: { type: { enum: ['StorageTank', 'SmartHotWaterTank'] }, ColdWaterSource: { type: 'string' }, init_temp: { type: 'number', minimum: 1, maximum: 100 } },
+      required: ['type', 'ColdWaterSource', 'init_temp'],
+      allOf: [{ if: { properties: { type: { const: 'StorageTank' } } }, then: { $ref: '#/$defs/StorageTank' } }],
+    } } };
+    const tank = { PreHeatedWaterSource: { 'preheated tank': { type: 'StorageTank' } } };
+    // The cold water source is the model's (Global values): the conversion sets it.
+    const cases = [
+      [fhsSchema, {}, 'daily_losses,init_temp,primary_pipework,volume'],
+      [a9Shaped, {}, 'type,init_temp'],
+      [a9Shaped, tank, 'type,daily_losses,init_temp,primary_pipework,volume'],
+    ] as const;
+    try {
+      for (const [root, extraJson, keys] of cases) {
+        __setFHSSchemaObjectForTests(root as never);
+        const { container, unmount } = renderEditor({ elementType: 'System', subtype: 'PreHeatedWaterSource', useFHSSchema: true, extraJson });
+        expect(fieldKeys(container).join(','), JSON.stringify(extraJson)).toBe(keys);
+        unmount();
+      }
+    } finally {
+      __setFHSSchemaObjectForTests(fhsSchema as never);
+    }
+  });
+
+  it('builds a pre-heated tank and its heater from the form alone', async () => {
+    const a9Shaped = structuredClone(fhsSchema) as { properties: Record<string, unknown> };
+    a9Shaped.properties.PreHeatedWaterSource = { type: 'object', properties: { 'preheated tank': {
+      type: 'object',
+      properties: { type: { enum: ['StorageTank', 'SmartHotWaterTank'] }, ColdWaterSource: { type: 'string' }, init_temp: { type: 'number', minimum: 1, maximum: 100 } },
+      required: ['type', 'ColdWaterSource', 'init_temp'],
+      allOf: [{ if: { properties: { type: { const: 'StorageTank' } } }, then: { $ref: '#/$defs/StorageTank' } }],
+    } } };
+    __setFHSSchemaObjectForTests(a9Shaped as never);
+    try {
+      // The row as the category starts it (system.tsx): one empty tank, keyed as FHS keys it.
+      const { container, onChange } = renderEditor({ elementType: 'System', subtype: 'PreHeatedWaterSource', useFHSSchema: true, currentDataExtra: { id: 'preheat', name: 'Preheat', subcategory: 'PreHeatedWaterSource' }, extraJson: { PreHeatedWaterSource: { 'preheated tank': {} } } });
+      const last = () => onChange.mock.calls.at(-1)?.[0].extra_json;
+      fireEvent.change(fieldRow(container, 'type').querySelector('select')!, { target: { value: 'StorageTank' } });
+      await waitFor(() => expect(fieldKeys(container)).toContain('volume'));
+      for (const [key, value] of [['volume', '150'], ['daily_losses', '1.5'], ['init_temp', '20']] as const) {
+        fireEvent.change(within(fieldRow(container, key)).getByRole('textbox'), { target: { value } });
+        fireEvent.blur(within(fieldRow(container, key)).getByRole('textbox'));
+      }
+      fireEvent.change(screen.getByRole('combobox', { name: 'Heater to add to preheated tank' }), { target: { value: '__dhw_immersion__' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+      // The JSON target_contracts.rs `fhs_pre_heated_water_source_feeds_the_cylinder` converts to a valid a9 input.
+      await waitFor(() => expect(last()).toEqual({ PreHeatedWaterSource: { 'preheated tank': {
+        type: 'StorageTank', volume: 150, daily_losses: 1.5, init_temp: 20,
+        HeatSource: { immersion: { type: 'ImmersionHeater', power: 3, EnergySupply: 'mains elec', heater_position: 0.1, thermostat_position: 0.33 } },
+      } } }));
+    } finally {
+      __setFHSSchemaObjectForTests(fhsSchema as never);
+    }
   });
 
   it('keeps the electricity supply a user chose for an MVHR on a products target', async () => {

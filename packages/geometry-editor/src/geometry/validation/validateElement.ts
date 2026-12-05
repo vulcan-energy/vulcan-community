@@ -67,6 +67,7 @@ import type {
   ElectricBattery,
   System,
 } from '../types';
+import { SYSTEM_SUBCATEGORIES } from '../types';
 import { withHostFindings, type HostValidationFindings, type MissingElement, type ValidationResult, type ValidationIssue, type ValidationSource } from './types';
 import { validateZone } from './validateZone';
 import {
@@ -2643,18 +2644,7 @@ export const validateElementCore = (
 
     case 'System': {
       const sysElement = element as System;
-      const validSubcategories = [
-        'HeatSourceWarmAir',
-        'HeatSourceWet',
-        'HotWaterSource',
-        'HotWaterDemand',
-        'InfiltrationVentilation',
-        'SpaceCoolSystem',
-        'SpaceHeatSystem',
-        'WWHRS',
-        ZONE_UNCONDITIONED,
-      ];
-      if (!sysElement.subcategory || !validSubcategories.includes(sysElement.subcategory)) {
+      if (!sysElement.subcategory || !(SYSTEM_SUBCATEGORIES as readonly string[]).includes(sysElement.subcategory)) {
         issues.push(geo('Choose a category', 'subcategory'));
       }
       if (sysElement.subcategory === ZONE_UNCONDITIONED && !sysElement.isPlaceholder) {
@@ -2946,14 +2936,13 @@ export const validateElementCore = (
         if (element.type === 'BuildingElementOpaque' && field === 'area' && fieldValue === 0 && !(Number(elementData.height) > 0)) continue;
 
         // Only run AJV validation for fields that actually declare constraints,
-        // to keep this lightweight.
+        // to keep this lightweight. A field that may be blank (HEM:EPC's `anyOf: [{ minimum … }, { type: 'null' }]`)
+        // states them in a branch.
         const fs = readRecord(fieldSchema);
-        const hasConstraints =
-          fs.minimum !== undefined ||
-          fs.maximum !== undefined ||
-          fs.exclusiveMinimum !== undefined ||
-          fs.exclusiveMaximum !== undefined ||
-          (Array.isArray(fs.enum) && fs.enum.length > 0);
+        const hasConstraints = [fs, ...[fs.anyOf, fs.oneOf].flatMap((list) => (Array.isArray(list) ? list.map(readRecord) : []))]
+          .some((node) => node.minimum !== undefined || node.maximum !== undefined
+            || node.exclusiveMinimum !== undefined || node.exclusiveMaximum !== undefined
+            || (Array.isArray(node.enum) && node.enum.length > 0));
 
         if (!hasConstraints) continue;
         // An existing building takes a basement wall height of 0 (a basement wholly below ground).

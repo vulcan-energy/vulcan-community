@@ -42,8 +42,6 @@ export const thermalBridgePointFormModule: ElementFormModule<ThermalBridgePointF
           <StandardInput
             {...numericInputProps(heatTransferCoeffInput)}
             unit={fieldUnit('heat_transfer_coeff')}
-            step="0.01"
-            min="0"
             variant="ghost"
             size="md"
           />

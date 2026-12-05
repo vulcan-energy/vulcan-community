@@ -228,6 +228,7 @@ import { OverlayPanel } from './canvas/OverlayPanel';
 import { OverlayPdfImportModal } from './canvas/OverlayPdfImportModal';
 import { showsEmptyCanvasGuidance } from '../lib/emptyCanvas';
 import { DrawToolbar, type CanvasViewMode } from './canvas/DrawToolbar';
+import { ControlsGuide } from './canvas/ControlsGuide';
 import { LazyInlineFallback, LazyModalFallback } from './LazyModuleFallback';
 import type { HidePanelKey, HidePanelOption } from './canvas/HidePanelsDropdown';
 import {
@@ -2565,7 +2566,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   const redo = useGeometryStore((s) => s.redo);
   const createPlaceholderZone = useGeometryStore((s) => s.createPlaceholderZone);
   const createPlaceholderElement = useGeometryStore((s) => s.createPlaceholderElement);
-  const setSnapToParent = useGeometryStore((s) => s.setSnapToParent);
   const ensureFloorForZ = useGeometryStore((s) => s.ensureFloorForZ);
   const setCurrentFloorZ = useGeometryStore((s) => s.setCurrentFloorZ);
   const setCurrentFloor = useGeometryStore((s) => s.setCurrentFloor);
@@ -2583,7 +2583,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   const clearGuideOverlay = useGeometryStore((s) => s.clearGuideOverlay);
   const resetGuideOverlayForActiveFloor = useGeometryStore((s) => s.resetGuideOverlayForActiveFloor);
 
-  const setVertexSnapMode = useGeometryStore((s) => s.setVertexSnapMode);
   const setDefaultsJson = useGeometryStore((s) => s.setDefaultsJson);
   const setDefaultsLoading = useGeometryStore((s) => s.setDefaultsLoading);
   const setBundledAssemblyLibrary = useGeometryStore((s) => s.setBundledAssemblyLibrary);
@@ -10156,192 +10155,16 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
         onConfirm={confirmOverlayPdfImport}
       />
 
-      {/* Shortcuts Guide Overlay */}
+      {/* Controls dialog: the keys, gestures and settings of the view on show. */}
       {!zenMode && showShortcuts && (
-        <div className="glass-panel shortcuts-guide">
-          <div className="shortcuts-guide-header">
-            <h3>Controls & Shortcuts</h3>
-            <button
-              className="shortcuts-close"
-              onClick={() => setShowShortcuts(false)}
-              title="Close guide"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-                <path d="M18 6L6 18M6 6l12 12" stroke="currentColor" strokeWidth="2"/>
-              </svg>
-                  </button>
-            </div>
-          <div className="shortcuts-content">
-            <div className="shortcuts-section">
-              <h4>Drawing</h4>
-              <div className="shortcut-item">
-                <kbd>L</kbd> <span>Draw line</span>
-          </div>
-              <div className="shortcut-item">
-                <kbd>P</kbd> <span>Draw polygon</span>
-        </div>
-              <div className="shortcut-item">
-                <kbd>O</kbd> <span>Draw object</span>
-      </div>
-              <div className="shortcut-item">
-                <kbd>S</kbd> <span>Add point to polygon</span>
-      </div>
-              <div className="shortcut-item">
-                <kbd>Shift</kbd> <span>Hold to lock drawing or calibration horizontally/vertically</span>
-      </div>
-              <div className="shortcut-item">
-                <kbd>Alt</kbd> / <kbd>Option</kbd> <span>Hold while placing to keep drawing</span>
-      </div>
-              <div className="shortcut-item">
-                <kbd>Space</kbd> <span>Hold to pan while drawing</span>
-      </div>
-              <div className="shortcut-item">
-                <kbd>C</kbd> <span>Conservatory: switch the next wall between straight and curved</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>2</kbd>–<kbd>9</kbd> <span>Conservatory: set the facets of a curved wall</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>C</kbd> <span>Bay: switch between box, canted and bow</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>3</kbd> <kbd>5</kbd> <kbd>7</kbd> <kbd>9</kbd> <span>Bay: set the facets of a bow</span>
-              </div>
-            </div>
-            <div className="shortcuts-section">
-              <h4>Navigation</h4>
-              <div className="shortcut-item">
-                <kbd>+</kbd> <span>Zoom in</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>-</kbd> <span>Zoom out</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>0</kbd> <span>Fit the model in view</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> <span>Move element</span>
-              </div>
-            </div>
-            <div className="shortcuts-section">
-              <h4>Actions</h4>
-              <div className="shortcut-item">
-                <kbd>Ctrl</kbd> + <kbd>Z</kbd> <span>Undo</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>Ctrl</kbd> + <kbd>Y</kbd> <span>Redo</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd> <span>Redo (alternative)</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>Backspace</kbd> <span>Remove last point while drawing; or remove selected polygon vertex</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>Delete</kbd> <span>Delete selected element; or remove selected polygon vertex</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>Escape</kbd> <span>Cancel drawing / Clear selection</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>Z</kbd> <span>Toggle zen mode</span>
-              </div>
-              <div className="shortcut-item">
-                <kbd>W</kbd> <kbd>D</kbd> <span>Add a window or door to the selected wall</span>
-              </div>
-            </div>
-            <div className="shortcuts-section">
-              <h4>Snap Options</h4>
-              <div className="shortcut-item">
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
-                  <input
-                    type="checkbox"
-                    checked={!!snapToParent}
-                    onChange={(e) => setSnapToParent(e.target.checked)}
-                  />
-                  <span>Snap to Parent</span>
-                </label>
-              </div>
-              <div className="shortcut-item">
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
-                  <input
-                    type="checkbox"
-                    checked={!!snapCorners}
-                    onChange={(e) => (geometryStore.getState() as any).setSnapCorners(e.target.checked)}
-                  />
-                  <span>Snap to Corners</span>
-                </label>
-              </div>
-              <div className="shortcut-item">
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
-                  <input
-                    type="checkbox"
-                    checked={!!snapAngles}
-                    onChange={(e) => (geometryStore.getState() as any).setSnapAngles(e.target.checked)}
-                  />
-                  <span>Snap to Right Angles</span>
-                </label>
-              </div>
-              <div className="shortcut-item">
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
-                  <input
-                    type="checkbox"
-                    checked={vertexSnapMode}
-                    onChange={(e) => setVertexSnapMode(e.target.checked)}
-                  />
-                  <span>Vertex Snap Mode</span>
-                </label>
-              </div>
-            </div>
-            <div className="shortcuts-section">
-              <h4>Label Visibility</h4>
-              <div className="shortcut-item">
-                <label style={{ display: 'flex', gap: 8, width: '100%', flexDirection: 'column', alignItems: 'flex-start' }}>
-                  {/* eslint-disable-next-line vulcan/design-system-controls -- the canvas toolbar's label setting */}
-                  <select
-                    value={labelVisibility}
-                    onChange={(e) => setLabelVisibility(e.target.value as 'always' | 'selected')}
-                    style={{ padding: '4px 8px', borderRadius: 4, border: '1px solid rgba(255,255,255,0.2)', backgroundColor: 'rgba(0,0,0,0.3)', color: 'var(--semantic-on-color)', width: '100%' }}
-                  >
-                    <option value="always">Always show labels</option>
-                    <option value="selected">Show selected + hover</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-            <div className="shortcuts-section">
-              <h4>Display</h4>
-              <div className="shortcut-item">
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
-                  <input
-                    type="checkbox"
-                    checked={showLineDimensions}
-                    onChange={(e) => setShowLineDimensions(e.target.checked)}
-                  />
-                  <span>Show line dimensions</span>
-                </label>
-              </div>
-            </div>
-            <div className="shortcuts-section">
-              <h4>Mouse Controls</h4>
-              <div className="shortcut-item">
-                <span>Space + Drag</span> <span>Pan canvas while drawing</span>
-              </div>
-              <div className="shortcut-item">
-                <span>Middle mouse + Drag</span> <span>Pan canvas</span>
-              </div>
-              <div className="shortcut-item">
-                <span>Scroll / Two-finger swipe</span> <span>Pan canvas</span>
-              </div>
-              <div className="shortcut-item">
-                <span>Ctrl/Cmd + Scroll</span> <span>Zoom around cursor</span>
-              </div>
-              <div className="shortcut-item">
-                <span>Click + Drag (not drawing)</span> <span>Marquee select</span>
-              </div>
-            </div>
-          </div>
-        </div>
+        <ControlsGuide
+          viewMode={viewMode}
+          onClose={() => setShowShortcuts(false)}
+          labelVisibility={labelVisibility}
+          setLabelVisibility={setLabelVisibility}
+          showLineDimensions={showLineDimensions}
+          setShowLineDimensions={setShowLineDimensions}
+        />
       )}
 
       {/* The canvas's notices and Undo offers, in the editor's place; an open editor shows them at its top. */}

@@ -269,8 +269,6 @@ export function renderServiceLineCoreFields(
           onChange={lengthReadOnly ? undefined : lengthInput.handleInputChange}
           onBlur={lengthReadOnly ? undefined : lengthInput.handleBlur}
           readOnly={lengthReadOnly}
-          step="0.01"
-          min="0"
           variant="ghost"
           size="md"
           className="flex-1"
@@ -282,7 +280,6 @@ export function renderServiceLineCoreFields(
         <StandardInput
           {...numericInputProps(tbZ0Input)}
           unit={fieldUnit(z0Key)}
-          step="0.01"
           variant="ghost"
           size="md"
           className="flex-1"
@@ -295,7 +292,6 @@ export function renderServiceLineCoreFields(
             <StandardInput
               {...numericInputProps(tbZ1Input)}
               unit={fieldUnit(z1Key)}
-              step="0.01"
               variant="ghost"
               size="md"
               className="flex-1"

@@ -249,7 +249,6 @@ export function HemieBundleEditor({
       // A stored value shows to 3 decimals (a dwarf wall read from a saved fraction is exact, not round).
       value={draft[key] === undefined ? '' : key in edits ? String(draft[key]) : String(Math.round(Number(draft[key]) * 1000) / 1000)}
       unit={unit}
-      step="0.01"
       aria-label={label}
       aria-invalid={blankFields.includes(label) ? true : undefined}
       placeholder={placeholder}
@@ -561,7 +560,6 @@ function BayWindowRows({ kit: { draft, host, epc, commit, edits, setEdits } }: {
         type="number"
         value={typed === undefined ? '' : String(typed)}
         unit="m"
-        step="0.01"
         aria-label={`${label} window ${dim}`}
         placeholder={spec && fallback !== undefined ? fmt(fallback) : 'none'}
         onChange={(e) => {

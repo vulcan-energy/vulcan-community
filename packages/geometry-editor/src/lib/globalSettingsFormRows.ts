@@ -27,3 +27,18 @@ export const EPC_FORM_ROWS: readonly string[] = ["IsExistingBuilding", "Postcode
   HEMIE_DOUBLE_GLAZING_PERIOD, HEMIE_HEAT_LOSS_CORRIDOR, "AirPermeability_test_result", "AirPermeability_env_area",
   "Ventilation_terrain_class", "Ventilation_altitude", "Ventilation_cross_vent_possible", "Ventilation_shield_class",
   "HEMIE_distant_shading", "AirPermeability_ventilation_zone_height", "Ventilation_ventilation_zone_base_height"];
+
+/**
+ * The Global Settings choices that both forms offer, by stored value, with the words the forms show. A test holds each
+ * list to every pinned target's schema (`targetFieldEnum`), so a target that adds or drops a value fails it.
+ */
+export const GLOBAL_SETTINGS_CHOICES = {
+  HeatingControlType: { SeparateTempControl: 'Separate temperature control', SeparateTimeAndTempControl: 'Separate time and temperature control' },
+  ColdWaterSource: { 'mains water': 'Mains water', 'header tank': 'Header tank' },
+  Ventilation_shield_class: { Open: 'Open', Normal: 'Normal', Shielded: 'Shielded' },
+  Ventilation_terrain_class: { OpenWater: 'Open water', OpenField: 'Open field', Suburban: 'Suburban', Urban: 'Urban' },
+} as const;
+
+/** A Global Settings choice's options for a list or a segmented control. */
+export const choiceOptions = <K extends keyof typeof GLOBAL_SETTINGS_CHOICES>(key: K) =>
+  Object.entries(GLOBAL_SETTINGS_CHOICES[key]).map(([value, label]) => ({ value: value as keyof (typeof GLOBAL_SETTINGS_CHOICES)[K] & string, label: label as string }));

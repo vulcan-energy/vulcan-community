@@ -31,8 +31,6 @@ export function ZoneLivingRoomAreaInput({ zoneId }: { zoneId: string }) {
       value={draft}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
-      min="0"
-      step="0.1"
       unit="m²"
       variant="ghost"
       size="md"

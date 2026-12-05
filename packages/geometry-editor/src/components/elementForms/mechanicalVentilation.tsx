@@ -269,8 +269,6 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
               <StandardInput
                 {...numericInputProps(mechanicalVentilationMidHeightInput)}
                 unit={fieldUnit('mid_height_air_flow_path')}
-                step="0.1"
-                min="0"
                 variant="ghost"
                 size="md"
                 className="flex-1"
@@ -291,9 +289,6 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
               <StandardInput
                 {...numericInputProps(orientationInput)}
                 unit={fieldUnit('orientation360')}
-                step="1"
-                min="0"
-                max="360"
                 variant="ghost"
                 size="md"
               />
@@ -309,9 +304,6 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
               <StandardInput
                 {...numericInputProps(pitchInput)}
                 unit={fieldUnit('pitch')}
-                step="1"
-                min="0"
-                max="180"
                 variant="ghost"
                 size="md"
               />

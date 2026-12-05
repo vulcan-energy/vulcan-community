@@ -91,14 +91,11 @@ describe('DerivedNumberField', () => {
     expect(onChange).toHaveBeenCalledWith(undefined);
   });
 
-  it('carries min and step through from the call sites', () => {
+  it('renders a text field with no min or step: parseDimensionOverride is the guard', () => {
     const { input } = renderField();
 
-    // Preserved so the rendered DOM matches the three hand-rolled fields this replaced.
-    // Both are inert: StandardInput renders type="number" as a draft-safe text input, and
-    // min/step do nothing on type="text". parseDimensionOverride is the actual guard.
-    expect(input.getAttribute('min')).toBe('0');
-    expect(input.getAttribute('step')).toBe('0.01');
+    expect(input.getAttribute('min')).toBeNull();
+    expect(input.getAttribute('step')).toBeNull();
     expect(input.getAttribute('type')).toBe('text');
   });
 

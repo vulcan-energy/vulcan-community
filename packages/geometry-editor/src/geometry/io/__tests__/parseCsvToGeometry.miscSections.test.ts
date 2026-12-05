@@ -114,7 +114,12 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,"{""u_value"":0.25}"
 
   it('rejects unsupported future Vulcan CSV versions instead of guessing', () => {
     expect(() => parseCsvToGeometry(windowCsv('VulcanCsvVersion,7,,,,,,,,,,,,,', 1.4, 1.4)))
-      .toThrow('This model file is file version 7.');
+      .toThrow('A newer version of Vulcan saved this model file (file version 7). Reload the page to get the latest Vulcan, then open the file again.');
+  });
+
+  it('rejects file version 0 as a value to correct, not as an older Vulcan', () => {
+    expect(() => parseCsvToGeometry(windowCsv('VulcanCsvVersion,0,,,,,,,,,,,,,', 1.4, 1.4)))
+      .toThrow('The file version of this model file is 0. File versions start at 1. Correct it in the file and open it again.');
   });
 
   it.each(['', '2.5', 'not-a-version'])(

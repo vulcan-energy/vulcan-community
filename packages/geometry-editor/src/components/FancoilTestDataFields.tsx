@@ -144,8 +144,6 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
                 const nextRows = form.fan_speed_data.map((r, j) => (j === i ? { ...r, temperature_diff: td } : r));
                 commit({ ...form, fan_speed_data: nextRows });
               }}
-              step="0.1"
-              min="0.01"
               variant="ghost"
               size="md"
             />
@@ -216,8 +214,6 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
             unit={fieldUnitForAdornment(fanPowerPresentation)}
             value={w ?? ''}
             onChange={(e) => updateFanPower(i, statedNumber(e.target.value))}
-            step="0.1"
-            min="0.01"
             variant="ghost"
             size="md"
           />

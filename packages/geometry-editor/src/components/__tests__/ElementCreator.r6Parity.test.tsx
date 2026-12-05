@@ -211,7 +211,9 @@ describe('R6 ElementCreator WindowShading projection fence', () => {
     expect(updateElement).toHaveBeenCalledExactlyOnceWith('shade', { parent_element: 'Window' });
   });
 
-  it('keeps the store-normalized missing point in the second linked-window update', () => {
+  // A shading row the file holds with no point (the converter places it by its window) stays undrawn
+  // when linked: the edit invents no point to project, as reopening the file would give none.
+  it('links an undrawn shading as a parent-only update and invents no point', () => {
     const store = renderElement(
       windowShading({ coordinates: [] }),
       [windowElement([{ x: 0, y: 0, z: 30 }, { x: 10, y: 0, z: 40 }])],
@@ -220,11 +222,8 @@ describe('R6 ElementCreator WindowShading projection fence', () => {
 
     fireEvent.change(dropdownAfterLabel('Linked window'), { target: { value: 'Window' } });
 
-    expect(updateElement).toHaveBeenCalledTimes(2);
-    expect(updateElement).toHaveBeenNthCalledWith(1, 'shade', { parent_element: 'Window' });
-    expect(updateElement).toHaveBeenNthCalledWith(2, 'shade', {
-      coordinates: [{ x: 0, y: 0, z: 0 }],
-    });
+    expect(updateElement).toHaveBeenCalledExactlyOnceWith('shade', { parent_element: 'Window' });
+    expect(store.getState().elementsById.shade).toMatchObject({ parent_element: 'Window', coordinates: [] });
   });
 
   it('keeps clearing the linked window as one parent-only update', () => {

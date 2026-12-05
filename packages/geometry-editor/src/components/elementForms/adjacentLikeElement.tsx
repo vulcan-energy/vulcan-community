@@ -432,8 +432,6 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
       <>
         {selectedShape !== 'polygon' && (
           renderLinearDimensionsFields(registerBaseFieldRefs, {
-            widthStep: '0.01',
-            heightStep: '0.01',
             includeWallShape: true,
           })
         )}
@@ -466,8 +464,6 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
           {partDrawn ? <Readout value={state.adjacentViewerBaseHeightInput.value} unit={fieldUnit('_base_height')} label="Base height" /> : <StandardInput
             {...numericInputProps(state.adjacentViewerBaseHeightInput)}
             unit={fieldUnit('_base_height')}
-            step="0.01"
-            min="0"
             variant="ghost"
             size="md"
             className={derivedBaseHeight > 0 && !isOverridden(derivedBaseHeight, state.adjacentViewerBaseHeightInput.value, 0.01) ? 'flex-1 field-value--source' : 'flex-1'}
@@ -600,8 +596,6 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
                   <StandardInput
                     {...numericInputProps(state.partyWallCavityResistanceInput)}
                     unit={fieldUnit('thermal_resistance_cavity')}
-                    step="0.01"
-                    min="0"
                     variant="ghost"
                     size="md"
                   />
@@ -631,7 +625,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
                   <StandardInput
                     {...numericInputProps(field.key === 'u_value' ? state.partyWallHalfUInput : field.key === 'u_value_whole_wall' ? state.partyWallWholeUInput : state.partyWallConstructionRInput)}
                     {...(presetValue !== undefined ? { placeholder: String(presetValue) } : {})}
-                    aria-label={field.label} unit={field.unit} step="0.01" min={field.min} variant="ghost" size="md"
+                    aria-label={field.label} unit={field.unit} variant="ghost" size="md"
                   />
                 </div>
               </div>

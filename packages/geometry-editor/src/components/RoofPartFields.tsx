@@ -53,7 +53,6 @@ function NumberInput({ value, label, unit, placeholder, invalid, onCommit }: {
       type="number"
       value={value === undefined ? '' : String(value)}
       unit={unit}
-      step="0.01"
       aria-label={label}
       aria-invalid={invalid || undefined}
       placeholder={placeholder}

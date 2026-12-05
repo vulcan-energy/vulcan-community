@@ -530,8 +530,6 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
         ) : state.parentElement ? parentElementField(state, ctx) : null}
         {selectedShape !== 'polygon' && (
           renderLinearDimensionsFields(registerBaseFieldRefs, {
-            widthStep: '0.1',
-            heightStep: '0.1',
             includeWallShape: true,
           })
         )}
@@ -627,8 +625,6 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
                   state.setOrientation360(typed);
                   state.applyOrientationToGeometry(typed);
                 }}
-                min="0"
-                max="360"
                 variant="ghost"
                 size="md"
               />
@@ -683,8 +679,6 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
             {...numericInputProps(baseInput)}
             aria-label={resolveFieldLabelContent('base_height')}
             unit={fieldUnit('base_height')}
-            step="0.01"
-            min={baseResetShown !== undefined && baseResetShown < 0 ? undefined : '0'}
             variant="ghost"
             size="md"
             className={baseResetShown !== undefined && !isOverridden(baseResetShown, baseInput.value, 0.01) ? 'flex-1 field-value--source' : 'flex-1'}
@@ -741,8 +735,6 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
               <StandardInput
                 {...numericInputProps(state.unheatedPitchedRoofCeilingElevationInput)}
                 unit={fieldUnit(UNHEATED_PITCHED_ROOF_CEILING_ELEVATION_KEY)}
-                step="0.01"
-                min="0"
                 variant="ghost"
                 size="md"
                 className="flex-1"

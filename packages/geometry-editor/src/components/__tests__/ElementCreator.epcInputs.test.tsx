@@ -197,6 +197,21 @@ it.each([[warmAirRoot, true], [fhsRoot, false]])('offers a warm-air heater categ
   expect([...category.options].map((option) => option.text).includes('Warm air heater')).toBe(offered);
 });
 
+// A pre-heated water source is a category where the target schema has one; a target that cannot run it
+// (HEM:EPC, `unsupported.rs`) lists it disabled with the reason.
+const PRE_HEATED_REFUSED = 'The HEM:EPC method does not yet say which installations are a pre-heated water source, so Vulcan cannot send one.';
+it.each([
+  ['FHS', { properties: { ...fhsRoot.properties, PreHeatedWaterSource: { type: 'object' } } }, [], 'offered'],
+  ['HEM:EPC', { properties: { ...fhsRoot.properties, PreHeatedWaterSource: { type: 'object' } } },
+    [{ on: 'PreHeatedWaterSource', code: 'E_EPC_UNSUPPORTED_SYSTEM', reason: PRE_HEATED_REFUSED, method_note: 'epc-pre-heated-water' }], 'refused'],
+  ['a schema without one', fhsRoot, [], 'absent'],
+] as const)('offers a pre-heated water source category on %s', (_target, root, choices, expected) => {
+  renderGlobal(system, { getRootSchema: () => root as never }, { targetChoices: { existing: false, choices, fixed: choices } });
+  const option = [...screen.getByText('Heat source').closest('select')!.options].find((o) => o.text === 'Pre-heated water');
+  expect(option ? (option.disabled ? `refused` : 'offered') : 'absent').toBe(expected);
+  if (option?.disabled) expect(option.title).toBe(PRE_HEATED_REFUSED);
+});
+
 // An existing building's converter builds its own storeys and reads only the zone's areas
 // (`hemie.rs`): the zone shows no height or volume there.
 it.each([[true, false], [false, true]])('shows the zone height and volume only where the target reads them (construction bands %s)', (constructionBands, shown) => {

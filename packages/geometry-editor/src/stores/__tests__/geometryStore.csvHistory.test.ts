@@ -52,6 +52,24 @@ describe('CSV document history', () => {
     expect(store.getState().canUndo).toBe(false);
   });
 
+  it('gives the new view key and the new elements in one store update on open', () => {
+    const source = loadedStore();
+    const csv = source.getState().generateCSV({ allowUnresolvedMigration: true });
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const before = store.getState().canvasViewResetKey;
+    const keyChanges: Array<{ key: number; elements: number }> = [];
+    const unsubscribe = store.subscribe((state, previous) => {
+      if (state.canvasViewResetKey !== previous.canvasViewResetKey) {
+        keyChanges.push({ key: state.canvasViewResetKey, elements: state.elementIds.length });
+      }
+    });
+    store.getState().loadFromCSV(csv);
+    unsubscribe();
+    // 3D frames the model on the key: the update that changes it already holds the model's elements.
+    expect(keyChanges).toEqual([{ key: before + 1, elements: source.getState().elementIds.length }]);
+    expect(source.getState().elementIds.length).toBeGreaterThan(0);
+  });
+
   it('captures every saved change automatically and restores it on undo and redo', () => {
     const store = loadedStore();
     const steps: Array<[string, () => void, () => unknown]> = [

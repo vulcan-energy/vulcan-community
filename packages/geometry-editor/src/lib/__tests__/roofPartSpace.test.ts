@@ -70,11 +70,12 @@ describe('a roof part adds its heated space to the zone', () => {
     }
   });
 
-  it('a typed floor area (space labels) keeps the room’s own volume: the storey height is for the storeys drawn', () => {
+  it('a typed floor area (space labels) takes the mean height of the drawing, room in the roof included', () => {
     const { zone, elements, state } = load('rir_gable');
     const derived = deriveZoneProperties({ ...zone, floorArea: 120, _floorAreaUserOverride: true }, elements, state.floors);
     expect(derived.floorArea).toBeUndefined();
-    expect(derived.volume).toBeCloseTo(336.1, 0);
+    // The drawing: 157.77 m² and 336.1 m³ (storeys at the storey height and the room's own volume).
+    expect(derived.volume).toBeCloseTo((120 * 336.1) / 157.77, 0);
   });
 
   it('a room between set-in walls adds the room, not the voids behind its knee walls', () => {

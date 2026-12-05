@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { Element, System } from '../geometry/types';
+import { SYSTEM_SUBCATEGORIES, type Element, type System } from '../geometry/types';
 import { isVerticalPitch, pitchFacing } from '../geometry/constants';
 
 export const SYSTEM_SUBCATEGORY_AUTO_NAME_LABELS: Record<System['subcategory'], string> = {
@@ -10,6 +10,7 @@ export const SYSTEM_SUBCATEGORY_AUTO_NAME_LABELS: Record<System['subcategory'], 
   HotWaterSource: 'Hot water',
   HotWaterDemand: 'Hot water demand',
   InfiltrationVentilation: 'Infiltration ventilation',
+  PreHeatedWaterSource: 'Pre-heated water',
   SpaceCoolSystem: 'Space cooling',
   SpaceHeatSystem: 'Space heating',
   WWHRS: 'WWHRS',
@@ -47,17 +48,6 @@ export const normalizeAutoNameTypeToken = (raw: string): string => {
   return normalizeAutoNameLabel(withSpaces);
 };
 
-const SYSTEM_EXTRA_JSON_FAMILY_KEYS: Array<System['subcategory']> = [
-  'HeatSourceWarmAir',
-  'HeatSourceWet',
-  'HotWaterSource',
-  'HotWaterDemand',
-  'InfiltrationVentilation',
-  'SpaceCoolSystem',
-  'SpaceHeatSystem',
-  'WWHRS',
-  'ZoneUnconditioned',
-];
 
 const extractSystemTypeLabelFromFamilyValue = (value: unknown): string => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
@@ -84,8 +74,8 @@ export const extractSystemTypeLabelFromExtraJson = (element: Pick<Element, 'type
   const preferred =
     typeof preferredRaw === 'string' ? (preferredRaw as System['subcategory']) : undefined;
   const familySearchOrder = preferred
-    ? [preferred, ...SYSTEM_EXTRA_JSON_FAMILY_KEYS.filter((key) => key !== preferred)]
-    : [...SYSTEM_EXTRA_JSON_FAMILY_KEYS];
+    ? [preferred, ...SYSTEM_SUBCATEGORIES.filter((key) => key !== preferred)]
+    : [...SYSTEM_SUBCATEGORIES];
   for (const familyKey of familySearchOrder) {
     const label = extractSystemTypeLabelFromFamilyValue(extra[familyKey]);
     if (label) return label;

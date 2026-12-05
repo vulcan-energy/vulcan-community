@@ -120,8 +120,9 @@ fn a_conservatory_converts_as_ordinary_elements_on_fhs_and_an_epc_new_build() {
     }
 }
 
-/// A conservatory floor under 5 m² is refused with one message naming the conservatory floor size
-/// rule, not the schema's size limit on each of its area fields.
+/// On FHS a conservatory floor under 5 m² is refused with one message naming the conservatory
+/// floor size rule, not the schema's size limit on each of its area fields. A HEM:EPC new build
+/// keeps it.
 #[test]
 fn a_small_conservatory_floor_is_refused_once_with_the_size_rule() {
     let csv = read("../../apps/cli/src/__tests__/fixtures/bungalow_conservatory_dual.csv").replace(
@@ -129,8 +130,8 @@ fn a_small_conservatory_floor_is_refused_once_with_the_size_rule() {
         "Conservatory 1 floor,Zone 1,BuildingElementGround,4.2,",
     );
     let new_build = csv.replace("IsExistingBuilding,TRUE", "IsExistingBuilding,FALSE");
-    for (target, output) in [("FHS", fhs(csv)), ("EPC new build", epc(new_build))] {
-        let errors: Vec<(String, String)> = output
+    let errors = |output: &TransformOutput| -> Vec<(String, String)> {
+        output
             .validation
             .errors
             .iter()
@@ -139,16 +140,20 @@ fn a_small_conservatory_floor_is_refused_once_with_the_size_rule() {
                     .starts_with("/Zone/Zone 1/BuildingElement/Conservatory 1 floor")
             })
             .map(|e| (e.code.clone(), e.message.clone()))
-            .collect();
-        assert_eq!(
-            errors,
-            [(
-                "E_CONSERVATORY_FLOOR_SMALL".to_string(),
-                "Conservatory floor 'Conservatory 1 floor' is 4.2 m². HEM takes no floor under 5 m². Make the conservatory larger.".to_string()
-            )],
-            "{target}"
-        );
-    }
+            .collect()
+    };
+    assert_eq!(
+        errors(&fhs(csv)),
+        [(
+            "E_CONSERVATORY_FLOOR_SMALL".to_string(),
+            "Conservatory floor 'Conservatory 1 floor' is 4.2 m². HEM takes no floor under 5 m². Make the conservatory larger.".to_string()
+        )],
+        "FHS"
+    );
+    // HEM:EPC takes any floor area above 0: the floor stays as drawn.
+    let output = epc(new_build);
+    assert_eq!(errors(&output), Vec::new(), "EPC new build");
+    assert_eq!(elements(&output)["Conservatory 1 floor"]["area"], 4.2);
 }
 
 /// The bungalow conservatory with the internal wall the editor keeps in the span it takes out of
@@ -582,8 +587,8 @@ fn a_bay_floor_follows_the_ground_floor_it_extends() {
     }
 }
 
-/// A bay floor under 5 m² whose build-up differs from its ground floor's is refused with one
-/// message, naming both: HEM takes one slab with one build-up, and no floor under 5 m².
+/// On FHS a bay floor under 5 m² whose build-up differs from its ground floor's is refused with
+/// one message, naming both: HEM:FHS takes no floor under 5 m². A HEM:EPC new build keeps it.
 #[test]
 fn a_small_bay_floor_with_another_build_up_is_refused_once() {
     let to_suspended = |csv: String| {
@@ -592,7 +597,18 @@ fn a_small_bay_floor_with_another_build_up_is_refused_once() {
             "Bay 1 floor,Zone 1,BuildingElementGround,1.92,,,,4,Suspended_floor,,0.3,,,",
         )
     };
-    for (target, output) in box_bay(to_suspended) {
+    let [(_, fhs_output), (_, epc_output)] = box_bay(to_suspended);
+    // HEM:EPC takes any floor area above 0: the small floor stays as its own floor.
+    assert_eq!(
+        member_errors(&epc_output, "Bay 1 floor"),
+        Vec::<String>::new(),
+        "EPC new build"
+    );
+    assert_eq!(elements(&epc_output)["Bay 1 floor"]["area"], 1.92);
+    assert_eq!(elements(&epc_output)["Floor"]["area"], 78.89);
+    assert!(epc_output.joined_elements.is_empty());
+    {
+        let (target, output) = ("FHS", fhs_output);
         assert_eq!(
             bay_floor_errors(&output),
             [(
@@ -756,8 +772,8 @@ fn a_bay_floor_with_a_missing_value_stays_for_its_own_errors() {
     }
 }
 
-/// A bay floor with no ground floor of its zone and storey along its opening is refused with one
-/// message saying so, not the schema's size limit.
+/// On FHS a bay floor with no ground floor of its zone and storey along its opening is refused
+/// with one message saying so, not the schema's size limit. A HEM:EPC new build keeps it.
 #[test]
 fn a_bay_floor_with_no_floor_along_its_opening_is_refused_once() {
     let apart = |csv: String| {
@@ -766,7 +782,16 @@ fn a_bay_floor_with_no_floor_along_its_opening_is_refused_once() {
             "-3.540,-14.660,0.000|-3.540,-15.460,0.000|-1.140,-15.460,0.000|-1.140,-14.660,0.000",
         )
     };
-    for (target, output) in box_bay(apart) {
+    let [(_, fhs_output), (_, epc_output)] = box_bay(apart);
+    // HEM:EPC takes any floor area above 0: the small floor stays as its own floor.
+    assert_eq!(
+        member_errors(&epc_output, "Bay 1 floor"),
+        Vec::<String>::new(),
+        "EPC new build"
+    );
+    assert_eq!(elements(&epc_output)["Bay 1 floor"]["area"], 1.92);
+    {
+        let (target, output) = ("FHS", fhs_output);
         assert_eq!(
             bay_floor_errors(&output),
             [(

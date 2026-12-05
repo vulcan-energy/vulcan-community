@@ -5,8 +5,6 @@
 export const BUILT_IN_FABRIC_FILES: Readonly<Record<string, string>> = {
   "input/defaults/defaults_template.json": "Standard template",
   "input/defaults/defaults_template_epc.json": "EPC template",
-  "input/defaults/defaults_partyL2021.json": "Part L 2021",
-  "input/defaults/defaults_targetHEMCaseStudy.json": "HEM case study",
 };
 
 const CONTENT_HASH_DEFAULTS_PATH = /^input\/defaults\/([0-9a-f]{64})\.json$/;
