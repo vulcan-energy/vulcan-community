@@ -4,8 +4,8 @@
 
 import { renderHook } from '@testing-library/react';
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
-import { frameOrbitOn, useDocumentSceneFrame } from '../documentSceneFrame';
+import { describe, expect, it, vi } from 'vitest';
+import { frameOrbitOn, useDocumentSceneFrame, useFirstElementFrame } from '../documentSceneFrame';
 
 type Centre = [number, number, number] | null;
 
@@ -51,6 +51,47 @@ describe('useDocumentSceneFrame', () => {
     expect(result.current).toEqual([5, 1, 5]);
     rerender({ key: 2, centre: [40, 2, -30], paused: false });
     expect(result.current).toEqual([40, 2, -30]);
+  });
+});
+
+describe('useFirstElementFrame', () => {
+  type Props = { key: number; hasElements: boolean };
+  const render = (initialProps: Props) => {
+    const onFirst = vi.fn();
+    const hook = renderHook(
+      ({ key, hasElements }: Props) => useFirstElementFrame(key, hasElements, onFirst),
+      { initialProps },
+    );
+    return { ...hook, onFirst };
+  };
+
+  it('frames once when an empty model gets its first element', () => {
+    const { rerender, onFirst } = render({ key: 1, hasElements: false });
+    expect(onFirst).not.toHaveBeenCalled();
+    rerender({ key: 1, hasElements: true });
+    expect(onFirst).toHaveBeenCalledTimes(1);
+    rerender({ key: 1, hasElements: true });
+    expect(onFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not frame when the model empties and an undo brings the element back', () => {
+    const { rerender, onFirst } = render({ key: 1, hasElements: true });
+    rerender({ key: 1, hasElements: false });
+    rerender({ key: 1, hasElements: true });
+    expect(onFirst).not.toHaveBeenCalled();
+  });
+
+  it('leaves a model open to the open reset', () => {
+    const { rerender, onFirst } = render({ key: 1, hasElements: false });
+    rerender({ key: 2, hasElements: true });
+    expect(onFirst).not.toHaveBeenCalled();
+  });
+
+  it('frames the first element of a new empty model', () => {
+    const { rerender, onFirst } = render({ key: 1, hasElements: true });
+    rerender({ key: 2, hasElements: false });
+    rerender({ key: 2, hasElements: true });
+    expect(onFirst).toHaveBeenCalledTimes(1);
   });
 });
 

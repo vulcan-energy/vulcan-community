@@ -46,7 +46,7 @@ export const VULCAN_THEME_EDITABLE_TOKENS = [
   { varName: '--canvas-element-emitter-stroke', label: 'Heat emitter', group: 'Canvas 2D' },
   { varName: '--canvas-element-appliance-stroke', label: 'Appliance', group: 'Canvas 2D' },
   { varName: '--canvas-element-hot-water-stroke', label: 'Hot water', group: 'Canvas 2D' },
-  { varName: '--canvas-element-vent-stroke', label: 'Vent', group: 'Canvas 2D' },
+  { varName: '--canvas-element-vent-stroke', label: 'Air vent', group: 'Canvas 2D' },
   { varName: '--canvas-element-mechanical-ventilation-stroke', label: 'Mechanical ventilation', group: 'Canvas 2D' },
   { varName: '--canvas-element-onsite-generation-stroke', label: 'Onsite generation', group: 'Canvas 2D' },
   { varName: '--canvas-element-battery-stroke', label: 'Battery', group: 'Canvas 2D' },
@@ -64,9 +64,9 @@ export const VULCAN_THEME_EDITABLE_TOKENS = [
   { varName: '--canvas-3d-door-edge', label: 'Door edge', group: 'Canvas 3D' },
   { varName: '--canvas-3d-window-emissive', label: 'Window glow', group: 'Canvas 3D' },
   { varName: '--canvas-3d-door-emissive', label: 'Door glow', group: 'Canvas 3D' },
-  { varName: '--canvas-3d-vent-free-area', label: 'Vent free area', group: 'Canvas 3D' },
-  { varName: '--canvas-3d-vent-max-open', label: 'Vent max open', group: 'Canvas 3D' },
-  { varName: '--canvas-3d-vent-frame', label: 'Vent frame', group: 'Canvas 3D' },
+  { varName: '--canvas-3d-vent-free-area', label: 'Air vent free area', group: 'Canvas 3D' },
+  { varName: '--canvas-3d-vent-max-open', label: 'Air vent max open', group: 'Canvas 3D' },
+  { varName: '--canvas-3d-vent-frame', label: 'Air vent frame', group: 'Canvas 3D' },
   { varName: '--canvas-3d-icon-stroke', label: '3D icon stroke', group: 'Canvas 3D' },
 ] as const;
 
@@ -102,6 +102,7 @@ const NON_EDITABLE_THEME_TOKENS = [
   '--semantic-human',
   '--brand-logo-filter',
   '--accent-text',
+  '--border-control',
   ...LEGACY_THEME_TOKENS,
 ] as const;
 
@@ -121,13 +122,13 @@ const VALIDATION_PRESENTATION_FOR_LIGHT_BACKGROUND = {
 } as const;
 
 const VALIDATION_PRESENTATION_FOR_DARK_BACKGROUND = {
-  '--validation-error-text': '#FCA5A5',
+  '--validation-error-text': '#FDB9B9',
   '--validation-error-badge-bg': 'rgba(220, 38, 38, 0.15)',
   '--validation-error-badge-border': 'rgba(248, 113, 113, 0.45)',
   '--validation-warning-text': '#FCD34D',
   '--validation-warning-badge-bg': 'rgba(245, 158, 11, 0.16)',
   '--validation-warning-badge-border': 'rgba(251, 191, 36, 0.45)',
-  '--validation-info-text': '#93C5FD',
+  '--validation-info-text': '#ABD2FD',
   '--validation-info-badge-bg': 'rgba(59, 130, 246, 0.15)',
   '--validation-info-badge-border': 'rgba(96, 165, 250, 0.40)',
 } as const;
@@ -803,7 +804,7 @@ const VISIBLE_BUILT_IN_VULCAN_THEME_ORDER: ReadonlyArray<BuiltInVulcanThemeId> =
   'high-contrast-light',
 ];
 
-export const VISIBLE_BUILT_IN_VULCAN_THEME_OPTIONS: ReadonlyArray<{ id: BuiltInVulcanThemeId; label: string }> =
+const VISIBLE_BUILT_IN_VULCAN_THEME_OPTIONS: ReadonlyArray<{ id: BuiltInVulcanThemeId; label: string }> =
   VISIBLE_BUILT_IN_VULCAN_THEME_ORDER.map((id) => {
     const option = BUILT_IN_VULCAN_THEME_OPTIONS.find((candidate) => candidate.id === id);
     if (!option) throw new Error(`Missing visible theme option for ${id}`);
@@ -877,7 +878,7 @@ function sanitizeCustomBaseThemeId(value: unknown): BuiltInVulcanThemeId {
     : 'vulcan-dark';
 }
 
-export function customThemeFromThemeId(themeId: VulcanThemeId, customTheme: VulcanCustomTheme = DEFAULT_CUSTOM_THEME): VulcanCustomTheme {
+function customThemeFromThemeId(themeId: VulcanThemeId, customTheme: VulcanCustomTheme = DEFAULT_CUSTOM_THEME): VulcanCustomTheme {
   if (themeId === CUSTOM_VULCAN_THEME_ID) return { ...customTheme };
   return { ...BUILT_IN_CUSTOM_THEME_BASES[themeId] };
 }
@@ -965,8 +966,44 @@ export function readableAccentText(theme: VulcanCustomTheme): string {
   return theme['--text-primary'];
 }
 
+/** The surfaces a control sits on: page, panel, hover and canvas panel. */
+const controlSurfaces = (theme: VulcanCustomTheme) =>
+  [theme['--bg-primary'], theme['--bg-secondary'], theme['--bg-hover'], theme['--surface-overlay-solid']];
+
+/**
+ * `colour` at the least opacity, in 1% steps, that still reaches 3:1 against every control surface (WCAG 1.4.11
+ * non-text contrast), as `#RRGGBBAA`: a mark as faint as the theme allows that a user can still see.
+ */
+function leastVisibleShare(colour: string, surfaces: readonly string[]): string {
+  const channels = (hex: string) => [16, 8, 0].map((shift) => (Number.parseInt(hex.slice(1), 16) >> shift) & 255);
+  const luminance = (rgb: number[]) => rgb.reduce((sum, channel, i) => {
+    const value = channel / 255;
+    return sum + [0.2126, 0.7152, 0.0722][i]! * (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  // The blend as the browser paints it, unrounded.
+  const reads = (alpha: number, surface: string) => {
+    const under = channels(surface);
+    const mark = channels(colour).map((channel, i) => under[i]! + (channel - under[i]!) * alpha);
+    const [light, dark] = [luminance(mark), luminance(under)].sort((x, y) => y - x);
+    return (light! + 0.05) / (dark! + 0.05) >= 3;
+  };
+  for (let percent = 1; percent <= 100; percent += 1) {
+    const alpha = Math.round(percent * 2.55);
+    if (surfaces.every((surface) => reads(alpha / 255, surface))) {
+      return `${colour}${alpha.toString(16).padStart(2, '0')}`;
+    }
+  }
+  return colour;
+}
+
+/** An input's border: the secondary text colour, as faint as reads at 3:1 (`--border-control`). */
+function controlBorderColour(theme: VulcanCustomTheme): string {
+  return leastVisibleShare(theme['--text-secondary'], controlSurfaces(theme));
+}
+
 function applyDerivedThemeProperties(style: CSSStyleDeclaration, theme: VulcanCustomTheme) {
   style.setProperty('--accent-text', readableAccentText(theme));
+  style.setProperty('--border-control', controlBorderColour(theme));
   const isLightBackground = relativeLuminance(theme['--bg-primary']) > 0.55;
   style.setProperty(
     '--brand-logo-filter',

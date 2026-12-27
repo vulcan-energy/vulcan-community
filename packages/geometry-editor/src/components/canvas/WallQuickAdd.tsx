@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type Konva from 'konva';
 import { Group, Layer, Line, Rect } from 'react-konva';
 import type { Element } from '../../geometry/types';
+import { quickAddPillText } from './wallQuickAddPill';
 import { isCanvasKeydownTargetAFormControl } from '../../lib/canvasGeometryKeyboardPolicy';
 import { getDrawModeTooltipPillWidth, DRAW_MODE_TOOLTIP_PILL_HEIGHT } from '../../lib/drawModeTooltipPill';
 import { canvasToWorld, worldToCanvas } from '../../lib/shapeUtils';
@@ -23,6 +24,7 @@ import {
 import { renderDrawModeTooltipPill } from './DrawingPreview';
 import type { DrawingCanvasPalette } from './drawingPreviewPalette';
 import './WallQuickAdd.css';
+import { Tooltip } from '../Tooltip';
 
 type P = { x: number; y: number };
 
@@ -43,29 +45,31 @@ export function WallQuickAddChips({ chips, at, onStart }: {
   return (
     <div className="wall-quick-add-chips">
       {chips.map((chip) => (
-        <button
-          key={chip.kind}
-          type="button"
-          className={`wall-quick-add-chip${chip.compact ? ' wall-quick-add-chip--compact' : ''}`}
-          style={{ left: at.x + chip.offset, top: at.y, width: chip.width }}
-          title={chip.title}
-          aria-label={chip.title}
-          data-wall-quick-add={chip.kind}
-          onMouseDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation();
-            event.currentTarget.blur();
-            onStart(chip.kind);
-          }}
-        >
-          {chip.compact ? <>+<ChipIcon kind={chip.kind} /></> : chip.text}
-        </button>
+        // Off for a reason: the hint gives it, and a click does nothing.
+        <Tooltip key={chip.kind} tier="hint" text={chip.refusal ?? undefined}>
+          <button
+            type="button"
+            className={`wall-quick-add-chip${chip.compact ? ' wall-quick-add-chip--compact' : ''}`}
+            style={{ left: at.x + chip.offset, top: at.y, width: chip.width }}
+            aria-label={chip.title}
+            aria-disabled={chip.refusal !== null || undefined}
+            data-wall-quick-add={chip.kind}
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (chip.refusal !== null) return;
+              event.currentTarget.blur();
+              onStart(chip.kind);
+            }}
+          >
+            {chip.compact ? <>+<ChipIcon kind={chip.kind} /></> : chip.text}
+          </button>
+        </Tooltip>
       ))}
     </div>
   );
 }
 
-const SNAP_TEXT = { centre: 'Centre', equal: 'Equal gaps', clear: 'clear' } as const;
 const SNAP_PX = 10;
 
 export interface WallQuickAddLayerProps {
@@ -173,11 +177,11 @@ export function WallQuickAddLayer({
     const startGap = placement.startM - placement.gap[0];
     const endGap = placement.gap[1] - placement.endM;
     const at = (m: number) => toCanvas(quickAddCoordinates(wall, m, m)[0]!);
-    const snapText = placement.snap === 'clear' ? `${placement.clearM!.toFixed(2)} m clear` : placement.snap ? SNAP_TEXT[placement.snap] : null;
+    const snapText = quickAddPillText(placement);
     body = (
       <>
         <Line points={[s!.x, s!.y, e!.x, e!.y]} stroke={ghostColor} strokeWidth={8} opacity={0.9} lineCap="butt" listening={false} />
-        {snapText ? pill(snapText, off(mid, 22), 'quick-add-snap') : null}
+        {pill(snapText, off(mid, 22), 'quick-add-snap')}
         {startGap > 0.005 ? pill(`${startGap.toFixed(2)} m`, off(at(placement.gap[0] + startGap / 2), -18), 'quick-add-start', gapColours) : null}
         {endGap > 0.005 ? pill(`${endGap.toFixed(2)} m`, off(at(placement.endM + endGap / 2), -18), 'quick-add-end', gapColours) : null}
       </>

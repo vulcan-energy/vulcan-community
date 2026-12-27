@@ -8,43 +8,24 @@
  * the usual SAP reading; the preview fixes junction **P4** (no **P5** on horizontal decks — that remains
  * pitched-roof only in {@link proposePartyWallToSlopedRoofP4P5ThermalBridges}).
  */
-import type { StackFloor } from '../../lib/elementCanvasFloor';
+import { isRoofPlane } from '../../lib/roofElement';
 import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
 import type { Floor } from '../../geometry/types';
-import type { BuildingElementOpaque, BuildingElementPartyWall, Element } from '../types';
+import type { BuildingElementOpaque, Element } from '../types';
 import { roundToTwoDecimals } from '../constants';
 import {
   flatRoofDeckEffectivePolygonVertexCount,
   flatRoofDeckElevationMForTb,
   isFlatRoofDeckLineForTb,
 } from './proposeFlatRoofEdge';
-import { dist2XY, zonesCompatible } from './proposeAdjacentWallJunction';
-import {
-  isPartyWallVerticalEnvelopeLine,
-  partyWallVerticalExtentM,
-} from './proposePartyWallToExternalE18';
-import {
-  overlapEndpointsOnRoofPlanEdgeForPartyWall,
-} from './partyWallRoofOverlap';
+import { wallPartsOfRoofEdge } from './partyWallRoofOverlap';
 import type { FacadeOpeningTbProposal } from './proposeFacadeOpenings';
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
-
-const Z_BAND_M = 0.04;
-
-function partyWallContainsDeckZM(
-  p: BuildingElementPartyWall,
-  floors: StackFloor[] | undefined,
-  deckZ: number,
-): boolean {
-  const { zLo, zHi } = partyWallVerticalExtentM(p, floors);
-  return deckZ >= zLo - Z_BAND_M && deckZ <= zHi + Z_BAND_M;
-}
 
 /** Same roof predicate as flat deck edges, plus positive slab depth (matches {@link proposeFlatRoofEdgeThermalBridges}). */
 export function isFlatRoofOpaqueForPartyWallToFlatRoofP4(o: BuildingElementOpaque): boolean {
   if (!isFlatRoofDeckLineForTb(o)) return false;
-  const h = typeof o.height === 'number' && o.height > 0 ? o.height : 0;
-  return h > 0;
+  return typeof o.height === 'number' && o.height > 0;
 }
 
 export function proposePartyWallToFlatRoofP4ThermalBridges(
@@ -53,10 +34,9 @@ export function proposePartyWallToFlatRoofP4ThermalBridges(
 ): FacadeOpeningTbProposal[] {
   const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const out: FacadeOpeningTbProposal[] = [];
-  const partyWalls = elements.filter((e): e is BuildingElementPartyWall => isPartyWallVerticalEnvelopeLine(e));
 
   for (const el of elements) {
-    if (el.type !== 'BuildingElementOpaque' || el.isPlaceholder) continue;
+    if (!isRoofPlane(el) || el.isPlaceholder) continue;
     const o = el as BuildingElementOpaque;
     if (!isFlatRoofOpaqueForPartyWallToFlatRoofP4(o)) continue;
     const c = o.coordinates;
@@ -66,15 +46,10 @@ export function proposePartyWallToFlatRoofP4ThermalBridges(
     const junctionCode = 'P4';
 
     const emitEdge = (Ra: { x: number; y: number }, Rb: { x: number; y: number }, edgeIdx: number) => {
-      if (dist2XY(Ra, Rb) < 1e-4) return;
-      for (const p of partyWalls) {
-        if (!zonesCompatible(o.zoneId, p.zoneId)) continue;
-        if (!partyWallContainsDeckZM(p, floors, deckZ)) continue;
-        const hit = overlapEndpointsOnRoofPlanEdgeForPartyWall(Ra, Rb, p);
-        if (!hit) continue;
-        const { a, b, lenM, ovl } = hit;
+      for (const { a, b, lenM, tMid, wall: p } of wallPartsOfRoofEdge(o, Ra, Rb, elements, floors)) {
+        if (p.type !== 'BuildingElementPartyWall') continue;
         out.push({
-          proposalId: `p4flat:${o.id}:${p.id}:e${edgeIdx}:${roundToTwoDecimals(ovl.tMid)}`,
+          proposalId: `p4flat:${o.id}:${p.id}:e${edgeIdx}:${roundToTwoDecimals(tMid)}`,
           openingId: p.id,
           openingName: `${p.name} ↔ ${o.name} (flat roof edge ${edgeIdx})`,
           zoneId: o.zoneId ?? p.zoneId,

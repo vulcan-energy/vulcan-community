@@ -19,6 +19,7 @@ const usesFhsSchema = (mode: GeometrySchemaMode): boolean => mode === 'fhs';
 export const canonicalGeometrySchemaPort = Object.freeze<GeometrySchemaPort>({
   availability: 'available',
   subscribe: schemaCache.subscribeGeometrySchema,
+  aroundArrival: schemaCache.aroundGeometrySchemaArrival,
   getRevision: schemaCache.getGeometrySchemaRevision,
   preload: (mode) => usesFhsSchema(mode)
     ? schemaCache.preloadFHSSchema()
@@ -70,5 +71,4 @@ export const canonicalGeometrySchemaPort = Object.freeze<GeometrySchemaPort>({
 export {
   configureGeometrySchemaAssetSource,
   resetGeometrySchemaAssetsForTests,
-  type GeometrySchemaAssetSource,
 } from './schemaCache';

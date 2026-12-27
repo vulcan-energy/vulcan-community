@@ -80,7 +80,8 @@ fn a_header_only_report_never_shows_its_header_to_the_assessor() {
     use vulcan_model_transform::preflight_diagnostics::{
         classify_fhs_preflight_errors, internal_preflight_error,
     };
-    let items = classify_fhs_preflight_errors("Request was considered invalid due to error:\n");
+    let items =
+        classify_fhs_preflight_errors("Request was considered invalid due to error:\n", None);
     assert_eq!(
         items[0]["user_message"],
         json!("The engine refused the model and gave no reason. Check the model inputs.")
@@ -88,10 +89,29 @@ fn a_header_only_report_never_shows_its_header_to_the_assessor() {
     let internal = internal_preflight_error("Failed to parse model JSON: expected value");
     assert_eq!(
         internal["user_message"],
-        json!("Vulcan could not check this model. Save it and try again.")
+        json!("Vulcan could not check this model. Save the model and try again.")
     );
     assert_eq!(
         internal["technical_message"],
         json!("Failed to parse model JSON: expected value")
     );
+}
+
+#[test]
+fn a_zone_without_lighting_is_the_lighting_rows() {
+    // FHS's lighting check (future_homes_standard.rs) names no zone: the editor's To add Lighting rows are this row.
+    // Its second check (`top_up_lighting`) says the same in other words.
+    for line in [
+        "At least one zone does not have lighting bulbs defined.",
+        "At least one zone has lighting that does not have bulbs defined.",
+    ] {
+        let error = classify_fhs_preflight_error_line(line);
+        assert_eq!(error["path"], json!("/Zone"), "{line}");
+        assert_eq!(error["code"], json!("fhs_lighting"), "{line}");
+        assert_eq!(
+            error["user_message"],
+            json!("Add lighting to each zone."),
+            "{line}"
+        );
+    }
 }

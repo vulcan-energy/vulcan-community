@@ -36,9 +36,9 @@ fn surface_class_values_are_the_pinned_a7_wrappers() {
     ));
     let start = source.find("static AREAL_HEAT_MAP").unwrap();
     let block = &source[start..start + source[start..].find(".into()").unwrap()];
-    for (label, value) in vulcan_model_transform::AREAL_HEAT_CAPACITY_CLASSES
+    for (label, &value) in vulcan_model_transform::areal_heat_capacity_classes()
         .iter()
-        .zip(vulcan_model_transform::SURFACE_AREAL_HEAT_CAPACITY)
+        .zip(vulcan_model_transform::surface_areal_heat_capacity())
     {
         assert!(
             block.contains(&format!("(\"{label}\", {})", value as u64)),

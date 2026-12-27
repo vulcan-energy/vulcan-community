@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-export type DrawingPreviewPoint = { x: number; y: number };
+import { NO_DRAW_SNAP_FEEDBACK, type DrawSnapFeedback } from '../../lib/drawSnapFeedback';
+
+type DrawingPreviewPoint = { x: number; y: number };
 
 export type DrawingPreviewSegment = {
   visible: boolean;
@@ -9,7 +11,7 @@ export type DrawingPreviewSegment = {
   position: DrawingPreviewPoint;
 };
 
-export type DrawingPreviewLiveState = {
+export type DrawingPreviewLiveState = DrawSnapFeedback & {
   drawCursor: DrawingPreviewPoint | null;
   drawAngleSnapped: boolean;
   segmentLengthPreview: DrawingPreviewSegment;
@@ -35,6 +37,7 @@ const EMPTY_DRAWING_PREVIEW: DrawingPreviewLiveState = {
   drawAngleSnapped: false,
   segmentLengthPreview: EMPTY_SEGMENT_LENGTH_PREVIEW,
   drawBends: [],
+  ...NO_DRAW_SNAP_FEEDBACK,
 };
 
 function samePoint(a: DrawingPreviewPoint | null, b: DrawingPreviewPoint | null): boolean {
@@ -58,23 +61,17 @@ function sameState(a: DrawingPreviewLiveState, b: DrawingPreviewLiveState): bool
     samePoint(a.drawCursor, b.drawCursor) &&
     a.drawAngleSnapped === b.drawAngleSnapped &&
     sameSegment(a.segmentLengthPreview, b.segmentLengthPreview) &&
-    samePoints(a.drawBends, b.drawBends)
+    samePoints(a.drawBends, b.drawBends) &&
+    a.drawSnapHint === b.drawSnapHint &&
+    a.drawSnapRing === b.drawSnapRing &&
+    samePoints(a.drawSnapLines, b.drawSnapLines)
   );
-}
-
-function normalizeState(patch: Partial<DrawingPreviewLiveState>): DrawingPreviewLiveState {
-  return {
-    drawCursor: patch.drawCursor ?? EMPTY_DRAWING_PREVIEW.drawCursor,
-    drawAngleSnapped: patch.drawAngleSnapped ?? EMPTY_DRAWING_PREVIEW.drawAngleSnapped,
-    segmentLengthPreview: patch.segmentLengthPreview ?? EMPTY_DRAWING_PREVIEW.segmentLengthPreview,
-    drawBends: patch.drawBends ?? EMPTY_DRAWING_PREVIEW.drawBends,
-  };
 }
 
 export function createDrawingPreviewSignal(
   initial: Partial<DrawingPreviewLiveState> = EMPTY_DRAWING_PREVIEW,
 ): DrawingPreviewSignal {
-  let snapshot = normalizeState(initial);
+  let snapshot: DrawingPreviewLiveState = { ...EMPTY_DRAWING_PREVIEW, ...initial };
   const listeners = new Set<() => void>();
 
   const notify = () => {

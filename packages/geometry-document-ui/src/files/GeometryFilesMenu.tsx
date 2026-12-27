@@ -4,6 +4,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -16,6 +17,7 @@ import {
   sortGeometryFilesDocuments,
 } from './geometryFilesMenuModel';
 import { GeometryFilesActionMenu } from './GeometryFilesActionMenu';
+import { GeometryFilesHintProvider, Hint } from './geometryFilesHint';
 import { GeometryFilesConfirmDialog } from './GeometryFilesDialog';
 import { GeometryFilesDirtyDialog } from './GeometryFilesDirtyDialog';
 import type {
@@ -78,6 +80,7 @@ function tabbables(root: HTMLElement): HTMLElement[] {
 }
 
 export function GeometryFilesMenu({
+  hint,
   workspace,
   documents,
   projects,
@@ -136,15 +139,19 @@ export function GeometryFilesMenu({
   const [newProjectName, setNewProjectName] = useState('');
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [editingProjectName, setEditingProjectName] = useState('');
+  /** The model a host Delete was asked for, until its row goes or the host says it was not deleted. */
+  const deletingId = useRef<string | null>(null);
   const [pendingDeleteDocument, setPendingDeleteDocument] =
     useState<GeometryFilesMenuDocument | null>(null);
   const [pendingDeleteProject, setPendingDeleteProject] =
     useState<GeometryFilesMenuProject | null>(null);
   const [position, setPosition] = useState({ left: -9999, top: -9999 });
   // A row's ⋯ menu, by document, and the button it hangs from.
+  // `top` is where the button was when the menu opened.
   const [rowMenu, setRowMenu] = useState<Readonly<{
     documentId: string;
     anchor: HTMLButtonElement;
+    top: number;
   }> | null>(null);
   // The Import menu; `reveal` opens it at an entry (a host link asks for it), and each request
   // (`request`) opens it afresh.
@@ -208,9 +215,9 @@ export function GeometryFilesMenu({
 
   // Each opening tells the host, however the menu was opened. Hosts pass a new onOpen each
   // render, so only the opening itself triggers it.
+  const notifyOpen = useEffectEvent(() => onOpen?.());
   useEffect(() => {
-    if (isOpen) onOpen?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (isOpen) notifyOpen();
   }, [isOpen]);
 
   useEffect(() => {
@@ -327,8 +334,15 @@ export function GeometryFilesMenu({
   // The ⋯ menu's activate checks the live busy state; this runs only from there.
   const requestDelete = useCallback((document: GeometryFilesMenuDocument) => {
     if (!onDeleteDocument) return;
-    if (documentDeleteConfirmation === 'host') onDeleteDocument(document);
-    else setPendingDeleteDocument(document);
+    if (documentDeleteConfirmation !== 'host') {
+      setPendingDeleteDocument(document);
+      return;
+    }
+    // The host confirms: its row's ⋯ keeps focus until the row goes (see the effect below).
+    deletingId.current = document.id;
+    void onDeleteDocument(document)?.then((deleted) => {
+      if (!deleted && deletingId.current === document.id) deletingId.current = null;
+    });
   }, [documentDeleteConfirmation, onDeleteDocument]);
   /**
    * A row's ⋯ menu: Duplicate and the host's actions, then Delete… (or the host's action in its
@@ -406,10 +420,14 @@ export function GeometryFilesMenu({
     if (next < 0) searchRef.current?.focus();
     else rows[Math.min(next, rows.length - 1)]?.focus();
   }, []);
-  // A confirmed Delete removes the focused row: focus goes back to Search, not to the page.
+  // A host Delete removes the focused row: when that row goes, focus goes back to Search, not to
+  // the page. Only then: another reload (a share change, say) leaves focus where it is.
   useEffect(() => {
-    if (isOpen && pendingDeleteDocument === null && document.activeElement === document.body) searchRef.current?.focus();
-  }, [documents, isOpen, pendingDeleteDocument]);
+    if (!isOpen) deletingId.current = null;
+    if (deletingId.current === null || documents.some((entry) => entry.id === deletingId.current)) return;
+    deletingId.current = null;
+    if (document.activeElement === document.body) searchRef.current?.focus();
+  }, [documents, isOpen]);
   const catalogueActiveDocument = useMemo(
     () => documents.find((document) => document.id === activeDocumentId) ?? null,
     [activeDocumentId, documents],
@@ -568,11 +586,11 @@ export function GeometryFilesMenu({
           />
           {showScope ? (
             <div className="fproj-selector">
+              <Hint text={projectFilters ? projectFilterTitle : null}>
               <button
                 ref={projectButtonRef}
                 type="button"
                 className="fproj-scope"
-                title={projectFilters ? projectFilterTitle : 'Filter models'}
                 aria-label={projectFilters ? 'Show models in a project' : 'Filter models'}
                 aria-haspopup="menu"
                 aria-expanded={isProjectMenuOpen}
@@ -595,6 +613,7 @@ export function GeometryFilesMenu({
                 </span>
                 {CHEVRON_GLYPH}
               </button>
+              </Hint>
               {isProjectMenuOpen ? (
                 <div
                   ref={projectMenuRef}
@@ -728,15 +747,12 @@ export function GeometryFilesMenu({
                             )
                           : null}
                         {activeDocument && onSetDocumentMembership ? (
+                          <Hint>
                           <button
                             type="button"
                             className={`fproj-menu-membership-button ${member ? 'fproj-menu-membership-button--added' : ''}`}
-                            disabled={isBusy || !canChangeMembership}
-                            title={member
-                              ? 'Remove this model'
-                              : canChangeMembership
-                                ? 'Add this model'
-                                : 'Save this model before you add it to a project'}
+                            disabled={isBusy}
+                            aria-disabled={!canChangeMembership || undefined}
                             aria-label={member
                               ? `Remove this model from ${project.name}`
                               : canChangeMembership
@@ -761,6 +777,7 @@ export function GeometryFilesMenu({
                               </svg>
                             )}
                           </button>
+                          </Hint>
                         ) : null}
                         {!editing ? (
                           <div className="fproj-menu-project-actions">
@@ -769,10 +786,10 @@ export function GeometryFilesMenu({
                               projectPresentationContext,
                             )}
                             {onRenameProject ? (
+                              <Hint>
                               <button
                                 type="button"
                                 className="fproj-menu-icon-button"
-                                title={`Rename ${project.name}`}
                                 aria-label={`Rename ${project.name}`}
                                 disabled={isBusy}
                                 onClick={(event) => {
@@ -786,12 +803,13 @@ export function GeometryFilesMenu({
                                   <path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                                 </svg>
                               </button>
+                              </Hint>
                             ) : null}
                             {onDeleteProject ? (
+                              <Hint>
                               <button
                                 type="button"
                                 className="fproj-menu-icon-button fproj-menu-icon-button--danger"
-                                title={`Delete ${project.name}`}
                                 aria-label={`Delete ${project.name}`}
                                 disabled={isBusy}
                                 onClick={(event) => {
@@ -808,6 +826,7 @@ export function GeometryFilesMenu({
                                   <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
                                 </svg>
                               </button>
+                              </Hint>
                             ) : null}
                           </div>
                         ) : null}
@@ -859,8 +878,13 @@ export function GeometryFilesMenu({
       {notice ? <div className="files-dropdown-notice" role="status">{notice}</div> : null}
 
       <div className="files-dropdown-divider" />
-      {/* A scrolled list leaves a row's ⋯ menu behind: it closes. */}
-      <div ref={contentRef} className="files-dropdown-content" onScroll={() => setRowMenu(null)}>
+      {/* A scroll that moves the row leaves its ⋯ menu behind: it closes. The scroll that brought the row into view
+          can arrive after the click that opened the menu, and moves nothing: the menu stays. */}
+      <div
+        ref={contentRef}
+        className="files-dropdown-content"
+        onScroll={() => setRowMenu((menu) => (menu && menu.anchor.getBoundingClientRect().top !== menu.top ? null : menu))}
+      >
         {error ? (
           <div className="files-dropdown-error" role="alert">
             <p>{error}</p>
@@ -920,14 +944,12 @@ export function GeometryFilesMenu({
                   key={document.id}
                   className={`files-dropdown-item-container ${isActive ? 'files-dropdown-item-container--active' : ''} ${isSaved ? '' : 'files-dropdown-item-container--pending'} ${menuOpen ? 'files-dropdown-item-container--menu-open' : ''}`}
                 >
+                  <Hint text={isSaved ? null : 'This model is in the project, but it is not saved yet.'}>
                   <button
                     type="button"
                     className={`files-dropdown-item ${isActive ? 'active' : ''} ${isSaved ? '' : 'files-dropdown-item--pending'}`}
                     disabled={isBusy || !canOpen}
                     aria-current={isActive ? 'true' : undefined}
-                    title={isSaved
-                      ? undefined
-                      : 'This model is in the project, but it is not saved yet.'}
                     onClick={() => {
                       if (isBusy || !canOpen) return;
                       openFromMenu(document);
@@ -965,6 +987,7 @@ export function GeometryFilesMenu({
                       {isSaved ? renderRowBadges?.(document) : null}
                     </div>
                   </button>
+                  </Hint>
                   {hasActions ? (
                     <div className="files-dropdown-row-more">
                       <button
@@ -979,6 +1002,7 @@ export function GeometryFilesMenu({
                           setRowMenu(menuOpen ? null : Object.freeze({
                             documentId: document.id,
                             anchor: event.currentTarget,
+                            top: event.currentTarget.getBoundingClientRect().top,
                           }));
                         }}
                       >
@@ -1151,11 +1175,11 @@ export function GeometryFilesMenu({
       <div className="files-dropdown-folder">
         <span className="files-dropdown-folder-name" title={folderText}>{folderText}</span>
         {workspaceCapability ? (
+          <Hint>
           <button
             type="button"
             className="files-dropdown-folder-btn"
             aria-label={workspaceCapability.title}
-            title={workspaceCapability.title}
             disabled={isBusy}
             onClick={() => {
               // Choose and Change open a folder dialog over the app: the menu closes first, as Open does.
@@ -1165,13 +1189,14 @@ export function GeometryFilesMenu({
           >
             {workspaceCapability.label}
           </button>
+          </Hint>
         ) : null}
         {workspace.status === 'connected' && onChangeWorkspace && onDisconnectWorkspace ? (
+          <Hint text={`Disconnect from ${workspace.directoryName}`}>
           <button
             type="button"
             className="files-dropdown-refresh"
             aria-label="Disconnect"
-            title={`Disconnect from ${workspace.directoryName}`}
             disabled={isBusy}
             onClick={onDisconnectWorkspace}
           >
@@ -1180,18 +1205,20 @@ export function GeometryFilesMenu({
               <path d="M16 17l5-5-5-5M21 12H9" stroke="currentColor" strokeWidth="2" />
             </svg>
           </button>
+          </Hint>
         ) : null}
         {onRefresh ? (
+          <Hint>
           <button
             type="button"
             className="files-dropdown-refresh"
             aria-label="Refresh the list"
-            title="Refresh the list"
             onClick={onRefresh}
             disabled={isBusy}
           >
             {REFRESH_GLYPH}
           </button>
+          </Hint>
         ) : null}
       </div>
       </> : null}
@@ -1199,13 +1226,13 @@ export function GeometryFilesMenu({
   ) : null;
 
   return (
+    <GeometryFilesHintProvider value={hint}>
     <div className="geometry-files-menu-root files-dropdown-container">
       <button
         ref={triggerRef}
         type="button"
         className="btn btn-nav filename-bar-action files-button"
         aria-label="Files menu"
-        title="Files menu"
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         onClick={() => {
@@ -1261,5 +1288,6 @@ export function GeometryFilesMenu({
       ) : null}
       {dirtyDialog ? <GeometryFilesDirtyDialog {...dirtyDialog} /> : null}
     </div>
+    </GeometryFilesHintProvider>
   );
 }

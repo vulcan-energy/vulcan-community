@@ -2,19 +2,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { getGeometryCanvasOverlaySafeTopPx } from '../hooks/usePanelLayout';
 import ReactDOM from 'react-dom';
 import type { ElementType } from '../geometry/types';
 import {
   getElementTypeMenuOption,
   getElementTypeMenuSections,
+  ELEMENT_TYPE_ORDER,
   type ElementTypeSectionId,
 } from '../lib/elementTypeMetadata';
 import './ElementTypePicker.css';
+import { placeBelowAnchor, type PopoverPlacement } from '../lib/anchoredPopover';
+import { Tooltip } from './Tooltip';
 
 type ElementTypePickerProps = {
   /** None when the picker chooses a type for something new. */
   value: ElementType | null;
   options: readonly ElementType[];
+  /** The types the target does not take, each with the converter's reason: listed, not to pick, with the reason under the name. */
+  refused?: Readonly<Partial<Record<ElementType, { reason: string }>>>;
   /** Shown on the trigger in place of the type's own name (a Systems row that is not a plant). */
   valueLabel?: string;
   onChange: (type: ElementType) => void;
@@ -44,12 +50,7 @@ export type ElementTypePickerExtra = {
   onSelect: () => void;
 };
 
-type MenuPosition = {
-  top: number;
-  left: number;
-  width: number;
-  maxHeight: number;
-};
+type MenuPosition = PopoverPlacement & { width: number };
 
 /** The group of the last type picked for something new: "+ Element" opens on it next time. */
 let lastNewTypeSectionId: ElementTypeSectionId | undefined;
@@ -61,6 +62,7 @@ const MENU_MAX_WIDTH = 480;
 export function ElementTypePicker({
   value,
   options,
+  refused,
   onChange,
   disabled: disabledProp = false,
   waiting,
@@ -77,7 +79,10 @@ export function ElementTypePicker({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<MenuPosition | null>(null);
-  const sections = useMemo(() => getElementTypeMenuSections(options), [options]);
+  const sections = useMemo(
+    () => getElementTypeMenuSections(refused ? ELEMENT_TYPE_ORDER.filter((type) => options.includes(type) || refused[type]) : options),
+    [options, refused],
+  );
   const selectedOption = value ? getElementTypeMenuOption(value) : null;
   const selectedSection = value ? sections.find((section) => section.types.includes(value)) : undefined;
   const lastNewSection = value === null ? sections.find((section) => section.id === lastNewTypeSectionId) : undefined;
@@ -88,21 +93,16 @@ export function ElementTypePicker({
     if (!trigger || typeof window === 'undefined') return;
     const rect = trigger.getBoundingClientRect();
     const viewportWidth = window.innerWidth;
-    const viewportHeight = window.innerHeight;
     const width = Math.min(
       MENU_MAX_WIDTH,
       Math.max(MENU_MIN_WIDTH, rect.width),
       viewportWidth - MENU_MARGIN * 2,
     );
-    const below = viewportHeight - rect.bottom - MENU_MARGIN;
-    const above = rect.top - MENU_MARGIN;
-    const maxHeight = Math.min(520, Math.max(260, Math.max(below, above)));
-    const openAbove = below < 320 && above > below;
-    const left = Math.min(Math.max(MENU_MARGIN, rect.left), viewportWidth - width - MENU_MARGIN);
-    const top = openAbove
-      ? Math.max(MENU_MARGIN, rect.top - maxHeight - 4)
-      : Math.min(rect.bottom + 4, viewportHeight - MENU_MARGIN);
-    setPosition({ top, left, width, maxHeight });
+    // The shared placement: below the trigger, or above it when below is short, sized to that side.
+    // Never above the canvas's safe top, in viewport coordinates: the host's header and nav sit over that.
+    const canvas = trigger.closest<HTMLElement>('.geometry-canvas');
+    const placed = placeBelowAnchor(rect, { width, gap: 4, minTop: (canvas?.getBoundingClientRect().top ?? 0) + getGeometryCanvasOverlaySafeTopPx(canvas) });
+    setPosition({ ...placed, maxHeight: Math.min(520, placed.maxHeight), width });
   }, []);
 
   useLayoutEffect(() => {
@@ -174,6 +174,7 @@ export function ElementTypePicker({
           aria-label={ariaLabel}
           style={{
             top: position.top,
+            bottom: position.bottom,
             left: position.left,
             width: position.width,
             maxHeight: position.maxHeight,
@@ -189,6 +190,8 @@ export function ElementTypePicker({
                 <div className="element-type-picker__options">
                   {section.types.map((type) => {
                     const option = getElementTypeMenuOption(type);
+                    const reason = options.includes(type) ? undefined : refused?.[type]?.reason;
+                    if (reason) return <PickerOption key={type} label={option.label} subtitle={reason} selected={false} />;
                     const picked = () => {
                       if (value === null) lastNewTypeSectionId = section.id;
                       close();
@@ -213,15 +216,16 @@ export function ElementTypePicker({
 
   return (
     <div className={rootClasses}>
+      <Tooltip tier="hint" text={waiting?.reason ?? null}>
       <button
         ref={triggerRef}
         type="button"
         className={triggerClasses}
-        disabled={disabled}
+        // Off while the target is checked, and focusable so its hint says why.
+        aria-disabled={disabled || undefined}
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={waiting?.reason ?? valueLabel ?? (selectedOption ? `${selectedOption.label}: ${selectedOption.subtitle}` : placeholder)}
         onClick={() => {
           if (disabled) return;
           if (waiting?.retry) return waiting.retry();
@@ -233,17 +237,20 @@ export function ElementTypePicker({
           {valueLabel ?? (selectedOption?.label || placeholder)}
         </span>
       </button>
+      </Tooltip>
       {menu}
     </div>
   );
 }
 
-function PickerOption({ label, subtitle, selected, onClick }: { label: string; subtitle: string; selected: boolean; onClick: () => void }) {
+/** One type in the list; with no `onClick` it cannot be picked. */
+function PickerOption({ label, subtitle, selected, onClick }: { label: string; subtitle: string; selected: boolean; onClick?: () => void }) {
   return (
     <button
       type="button"
       role="option"
       aria-selected={selected}
+      aria-disabled={!onClick || undefined}
       className={`element-type-picker__option${selected ? ' is-selected' : ''}`}
       onClick={onClick}
     >

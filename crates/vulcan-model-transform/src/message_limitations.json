@@ -1,0 +1,6 @@
+{
+  "E_EPC_HEMIE_FLOOR_NO_OUTSIDE_WALL": "DESNZ question E135; method note epc-shapes-not-taken",
+  "E_EPC_HEMIE_BOX_ROOM": "DESNZ question E30; method note epc-shapes-not-taken",
+  "E_LIGHTEST_HEAT_CAPACITY": "MHCLG question E64; method note fhs-thermal-mass-class",
+  "E_EPC_HEMIE_ROOM_THIRD_GABLE": "DESNZ question E117; method note epc-room-in-roof-walls"
+}

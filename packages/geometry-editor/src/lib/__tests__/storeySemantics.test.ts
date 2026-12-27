@@ -36,5 +36,6 @@ describe('storeySemantics', () => {
     expect(fhsFloorLabelForCanvasFloor(1)).toBe('F2');
     expect(fhsFloorLabelForCanvasFloor(-1)).toBe('F0: Basement 1');
     expect(fhsFloorLabelForCanvasFloor(-2)).toBe('F-1: Basement 2');
+    expect([0, 1, -1].map((z) => fhsFloorLabelForCanvasFloor(z, true))).toEqual(['F1', 'F2', 'F0']);
   });
 });

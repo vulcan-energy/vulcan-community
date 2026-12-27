@@ -20,5 +20,19 @@ it('expands the actual named cylinder heaters and their own conditional fields',
   expect(flat.properties!.HeatSource.properties!['Backup custom'].properties!.power_max).toBeUndefined();
   const layout = JSON.stringify(buildSystemAdvancedUischema('HotWaterSource', { properties: { HotWaterSource: { properties: { 'hw cylinder': flat } } } }));
   expect(layout).toContain('HP~1one.~0');
-  expect(layout).toContain('HP/one.~');
+  // Each heater's rows are named by its kind, never by its key.
+  expect(layout).toContain('"label":"Hot-water-only heat pump · Power Max"');
+  expect(layout).toContain('"label":"Immersion heater · Power"');
+  expect(layout).not.toMatch(/"label":"(HP\/one|Backup custom)/);
+});
+
+it('numbers two heaters of one kind in the cylinder, not by their keys', () => {
+  const tank = { type: 'StorageTank', volume: 200, heat_exchanger_surface_area: 1, HeatSource: {
+    hwo_hp: { type: 'HeatPump_HWOnly' }, hwo_hp_2: { type: 'HeatPump_HWOnly' },
+  } };
+  const schema = dereferenceSchemaNodeInRoot({ $ref: '#/$defs/Tank' }, fhs);
+  const flat = flattenIfThenAllOfProperties(schema, tank, fhs) as SchemaNode;
+  const layout = JSON.stringify(buildSystemAdvancedUischema('HotWaterSource', { properties: { HotWaterSource: { properties: { 'hw cylinder': flat } } } }));
+  expect(layout).toContain('"label":"Hot-water-only heat pump 2 · Power Max"');
+  expect(layout).not.toContain('hwo_hp_2 ·');
 });

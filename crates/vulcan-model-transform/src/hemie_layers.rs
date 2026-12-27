@@ -15,8 +15,8 @@
 //! material. HEM:EPC reads a wall as insulated from its layers' materials (the leakage estimate
 //! without an air test uses this), and a layer's stated resistance and heat capacity win over its
 //! material's own values, so the material changes nothing else. An insulation HEM:EPC does not
-//! list (for example phenolic foam or cellulose), or a custom material, gives no material, as it
-//! would when entered directly.
+//! list (for example phenolic foam or cellulose) gives no material, as it would when entered
+//! directly. The assessor's own material counts as the one it started from (`material_kind`).
 
 use serde_json::{json, Value};
 
@@ -59,17 +59,33 @@ pub(super) fn wall_layer(
         "thermal_resistance_construction": resistance,
         "areal_heat_capacity": heat_capacity,
     });
-    let insulation = layers.iter().find_map(|l| {
-        insulation_material(
-            l.get("materialId")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        )
-    });
+    let insulation = layers
+        .iter()
+        .find_map(|l| insulation_material(material_kind(l)?));
     if let Some(material) = insulation {
         layer["material"] = json!(material);
     }
     Ok(layer)
+}
+
+/// The library id that says what a layer's material is. The assessor's own material is what it
+/// started from (`material_base`) while both conductivities, or neither, are those of insulation
+/// (`fabric_values.json`); otherwise no library id says what it is. The editor has the same
+/// rule (`materialKind` in `assemblyMassHeuristic.ts`).
+fn material_kind(layer: &Value) -> Option<&str> {
+    let Some(base) = layer.get("material_base") else {
+        return layer.get("materialId")?.as_str();
+    };
+    let limits = &crate::shared_tables::FABRIC.insulation;
+    let bedding =
+        layer.get("material_category").and_then(Value::as_str) == Some("gravels_beddings");
+    let insulates = |material: &Value| {
+        let lambda = material.get("lambda_W_mK")?.as_f64()?;
+        Some(lambda < limits.lambda_below || (bedding && lambda <= limits.beddings_max))
+    };
+    (insulates(base)? == insulates(layer)?)
+        .then(|| base.get("id")?.as_str())
+        .flatten()
 }
 
 /// The HEM:EPC insulation material for an assembly-library material id, by the library's own name.
@@ -182,6 +198,30 @@ mod tests {
                 material
             );
         }
+    }
+
+    #[test]
+    fn an_own_material_is_the_insulation_it_started_from_unless_its_conductivity_contradicts_it() {
+        let own = |lambda: f64, base: Value| {
+            let mut e = library_wall("user:mat:0123456789abcdef");
+            let layer = &mut e["assemblySnapshot"]["layers"][1];
+            layer["lambda_W_mK"] = json!(lambda);
+            layer["material_category"] = json!("gravels_beddings");
+            layer["material_base"] = base;
+            wall_layer(&e, None).unwrap()["material"].clone()
+        };
+        let wool = json!({"id": "mat.iso.mineral_fibre_slab", "lambda_W_mK": 0.035});
+        assert_eq!(own(0.032, wool.clone()), "Mineral wool");
+        // An insulation board of the library's beddings is insulation up to 0.08.
+        assert_eq!(own(0.06, wool.clone()), "Mineral wool");
+        assert_eq!(own(0.12, wool), Value::Null);
+        assert_eq!(
+            own(
+                0.02,
+                json!({"id": "mat.br443.gypsum_std", "lambda_W_mK": 0.21})
+            ),
+            Value::Null
+        );
     }
 
     #[test]

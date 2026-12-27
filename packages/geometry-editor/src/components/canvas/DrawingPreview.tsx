@@ -20,10 +20,13 @@ import {
 import { worldToCanvas } from '../../lib/shapeUtils';
 import { calculateDrawingPreviewArrow, calculateArrowPoints } from '../../lib/directionArrows';
 import { buildPvPanelRectangleCoords } from '../../lib/pvPanelFootprint';
+import { clearOfPanels, type VisibleCanvas } from '../../lib/canvasPanels';
+import type { RectBounds } from '../../lib/labelUtils';
 import type { DrawMode } from '../../hooks/useDrawingMode';
 import type { BuildingElementOpaque, ElementType } from '../../geometry/types';
 import { arcFacetCorners, bayPlanCorners, bayShapeParameters, onHost, type BayDraft } from '../../lib/hemieBundles';
 import type { DrawingCanvasPalette } from './drawingPreviewPalette';
+import type { DrawSnapFeedback } from '../../lib/drawSnapFeedback';
 
 // Blue dot + hint pill track snap/cursor while drawing; fall back to a committed
 // vertex only when the pointer is unavailable (e.g. cursor left the stage).
@@ -67,8 +70,14 @@ function getPlacementStartPoint(
 // Render drawing tooltip with the same high-contrast surface as canvas labels.
 function renderDrawingTooltip(
   text: string,
-  position: { x: number; y: number },
+  at: { x: number; y: number },
   palette: DrawingCanvasPalette,
+  // The "inside" mark shows beside the pointer's message: each needs its own key.
+  key = 'drawing-tooltip',
+  /** The panels over the canvas (`readCanvasPanels`): a message that would run under one goes left of the pointer, else beside the panel. */
+  panels: readonly RectBounds[] = [],
+  /** The canvas the message stays inside, below the page header (`getGeometryCanvasOverlaySafeTopPx`). */
+  visible: VisibleCanvas | null = null,
 ) {
   // A long message wraps at a readable width instead of running off the canvas.
   const MAX_TOOLTIP_WIDTH = 320;
@@ -76,9 +85,11 @@ function renderDrawingTooltip(
   const tooltipWidth = Math.min(oneLine, MAX_TOOLTIP_WIDTH);
   const lines = Math.ceil(oneLine / tooltipWidth);
   const tooltipHeight = 12 + lines * 15;
+  // The callers place it 10 px right of the pointer: left of it, the same gap.
+  const position = clearOfPanels({ ...at, width: tooltipWidth, height: tooltipHeight }, panels, visible, [{ x: at.x - 20 - tooltipWidth, y: at.y }]);
 
   return (
-    <Group key="drawing-tooltip">
+    <Group key={key}>
       <Rect
         x={position.x}
         y={position.y}
@@ -109,7 +120,11 @@ function renderDrawingTooltip(
   );
 }
 
-// eslint-disable-next-line react-refresh/only-export-components -- shared by canvas live overlays without duplicating pixel styling.
+/** The ring round the corner or point a drag or a draw click snaps to. */
+export function renderSnapRing(name: string, at: { x: number; y: number }, stroke: string) {
+  return <Circle name={name} x={at.x} y={at.y} radius={9} stroke={stroke} strokeWidth={3} listening={false} />;
+}
+
 export function renderDrawModeTooltipPill(
   text: string,
   position: { x: number; y: number },
@@ -146,7 +161,7 @@ export function renderDrawModeTooltipPill(
   );
 }
 
-export interface DrawingPreviewProps {
+export interface DrawingPreviewProps extends Partial<DrawSnapFeedback> {
   drawMode: DrawMode;
   drawPoints: Array<{ x: number; y: number }>;
   drawCursor: { x: number; y: number } | null;
@@ -168,11 +183,17 @@ export interface DrawingPreviewProps {
   bundleDrawHost?: BuildingElementOpaque | null;
   /** Bay or conservatory placement, before the first click: the wall under the cursor that can take the part. */
   bundleHostAt?: (point: { x: number; y: number }) => BuildingElementOpaque | null;
+  /** Roof placement: the outline a click at the cursor fits, and the hint beside the cursor (`roofToolHover`). */
+  roofHoverAt?: (point: { x: number; y: number }) => { ring: Array<{ x: number; y: number }>; badge: string | null } | null;
   /** Conservatory placement: an arc's end clicked (its curve follows the cursor) and the facets, or the footprint closed. */
   conservatoryDraft?: { arc: boolean; arcEnd: { x: number; y: number } | null; facets: number } | null;
   /** Bay placement: its shape (box, canted or bow) and a bow's facets. */
   bayDraft?: BayDraft | null;
-  drawingTooltip: { visible: boolean; text: string; position: { x: number; y: number } };
+  drawingTooltip: { visible: boolean; text: string; position: { x: number; y: number }; avoid?: RectBounds };
+  /** The shown panels over the canvas (canvas px, `readCanvasPanels`), which the pointer's message stays clear of. */
+  panels?: readonly RectBounds[];
+  /** The canvas below the page header, which the pointer's message stays inside. */
+  visibleCanvas?: VisibleCanvas | null;
   segmentLengthPreview: { visible: boolean; text: string; position: { x: number; y: number } };
   /** Bends of a Shift route preview (an L or a dog-leg); the preview line runs through them. */
   drawBends?: Array<{ x: number; y: number }>;
@@ -180,6 +201,7 @@ export interface DrawingPreviewProps {
 }
 
 const NO_BENDS: Array<{ x: number; y: number }> = [];
+const NO_PANELS: readonly RectBounds[] = [];
 
 export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview({
   drawMode,
@@ -199,11 +221,17 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
   dormerDrawPreviewCutout,
   bundleDrawHost = null,
   bundleHostAt,
+  roofHoverAt,
   conservatoryDraft = null,
   bayDraft = null,
   drawingTooltip,
+  panels = NO_PANELS,
+  visibleCanvas = null,
   segmentLengthPreview,
   drawBends = NO_BENDS,
+  drawSnapHint = '',
+  drawSnapRing = false,
+  drawSnapLines = NO_BENDS,
   canvasPalette,
 }) {
   const w2c = (p: { x: number; y: number }) => worldToCanvas(p, scale, panOffset, canvasCenter);
@@ -307,10 +335,24 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
         const tooltipText = baseTooltipText && drawPoints.length === 0 && (drawElementType === 'ThermalBridgeLinear' || drawElementType === 'MechanicalVentilationDuctwork' || drawElementType === 'WaterPipework')
           ? `${baseTooltipText} · Hold A for suggestions`
           : baseTooltipText;
+        const pillText = tooltipText && [tooltipText, drawSnapHint].filter(Boolean).join(' · ');
         const canvasPos = w2c(placementPoint);
-        const tooltipWidth = tooltipText ? getDrawModeTooltipPillWidth(tooltipText) : 0;
+        const tooltipWidth = pillText ? getDrawModeTooltipPillWidth(pillText) : 0;
         return (
           <Group key="draw-mode-indicator">
+            {drawSnapLines.flatMap((p, i) => (i % 2 ? [] : [
+              <Line
+                key={[p, drawSnapLines[i + 1]].flatMap((q) => [q.x, q.y]).join()}
+                name="draw-snap-line"
+                points={[p, drawSnapLines[i + 1]].flatMap((q) => [w2c(q).x, w2c(q).y])}
+                stroke={palette.snap}
+                // A plan's own lines are thin, and close together at a wall.
+                strokeWidth={drawSnapLines.length > 2 ? 2 : 4}
+                lineCap="round"
+                listening={false}
+              />,
+            ]))}
+            {drawSnapRing && renderSnapRing('draw-snap-ring', canvasPos, palette.snap)}
             <Circle
               name="drawing-preview-cursor"
               x={canvasPos.x}
@@ -319,7 +361,7 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
               fill={palette.snap}
               listening={false}
             />
-            {tooltipText && (() => {
+            {pillText && (() => {
               // Keep the pill inside the canvas (canvasCenter is half the stage size).
               const x = Math.max(4, Math.min(canvasPos.x - tooltipWidth / 2, canvasCenter.x * 2 - tooltipWidth - 4));
               let y = Math.max(4, Math.min(
@@ -338,9 +380,30 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
                   && y < lengthY + DRAW_MODE_TOOLTIP_PILL_HEIGHT && lengthY < y + DRAW_MODE_TOOLTIP_PILL_HEIGHT;
                 if (overlaps) y = Math.max(4, lengthY - DRAW_MODE_TOOLTIP_PILL_HEIGHT - 4);
               }
-              return renderDrawModeTooltipPill(tooltipText, { x, y }, palette);
+              return renderDrawModeTooltipPill(pillText, { x, y }, palette);
             })()}
           </Group>
+        );
+      })()}
+
+      {/* Roof placement: the outline a click fits, and the flat roof it fits around or replaces. */}
+      {drawMode === 'roof' && drawCursor && (() => {
+        const hover = roofHoverAt?.(drawCursor);
+        if (!hover) return null;
+        const at = w2c(drawCursor);
+        return (
+          <>
+            <Line
+              points={hover.ring.flatMap((p) => [w2c(p).x, w2c(p).y])}
+              stroke={palette.guide}
+              strokeWidth={2}
+              dash={[6, 4]}
+              closed
+              fill={palette.guideFill}
+              listening={false}
+            />
+            {hover.badge && renderDrawModeTooltipPill(hover.badge, { x: at.x + 14, y: at.y + 14 }, palette)}
+          </>
         );
       })()}
 
@@ -359,10 +422,10 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
         const inward = w2c({ x: onWall.x - (B.y - A.y) / length, y: onWall.y + (B.x - A.x) / length });
         const unit = Math.hypot(inward.x - base.x, inward.y - base.y) || 1;
         const at = { x: base.x + ((inward.x - base.x) / unit) * 52, y: base.y + ((inward.y - base.y) / unit) * 52 };
-        return renderDrawingTooltip('inside', { x: at.x - 30, y: at.y - 12 }, palette);
+        return renderDrawingTooltip('inside', { x: at.x - 30, y: at.y - 12 }, palette, 'inside-mark', [], visibleCanvas);
       })()}
 
-      {/* A conservatory's footprint: its corners so far, an arc through the cursor, then the cursor. */}
+      {/* A conservatory's footprint: its corners so far, an arc through the cursor, then the cursor; dashed back to the wall. */}
       {drawMode === 'conservatory' && bundleDrawHost && drawPoints.length > 0 && (() => {
         const last = drawPoints[drawPoints.length - 1];
         const arcEnd = conservatoryDraft?.arcEnd ?? null;
@@ -370,13 +433,26 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
           ? [...arcFacetCorners(last, arcEnd, drawCursor, conservatoryDraft?.facets ?? 5), arcEnd]
           : [drawCursor];
         const points = [...drawPoints, ...tail];
+        const end = points[points.length - 1];
+        const closing = points.length >= 3 ? [end, onHost(bundleDrawHost, end).point] : [];
         return (
-          <Line
-            points={points.flatMap((p) => [w2c(p).x, w2c(p).y])}
-            stroke={palette.guide}
-            strokeWidth={2}
-            listening={false}
-          />
+          <>
+            <Line
+              points={points.flatMap((p) => [w2c(p).x, w2c(p).y])}
+              stroke={palette.guide}
+              strokeWidth={2}
+              listening={false}
+            />
+            {closing.length > 0 && (
+              <Line
+                points={closing.flatMap((p) => [w2c(p).x, w2c(p).y])}
+                stroke={palette.guide}
+                strokeWidth={2}
+                dash={[6, 4]}
+                listening={false}
+              />
+            )}
+          </>
         );
       })()}
 
@@ -668,7 +744,7 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
           )}
           {drawPoints.map((point, i) => (
             <Circle
-              key={i}
+              key={`${point.x},${point.y}-${i}`}
               x={w2c(point).x}
               y={w2c(point).y}
               radius={4}
@@ -714,7 +790,7 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
           )}
           {drawPoints.map((point, index) => (
             <Circle
-              key={index}
+              key={`${point.x},${point.y}-${index}`}
               x={w2c(point).x}
               y={w2c(point).y}
               radius={3}
@@ -787,7 +863,7 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
               const prevWall = roomWalls[i - 1];
               return (
                 <Line
-                  key={`wall-${i}`}
+                  key={`wall-${wall.x},${wall.y}-${i}`}
                   points={[
                     w2c(prevWall).x, w2c(prevWall).y,
                     w2c(wall).x, w2c(wall).y,
@@ -863,7 +939,7 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
           )}
           {roomWalls.map((point, index) => (
             <Circle
-              key={index}
+              key={`${point.x},${point.y}-${index}`}
               x={w2c(point).x}
               y={w2c(point).y}
               radius={3}
@@ -888,7 +964,7 @@ export const DrawingPreview = memo<DrawingPreviewProps>(function DrawingPreview(
 
       {/* Pointer-following helper tooltip */}
       {drawingTooltip.visible &&
-        renderDrawingTooltip(drawingTooltip.text, drawingTooltip.position, palette)}
+        renderDrawingTooltip(drawingTooltip.text, drawingTooltip.position, palette, undefined, drawingTooltip.avoid ? [...panels, drawingTooltip.avoid] : panels, visibleCanvas)}
     </Group>
   );
 });

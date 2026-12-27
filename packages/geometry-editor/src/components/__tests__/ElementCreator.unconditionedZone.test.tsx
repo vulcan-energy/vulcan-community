@@ -22,7 +22,7 @@ const DIRECT_REFUSED = 'This HEM:EPC version cannot run an unconditioned zone by
 
 // An unconditioned zone (an unheated garage or porch) on a HEM:EPC new build: a Systems row holding
 // the zone, and the unheated-space elements that border it.
-function renderSelected(elements: Element[], selected: string, { existing = false, hemieForm = existing, products = false } = {}) {
+function renderSelected(elements: Element[], selected: string, { existing = false, hemieForm = existing, products = false }: { existing?: boolean; hemieForm?: boolean; products?: boolean } = {}) {
   __setSchemaObjectForTests(epcSchema as never);
   const port: GeometrySchemaPort = { ...canonicalGeometrySchemaPort, targetSchemaMode: () => 'core', targetRules: () => ({ constructionBands: hemieForm, hemDatabaseProducts: products }) };
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
@@ -52,6 +52,10 @@ const system = (extra?: Record<string, unknown>, subcategory?: string) => ({
   ...(subcategory ? { subcategory } : {}), ...(extra ? { extra_json: extra } : {}),
 }) as unknown as Element;
 const garage = (zone: Record<string, unknown>) => system({ ZoneUnconditioned: { Garage: zone } }, 'ZoneUnconditioned');
+// The garage zone's elements, as the editor stores them in the System row's extra_json.
+const garageElements = (store: ReturnType<typeof createGeometryStore>) =>
+  (store.getState().elementsById.garage.extra_json as { ZoneUnconditioned: { Garage: { building_element: Record<string, Record<string, unknown>> } } })
+    .ZoneUnconditioned.Garage.building_element;
 const wall = (extra: Record<string, unknown>) => ({
   id: 'wall', name: 'Garage wall', type: 'BuildingElementAdjacentUnconditionedSpace_Simple', zoneId: 'z',
   width: 4, height: 2.4, area: 9.6, pitch: 90, parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
@@ -72,8 +76,8 @@ it('edits the zone envelope and shows Direct disabled with its reason; opening w
   const before = garage({ method: 'Calculated' });
   const store = renderSelected([before], 'garage');
   expect(store.getState().elementsById.garage).toBe(before);
-  expect(screen.getByRole('button', { name: 'Direct' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Direct' })).toHaveAttribute('title', DIRECT_REFUSED);
+  expect(screen.getByRole('button', { name: 'Direct' })).toHaveAttribute('aria-disabled', 'true');
+  expect(screen.getByRole('button', { name: 'Direct' })).toHaveAccessibleDescription(DIRECT_REFUSED);
   const user = userEvent.setup();
   await user.click(screen.getByRole('button', { name: 'Add window' }));
   await user.click(screen.getByRole('button', { name: 'Add wall or roof' }));
@@ -85,7 +89,7 @@ it('edits the zone envelope and shows Direct disabled with its reason; opening w
   expect(screen.getByPlaceholderText('0.5')).toHaveValue('');
   expect(screen.queryByText(/Adjustment factor/)).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Remove Window' }));
-  expect(Object.keys((store.getState().elementsById.garage.extra_json as any).ZoneUnconditioned.Garage.building_element)).toEqual(['Wall']);
+  expect(Object.keys(garageElements(store))).toEqual(['Wall']);
 });
 
 it('switches a Direct zone from a CSV to Calculated, dropping the Direct inputs', async () => {
@@ -132,7 +136,7 @@ it('fills a zone window in order, with its area from width × height and shading
   expect(screen.getByText('Orientation')).toBeInTheDocument();
   expect(screen.getByText('from width × height')).toBeInTheDocument();
   const user = userEvent.setup();
-  const window = () => (store.getState().elementsById.garage.extra_json as any).ZoneUnconditioned.Garage.building_element.Window;
+  const window = () => garageElements(store).Window;
   const field = (key: string) => within(document.querySelector<HTMLElement>(`[data-field-key="${key}"]`)!).getByRole('textbox');
   await user.type(field('width'), '1.2');
   await user.type(field('height'), '1.5');
@@ -150,7 +154,7 @@ it('keeps a stored window area that differs from width × height until the user 
   const store = renderSelected([garage({ method: 'Calculated', building_element: { Window: {
     type: 'BuildingElementZoneUnconditionedTransparent', width: 1, height: 1, area: 2, g_value: 0.6,
   } } })], 'garage');
-  const window = () => (store.getState().elementsById.garage.extra_json as any).ZoneUnconditioned.Garage.building_element.Window;
+  const window = () => garageElements(store).Window;
   expect(screen.queryByText('from width × height')).not.toBeInTheDocument();
   const user = userEvent.setup();
   const gValue = within(document.querySelector<HTMLElement>('[data-field-key="g_value"]')!).getByRole('textbox');
@@ -167,7 +171,7 @@ it('keeps the shading values the new kind takes', async () => {
   const store = renderSelected([garage({ method: 'Calculated', building_element: { Window: {
     type: 'BuildingElementZoneUnconditionedTransparent', shading: [{ type: 'overhang', depth: 0.5, distance: 0.2 }],
   } } })], 'garage');
-  const shading = () => (store.getState().elementsById.garage.extra_json as any).ZoneUnconditioned.Garage.building_element.Window.shading;
+  const shading = () => garageElements(store).Window.shading;
   const user = userEvent.setup();
   await user.selectOptions(screen.getByLabelText('Shading 1'), 'sidefinleft');
   expect(shading()).toEqual([{ type: 'sidefinleft', depth: 0.5, distance: 0.2 }]);
@@ -180,7 +184,7 @@ it('keeps a CSV window area when width and height are entered later; a near-equa
     Window: { type: 'BuildingElementZoneUnconditionedTransparent', area: 2 },
     Square: { type: 'BuildingElementZoneUnconditionedTransparent', width: 1.25, height: 1.25, area: 1.5625 },
   } })], 'garage');
-  const window = () => (store.getState().elementsById.garage.extra_json as any).ZoneUnconditioned.Garage.building_element.Window;
+  const window = () => garageElements(store).Window;
   expect(screen.getAllByText('from width × height')).toHaveLength(1);
   const user = userEvent.setup();
   const field = (key: string) => within(document.querySelectorAll<HTMLElement>(`[data-field-key="${key}"]`)[0]).getByRole('textbox');

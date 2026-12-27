@@ -23,6 +23,7 @@ import { type FacadeOpeningEdgeRole, type FacadeOpeningTbProposal } from './prop
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
 import { bottomEdgeRoofRuns, pitchedRoofsForWalls } from '../../lib/roofCutouts';
 import { isExternalLineWall } from './proposeExternalCorners';
+import { isColdRoofPlane } from '../../lib/roofElement';
 
 const MIN_WALL_PLAN_LEN_M = 0.05;
 const ROOF_WALL_Z_OVERLAP_PAD_M = 0.45;
@@ -51,13 +52,7 @@ function isDormerVerticalWallForHostMeet(w: BuildingElementOpaque): boolean {
   const c = w.coordinates;
   if (!c || c.length !== 2) return false;
   if (Math.hypot(c[1]!.x - c[0]!.x, c[1]!.y - c[0]!.y) < MIN_WALL_PLAN_LEN_M) return false;
-  const h = typeof w.height === 'number' && w.height > 0 ? w.height : 0;
-  return h > 0;
-}
-
-function junctionR8OrR9ForRoof(roof: BuildingElementOpaque): 'R8' | 'R9' {
-  const cold = !!(roof as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof;
-  return cold ? 'R9' : 'R8';
+  return typeof w.height === 'number' && w.height > 0;
 }
 
 function coldPitchedRoofBoundaryZM(
@@ -89,7 +84,7 @@ export function proposeDormerWallToHostRoofR8R9ThermalBridges(
     B: { x: number; y: number },
     run: string | null,
   ): void => {
-    const cold = !!(roof as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof;
+    const cold = isColdRoofPlane(roof, elements);
     const coldBoundaryZM = cold ? coldPitchedRoofBoundaryZM(roof, elements, floors) : null;
     const z0 = coldBoundaryZM ?? roofTopElevationAtPlanM(roof, A.x, A.y, floors, globalOrientationOffset);
     const z1 = coldBoundaryZM ?? roofTopElevationAtPlanM(roof, B.x, B.y, floors, globalOrientationOffset);
@@ -106,7 +101,7 @@ export function proposeDormerWallToHostRoofR8R9ThermalBridges(
     const len = cold ? planLen : computeThermalBridgeLinearRunLengthM([c0, c1]);
     if (len < MIN_WALL_PLAN_LEN_M) return;
 
-    const junctionCode = junctionR8OrR9ForRoof(roof);
+    const junctionCode = cold ? 'R9' : 'R8';
     const ins = cold
       ? 'cold roof (insulation at ceiling line)'
       : 'warm roof (insulation at rafter line)';

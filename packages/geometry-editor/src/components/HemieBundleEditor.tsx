@@ -7,17 +7,25 @@
 // A committed change redraws the members in place; what the user set on a member (its fabric,
 // a window's opening type) stays.
 
-import { useState, type ReactNode } from 'react';
+import { isRoofPlane } from '../lib/roofElement';
+import { PanelTitleHelp } from './Tooltip';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useGoToLanding } from '../lib/useGoToLanding';
 import type { BuildingElementOpaque, Element } from '../geometry/types';
 import { roundToTwoDecimals } from '../geometry/constants';
 import { useGeometryStore, useGeometryStoreApi } from '../stores/geometryStore';
+import { useRoofBasis } from '../hooks/useRoofBasis';
+import { LitButton } from './FieldSource';
+import { deletionSet } from '../lib/deletionSet';
 import { useTargetRules } from '../hooks/useTargetRules';
 import { openFabricTab } from '../lib/fieldSource';
-import { changeWithUndo } from '../lib/undoToast';
-import { hemieConstructionSetting } from '../lib/hemieFabric';
-import { targetValidationIssues, type IssueAction } from '../lib/buildErrorDisplay';
+import { clickIssueAction, issueAction } from '../lib/elementIssueActions';
+import { hemieConstructionSetting, hemieConstructionTypeLabel } from '../lib/hemieFabric';
+import { fabricRowField } from '../lib/fabricPreset';
+import { rowInfo } from '../lib/modelPresets';
+import { targetValidationIssues, type TargetIssue } from '../lib/buildErrorDisplay';
 import { usesEpcGlobalValues } from '../lib/globalSettingsValidation';
-import { changedSinceCheck, type IssueFix } from '../types/buildErrors';
+import { changedSinceCheck } from '../types/buildErrors';
 import {
   bayCoveredAbove,
   bayParametersProblem,
@@ -25,7 +33,7 @@ import {
   bayWindowsDrawn,
   conservatoryGlazingOpeningType,
   conservatoryParametersProblem,
-  detachHemieBundle,
+  detachPart,
   drawHemieBundle,
   getHemieBundle,
   getHemieBundleMembers,
@@ -35,26 +43,30 @@ import {
   hemieBundleParameters,
   hemieBundleParts,
   parseRoofRole,
-  partFixDeletes,
+  drawRoofChecked,
   partIssueElements,
   partRoofMembers,
   planBundleRename,
+  refitRoof,
   withConservatoryGlazingOpeningType,
   type BayParameters,
   type BayWindow,
   type ConservatoryParameters,
-  WINDOW_OPENING_TYPES,
+  CONSERVATORY_OPENING_TYPE_OPTIONS,
+  OPENING_TYPE_OPTIONS,
   openingTypeBulkWindows,
   windowSections,
   withOpeningType,
 } from '../lib/hemieBundles';
 import { Labelled, TipLabel, type TipKind } from './PartFieldLabel';
-import { CompactSegmentedControl } from './WindowDetailControls';
+import { SourceNote } from './FieldSource';
 import { StandardDropdown } from './StandardDropdown';
 import { StandardInput } from './StandardInput';
-import { drawRoofPart, fitRoofPart, partRoofParameters, ROOF_SHAPE_LABELS, roofAnchor, roofBlankNotice, roofEpcNotes, roofOutline, roofOutlineChanged, roofParameters, roofPitchDegrees, roofShape, type RoofParameters } from '../lib/roofPart';
+import { drawRoofPart, fitRoofPart, partRoofEpcProblem, partRoofParameters, ROOF_SHAPE_LABELS, roofAnchor, roofBlankNotice, roofEpcNotes, roofFaultIssueOf, roofOffItsWalls, roofRefitOffered, roofUncoveredWarnings, kneeWallsApart, inLineTypesNote, roomPartNote, roofParameters, roofPartFit, roofPitchDegrees, roofPointNow, roofShape, type RoofBasis, type RoofParameters } from '../lib/roofPart';
 import { fhsFloorCodeForCanvasFloor } from '../lib/storeySemantics';
 import { RoofPartFields, type RoofPartView } from './RoofPartFields';
+import { setChoicePreview } from '../lib/choicePreview';
+import { Tooltip } from './Tooltip';
 import './HemieBundleEditor.css';
 
 type Parameters = BayParameters & ConservatoryParameters;
@@ -134,7 +146,21 @@ export function HemieBundleEditor({
 }) {
   const store = useGeometryStoreApi();
   const elementsById = useGeometryStore((s) => s.elementsById);
+  const globalOrientationOffset = useGeometryStore((s) => s.globalOrientationOffset);
+  // The building parts the last check found: a room in the roof names the one it goes in.
+  const buildingParts = useGeometryStore((s) => s.targetValidation?.buildingParts);
+  const zones = useGeometryStore((s) => s.zones);
+  // A choice's preview is drawn from the model as it was: any change (an undo, an edit) ends it.
+  useEffect(() => setChoicePreview(null), [elementsById]);
+  const [body, setBody] = useState<HTMLDivElement | null>(null);
+  // A go-to to the marked member's field (a To check row, a run blocker) lands here (`requestGoTo`).
+  useGoToLanding(body, markedId);
   const { constructionBands: epc } = useTargetRules();
+  // A roof's Fabric row, named as the Fabric tab names it: on an existing building its construction type's row, on
+  // a new build the presets' roof row (`PRESET_ROWS`).
+  const fabricRoofRow = (type: 'unheated_pitched_roof' | 'heated_pitched_roof' | 'flat_roof') => (epc
+    ? { label: hemieConstructionTypeLabel(type), field: hemieConstructionSetting(type) }
+    : { label: rowInfo('roof').heading, field: fabricRowField('roof') });
   const [edits, setEdits] = useState<Edits>({});
   const all = Object.values(elementsById);
   const tag = getHemieBundle(anchor)!;
@@ -163,23 +189,35 @@ export function HemieBundleEditor({
   const roofProblem = problems.roof ?? null;
   const drawProblem = problems.draw ?? null;
   const setRenameProblem = (rename: string | null) => setProblems((p) => ({ ...p, rename }));
-  // Fitted with the values on screen, so the section, ridge and notice follow each edit.
-  const roof = isRoof ? roofView(anchor, all, edits as Partial<RoofParameters>) : null;
+  // Fitted with the values on screen, so the section, ridge and notice follow each edit: once per change to them or
+  // the model, not on every render (a refused fit tries each wall it could name: `soundFix`).
+  const basis = useRoofBasis();
+  const roof = useMemo(() => (isRoof ? roofView(anchor, Object.values(elementsById), edits as Partial<RoofParameters>, basis) : null),
+    [isRoof, anchor, elementsById, edits, basis]);
   // Planes saved as drawn are kept until refitted, as an outline that changed is.
   const roofDrawn = isRoof && !!roof?.parameters.drawn;
-  const roofChanged = isRoof && (roofDrawn || roofOutlineChanged(anchor, all));
-  const notice = roofProblem ?? drawProblem ?? problem ?? hostProblem ?? hemieBundleMissing(anchor, all, epc) ?? (ownRoofDrawn ? 'Roof as drawn' : null);
+  const roofChanged = isRoof && (roofDrawn || roofRefitOffered(anchor, all));
+  // A roof its walls have left stops the run: the notice is that issue's text (`roofOffItsWalls`).
+  const offWalls = useMemo(() => (isRoof ? roofOffItsWalls(anchor, Object.values(elementsById), basis) : null), [isRoof, anchor, elementsById, basis]);
+  // A roof that is not sound stops the run: the notice is that issue's text (`roofFaultIssue`), on the roof saved (an edit draws it at once).
+  const roofFault = roof && !roof.problem && !offWalls ? roofFaultIssueOf(anchor, elementsById, basis) : null;
+  const notice = roofProblem ?? drawProblem ?? problem ?? hostProblem?.message ?? hemieBundleMissing(anchor, all, epc) ?? (ownRoofDrawn ? 'Roof as drawn' : null);
+  // HEM:EPC refuses a part roof both flat and pitched where it is drawn, not at the run.
+  const roofEpcProblem = epc && roof?.outline && roof.fit ? partRoofEpcProblem(roof.outline, roof.parameters, roof.fit) : null;
   const roofNotice = roof
-    ? roof.problem ?? roofProblem ?? (roof.outline ? roofBlankNotice(name, roof.outline, roof.parameters) : null) ?? (roofDrawn ? 'Roof as drawn' : roofChanged ? 'Outline changed: refit the roof' : null)
+    ? roof.problem ?? roofProblem ?? roofEpcProblem ?? (roof.outline ? roofBlankNotice(name, roof.outline, roof.parameters)?.message : null) ?? roofFault ?? (roofDrawn ? 'Roof as drawn' : offWalls?.message ?? (roofChanged ? 'Refit the roof: it no longer fits' : null))
     : null;
-  const roofNotes = roof ? [...('fit' in roof && roof.fit ? roof.fit.notes : []), ...(epc ? roofEpcNotes(roof) : [])] : [];
+  const partNote = isRoof && epc ? roomPartNote(anchor, buildingParts, zones, all) : null;
+  const inLineNote = roof?.outline ? inLineTypesNote(roof.outline, roof.parameters) : null;
+  // The floor the fitted roof leaves under no roof (`roofUncoveredWarnings`): the Elements row's warning, here in full.
+  const uncovered = roof && !roof.problem && !offWalls && !roofFault ? roofUncoveredWarnings(anchor, elementsById) : [];
+  const roofNotes = roof ? [...(inLineNote ? [inLineNote] : []), ...('fit' in roof && roof.fit ? roof.fit.notes : []), ...(epc ? roofEpcNotes(roof) : []), ...(partNote ? [partNote] : [])] : [];
   const blankFields = isRoof || isBay ? [] : blankRequired(draft, epc, ownRoof.length > 0);
   const firstBlank = blankFields[0];
 
   /** Makes the part's members ordinary elements at once; the toast's Undo puts the part back. */
   const detach = () => {
-    const what = isRoof ? 'separate roof planes' : `separate elements${isBay ? '' : ' and is not entered as a conservatory'}`;
-    changeWithUndo(store, `Detached '${name}'. It is now ${members.length} ${what}.`, () => detachHemieBundle(store.getState(), tag.bundle_id));
+    detachPart(store, anchor);
     onDone();
   };
 
@@ -201,16 +239,20 @@ export function HemieBundleEditor({
   };
 
   /** Refits the roof with these parameters (undefined clears one). */
-  const commitRoof = (next: Partial<RoofParameters>) => {
-    const parameters = Object.fromEntries(
-      Object.entries({ ...roofParameters(store.getState().elementsById[anchor.id] ?? anchor), ...edits, ...next }).filter(([, value]) => value !== undefined),
-    ) as unknown as RoofParameters;
-    const drawn = drawRoofPart(store.getState(), parameters, store.getState().elementsById[anchor.id] ?? anchor);
+  const roofWith = (next: Partial<RoofParameters>) => Object.fromEntries(
+    Object.entries({ ...roofParameters(store.getState().elementsById[anchor.id] ?? anchor), ...edits, ...next }).filter(([, value]) => value !== undefined),
+  ) as unknown as RoofParameters;
+  /** What a roof draw leaves on screen: its problem with the typed values kept, or the redrawn part. */
+  const settleRoofDraw = (drawn: ReturnType<typeof drawRoofPart>, next: Partial<RoofParameters>) => {
     setProblems((p) => ({ ...p, roof: 'problem' in drawn ? drawn.problem : null }));
     // Typed values stay on screen while they cannot be drawn, as for the other parts.
     setEdits('problem' in drawn ? { ...edits, ...next } : {});
     if (!('problem' in drawn)) onRedrawn(getHemieBundleMembers(Object.values(store.getState().elementsById), tag.bundle_id).map((member) => member.id));
   };
+  const commitRoof = (next: Partial<RoofParameters>) =>
+    settleRoofDraw(drawRoofChecked(store.getState(), store.getState().elementsById[anchor.id] ?? anchor, roofWith(next), epc), next);
+  /** Refit (`refitRoof`, as the issue of a roof off its walls names it): the roof fitted again with the values on screen. */
+  const refit = () => settleRoofDraw(refitRoof(store, anchor.id, epc, edits as Partial<RoofParameters>), {});
 
   /** Refits a conservatory's roof saved as drawn, as Refit does in the roof editor. */
   const refitOwnRoof = () => {
@@ -265,7 +307,6 @@ export function HemieBundleEditor({
       partId={tag.bundle_id}
       kind={isBay ? 'Bay' : 'Conservatory'}
       roof={ownRoof}
-      all={all}
       onOpenPart={onOpenPart}
       onProblem={(roof) => setProblems((p) => ({ ...p, roof }))}
     />
@@ -286,7 +327,7 @@ export function HemieBundleEditor({
     commit,
     input,
     numberField: (key, label, options = {}) => (
-      <Labelled label={label} tip={options.tip} kind={isBay ? 'Bay' : 'Conservatory'}
+      <Labelled label={label} tip={options.tip} kind={isBay ? 'Bay' : 'Conservatory'} fieldKey={String(key)}
         source={draft[key] === undefined ? options.source : undefined}>
         {input(key, label, options.placeholder, options.unit)}
       </Labelled>
@@ -301,14 +342,16 @@ export function HemieBundleEditor({
     <div className="element-creator part-editor">
       {roofOfAnchor ? (
         <div className="part-back-link">
-          <button type="button" className="field-source-note__link" onClick={() => onOpenPart(roofOfAnchor.id)}>
+          <LitButton className="field-source-note__link" lightIds={[roofOfAnchor.id]} onClick={() => onOpenPart(roofOfAnchor.id)}>
             ‹ {getHemieBundle(roofOfAnchor)!.bundle_name ?? roofOfAnchor.name}
-          </button>
+          </LitButton>
         </div>
       ) : null}
       {/* Row 1, as the element editor's: the part's kind, its name and where it stands, on the drag handle's line. */}
       <div className="element-editor-header element-editor-header--rows">
-        <span className="controls-label element-editor-header__title part-editor__kind">{isRoof ? 'Roof' : isBay ? 'Bay' : 'Conservatory'}</span>
+        <h2 className="controls-label element-editor-header__title part-editor__kind">
+          {isRoof ? <PanelTitleHelp id="roof-part" title="Roof" /> : isBay ? <PanelTitleHelp id="bay-part" title="Bay" /> : <PanelTitleHelp id="conservatory-part" title="Conservatory" />}
+        </h2>
         <div className="element-editor-header__name">
           <StandardInput
             type="text"
@@ -326,15 +369,14 @@ export function HemieBundleEditor({
         <span className="part-editor__host" title={where ?? undefined}>{where}</span>
       </div>
       {/* Just after placing, GeometryCanvas focuses this field (a choice: its first option). */}
-      <div className="part-editor__body" data-first-blank={firstBlank}>
-        {roof ? <RoofPartFields view={roof} epc={epc} commit={commitRoof} /> : isBay ? <BayFields kit={kit} /> : <ConservatoryFields kit={kit} />}
+      <div className="part-editor__body" data-first-blank={firstBlank} ref={setBody}>
+        {roof ? <RoofPartFields view={roof} epc={epc} commit={commitRoof} offset={globalOrientationOffset} /> : isBay ? <BayFields kit={kit} /> : <ConservatoryFields kit={kit} />}
         {renameProblem ?? (roof ? roofNotice : notice)
           ? <div className="field-source-note part-editor__notice" role="alert">{renameProblem ?? (roof ? roofNotice : notice)}</div>
           : null}
-        {isRoof ? null : (
-          <PartIssues anchor={anchor} members={[...members, ...ownRoof]} host={host} epc={epc} detach={detach}
-            onProblem={(drawProblem) => setProblems((p) => ({ ...p, draw: drawProblem }))} onRedrawn={onRedrawn} />
-        )}
+        <PartIssues anchor={anchor} members={[...members, ...ownRoof]} epc={epc} detach={detach}
+          onProblem={(drawProblem) => setProblems((p) => ({ ...p, draw: drawProblem }))} onRedrawn={onRedrawn} />
+        {uncovered.map((text) => <div key={text} className="field-source-note part-editor__notice part-editor__notice--warning" role="status">{text}</div>)}
         {roofNotes.map((text) => <div key={text} className="field-source-note">{text}</div>)}
         <div className="part-editor__divider" />
         <Labelled label="Parts" tip="parts" kind={isRoof ? 'Roof' : isBay ? 'Bay' : 'Conservatory'}>
@@ -347,38 +389,41 @@ export function HemieBundleEditor({
                 aria-pressed={part === marked}
                 onClick={() => onEditMembers(part.ids)}
               >
-                {part.label}{part.mixed ? ' · Mixed' : ''}
+                {part.label}{part.mixed ? ` · ${part.mixed} values` : ''}
               </button>
             ))}
           </div>
           {roof && epc && roof.parameters.use === 'vaulted' ? (
-            // HEM:EPC has no default for a vaulted ceiling: Fabric › Pitched roof holds loft fields only.
+            // HEM:EPC has no default for a vaulted ceiling: the unheated pitched roof row holds loft fields only.
             <div className="field-source-note" title="HEM:EPC has no default for a vaulted ceiling.">Enter a U-value for each slope.</div>
           ) : roof && roof.parameters.use === 'room' ? (
             <>
               <div className="field-source-note">
                 Slopes from{' '}
-                <button type="button" className="field-source-note__link" onClick={() => openFabricTab(epc ? hemieConstructionSetting('heated_pitched_roof') : undefined)}>
-                  Fabric › Heated pitched roof
+                <button type="button" className="field-source-note__link" onClick={() => openFabricTab(fabricRoofRow('heated_pitched_roof').field)}>
+                  Fabric › {fabricRoofRow('heated_pitched_roof').label}
                 </button>
                 .
               </div>
               {members.some((m) => parseRoofRole(getHemieBundle(m)?.role ?? '')?.kind === 'void') ? (
                 <div className="field-source-note">
                   Voids from{' '}
-                  <button type="button" className="field-source-note__link" onClick={() => openFabricTab(epc ? hemieConstructionSetting('unheated_pitched_roof') : undefined)}>
-                    Fabric › Pitched roof
+                  <button type="button" className="field-source-note__link" onClick={() => openFabricTab(fabricRoofRow('unheated_pitched_roof').field)}>
+                    Fabric › {fabricRoofRow('unheated_pitched_roof').label}
                   </button>
                   .
                 </div>
               ) : null}
             </>
           ) : roof && !roof.parameters.part ? (
-            <div className="field-source-note" title={roof.parameters.use === 'vaulted' ? 'A U-value set on a slope replaces it.' : undefined}>
-              {roof.parameters.use === 'vaulted' ? 'Slopes' : 'Loft insulation'} from{' '}
-              <button type="button" className="field-source-note__link" onClick={() => openFabricTab(epc ? hemieConstructionSetting('unheated_pitched_roof') : undefined)}>
-                Fabric › Pitched roof
-              </button>
+            <div className="field-source-note">
+              {/* HEM:EPC takes a flat roof as its Flat roof construction (`hemie.rs`). */}
+              {roof.parameters.flat ? 'Roof' : roof.parameters.use === 'vaulted' ? 'Slopes' : 'Loft insulation'} from{' '}
+              <Tooltip tier="hint" text={roof.parameters.use === 'vaulted' && !roof.parameters.flat ? 'A U-value set on a slope replaces it.' : null}>
+                <button type="button" className="field-source-note__link" onClick={() => openFabricTab(fabricRoofRow(roof.parameters.flat ? 'flat_roof' : 'unheated_pitched_roof').field)}>
+                  Fabric › {fabricRoofRow(roof.parameters.flat ? 'flat_roof' : 'unheated_pitched_roof').label}
+                </button>
+              </Tooltip>
               .
             </div>
           ) : null}
@@ -388,8 +433,8 @@ export function HemieBundleEditor({
         <div className="form-actions element-editor-actions-row element-editor-actions-row--three">
           <div className="element-editor-footer-group">
             {roofChanged || ownRoofDrawn ? (
-              <button type="button" className="btn btn-standard btn-yellow editor-action-btn editor-action-btn--primary" onClick={() => (roofChanged ? commitRoof({ outline: undefined }) : refitOwnRoof())}>Refit</button>
-            ) : host && hostProblem ? (
+              <button type="button" className="btn btn-standard btn-yellow editor-action-btn editor-action-btn--primary" onClick={() => (roofChanged ? refit() : refitOwnRoof())}>Refit</button>
+            ) : host && hostProblem?.placeAgain && !problem ? (
               <button type="button" className="btn btn-standard btn-yellow editor-action-btn editor-action-btn--primary" onClick={() => commit({})}>Place again</button>
             ) : (
               <button type="button" className="btn btn-standard btn-yellow editor-action-btn editor-action-btn--primary" onClick={onDone}>Done</button>
@@ -397,7 +442,8 @@ export function HemieBundleEditor({
             <button type="button" className="btn editor-action-btn editor-action-btn--secondary" onClick={detach}>Detach</button>
           </div>
           <div className="element-editor-footer-group element-editor-footer-group--danger">
-            <button type="button" className="btn btn-standard btn-danger editor-action-btn editor-action-btn--danger" onClick={onDelete}>Delete</button>
+            <LitButton className="btn btn-standard btn-danger editor-action-btn editor-action-btn--danger" onClick={onDelete}
+              lightIds={() => deletionSet(store.getState().elementsById, store.getState().selectedElementIds).ids}>Delete</LitButton>
           </div>
         </div>
       </div>
@@ -406,14 +452,13 @@ export function HemieBundleEditor({
 }
 
 /**
- * The live check's errors on a bay's or conservatory's members (its roof's too) and on the windows and
- * doors drawn in its walls, each with the converter's one fix (`IssueFix`) as one undo step. A field's error stays
- * on its member's own editor.
+ * The live check's errors and warnings on a part's members (a roof part's planes; a bay's or conservatory's walls, floor and roof) and on the windows and
+ * doors drawn in its walls (`targetValidationIssues`, as the element editor and the panel read them), each with the
+ * converter's one fix (`IssueFix`) as one undo step. A field's issue stays on its member's own editor.
  */
-function PartIssues({ anchor, members, host, epc, detach, onProblem, onRedrawn }: {
+function PartIssues({ anchor, members, epc, detach, onProblem, onRedrawn }: {
   anchor: Element;
   members: Element[];
-  host: BuildingElementOpaque | null;
   epc: boolean;
   detach: () => void;
   onProblem: (problem: string | null) => void;
@@ -426,37 +471,21 @@ function PartIssues({ anchor, members, host, epc, detach, onProblem, onRedrawn }
   const epcForm = usesEpcGlobalValues(useTargetRules().requiredMetadataRows);
   const all = Object.values(elementsById);
   const tag = getHemieBundle(anchor)!;
-  const name = tag.bundle_name ?? anchor.name;
-
-  /** Draws the part again from its saved values on its host wall. */
-  const placeAgain = (wall: BuildingElementOpaque) => {
-    changeWithUndo(store, `Placed '${name}' again on '${wall.name}'.`, () => {
-      const drawn = drawHemieBundle(store.getState(), tag.kind, wall, hemieBundleParameters(anchor, all)!, anchor, epc);
-      onProblem('problem' in drawn ? drawn.problem : null);
-    });
+  const onPlaced = (problem: string | null) => {
+    onProblem(problem);
     onRedrawn(getHemieBundleMembers(Object.values(store.getState().elementsById), tag.bundle_id).map((member) => member.id));
   };
-  const fixAction = (fix: IssueFix | undefined, element: Element): IssueAction | undefined => {
-    if (fix === 'place_again') return host ? { label: 'Place again', run: () => placeAgain(host) } : undefined;
-    if (fix === 'detach') return { label: 'Detach', run: detach };
-    const going = fix === 'delete' ? partFixDeletes(element, all) : [];
-    if (!going.length) return undefined;
-    const label = going.length > 1 ? 'Delete windows' : going[0]!.type === 'BuildingElementTransparent' ? 'Delete window' : 'Delete door';
-    return {
-      label,
-      run: () => changeWithUndo(store, `Deleted ${going.map((e) => `'${e.name}'`).join(', ')}.`, () => store.getState().removeElements(going.map((e) => e.id))),
-    };
-  };
+  const fixAction = (issue: TargetIssue, element: Element) => issueAction(store, { elementId: element.id, fix: issue.fix, code: issue.code, message: issue.message }, { epc, part: { bundleId: tag.bundle_id, detach, onPlaced } });
 
   const checked = targetValidationIssues(targetValidation, { zones, elements: all }, { epcForm }).elements;
   const issues = partIssueElements(members, all).flatMap((element) => (changedSinceCheck(targetValidation, elementsById, element.id) ? [] : (checked.get(element.id) ?? [])
-    .flatMap((issue) => (issue.warning || issue.fieldKey ? [] : [{ key: `${element.id}:${issue.message}`, message: issue.message, action: fixAction(issue.fix, element) }]))));
+    .flatMap((issue) => (issue.fieldKey ? [] : [{ key: `${element.id}:${issue.message}`, message: issue.message, warning: issue.warning, action: fixAction(issue, element) }]))));
   return (
     <>
       {issues.map((issue) => (
         <div key={issue.key} className="part-editor__issue">
-          <div className="field-source-note part-editor__notice" role="alert">{issue.message}</div>
-          {issue.action ? <button type="button" className="btn btn-small btn-secondary" onClick={issue.action.run}>{issue.action.label}</button> : null}
+          <div className={`field-source-note part-editor__notice${issue.warning ? ' part-editor__notice--warning' : ''}`} role={issue.warning ? 'status' : 'alert'}>{issue.message}</div>
+          {issue.action ? <button type="button" className="btn btn-small btn-secondary" onClick={() => clickIssueAction(issue.action!)}>{issue.action.label}</button> : null}
         </div>
       ))}
     </>
@@ -472,11 +501,11 @@ function BayFields({ kit }: { kit: FieldKit }) {
   const centred = H !== null && front ? (H - front.height) / 2 : null;
   return (
     <>
-      <div className="part-editor__two">
+      <div className="part-editor__two" data-message-row>
         {numberField('openingWidth', 'Opening width', { tip: 'openingWidth' })}
         {numberField('depth', 'Projection', { tip: 'depth' })}
       </div>
-      <div className="part-editor__two">
+      <div className="part-editor__two" data-message-row>
         {bow
           ? numberField('facets', 'Facets', { unit: '', tip: 'facets' })
           : numberField('frontWidth', 'Front facet', { placeholder: `${fmt(draft.openingWidth)} (box)`, tip: 'frontWidth' })}
@@ -493,11 +522,13 @@ function BayFields({ kit }: { kit: FieldKit }) {
       {epc && glazing.length ? (
         <>
           <BayWindowsOpen glazing={glazing} />
-          <div className="field-source-note" title="A value set on a window replaces it.">
+          <div className="field-source-note">
             Frame and glazing from{' '}
-            <button type="button" className="field-source-note__link" onClick={() => openFabricTab(hemieConstructionSetting('window'))}>
-              Fabric › Window
-            </button>
+            <Tooltip tier="hint" text="A value set on a window replaces it.">
+              <button type="button" className="field-source-note__link" onClick={() => openFabricTab(hemieConstructionSetting('window'))}>
+                Fabric › {hemieConstructionTypeLabel('window')}
+              </button>
+            </Tooltip>
             .
           </div>
         </>
@@ -525,8 +556,8 @@ function BayWindowsOpen({ glazing }: { glazing: Element[] }) {
         }}
         options={[
           { value: '', label: 'Choose' },
-          ...(value === 'mixed' ? [{ value: 'mixed', label: 'Mixed', disabled: true }] : []),
-          ...WINDOW_OPENING_TYPES.map((type) => ({ value: type, label: type.charAt(0).toUpperCase() + type.slice(1) })),
+          ...(value === 'mixed' ? [{ value: 'mixed', label: `${types.size} values`, disabled: true }] : []),
+          ...OPENING_TYPE_OPTIONS,
         ]}
         aria-label="Windows open"
         variant="ghost"
@@ -562,6 +593,8 @@ function BayWindowRows({ kit: { draft, host, epc, commit, edits, setEdits } }: {
         unit="m"
         aria-label={`${label} window ${dim}`}
         placeholder={spec && fallback !== undefined ? fmt(fallback) : 'none'}
+        // A blank size is what Vulcan draws: the width from the facet, the height its default.
+        helperText={spec && typed === undefined && fallback !== undefined ? <SourceNote>{dim === 'width' ? 'from the facet' : 'default'}</SourceNote> : undefined}
         onChange={(e) => {
           const raw = e.target.value;
           const next: Edits = {};
@@ -609,7 +642,7 @@ function ConservatoryFields({ kit: { draft, host, glazing, epc, commit, numberFi
         <>
           <Labelled label="Not entered in the EPC" readout={draft.conservatoryType === 'unheated' ? 'Unheated' : draft.conservatoryType === 'separated' ? 'Separated' : 'Not stated'} tip="notEntered" kind="Conservatory" />
           {draft.conservatoryType === 'unheated' ? (
-            <Labelled label="Unheated space type" tip="unheatedSpaceType" kind="Conservatory">
+            <Labelled label="Unheated space type" tip="unheatedSpaceType" kind="Conservatory" fieldKey="unheated_space_type">
               <StandardDropdown
                 value={draft.adjacentSpaceType ?? ''}
                 onChange={(value) => commit({ adjacentSpaceType: value || undefined })}
@@ -621,61 +654,57 @@ function ConservatoryFields({ kit: { draft, host, glazing, epc, commit, numberFi
             </Labelled>
           ) : null}
           <button type="button" className="btn-link" onClick={() => commit({ conservatoryType: 'non-separated', adjacentSpaceType: undefined })}>
-            Make it heated and open
+            Set as heated and open
           </button>
         </>
       ) : null}
       {/* Not entered: the converter reads only the type, the space type and the drawn span. */}
       {entered ? (
         <>
-          <div className="part-editor__two">
+          <div className="part-editor__two" data-message-row>
             {numberField('wallHeight', 'Eaves height', { placeholder: host ? fmt(host.height) : undefined, source: host ? `from ${host.name}` : undefined, tip: 'eavesHeight' })}
             {numberField('dwarfWallHeight', 'Dwarf wall', { tip: 'dwarfWallHeight' })}
           </div>
           {/* The roof is a roof part over the footprint: its shape and pitch are in the roof editor. */}
           {roofRow}
           {/* Only the existing-building EPC enters how the glazing opens. */}
-          {epc ? <div className="part-editor__two">{roofGlazed}<GlazingOpens glazing={glazing} /></div> : roofGlazed}
+          {epc ? <>{roofGlazed}<GlazingOpens glazing={glazing} /></> : roofGlazed}
         </>
       ) : null}
     </>
   );
 }
 
-const GLAZING_OPENS = [
-  { value: 'closed', label: 'Closed' },
-  { value: 'half opening top', label: 'Top ½' },
-  { value: 'top third opening', label: 'Top ⅓' },
-];
-
 /** How a conservatory's glazing opens: one choice written to every glazing of its walls and roof (blank is closed). */
 function GlazingOpens({ glazing }: { glazing: Element[] }) {
   const store = useGeometryStoreApi();
   const types = new Set(glazing.map((w) => conservatoryGlazingOpeningType(w) || 'closed'));
-  // Blank is closed, so a conservatory with no glazing yet shows Closed; glazing that differs shows no choice.
+  // Blank is closed, so a conservatory with no glazing yet shows Does not open; glazing that differs shows how many values.
   const value = types.size === 0 ? 'closed' : types.size === 1 ? [...types][0] : '';
   return (
-    <Labelled label="Glazing opens" tip="glazingOpens">
-      <div className="part-editor__opens">
-      <CompactSegmentedControl
-        ariaLabel="Glazing opens"
+    <Labelled label="Glazing opens" tip="glazingOpens" value={value}>
+      <StandardDropdown
+        aria-label="Glazing opens"
         value={value}
-        options={GLAZING_OPENS}
-        onChange={(type) => store.getState().updateElementsBulk(Object.fromEntries(glazing.map((w) => [w.id, {
-          extra_json: withConservatoryGlazingOpeningType(w, type === 'closed' ? null : type),
-        }])))}
+        options={[...(value === '' ? [{ value: '', label: `${types.size} values`, disabled: true }] : []), ...CONSERVATORY_OPENING_TYPE_OPTIONS]}
+        onChange={(type) => {
+          if (!type) return;
+          store.getState().updateElementsBulk(Object.fromEntries(glazing.map((w) => [w.id, {
+            extra_json: withConservatoryGlazingOpeningType(w, type === 'closed' ? null : type),
+          }])));
+        }}
+        variant="ghost"
+        size="md"
       />
-      </div>
     </Labelled>
   );
 }
 
 /** A part's roof: a roof part over it, as shape · pitch · slopes with Edit ›, or None with Add roof. */
-function PartRoofRow({ partId, kind, roof, all, onOpenPart, onProblem }: {
+function PartRoofRow({ partId, kind, roof, onOpenPart, onProblem }: {
   partId: string;
   kind: TipKind;
   roof: Element[];
-  all: Element[];
   onOpenPart: (anchorId: string) => void;
   onProblem: (problem: string | null) => void;
 }) {
@@ -689,8 +718,10 @@ function PartRoofRow({ partId, kind, roof, all, onOpenPart, onProblem }: {
     onProblem('problem' in drawn ? drawn.problem : null);
     if (!('problem' in drawn)) onOpenPart(drawn.anchorId);
   };
-  const view = anchor ? roofView(anchor, all, {}) : null;
-  const slopes = roof.filter((m) => m.type === 'BuildingElementOpaque').length;
+  const basis = useRoofBasis();
+  const elementsById = useGeometryStore((s) => s.elementsById);
+  const view = useMemo(() => (anchor ? roofView(anchor, Object.values(elementsById), {}, basis) : null), [anchor, elementsById, basis]);
+  const slopes = roof.filter(isRoofPlane).length;
   const summary = view?.parameters.drawn ? 'Drawn roof'
     : view?.outline ? [
       ROOF_SHAPE_LABELS[roofShape(view.outline, view.parameters)],
@@ -701,19 +732,26 @@ function PartRoofRow({ partId, kind, roof, all, onOpenPart, onProblem }: {
     <Labelled label="Roof" tip="roof" kind={kind}>
       <div className={`part-editor__roof-row${anchor ? '' : ' is-missing'}`}>
         <span>{anchor ? summary : 'None'}</span>
-        <button type="button" className="field-source-note__link" onClick={() => (anchor ? onOpenPart(anchor.id) : add())}>
+        <LitButton className="field-source-note__link" lightIds={anchor ? [anchor.id] : []} onClick={() => (anchor ? onOpenPart(anchor.id) : add())}>
           {anchor ? 'Edit ›' : 'Add roof'}
-        </button>
+        </LitButton>
       </div>
     </Labelled>
   );
 }
 
 /** A roof part's parameters, its storey outline now and the fit they give. */
-function roofView(anchor: Element, all: Element[], edits: Partial<RoofParameters>): RoofPartView & { problem: string | null } {
-  const parameters = { ...(roofParameters(anchor) ?? ({ level: 0, at: { x: 0, y: 0 } } as RoofParameters)), ...edits } as RoofParameters;
-  const outline = roofOutline(all, parameters);
-  if (!outline) return { parameters, outline: null, fit: null, problem: parameters.part ? 'The part under this roof is gone: delete the roof.' : 'The storey outline under this roof is gone: draw its walls again, or delete the roof.' };
-  const fit = fitRoofPart(outline, parameters);
-  return 'problem' in fit ? { parameters, outline, fit: null, problem: fit.problem } : { parameters, outline, fit, problem: null };
+function roofView(anchor: Element, all: Element[], edits: Partial<RoofParameters>, basis: RoofBasis): RoofPartView & { problem: string | null } {
+  const typed = { ...(roofParameters(anchor) ?? ({ level: 0, at: { x: 0, y: 0 } } as RoofParameters)), ...edits } as RoofParameters;
+  // Fitted, as Refit fits it, at a point the storey above and the flat roofs leave of it (`roofPointNow`).
+  const at = roofPointNow(all, typed);
+  const parameters = 'problem' in at ? typed : { ...typed, at };
+  const view = roofPartFit(all, parameters, basis, { name: getHemieBundle(anchor)?.bundle_name ?? anchor.name, anchor });
+  const tag = getHemieBundle(anchor);
+  const kneesApart = tag ? kneeWallsApart(getHemieBundleMembers(all, tag.bundle_id), roofParameters(anchor)?.kneeWallHeight) : [];
+  if (!('problem' in view)) return { parameters, ...view, kneesApart, problem: null };
+  // A room Vulcan cannot draw: the roof's fit without the room, for the room's fields only (Room over's
+  // wings, which the refusal can name: `roofRoom`). The section, notes and checks have no fit.
+  const bare = view.outline && parameters.use === 'room' ? fitRoofPart(view.outline, { ...parameters, use: 'loft' }) : null;
+  return { parameters, outline: view.outline, fit: null, ...(bare && !('problem' in bare) ? { roomFit: bare } : {}), problem: view.problem };
 }

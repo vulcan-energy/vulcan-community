@@ -38,8 +38,9 @@ import {
   segmentsFromLayoutScope,
   setAtPath,
 } from '../lib/jsonTypes';
-import { blocksField, childPointer, type TargetBlocked } from '../lib/buildErrorDisplay';
-import { resolveFieldLabelContent, startCaseKey } from '../lib/schemaDescriptionOverrides';
+import { blocksField, type TargetBlocked } from '../lib/buildErrorDisplay';
+import { childPointer, fieldRowKey } from '../lib/issueTarget';
+import { resolveFieldLabelContent } from '../lib/schemaDescriptionOverrides';
 import { isNonEmptyEnumLike, schemaTypeList, unwrapNullableSchema } from '../lib/schemaShape';
 import type { AdvancedFieldsLayoutNode } from '../lib/systemAdvancedUischema';
 import {
@@ -52,10 +53,6 @@ import {
   schemaIsJsonLike,
   validateAdvancedFieldPrimitive,
 } from './jsonformsRenderers';
-
-/** Compatibility re-export; the implementation and new imports live in the schema-description module. */
-// eslint-disable-next-line react-refresh/only-export-components -- pure string helper re-export, not a React component.
-export { startCaseKey };
 
 export type DirectAdvancedFieldsProps = {
   /** The built subschema (has .properties, maybe .$defs, maybe .required) — same object AdvancedFieldsEditor's retired <JsonForms> mount used to receive as its `schema` prop. */
@@ -190,18 +187,9 @@ type DirectControlProps = React.ComponentProps<typeof TextControl>;
  * type-bearing schema matched rule (c)/(d) first regardless), but under R4.3b's enum-first
  * promotion that vacuous truth would fire FIRST, routing an empty-alternatives field
  * to EnumControl with ZERO options — permanently uneditable, not merely different.
- * This IS reachable: `lib/systemHotWaterAdvancedSchema.ts`'s
- * `inlineHotWaterSourceHeatSourceWetEnumOnHotWaterSubschema` manufactures
- * `HeatSourceWet: {type:'string', oneOf: []}` whenever an FHS project has a
- * CombiBoiler/HIU/HeatBattery `hw cylinder` and ZERO wet heat-source plants defined
- * yet (its own hint text literally asks the user to type a name: "No heat sources
- * defined yet. Add a heat source, then link it here." — EnumControl with no options cannot accept that input). `pickDirectControl`
- * therefore requires NON-EMPTY alternatives (`isNonEmptyEnumLike`, mirroring the
- * retired JsonForms registry's own GenericControl fallback's inline guards — see the
- * R4.5 deletion note above `schemaHasIntegerType` in `jsonformsRenderers.tsx`), so
- * this shape falls through to type dispatch exactly as both the old type-first port
- * and the retired JsonForms path always did: string -> TextControl, a free-text input
- * the user can still type a link name into.
+ * `pickDirectControl` therefore requires NON-EMPTY alternatives (`isNonEmptyEnumLike`), with one exception: a field that
+ * links to something the model holds (`links_to`, `linkChoices`) is a list also while there is nothing to link. Its list
+ * says so and offers to add one; a text box there would take a name that nothing has.
  *
  * CLOSED IN R4.6a — the whole nullable-wrapper class, not one field at a time. The
  * paragraphs this replaces described a "KNOWN GAP" with "TWO LIVE INSTANCES, BOTH
@@ -339,7 +327,6 @@ type DirectControlProps = React.ComponentProps<typeof TextControl>;
  * dropdown) moved with it, to `isNonEmptyEnumLike`'s own docstring.
  */
 
-// eslint-disable-next-line react-refresh/only-export-components -- pure picker helper, not a React component.
 export function pickDirectControl(resolved: Record<string, unknown>): 'enum' | 'number' | 'boolean' | 'text' {
   // R4.3b: NON-EMPTY enum-like wins outright, ahead of type — see the module
   // docstring above and `isNonEmptyEnumLike`'s own docstring (`../lib/schemaShape`)
@@ -352,7 +339,8 @@ export function pickDirectControl(resolved: Record<string, unknown>): 'enum' | '
   // the unset state) — promoting the check to the top of the function changes
   // nothing for that field, only for the boolean/string-typed enum fields the old
   // type-first order used to shadow.
-  if (isNonEmptyEnumLike(resolved)) {
+  // A link (`linkChoices`) is a list also while the model has nothing to link: a typed name would name nothing.
+  if (isNonEmptyEnumLike(resolved) || resolved.links_to !== undefined) {
     return 'enum';
   }
   const types = schemaTypeList(resolved);
@@ -483,8 +471,10 @@ const WINDOW_PART_TABLE_COPY = {
   addLabel: 'Add openable part',
 };
 
-function SystemPerformanceTable({ args, copy = TEST_POINT_TABLE_COPY, issues }: {
+function SystemPerformanceTable({ args, copy = TEST_POINT_TABLE_COPY, issues, reveal }: {
   args: Parameters<typeof renderControlForProperty>[0];
+  /** Opens the table: a message sent the user to it, or to one of its cells. */
+  reveal?: string;
   copy?: typeof TEST_POINT_TABLE_COPY;
   issues?: readonly string[];
 }) {
@@ -497,18 +487,21 @@ function SystemPerformanceTable({ args, copy = TEST_POINT_TABLE_COPY, issues }: 
   const rowKeys = React.useMemo(() => Array.from({ length: rowCount }, () => crypto.randomUUID()), [rowCount]);
   const baseline = getAtPath(readRecord(config.systemSampleBaselineExtraJson), segments);
   const changed = JSON.stringify(value) !== JSON.stringify(baseline);
-  return <GroupAccordion label={label} count={rows.length} openInitially={rows.length <= 3}>
+  const useSample = `Use ${typeof config.systemSampleLabel === 'string' ? config.systemSampleLabel : 'the sample'} for all test points`;
+  const listKey = segments[segments.length - 1];
+  return <GroupAccordion label={label} count={rows.length} openInitially={rows.length <= 3} reveal={reveal} fieldKeys={[listKey!]}>
     <p className="field-source-note" style={{ marginTop: 0 }}>{copy.hint}</p>
     {config.systemSampleMode === true && changed && Array.isArray(baseline) && <div style={{ marginBottom: 8 }}>
-      <ResetFieldButton align="note" label="Use default test data" title="Use default test data" ariaLabel={`${label}: use default test data`} onClick={() => applyChange(segments, structuredClone(baseline))} />
+      <ResetFieldButton align="note" label={useSample} hint={useSample} ariaLabel={`${label}: ${useSample.charAt(0).toLowerCase()}${useSample.slice(1)}`} onClick={() => applyChange(segments, structuredClone(baseline))} />
     </div>}
     {((!Array.isArray(value) && value != null) || rows.some((row) => !isRecord(row))) ? <p role="alert">{copy.invalid}</p> : <>
-      <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
+      {/* A cell's message goes above the table, not in its narrow column or under its last row (FieldIssueMessages). */}
+      <div data-table-with-messages data-field-keys={listKey}><div data-table-messages /><div style={{ overflowX: 'auto', maxWidth: '100%' }}>
         <table style={{ borderCollapse: 'collapse', width: '100%' }} aria-label={`${label} ${copy.caption}`}>
           <thead><tr><th scope="col">{copy.rowHeader}</th>{columns.map(([key, field]) => <th key={key} scope="col" style={{ textAlign: 'left', padding: 4 }}>{labelForProperty(key, readRecord(field), undefined)}</th>)}<th scope="col">Actions</th></tr></thead>
           <tbody>{rows.map((row, index) => <tr key={rowKeys[index]}>
             <th scope="row">{index + 1}</th>
-            {columns.map(([key, field]) => <td key={key} style={{ minWidth: 112, padding: 4, verticalAlign: 'top' }}>
+            {columns.map(([key, field]) => <td key={key} data-field-keys={`${listKey}.${index}.${key}`} style={{ minWidth: 112, padding: 4, verticalAlign: 'top' }}>
               {renderControlForProperty({ ...args, config: { ...config, tableCell: true, compact: true }, segments: [...segments, String(index), key], resolved: unwrapNullableSchema(readRecord(field)), value: readRecord(row)[key], label: `${copy.rowLabel} ${index + 1} · ${labelForProperty(key, readRecord(field), undefined)}`, scope: `${scope}/items/properties/${key}`, required: Array.isArray(item.required) && item.required.includes(key), applyChange: (_cellSegments, nextValue) => {
                 const next = rows.map((entry, i) => i === index ? setAtPath(readRecord(entry), [key], nextValue) : entry);
                 applyChange(segments, next);
@@ -517,7 +510,7 @@ function SystemPerformanceTable({ args, copy = TEST_POINT_TABLE_COPY, issues }: 
             <td style={{ verticalAlign: 'top', padding: 4 }}><button type="button" className="btn btn-nav btn-small" aria-label={`Remove ${copy.removeLabel} ${index + 1}`} onClick={() => applyChange(segments, rows.filter((_, i) => i !== index))}>Remove</button></td>
           </tr>)}</tbody>
         </table>
-      </div>
+      </div></div>
       {issues?.map((issue) => <p key={issue} role="alert">{issue}</p>)}
       {!rows.length && copy.empty && <p role="alert">{copy.empty}</p>}
       <button type="button" className="btn btn-nav btn-small" onClick={() => applyChange(segments, [...rows, {}])}>{copy.addLabel}</button>
@@ -665,6 +658,8 @@ function renderControlForProperty(args: {
    * Showing one now is a deliberate R4.3b improvement, not a parity gap.
    */
   replicateRequiredError: boolean;
+  /** The field a message sent the user to, with its request's number. */
+  focus?: string;
   applyChange: (segments: string[], value: unknown) => void;
   /** Several changes as one data change: applyChange twice would write the second over the first. */
   applyChanges: (changes: readonly (readonly [string[], unknown])[]) => void;
@@ -675,11 +670,13 @@ function renderControlForProperty(args: {
   // not "required", and under a product rule the conversion picks the product or names the one to pick.
   const defaults = config as { derivedDefaults?: Record<string, unknown>; defaultProducts?: Record<string, unknown>; productRule?: boolean; targetBlocked?: TargetBlocked };
   const pointer = segments.reduce<string>(childPointer, '');
-  const defaultApplies = defaults.derivedDefaults?.[segments[segments.length - 1] ?? ''] !== undefined || defaults.defaultProducts?.[pointer] !== undefined
+  const defaultApplies = defaults.derivedDefaults?.[pointer] !== undefined || defaults.defaultProducts?.[pointer] !== undefined
     || (!!defaults.productRule && segments[segments.length - 1] === 'product_id');
   // Until the check has checked the element as it now is (`pending`), the schema's list stands in.
-  const required = defaults.targetBlocked instanceof Set ? blocksField(defaults.targetBlocked, pointer)
-    : args.required && !(defaultApplies && (value == null || value === ''));
+  // A blank field that takes a default is never "required": a check that blocks on it then has
+  // another cause (two heaters at the default position), which its own message names.
+  const required = (defaults.targetBlocked instanceof Set ? blocksField(defaults.targetBlocked, pointer) : args.required)
+    && !(defaultApplies && (value == null || value === ''));
 
   const path = segments.join('.');
   const leafKey = segments[segments.length - 1] ?? path;
@@ -705,6 +702,7 @@ function renderControlForProperty(args: {
     // all along; the controls used to re-derive it from `path` and get it wrong for any
     // leaf key containing a '.'. See `AdvancedControlProps.propKey`.
     propKey: leafKey,
+    rowKey: fieldRowKey(segments),
     label,
     schema: resolved,
     uischema: { type: 'Control', scope },
@@ -715,6 +713,9 @@ function renderControlForProperty(args: {
     // still checked.
     config: {
       ...config, systemSamplePathSegments: segments,
+      // A Yes/No the run needs and takes no default for: blank, it is the field this form calls required (so its control
+      // and its message agree); answered, it stays a Yes/No and does not turn into a checkbox.
+      schemaRequired: args.required && !defaultApplies && (required || (value != null && value !== '')),
       ...(elementType === 'System' ? { validateValue: (next: unknown) => {
         if (next === undefined || next === null || next === '') return required ? { valid: false, errors: ['Required, no default'] } : { valid: true };
         return validateValueAgainstPropertyNode(schema, resolved, elementType, leafKey, next);
@@ -794,7 +795,7 @@ function renderControlForProperty(args: {
   }
 
   if (elementType === 'System' && leafKey === 'test_data_EN14825' && isRecord(resolved.items)) {
-    return <SystemPerformanceTable key={path} args={args} />;
+    return <SystemPerformanceTable key={path} args={args} reveal={args.focus?.split('.')[0] === leafKey ? args.focus : undefined} />;
   }
 
   // A plant whose schema is a union the editor has no form for (HEM:EPC's product-shaped plants):
@@ -852,6 +853,8 @@ function renderControlForProperty(args: {
     // retired JsonForms path and neither ever surfaced a required error.
     errors = 'Required, no default';
   }
+  // The live check's own message on a heat source link says what to do, with its Link button: the field adds none.
+  if (resolved.links_to === 'HeatSourceWet' && defaults.targetBlocked instanceof Set && blocksField(defaults.targetBlocked, pointer)) errors = '';
   const controlProps = { ...baseProps, errors };
 
   if (bandsOrNumber) return <BandsOrNumberControl key={path} {...controlProps} shape={bandsOrNumber} />;
@@ -963,13 +966,14 @@ export function DirectAdvancedFields({
       : [];
     // A field under "More" renders there, after the others, in the same order; a required one stays in
     // view. With `collapsedStatedRequired` (a cylinder, whose heaters state their settings when added)
-    // it stays under More too, which opens while one of them is empty: a field never moves as it is typed in.
+    // it stays under More too, which opens while one of them is empty or blocks the run: a field never moves as it is typed in.
     // Placement reads the schema, so a field never moves as it is typed in: whether the run needs it is
     // `renderControlForProperty`'s (a live target check's, where there is one).
     const required = parentRequired.includes(leafKey);
     if (collectingMore && engineKeys.has(leafKey) && (!required || collapseStatedRequired)) {
       moreNodes.push(node);
-      if (required && !isStated(value)) emptyRequiredInMore.push(leafKey);
+      const { targetBlocked } = config as { targetBlocked?: TargetBlocked };
+      if (required && (!isStated(value) || (targetBlocked instanceof Set && blocksField(targetBlocked, segments.reduce<string>(childPointer, ''))))) emptyRequiredInMore.push(leafKey);
       return null;
     }
     return renderControlForProperty({
@@ -983,6 +987,7 @@ export function DirectAdvancedFields({
       elementType,
       required,
       replicateRequiredError: true,
+      focus: focusFieldKey ? `${focusFieldKey}:${focusFieldVersion ?? 0}` : undefined,
       applyChange,
       applyChanges,
     });
@@ -1031,27 +1036,36 @@ export function DirectAdvancedFields({
 
   const laidOut = layout ? renderLayoutNode(layout, 'root') : null;
   collectingMore = false;
-  const moreKeys = layout ? moreNodes.map((node) => { const segments = segmentsFromLayoutScope(node.scope ?? ''); return segments[segments.length - 1] ?? ''; }) : engineEntries.map(({ key }) => key);
+  const moreKeys = layout ? moreNodes.map((node) => fieldRowKey(segmentsFromLayoutScope(node.scope ?? ''))) : engineEntries.map(({ key }) => key);
   // A cylinder's field of a part ("Coil · Heater Position") is named by its part; others by the field.
-  const moreLabels = moreKeys.map((key, i) => {
+  const moreLabels = (layout ? moreNodes.map((node) => segmentsFromLayoutScope(node.scope ?? '').pop() ?? '') : moreKeys).map((key, i) => {
     const part = collapseStatedRequired && moreNodes[i]?.label?.includes(' · ') ? moreNodes[i]!.label!.split(' · ').slice(-2)[0] : undefined;
     return part
       ? part.replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase())
       : labelForProperty(key, {}, elementType).replace(/\b([A-Z])(?=[a-z])/g, (letter) => letter.toLowerCase());
   });
   // "More" opens for a field the user was sent to (an error link), and stays open while it is the one asked for.
-  const moreReveal = focusFieldKey && (moreKeys.includes(focusFieldKey) || hostMore?.keys?.includes(focusFieldKey)) ? `${focusFieldKey}:${focusFieldVersion ?? 0}`
+  // A cell of a table in it ("test_data_EN14825.0.cop") is asked for by its table.
+  const moreReveal = focusFieldKey && (moreKeys.includes(focusFieldKey) || moreKeys.includes(focusFieldKey.split('.')[0]!) || hostMore?.keys?.includes(focusFieldKey)) ? `${focusFieldKey}:${focusFieldVersion ?? 0}`
     : [...emptyRequiredInMore, ...(hostMore?.reveal ? [hostMore.reveal] : [])].join(' ');
   const moreStated = layout
     ? !collapseStatedRequired && moreNodes.some((node) => isStated(getAtPath(data, segmentsFromLayoutScope(node.scope ?? ''))))
     : engineEntries.some(({ key }) => isStated(data[key]));
+  // A system's own performance figures, all from its sample: the fold names them and the sample, and counts what was changed.
+  const { foldFromSample, systemSampleLabel, systemSampleBaselineExtraJson } = config as { foldFromSample?: string; systemSampleLabel?: string; systemSampleBaselineExtraJson?: unknown };
+  const changedInFold = foldFromSample ? moreNodes.filter((node) => {
+    const segments = segmentsFromLayoutScope(node.scope ?? '');
+    const [now, sample] = [getAtPath(data, segments), getAtPath(readRecord(systemSampleBaselineExtraJson), segments)];
+    return (isStated(now) || isStated(sample)) && JSON.stringify(now) !== JSON.stringify(sample);
+  }).length : 0;
+  const sampleHint = `${changedInFold ? `${changedInFold} changed ` : ''}from ${systemSampleLabel ?? 'the preset'}`;
   return (
     <div data-testid="direct-advanced-fields">
       {layout ? laidOut : flatEntries.map((entry) => (inMore(entry.key) ? null : renderFlatEntry(entry)))}
       {beforeMore}
       {((layout ? moreNodes.length : engineEntries.length) > 0 || hostMore) && (
         // Open while the user has stated one of these; otherwise their defaults stay out of the way.
-        <GroupAccordion label="More" hint={moreHint([...new Set([...moreLabels, ...(hostMore?.labels ?? [])])])} openInitially={moreStated || hostMore?.stated} reveal={moreReveal}>
+        <GroupAccordion label={foldFromSample ?? 'More'} hint={foldFromSample ? sampleHint : moreHint([...new Set([...moreLabels, ...(hostMore?.labels ?? [])])])} openInitially={moreStated || hostMore?.stated} reveal={moreReveal} fieldKeys={[...moreKeys, ...(hostMore?.keys ?? [])]}>
           {layout ? moreNodes.map((node, i) => renderLayoutNode(node, `more-${i}`)) : engineEntries.map(renderFlatEntry)}
           {hostMore?.fields}
         </GroupAccordion>

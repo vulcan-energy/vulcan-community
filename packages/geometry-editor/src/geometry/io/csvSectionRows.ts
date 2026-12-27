@@ -23,7 +23,7 @@ export {
 /** Backwards-compatible editor names backed by the shared document primitive. */
 export const parseCsvLine = parseGeometryCsvLine;
 export const isSectionHeaderLine = isGeometryCsvSectionHeaderLine;
-export const isTabularSectionHeaderLine =
+const isTabularSectionHeaderLine =
   isTabularGeometryCsvSectionHeaderLine;
 
 /**
@@ -43,7 +43,7 @@ export function csvMetadataValue(csv: string, key: string): string | undefined {
 }
 
 /** Deprecated CSV section title (not listed in `KNOWN_GEOMETRY_CSV_SECTIONS`). */
-export function isLegacyBuildingServicesSectionTitle(fields: string[]): boolean {
+function isLegacyBuildingServicesSectionTitle(fields: string[]): boolean {
   if (fields.length === 0) return false;
   return fields[0].trim() === 'Building Services' && fields.slice(1).every((f) => f.trim() === '');
 }

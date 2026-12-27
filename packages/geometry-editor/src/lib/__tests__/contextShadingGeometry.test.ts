@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Element } from '../../geometry/types';
 import {
+  estimatedTreesLeftOutOnOpen,
   rederiveContextShadingFromDrawing,
   contextShadingDistanceDetails,
   contextShadingCentre,
@@ -15,14 +16,16 @@ import {
   CONTEXT_SHADING_NO_AREA,
 } from '../contextShadingGeometry';
 
+/** Plan points at z 0: shading is measured in plan. */
+const xy = (points: { x: number; y: number }[]) => points.map((p) => ({ ...p, z: 0 }));
 // 10 x 6 m floor drawn on the internal wall faces.
 const roundTo2 = (v: number) => Math.round(v * 100) / 100;
 const floor = {
-  coordinates: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 6 }, { x: 0, y: 6 }],
+  coordinates: xy([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 6 }, { x: 0, y: 6 }]),
 };
 // 2 x 2 m block north of the floor, off-centre: its south face is 4 m from the north wall.
 const block = {
-  coordinates: [{ x: 2, y: 10 }, { x: 4, y: 10 }, { x: 4, y: 12 }, { x: 2, y: 12 }],
+  coordinates: xy([{ x: 2, y: 10 }, { x: 4, y: 10 }, { x: 4, y: 12 }, { x: 2, y: 12 }]),
 };
 
 describe('context shading distance', () => {
@@ -36,13 +39,13 @@ describe('context shading distance', () => {
 
   it('picks the facade the object faces, in any direction and winding', () => {
     const clockwise = { coordinates: [...floor.coordinates].reverse() };
-    const east = { coordinates: [{ x: 13, y: 1 }, { x: 15, y: 1 }, { x: 15, y: 2 }, { x: 13, y: 2 }] };
+    const east = { coordinates: xy([{ x: 13, y: 1 }, { x: 15, y: 1 }, { x: 15, y: 2 }, { x: 13, y: 2 }]) };
     expect(contextShadingDistanceDetails(east, clockwise, [])?.distance).toBe(3);
-    expect(contextShadingDistanceDetails({ coordinates: [{ x: 5, y: 23 }] }, floor, [])?.distance).toBe(17);
+    expect(contextShadingDistanceDetails({ coordinates: xy([{ x: 5, y: 23 }]) }, floor, [])?.distance).toBe(17);
   });
 
   it('measures from a party wall or wall to an adjacent space like any other perimeter wall', () => {
-    const east = { coordinates: [{ x: 13, y: 1 }, { x: 15, y: 1 }, { x: 15, y: 2 }, { x: 13, y: 2 }] };
+    const east = { coordinates: xy([{ x: 13, y: 1 }, { x: 15, y: 1 }, { x: 15, y: 2 }, { x: 13, y: 2 }]) };
     for (const type of ['BuildingElementPartyWall', 'BuildingElementAdjacentConditionedSpace', 'BuildingElementAdjacentUnconditionedSpace_Simple']) {
       const wall = { type, coordinates: [{ x: 10.01, y: 6 }, { x: 10.01, y: 0 }] } as never;
       // An obstacle facing a non-exposed facade is still entered, from that facade.
@@ -54,7 +57,7 @@ describe('context shading distance', () => {
 
   it('ignores a horizontal ceiling to an adjacent space, and walls on another storey', () => {
     const house = { coordinates: [{ x: 0, y: 0, z: 0 }, { x: 8, y: 0, z: 0 }, { x: 8, y: 8, z: 0 }, { x: 0, y: 8, z: 0 }], thickness_walls: 0.3 };
-    const west = { coordinates: [{ x: -10, y: 2 }, { x: -8, y: 2 }, { x: -8, y: 6 }, { x: -10, y: 6 }] };
+    const west = { coordinates: xy([{ x: -10, y: 2 }, { x: -8, y: 2 }, { x: -8, y: 6 }, { x: -10, y: 6 }]) };
     expect(contextShadingDistanceDetails(west, house, [])?.distance).toBe(7.7);
     const ceiling = { type: 'BuildingElementAdjacentConditionedSpace', pitch: 0, coordinates: house.coordinates } as never;
     expect(contextShadingDistanceDetails(west, house, [ceiling])?.distance).toBe(7.7);
@@ -64,8 +67,8 @@ describe('context shading distance', () => {
   });
 
   it('takes the face nearest the wall, then measures from its midpoint', () => {
-    const square = { coordinates: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }], thickness_walls: 0.3 };
-    const longBlock = { coordinates: [{ x: 15, y: 5 }, { x: 20, y: 5 }, { x: 20, y: 45 }, { x: 15, y: 45 }] };
+    const square = { coordinates: xy([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }]), thickness_walls: 0.3 };
+    const longBlock = { coordinates: xy([{ x: 15, y: 5 }, { x: 20, y: 5 }, { x: 20, y: 45 }, { x: 15, y: 45 }]) };
     expect(contextShadingDistanceDetails(longBlock, square, [])?.distance).toBe(4.7);
   });
 
@@ -145,29 +148,29 @@ describe('context shading distance', () => {
   });
 });
 
-type P = { x: number; y: number };
+type P = { x: number; y: number; z: number };
 const rect = (x0: number, y0: number, x1: number, y1: number): P[] =>
-  [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+  xy([{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }]);
 // 8 x 6 m house at the origin with 0.3 m walls: the centre is (4, 3).
 const house = { type: 'BuildingElementGround', name: 'Ground', thickness_walls: 0.3, coordinates: rect(0, 0, 8, 6) } as never;
-const parts = (coordinates: P[], floor = house, offset = 0) => {
-  const derived = deriveContextShading({ coordinates }, contextShadingCentre([floor]), [floor], offset);
+const parts = (plan: { x: number; y: number }[], floor = house, offset = 0) => {
+  const derived = deriveContextShading({ coordinates: xy(plan) }, contextShadingCentre([floor]), [floor], offset);
   if (!derived || 'issue' in derived) throw new Error(`no parts: ${JSON.stringify(derived)}`);
   return derived.parts.map(({ start_angle, end_angle, distance }) => [start_angle, end_angle, distance]);
 };
-const issue = (coordinates: P[]) => {
-  const derived = deriveContextShading({ coordinates }, contextShadingCentre([house]), [house], 0);
+const issue = (plan: { x: number; y: number }[]) => {
+  const derived = deriveContextShading({ coordinates: xy(plan) }, contextShadingCentre([house]), [house], 0);
   return derived && 'issue' in derived ? derived.issue : null;
 };
-const U: P[] = [
+const U: P[] = xy([
   { x: -10, y: -2 }, { x: -4, y: -2 }, { x: -4, y: 10 }, { x: 12, y: 10 },
   { x: 12, y: -2 }, { x: 18, y: -2 }, { x: 18, y: 16 }, { x: -10, y: 16 },
-];
+]);
 
 describe('context shading parts: one per face the centre sees', () => {
   it('splits an L-shaped block into its far and near faces', () => {
     const s = 26;
-    const plan = (points: number[][]) => points.map(([x, y]) => ({ x: x / s, y: -y / s }));
+    const plan = (points: number[][]) => points.map(([x, y]) => ({ x: x / s, y: -y / s, z: 0 }));
     const floor = { ...(house as object), coordinates: plan([[315, 47], [445, 47], [445, 220], [480, 220], [480, 547], [385, 547], [385, 287], [315, 287]]) } as never;
     const block = plan([[57, 47], [300, 47], [300, 287], [178, 287], [178, 547], [57, 547]]);
     // The far face is seen past the end of the dwelling's upper west wall (0.17 m past its corner).
@@ -333,10 +336,10 @@ describe('context shading centre', () => {
     if (!('point' in centre)) throw new Error('no centre');
     // A line inside the wing, by the shared line: measured from the wing's south wall
     // (y = -0.3, so -1.8 m: inside), not from the shared edge moved out to x = 8.3 (-0.2 m).
-    const inside = [{ x: 8.1, y: 1 }, { x: 8.1, y: 2 }];
+    const inside = xy([{ x: 8.1, y: 1 }, { x: 8.1, y: 2 }]);
     expect(deriveContextShading({ coordinates: inside }, centre, elements, 0)).toMatchObject({ distance: -1.8 });
     // The main plate's east wall above the wing (x = 8.3, y 4..6) still counts.
-    const east = [{ x: 9, y: 5.8 }, { x: 9, y: 6.2 }];
+    const east = xy([{ x: 9, y: 5.8 }, { x: 9, y: 6.2 }]);
     const derived = deriveContextShading({ coordinates: east }, centre, elements, 0);
     expect(derived).toMatchObject({ distance: 0.7 });
   });
@@ -348,4 +351,11 @@ describe('context shading centre', () => {
     expect(resolveContextShadingCentre([...elements, wall] as unknown as Element[], floors, 'Wall')).toEqual({ issue: CONTEXT_SHADING_PARENT_NOT_FLOOR });
     expect(resolveContextShadingCentre(elements, floors, 'Missing')).toEqual({ issue: CONTEXT_SHADING_PARENT_NOT_FLOOR });
   });
+});
+
+it('names every tree the open fix leaves out, two with one name included', () => {
+  const tree = (id: string, name: string) => ({ id, name, type: 'ContextShading', coordinates: [], height: 8, extra_json: { _shading_kind: 'tree' } }) as unknown as Element;
+  const { lines, changed } = estimatedTreesLeftOutOnOpen([tree('a', 'Tree 1'), tree('b', 'Tree 1'), tree('c', 'Oak')]);
+  expect(Object.keys(changed)).toEqual(['a', 'b', 'c']);
+  expect(lines[0]).toMatch(/^Oak, Tree 1 and Tree 1 are left out of the run, because /);
 });

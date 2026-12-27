@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createGeometryStore } from '../geometryStore';
+import { layerWithOwnMaterial } from '../../lib/assemblyUserLibrary';
 import type { BundledAssemblyLibrary } from '../../lib/assemblyLibrary';
 import type { MaterialRow } from '../../lib/assemblyTypes';
 import { registerFakeAssemblyFabric } from '../../lib/__tests__/fakeAssemblyFabric';
@@ -80,6 +81,17 @@ describe('a build-up saved before its layers stored their materials\' properties
     expect(filledLine(notices) ?? '').not.toContain('Wall (S) build-up');
   });
 
+  it('an own material goes through the CSV with its name and values, to a library that lacks it', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().setBundledAssemblyLibrary(library);
+    const own = [{ kind: 'solid', materialId: 'user:mat:1', thickness_m: 0.1, material_name: 'Wood “fibre”, 60 mm', material_category: 'insulation', lambda_W_mK: 0.041 }];
+    store.getState().loadFromCSV(saved(own as never));
+    const again = createGeometryStore({ defaultDefaultsPath: null });
+    again.getState().setBundledAssemblyLibrary(library);
+    again.getState().loadFromCSV(store.getState().generateCSV());
+    expect(wallLayers(again)).toEqual(own);
+  });
+
   it('is stable: saved and opened again, it changes nothing', () => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     store.getState().setBundledAssemblyLibrary(library);
@@ -148,6 +160,47 @@ describe('a wall saved with the U-value and resistance its layers wrote', () => 
       store.getState().setBundledAssemblyLibrary(library);
       expect(wall(store)).not.toHaveProperty('u_value');
       expect(store.getState().lateLoadNotice).toContain('Wall (S) U-value changed from 0.38 to 0.37, because its layers give it');
+    });
+
+    // No other test opens a mass distribution class.
+    it.each([
+      ['one that Vulcan suggested is the one its layers give now', 'D: Mass equally distributed', 'D: Mass equally distributed', 'M: Mass concentrated inside'],
+      ['one that the assessor chose stays', 'I: Mass concentrated at internal side', 'D: Mass equally distributed', 'I: Mass concentrated at internal side'],
+    ])('mass distribution class: %s', (_, stored, suggested, opened) => {
+      const layers = ['wool', 'brick', 'wool'].map((materialId) => ({ kind: 'solid', materialId, thickness_m: 0.1, lambda_W_mK: materialId === 'brick' ? 0.77 : 0.04, density_kg_m3: 500, specific_heat_J_kg_K: 1000 }));
+      const text = saved(layers as never)
+        .replace('""u_value"":0.38,', `""u_value"":0.38,""mass_distribution_class"":""${stored}"",`)
+        .replace('""appliedAt""', `""massDistributionClass"":""${suggested}"",""appliedAt""`);
+      const withBrick = { ...library, materialsById: new Map([...library.materialsById, ['brick', { ...material('brick', 0.77), category: 'brick_block' }], ['wool', { ...material('wool', 0.04), category: 'gravels_beddings' }]]) };
+      const store = createGeometryStore({ defaultDefaultsPath: null });
+      store.getState().setBundledAssemblyLibrary(withBrick);
+      const { notices } = store.getState().loadFromCSV(text);
+      expect(wall(store).mass_distribution_class).toBe(opened);
+      expect(notices.join('\n').includes('Wall (S) mass distribution changed from')).toBe(stored !== opened);
+    });
+  });
+
+  describe('with an own material in the layers', () => {
+    registerFakeAssemblyFabric();
+    const gypsum: MaterialRow = { ...material('mat.br443.gypsum_std', 0.21), category: 'boards_sheets' };
+    const withGypsum = { ...library, materialsById: new Map([...library.materialsById, [gypsum.id, gypsum]]) };
+    const lining = { kind: 'solid' as const, materialId: gypsum.id, thickness_m: 0.0125 };
+    const wool = { kind: 'solid', materialId: 'wool', thickness_m: 0.1, lambda_W_mK: 0.04, density_kg_m3: 500, specific_heat_J_kg_K: 1000 };
+    const I = 'I: Mass concentrated at internal side';
+    const D = 'D: Mass equally distributed';
+    it.each([
+      ['keeps the class that the library one gives', I, I, I],
+      ['corrects a class that Vulcan suggested', D, D, I],
+      ['keeps one that the assessor chose', D, I, D],
+    ])('%s', (_, stored, suggested, opened) => {
+      const text = saved([layerWithOwnMaterial(lining, gypsum), wool] as never)
+        .replace('""u_value"":0.38,', `""u_value"":0.38,""mass_distribution_class"":""${stored}"",`)
+        .replace('""appliedAt""', `""massDistributionClass"":""${suggested}"",""appliedAt""`);
+      const store = createGeometryStore({ defaultDefaultsPath: null });
+      store.getState().setBundledAssemblyLibrary(withGypsum);
+      const { notices } = store.getState().loadFromCSV(text);
+      expect(wall(store).mass_distribution_class).toBe(opened);
+      expect(notices.join('\n').includes('Wall (S) mass distribution changed from')).toBe(stored !== opened);
     });
   });
 

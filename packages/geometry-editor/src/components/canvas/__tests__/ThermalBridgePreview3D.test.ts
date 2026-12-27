@@ -58,7 +58,7 @@ describe('ThermalBridgePreview3D helpers', () => {
   });
 
   it('offsets only the displayed line toward the camera by the host surface depth', () => {
-    const original = [[0, 1, 0], [2, 1, 0]] as const;
+    const original: [number, number, number][] = [[0, 1, 0], [2, 1, 0]];
     const wallFace = { point: [0, 1, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], thicknessM: 0.05 };
     const offset = offsetThermalBridgePreviewWorldPoints(original, { x: 1, y: 100, z: 0.01 }, wallFace);
     expect(offset[0]![2]).toBeCloseTo(0.03);

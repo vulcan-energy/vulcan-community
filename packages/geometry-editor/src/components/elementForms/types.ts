@@ -11,6 +11,7 @@
 
 import type { ReactNode } from 'react';
 import type { GeometrySchemaMode, GeometrySchemaPort } from '../../../../geometry-editor-host/src/schemaPort';
+import type { GeometryFieldPut } from '../../../../geometry-editor-host/src/inspectorContributions';
 import type {
   GeometryDetailedJunctionSolverContribution,
   GeometryProductCatalogueContribution,
@@ -24,8 +25,24 @@ import type { TransparentOpeningDerivedValues } from '../../lib/transparentOpeni
 import type { UnheatedPitchedRoofCeilingElevation } from '../../lib/unheatedPitchedRoofCeiling';
 import type { NumericDraftInputBinding } from './formPrimitives';
 import type { ServiceLineFormGroup } from './serviceLine';
-import type { TargetSystemDefaults } from '../../types/buildErrors';
+import type { pvShadingNow, TargetSystemDefaults } from '../../types/buildErrors';
 import type { TargetBlocked } from '../../lib/buildErrorDisplay';
+
+/** A field control's id, from `fieldId`: unique in the editor. */
+export type FieldId = string & { readonly __fieldId: true };
+/**
+ * What a field label names: the control with this id (the label is its `<label htmlFor>`), or a `group` of controls
+ * (a segmented control, a table of rows), whose `aria-labelledby` is this id.
+ */
+export type FieldLabelTarget = FieldId | { readonly group: FieldId };
+export type RenderFieldLabel = (
+  target: FieldLabelTarget,
+  fieldLabel: string,
+  targetElementType?: string,
+  evidenceFieldKey?: string,
+  source?: ReactNode,
+  options?: FieldSourceOptions,
+) => ReactNode;
 
 /** Mirrors the orchestrator's locally-defined `Selection` type structurally
  * (that type isn't exported, so modules use this shape instead). */
@@ -33,14 +50,13 @@ export interface ElementFormSelection {
   type: 'zone' | 'element' | 'global' | 'dormer';
   id: string;
   isPlaceholder?: boolean;
-  focusFieldKey?: string;
 }
 
 /** OnSiteGeneration's soft host-roof link: derived pitch/orientation360/
  * base_height from the roof a panel sits on, computed by the orchestrator
  * (it needs the full elementsById + floors graph, not just this module's
  * state) and passed straight through for the "From <roof>" hint + Reset. */
-export interface OnSiteHostDerivation {
+interface OnSiteHostDerivation {
   hostId: string;
   hostName: string;
   derived: { base_height?: number; pitch?: number; orientation360?: number };
@@ -55,7 +71,7 @@ export interface OnSiteHostDerivation {
  * state so hydrate/reset/renderPanel (which mostly don't) can
  * still reach it — the same passthrough precedent as OnSiteGeneration's
  * getCurrentOrientation. */
-export interface ElementFormSharedCtx {
+interface ElementFormSharedCtx {
   /** WindowShading/ContextShading's editable height field; also
    * BuildingElementGround's hydrate (elementForms/
    * buildingElementGround.tsx) — Ground never renders it, but preserves the
@@ -200,11 +216,20 @@ export interface ElementFormStateCtx {
   getTransparentOpeningDerivedValues: (element: BuildingElementTransparent) => TransparentOpeningDerivedValues;
 }
 
+/** How the host may name a field's source: `put` writes through the form's commit; `inRow` leaves it to the row's note. */
+export type FieldSourceOptions = { put?: GeometryFieldPut; inRow?: boolean };
+
 export interface ElementFormRenderCtx {
   elementType: ElementType;
   fieldUnit: (fieldKey: string) => string | undefined;
-  renderFieldLabel: (fieldLabel: string, targetElementType?: string, evidenceFieldKey?: string, source?: ReactNode) => ReactNode;
+  /** The id of a field's control in this editor (`renderFieldLabel` and the control take the same one). */
+  fieldId: (fieldKey: string) => FieldId;
+  /** A field label tied to its control or group (`FieldLabelTarget`), with its tooltip, evidence line and source. */
+  renderFieldLabel: RenderFieldLabel;
+  /** The host's one note under a row of fields (a window's width, height and sill); null when it has none. */
+  renderRowSource: (fieldKeys: readonly string[], put: GeometryFieldPut) => ReactNode;
   renderFieldLabelWithComparisonIndicator: (
+    target: FieldLabelTarget,
     label: string,
     elementType: string,
     indicatorMessages?: readonly string[],
@@ -310,6 +335,12 @@ export interface ElementFormRenderCtx {
   hidden: (field: string) => boolean;
   /** The values the target's converter derived for blank inputs, by model path (`targetValidation.systemDefaults.derived`). */
   derivedDefaults: TargetSystemDefaults['derived'] | undefined;
+  /** An existing home's Fabric tab answers, which a window's own blank fields follow. */
+  hemieSettings: Readonly<Record<string, string>> | undefined;
+  /** A solar panel array's close shading from the drawn walls (`pvShadingNow`). */
+  pvShading: (id: string) => ReturnType<typeof pvShadingNow>;
+  /** The drawing changed since the check (`drawingChangedSinceCheck`): the close shading figures are for an older drawing. */
+  pvShadingStale: boolean;
   /** With a live target check, the model paths of the fields it blocks the run on (`targetBlockedFields`), or pending: only those are required. */
   targetBlocked: TargetBlocked | undefined;
   /** Orchestrator-owned System<->WetEmitter cross-creation bridge (slice-5
@@ -356,7 +387,7 @@ export interface ElementFormRenderCtx {
    * precedent as renderMvhrDuctAndTerminalManager above. */
   renderLinearDimensionsFields: (
     fieldRef: (fieldKey: string) => (node: HTMLDivElement | null) => void,
-    options: { includeWallShape?: boolean; sill?: { label: ReactNode; field: ReactNode } },
+    options: { includeWallShape?: boolean; sill?: { label: ReactNode; field: ReactNode; put: (value: number) => void } },
   ) => ReactNode;
   /** Sloped-polygon rectangle dimensions derived from the selected element's
    * coordinates + pitch (null when not a sloped-polygon or dimensions can't
@@ -377,7 +408,8 @@ export interface ElementFormRenderCtx {
    * elementIds/elementsById/geometryStore/selection, none of which a module
    * holds; same renderLinearDimensionsFields-style render-bridge precedent
    * above. */
-  applyHostedParentElement: (value: string, emptyParentValue: string | null) => void;
+  /** Returns why a window or door cannot go on that host, and then changes nothing. */
+  applyHostedParentElement: (value: string, emptyParentValue: string | null) => string | null;
   /** Orchestrator-owned dormer bundle machinery (slice-6 brief decision 2):
    * renders Opaque's dormer-anchor editing fields (host roof, dormer shape/
    * dimensions, roof pitches, window parameters). Dormers write across the

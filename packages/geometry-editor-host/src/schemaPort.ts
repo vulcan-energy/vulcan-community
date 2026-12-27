@@ -48,6 +48,11 @@ export const A7_TARGET_BUNDLE_ID = 'rust-fhs-a7-62d3df70-c5ba2673';
 /** A pin's engine id: a -vN suffix (pins saved before the content store) names a build of the same target. */
 export const targetEngineId = (id: string): string => id.replace(/-v\d+$/, '');
 
+/** The HEM:EPC pins the bundled HEM:EPC 0.13.2 schema serves (Vulcan's targets of that version). */
+export const EPC_TARGET_IDS: readonly string[] = ['python-epc-0.13.2-6367f1ec-18032feb', 'python-epc-0.13.2-6367f1ec-18032feb-faster'];
+/** Whether a pin is one of {@link EPC_TARGET_IDS}. */
+export const isEpcTargetPin = (id: string | undefined): boolean => !!id && EPC_TARGET_IDS.includes(targetEngineId(id));
+
 /** HEM:FHS 1.0.0a7, the target an unpinned CSV converts as: classes only, on the surface scale. */
 export const A7_AREAL_HEAT_CAPACITY_INPUT: ArealHeatCapacityInput = Object.freeze({ classes: 'surface', numberTypes: Object.freeze([]) });
 
@@ -142,9 +147,14 @@ export interface TargetRules {
    * Fabric comes from construction bands: the model's age band and a construction per
    * construction type (the `HEMIE_` model settings), which an element may override. The host's
    * fabric defaults replace the default assemblies. It also offers the bay window and
-   * conservatory bundles, and doors on party and sheltered walls, which HEMIE Geometry takes.
+   * conservatory bundles, which HEMIE Geometry takes.
    */
   constructionBands: boolean;
+  /**
+   * HEM:EPC before the model says whether the dwelling is a new build or an existing building: which of its values the
+   * run uses is not known yet, so no line says a value is not used.
+   */
+  pathwayUnstated: boolean;
   /** The first zone states its living-room and rest-of-dwelling areas (the target's zone schema requires both). */
   zoneAreaSplit: boolean;
   /** The areal heat capacity the target takes: what a class means, and where a number goes instead. */
@@ -163,7 +173,7 @@ export interface TargetRules {
   partyWallUByCavity: boolean;
 }
 
-export interface GeometrySchemaPropertyValidation {
+interface GeometrySchemaPropertyValidation {
   valid: boolean;
   errors?: readonly string[];
 }
@@ -176,9 +186,9 @@ export interface GeometrySchemaPort {
   readonly availability: 'available' | 'unavailable';
   /** Notify mounted editors when the selected schema is cleared or becomes ready. */
   subscribe?(listener: () => void): () => void;
+  /** Wraps the moment a loaded schema comes into use, so a store can read its model on each side (`asSchemaArrival`). */
+  aroundArrival?(run: (arrive: () => void) => void): () => void;
   getRevision?(): number;
-  /** The selected target needs thermal-bridge records even where its schema accepts a total. */
-  requiresDetailedThermalBridges?(): boolean;
   /** The selected target's rules for these model settings; a rule it leaves out keeps the default of {@link targetRules}. */
   targetRules?(modelSettings: Readonly<Record<string, unknown>>): Partial<TargetRules> | undefined;
   /** The selected target's model type; undefined when the host has no target catalogue. */
@@ -250,7 +260,8 @@ export function targetRules(
     buildingRegulationsChecks: targetSchemaMode(port) === 'fhs',
     liveTargetCheck: false,
     targetLabel: 'this HEM version',
-    hiddenFields: {},
+    // A heating system's floor area: only HEM:EPC on an existing building reads it (`editorTargetRules`).
+    hiddenFields: { System: ['heated_floor_area'] },
     derivedFields: {},
     optionalFields: {},
     hemDatabaseProducts: false,
@@ -260,6 +271,7 @@ export function targetRules(
     batteryGridInputs: false,
     storeyBuildTypes: ['flat'],
     constructionBands: false,
+    pathwayUnstated: false,
     zoneAreaSplit: targetSchemaMode(port) === 'fhs',
     // A Core-shaped schema takes a number on every element.
     arealHeatCapacity: targetSchemaMode(port) === 'fhs' ? A7_AREAL_HEAT_CAPACITY_INPUT : { classes: 'surface', numberTypes: 'all' },

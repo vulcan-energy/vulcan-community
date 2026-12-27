@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { findTooltipText } from './findTooltipText';
 import { describe, expect, it, vi } from 'vitest';
 import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-host/src/editorServicePorts';
@@ -58,7 +58,22 @@ describe('the bay panel', () => {
     expect((screen.getByLabelText('Left window height') as HTMLInputElement).placeholder).toBe('1.5');
     expect((screen.getByLabelText('Bay height') as HTMLInputElement).placeholder).toBe('2.4');
     // The host wall gives it: the tag names the wall, never "(default)" in the box.
-    expect(screen.getByText(/^from /, { selector: '.field-label-row__source *' })).toBeTruthy();
+    expect(screen.getByText('from Wall (S)', { selector: '.field-label-row__source *' })).toBeTruthy();
+  });
+
+  it('tags each blank window size on its field: the width from the facet, the height its default', () => {
+    const tag = (label: string) => {
+      // The field's helper line (`StandardInput` `helperText`), not its unit.
+      const id = (screen.getByLabelText(label).getAttribute('aria-describedby') ?? '').split(' ').find((x) => x.endsWith('-helper'));
+      return id ? document.getElementById(id)!.textContent : null;
+    };
+    const tags = () => ['Front window width', 'Front window height', 'Sides window width', 'Sides window height'].map(tag);
+    panel(true);
+    expect(tags()).toEqual(['from the facet', 'default', 'from the facet', 'default']);
+    cleanup();
+    // A typed size carries no tag; the blank one beside it keeps its own.
+    panel(true, { frontWindow: { width: 1 }, leftWindow: { width: 0.5 }, rightWindow: { width: 0.5 } });
+    expect(tags()).toEqual([null, 'default', null, 'default']);
   });
 
   it('keeps one Sides row on the existing building, which sizes both sides', async () => {
@@ -68,7 +83,7 @@ describe('the bay panel', () => {
     expect(screen.queryByText(/required/)).toBeNull();
     type('Sides window width', '0.5');
     expect(Object.fromEntries(windows())).toMatchObject({ 'left-window': 0.5, 'right-window': 0.5 });
-    const trigger = screen.getByText('Sides').closest('.tooltip-container')!;
+    const trigger = screen.getByText('Sides').closest('.help-trigger')!;
     fireEvent.mouseEnter(trigger);
     expect(await findTooltipText(/One window size for both sides. If the side windows differ in size, Vulcan enters one window of their mean area. If only one side has a window/)).toBeTruthy();
   });
@@ -143,7 +158,7 @@ describe('the bay panel', () => {
       Parts: /walls, floor, roof and windows of this bay/,
     };
     for (const [label, tip] of Object.entries(tips)) {
-      const trigger = screen.getAllByText(label).find((node) => node.closest('.part-editor__label'))!.closest('.tooltip-container')!;
+      const trigger = screen.getAllByText(label).find((node) => node.closest('.part-editor__label'))!.closest('.help-trigger')!;
       expect(trigger, label).toBeTruthy();
       fireEvent.mouseEnter(trigger);
       expect(await findTooltipText(tip)).toBeTruthy();
@@ -163,7 +178,7 @@ describe('the bay panel', () => {
         </GeometryStoreProvider>
       </GeometryEditorServicePortsProvider>,
     );
-    const trigger = screen.getAllByText('Pitch').find((node) => node.closest('.part-editor__label'))!.closest('.tooltip-container')!;
+    const trigger = screen.getAllByText('Pitch').find((node) => node.closest('.part-editor__label'))!.closest('.help-trigger')!;
     fireEvent.mouseEnter(trigger);
     expect(await findTooltipText(/If you leave it blank, Vulcan uses 45°\./)).toBeTruthy();
   });

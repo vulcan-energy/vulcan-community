@@ -7,24 +7,34 @@ import {
   type ReactNode,
 } from 'react';
 
-export type GeometryInspectorSelection = Readonly<{
+type GeometryInspectorSelection = Readonly<{
   id: string;
   type: 'zone' | 'element' | 'global' | 'dormer';
   isPlaceholder?: boolean;
 }>;
 
-export type GeometryInspectorEvidenceProviderProps = Readonly<{
+type GeometryInspectorEvidenceProviderProps = Readonly<{
   selection: GeometryInspectorSelection;
   documentFileName?: string;
   children: ReactNode;
 }>;
 
+/** Writes field values through the form's own commit, as typing them does. */
+export type GeometryFieldPut = (values: Readonly<Record<string, number>>) => void;
+
 export interface GeometryInspectorEvidenceBridge {
   /** The host's evidence line for one field of the selected element; null when it has none. */
   renderFieldIndicator(fieldKey: string): ReactNode;
+  /**
+   * Where the host says a value came from, shown in place of the editor's own source note; null
+   * when it has nothing to say. One key: at the right of the field's label row; several: one note
+   * under a row of fields. `own` is the editor's note, for the host to keep. `put` writes values
+   * through the form's own commit; absent where the form offers none.
+   */
+  renderFieldSource?(fieldKeys: readonly string[], own: ReactNode, put?: GeometryFieldPut): ReactNode;
 }
 
-export const unavailableGeometryInspectorEvidenceBridge: GeometryInspectorEvidenceBridge =
+const unavailableGeometryInspectorEvidenceBridge: GeometryInspectorEvidenceBridge =
   Object.freeze({
     renderFieldIndicator: () => null,
   });
@@ -45,10 +55,25 @@ export type GeometryDetailedJunctionSolverProps = Readonly<{
     elementId: string;
     kind: 'assembly_calculator' | 'open_host_element';
   }>) => void;
+  /** In a list: what the button is for; `children` is its word. The list shows `LockNotice` once, not under each button. */
+  row?: Readonly<{ name: string; onOpen: () => void }>;
+  children?: string;
+}>;
+
+type GeometryJunctionModel = Readonly<{
+  elementsById: Readonly<Record<string, unknown>>;
+  floors: readonly unknown[];
+  globalOrientationOffset?: number;
 }>;
 
 export type GeometryDetailedJunctionSolverContribution = Readonly<{
   Control: ComponentType<GeometryDetailedJunctionSolverProps>;
+  /** Why the calculator is locked, and the way to unlock it; nothing when it is not. */
+  LockNotice: ComponentType;
+  /** Linear thermal bridges in groups that the calculator takes as one junction. */
+  groupAlike(bridges: readonly unknown[], model: GeometryJunctionModel): unknown[][];
+  /** What changed at a thermal bridge since its ψ was calculated; null when nothing did. */
+  changedSinceCalculation(bridge: unknown, model: GeometryJunctionModel): string | null;
 }>;
 
 export type GeometryProductCatalogueSystemContext = Readonly<{
@@ -62,7 +87,7 @@ export type GeometryProductCatalogueSystemContext = Readonly<{
   }>): void;
 }>;
 
-export type GeometryProductCatalogueAdvancedHotWaterContext = Readonly<{
+type GeometryProductCatalogueAdvancedHotWaterContext = Readonly<{
   element: unknown;
   elementsById: Readonly<Record<string, unknown>>;
   flat: boolean;
@@ -223,11 +248,13 @@ export type GeometryInspectorElementFieldsContext = Readonly<{
   section?: 'more' | 'age_band';
   /** Shown directly under the element's age band (an existing building's "Select this part"). */
   ageBandNote?: ReactNode;
+  /** The form shows a value the home already answers as a line, with one source for the group (UI conventions §3). */
+  lines?: boolean;
   /** The age band shows once elsewhere (one for selected elements of several construction types): leave it out. */
   omitAgeBand?: boolean;
 }>;
 
-export type GeometryInspectorElementFieldsContribution = Readonly<{
+type GeometryInspectorElementFieldsContribution = Readonly<{
   /** Element types for which this host-provided Details field is relevant. */
   elementTypes: readonly string[];
   render: ComponentType<GeometryInspectorElementFieldsContext>;
@@ -237,7 +264,7 @@ export type GeometryInspectorElementFieldsContribution = Readonly<{
  * Host fields shown on a glazed element right after its Opening section. A field marks
  * its row with `data-host-field-key` so validation rows can focus it.
  */
-export type GeometryInspectorOpeningFieldsContribution = Readonly<{
+type GeometryInspectorOpeningFieldsContribution = Readonly<{
   /** Also shown for several selected windows (`multiple`), where a change applies to each. */
   render: ComponentType<GeometryInspectorElementFieldsContext>;
   /** Window extra_json keys the next window drawn takes from the last one (lib/windowCarry.ts). */
@@ -257,7 +284,7 @@ export type GeometryInspectorOpeningPartFieldsContext = Readonly<{
  * Host fields in each row of a window with two or more opening parts. A field marks its row with
  * `data-host-field-key` so validation rows can focus it.
  */
-export type GeometryInspectorOpeningPartFieldsContribution = Readonly<{
+type GeometryInspectorOpeningPartFieldsContribution = Readonly<{
   render: ComponentType<GeometryInspectorOpeningPartFieldsContext>;
   /**
    * Window extra_json keys that describe its one opening. Adding a second part moves them onto part 1; when one part
@@ -267,7 +294,7 @@ export type GeometryInspectorOpeningPartFieldsContribution = Readonly<{
 }>;
 
 /** A host's one-line note under a window's Blinds / curtains, from its saved treatment; null for none. */
-export type GeometryWindowTreatmentNoteContribution = Readonly<{
+type GeometryWindowTreatmentNoteContribution = Readonly<{
   note(treatment: unknown, treatmentUi: unknown): string | null;
 }>;
 

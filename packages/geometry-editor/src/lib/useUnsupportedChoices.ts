@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useMemo } from 'react';
+import { useGeometrySchemaPort } from '../../../geometry-editor-host/src/editorServicePorts';
+import type { ElementType } from '../geometry/types';
 import { useTargetRules } from '../hooks/useTargetRules';
 import { useGeometryStore } from '../stores/geometryStore';
+import { ELEMENT_TYPE_ORDER } from './elementTypeMetadata';
+import { elementTypeAvailability } from './schemaCache';
 import { pickerChoices, placementChoices, placementWait, targetChoicesFailed, type UnsupportedChoice } from './unsupportedChoices';
 
 /**
@@ -21,6 +25,16 @@ export const useUnsupportedChoices = (): readonly UnsupportedChoice[] => {
  * refusals are known before the whole list.
  */
 export const usePlacementChoices = (): readonly UnsupportedChoice[] => useGeometryStore((state) => placementChoices(state).choices);
+
+/** The types a type list offers: those the target takes, and the current one, which an element keeps. */
+export const useElementTypeOptions = (current: ElementType | null): ElementType[] => {
+  const schemaPort = useGeometrySchemaPort();
+  const choices = usePlacementChoices();
+  return useMemo(
+    () => ELEMENT_TYPE_ORDER.filter((type) => type === current || elementTypeAvailability(schemaPort, type, choices).available),
+    [current, schemaPort, choices],
+  );
+};
 
 /**
  * After a failed read of the whole list, asks the host to read it again (an element type list opened); undefined

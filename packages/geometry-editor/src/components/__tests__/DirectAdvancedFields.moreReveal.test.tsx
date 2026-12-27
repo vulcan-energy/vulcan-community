@@ -54,6 +54,20 @@ describe('a product the target chooses', () => {
   });
 });
 
+describe('a blank field the target check blocks for another reason', () => {
+  afterEach(cleanup);
+  const positionSchema = { type: 'object', properties: { heater_position: { type: 'number' } } };
+
+  it('is not "Required, no default" while it takes a default (two heaters at the default position)', () => {
+    const blocked = new Set(['/heater_position']);
+    const defaulted = render(<Fields schema={positionSchema} config={{ elementType: 'System', targetBlocked: blocked, derivedDefaults: { '/heater_position': 0.2 } }} />);
+    expect(defaulted.container.textContent).not.toContain('Required, no default');
+    cleanup();
+    const noDefault = render(<Fields schema={positionSchema} config={{ elementType: 'System', targetBlocked: blocked }} />);
+    expect(noDefault.container.textContent).toContain('Required, no default');
+  });
+});
+
 describe('a laid-out "More" (a cylinder\'s coil)', () => {
   afterEach(cleanup);
   const coilSchema = {
@@ -94,14 +108,17 @@ describe('Select on a cylinder heater\'s field error', () => {
     // What the Build Error row's Select sends: the field its path names.
     const { elementId, fieldKey } = resolveIssueTarget('/HotWaterSource/hw cylinder/HeatSource/immersion/thermostat_position', { zones: [], elements: [tank] });
     expect(elementId).toBe('tank');
-    const heaterSchema = { type: 'object', properties: { heater: { type: 'object', properties: { power: { type: 'number' }, thermostat_position: { type: 'number' } } } } };
+    const heater = { type: 'object', properties: { power: { type: 'number' }, thermostat_position: { type: 'number' } } };
+    const nested = (keys: string[], leaf: object): object => keys.reduceRight<object>((inner, key) => ({ type: 'object', properties: { [key]: inner } }), leaf);
+    const heaterSchema = nested(['HotWaterSource', 'hw cylinder', 'HeatSource', 'immersion'], heater);
     const layout = { type: 'VerticalLayout' as const, elements: ['power', 'thermostat_position'].map((key) => ({
-      type: 'Control' as const, scope: `#/properties/heater/properties/${key}`, label: `Immersion heater · ${key}` })) };
+      type: 'Control' as const, scope: `#/properties/HotWaterSource/properties/hw cylinder/properties/HeatSource/properties/immersion/properties/${key}`, label: `Immersion heater · ${key}` })) };
     const heaterConfig = { elementType: 'System', collapsedEngineFields: new Set(['power', 'thermostat_position']), collapsedStatedRequired: true };
-    const view = render(<Fields schema={heaterSchema} layout={layout} config={heaterConfig} data={{ heater: { power: 3 } }} />);
-    const thermostat = () => view.container.querySelector('[data-field-key="thermostat_position"]');
+    const data = { HotWaterSource: { 'hw cylinder': { HeatSource: { immersion: { power: 3 } } } } };
+    const view = render(<Fields schema={heaterSchema as Record<string, unknown>} layout={layout} config={heaterConfig} data={data} />);
+    const thermostat = () => view.container.querySelector(`[data-field-key="${fieldKey}"]`);
     expect(thermostat()?.closest('details')?.open ?? false).toBe(false);
-    view.rerender(<Fields schema={heaterSchema} layout={layout} config={heaterConfig} data={{ heater: { power: 3 } }} focusFieldKey={fieldKey} focusFieldVersion={1} />);
+    view.rerender(<Fields schema={heaterSchema as Record<string, unknown>} layout={layout} config={heaterConfig} data={data} focusFieldKey={fieldKey} focusFieldVersion={1} />);
     expect(thermostat()?.closest('details')?.open).toBe(true);
   });
 });

@@ -1,0 +1,232 @@
+{
+  "Zone": {
+    "model_type": "hemie",
+    "age_band": "K",
+    "region": "England",
+    "build_type": "detached",
+    "livingroom_area": 20.0,
+    "restofdwelling_area": 76.0,
+    "NumberOfHabitableRooms": 3,
+    "reference_building_part": "Main",
+    "reference_orientation": 90.0,
+    "wind_sheltering_level": "Average",
+    "ventilation_zone_base_height": 0,
+    "building_parts": {
+      "Main": {
+        "storeys": [
+          {
+            "ceiling_height": 2.4,
+            "floorplan": "LINEARRING (4.74 -4.66, 4.74 2.46, -6.34 2.46, -6.34 -4.66, 4.74 -4.66)"
+          }
+        ],
+        "walls": [
+          {
+            "wall_type": "external",
+            "storey_index": 0,
+            "floorplan_index": 0,
+            "construction": "external_wall",
+            "windows": [],
+            "doors": [
+              {
+                "width": 1.0,
+                "height": 2.0,
+                "construction": "external_door"
+              }
+            ]
+          },
+          {
+            "wall_type": "external",
+            "storey_index": 0,
+            "floorplan_index": 1,
+            "construction": "external_wall",
+            "windows": [
+              {
+                "width": 3.02,
+                "height": 1.2,
+                "window_sections": [
+                  {
+                    "window_type": "full opening"
+                  }
+                ],
+                "construction": "window",
+                "is_security_risk": true
+              }
+            ],
+            "doors": [],
+            "passive_vents": [
+              {
+                "area": 120.0
+              }
+            ]
+          },
+          {
+            "wall_type": "external",
+            "storey_index": 0,
+            "floorplan_index": 2,
+            "construction": "external_wall",
+            "windows": [
+              {
+                "width": 3.02,
+                "height": 1.2,
+                "window_sections": [
+                  {
+                    "window_type": "full opening"
+                  }
+                ],
+                "construction": "window",
+                "is_security_risk": true
+              }
+            ],
+            "doors": [],
+            "passive_vents": [
+              {
+                "area": 120.0
+              }
+            ]
+          },
+          {
+            "wall_type": "external",
+            "storey_index": 0,
+            "floorplan_index": 3,
+            "construction": "external_wall",
+            "windows": [
+              {
+                "width": 3.02,
+                "height": 1.2,
+                "window_sections": [
+                  {
+                    "window_type": "full opening"
+                  }
+                ],
+                "construction": "window",
+                "is_security_risk": true
+              }
+            ],
+            "doors": []
+          }
+        ],
+        "floor": {
+          "floor_type": "slab no edge insulation",
+          "construction": "not_edge_insulated_ground_attached_floor",
+          "total_area": 78.89
+        },
+        "roof": {
+          "roof_type": "Room In Roof",
+          "pitch_type": "dual",
+          "slope_orientation": 0.0,
+          "width": 7.12,
+          "length": 11.08,
+          "full_width": 7.12,
+          "maximum_ceiling_height": 2.3,
+          "average_knee_wall_height": 1.0,
+          "left_gable_wall": {
+            "wall_type": "external",
+            "construction": "external_wall",
+            "windows": [],
+            "doors": []
+          },
+          "right_gable_wall": {
+            "wall_type": "external",
+            "construction": "external_wall",
+            "windows": [],
+            "doors": []
+          },
+          "front_knee_wall": {
+            "wall_type": "external",
+            "construction": "external_wall",
+            "windows": [],
+            "doors": []
+          },
+          "back_wall": {
+            "wall_type": "external",
+            "construction": "external_wall",
+            "windows": [],
+            "doors": []
+          },
+          "heated_pitched_roof_construction": "heated_pitched_roof",
+          "windows_in_slope_orientation": [],
+          "dormers_in_slope_orientation": [],
+          "windows_opposite_slope_orientation": [],
+          "dormers_opposite_slope_orientation": []
+        }
+      }
+    },
+    "constructions": {
+      "external_wall": {
+        "wall_construction_type": "cavity",
+        "construction_type": "external_wall",
+        "mass_distribution_class": "IE: Mass divided over internal and external side",
+        "colour": "Intermediate",
+        "solar_absorption_coefficient": 0.6,
+        "u_value": 0.18,
+        "areal_heat_capacity": 650000.0
+      },
+      "external_door": {
+        "construction_type": "external_door",
+        "mass_distribution_class": "IE: Mass divided over internal and external side",
+        "colour": "Intermediate",
+        "solar_absorption_coefficient": 0.6,
+        "u_value": 1.0,
+        "areal_heat_capacity": 50000.0
+      },
+      "window": {
+        "construction_type": "window",
+        "u_value": 1.2,
+        "g_value": 0.75,
+        "frame_area_fraction": 0.1,
+        "areal_heat_capacity": 20000.0
+      },
+      "not_edge_insulated_ground_attached_floor": {
+        "construction_type": "not_edge_insulated_ground_attached_floor",
+        "mass_distribution_class": "D: Mass equally distributed",
+        "u_value": 0.13,
+        "areal_heat_capacity": 275000.0,
+        "insulation_thermal_conductivity": 0.035,
+        "insulation_thickness": 214.2
+      },
+      "heated_pitched_roof": {
+        "construction_type": "heated_pitched_roof",
+        "areal_heat_capacity": 50000.0
+      }
+    }
+  },
+  "General": {
+    "build_type": "detached"
+  },
+  "NumberOfHabitableRooms": 3,
+  "InfiltrationVentilation": {
+    "model_type": "hemie",
+    "cross_vent_possible": false,
+    "terrain_class": "Suburban",
+    "altitude": 0,
+    "Leaks": {
+      "test_result": 5,
+      "test_pressure": "Standard",
+      "ventilation_zone_height": 5.6,
+      "env_area": 297.954
+    }
+  },
+  "ExternalConditions": {
+    "shading_segments": {
+      "model_type": "hemie",
+      "DwellingShadingSegments": {
+        "shading_segment_reference_orientation": {
+          "shading_fraction": "Very light",
+          "roof_shading": false
+        },
+        "reference_segment_reference_orientation_plus_90": {
+          "shading_fraction": "Very light",
+          "roof_shading": false
+        },
+        "reference_segment_reference_orientation_plus_180": {
+          "shading_fraction": "Very light",
+          "roof_shading": false
+        },
+        "reference_segment_reference_orientation_plus_270": {
+          "shading_fraction": "Very light",
+          "roof_shading": false
+        }
+      }
+    }
+  }
+}

@@ -165,3 +165,64 @@ export function roofSectionView(input: RoofSectionInput): RoofSectionView | null
     ...(room ? { room } : {}),
   };
 }
+
+/** The section along the ridge, for Room position: the roof from end to end and the room in it. Heights above the room's floor (m). */
+export interface RoofLongSectionInput {
+  /** The roof's length along the ridge, and where its ridge starts and ends on it (a hip end starts it in from the end). */
+  length: number;
+  ridge: [number, number];
+  /** The roof's height at its ends (the eaves) and at the ridge. */
+  eaves: number;
+  height: number;
+  /** What each end is, left then right, a line each: ["Party gable", "East"], ["Hip end"]. */
+  ends: [string[], string[]];
+  /** The room, from the left end (m), its length and its max ceiling height; `preview`, the room a Room position choice would draw. */
+  room: { from: number; l: number; h: number } | null;
+  preview?: { from: number; l: number; h: number } | null;
+}
+
+export interface RoofLongSectionView {
+  width: 292;
+  height: 150;
+  outline: string;
+  floorLine: { x1: number; y1: number; x2: number; y2: number };
+  room: { x: number; y: number; width: number; height: number } | null;
+  preview: { x: number; y: number; width: number; height: number } | null;
+  ends: SvgLabel[];
+  /** What it is: the panel shows it under the section across the ridge. */
+  title: SvgLabel;
+}
+
+const LONG_H = 150;
+/** Room below the floor line for the end names, two lines each. */
+const LONG_PAD_BOTTOM = 40;
+
+// ponytail: a half-hip end is drawn as a hip (eaves to the ridge's end); its gable part is not drawn.
+export function roofLongSectionView(input: RoofLongSectionInput): RoofLongSectionView {
+  const { length, ridge, eaves, height } = input;
+  // To scale in height; along the ridge it fills the width, stretched at most twice, so a short roof is no narrow box.
+  const kz = Math.min((W - 2 * PAD_X) / length, (LONG_H - PAD_TOP - LONG_PAD_BOTTOM) / height);
+  const kx = Math.min((W - 2 * PAD_X) / length, 2 * kz);
+  const ox = (W - length * kx) / 2;
+  const x2 = ox + length * kx;
+  const floorY = LONG_H - LONG_PAD_BOTTOM;
+  const at = (s: number, z: number) => `${(ox + s * kx).toFixed(1)} ${(floorY - z * kz).toFixed(1)}`;
+  const outline = `M${[at(0, 0), at(0, eaves), at(ridge[0], height), at(ridge[1], height), at(length, eaves), at(length, 0)].join(' L')}Z`;
+  const box = (r: { from: number; l: number; h: number } | null | undefined) => (r ? { x: ox + r.from * kx, y: floorY - r.h * kz, width: r.l * kx, height: r.h * kz } : null);
+  // Each end's name under its own end, flush with it; where the two would meet, each runs out from its end instead.
+  const wide = (lines: string[]) => Math.max(...lines.map((text) => labelRect({ text, x: 0, y: 0, anchor: 'start' }, FONT).w));
+  const out = wide(input.ends[0]) + wide(input.ends[1]) + 8 > x2 - ox;
+  const ends = input.ends.flatMap((lines, i) => lines.map((text, j): SvgLabel => ({
+    text, x: i ? x2 : ox, y: floorY + 16 + 13 * j, anchor: (i === 0) === !out ? 'start' : 'end',
+  })));
+  return {
+    width: W,
+    height: LONG_H,
+    outline,
+    floorLine: { x1: ox - OVERHANG, y1: floorY, x2: x2 + OVERHANG, y2: floorY },
+    room: box(input.room),
+    preview: box(input.preview),
+    ends,
+    title: { text: 'Along the ridge', x: 8, y: 14, anchor: 'start' },
+  };
+}

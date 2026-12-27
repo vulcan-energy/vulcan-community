@@ -392,6 +392,6 @@ export function useAutoPipePreview(options: { enabled: boolean; blocked: boolean
 }
 
 export type AutoDuctPreview = ReturnType<typeof useAutoDuctPreview>;
-export type AutoPipePreview = ReturnType<typeof useAutoPipePreview>;
+type AutoPipePreview = ReturnType<typeof useAutoPipePreview>;
 /** Any hold-A canvas preview; the 2D layer, label and toolbar report take each. */
 export type CanvasPreview = AutoThermalBridgePreview | AutoDuctPreview | AutoPipePreview;

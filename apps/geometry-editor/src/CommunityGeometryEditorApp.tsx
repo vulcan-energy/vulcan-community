@@ -15,6 +15,9 @@ import {
   type GeometryCanvasSelection,
   type GeometryStoreApi,
 } from '../../../packages/geometry-editor/src';
+import { useRunBlockerListItems } from '../../../packages/geometry-editor/src/hooks/useRunBlockerListItems';
+import type { GeometryDocumentHostPort } from '../../../packages/geometry-document/src';
+import type { BuildErrorItem } from '../../../packages/geometry-editor/src/types/buildErrors';
 import {
   GeometryEditorServicePortsProvider,
   type GeometryWorkspaceResourceListOptions,
@@ -55,6 +58,16 @@ function documentTarget(
  * Vanilla Community composition of the canonical editor. Ownership of the
  * supplied runtime transfers to this component for its mounted lifetime.
  */
+type GlobalSettingsModalProps = Omit<Parameters<typeof GlobalSettingsModal>[0], 'runBlockerItems'>;
+
+/** Global Settings with the Run blockers list's items (`useRunBlockerListItems`), inside the store provider the hook reads. */
+function CommunityGlobalSettings({ documentHost, reported, ...props }: GlobalSettingsModalProps & {
+  documentHost: GeometryDocumentHostPort;
+  reported: readonly BuildErrorItem[];
+}) {
+  return <GlobalSettingsModal {...props} runBlockerItems={useRunBlockerListItems(documentHost, reported)} />;
+}
+
 export function CommunityGeometryEditorApp({
   runtime,
   store,
@@ -175,7 +188,9 @@ export function CommunityGeometryEditorApp({
             fileControls={fileControls}
           />
         </div>
-        <GlobalSettingsModal
+        <CommunityGlobalSettings
+          documentHost={runtime.documentHost}
+          reported={modelBuildSnapshot.buildErrorItems}
           isOpen={globalSettingsOpen}
           onClose={() => setGlobalSettingsOpen(false)}
           workspaceResourcePort={workspaceResourcePort}

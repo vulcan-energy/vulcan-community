@@ -12,6 +12,7 @@ describe('categoryForLinearThermalBridgeIssueKind', () => {
   const cases: [LinearThermalBridgeIssueKind, LinearThermalBridgeIssueCategory][] = [
     ['mismatch_unknown_junction_type', 'vocabulary'],
     ['orphan_unresolved_parent', 'reference_unresolved'],
+    ['orphan_source_hosts_missing', 'association_invalid'],
     ['orphan_e16e17_incomplete_walls', 'association_invalid'],
     ['mismatch_e16e17_corner_plan', 'multi_host_geometry'],
     ['mismatch_junction_parent_host_pattern', 'host_type_mismatch'],

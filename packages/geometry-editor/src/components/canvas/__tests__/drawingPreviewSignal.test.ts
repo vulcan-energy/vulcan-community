@@ -33,6 +33,9 @@ describe('drawing preview signal', () => {
         position: { x: 10, y: 20 },
       },
       drawBends: [],
+      drawSnapHint: '',
+      drawSnapRing: false,
+      drawSnapLines: [],
     });
 
     signal.set({

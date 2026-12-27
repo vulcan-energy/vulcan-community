@@ -13,8 +13,11 @@ const REASON = 'The HEM Database of this HEM:EPC version has no product for this
 it('cannot turn on a choice the target cannot run, and says why; one that is on turns off', () => {
   const onChange = vi.fn();
   render(<CompactSwitch checked={false} onChange={onChange} label="On" unsupported={REASON} />);
-  expect(screen.getByRole('switch')).toBeDisabled();
-  expect(screen.getByRole('switch')).toHaveAttribute('title', REASON);
+  // Off, but it takes focus and reads its reason; a click does nothing.
+  expect(screen.getByRole('switch')).toHaveAttribute('aria-disabled', 'true');
+  expect(screen.getByRole('switch')).toHaveAccessibleDescription(REASON);
+  screen.getByRole('switch').click();
+  expect(onChange).not.toHaveBeenCalled();
   cleanup();
   render(<CompactSwitch checked onChange={onChange} label="On" unsupported={REASON} />);
   screen.getByRole('switch').click();

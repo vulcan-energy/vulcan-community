@@ -349,12 +349,12 @@ describe('geometry document coordinator', () => {
     const secondOpen = coordinator.open({ document: secondEntry });
     secondGate.resolve({
       entry: secondEntry,
-      contents: Object.freeze({ fileName: 'Second.csv', text: 'second\n' }),
+      contents: Object.freeze({ fileName: 'Second.csv', text: 'second\n', derivedResources: [], sourceFiles: [] }),
     });
     await expect(secondOpen).resolves.toMatchObject({ status: 'completed' });
     firstGate.resolve({
       entry: firstEntry,
-      contents: Object.freeze({ fileName: 'First.csv', text: 'first\n' }),
+      contents: Object.freeze({ fileName: 'First.csv', text: 'first\n', derivedResources: [], sourceFiles: [] }),
     });
     await expect(firstOpen).resolves.toEqual({ status: 'superseded' });
     expect(session.getSnapshot()).toMatchObject({

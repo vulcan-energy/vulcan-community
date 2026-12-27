@@ -21,18 +21,21 @@ export function wallExtension(wall: readonly [PlanPoint, PlanPoint], from: PlanP
   return [t < 0 ? a : b, from];
 }
 
-/** A part's distance pill on the plan: its text, its rect at the middle of the measured line and whether the distance is positive. */
+/**
+ * A part's distance pill on the plan: its text (the distance, unless `text` gives what the run uses instead), its rect
+ * at the middle of the measured line and whether the distance is positive.
+ */
 export function contextShadingPartPill(
-  part: { from: PlanPoint; to: PlanPoint; distance: number },
+  part: { from: PlanPoint; to: PlanPoint } & ({ distance: number; text?: string } | { distance?: undefined; text: string }),
   project: (point: PlanPoint) => PlanPoint,
 ) {
   const from = project(part.from);
   const to = project(part.to);
-  const text = `${part.distance.toFixed(2)}m`;
+  const text = part.text ?? `${part.distance!.toFixed(2)}m`;
   const width = getDrawModeTooltipPillWidth(text);
   return {
     text,
-    positive: part.distance > 0,
+    positive: part.distance === undefined || part.distance > 0,
     rect: {
       x: (from.x + to.x) / 2 - width / 2,
       y: (from.y + to.y) / 2 - DRAW_MODE_TOOLTIP_PILL_HEIGHT / 2,
@@ -43,6 +46,12 @@ export function contextShadingPartPill(
 }
 
 export type DirectionField = 'start_angle' | 'end_angle' | 'distance';
+
+/** The External shading types, as the form lists them. */
+export const CONTEXT_SHADING_TYPE_OPTIONS = [
+  { value: 'obstacle', label: 'Obstacle' },
+  { value: 'overhang', label: 'Overhang' },
+] as const;
 
 const gap = (from: number, to: number) => (((to - from) % 360) + 360) % 360;
 

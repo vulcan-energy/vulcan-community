@@ -83,7 +83,7 @@ export function projectLinearChildOntoParentSegment(
   if (!Array.isArray(parent.coordinates) || parent.coordinates.length !== 2) return null;
   if (!Array.isArray(child.coordinates) || child.coordinates.length !== 2) return null;
   // Moved to another host, it keeps its place along the line, slid inside the new wall when it fits.
-  return clampSegmentInsideParent(projectSegmentOntoParent(child.coordinates, parent.coordinates), parent.coordinates).map((coord) => ({
+  return projectSegmentOntoParent(child.coordinates, parent.coordinates).map((coord) => ({
     x: roundToFourDecimals(coord.x),
     y: roundToFourDecimals(coord.y),
     z: coord.z,
@@ -109,31 +109,6 @@ export function buildHostedLinearParentPatch(
     updates.coordinates = projectedCoords;
   }
   return updates;
-}
-
-/** Slides a segment already on the parent's line along it so it lies inside the parent, when it fits. */
-function clampSegmentInsideParent(
-  coords: Array<{ x: number; y: number; z: number }>,
-  parent: Array<{ x: number; y: number; z: number }>,
-): Array<{ x: number; y: number; z: number }> {
-  const [PA, PB] = parent;
-  const vx = PB!.x - PA!.x;
-  const vy = PB!.y - PA!.y;
-  const wallLength = Math.hypot(vx, vy);
-  if (wallLength === 0) return coords;
-  const along = (point: { x: number; y: number }) => ((point.x - PA!.x) * vx + (point.y - PA!.y) * vy) / wallLength;
-  const t0 = along(coords[0]!);
-  const t1 = along(coords[1]!);
-  const low = Math.min(t0, t1);
-  const high = Math.max(t0, t1);
-  if (high - low > wallLength) return coords;
-  const shift = low < 0 ? -low : high > wallLength ? wallLength - high : 0;
-  if (shift === 0) return coords;
-  return coords.map((coord) => ({
-    x: roundToFourDecimals(coord.x + (shift * vx) / wallLength),
-    y: roundToFourDecimals(coord.y + (shift * vy) / wallLength),
-    z: coord.z,
-  }));
 }
 
 /** A window wider than the line wall it is on: "2.00 m window on a 1.50 m wall". */
@@ -178,7 +153,7 @@ export function roofFanMidHeight(
 }
 
 /** {@link roofFanMidHeight} in a model: its effective storeys and ventilation zone base. */
-export function roofFanMidHeightIn(
+function roofFanMidHeightIn(
   fan: Element,
   byId: Record<string, Element>,
   offset: number,
@@ -236,7 +211,9 @@ const finite = (value: unknown): number | undefined => (typeof value === 'number
  * The orientation and pitch an element faces: a hosted one its host's (at any depth, a vent on a
  * window on a wall), anything else its own. A host's blank pitch is read as the converter reads it
  * (a base line is vertical). With no host in the model (the converter blocks that), or in a host
- * loop, an element keeps its own values. The one reader of a hosted element's facing.
+ * loop, an element keeps its own values. The one reader of a hosted element's facing
+ * in the editor; the converter's `derive_hosted_orientation` holds the rule too, and no test runs both. The save writes this
+ * one, so a drift changes only the display.
  */
 export function hostFacing(element: Element, byId: Record<string, Element>, offset: number, seen = new Set<string>()): Facing {
   const host = seen.has(element.id) ? undefined : facingHost(element, byId);

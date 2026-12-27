@@ -33,7 +33,8 @@ const KEYS: Record<Row, string[]> = {
 // The followed fields come from the editor's own list: the catalogue's equality with Rust's checks it.
 const FIELDS: Record<Row, { key: string; at: string }[]> = Object.fromEntries(ROWS.map((row) => [row,
   PRESET_FIELDS[row].filter((field) => field.follow).map(({ key, at }) => ({ key, at }))])) as Record<Row, { key: string; at: string }[]>;
-type Kind = [min: number, max: number, minExclusive: boolean, unit: string] | 'text' | 'colour' | 'text_or_number' | 'list';
+type Kind = [min: number, max: number, minExclusive: boolean, unit: string] | 'text' | 'colour' | 'text_or_number' | 'list'
+  | { choice: readonly string[] } | 'angle' | 'parts';
 const W = ' W/m²·K';
 const RSI = ' m²·K/W';
 const VALUES: Record<string, [label: string, kind: Kind]> = {
@@ -50,6 +51,26 @@ const VALUES: Record<string, [label: string, kind: Kind]> = {
   frame_area_fraction: ['frame area fraction', [0, 1, false, '']],
   treatment: ['blinds or curtains', 'list'],
   window_sections: ['part that opens', 'list'],
+  _vulcan_ui_opening_part: ['part that opens', { choice: ['whole', 'top', 'bottom'] }],
+  _vulcan_overheating_opening_style: ['how it opens', { choice: ['side_hung', 'top_hung', 'bottom_hung', 'centre_pivot', 'sash', 'sliding', 'tilt_and_turn'] }],
+  _vulcan_overheating_opening_angle: ['opens to', 'angle'],
+  _vulcan_width_fraction: ['part width', [0, 1, true, '%']],
+  window_part_list: ['parts that open', 'parts'],
+  party_wall_cavity_type: ['cavity type', { choice: ['solid', 'unfilled_unsealed', 'unfilled_sealed', 'filled_sealed', 'filled_unsealed'] }],
+  party_wall_lining_type: ['lining type', { choice: ['wet_plaster', 'dry_lined'] }],
+};
+// A value one type names in its own words (`PARTY_R`).
+const ROW_VALUES: Partial<Record<Row, Record<string, [label: string, kind: Kind]>>> = {
+  party_wall: { thermal_resistance_construction: ['construction resistance', [0, 20, true, RSI]] },
+};
+// `PART_FIELDS`: what one part that opens in a preset may state (no mid height).
+const PART_VALUES: Record<string, [label: string, kind: Kind]> = {
+  free_area_height: VALUES.free_area_height!,
+  max_window_open_area: ['open area', [0, 20, false, ' m²']],
+  _vulcan_ui_opening_part: VALUES._vulcan_ui_opening_part!,
+  _vulcan_overheating_opening_style: VALUES._vulcan_overheating_opening_style!,
+  _vulcan_overheating_opening_angle: VALUES._vulcan_overheating_opening_angle!,
+  _vulcan_width_fraction: VALUES._vulcan_width_fraction!,
 };
 const LABELS: Record<string, string> = Object.fromEntries(Object.entries(VALUES).map(([key, [label]]) => [key, label]));
 const words = (key: string) => (LABELS[key] ? `the ${LABELS[key]}` : `"${key}"`);
@@ -60,17 +81,20 @@ const PLURAL: Record<Row, string> = {
   wall: 'external walls', party_wall: 'party walls', adjacent_wall: 'walls to unheated space', internal_wall: 'internal walls', roof: 'roofs', ground_floor: 'ground floors', window: 'windows', door: 'doors',
 };
 const blocking = (row: Row, key: string): string[] => {
-  if (row === 'party_wall') return ['u_value_whole_wall'];
-  if (row === 'ground_floor') return ['thermal_resistance_floor_construction', 'vulcan_assembly_v1'];
+  if (row === 'party_wall' && key === 'u_value_whole_wall') return ['u_value_whole_wall'];
+  if (row === 'party_wall' && key === 'party_wall_lining_type') return ['party_wall_lining_type', 'party_wall_cavity_type'];
+  if (row === 'ground_floor' && key === 'thermal_resistance_floor_construction') return ['thermal_resistance_floor_construction', 'vulcan_assembly_v1'];
   if (key === 'u_value' || key === 'thermal_resistance_construction') {
     return row === 'window' ? ['u_value', 'thermal_resistance_construction'] : ['u_value', 'thermal_resistance_construction', 'vulcan_assembly_v1'];
   }
   if (key === 'areal_heat_capacity') return ['areal_heat_capacity', 'vulcan_assembly_v1'];
   if (key === 'colour' || key === 'solar_absorption_coeff') return ['colour', 'solar_absorption_coeff'];
   if (key === 'free_area_height') return ['free_area_height', 'window_part_list'];
+  if (row === 'window' && key === 'window_part_list') return ['window_part_list', 'free_area_height', 'max_window_open_area'];
   return FIELDS[row].some((field) => field.key === key) ? [key] : [];
 };
 const ownKeys = (row: Row) => [...new Set(KEYS[row].flatMap((key) => blocking(row, key)))];
+const blockingOf = (row: Row) => Object.fromEntries([...new Set(FIELDS[row].flatMap(({ key }) => [key, ...blocking(row, key)]))].map((key) => [key, blocking(row, key)]));
 
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -79,25 +103,66 @@ const nonBlank = (value: unknown): value is string => typeof value === 'string' 
 type Problem = { message: string; reason: string };
 const said = (subject: string, reason: string): Problem => ({ message: `${subject}: ${reason}.`, reason });
 
+/** `check_value`: what is wrong with one value; `what` names its holder ("the window"). */
+function valueProblem(label: string, kind: Kind, value: unknown, what: string): string | undefined {
+  if (Array.isArray(kind)) {
+    const [min, max, minExclusive, unit] = kind;
+    if (typeof value !== 'number' || !Number.isFinite(value)) return `${what} ${label} is not a number`;
+    if (value > max || (minExclusive ? value <= min : value < min)) {
+      // With unit "%" the value and its range are shares, shown in %.
+      const shown = (n: number) => (unit === '%' ? Math.round(n * 1e8) / 1e6 : n);
+      return `${what} ${label} ${shown(value)} is outside ${shown(min)} to ${shown(max)}${unit}`;
+    }
+    return undefined;
+  }
+  if (kind === 'parts') {
+    if (!Array.isArray(value) || value.length === 0) return `${what} ${label} are not a list of parts`;
+    for (const [index, part] of value.entries()) {
+      const found = partProblem(part, `${what} opening ${index + 1}`);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  const fits = kind === 'colour' ? ['Light', 'Intermediate', 'Dark'].includes(value as string)
+    : kind === 'text' ? nonBlank(value)
+    : kind === 'text_or_number' ? nonBlank(value) || (typeof value === 'number' && Number.isFinite(value) && value > 0)
+    : kind === 'angle' ? [10, 20, 30, 40, 50, 60, 70, 80, 90].includes(value as number)
+    : kind === 'list' ? Array.isArray(value)
+      : typeof value === 'string' && kind.choice.includes(value);
+  if (fits) return undefined;
+  const should = kind === 'list' ? 'a list' : kind === 'colour' ? 'Light, Intermediate or Dark'
+    : kind === 'angle' ? '10 to 90 degrees in steps of 10' : typeof kind === 'object' ? 'a choice Vulcan knows' : 'a value';
+  return `${what} ${label} is not ${should}`;
+}
+
+/** `check_part`: one part that opens in a window preset's parts. */
+function partProblem(part: unknown, what: string): string | undefined {
+  if (!isObject(part)) return `${what} is not a part that opens`;
+  for (const [key, value] of Object.entries(part)) {
+    const entry = PART_VALUES[key];
+    if (!entry) return `${what} does not take ${words(key)}`;
+    const found = valueProblem(entry[0], entry[1], value, what);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 /** `parse_row_values`: the values a preset of `row` holds; `what` names it ("the window"). */
 function rowProblem(row: Row, values: unknown, what: string): string | undefined {
   if (!isObject(values)) return `${what} values are not a list of values`;
   for (const [key, value] of Object.entries(values)) {
     if (!FIELDS[row].some((field) => field.key === key)) return `${what} values do not take ${words(key)}`;
-    const [label, kind] = VALUES[key]!;
-    if (Array.isArray(kind)) {
-      const [min, max, minExclusive, unit] = kind;
-      if (typeof value !== 'number' || !Number.isFinite(value)) return `${what} ${label} is not a number`;
-      if (value > max || (minExclusive ? value <= min : value < min)) return `${what} ${label} ${value} is outside ${min} to ${max}${unit}`;
-      continue;
+    if (key === 'party_wall_cavity_type' && value === 'defined_resistance') {
+      return `${what} cavity type cannot be a defined resistance: a preset does not hold the cavity's own resistance`;
     }
-    const fits = kind === 'colour' ? ['Light', 'Intermediate', 'Dark'].includes(value as string)
-      : kind === 'text' ? nonBlank(value)
-      : kind === 'text_or_number' ? nonBlank(value) || (typeof value === 'number' && Number.isFinite(value) && value > 0)
-        : Array.isArray(value);
-    if (!fits) return `${what} ${label} is not ${kind === 'list' ? 'a list' : kind === 'colour' ? 'Light, Intermediate or Dark' : 'a value'}`;
+    const [label, kind] = ROW_VALUES[row]?.[key] ?? VALUES[key]!;
+    const found = valueProblem(label, kind, value, what);
+    if (found) return found;
   }
   if ('u_value' in values && 'thermal_resistance_construction' in values) return `${what} values take a U-value or a thermal resistance, not both`;
+  if ('party_wall_lining_type' in values && !['filled_unsealed', 'unfilled_sealed', 'unfilled_unsealed'].includes(values.party_wall_cavity_type as string)) {
+    return `${what} lining type needs a cavity that takes a lining: unfilled, or filled and unsealed`;
+  }
   return undefined;
 }
 
@@ -230,10 +295,17 @@ const element = (presetJson: string | undefined, type: string, elementJson: stri
   const el = JSON.parse(elementJson) as Json;
   const row = rowOf(type, el);
   if (!row) return 'null';
-  const out: Json = { row, preset: null, takes: {}, own_keys: ownKeys(row) };
+  const out: Json = { row, preset: null, takes: {}, own_keys: ownKeys(row), blocking: blockingOf(row) };
   if (preset === undefined) return JSON.stringify(out);
   const extra = isObject(el.extra_json) ? el.extra_json : {};
   const stated = (key: string) => [el[key], extra[key]].some((v) => v !== undefined && v !== null && v !== '');
+  // `states_own`: a legacy list of airflow divisions states no parts of the window's own.
+  const legacyList = (list: unknown) => Array.isArray(list) && list.length > 0
+    && list.every((part) => isObject(part) && Object.keys(part).length === 1 && 'mid_height_air_flow_path' in part);
+  // A party wall's U-value keeps the preset resistance off unless it means the whole wall.
+  const statesOwn = (key: string) => (row === 'party_wall' && key === 'u_value'
+    ? stated(key) && (extra.u_value_interpretation ?? el.u_value_interpretation) !== 'whole_wall'
+    : stated(key) && !(key === 'window_part_list' && legacyList(extra[key] ?? el[key])));
   const named = nonBlank(extra.preset_id) ? extra.preset_id : undefined;
   const { values: first, presets = [], version } = preset as { values: Record<string, Json>; presets?: { id: string; row: Row; name: string; values: Json }[]; version?: number };
   // Before version 3 the adjacent wall values were the internal walls' too.
@@ -244,18 +316,19 @@ const element = (presetJson: string | undefined, type: string, elementJson: stri
     if (!entry || entry.row !== row) {
       out.preset = named;
       out.missing = entry
-        ? `${elementName} uses the preset ${entry.name}, which is for ${PLURAL[entry.row]}, not ${PLURAL[row]}. In the Fabric tab, click Use the first preset.`
-        : `${elementName} uses a preset that this model does not have. In the Fabric tab, click Use the first preset.`;
+        ? `${elementName} uses the preset ${entry.name}, which is for ${PLURAL[entry.row]}, not ${PLURAL[row]}. Choose a preset for ${PLURAL[row]}.`
+        : `${elementName} uses a preset that this model does not have. Give the element its type's first preset in the Fabric tab.`;
       return JSON.stringify(out);
     }
     out.preset = named;
     values = entry.values;
   }
-  const takes: Json = Object.fromEntries(Object.entries(values).filter(([key]) => !blocking(row, key).some(stated)));
-  // `partition_half`: a wall between heated spaces with half-construction numbers of its own takes no preset U or R.
+  const takes: Json = Object.fromEntries(Object.entries(values).filter(([key]) => !blocking(row, key).some(statesOwn)));
+  // `partition_half`: a wall between heated spaces with half-construction numbers of its own takes no preset
+  // number for them (`half_number`); a heat capacity class joins them.
   const number = (key: string) => typeof ([el[key], extra[key]].find((v) => v !== undefined && v !== null && v !== '')) === 'number';
   if ((SCHEMA_TYPE[type] ?? type) === 'BuildingElementAdjacentConditionedSpace' && !stated('construction_basis') && HALF_KEYS.some(number)) {
-    for (const key of HALF_KEYS) delete takes[key];
+    for (const key of HALF_KEYS) if (typeof takes[key] === 'number') delete takes[key];
   }
   const height = cellNumber(el.height);
   if (typeof takes.free_area_height === 'number' && height !== undefined && takes.free_area_height > height) takes.free_area_height = height;

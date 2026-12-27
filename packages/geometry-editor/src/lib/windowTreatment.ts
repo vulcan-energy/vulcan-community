@@ -42,7 +42,7 @@ export interface TreatmentUiV1 {
 
 export const TREATMENT_UI_KEY = '_treatment_ui' as const;
 
-export interface HemTableRow {
+interface HemTableRow {
   alpha: number;
   tau: number;
   inside: number;
@@ -80,7 +80,7 @@ const TABLE: Record<TreatmentCategory, { tiers: HemTableRow[]; fixedType: 'blind
   },
 };
 
-export function getTierRow(category: TreatmentCategory, tier: 0 | 1 | 2): HemTableRow | undefined {
+function getTierRow(category: TreatmentCategory, tier: 0 | 1 | 2): HemTableRow | undefined {
   const t = TABLE[category]?.tiers[tier];
   return t;
 }
@@ -95,7 +95,7 @@ export function getTableTransRed(
   return mounting === 'inside' ? row.inside : row.outside;
 }
 
-export function categoryDefaultType(
+function categoryDefaultType(
   category: TreatmentCategory,
   colouredKind: 'blinds' | 'curtains',
 ): 'blinds' | 'curtains' {

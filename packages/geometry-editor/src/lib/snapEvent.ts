@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-export type SnapEventKind =
+type SnapEventKind =
   | 'corner'
   | 'right-angle'
   | 'cardinal'
   | 'ortho-lock'
   | 'parent-edge'
   | 'perp-foot'
+  | 'plan-corner'
+  | 'first-point'
   | 'wall-segment'
   | 'neighbour-bearing'
   | 'edge-normal'

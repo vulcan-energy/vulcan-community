@@ -49,7 +49,7 @@ const envelope = {
 
 function wall(): Element {
   return {
-    id: 'wall', type: 'BuildingElementOpaque', name: 'Wall', zoneId: 'zone',
+    id: 'wall', type: 'BuildingElementOpaque', name: 'Wall', zoneId: 'zone', parent_element: null,
     coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
     width: 4, height: 2.4, area: 9.6, pitch: 90,
     // The layers give the U-value and resistance (derived, not stored).
@@ -61,7 +61,7 @@ function storeWith(element: Element): GeometryStoreApi {
   const store = createGeometryStore({ defaultDefaultsPath: null });
   store.setState({
     elementsById: { [element.id]: element }, elementIds: [element.id], selectedElementIds: [element.id],
-    zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2.4 }], zoneIds: ['zone'],
+    zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2.4 }],
   });
   return store;
 }
@@ -108,6 +108,8 @@ function editSingleElementU(store: GeometryStoreApi, value: string) {
 
 function editMultiSelectU(store: GeometryStoreApi, value: string) {
   render(providers(store, <MultiSelectPanel selectedElementIds={['wall']} onDelete={vi.fn()} />));
+  // The wall is on Layers: U-value first, as in the one-element form.
+  fireEvent.click(within(screen.getByRole('group', { name: 'Thermal values from' })).getByRole('button', { name: 'U-value' }));
   const field = screen.getByLabelText('U-value');
   fireEvent.focus(field);
   fireEvent.change(field, { target: { value } });
@@ -198,11 +200,25 @@ describe('assembly versus U-value edits', () => {
     updateElement('wall', { extra_json: { ...extra(store), mass_distribution_class: 'I: Mass concentrated at internal side' } });
     expect(extra(store)).toMatchObject({ u_value: 0.3, mass_distribution_class: 'I: Mass concentrated at internal side', [ASSEMBLY_SET_ASIDE_KEY]: massEnvelope });
     expect(extra(store).vulcan_assembly_v1).toBeUndefined();
-    // With U and R blank, the same reset brings the layers back.
+    // With U and R blank too, the same reset only sets that field: only clearing a stated U or R brings the layers back.
     const kappa = storeWith(massWall());
     kappa.getState().updateElement('wall', { extra_json: { ...extra(kappa), areal_heat_capacity: 'Light' } });
     kappa.getState().updateElement('wall', { extra_json: { ...extra(kappa), areal_heat_capacity: 'Medium' } });
-    expect(extra(kappa)).toMatchObject({ areal_heat_capacity: 'Medium', vulcan_assembly_v1: massEnvelope });
+    expect(extra(kappa)).toMatchObject({ areal_heat_capacity: 'Medium', [ASSEMBLY_SET_ASIDE_KEY]: massEnvelope });
+    expect(extra(kappa).vulcan_assembly_v1).toBeUndefined();
+  });
+
+  it('layers or rows a switch set aside stay aside on any other edit: only a stated U or R cleared brings them back', () => {
+    const store = storeWith({ ...wall(), extra_json: { [ASSEMBLY_SET_ASIDE_KEY]: massEnvelope } } as Element);
+    store.getState().updateElement('wall', { extra_json: { ...extra(store), mass_distribution_class: 'I: Mass concentrated at internal side' } });
+    store.getState().updateElement('wall', { extra_json: { ...extra(store), colour: 'Dark' } });
+    expect(extra(store)).toMatchObject({ [ASSEMBLY_SET_ASIDE_KEY]: massEnvelope, colour: 'Dark' });
+    expect(extra(store).vulcan_assembly_v1).toBeUndefined();
+    const rows = [{ material: 'Brick', thickness_mm: 100 }];
+    const existing = storeWith({ ...wall(), extra_json: { age_band: 'D', [WALL_LAYERS_SET_ASIDE_KEY]: rows } } as Element);
+    existing.getState().updateElement('wall', { extra_json: { ...extra(existing), colour: 'Dark' } });
+    expect(extra(existing)).toMatchObject({ [WALL_LAYERS_SET_ASIDE_KEY]: rows });
+    expect(extra(existing).wall_layers).toBeUndefined();
   });
 
   it('a fresh build-up replaces layers set aside', () => {

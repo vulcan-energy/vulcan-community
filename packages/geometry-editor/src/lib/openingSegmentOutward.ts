@@ -29,17 +29,39 @@ export function drawnLineBearing360(
 
 /**
  * How far (degrees) a stated bearing may be from a line's drawn bearing and still be the drawing's:
- * 1°, or more for a short line. A save keeps points to 1 mm, so each end can move up to √2 × 0.5 mm
- * across the line, and the drawn bearing of a short line moves by up to atan(1.41 mm / length).
+ * 1° (a save before 2-decimal bearings kept it to 1°) plus asin(√2 mm / length), since a
+ * save keeps points to 1 mm, so the line between them can move √2 mm. A line no longer than √2 mm
+ * can face any way, so every stated bearing is kept.
  * Shared with the converter (builder.rs drawn_bearing_tolerance_deg, drawn_bearings.json).
  */
 export function drawnBearingToleranceDeg(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  const length = Math.hypot(b.x - a.x, b.y - a.y);
-  return Math.max(1, (Math.atan(Math.SQRT2 * 0.001 / length) * 180) / Math.PI);
+  const moved = (Math.SQRT2 * 0.001) / Math.hypot(b.x - a.x, b.y - a.y);
+  return moved >= 1 ? 180 : 1 + (Math.asin(moved) * 180) / Math.PI;
+}
+
+/** The smaller angle between two bearings, in degrees. */
+export function angleApart(a: number, b: number): number {
+  const d = (((a - b) % 360) + 360) % 360;
+  return Math.min(d, 360 - d);
 }
 
 /**
- * Derive the rounded dimensions and metrics for a two-point wall. Orientation is its drawn bearing
+ * The bearing HEM gets for a drawn line or a sloped polygon's first edge `a`-`b`: a stated bearing
+ * within drawnBearingToleranceDeg of the drawn one is the drawing's (a save's rounding), else the
+ * drawn one. For a line the converter keeps the same stated value (builder.rs derive_drawn_orientation);
+ * a sloped polygon keeps its stated bearing, and open corrects one more than 1 degree off its first edge.
+ */
+export function effectiveDrawnBearing(
+  stated: number | undefined,
+  drawn: number,
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+): number {
+  return stated !== undefined && angleApart(stated, drawn) <= drawnBearingToleranceDeg(a, b) ? stated : drawn;
+}
+
+/**
+ * A two-point wall's length (rounded) and bearing. Orientation is its drawn bearing
  * (drawnLineBearing360); a line with no direction keeps its stated bearing, or has none, and emits
  * GEO-007.
  */
@@ -48,16 +70,9 @@ export const deriveWallProperties = (
   globalOrientationOffset: number,
 ): {
   width: number;
-  height: number;
   orientation360: number | undefined;
-  area: number;
-  perimeter: number;
-  center_x: number;
-  center_y: number;
 } => {
   const coordinates = element.coordinates;
-  // A wall with no height yet has none: its perimeter is its length twice, and its area 0.
-  const height = 'height' in element && typeof element.height === 'number' && element.height > 0 ? element.height : 0;
 
   if (coordinates.length !== 2) {
     throw new Error('Wall must have exactly 2 coordinates');
@@ -73,20 +88,7 @@ export const deriveWallProperties = (
   if (drawn === null) console.warn(`GEO-007: Near-zero segment ${width.toFixed(4)}m < ${MIN_BEARING_SEGMENT_M}m`);
   const orientation360 = drawn ?? (typeof stated === 'number' && Number.isFinite(stated) ? stated : undefined);
 
-  const area = roundToTwoDecimals(width * height);
-  const perimeter = roundToTwoDecimals(2 * (width + height));
-  const center_x = roundToTwoDecimals((A.x + B.x) / 2);
-  const center_y = roundToTwoDecimals((A.y + B.y) / 2);
-
-  return {
-    width: roundToTwoDecimals(width),
-    height: roundToTwoDecimals(height),
-    orientation360,
-    area,
-    perimeter,
-    center_x,
-    center_y,
-  };
+  return { width: roundToTwoDecimals(width), orientation360 };
 };
 
 /**
@@ -133,7 +135,7 @@ export function orientation360FromSegmentOutwardModelXY(
 }
 
 /** Where an edge sits on a plane whose fall line runs perpendicular to it. */
-export type PolygonEdgeSlopeRole = 'low' | 'top';
+type PolygonEdgeSlopeRole = 'low' | 'top';
 
 export type PolygonEdgePerpendicularBearing = {
   edgeIndex: number;
@@ -340,3 +342,23 @@ export const isWallLikeLineElement = (element: Element): element is Element & { 
     element.type === 'BuildingElementAdjacentUnconditionedSpace_Simple' ||
     element.type === 'BuildingElementPartyWall'
   ) && getElementShape(element) === 'line';
+
+/** A line wall Snap ends, Trim walls and Right align move: any wall type (a door too), not a window. */
+export const isArrangeWall = (element: Element): boolean =>
+  element.type !== 'BuildingElementTransparent' && isWallLikeLineElement(element);
+
+/**
+ * Drawn lines saved with a blank width (an outside tool or a hand edit writes it): drawing a line
+ * gives it its drawn length as its width (applyCoordinateDerivedElementFields), so opening one
+ * gives it that length too. A stated width stays. Changes the elements in place; the open notice
+ * lists each width filled ("... width is now 2.4, because the drawing gives it").
+ */
+export function lineWidthsOnOpen(elements: Element[]): void {
+  for (const element of elements) {
+    const width = (element as { width?: unknown }).width;
+    if (!isWallLikeLineElement(element) || (typeof width === 'number' && Number.isFinite(width))) continue;
+    const [a, b] = element.coordinates;
+    const length = Math.hypot(b!.x - a!.x, b!.y - a!.y);
+    if (length > 0) (element as { width?: number }).width = length;
+  }
+}

@@ -28,12 +28,12 @@ export const BROWSER_DIRECTORY_WORKSPACE_METADATA_LIMITS = Object.freeze({
   maximumProjectDescriptionCharacters: 2_000,
 });
 
-export type BrowserDirectoryWorkspaceArchiveDescriptor = Readonly<{
+type BrowserDirectoryWorkspaceArchiveDescriptor = Readonly<{
   byteLength: number;
   sha256: string;
 }>;
 
-export type BrowserDirectoryWorkspaceSourceFileDescriptor = Readonly<{
+type BrowserDirectoryWorkspaceSourceFileDescriptor = Readonly<{
   id: string;
   slots: readonly string[];
   role: GeometryDocumentSourceFileRole;
@@ -43,7 +43,7 @@ export type BrowserDirectoryWorkspaceSourceFileDescriptor = Readonly<{
   sha256: string;
 }>;
 
-export type BrowserDirectoryWorkspaceDocumentRow = Readonly<{
+type BrowserDirectoryWorkspaceDocumentRow = Readonly<{
   id: string;
   fileName: string;
   modifiedAt: string | null;
@@ -56,7 +56,7 @@ export type BrowserDirectoryWorkspaceDocumentRow = Readonly<{
   sourceFiles: readonly BrowserDirectoryWorkspaceSourceFileDescriptor[];
 }>;
 
-export type BrowserDirectoryWorkspaceProjectGroupRow = Readonly<{
+type BrowserDirectoryWorkspaceProjectGroupRow = Readonly<{
   id: string;
   name: string;
   description: string;

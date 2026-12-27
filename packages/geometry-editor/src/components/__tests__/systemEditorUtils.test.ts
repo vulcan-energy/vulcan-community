@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { Element, System } from '../../geometry/types';
 import { describe, expect, it } from 'vitest';
 import { unavailableGeometryWorkspaceResourcePort, type GeometryWorkspaceResourcePort } from '../../../../geometry-editor-host/src/workspaceResourcePort';
 import {
@@ -9,7 +10,10 @@ import {
   firstSpaceHeatSystemType,
   getSystemElementSourceFromState,
   systemExtraJsonIsMeaningfulSampleSide,
-  remapSpaceHeatSystemHeatSourceInExtraJson,
+  hotWaterPresetExtraJson,
+  onlyHeatSourceLinkPaths,
+  onlyHeatSourceName,
+  hotWaterSampleBaselineExtraJson,
   isWetDistributionSpaceHeatSystem,
   listPlacedPresetOptions,
   placedSystemPreset,
@@ -246,7 +250,7 @@ describe('systemEditorUtils SpaceHeatSystem preset shaping', () => {
     });
   });
 
-  it('preserves WarmAir preset heat source when no project heat source is available yet', () => {
+  it('drops the WarmAir preset\'s sample heat source name when the model has no heat source, or several', () => {
     const warmAirPreset = {
       SpaceHeatSystem: {
         'Warm air heat pump': {
@@ -276,7 +280,6 @@ describe('systemEditorUtils SpaceHeatSystem preset shaping', () => {
           temp_diff_emit_dsgn: 10,
           frac_convective: 0.9,
           HeatSource: {
-            name: 'a2a_hp',
             temp_flow_limit_upper: 65,
           },
         },
@@ -307,20 +310,9 @@ describe('systemEditorUtils SpaceHeatSystem preset shaping', () => {
 });
 
 
-it('remaps only matching circuits without mutating source data or controls', () => {
+it('names a circuit\'s heat source without mutating source data or controls', () => {
   const first = Object.freeze({ type: 'WetDistribution', HeatSource: Object.freeze({ name: 'old', temp_flow_limit_upper: 65 }) });
-  const second = { type: 'WarmAir', HeatSource: { name: 'old' } };
-  const unrelated = { type: 'WetDistribution', HeatSource: { name: 'other' } };
-  const extra = { SpaceHeatSystem: { first, second, unrelated }, _system_source: 'custom' };
-  expect(remapSpaceHeatSystemHeatSourceInExtraJson(extra, 'old', 'new')).toEqual({
-    ...extra, SpaceHeatSystem: {
-      first: { ...first, HeatSource: { name: 'new', temp_flow_limit_upper: 65 } },
-      second: { ...second, HeatSource: { name: 'new' } }, unrelated,
-    },
-  });
-  expect(first.HeatSource.name).toBe('old');
-  expect(second.HeatSource.name).toBe('old');
-  expect(remapSpaceHeatSystemHeatSourceInExtraJson(extra, 'missing', 'new')).toBeNull();
+  const extra = { SpaceHeatSystem: { first }, _system_source: 'custom' };
   expect(updateSpaceHeatSystemHeatSourceNameInExtraJson(extra, 'first', 'new').SpaceHeatSystem).toMatchObject({ first: { HeatSource: { name: 'new', temp_flow_limit_upper: 65 } } });
   expect(first.HeatSource.name).toBe('old');
 });
@@ -341,19 +333,81 @@ it('a cylinder preset applied in the editor leaves primary pipework to the drawn
 describe('plant and ventilation presets placed from the Draw toolbar', () => {
   it('copies a system preset as Source: Sample > Preset does, without the cylinder\'s primary pipework', () => {
     const cylinder = { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', volume: 200, primary_pipework: [{ length: 5 }] } } };
-    expect(systemPresetPatch('HotWaterSource', 'heat_pump_cylinder', cylinder, { systemName: 'Hot water', zoneName: 'Zone 1', heatSourceName: null })).toEqual({
+    expect(systemPresetPatch('HotWaterSource', 'heat_pump_cylinder', cylinder, { systemName: 'Hot water', zoneName: 'Zone 1', heatSource: null })).toEqual({
       subcategory: 'HotWaterSource', system_preset: 'heat_pump_cylinder',
       extra_json: { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', volume: 200 } }, _system_source: 'presets' },
     });
   });
 
+  it('links a placed hot water preset to the model\'s only heat source, and to none with none or several', () => {
+    const combi = { HotWaterSource: { 'hw cylinder': { type: 'CombiBoiler', HeatSourceWet: 'boiler' } } };
+    const cylinder = { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', HeatSource: { hp: { type: 'HeatSourceWet', name: 'hp', heater_position: 0.1 } } } } };
+    // The caller passes the only heat source, or null with none or two or more (GeometryCanvas, system.tsx).
+    const link = (file: Record<string, unknown>, name: string | null, type = 'Boiler') =>
+      (systemPresetPatch('HotWaterSource', 'p', file, { systemName: 'Hot water', zoneName: null, heatSource: name === null ? null : { name, type } }).extra_json as { HotWaterSource: Record<string, Record<string, unknown>> }).HotWaterSource['hw cylinder'];
+    expect(link(combi, 'Gas boiler 1')).toEqual({ type: 'CombiBoiler', HeatSourceWet: 'Gas boiler 1' });
+    expect(link(combi, null)).toEqual({ type: 'CombiBoiler' });
+    expect(link(cylinder, 'PCDB heat pump')).toEqual({ type: 'StorageTank', HeatSource: { hp: { type: 'HeatSourceWet', name: 'PCDB heat pump', heater_position: 0.1 } } });
+    expect(link(cylinder, null)).toEqual({ type: 'StorageTank', HeatSource: { hp: { type: 'HeatSourceWet', heater_position: 0.1 } } });
+    // A heat source the combi cannot take is no candidate; one whose type is not chosen yet is.
+    expect(link(combi, 'Heat pump', 'HeatPump')).toEqual({ type: 'CombiBoiler' });
+    expect(link(combi, 'Heat source', '')).toEqual({ type: 'CombiBoiler', HeatSourceWet: 'Heat source' });
+    // An immersion cylinder has no wet link: the file stays as it is.
+    const immersion = { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', HeatSource: { imm: { type: 'ImmersionHeater' } } } } };
+    expect(hotWaterPresetExtraJson(immersion, { name: 'Boiler' })).toBe(immersion);
+  });
+
+  it('finds the model\'s only heat source the way the converter merges heat sources, for every site', () => {
+    const element = (id: string, extra: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+      ({ id, type: 'System', name: id, subcategory: 'HeatSourceWet', extra_json: extra, ...more }) as unknown as Element;
+    expect(onlyHeatSourceName({ a: element('Boiler', { HeatSourceWet: { boiler_1: { type: 'Boiler' } } }) })).toBe('boiler_1');
+    // Every heat source row has its entry (`systemRowKeys`), also with nothing chosen yet.
+    expect(onlyHeatSourceName({ a: element('Boiler', { HeatSourceWet: { 'Heat source': {} } }) })).toBe('Heat source');
+    // A legacy element with two keys is two candidates.
+    expect(onlyHeatSourceName({ a: element('Legacy', { HeatSourceWet: { boiler: {}, gas_boiler: {} } }) })).toBeNull();
+    // A placeholder is not in the model.
+    expect(onlyHeatSourceName({
+      a: element('Boiler', { HeatSourceWet: { boiler_1: {} } }),
+      b: element('Ghost', { HeatSourceWet: { hp: {} } }, { isPlaceholder: true }),
+    })).toBe('boiler_1');
+  });
+
+  it('gives a hot water preset\'s Sample baseline the system\'s own links, never the preset\'s sample name', () => {
+    const preset = { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', volume: 80, HeatSource: { hp: { type: 'HeatSourceWet', name: 'hp' } } } } };
+    const own = { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', HeatSource: { hp: { type: 'HeatSourceWet', name: 'Boiler 2' } } } } };
+    expect(hotWaterSampleBaselineExtraJson(preset, own)).toEqual({
+      HotWaterSource: { 'hw cylinder': { type: 'StorageTank', volume: 80, HeatSource: { hp: { type: 'HeatSourceWet', name: 'Boiler 2' } } } },
+    });
+    expect(hotWaterSampleBaselineExtraJson(preset, {})).toEqual({
+      HotWaterSource: { 'hw cylinder': { type: 'StorageTank', volume: 80, HeatSource: { hp: { type: 'HeatSourceWet' } } } },
+    });
+  });
+
+  it('names the form paths of hot water links to the only heat source, for their source note', () => {
+    const combi = { HotWaterSource: { 'hw cylinder': { type: 'CombiBoiler', HeatSourceWet: 'Boiler 1' } } };
+    expect(onlyHeatSourceLinkPaths(combi, 'Boiler 1')).toEqual(['HotWaterSource.hw cylinder.HeatSourceWet']);
+    const cylinder = { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', HeatSource: { hp: { type: 'HeatSourceWet', name: 'Boiler 1' }, imm: { type: 'ImmersionHeater' } } } } };
+    expect(onlyHeatSourceLinkPaths(cylinder, 'Boiler 1')).toEqual(['HotWaterSource.hw cylinder.HeatSource.hp.name']);
+    // With no one heat source, or a blank or other link, no note.
+    expect(onlyHeatSourceLinkPaths(combi, null)).toEqual([]);
+    expect(onlyHeatSourceLinkPaths({ HotWaterSource: { 'hw cylinder': { type: 'CombiBoiler' } } }, 'Boiler 1')).toEqual([]);
+  });
+
+  it('gives placed warm air the only heat source, and no link (not the preset\'s sample name) with several', () => {
+    const warm = { SpaceHeatSystem: { 'Warm air': { type: 'WarmAir', HeatSource: { name: 'a2a_hp' }, temp_diff_emit_dsgn: 10 } } };
+    const system = (name: string | null) => Object.values((systemPresetPatch('SpaceHeatSystem', 'warm_air', warm, { systemName: 'Warm air', zoneName: 'Zone A', heatSource: name === null ? null : { name } }).extra_json as { SpaceHeatSystem: Record<string, Record<string, unknown>> }).SpaceHeatSystem)[0];
+    expect(system('ASHP 1')!.HeatSource).toEqual({ name: 'ASHP 1' });
+    expect(system(null)!.HeatSource).toBeUndefined();
+    expect(warm.SpaceHeatSystem['Warm air'].HeatSource.name).toBe('a2a_hp');
+  });
+
   it('links placed space heating to its zone and the model\'s only heat source', () => {
     const wet = { SpaceHeatSystem: { 'Space heating': { type: 'WetDistribution', emitters: [], Zone: 'zone 1', HeatSource: { name: 'hp' } } } };
-    const patch = systemPresetPatch('SpaceHeatSystem', 'wet_distribution', wet, { systemName: 'Space heating 2', zoneName: 'Zone A', heatSourceName: 'Boiler' });
+    const patch = systemPresetPatch('SpaceHeatSystem', 'wet_distribution', wet, { systemName: 'Space heating 2', zoneName: 'Zone A', heatSource: { name: 'Boiler' } });
     const extra = patch.extra_json as { SpaceHeatSystem: Record<string, { Zone?: string; HeatSource?: { name?: string } }> };
     const [system] = Object.values(extra.SpaceHeatSystem);
     expect(system!.HeatSource?.name).toBe('Boiler');
-    expect(patch.system_preset).toBe('wet_distribution');
+    expect((patch as Partial<System>).system_preset).toBe('wet_distribution');
   });
 
   it('copies a ventilation unit: its type in its column, the rest in extra_json, without its placement or ductwork', () => {
@@ -395,13 +449,13 @@ describe('the plant and ventilation preset files the Draw toolbar lists', () => 
     expect(options.map((option) => [option.value, option.source])).toEqual([
       ['heat_source_wet/hp', 'system'], ['hot_water_source/combi_boiler', 'system'], ['heat_source_wet/site_b_ashp', 'user'],
     ]);
-    expect(options[2]!.label).toBe('Heat source: site b ashp');
+    expect(options[2]!.label).toBe('Heat source: Site b ashp');
     expect(placedSystemPreset('hot_water_source/combi_boiler')).toEqual({ subcategory: 'HotWaterSource', id: 'combi_boiler' });
     expect(placedSystemPreset('mechanical_ventilation_unit/mev_standard')).toBeNull();
   });
 
   it('lists ventilation unit files without a kind', async () => {
     const options = await listPlacedPresetOptions(port({ mechanical_ventilation_unit: ['mev_standard.json'] }, {}), 'MechanicalVentilation');
-    expect(options).toEqual([{ value: 'mechanical_ventilation_unit/mev_standard', label: 'mev standard', source: 'user' }]);
+    expect(options).toEqual([{ value: 'mechanical_ventilation_unit/mev_standard', label: 'Mev standard', source: 'user' }]);
   });
 });

@@ -10,6 +10,11 @@ import { canonicalGeometrySchemaPort } from '../../lib/geometrySchemaPort';
 import { ElementCreator } from '../ElementCreator';
 import type { Element } from '../../geometry/types';
 import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
+import { currentUndoToast, undoOfferedChange } from '../../lib/undoToast';
+import { registerFakeFabricPresets } from '../../lib/__tests__/fakeFabricPresets';
+import { MultiSelectPanel } from '../MultiSelectPanel';
+
+registerFakeFabricPresets();
 
 const plan = [{ x: 0, y: 0, z: 3 }, { x: 4, y: 0, z: 3 }, { x: 4, y: 3, z: 3 }, { x: 0, y: 3, z: 3 }];
 const roof = (pitch: number) => ({
@@ -19,6 +24,7 @@ const roof = (pitch: number) => ({
 
 const renderRoof = (element: Element) => {
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+  store.setState({ zones: [{ id: 'z', name: 'Zone 1', floorArea: 12, height: 2.4, volume: 28.8 }] } as never);
   store.setState({ elementsById: { r: element }, elementIds: ['r'], defaultsLoading: false } as never);
   render(
     <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
@@ -39,6 +45,33 @@ it('shows a blank unheated pitched roof as unanswered on a sloped roof, and No a
   expect(within(choice).getByRole('button', { name: 'Yes' }).getAttribute('aria-pressed')).toBe('false');
   fireEvent.click(within(choice).getByRole('button', { name: 'No' }));
   expect((store.getState().elementsById.r as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof).toBe(false);
+});
+
+// The converter refuses a loft's insulation location on a heated slope, and the panel has no field to change it.
+it('No takes a loft\'s insulation off the slope, and the notice gives its values', () => {
+  const store = renderRoof({ ...roof(30), is_unheated_pitched_roof: true, extra_json: { insulation_location: 'at_joists', insulation_thickness: 150 } } as Element);
+  store.getState().saveToHistory('drawn');
+  fireEvent.click(within(screen.getByRole('group', { name: 'Unheated pitched roof' })).getByRole('button', { name: 'No' }));
+  expect(store.getState().elementsById.r!.extra_json).toEqual({ insulation_location: 'at_rafters' });
+  expect(currentUndoToast()?.message).toBe('Roof: the insulation location of the slope changed from At joists to At rafters, because the insulation of a heated slope is in the slope. Roof: the loft insulation set on the slope (insulation thickness 150 mm) is left out, because it was the insulation of the loft. Enter the U-value of the slope.');
+});
+
+it('No on several slopes takes it off each, in one notice with one Undo', () => {
+  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+  store.setState({ zones: [{ id: 'z', name: 'Zone 1', floorArea: 12, height: 2.4, volume: 28.8 }] } as never);
+  const loft = (id: string) => ({ ...roof(30), id, name: `Roof ${id}`, is_unheated_pitched_roof: true, extra_json: { insulation_location: 'at_joists' } }) as Element;
+  store.setState({ elementsById: { a: loft('a'), b: loft('b') }, elementIds: ['a', 'b'], selectedElementIds: ['a', 'b'], defaultsLoading: false } as never);
+  store.getState().saveToHistory('drawn');
+  render(
+    <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+      <GeometryStoreProvider store={store}><MultiSelectPanel selectedElementIds={['a', 'b']} onDelete={() => {}} /></GeometryStoreProvider>
+    </GeometryEditorServicePortsProvider>,
+  );
+  fireEvent.change(screen.getByRole('combobox', { name: /Unheated pitched roof/ }), { target: { value: 'false' } });
+  expect(['a', 'b'].map((id) => store.getState().elementsById[id]!.extra_json)).toEqual([{ insulation_location: 'at_rafters' }, { insulation_location: 'at_rafters' }]);
+  expect(currentUndoToast()?.message).toMatch(/Roof a: the insulation location .* to At rafters, .* Roof b: the insulation location .* to At rafters, /);
+  expect(undoOfferedChange()).toBe(true);
+  expect(Object.values(store.getState().elementsById).map((e) => e.extra_json?.insulation_location)).toEqual(['at_joists', 'at_joists']);
 });
 
 // A flat roof is never a pitched roof: the panel does not ask, and the converter writes No.

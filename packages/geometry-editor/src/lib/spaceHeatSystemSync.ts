@@ -61,7 +61,12 @@ export function syncSpaceHeatSystemZoneNameInExtraJson(
  * can take; null when there is none or several (the user picks: never a guess).
  */
 export function onlyHeatingCircuit(elements: readonly Element[]): string | null {
-  const names = elements.flatMap((element) => (element.type === 'System' && element.subcategory === 'SpaceHeatSystem'
-    && !element.isPlaceholder && element.name ? [element.name] : []));
+  const names = heatingCircuits(elements);
   return names.length === 1 ? names[0]! : null;
+}
+
+/** The names of the model's heating circuits (drawn SpaceHeatSystems): the links an emitter can take. */
+export function heatingCircuits(elements: readonly Element[]): string[] {
+  return elements.flatMap((element) => (element.type === 'System' && element.subcategory === 'SpaceHeatSystem'
+    && !element.isPlaceholder && element.name ? [element.name] : []));
 }

@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Element } from '../../../geometry/types';
 import type { AutoThermalBridgeCandidate } from '../../../geometry/thermalBridge/autoThermalBridgeCandidates';
 import type { ExternalDetailAutoTbSuggestion } from '../../../geometry/thermalBridge/externalDetailsForAutoTb';
+import type { ExternalConstructionDetailProfile } from '../../../geometry/thermalBridge/externalDetailContracts';
 import type { ThermalBridgePreviewAnchor, AutoThermalBridgePreview } from '../../../hooks/useAutoThermalBridgePreview';
 import { ThermalBridgePreviewControls, ThermalBridgePreviewStatus } from '../ThermalBridgePreviewControls';
 
@@ -215,12 +216,12 @@ describe('ThermalBridgePreviewControls', () => {
 
   it('keeps the table ψ default and exposes optional external detail selection', () => {
     const row = candidate('wall-detail', 'E1');
-    const profile = {
+    const profile: ExternalConstructionDetailProfile = {
       id: 'profile-a', source: 'catalogue-a', sourceName: 'Catalogue A', sourceShortName: 'A',
       sourceUrl: 'https://example.test', importedAt: '2026-01-01', category: 'manufacturer',
       elementType: 'wall', systemName: 'Wall system', label: 'Wall system',
       junctions: [],
-    } as const;
+    };
     const details = [
       { profile, detail: { junctionCode: 'E1', detailCode: 'A1', title: 'Detail A', psiWPerMK: 0.04 } },
       { profile, detail: { junctionCode: 'E1', detailCode: 'A2', title: 'Detail B', psiWPerMK: 0.06 } },
@@ -276,7 +277,7 @@ describe('ThermalBridgePreviewControls', () => {
     }));
 
     expect(screen.getByText('3 suggestions on other floors')).toBeInTheDocument();
-    expect(screen.getByText('2 suggestions need a floor · Add thermal bridges…')).toBeInTheDocument();
+    expect(screen.getByText('2 suggestions need a floor · Thermal bridges…')).toBeInTheDocument();
     expect(screen.queryByText(/Review all/)).not.toBeInTheDocument();
     expect(screen.getByText('Junction host could not be verified · Click to inspect')).toBeInTheDocument();
   });

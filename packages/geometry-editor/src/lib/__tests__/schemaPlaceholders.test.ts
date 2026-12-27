@@ -14,7 +14,7 @@ import { join } from 'node:path';
 
 // Load the ACTUAL schema from the real file
 const actualSchemaPath = join(import.meta.dirname, '../../../../../hem_engine_upstream/schemas/core-input.schema.json');
-let actualSchema: any = null;
+let actualSchema: SchemaNode | null = null;
 
 try {
   const schemaText = readFileSync(actualSchemaPath, 'utf-8');
@@ -24,7 +24,7 @@ try {
 }
 
 // Mock schema data based on actual input.schema.json structure
-const mockSchema = {
+const mockSchema: { $defs: Record<string, SchemaNode> } = {
   $defs: {
     WindowShadingObject: {
       oneOf: [
@@ -569,7 +569,7 @@ describe('Schema Placeholder Generation', () => {
       ];
 
       for (const field of failingFields) {
-        const result = generateRobustPlaceholder(field.name, field.schema, actualSchema.$defs);
+        const result = generateRobustPlaceholder(field.name, field.schema, actualSchema!.$defs);
         // These fields should NOT return empty arrays or null
         expect(result).toBeTruthy();
         expect(result).not.toBe('[]');

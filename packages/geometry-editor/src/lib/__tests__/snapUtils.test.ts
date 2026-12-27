@@ -4,7 +4,8 @@
 import { withEffectiveStoreyHeights } from '../zoneDerivation';
 import type { StackFloor } from '../elementCanvasFloor';
 import { describe, expect, it, vi } from 'vitest';
-import type { Element } from '../../geometry/types';
+import type { Element, MechanicalVentilationDuctwork } from '../../geometry/types';
+import { elementFixture, type ElementFixtureFields } from './elementFixture';
 import { createGeometryStore } from '../../stores/geometryStore';
 import { getServiceLineLengthFromCoordinates as lengthOf } from '../serviceLineDrawModes';
 import { getHoverHintText } from '../drawModeTooltipPill';
@@ -20,7 +21,11 @@ import {
   type SnapWallSegmentTarget,
   planConnectedDrag,
   resolveOpeningSegmentParentFromCache,
-  doorHostTypes,
+  DOOR_HOST_TYPES,
+  DOOR_OFF_WALL_MESSAGE,
+  doorOffWallMessage,
+  openingHostTypes,
+  windowWallRefusal, windowWallRefusalAt,
   resolveDrawSnapPoint,
   getExactSnappedVertices,
   getWallSupportedSnappedVertices,
@@ -29,9 +34,43 @@ import {
   planServiceLineEndpointWelds,
   planServiceLineTeeSplits,
   pointsConnected,
+  projectSegmentOntoParent,
   serviceNetworkSegmentFilter,
   snapCornerToOtherCornersFromCache,
+  snapsAcrossStoreys,
+  snapSubject,
+  type SnapSubject,
 } from '../snapUtils';
+
+const elementsFixture = (byId: Record<string, ElementFixtureFields>): Record<string, Element> =>
+  Object.fromEntries(Object.entries(byId).map(([id, fields]) => [id, elementFixture(fields)]));
+
+describe('projectSegmentOntoParent', () => {
+  const wall = [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }];
+  it('keeps an opening dragged towards a wall end on the wall, not only its middle', () => {
+    // A 1.05 m door dragged so its middle is 0.29 m from the wall's start: it slides to the end.
+    const door = [{ x: -0.234, y: 0.1, z: 0 }, { x: 0.816, y: 0.1, z: 0 }];
+    const [a, b] = projectSegmentOntoParent(door, wall);
+    expect([a.x, a.y, b.x, b.y].map((v) => Number(v.toFixed(6)))).toEqual([0, 0, 1.05, 0]);
+  });
+  it('slides a window made wider on its wall along it, so it stays on the wall', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const { addZone, addElement } = store.getState();
+    addZone({ name: 'Living', floorArea: 25, height: 2.4, volume: 60 });
+    const zoneId = store.getState().zones[0]!.id;
+    addElement({ name: 'Wall 1', type: 'BuildingElementOpaque', zoneId, width: 4, height: 2.4, pitch: 90, orientation360: 180, base_height: 0,
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }] } as never);
+    addElement({ name: 'Window 1', type: 'BuildingElementTransparent', zoneId, width: 1, height: 1.2, pitch: 90, orientation360: 180,
+      base_height: 0.8, parent_element: 'Wall 1', coordinates: [{ x: 2.9, y: 0, z: 0 }, { x: 3.9, y: 0, z: 0 }] } as never);
+    const id = store.getState().elementIds.find((i) => store.getState().elementsById[i]!.name === 'Window 1')!;
+    store.getState().updateElement(id, { width: 1.5 } as never);
+    expect(store.getState().elementsById[id]!.coordinates.map((p) => Number(p.x.toFixed(6)))).toEqual([2.5, 4]);
+  });
+  it('keeps the middle of an opening wider than the wall on the wall', () => {
+    const wide = [{ x: 3, y: 0, z: 0 }, { x: 8, y: 0, z: 0 }];
+    expect(projectSegmentOntoParent(wide, wall).map((p) => p.x)).toEqual([1.5, 6.5]);
+  });
+});
 
 describe('constrainPointOrthogonally', () => {
   it('locks horizontally when horizontal travel dominates', () => {
@@ -122,6 +161,7 @@ describe('planServiceLineTeeSplits', () => {
     expect(splits.map((split) => [split.endIndex, split.elementId])).toEqual([[1, mainId]]);
     const [split] = splits;
     const { point, head, tail: tailCoords } = split!;
+    if (!head || !tailCoords) throw new Error('the end lands inside the main, so the main splits');
     // Exact projection: both pieces stay colinear with the main and meet the branch end.
     expect(head[1]).toEqual(point);
     expect(tailCoords[0]).toEqual(point);
@@ -201,7 +241,7 @@ describe('resolveDrawSnapPoint', () => {
   const angleTol = 5;
 
   it('snaps first point to nearest wall edge', () => {
-    const elementsById = {
+    const elementsById = elementsFixture({
       w1: {
         id: 'w1',
         type: 'BuildingElementPartyWall',
@@ -211,7 +251,7 @@ describe('resolveDrawSnapPoint', () => {
           { x: 10, y: 0, z: 0 },
         ],
       },
-    } as any;
+    });
     const r = resolveDrawSnapPoint({
       mouseWorld: { x: 5, y: 0.02 },
       lastPoint: null,
@@ -228,7 +268,7 @@ describe('resolveDrawSnapPoint', () => {
   });
 
   it('prefers a corner over an edge when both are within tolerance', () => {
-    const elementsById = {
+    const elementsById = elementsFixture({
       w1: {
         id: 'w1',
         type: 'BuildingElementOpaque',
@@ -247,7 +287,7 @@ describe('resolveDrawSnapPoint', () => {
           { x: 10, y: 10, z: 0 },
         ],
       },
-    } as any;
+    });
     const r = resolveDrawSnapPoint({
       mouseWorld: { x: 10, y: 0.02 },
       lastPoint: { x: 2, y: 5 },
@@ -268,7 +308,7 @@ describe('resolveDrawSnapPoint', () => {
   });
 
   it('with Shift orthogonal, snaps to edge on the axis-aligned ray', () => {
-    const elementsById = {
+    const elementsById = elementsFixture({
       w1: {
         id: 'w1',
         type: 'BuildingElementAdjacentConditionedSpace',
@@ -278,7 +318,7 @@ describe('resolveDrawSnapPoint', () => {
           { x: 5, y: 5, z: 0 },
         ],
       },
-    } as any;
+    });
     const last = { x: 0, y: 0 };
     const r = resolveDrawSnapPoint({
       mouseWorld: { x: 5, y: 0.02 },
@@ -296,7 +336,7 @@ describe('resolveDrawSnapPoint', () => {
   });
 
   it('returns the same result with a precomputed snap cache', () => {
-    const elementsById = {
+    const elementsById = elementsFixture({
       w1: {
         id: 'w1',
         type: 'BuildingElementOpaque',
@@ -315,7 +355,7 @@ describe('resolveDrawSnapPoint', () => {
           { x: 10, y: 8, z: 0 },
         ],
       },
-    } as any;
+    });
     const params = {
       mouseWorld: { x: 10, y: 0.03 },
       lastPoint: { x: 2, y: 5 },
@@ -336,7 +376,7 @@ describe('resolveDrawSnapPoint', () => {
   });
 
   it('keeps indexed corner snapping across spatial cell boundaries', () => {
-    const elementsById = {
+    const elementsById = elementsFixture({
       wall: {
         id: 'wall',
         type: 'BuildingElementOpaque',
@@ -346,7 +386,7 @@ describe('resolveDrawSnapPoint', () => {
           { x: 1, y: 0, z: 0 },
         ],
       },
-    } as any;
+    });
 
     const result = resolveDrawSnapPoint({
       mouseWorld: { x: 0.51, y: 0 },
@@ -434,7 +474,7 @@ describe('resolveOpeningSegmentParentFromCache', () => {
   });
 
   it('projects a drawn opening onto an opaque wall and returns its parent name', () => {
-    const elementsById = {
+    const elementsById = elementsFixture({
       wall: {
         id: 'wall',
         type: 'BuildingElementOpaque',
@@ -444,7 +484,7 @@ describe('resolveOpeningSegmentParentFromCache', () => {
           { x: 10, y: 0, z: 0 },
         ],
       },
-    } as any;
+    });
 
     const result = resolveOpeningSegmentParentFromCache(
       [
@@ -465,7 +505,7 @@ describe('resolveOpeningSegmentParentFromCache', () => {
   });
 
   it('does not auto-parent openings to adjacent or party elements', () => {
-    const elementsById = {
+    const elementsById = elementsFixture({
       adjacent: {
         id: 'adjacent',
         type: 'BuildingElementAdjacentConditionedSpace',
@@ -475,7 +515,7 @@ describe('resolveOpeningSegmentParentFromCache', () => {
           { x: 10, y: 0, z: 0 },
         ],
       },
-    } as any;
+    });
 
     const result = resolveOpeningSegmentParentFromCache(
       [
@@ -491,32 +531,90 @@ describe('resolveOpeningSegmentParentFromCache', () => {
     expect(result).toBeNull();
   });
 
-  it('hosts a flat\'s front door on its corridor wall and a door on a party wall on HEM:EPC only, never on an internal wall', () => {
-    const wall = (id: string, type: string, y: number) => ({
+  it('hosts a flat\'s front door on its corridor wall and a door on a party wall on every target, never on an internal wall', () => {
+    const wall = (id: string, type: Element['type'], y: number) => ({
       id, type, name: id, coordinates: [{ x: 0, y, z: 0 }, { x: 10, y, z: 0 }],
     });
-    const elementsById = {
+    const elementsById = elementsFixture({
       corridor: { ...wall('Corridor Wall', 'BuildingElementAdjacentUnconditionedSpace_Simple', 0), id: 'corridor' },
       party: { ...wall('Party Wall', 'BuildingElementPartyWall', 5), id: 'party' },
       internal: { ...wall('Hall Partition', 'BuildingElementAdjacentConditionedSpace', 10), id: 'internal' },
-    } as any;
+    });
     const cache = buildGeometrySnapCache(elementsById);
     const door = (y: number, hostTypes?: ReadonlySet<string>) => resolveOpeningSegmentParentFromCache(
       [{ x: 2, y: y + 0.03, z: 0 }, { x: 3, y: y + 0.03, z: 0 }], cache, elementsById, '__draw__', 0.05, hostTypes);
 
-    // HEM:EPC (existing building): a party or sheltered wall hosts a door.
-    expect(door(0, doorHostTypes(true))?.parentName).toBe('Corridor Wall');
-    expect(door(5, doorHostTypes(true))?.parentName).toBe('Party Wall');
-    expect(door(10, doorHostTypes(true))).toBeNull();
-    // FHS: an external wall only.
-    expect(door(0, doorHostTypes(false))).toBeNull();
-    expect(door(5, doorHostTypes(false))).toBeNull();
-    // A window still takes only an external wall.
+    expect(door(0, DOOR_HOST_TYPES)?.parentName).toBe('Corridor Wall');
+    expect(door(5, DOOR_HOST_TYPES)?.parentName).toBe('Party Wall');
+    expect(door(10, DOOR_HOST_TYPES)).toBeNull();
+    // A window still takes only an external wall: HEM has no window to an unheated or heated space.
     expect(door(0)).toBeNull();
+    expect(door(5)).toBeNull();
+    // On an existing building on HEM:EPC a window also goes in a party wall or a wall to an unheated space.
+    expect(door(0, openingHostTypes('window', true))?.parentName).toBe('Corridor Wall');
+    expect(door(5, openingHostTypes('window', true))?.parentName).toBe('Party Wall');
+    expect(door(10, openingHostTypes('window', true))).toBeNull();
+  });
+
+  // A new assessor drew a window over a party wall on HEM:FHS: no window was placed, and nothing said why.
+  it('says why the Window tool places no window on a party wall or a wall to an unheated space, with the fix', () => {
+    const elementsById = elementsFixture({
+      party: { id: 'party', type: 'BuildingElementPartyWall', name: 'Party Wall', coordinates: [{ x: 0, y: 5, z: 0 }, { x: 10, y: 5, z: 0 }] },
+      internal: { id: 'internal', type: 'BuildingElementAdjacentConditionedSpace', name: 'Hall Partition', coordinates: [{ x: 0, y: 10, z: 0 }, { x: 10, y: 10, z: 0 }] },
+    });
+    const cache = buildGeometrySnapCache(elementsById);
+    const fhs = { targetLabel: 'HEM:FHS', constructionBands: false, modelProfile: 'fhs', pathwayUnstated: false } as const;
+    const refusal = (y: number, rules: typeof fhs | { targetLabel: string; constructionBands: boolean; modelProfile: 'epc'; pathwayUnstated: boolean }) =>
+      windowWallRefusalAt([{ x: 2, y: y + 0.03, z: 0 }, { x: 3, y: y + 0.03, z: 0 }], cache, elementsById, 0.05, rules);
+    // A party wall stays one: the fix moves the window.
+    expect(refusal(5, fhs)).toBe("'Party Wall' is a party wall. HEM:FHS takes no window in it. Put the window in an outside wall.");
+    expect(refusal(5, { targetLabel: 'HEM:EPC', constructionBands: false, modelProfile: 'epc', pathwayUnstated: false }))
+      .toBe("'Party Wall' is a party wall. HEM:EPC (new build) takes no window in it. Put the window in an outside wall.");
+    // HEM:EPC with the dwelling not yet a new build or existing: an existing building takes the window.
+    expect(refusal(5, { targetLabel: 'HEM:EPC', constructionBands: false, modelProfile: 'epc', pathwayUnstated: true }))
+      .toBe("'Party Wall' is a party wall. HEM:EPC takes a window in it only on an existing building. Put the window in an outside wall, or make the dwelling an existing building in Global Settings.");
+    expect(windowWallRefusal({ type: 'BuildingElementAdjacentUnconditionedSpace_Simple', name: 'Garage Wall', coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }] } as never,
+      { targetLabel: 'HEM:EPC', constructionBands: false, modelProfile: 'epc', pathwayUnstated: true }))
+      .toBe("'Garage Wall' is an unheated boundary wall. HEM:EPC takes a window in it only on an existing building. Put the window in an outside wall, make 'Garage Wall' an outside wall, or make the dwelling an existing building in Global Settings.");
+    expect(refusal(5, { targetLabel: 'HEM:EPC', constructionBands: true, modelProfile: 'epc', pathwayUnstated: false })).toBeNull();
+    // An internal wall takes no window on any target, and is no party or unheated wall: nothing to name.
+    expect(refusal(10, fhs)).toBeNull();
+  });
+
+  // A new user drew a door over a wall while F3 showed: the message said to draw along a wall, which they had done.
+  it('says which floor a wall under a refused door is on, by its plan position, with the floor switcher\'s label', () => {
+    const elementsById = elementsFixture({
+      ground: { id: 'ground', type: 'BuildingElementOpaque', name: 'Wall (N)', coordinates: [{ x: 0, y: 0, z: 0 }, { x: 10, y: 0, z: 0 }] },
+      first: { id: 'first', type: 'BuildingElementPartyWall', name: 'Party Wall (E)', coordinates: [{ x: 10, y: 0, z: 1 }, { x: 10, y: 8, z: 1 }] },
+      internal: { id: 'internal', type: 'BuildingElementAdjacentConditionedSpace', name: 'Hall Partition', coordinates: [{ x: 0, y: 5, z: 0 }, { x: 10, y: 5, z: 0 }] },
+    });
+    const cache = buildGeometrySnapCache(elementsById);
+    const message = (a: [number, number], b: [number, number], z: number) =>
+      doorOffWallMessage([{ x: a[0], y: a[1], z }, { x: b[0], y: b[1], z }], cache, elementsById, 0.1);
+
+    expect(message([2, 0.03], [3, 0.03], 2)).toBe('Show F1, then draw the door on Wall (N).');
+    expect(message([10.02, 2], [10.02, 3], 0)).toBe('Show F2, then draw the door on Party Wall (E).');
+    // An internal wall takes no door on any floor, and empty plan is off every wall.
+    expect(message([2, 5], [3, 5], 1)).toBe(DOOR_OFF_WALL_MESSAGE);
+    expect(message([2, 3], [3, 3], 0)).toBe(DOOR_OFF_WALL_MESSAGE);
+  });
+
+  // The click is on a wall of its own floor that takes no door: that wall is the reason, not one on another floor.
+  it('says only to draw along a door wall when the click is on a wall of its own floor, whatever is above it', () => {
+    const elementsById = elementsFixture({
+      partition: { id: 'partition', type: 'BuildingElementAdjacentConditionedSpace', name: 'Hall Partition', coordinates: [{ x: 0, y: 0, z: 0 }, { x: 10, y: 0, z: 0 }] },
+      upper: { id: 'upper', type: 'BuildingElementOpaque', name: 'Wall (S)', coordinates: [{ x: 0, y: 0, z: 1 }, { x: 10, y: 0, z: 1 }] },
+    });
+    const cache = buildGeometrySnapCache(elementsById);
+    const line = (z: number) => [{ x: 2, y: 0.03, z }, { x: 3, y: 0.03, z }];
+    // F1: the partition under F2's Wall (S).
+    expect(doorOffWallMessage(line(0), cache, elementsById, 0.1)).toBe(DOOR_OFF_WALL_MESSAGE);
+    // F3: nothing there on its own floor, so F2's wall is named.
+    expect(doorOffWallMessage(line(2), cache, elementsById, 0.1)).toBe('Show F2, then draw the door on Wall (S).');
   });
 
   it('prefers an eligible opaque wall on the opening storey when walls overlap in plan', () => {
-    const elementsById = {
+    const elementsById = elementsFixture({
       firstFloorWall: {
         id: 'firstFloorWall',
         type: 'BuildingElementOpaque',
@@ -535,7 +633,7 @@ describe('resolveOpeningSegmentParentFromCache', () => {
           { x: 10, y: 0, z: 0 },
         ],
       },
-    } as any;
+    });
 
     const result = resolveOpeningSegmentParentFromCache(
       [
@@ -556,7 +654,7 @@ describe('resolveOpeningSegmentParentFromCache', () => {
   });
 
   it('does not auto-parent an opening to a wall on another storey', () => {
-    const elementsById = {
+    const elementsById = elementsFixture({
       firstFloorWall: {
         id: 'firstFloorWall',
         type: 'BuildingElementOpaque',
@@ -566,7 +664,7 @@ describe('resolveOpeningSegmentParentFromCache', () => {
           { x: 10, y: 0, z: 1 },
         ],
       },
-    } as any;
+    });
 
     const result = resolveOpeningSegmentParentFromCache(
       [
@@ -585,15 +683,15 @@ describe('resolveOpeningSegmentParentFromCache', () => {
 
 describe('getExactSnappedVertices', () => {
   it('treats building-element vertices as snapped when x/y match on the same storey', () => {
-    const wall = {
+    const wall = elementFixture({
       id: 'wall',
       type: 'BuildingElementPartyWall',
       coordinates: [
         { x: 1, y: 2, z: 0.1 },
         { x: 5, y: 2, z: 0.1 },
       ],
-    } as any;
-    const polygon = {
+    });
+    const polygon = elementFixture({
       id: 'polygon',
       type: 'BuildingElementAdjacentConditionedSpace',
       coordinates: [
@@ -601,21 +699,21 @@ describe('getExactSnappedVertices', () => {
         { x: 2, y: 2, z: 0.9 },
         { x: 2, y: 3, z: 0.9 },
       ],
-    } as any;
+    });
 
     expect(getExactSnappedVertices(wall, { wall, polygon })).toEqual(new Set([0]));
   });
 
   it('does not treat building-element vertices on different storeys as snapped', () => {
-    const wall = {
+    const wall = elementFixture({
       id: 'wall',
       type: 'BuildingElementPartyWall',
       coordinates: [
         { x: 1, y: 2, z: 0 },
         { x: 5, y: 2, z: 0 },
       ],
-    } as any;
-    const polygon = {
+    });
+    const polygon = elementFixture({
       id: 'polygon',
       type: 'BuildingElementAdjacentConditionedSpace',
       coordinates: [
@@ -623,22 +721,22 @@ describe('getExactSnappedVertices', () => {
         { x: 2, y: 2, z: 1 },
         { x: 2, y: 3, z: 1 },
       ],
-    } as any;
+    });
 
     expect(getExactSnappedVertices(wall, { wall, polygon })).toEqual(new Set());
   });
 
   it('keeps exact z matching for non-building elements', () => {
-    const point = {
+    const point = elementFixture({
       id: 'point',
       type: 'Appliance',
       coordinates: [{ x: 1, y: 2, z: 0.1 }],
-    } as any;
-    const other = {
+    });
+    const other = elementFixture({
       id: 'other',
       type: 'Appliance',
       coordinates: [{ x: 1, y: 2, z: 0.9 }],
-    } as any;
+    });
 
     expect(getExactSnappedVertices(point, { point, other })).toEqual(new Set());
   });
@@ -704,7 +802,7 @@ describe('getExactSnappedVertices', () => {
 
 describe('getWallSupportedSnappedVertices', () => {
   it('treats same-storey polygon vertices on wall line segments as supported', () => {
-    const ground = {
+    const ground = elementFixture({
       id: 'ground',
       type: 'BuildingElementGround',
       coordinates: [
@@ -713,39 +811,39 @@ describe('getWallSupportedSnappedVertices', () => {
         { x: 8, y: 5, z: 0.8 },
         { x: 2, y: 5, z: 0.8 },
       ],
-    } as any;
-    const wallSouth = {
+    });
+    const wallSouth = elementFixture({
       id: 'wall-south',
       type: 'BuildingElementOpaque',
       coordinates: [
         { x: 0, y: 0, z: 0.1 },
         { x: 10, y: 0, z: 0.1 },
       ],
-    } as any;
-    const wallEast = {
+    });
+    const wallEast = elementFixture({
       id: 'wall-east',
       type: 'BuildingElementOpaque',
       coordinates: [
         { x: 8, y: -1, z: 0.1 },
         { x: 8, y: 6, z: 0.1 },
       ],
-    } as any;
-    const wallNorth = {
+    });
+    const wallNorth = elementFixture({
       id: 'wall-north',
       type: 'BuildingElementPartyWall',
       coordinates: [
         { x: 10, y: 5, z: 0.1 },
         { x: 0, y: 5, z: 0.1 },
       ],
-    } as any;
-    const wallWest = {
+    });
+    const wallWest = elementFixture({
       id: 'wall-west',
       type: 'BuildingElementAdjacentConditionedSpace',
       coordinates: [
         { x: 2, y: 6, z: 0.1 },
         { x: 2, y: -1, z: 0.1 },
       ],
-    } as any;
+    });
     const elementsById = { ground, wallSouth, wallEast, wallNorth, wallWest };
 
     expect(getExactSnappedVertices(ground, elementsById)).toEqual(new Set());
@@ -753,19 +851,19 @@ describe('getWallSupportedSnappedVertices', () => {
   });
 
   it('does not treat a different-storey wall segment as supporting a polygon vertex', () => {
-    const ground = {
+    const ground = elementFixture({
       id: 'ground',
       type: 'BuildingElementGround',
       coordinates: [{ x: 5, y: 0, z: 0 }],
-    } as any;
-    const upperWall = {
+    });
+    const upperWall = elementFixture({
       id: 'upper-wall',
       type: 'BuildingElementOpaque',
       coordinates: [
         { x: 0, y: 0, z: 1 },
         { x: 10, y: 0, z: 1 },
       ],
-    } as any;
+    });
 
     expect(getWallSupportedSnappedVertices(ground, { ground, upperWall })).toEqual(new Set());
   });
@@ -1036,7 +1134,7 @@ describe('connected drag (Alt)', () => {
         coords.map((newPosition, vertexIndex) => ({ elementId, vertexIndex, newPosition }))));
       vi.runAllTimers();
       expect(store.getState().historyIndex).toBe(historyBefore + 1);
-      expect(store.getState().elementsById[idOf('a')]!.length).toBe(5);
+      expect((store.getState().elementsById[idOf('a')] as MechanicalVentilationDuctwork).length).toBe(5);
       store.getState().undo();
       expect(store.getState().elementsById[idOf('a')]!.coordinates[1]!.x).toBe(4);
       expect(store.getState().elementsById[idOf('c')]!.coordinates[0]!.x).toBe(4);
@@ -1317,5 +1415,125 @@ describe('vertex coincidence over many elements', () => {
           elements.filter((other) => other.id !== element.id && other.coordinates!.some((q) => pointsConnected(element, coord, other, q))));
       }
     }
+  });
+});
+
+describe('resolveDrawSnapPoint with a plan corner', () => {
+  const wall = { id: 'w', type: 'BuildingElementOpaque', name: 'Wall', coordinates: [{ x: 0, y: 0, z: 0 }, { x: 10, y: 0, z: 0 }] };
+  const elementsById = { w: wall } as unknown as Record<string, Element>;
+  const draw = (
+    mouse: [number, number],
+    plan: [number, number],
+    options: Partial<Parameters<typeof resolveDrawSnapPoint>[0]> = {},
+  ) => {
+    const { point, snap } = resolveDrawSnapPoint({
+      mouseWorld: { x: mouse[0], y: mouse[1] },
+      lastPoint: null,
+      elementsById,
+      snapCache: buildGeometrySnapCache(elementsById),
+      excludeElementId: '__draw__',
+      snapTol: 0.1,
+      orthogonalModifierHeld: false,
+      angleTolDeg: 2,
+      planCorner: { point: { x: plan[0], y: plan[1] }, lines: [] },
+      ...options,
+    });
+    const round = (value: number) => Math.round(value * 1e6) / 1e6;
+    return [snap?.kind, round(point.x), round(point.y)];
+  };
+
+  it('takes a drawn corner, then a drawn wall level with the plan corner, then the plan corner', () => {
+    expect(draw([0.06, 0.06], [0.08, 0.08])).toEqual(['corner', 0, 0]);
+    // The pointer is past the drawn corner's own reach; the plan corner is that same corner.
+    expect(draw([0.15, 0.02], [0.03, 0.02])).toEqual(['corner', 0, 0]);
+    expect(draw([5.1, 0.1], [5, 0.04])).toEqual(['parent-edge', 5, 0]);
+    expect(draw([5.1, 0.1], [5.004, 0.2])).toEqual(['plan-corner', 5, 0.2]);
+  });
+
+  it('beats the square foot and 0/90 degrees, and keeps a wall within 2 cm of square square', () => {
+    expect(draw([5.05, 0.05], [5.2, 0.12], { lastPoint: { x: 5, y: 4 } })).toEqual(['plan-corner', 5.2, 0.12]);
+    expect(draw([2, 3.9], [2.1, 3.95], { lastPoint: { x: 2, y: 8 } })).toEqual(['plan-corner', 2.1, 3.95]);
+    expect(draw([2, 3.9], [2.015, 3.95], { lastPoint: { x: 2, y: 8 } })).toEqual(['plan-corner', 2, 3.95]);
+    expect(draw([5, 0.1], [5.015, 0.03], { lastPoint: { x: 5, y: 4 } })).toEqual(['parent-edge', 5, 0]);
+    expect(draw([2, 3.9], [2.015, 3.95], { lastPoint: { x: 2, y: 8 }, snapAngles: false })).toEqual(['plan-corner', 2.02, 3.95]);
+  });
+
+  it('ends a level line level on a slanted wall', () => {
+    const slanted = { ...wall, coordinates: [{ x: 5, y: -2, z: 0 }, { x: 5.8, y: 2, z: 0 }] };
+    const only = { w: slanted } as unknown as Record<string, Element>;
+    const level = { lastPoint: { x: 0, y: 0 }, elementsById: only, snapCache: buildGeometrySnapCache(only) };
+    expect(draw([5.45, 0.05], [5.41, 0.01], level)).toEqual(['parent-edge', 5.4, 0]);
+  });
+
+  it('keeps an opening on its wall, level with the plan corner', () => {
+    expect(draw([5.1, 0.05], [5, 0.2], { staysOnWall: true })).toEqual(['parent-edge', 5, 0]);
+    expect(draw([5.1, 2], [5, 2.1], { staysOnWall: true })).toEqual([undefined, 5.1, 2]);
+  });
+
+  it('does not end a line on the corner it starts from', () => {
+    expect(draw([2.1, 3.1], [2, 3], { lastPoint: { x: 2, y: 3 } })).toEqual([undefined, 2.1, 3.1]);
+  });
+
+  it('stops an axis-locked line level with a plan corner that is on its way', () => {
+    const locked = { lastPoint: { x: 2, y: 8 }, orthogonalModifierHeld: true };
+    expect(draw([2.1, 3.9], [2.015, 3.95], locked)).toEqual(['plan-corner', 2, 3.95]);
+    expect(draw([2.1, 3.9], [2.15, 3.95], locked)).toEqual(['ortho-lock', 2, 3.9]);
+    expect(draw([2.1, 3.9], [2.015, 3.9537], locked)).toEqual(['plan-corner', 2, 3.95]);
+  });
+
+  it('ignores every target with the no-snap key held, and still locks the axis', () => {
+    expect(draw([0.06, 0.06], [0.08, 0.08], { ignoreSnaps: true })).toEqual([undefined, 0.06, 0.06]);
+    expect(draw([0.06, 0.06], [0.08, 0.08], { ignoreSnaps: true, lastPoint: { x: 0, y: 4 }, orthogonalModifierHeld: true }))
+      .toEqual([undefined, 0, 0.06]);
+  });
+
+  it('leaves out what its switch turns off', () => {
+    const noPlan = { planCorner: null };
+    // The corner is off; the wall it belongs to still has its edge.
+    expect(draw([0.05, 0.05], [0, 0], { ...noPlan, snapCorners: false })).toEqual(['parent-edge', 0.05, 0]);
+    expect(draw([5.05, 0.05], [0, 0], { ...noPlan, snapAngles: false, lastPoint: { x: 5, y: 4 } })).toEqual(['parent-edge', 5.05, 0]);
+    expect(draw([4, 5.1], [0, 0], { ...noPlan, snapAngles: false, lastPoint: { x: 0, y: 5 } })).toEqual([undefined, 4, 5.1]);
+  });
+});
+
+describe('snapsAcrossStoreys', () => {
+  const at = (z: number, fields: Record<string, unknown>) => elementFixture({
+    coordinates: [{ x: 0, y: 0, z }, { x: 4, y: 0, z }], ...fields,
+  } as ElementFixtureFields) as Element;
+  const targets = (z: number) => ({
+    wall: at(z, { type: 'BuildingElementOpaque', pitch: 90 }),
+    window: at(z, { type: 'BuildingElementTransparent', pitch: 90 }),
+    roof: at(z, { type: 'BuildingElementOpaque', pitch: 35, coordinates: [{ x: 0, y: 0, z }, { x: 4, y: 0, z }, { x: 4, y: 3, z }] }),
+  });
+  /** The kinds on storey `z` that the subject, drawn on `storey`, snaps to. */
+  const taken = (subject: SnapSubject, storey: number, z: number) =>
+    Object.entries(targets(z)).filter(([, target]) => snapsAcrossStoreys(subject, target, storey)).map(([kind]) => kind);
+  const every = ['wall', 'window', 'roof'];
+
+  it('takes everything on the storey it is drawn on', () => {
+    for (const subject of ['label', 'fabric', 'opening', 'junction', 'object'] as const) expect(taken(subject, 1, 1)).toEqual(every);
+  });
+
+  it.each([
+    ['label', []], ['object', []], ['fabric', ['wall']], ['opening', ['wall', 'window']], ['junction', every],
+  ] as const)('%s takes of the storey below only what it lines up with', (subject, kinds) => {
+    expect(taken(subject, 1, 0)).toEqual(kinds);
+    expect(taken(subject, 2, 0)).toEqual([]);
+  });
+
+  it('takes the hosts that a finder finds on any storey: roofs for a panel or rooflight, windows for shading', () => {
+    expect(taken(snapSubject('OnSiteGeneration'), 0, 1)).toEqual(['roof']);
+    expect(taken(snapSubject('BuildingElementTransparent', true), 0, 2)).toEqual(['roof']);
+    expect(taken(snapSubject('WindowShading'), 0, 1)).toEqual(['window']);
+    // A line window's or a door's wall, a fan's and a vent's are found on the storey drawn on only.
+    for (const subject of [snapSubject('BuildingElementTransparent'), snapSubject('BuildingElementOpaque', false, true), snapSubject('MechanicalVentilation'), snapSubject('Vents')]) {
+      expect(taken(subject, 0, 1)).toEqual([]);
+    }
+  });
+
+  it('takes the walls above only below ground, where the basement is drawn under them', () => {
+    expect(taken('fabric', -1, 0)).toEqual(['wall']);
+    expect(taken('fabric', 0, 1)).toEqual([]);
+    expect(taken('fabric', 0, 2)).toEqual([]);
   });
 });

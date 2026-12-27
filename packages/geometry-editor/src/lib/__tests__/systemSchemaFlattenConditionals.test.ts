@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { flattenIfThenAllOfProperties, forbiddenPlantKeys, jsonSchemaIfMatches, newlyForbiddenFieldKeys } from '../systemSchemaFlatten';
+import { flattenIfThenAllOfProperties, forbiddenPlantKeys, jsonSchemaIfMatches, newlyForbiddenFieldKeys, withHeatNetworkSupplies } from '../systemSchemaFlatten';
 import { mergeSystemExtraJsonAfterJsonForms } from '../systemAdvancedSchemaExpand';
 
 describe('jsonSchemaIfMatches', () => {
@@ -149,5 +149,36 @@ describe('a branch that allows only null', () => {
   it('clears its value when a switch forbids it', () => {
     expect(newlyForbiddenFieldKeys(circuit, { variable_flow: true, max_flow_rate: 21 }, { variable_flow: false, max_flow_rate: 21 }).sort())
       .toEqual(['max_flow_rate', 'min_flow_rate']);
+  });
+});
+
+describe('withHeatNetworkSupplies', () => {
+  it('writes a heat interface unit\'s network supply on Yes, keeps its pick, and takes it off on No', () => {
+    const hiu = (more: object) => ({ HeatSourceWet: { hiu: { type: 'HIU', ...more } } });
+    expect(withHeatNetworkSupplies(hiu({ is_heat_network: true, EnergySupply: 'mains elec' }))).toEqual(hiu({ is_heat_network: true, EnergySupply: {} }));
+    const picked = hiu({ is_heat_network: true, EnergySupply: { product_id: 1 } });
+    expect(withHeatNetworkSupplies(picked)).toBe(picked);
+    expect(withHeatNetworkSupplies(hiu({ is_heat_network: false, EnergySupply: { product_id: 1 } }))).toEqual(hiu({ is_heat_network: false }));
+    const boiler = { HeatSourceWet: { b: { type: 'Boiler', EnergySupply: 'mains gas' } } };
+    expect(withHeatNetworkSupplies(boiler)).toBe(boiler);
+  });
+
+  it('holds a booster heat pump\'s network on its own field, and keeps a typed supply name until a product is picked', () => {
+    const pump = (more: object) => ({ HeatSourceWet: { hp: { type: 'HeatPump', EnergySupply: 'mains elec', ...more } } });
+    const network = { source_type: 'HeatNetwork' };
+    expect(withHeatNetworkSupplies(pump(network))).toEqual(pump({ ...network, EnergySupply_heat_network: {} }));
+    const picked = pump({ ...network, EnergySupply_heat_network: { product_id: 1 } });
+    expect(withHeatNetworkSupplies(picked)).toBe(picked);
+    const typed = pump({ ...network, EnergySupply_heat_network: 'mains gas' });
+    expect(withHeatNetworkSupplies(typed)).toBe(typed);
+    expect(withHeatNetworkSupplies(typed, true)).toEqual(pump({ ...network, EnergySupply_heat_network: {} }));
+    expect(withHeatNetworkSupplies(pump({ source_type: 'Ground', EnergySupply_heat_network: { product_id: 1 } }))).toEqual(pump({ source_type: 'Ground' }));
+    expect(withHeatNetworkSupplies(pump({ source_type: 'Ground', EnergySupply_heat_network: 'mains gas' }))).toEqual(pump({ source_type: 'Ground' }));
+    // A blank source type is the picked product's: only the network's own picker says that it is a network.
+    const blank = pump({});
+    expect(withHeatNetworkSupplies(blank)).toBe(blank);
+    expect(withHeatNetworkSupplies(blank, true)).toEqual(pump({ EnergySupply_heat_network: {} }));
+    const blankPicked = pump({ EnergySupply_heat_network: { product_id: 1 } });
+    expect(withHeatNetworkSupplies(blankPicked)).toBe(blankPicked);
   });
 });

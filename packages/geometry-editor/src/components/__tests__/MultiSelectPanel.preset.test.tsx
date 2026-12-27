@@ -13,7 +13,7 @@ import { registerFakeFabricPresets, STATED_FABRIC_VALUES } from '../../lib/__tes
 
 registerFakeFabricPresets();
 
-it('sets one preset for several walls in one step, reading Mixed while they follow different presets', async () => {
+it('sets one preset for several walls in one step, reading "2 values" while they follow different presets', async () => {
   const store = createGeometryStore({ defaultDefaultsPath: null });
   const zoneId = store.getState().createPlaceholderZone();
   const wall = (name: string, x: number, extra: Record<string, unknown>) => ({ type: 'BuildingElementOpaque', name, zoneId, height: 2.5, width: 4, area: 10,
@@ -33,7 +33,7 @@ it('sets one preset for several walls in one step, reading Mixed while they foll
       </GeometryStoreProvider>
     </GeometryEditorServicePortsProvider>,
   );
-  const chooser = screen.getByRole('button', { name: 'Preset: Mixed' });
+  const chooser = screen.getByRole('button', { name: 'Preset: 2 values' });
   fireEvent.click(chooser);
   fireEvent.click(within(screen.getByRole('menu', { name: 'Presets' })).getByRole('menuitemradio', { name: 'Timber-clad wall' }));
   const extra = (id: string) => store.getState().elementsById[id]!.extra_json;

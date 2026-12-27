@@ -25,6 +25,7 @@
  * some builds still need assessor judgement).
  */
 
+import fabricValues from '../../../../crates/vulcan-model-transform/src/fabric_values.json';
 import type { AssemblyLayer, MaterialRow } from './assemblyTypes';
 
 /** Legacy/internal short codes used by the heuristic and older saved data. */
@@ -97,29 +98,43 @@ const HEAVY_CATEGORIES = new Set([
 /** When both sides of the insulation band have heavy layers, classify as I or E if one flank is below this fraction of the other (thickness sum). */
 const HEAVY_SIDE_ASYMMETRY = 0.35;
 
+/** Whether a λ is that of insulation in a library category: `fabric_values.json`, which the converter reads too. */
+const isInsulationLambda = (lambda: number, category: string | undefined): boolean =>
+  lambda > 0 && (lambda < fabricValues.insulation.lambda_below || (category === 'gravels_beddings' && lambda <= fabricValues.insulation.beddings_max));
+
+/**
+ * The library id and category that say what a material is. An own material is what it started from while both λ, or
+ * neither, are those of insulation in its category; otherwise its own values alone say what it is.
+ * The converter has the same rule (`material_kind` in `hemie_layers.rs`).
+ */
+export function materialKind({ id, category, base, lambda_W_mK }: Pick<MaterialRow, 'id' | 'category' | 'base' | 'lambda_W_mK'>): { id: string; category?: string } {
+  if (!base) return { id, category };
+  return isInsulationLambda(base.lambda_W_mK, category) === isInsulationLambda(lambda_W_mK, category) ? { id: base.id, category } : { id };
+}
+
 /** Gypsum plasterboard (incl. BR 443 catalogue ids) counts as thermally significant mass for TP-07. */
-function isHeavyGypsumPlasterboard(mat: MaterialRow): boolean {
-  const id = mat.id.toLowerCase();
+function isHeavyGypsumPlasterboard(materialId: string): boolean {
+  const id = materialId.toLowerCase();
   return id.includes('gypsum') || id.includes('plasterboard');
 }
 
 /** Plaster dabs layer — treated like dense lining for the mass heuristic. */
-function isHeavyPlasterDabs(mat: MaterialRow): boolean {
-  return mat.id.toLowerCase().includes('plaster_dabs');
+function isHeavyPlasterDabs(materialId: string): boolean {
+  return materialId.toLowerCase().includes('plaster_dabs');
 }
 
 function isInsulation(mat: MaterialRow | undefined): boolean {
   if (!mat) return false;
-  if (mat.category === 'insulation') return true;
-  return mat.lambda_W_mK > 0 && mat.lambda_W_mK < 0.05;
+  const { category } = materialKind(mat);
+  return category === 'insulation' || isInsulationLambda(mat.lambda_W_mK, category);
 }
 
 function isHeavy(mat: MaterialRow | undefined): boolean {
-  if (!mat) return false;
-  const c = mat.category || '';
+  if (!mat || isInsulation(mat)) return false;
+  const { id, category: c = '' } = materialKind(mat);
   if (HEAVY_CATEGORIES.has(c)) return true;
-  if (c === 'boards_sheets') return isHeavyGypsumPlasterboard(mat);
-  if (c === 'plaster') return isHeavyPlasterDabs(mat);
+  if (c === 'boards_sheets') return isHeavyGypsumPlasterboard(id);
+  if (c === 'plaster') return isHeavyPlasterDabs(id);
   return false;
 }
 

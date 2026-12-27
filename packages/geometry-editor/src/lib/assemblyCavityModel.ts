@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import fabricValues from '../../../../crates/vulcan-model-transform/src/fabric_values.json';
 import type { AssemblyLayer, AssemblyLayerCavity } from './assemblyTypes';
 
 export type AssemblyCavityHeatFlow = 'horizontal' | 'upwards' | 'downwards';
 export type AssemblyCavityVentilation = 'unventilated' | 'well_ventilated';
 
-export const DEFAULT_EXPLICIT_UNVENTILATED_CAVITY_GAP_M = 0.05;
-export const LOW_EMISSIVITY_MIN_GAP_M = 0.025;
-export const DEFAULT_EXTERNAL_SURFACE_RESISTANCE_M2K_W = 0.04;
+const DEFAULT_EXPLICIT_UNVENTILATED_CAVITY_GAP_M = 0.05;
+/** The smallest gap of a low emissivity cavity (m): `fabric_values.json`, which the converter reads too. */
+const LOW_EMISSIVITY_MIN_GAP_M = fabricValues.low_emissivity_min_gap_m;
+const DEFAULT_EXTERNAL_SURFACE_RESISTANCE_M2K_W = 0.04;
 
 function finitePositive(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
@@ -36,7 +38,7 @@ export function isExplicitCavity(layer: AssemblyLayerCavity): boolean {
   );
 }
 
-export function isExplicitUnventilatedCavity(layer: AssemblyLayerCavity): boolean {
+function isExplicitUnventilatedCavity(layer: AssemblyLayerCavity): boolean {
   return isExplicitCavity(layer) && (layer.ventilation ?? 'unventilated') === 'unventilated';
 }
 

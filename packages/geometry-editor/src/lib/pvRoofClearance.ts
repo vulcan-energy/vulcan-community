@@ -10,7 +10,7 @@ type Pt2 = { x: number; y: number };
 
 export const PV_PARTY_WALL_CLEARANCE_GUIDANCE_M = 0.75;
 
-export type PvClearanceFeature = 'party-wall';
+type PvClearanceFeature = 'party-wall';
 
 export interface PvClearanceItem {
   feature: PvClearanceFeature;

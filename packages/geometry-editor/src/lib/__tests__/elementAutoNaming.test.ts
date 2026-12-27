@@ -16,6 +16,7 @@ describe('elementAutoNaming', () => {
   it('normalizes convention labels while preserving known acronyms', () => {
     expect(normalizeAutoNameLabel('mvhr-high_efficiency')).toBe('MVHR High Efficiency');
     expect(normalizeAutoNameTypeToken('HeatPump')).toBe('Heat Pump');
+    expect(normalizeAutoNameTypeToken('HIU')).toBe('HIU');
   });
 
   it('extracts system names from nested extra_json type fields', () => {

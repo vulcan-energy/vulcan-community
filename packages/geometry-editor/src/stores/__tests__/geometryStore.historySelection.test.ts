@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createGeometryStore } from '../geometryStore';
 
 // Two ground floors in one zone.
@@ -49,4 +49,42 @@ it('undo selects the element the step had selected, after names were swapped', (
   store.getState().undo();
   const selected = store.getState().selection?.id;
   expect(selected && store.getState().elementsById[selected]?.name).toBe('West');
+});
+
+// The element editor and the canvas read an element again when its version moves.
+describe('a document put in place of the open one moves the version of each element that it keeps', () => {
+  it('at each undo and redo, which change the elements only in the load', () => {
+    const { store, idOf } = open();
+    const west = idOf('West');
+    for (const thickness_walls of [0.4, 0.5, 0.6]) {
+      store.getState().updateElement(west, { thickness_walls } as never);
+      store.getState().saveToHistory('edit');
+    }
+    let after = 0;
+    store.subscribe((state, previous) => {
+      if (state.elementsById !== previous.elementsById && !state.inDocumentLoad()) after += 1;
+    });
+    const { undo, redo } = store.getState();
+    const versions = [store.getState().elementsById[west]!._v];
+    for (const step of [undo, undo, undo, redo, redo]) {
+      step();
+      versions.push(store.getState().elementsById[west]!._v);
+    }
+    expect(store.getState().elementsById[west]).toMatchObject({ thickness_walls: 0.5 });
+    versions.slice(1).forEach((version, i) => expect(version).not.toBe(versions[i]));
+    expect(after).toBe(0);
+  });
+
+  it('at each version of a colleague', () => {
+    const { store, idOf } = open();
+    const west = idOf('West');
+    const versions = [store.getState().elementsById[west]!._v];
+    for (const thickness of ['0.4', '0.5']) {
+      const { currentFloorId, floors } = store.getState();
+      store.getState().replaceDocumentFromCsv(csv.replaceAll(',0.3,', `,${thickness},`), { currentFloorId, floors, live: true });
+      expect(store.getState().elementsById[west]).toMatchObject({ thickness_walls: Number(thickness) });
+      versions.push(store.getState().elementsById[west]!._v);
+    }
+    versions.slice(1).forEach((version, i) => expect(version).not.toBe(versions[i]));
+  });
 });

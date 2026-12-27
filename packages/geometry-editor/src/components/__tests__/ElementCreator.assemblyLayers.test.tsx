@@ -34,6 +34,8 @@ import { createGeometryStore, GeometryStoreProvider, type GeometryStoreApi } fro
 import type { Element } from '../../geometry/types';
 import { ElementCreator } from '../ElementCreator';
 import { computePatchFromSavedAssembly } from '../../lib/multiSelectAssemblyApply';
+import { PRESET_ID_KEY } from '../../lib/fabricPreset';
+import { elementFabricU } from '../../lib/assemblyFabric';
 import { registerFakeAssemblyFabric } from '../../lib/__tests__/fakeAssemblyFabric';
 
 beforeAll(async () => {
@@ -64,7 +66,7 @@ function openWall(): GeometryStoreApi {
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
   store.setState({
     elementsById: { w: wall }, elementIds: ['w'], defaultsLoading: false,
-    zones: [{ id: 'z', name: 'Zone', floorArea: 20, height: 2.4 }], zoneIds: ['z'],
+    zones: [{ id: 'z', name: 'Zone', floorArea: 20, height: 2.4 }],
   } as never);
   render(
     <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
@@ -124,6 +126,63 @@ describe('element panel layers', () => {
     fireEvent.change(screen.getByLabelText(/Heat loss per fastener/), { target: { value: '0.05' } });
     await waitFor(() => expect((extra(store).vulcan_assembly_v1 as { annexF_v1?: unknown }).annexF_v1)
       .toMatchObject({ fastenerNf_per_m2: 4, fastenerChi_W_per_m2K: 0.05 }));
+  });
+});
+
+/** The line that gives a wall's layers to the walls with none: its place, its words and its one undo step. */
+describe('the layers of a wall, for the walls with none', () => {
+  registerFakeAssemblyFabric();
+  const wallAt = (id: string, y: number, extra_json: Record<string, unknown> = {}) => ({
+    id, type: 'BuildingElementOpaque', name: `Wall ${id}`, zoneId: 'z', floorId: '0', pitch: 90, orientation360: 180,
+    width: 4, height: 2.4, area: 9.6, coordinates: [{ x: 0, y, z: 0 }, { x: 4, y, z: 0 }], extra_json,
+  }) as unknown as Element;
+  const openWalls = (others: Element[], mode: 'core' | 'fhs', constructionBands: boolean) => {
+    const port = { ...canonicalGeometrySchemaPort, targetSchemaMode: () => mode, targetRules: () => ({ constructionBands }) };
+    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
+    const walls = [wallAt('w', 0, applied(0.15).patch), ...others];
+    store.setState({
+      elementsById: Object.fromEntries(walls.map((wall) => [wall.id, wall])), elementIds: walls.map((wall) => wall.id), defaultsLoading: false,
+      zones: [{ id: 'z', name: 'Zone', floorArea: 20, height: 2.4 }], bundledAssemblyLibrary: library,
+    } as never);
+    act(() => store.getState().seedHistory('opened'));
+    render(
+      <GeometryEditorServicePortsProvider schemaPort={port} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <GeometryStoreProvider store={store}>
+          <ElementCreator selection={{ type: 'element', id: 'w' } as never} setSelection={vi.fn()} useCard={false}
+            inspectorContributions={emptyGeometryInspectorContributions} />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>,
+    );
+    return store;
+  };
+  const extraOf = (store: GeometryStoreApi, id: string) => store.getState().elementsById[id]!.extra_json as Record<string, unknown>;
+
+  it.each([
+    ['Core', 'core', false, 'Layers · Apply to 2 other external walls with no layers'],
+    ['HEM:FHS, new', 'fhs', false, 'Layers · Apply to 2 other external walls with no layers'],
+    ['HEM:EPC, existing', 'core', true, 'Layers · Apply to 2 other external walls with no layers, in place of their age band U-values'],
+  ] as const)('%s: one press gives them, and one undo takes them back', async (_name, mode, bands, words) => {
+    const store = openWalls([wallAt('a', 4), wallAt('b', 8, { [PRESET_ID_KEY]: 'north' }), wallAt('typed', 12, { u_value: 0.3 })], mode, bands);
+    await screen.findByRole('button', { name: 'Insulation' });
+    expect(screen.getByText(words)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(elementFabricU(store.getState().elementsById.a!)).toBe(applied(0.15).preview.u);
+    expect(elementFabricU(store.getState().elementsById.b!)).toBe(applied(0.15).preview.u);
+    // As layers entered on the wall alone: it still names its preset, for its other values.
+    expect(extraOf(store, 'b')[PRESET_ID_KEY]).toBe('north');
+    expect(extraOf(store, 'typed')).toEqual({ u_value: 0.3 });
+    expect(screen.queryByText(/^Layers · Apply/)).toBeNull();
+    act(() => store.getState().undo());
+    expect(extraOf(store, 'a')).toEqual({});
+    expect(extraOf(store, 'b')).toEqual({ [PRESET_ID_KEY]: 'north' });
+    expect(extraOf(store, 'w').vulcan_assembly_v1).toBeDefined();
+    expect(screen.getByText(words)).toBeInTheDocument();
+  });
+
+  it('shows no line in a model with one wall', async () => {
+    openWalls([], 'core', false);
+    await screen.findByRole('button', { name: 'Insulation' });
+    expect(screen.queryByText(/^Layers · Apply/)).toBeNull();
   });
 });
 
@@ -199,7 +258,8 @@ const OLD_ELEMENTS: Array<[name: string, pitch: number, extra: Record<string, un
     await screen.findByRole('button', { name: 'Insulation' });
     expect((moreSummary().parentElement as HTMLDetailsElement).open).toBe(true);
     expect(await screen.findByLabelText(/Drainage \/ system factor/)).toHaveValue('0.04');
-    expect(screen.getByLabelText(/Heating-season rainfall/)).toHaveValue('2.5');
+    // The saved default shows as the placeholder.
+    expect(screen.getByLabelText(/Heating-season rainfall/)).toHaveValue('');
     expect(screen.queryByLabelText('How many per square metre of face?')).toHaveValue('');
   }],
 ];

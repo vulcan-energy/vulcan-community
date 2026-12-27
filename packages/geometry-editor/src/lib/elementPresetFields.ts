@@ -3,6 +3,8 @@
 
 import { storedExtraJsonForm } from './assemblyMassHeuristic';
 import { classifyOpaqueFabricVariant, truthyIsExternalDoor } from './opaqueFabricVariant';
+import { OPENING_ANGLE_KEY, OPENING_STYLE_KEY, WIDTH_FRACTION_KEY } from './windowOpenArea';
+import { isPhysicalPart } from './windowOpenings';
 
 /**
  * The fields a preset holds, one list per kind of element. Each field is where the element stores
@@ -25,9 +27,11 @@ export type PresetField = Readonly<{ key: string; at: 'column' | 'extra'; follow
 const followed = (key: string, at: PresetField['at'] = 'extra'): PresetField => ({ key, at, follow: true });
 const copied = (key: string, at: PresetField['at'] = 'extra'): PresetField => ({ key, at });
 
+/** The heat capacity and mass distribution every opaque type holds. */
+const THERMAL_MASS: readonly PresetField[] = [followed('areal_heat_capacity'), followed('mass_distribution_class')];
 const OPAQUE_FABRIC: readonly PresetField[] = [
   followed('u_value'), followed('thermal_resistance_construction'), followed('colour'), followed('solar_absorption_coeff'),
-  followed('areal_heat_capacity'), followed('mass_distribution_class'),
+  ...THERMAL_MASS,
 ];
 const BUILD_UP = copied('vulcan_assembly_v1');
 
@@ -39,15 +43,21 @@ export const PRESET_FIELDS: Readonly<Record<PresetKind, readonly PresetField[]>>
   window: [
     followed('u_value'), followed('thermal_resistance_construction'), followed('g_value'),
     followed('free_area_height', 'column'), followed('frame_area_fraction', 'column'), followed('treatment'), followed('window_sections'),
+    // How the window opens (`windowOpenArea.ts`), and its parts that open, with no mid height: the drawing places them.
+    followed('_vulcan_ui_opening_part'), followed(OPENING_STYLE_KEY), followed(OPENING_ANGLE_KEY), followed(WIDTH_FRACTION_KEY),
+    followed('window_part_list'),
     // The sill: the caller places it above the window's own wall (`baseForHeightOnWall`).
     copied('width', 'column'), copied('height', 'column'), copied('base_height', 'column'), copied('shading'),
   ],
-  party_wall: [followed('u_value_whole_wall')],
+  // The resistance is to the cavity, as the party wall states it; the cavity type is one every target takes, with
+  // the lining a lined cavity takes.
+  party_wall: [followed('u_value_whole_wall'), followed('thermal_resistance_construction'), followed('party_wall_cavity_type'),
+    followed('party_wall_lining_type'), ...THERMAL_MASS],
   // A wall, floor or ceiling next to unheated space.
-  adjacent_wall: [followed('u_value')],
+  adjacent_wall: [followed('u_value'), ...THERMAL_MASS],
   // A wall between heated spaces: one preset, the first (the Fabric tab offers no more).
-  internal_wall: [followed('u_value')],
-  ground_floor: [followed('thermal_resistance_floor_construction'), BUILD_UP],
+  internal_wall: [followed('u_value'), ...THERMAL_MASS],
+  ground_floor: [followed('thermal_resistance_floor_construction'), ...THERMAL_MASS, BUILD_UP],
   // PV presets copy, as before: the panel, its inverter and its pitch and facing.
   pv: [
     copied('generation_type', 'column'), copied('peak_power', 'column'), copied('pitch', 'column'), copied('orientation360', 'column'),
@@ -105,11 +115,30 @@ export function presetValues(kind: PresetKind | null, file: Fields, windowHeight
     const value = at === 'column' ? file[key] : fileExtra[key];
     if (stated(value)) (at === 'column' ? fields : extra)[key] = structuredClone(value);
   }
+  if (kind === 'window' && 'window_part_list' in extra) {
+    const parts = presetParts(extra.window_part_list);
+    if (parts) extra.window_part_list = parts;
+    else delete extra.window_part_list;
+  }
   const height = typeof fields.height === 'number' ? fields.height : windowHeight;
   if (kind === 'window' && typeof fields.free_area_height === 'number' && typeof height === 'number' && fields.free_area_height > height) {
     fields.free_area_height = height;
   }
   return { fields, extra: storedExtraJsonForm(extra) };
+}
+
+/**
+ * A window's parts that open as a preset holds them: only a list of parts (`isPhysicalPart`; a single opening's
+ * airflow list is not one), each with no mid height, which the drawing gives each window. A typed open area stays (a
+ * product's tested value). Undefined when the list holds no parts.
+ */
+export function presetParts(list: unknown): Record<string, unknown>[] | undefined {
+  if (!Array.isArray(list) || !list.some(isPhysicalPart)) return undefined;
+  return list.map((part) => {
+    const rest = { ...(isRecord(part) ? part : {}) } as Record<string, unknown>;
+    delete rest.mid_height;
+    return rest;
+  });
 }
 
 /**

@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { fieldRowKey } from '../lib/issueTarget';
+import modelFileWords from '../../../../crates/vulcan-model-transform/src/model_file_words.json';
 import type { Element } from '../geometry/types';
 import type { GeometryWorkspaceResourcePort } from '../../../geometry-editor-host/src/workspaceResourcePort';
 import { listCategoryJsonOptions } from '../geometry/parameterLibraryCatalog';
+import { heatSourceTypes } from '../lib/heatSourceWetNamesFromProject';
 import { MECHANICAL_VENTILATION_FLAT_POSITION_FIELDS, MECHANICAL_VENTILATION_POSITION_OBJECT_FIELDS } from '../lib/mechanicalVentilationBranches';
 
 export type SystemElementSource = 'pcdb' | 'presets' | 'custom';
@@ -49,12 +52,15 @@ export function systemExtraJsonHasPcdb(extra: unknown): boolean {
   return !!(pc && typeof pc === 'object' && !Array.isArray(pc));
 }
 
+/** A heat source with its entry and nothing chosen yet (`withSystemKeys`): no input of its own. */
+export const isEmptyHeatSource = (map: unknown): boolean => Object.values(readRecord(map)).every((plant) => Object.keys(readRecord(plant)).length === 0);
+
 /** Sample-path merged plant (preset or hand-edited) without PCDB provenance. */
 export function systemExtraJsonHasSamplePlant(extra: unknown): boolean {
   if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return false;
   if (systemExtraJsonHasPcdb(extra)) return false;
   const o = extra as Record<string, unknown>;
-  return !!(o.HeatSourceWet || o.HotWaterSource || o.SpaceCoolSystem || o.SpaceHeatSystem);
+  return !!((o.HeatSourceWet && !isEmptyHeatSource(o.HeatSourceWet)) || o.HotWaterSource || o.SpaceCoolSystem || o.SpaceHeatSystem);
 }
 
 /**
@@ -64,7 +70,7 @@ export function systemExtraJsonHasSamplePlant(extra: unknown): boolean {
 export function systemExtraJsonIsMeaningfulSampleSide(extra: unknown): boolean {
   if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return false;
   if (systemExtraJsonHasPcdb(extra)) return false;
-  return Object.keys(extra as Record<string, unknown>).some((k) => !k.startsWith('_'));
+  return Object.entries(extra as Record<string, unknown>).some(([k, v]) => !k.startsWith('_') && !(k === 'HeatSourceWet' && isEmptyHeatSource(v)));
 }
 
 export function getSystemElementSourceFromState(
@@ -93,7 +99,7 @@ export type SystemSelectionLike = {
   isPlaceholder?: boolean;
 } | null | undefined;
 
-export function isSystemElementSelection(selection: SystemSelectionLike): selection is {
+function isSystemElementSelection(selection: SystemSelectionLike): selection is {
   id: string;
   type: 'element' | 'global';
   isPlaceholder?: boolean;
@@ -139,7 +145,7 @@ export function firstRecordEntry(value: unknown): [string, Record<string, unknow
   return null;
 }
 
-export function firstSpaceHeatSystemEntry(extraJson: unknown): [string, Record<string, unknown>] | null {
+function firstSpaceHeatSystemEntry(extraJson: unknown): [string, Record<string, unknown>] | null {
   return firstRecordEntry(readRecord(extraJson).SpaceHeatSystem);
 }
 
@@ -156,17 +162,6 @@ export function isWetDistributionSpaceHeatSystem(extraJson: unknown): boolean {
 export function spaceHeatSystemUsesHeatSourceWet(extraJson: unknown): boolean {
   const type = firstSpaceHeatSystemType(extraJson);
   return type === 'WetDistribution' || type === 'WarmAir';
-}
-
-export function resolveHeatSourceWetReferenceName(element: Element): string | null {
-  if (element.type !== 'System' || (element as { subcategory?: unknown }).subcategory !== 'HeatSourceWet') {
-    return null;
-  }
-  const heatSourceWet = readRecord(element.extra_json).HeatSourceWet;
-  const wrapped = firstRecordEntry(heatSourceWet);
-  if (wrapped) return wrapped[0];
-  const fallback = typeof element.name === 'string' ? element.name.trim() : '';
-  return fallback || null;
 }
 
 export function buildSpaceHeatSystemPresetExtraJson(
@@ -228,12 +223,17 @@ export function buildSpaceHeatSystemSampleBaselineExtraJson(
     const nextSystem = { ...presetSystem };
     delete nextSystem.Zone;
 
-    const heatSource = readRecord(nextSystem.HeatSource);
+    // As wet: the model's only heat source, else no link (not the preset's sample name), so the assessor chooses.
+    const heatSource = { ...readRecord(nextSystem.HeatSource) };
     if (heatSourceName) {
       heatSource.name = heatSourceName;
+    } else {
+      delete heatSource.name;
     }
     if (Object.keys(heatSource).length > 0) {
       nextSystem.HeatSource = heatSource;
+    } else {
+      delete nextSystem.HeatSource;
     }
 
     return {
@@ -288,19 +288,134 @@ export function placedSystemPreset(value: string): { subcategory: string; id: st
   return subcategory && id ? { subcategory, id } : null;
 }
 
+/**
+ * The hot water types that name their heat source in `HeatSourceWet`, and the types of heat source each takes: the
+ * converter's list (`report_unresolved_hot_water_links`). A tank's coil takes any.
+ */
+const HOT_WATER_TAKES: Readonly<Record<string, { heat_sources: string[]; other: string } | undefined>> = modelFileWords.hot_water_takes.types;
+/** Whether hot water of type `hotWater` takes a heat source of type `source`; one whose type is not chosen may be of any. */
+const takesHeatSource = (hotWater: unknown, source: string | undefined): boolean => {
+  const takes = HOT_WATER_TAKES[String(hotWater)];
+  return !takes || !source || takes.heat_sources.includes(source);
+};
+/** Why the hot water a system holds cannot take a heat source of type `source`, as its row in the list says it ("not for a combi boiler"); undefined when it can. */
+export const hotWaterRefusal = (extraJson: unknown, source: string | undefined): string | undefined => {
+  const refusing = Object.values(readRecord(readRecord(extraJson).HotWaterSource)).find((system) => !takesHeatSource(readRecord(system).type, source));
+  return refusing ? HOT_WATER_TAKES[String(readRecord(refusing).type)]!.other : undefined;
+};
+/** Cylinder types whose `HeatSourceWet` heaters name their wet heat source. */
+const CYLINDER_TYPES = new Set(['StorageTank', 'SmartHotWaterTank']);
+
+/**
+ * Each wet heat source link of a hot water system's `extra_json` passed through `link` (its old name; the new name, or
+ * null to leave it out). The types are the ones the converter's `report_unresolved_hot_water_links` reads. Null when
+ * nothing changes.
+ */
+function mapHotWaterHeatSourceLinks(
+  extraJson: unknown,
+  link: (name: unknown, path: readonly string[], hotWater: unknown) => string | null,
+): Record<string, unknown> | null {
+  const extra = readRecord(extraJson);
+  let changed = false;
+  const relinked = (holder: Record<string, unknown>, key: string, path: readonly string[], hotWater: unknown): Record<string, unknown> => {
+    const next = link(holder[key], path, hotWater);
+    if (next === holder[key] || (next === null && !(key in holder))) return holder;
+    changed = true;
+    const { [key]: _old, ...rest } = holder;
+    return next === null ? rest : { ...rest, [key]: next };
+  };
+  const sources = Object.fromEntries(Object.entries(readRecord(extra.HotWaterSource)).map(([name, value]) => {
+    const source = readRecord(value);
+    if (HOT_WATER_TAKES[String(source.type)]) return [name, relinked(source, 'HeatSourceWet', ['HotWaterSource', name, 'HeatSourceWet'], source.type)];
+    if (!CYLINDER_TYPES.has(String(source.type))) return [name, value];
+    const heaters = Object.fromEntries(Object.entries(readRecord(source.HeatSource)).map(([key, heater]) => {
+      const record = readRecord(heater);
+      return [key, record.type === 'HeatSourceWet' ? relinked(record, 'name', ['HotWaterSource', name, 'HeatSource', key, 'name'], source.type) : heater];
+    }));
+    return [name, { ...source, HeatSource: heaters }];
+  }));
+  return changed ? { ...extra, HotWaterSource: sources } : null;
+}
+
+/**
+ * The Sample baseline of a hot water preset (Advanced Fields' "Use default"): each heat source link is the system's
+ * own link at the same place, or none. A link is the assessor's choice or the model's only heat source, never the
+ * preset's sample name (`boiler`, `hp`), so it never offers a reset to the preset.
+ */
+export function hotWaterSampleBaselineExtraJson(preset: Record<string, unknown>, currentExtraJson: unknown): Record<string, unknown> {
+  return mapHotWaterHeatSourceLinks(preset, (_name, path) => {
+    const value = path.reduce<unknown>((node, key) => readRecord(node)[key], currentExtraJson);
+    return typeof value === 'string' && value.trim() ? value : null;
+  }) ?? preset;
+}
+
+/**
+ * The model's only wet heat source, or null with none or two or more: the one candidate a heat source link may take
+ * (#1881). It reads the keys the converter merges into `HeatSourceWet` (`heatSourceTypes`), so one element with two keys is two.
+ */
+export function onlyHeatSource(elementsById: Readonly<Record<string, Element>>): OnlyHeatSource | null {
+  const sources = Object.entries(heatSourceTypes(elementsById));
+  return sources.length === 1 ? { name: sources[0]![0], type: sources[0]![1] } : null;
+}
+export type OnlyHeatSource = Readonly<{ name: string; type?: string }>;
+export const onlyHeatSourceName = (elementsById: Readonly<Record<string, Element>>): string | null => onlyHeatSource(elementsById)?.name ?? null;
+
+/** The note beside a heat source link that names the model's only heat source (UI conventions §2). */
+export const ONLY_HEAT_SOURCE_NOTE = 'the only heat source';
+
+/**
+ * The form paths (dot-separated, as the Advanced Fields renderer names them) of a hot water system's links that name
+ * `only`, the model's one heat source: each shows ONLY_HEAT_SOURCE_NOTE. Vulcan stores no mark of a filled link, so a
+ * link the assessor chose shows the note too: with one heat source the two are the same.
+ */
+export function onlyHeatSourceLinkPaths(extraJson: unknown, only: string | null): string[] {
+  if (!only) return [];
+  const paths: string[] = [];
+  for (const [name, value] of Object.entries(readRecord(readRecord(extraJson).HotWaterSource))) {
+    const source = readRecord(value);
+    if (HOT_WATER_TAKES[String(source.type)] && source.HeatSourceWet === only) paths.push(`HotWaterSource.${name}.HeatSourceWet`);
+    if (!CYLINDER_TYPES.has(String(source.type))) continue;
+    for (const [key, heater] of Object.entries(readRecord(source.HeatSource))) {
+      const record = readRecord(heater);
+      if (record.type === 'HeatSourceWet' && record.name === only) paths.push(`HotWaterSource.${name}.HeatSource.${key}.name`);
+    }
+  }
+  return paths;
+}
+
+/**
+ * A hot water preset's links to a wet heat source, set as space heating's are (#1881): to the model's only heat
+ * source, which the field shows and the assessor can change, or left out with none or several, so the assessor
+ * chooses and the converter names the blank link. A preset names its own sample heat source (`boiler`, `hp`),
+ * which the model's heat source need not be called. One the hot water cannot take is no candidate.
+ */
+export function hotWaterPresetExtraJson(preset: Record<string, unknown>, only: OnlyHeatSource | null): Record<string, unknown> {
+  return mapHotWaterHeatSourceLinks(preset, (_name, _path, hotWater) => (only && takesHeatSource(hotWater, only.type) ? only.name : null)) ?? preset;
+}
+
+/**
+ * A hot water system linked to heat source `name`, as its Link button does: the one link of the field that asks
+ * (`fieldRowKey`: a tank's coils each have their own), or its link when the field names no heater. The same object when nothing changes.
+ */
+export function hotWaterLinkedExtraJson(extra: Record<string, unknown>, name: string, fieldKey?: string): Record<string, unknown> {
+  const asks = (path: readonly string[]) => !fieldKey?.startsWith('/') || fieldRowKey(path) === fieldKey;
+  return mapHotWaterHeatSourceLinks(extra, (held, path) => (asks(path) ? name : held as string)) ?? extra;
+}
+
 /** Where a placed space heating system is: its name, its zone's name and the model's only wet heat source, if one. */
-export type PlacedSystem = Readonly<{ systemName: string; zoneName: string | null; heatSourceName: string | null }>;
+export type PlacedSystem = Readonly<{ systemName: string; zoneName: string | null; heatSource: OnlyHeatSource | null }>;
 
 /**
  * A plant system placed with a preset file (the Draw toolbar): it copies the file, as Source:
  * Sample > Preset does (`applySystemPresetChange`), without a cylinder's primary pipework (the drawn
- * pipes are the pipework). Space heating takes its zone and the model's only heat source.
+ * pipes are the pipework). Space heating and hot water take the model's only heat source, and space
+ * heating its zone (`hotWaterPresetExtraJson`).
  */
 export function systemPresetPatch(subcategory: string, id: string, file: Record<string, unknown>, place: PlacedSystem): Partial<Element> {
   const raw = withoutPresetPrimaryPipework(file);
   const extra = subcategory === 'SpaceHeatSystem'
-    ? buildSpaceHeatSystemSampleBaselineExtraJson(raw, undefined, place.systemName, place.zoneName, place.heatSourceName)
-    : raw;
+    ? buildSpaceHeatSystemSampleBaselineExtraJson(raw, undefined, place.systemName, place.zoneName, place.heatSource?.name ?? null)
+    : subcategory === 'HotWaterSource' ? hotWaterPresetExtraJson(raw, place.heatSource) : raw;
   return { subcategory, system_preset: id, extra_json: { ...extra, [SYSTEM_SOURCE_META_KEY]: 'presets' } } as Partial<Element>;
 }
 
@@ -352,28 +467,8 @@ export function updateSpaceHeatSystemHeatSourceNameInExtraJson(
   };
 }
 
-/** Preserve circuit settings when a selected source changes its HEM map key. */
-export function remapSpaceHeatSystemHeatSourceInExtraJson(
-  extraJson: unknown,
-  from: string,
-  to: string,
-): Record<string, unknown> | null {
-  const extra = readRecord(extraJson);
-  const systems = readRecord(extra.SpaceHeatSystem);
-  const nextSystems = { ...systems };
-  let changed = false;
-  for (const [name, value] of Object.entries(systems)) {
-    const system = readRecord(value);
-    const heatSource = readRecord(system.HeatSource);
-    if (heatSource.name !== from) continue;
-    nextSystems[name] = { ...system, HeatSource: { ...heatSource, name: to } };
-    changed = true;
-  }
-  return changed ? { ...extra, SpaceHeatSystem: nextSystems } : null;
-}
-
 /** The converter's `rule` of a slot it has no product rule for: nothing but the raw id can set its product. */
-export const NO_PRODUCT_RULE = 'no rule';
+const NO_PRODUCT_RULE = 'no rule';
 
 /**
  * The form picks each product with the picker under its type, so the raw product id is a second surface. A slot
@@ -388,19 +483,7 @@ export function pickerOwnsProductId(
 }
 
 /** The default supplies' names as an assessor reads them; a supply the user named stays as named. */
-const SUPPLY_LABELS: Readonly<Record<string, string>> = {
-  'mains elec': 'Mains electricity',
-  'mains gas': 'Mains gas',
-  'LPG bulk': 'LPG, bulk',
-  'LPG bottled': 'LPG, bottled',
-  'LPG condition 11F': 'LPG, special condition 11F',
-  'wood logs': 'Wood logs',
-  'wood pellets': 'Wood pellets',
-  'wood chips': 'Wood chips',
-  'house coal': 'House coal',
-  anthracite: 'Anthracite',
-  'smokeless fuel': 'Smokeless fuel',
-};
+export const SUPPLY_LABELS: Readonly<Record<string, string>> = Object.fromEntries(modelFileWords.supply_labels);
 
 /** An energy supply's name as the editor shows it. */
 export const energySupplyLabel = (name: string): string => SUPPLY_LABELS[name] ?? name;

@@ -22,39 +22,52 @@ import {
 } from '../../../geometry-editor-host/src/schemaPort';
 
 // Back-compat re-exports (audit script imports these from `fieldTooltipMap.ts`)
-export { getHardcodedFieldInfo } from './schemaDescriptionOverrides';
-export type { HardcodedFieldInfo } from './schemaDescriptionOverrides';
+
+/** The schema definition that holds each element kind's fields, where the kind has no `$defs` entry of its own name. */
+const ELEMENT_CONTEXT_PATHS: Readonly<Record<string, readonly string[]>> = {
+  'BuildingElementOpaque': ['$defs', 'BuildingElement'],
+  'BuildingElementTransparent': ['$defs', 'BuildingElement'],
+  'BuildingElementGround': ['$defs', 'BuildingElement'],
+  'BuildingElementAdjacentConditionedSpace': ['$defs', 'BuildingElement'],
+  'BuildingElementAdjacentUnconditionedSpace_Simple': ['$defs', 'BuildingElement'],
+  'BuildingElementPartyWall': ['$defs', 'BuildingElement'],
+  'ThermalBridgeLinear': ['$defs', 'ThermalBridgingDetails'],
+  'ThermalBridgePoint': ['$defs', 'ThermalBridgingDetails'],
+  'WindowShading': ['$defs', 'WindowShadingObject'],  // WindowShadingObject is a oneOf structure
+  'Lighting': ['$defs', 'ZoneLighting'],
+  'MechanicalVentilationDuctwork': ['$defs', 'MechanicalVentilationDuctwork'],
+  'MechanicalVentilationTerminal': ['$defs', 'MechanicalVentilationTerminal'],
+  'WaterPipework': ['$defs', 'WaterPipework'],
+  'WetEmitter': ['$defs', 'WetEmitter'],
+  'Appliance': ['$defs', 'Appliance'],
+  'HotWaterDemand': ['$defs', 'HotWaterDemand'],
+  'ContextShading': ['$defs', 'ContextShading'],
+  'Vents': ['$defs', 'Vents'],
+  'MechanicalVentilation': ['$defs', 'MechanicalVentilation'],
+  // Systems / On-site generation
+  'OnSiteGeneration': ['$defs', 'PhotovoltaicSystem'],
+  'ElectricBattery': ['$defs', 'ElectricBattery'],
+};
 
 /**
  * Context paths for different element types in the schema
  */
 export function getContextPathForElementType(elementType: string): string[] | undefined {
-  const contextMap: Record<string, string[]> = {
-    'BuildingElementOpaque': ['$defs', 'BuildingElement'],
-    'BuildingElementTransparent': ['$defs', 'BuildingElement'],
-    'BuildingElementGround': ['$defs', 'BuildingElement'],
-    'BuildingElementAdjacentConditionedSpace': ['$defs', 'BuildingElement'],
-    'BuildingElementAdjacentUnconditionedSpace_Simple': ['$defs', 'BuildingElement'],
-    'BuildingElementPartyWall': ['$defs', 'BuildingElement'],
-    'ThermalBridgeLinear': ['$defs', 'ThermalBridgingDetails'],
-    'ThermalBridgePoint': ['$defs', 'ThermalBridgingDetails'],
-    'WindowShading': ['$defs', 'WindowShadingObject'],  // WindowShadingObject is a oneOf structure
-    'Lighting': ['$defs', 'ZoneLighting'],
-    'MechanicalVentilationDuctwork': ['$defs', 'MechanicalVentilationDuctwork'],
-    'MechanicalVentilationTerminal': ['$defs', 'MechanicalVentilationTerminal'],
-    'WaterPipework': ['$defs', 'WaterPipework'],
-    'WetEmitter': ['$defs', 'WetEmitter'],
-    'Appliance': ['$defs', 'Appliance'],
-    'HotWaterDemand': ['$defs', 'HotWaterDemand'],
-    'ContextShading': ['$defs', 'ContextShading'],
-    'Vents': ['$defs', 'Vents'],
-    'MechanicalVentilation': ['$defs', 'MechanicalVentilation'],
-    // Systems / On-site generation
-    'OnSiteGeneration': ['$defs', 'PhotovoltaicSystem'],
-    'ElectricBattery': ['$defs', 'ElectricBattery'],
-  };
+  const path = ELEMENT_CONTEXT_PATHS[elementType];
+  return path ? [...path] : undefined;
+}
 
-  return contextMap[elementType];
+/** The schema definitions an element kind's fields live in: its own name, its FHS name and its context definition. */
+export function ownSchemaDefs(kind: string): Set<string> {
+  const context = ELEMENT_CONTEXT_PATHS[kind];
+  return new Set([kind, `${kind}FHS`, ...(context ? [context[context.length - 1]!] : [])]);
+}
+
+/** Whether a `$defs` name holds an element kind's fields, so that another kind's lookup must not read it. */
+export function isElementKindSchemaDef(defName: string): boolean {
+  const base = defName.endsWith('FHS') ? defName.slice(0, -3) : defName;
+  return base.startsWith('BuildingElement') || base in ELEMENT_CONTEXT_PATHS
+    || Object.values(ELEMENT_CONTEXT_PATHS).some((path) => path[path.length - 1] === base);
 }
 
 // Tooltip overrides (including UI/CSV-only fields) are centralized in `schemaDescriptionOverrides.ts`.
@@ -186,7 +199,7 @@ const ELEMENT_TYPE_FIELD_MAP: Record<string, Record<string, string>> = {
     'terminal_type': 'terminal_type',
     'mvhr_unit': 'mvhr_unit',
     'parent_element': 'parent_element',
-    'mounted_on': 'mounted_on',
+    'mounted_on': 'host_element',
     'host_element': 'host_element',
     'mid_height_air_flow_path': 'mid_height_air_flow_path',
   },
@@ -456,19 +469,16 @@ export function getFieldTooltipInfo(
   // If the schema contains a real description for this param, prefer schema tooltip.
   let schemaFound = false;
   let schemaHasDescription = false;
+  // The port returns null for a parameter it does not find; any error it throws is a real fault and surfaces.
   if (paramId && schemaPort.availability === 'available') {
-    try {
-      const info = schemaPort.findParameter(
-        paramId,
-        contextPath,
-        elementType,
-        useFHSSchema ? 'fhs' : 'core',
-      );
-      schemaFound = !!info;
-      schemaHasDescription = !!(info && info.description && info.description.trim().length > 0);
-    } catch {
-      // ignore; we'll fall back to hardcoded/missing
-    }
+    const info = schemaPort.findParameter(
+      paramId,
+      contextPath,
+      elementType,
+      useFHSSchema ? 'fhs' : 'core',
+    );
+    schemaFound = !!info;
+    schemaHasDescription = !!(info && info.description && info.description.trim().length > 0);
   }
 
   // Fallback to hardcoded info (for CSV-only fields or missing schema descriptions)

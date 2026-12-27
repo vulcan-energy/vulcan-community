@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { act } from 'react';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { __setSchemaObjectForTests } from '../../lib/schemaCache';
@@ -44,4 +44,10 @@ it.each(['Oven', 'Dishwasher', 'Clothes_washing'])('offers no load-shifting inpu
   if (appliancekey === 'Oven') expect(document.body.textContent).toMatch(/Energy supply/i);
   expect(document.body.textContent).not.toContain('Opening advanced fields');
   expect(document.body.textContent).not.toMatch(/load.?shift|max.?shift|demand.?limit/i);
+  // The dryer and the separate fridge or freezer are not in this list: the form says where they are, and opens it.
+  const opened = vi.fn();
+  window.addEventListener('open-global-settings', opened);
+  fireEvent.click(screen.getByRole('button', { name: 'Global Settings' }));
+  window.removeEventListener('open-global-settings', opened);
+  expect((opened.mock.calls[0]![0] as CustomEvent).detail).toEqual({ field: 'Appliances_has_dryer' });
 });

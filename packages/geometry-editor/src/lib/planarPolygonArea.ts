@@ -21,7 +21,10 @@ export function polygonAreaVector3D(points: ReadonlyArray<Point3D>): Point3D {
   return { x: x / 2, y: y / 2, z: z / 2 };
 }
 
-/** The area of a planar polygon in 3D, convex or not. */
+/**
+ * The area of a planar polygon in 3D, convex or not. The save writes it as each sloped element's `area`, which the
+ * converter does not derive: move it to Rust with the zone floor area (`zonesFromDrawing`).
+ */
 export function planarPolygonArea3D(points: ReadonlyArray<Point3D>): number {
   if (points.length < 3) return 0;
   const { x, y, z } = polygonAreaVector3D(points);

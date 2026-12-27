@@ -1,17 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { useChoiceReplaces } from '../../lib/useChoicePreview';
+import { CHOICE_PREVIEW_OPACITY } from './choicePreviewPalette';
 import React, { memo, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Group, Line, Circle, Rect, Text } from 'react-konva';
+import type Konva from 'konva';
 import { getPointElementIconNode } from '../../lib/pointElementIconSpec';
+import { fanDropLink } from '../../lib/fanDropLink';
+import { windowShadingObjectGeometry } from '../../lib/linkLines';
 import { lucideIconNodeToKonva } from '../../lib/lucideIconKonva';
-import { HOVER_GLOW } from './elementRendererPalette';
+import { LINK_GLOW, linkGlowColor, linkGlowShadow } from './elementRendererPalette';
 import { getElementShape, getElementColor, worldToCanvas, canvasToWorld } from '../../lib/shapeUtils';
 import type { Element, Floor } from '../../geometry/types';
 import {
   useGeometryStore,
   useGeometryStoreApi,
-  type GeometryStoreApi,
   generateDefaultCoordinates,
   shouldSnapToParent,
 } from '../../stores/geometryStore';
@@ -28,7 +32,6 @@ import {
   orientation360SlopedFromFirstEdge,
   polygonEdgePerpendicularBearings,
   polygonPlanCentroid,
-  segmentTangentAndOpeningOutwardModelXY,
   shortestSignedCompassDeltaDeg,
 } from '../../lib/openingSegmentOutward';
 import { CANVAS_CONSTANTS } from '../../lib/canvasConstants';
@@ -37,9 +40,9 @@ import { getDormerBundleInfo } from '../../lib/dormerGeometry';
 import { isPartDrawnWall } from '../../lib/hemieBundles';
 import { glazingBand, isGlassOfSelectedPart } from '../../lib/partCanvas';
 import { deriveRoofCutout, effectiveFloorsOf, elementsOf } from '../../lib/roofCutouts';
-import { isElementOnActiveCanvasFloor } from '../../lib/elementCanvasFloor';
+import { getElementCanvasFloorZValue, isElementOnActiveCanvasFloor } from '../../lib/elementCanvasFloor';
 import { isContextGeneratedElement } from '../../lib/developmentContextShading';
-import { deriveContextShading } from '../../lib/contextShadingGeometry';
+import { contextShadingLeftOut, deriveContextShading, LEFT_OUT_DASH } from '../../lib/contextShadingGeometry';
 import { deriveContextShadingCached } from '../../lib/contextShadingDerivedCache';
 import { wallExtension } from '../../lib/contextShadingDrawing';
 import { setLiveContextShadingCoordinates, useLiveContextShadingCoordinates } from './contextShadingLiveCoordinates';
@@ -90,13 +93,17 @@ import {
   findClosestSnapCorner as utilFindClosestSnapCorner,
   getNearbySnapWallSegments as utilGetNearbySnapWallSegments,
   isLineWallElementForSnap as utilIsLineWallElementForSnap,
+  snapsAcrossStoreys,
   type GeometrySnapCache,
   type ClosestSnapCorner,
+  CANVAS_TOLERANCES,
 } from '../../lib/snapUtils';
 import { tryAxisAlignedRightAngleSnapForVertex } from '../../lib/vertexEditSnap';
 import { getMvhrTerminalBadgeSize } from '../../lib/drawModeTooltipPill';
+import { isHandleDragUnsnapped } from '../../lib/noSnapKey';
 import type { SnapEvent } from '../../lib/snapEvent';
 import type { SnapFeedbackSignal } from './snapFeedbackSignal';
+import type { ElementCorner } from '../../hooks/useCanvasCorner';
 import { geometryPerf } from '../../lib/geometryPerf';
 import { getMechanicalVentilationDuctworkRoleStyle } from '../../lib/mvhrRoles';
 import {
@@ -207,62 +214,29 @@ function hasWallLineSnapForOpening(
   snapCache: GeometrySnapCache,
   snapTol: number,
 ): boolean {
-  if (!shouldSnapToParent(element) || (element as any).parent_element) return false;
+  if (!shouldSnapToParent(element) || element.parent_element) return false;
   return utilFindNearestWallProjectionFromCache(world, snapCache, element.id, snapTol) != null;
 }
 
-function isBuildingElementForSnapFloor(el: Element | undefined): boolean {
-  return typeof el?.type === 'string' && el.type.startsWith('BuildingElement');
-}
-
-function canvasStoreyIndex(z: unknown): number | null {
-  const n = Number(z);
-  return Number.isFinite(n) ? Math.floor(n) : null;
-}
-
-function isSameSnapFloor(
-  source: Element,
-  sourceZ: unknown,
-  target: Element | undefined,
-  targetZ: unknown,
-): boolean {
-  if (!isBuildingElementForSnapFloor(source) || !isBuildingElementForSnapFloor(target)) return true;
-  const a = canvasStoreyIndex(sourceZ);
-  const b = canvasStoreyIndex(targetZ);
-  return a !== null && b !== null && a === b;
-}
-
-/**
- * Storey-gated: unlike the 3D vertex-drag snap (`GeometryCanvas3D.snap3DPlanPoint`), this skips
- * a candidate corner unless it is on the same floor as the dragged vertex (for `BuildingElement*`
- * pairs) — the shared snap cache spans every floor, and the 2D plan view needs that gate to avoid
- * snapping to a corner that is only coincidentally at the same XY on another storey.
- */
+/** The nearest corner of another element. The cache holds only what the selected element snaps to (`snapsAcrossStoreys`). */
 function findCornerVertexSnapTarget(
   element: Element,
-  vertexIndex: number,
   world: { x: number; y: number },
-  elementsById: Record<string, Element>,
   snapCache: GeometrySnapCache,
   snapTol: number,
 ): ClosestSnapCorner | null {
-  const sourceZ = element.coordinates?.[vertexIndex]?.z;
-  const best = utilFindClosestSnapCorner(world, snapCache, snapTol, {
+  return utilFindClosestSnapCorner(world, snapCache, snapTol, {
     isExcluded: (target) => target.elementId === element.id,
-    isEligible: (target) => isSameSnapFloor(element, sourceZ, elementsById[target.elementId], target.z),
   });
-  return best;
 }
 
 function findWallSegmentVertexSnapTarget(
   element: Element,
-  vertexIndex: number,
   world: { x: number; y: number },
   elementsById: Record<string, Element>,
   snapCache: GeometrySnapCache,
   snapTol: number,
 ): { x: number; y: number; elementId: string } | null {
-  const sourceZ = element.coordinates?.[vertexIndex]?.z;
   let best: { x: number; y: number; elementId: string } | null = null;
   let bestDSq = Infinity;
   let bestOrder = Infinity;
@@ -273,12 +247,6 @@ function findWallSegmentVertexSnapTarget(
     const targetElement = elementsById[segment.elementId];
     const targetCoords = targetElement?.coordinates;
     if (!targetElement || targetCoords?.length !== 2) continue;
-    if (
-      !isSameSnapFloor(element, sourceZ, targetElement, targetCoords[0]?.z) ||
-      !isSameSnapFloor(element, sourceZ, targetElement, targetCoords[1]?.z)
-    ) {
-      continue;
-    }
 
     const { A, B } = segment;
     const vx = B.x - A.x;
@@ -302,26 +270,17 @@ function findWallSegmentVertexSnapTarget(
   return best;
 }
 
-const getProjectDefaults = (store: GeometryStoreApi) => {
-  const state = store.getState() as any;
-  return {
-    snapTol: state.PROJECT_DEFAULTS?.snap_m || 0.1,
-    angleTol: state.PROJECT_DEFAULTS?.angle_deg || 2
-  };
-};
-
 /** Enforce ~axis-aligned 90° corners; skips when the segment is parent-constrained. */
 function applyPlanVertexRightAngleSnap(
   w: { x: number; y: number },
   element: Element,
   vertexIndex: number,
   elementsById: Record<string, Element>,
-  store: GeometryStoreApi,
 ): { point: { x: number; y: number }; snapped: boolean } {
-  if (shouldSnapToParent(element) && (element as any).parent_element) {
+  if (shouldSnapToParent(element) && element.parent_element) {
     return { point: w, snapped: false };
   }
-  const d = getProjectDefaults(store);
+  const d = CANVAS_TOLERANCES;
   const matchTol = Math.max(0.12, d.snapTol * 3);
   const result = tryAxisAlignedRightAngleSnapForVertex(
     w,
@@ -365,11 +324,11 @@ type VertexSnapResolution = {
 };
 
 /**
- * Snap pipeline for dragging one end of a two-point line: nearest corner, then angle snap
- * against the opposite endpoint, then the axis-aligned right-angle rule.
+ * Snap pipeline for dragging one end of a two-point line, in the draw tools' order: a corner, the
+ * square foot on a wall, then 0/90 degrees and the right angle to the next wall. A corner or a foot
+ * is where the end goes: an angle snap after it would pull the end off the join.
  *
- * Both endpoints must run the same steps. `onDragEnd` angle-snaps either endpoint, so an
- * endpoint that skips angle snap while dragging shows an unsnapped ghost and jumps on release.
+ * Both ends run it on each move, and the release keeps the point the last move showed.
  */
 function resolveLineVertexDragWorld(
   world: { x: number; y: number },
@@ -377,7 +336,6 @@ function resolveLineVertexDragWorld(
   vertexIndex: number,
   elementsById: Record<string, Element>,
   snapCache: GeometrySnapCache,
-  store: GeometryStoreApi,
   options: {
     snapCorners: boolean;
     snapAngles: boolean;
@@ -386,7 +344,7 @@ function resolveLineVertexDragWorld(
   },
 ): VertexSnapResolution {
   const coordinates = element.coordinates ?? [];
-  const defaults = getProjectDefaults(store);
+  const defaults = CANVAS_TOLERANCES;
   let next = world;
   let event: SnapEvent | null = null;
 
@@ -394,9 +352,7 @@ function resolveLineVertexDragWorld(
     const best = perfMeasure('snapCornerToOtherCorners-line-vertex', () =>
       findCornerVertexSnapTarget(
         element,
-        vertexIndex,
         next,
-        elementsById,
         snapCache,
         defaults.snapTol,
       ),
@@ -411,26 +367,26 @@ function resolveLineVertexDragWorld(
     }
   }
 
-  if (!options.suppressSnapping && options.snapAngles && coordinates.length === 2) {
-    const other = coordinates[vertexIndex === 0 ? 1 : 0];
-    if (other) {
-      const angleSnapped = utilApplyAngleSnapIfClose(
-        next,
-        { x: other.x, y: other.y },
-        defaults.angleTol,
-      );
+  const other = coordinates[vertexIndex === 0 ? 1 : 0];
+  // An opening on its wall only slides along it.
+  const isHosted = shouldSnapToParent(element) && !!element.parent_element;
+  if (!options.suppressSnapping && options.snapAngles && !event && !isHosted && coordinates.length === 2 && other) {
+    const perp = perfMeasure('findPerpFootOnWallInfinite-line-vertex', () =>
+      utilFindPerpFootOnWallInfiniteFromCache(other, next, snapCache, element.id, defaults.snapTol));
+    if (perp) {
+      next = perp.foot;
+      event = { kind: 'perp-foot', sourceElementId: perp.parentId };
+    } else {
+      const angleSnapped = utilApplyAngleSnapIfClose(next, other, defaults.angleTol);
       if (angleSnapped.snapped) {
         next = angleSnapped.point;
         event = { kind: 'cardinal', value: angleSnapped.cardinal };
       }
-    }
-  }
-
-  if (!options.suppressSnapping) {
-    const rightAngle = applyPlanVertexRightAngleSnap(next, element, vertexIndex, elementsById, store);
-    if (rightAngle.snapped) {
-      next = rightAngle.point;
-      event = { kind: 'right-angle', value: 90 };
+      const rightAngle = applyPlanVertexRightAngleSnap(next, element, vertexIndex, elementsById);
+      if (rightAngle.snapped) {
+        next = rightAngle.point;
+        event = { kind: 'right-angle', value: 90 };
+      }
     }
   }
   const beforeConstraint = next;
@@ -457,7 +413,7 @@ type SnapDragNodeLike = {
 };
 
 type SnapDragEventLike = {
-  evt?: { shiftKey?: boolean };
+  evt?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean };
   target: SnapDragNodeLike;
 };
 
@@ -466,7 +422,7 @@ type ArrowRotateDragTarget = Exclude<DragPreviewTarget, null | undefined> & Snap
 };
 
 function dragEventCanvasPosition(e: SnapDragEventLike): { x: number; y: number } {
-  if (e.evt?.shiftKey) {
+  if (isHandleDragUnsnapped(e.evt)) {
     const pointer = e.target.getStage?.()?.getPointerPosition?.();
     if (pointer) return pointer;
   }
@@ -492,53 +448,6 @@ function setOrientationArrowGripFill(
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
-}
-
-function getWindowShadingObjectScreenGeometry(
-  element: Element,
-  elementsById: Record<string, Element>,
-  nameToId: Record<string, string>,
-) {
-  if (element.type !== 'WindowShading' || (element as any).shading_type !== 'object' || !(element as any).parent_element) {
-    return null;
-  }
-  const parentId = nameToId[(element as any).parent_element as string];
-  const parent = parentId ? elementsById[parentId] : undefined;
-  if (!parent || parent.type !== 'BuildingElementTransparent' || !parent.coordinates || parent.coordinates.length !== 2) {
-    return null;
-  }
-
-  const [a, b] = parent.coordinates as Array<{ x: number; y: number; z: number }>;
-  const { tangent, openingOutward } = segmentTangentAndOpeningOutwardModelXY(a.x, a.y, b.x, b.y);
-  const width = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-  const midpoint = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-
-  const fallbackDistance = (() => {
-    const coord = element.coordinates?.[0];
-    if (!coord) return 0.4;
-    const dx = coord.x - midpoint.x;
-    const dy = coord.y - midpoint.y;
-    return Math.max(0.1, (dx * openingOutward[0]) + (dy * openingOutward[1]));
-  })();
-  const distance = isFiniteNumber((element as any).distance) && (element as any).distance > 0
-    ? (element as any).distance
-    : fallbackDistance;
-
-  const center = {
-    x: midpoint.x + openingOutward[0] * distance,
-    y: midpoint.y + openingOutward[1] * distance,
-  };
-  const halfWidth = width / 2;
-  const start = {
-    x: center.x - tangent[0] * halfWidth,
-    y: center.y - tangent[1] * halfWidth,
-  };
-  const end = {
-    x: center.x + tangent[0] * halfWidth,
-    y: center.y + tangent[1] * halfWidth,
-  };
-
-  return { parent, midpoint, center, start, end, tangent, openingOutward, width, distance };
 }
 
 /** An MVHR terminal's IN/OUT box, centred on the origin. */
@@ -576,6 +485,8 @@ export function MvhrTerminalBadge({ label, stroke, isSelected }: { label: 'IN' |
 
 // RAF-based throttling for live drag preview work.
 let pillUpdateRAF: number | null = null;
+/** Where the drag of a point of a line or a polygon last showed it: the release puts it there. */
+let vertexDragPoint: { x: number; y: number } | null = null;
 
 // Measure function execution time with minimal overhead
 function perfMeasure<T>(
@@ -594,20 +505,23 @@ export interface ElementRendererProps {
   canvasCenter: {x: number, y: number};
   isSelected: boolean;
   updateElement: (id: string, updates: Partial<Element>, skipAutoSave?: boolean) => void;
-  handleElementClick: (elementId: string, e: any) => void;
+  handleElementClick: (elementId: string, e: { evt?: MouseEvent }) => void;
   elementsById: Record<string, Element>;
   elementIds: string[];
   nameToId: Record<string, string>;
-  snapToParent: boolean;
   snapCorners?: boolean;
   snapAngles?: boolean;
   centerOnElement?: (el: Element) => void;
-  selectedVertex?: {elementId: string, vertexIndex: number} | null;
-  setSelectedVertex?: (v: {elementId: string, vertexIndex: number} | null) => void;
+  selectedVertex?: ElementCorner | null;
+  setSelectedVertex?: (v: ElementCorner) => void;
   drawMode?: DrawMode;
   setElementHover?: (id: string | null) => void;
-  elementHover?: string | null;
-  overlapBadgeMenu?: { elementIds: string[] } | null;
+  /** Lit by a hover or a link (`hoveredElementIds`, the selection's links): it glows (`LINK_GLOW`). */
+  isHovered?: boolean;
+  /** The element the hover is on, not one of its links: drawn `LINK_GLOW.headStroke` px bolder. */
+  isHoverHead?: boolean;
+  /** A link this element lacks (`linkFaultLevel`): the dashed ring in the fault's colour. */
+  linkFault?: 'error' | 'warning';
   currentFloorZ?: number;
   vertexSnapMode?: boolean;
   commitVertexPositionUpdates?: CommitVertexPositionUpdates;
@@ -633,6 +547,11 @@ export interface ElementRendererProps {
   snappedVertices?: ReadonlySet<number> | null;
   /** MVHR terminal under a selected element's handle: draw its IN/OUT box here, below those handles. */
   mvhrBadgeInline?: boolean;
+  /**
+   * A selected flat polygon paints under the walls on it (`compareSelectedPaintOrder`), so the canvas draws it
+   * twice: `body` (its fill and outline, in paint order) and `handles` (its corner handles, above all geometry).
+   */
+  polygonPart?: 'body' | 'handles';
 }
 
 function getDormerCutoutPolygonsForHost(
@@ -685,8 +604,9 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
   setSelectedVertex,
   drawMode,
   setElementHover,
-  elementHover,
-  overlapBadgeMenu,
+  isHovered = false,
+  isHoverHead = false,
+  linkFault,
   currentFloorZ,
   vertexSnapMode = false,
   commitVertexPositionUpdates,
@@ -704,8 +624,13 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
   globalOrientationOffset,
   snappedVertices,
   mvhrBadgeInline = false,
+  polygonPart,
 }) => {
   const geometryStore = useGeometryStoreApi();
+  // A choice's preview fades what the choice would change (`ChoicePreviewGhost` draws what it would draw).
+  const choiceReplaces = useChoiceReplaces(element.id, elementsById);
+  // A link this element lacks (`linkFaultLevel`): the missing-link ring, in the fault's colour.
+  const linkFaultColor = linkFault ? (linkFault === 'warning' ? canvasInteractionPalette.warningGuide : readRootCssVar('--validation-error', CANVAS_CONSTANTS.COLORS.VALIDATION_ERROR)) : undefined;
   // The hovered part of this object's Directions table or plan pill, or -1.
   const hoveredPartIndex = useGeometryStore((state) => (state.hoveredContextShadingPart?.elementId === element.id ? state.hoveredContextShadingPart.index : -1));
   const arrowRotateInteractionRef = useRef<{
@@ -734,6 +659,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
     ? elementsById[nameToId[parentElementName]]
     : undefined;
   const isReadOnlyDevelopmentContextShading = isContextGeneratedElement(element);
+  // An object left out of the run draws as an outline only, dashed: the left-out mark of Add nearby buildings and trees.
+  const runLeftOut = contextShadingLeftOut(element);
   const [lineVertexDragHintState, setLineVertexDragHint] = useState<{
     elementId: string;
     value: LineVertexDragHint | null;
@@ -848,7 +775,6 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
       previousElementsById: elementsById,
       nextElementsById,
       changedElementIds: changedLineParentIds,
-      floors: floors ?? [],
     });
     const directIds = new Set(changedElementIds);
 
@@ -867,7 +793,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
         resolvedGlobalOrientationOffset,
       );
     }
-  }, [canvasCenter, elementsById, floors, panOffset, resolvedGlobalOrientationOffset, scale]);
+  }, [canvasCenter, elementsById, panOffset, resolvedGlobalOrientationOffset, scale]);
   const previewLineHostedDescendantsForCoords = useCallback((
     target: DragPreviewTarget,
     elementId: string,
@@ -940,7 +866,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
   }, [elementsById, previewLineHostedDescendantsForChangedElements]);
   const applyLineVertexSnapHint = useCallback(
     (handle: 0 | 1, world: { x: number; y: number }) => {
-      const snapTol = getProjectDefaults(geometryStore).snapTol;
+      const snapTol = CANVAS_TOLERANCES.snapTol;
       const wallSnap = hasWallLineSnapForOpening(
         element,
         world,
@@ -949,10 +875,10 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
       );
       const vertexSnap =
         !!snapCorners &&
-        findCornerVertexSnapTarget(element, handle, world, elementsById, snapCache, snapTol) !== null;
+        findCornerVertexSnapTarget(element, world, snapCache, snapTol) !== null;
       setLineVertexDragHintIfChanged({ handle, wallSnap, vertexSnap });
     },
-    [element, elementsById, geometryStore, setLineVertexDragHintIfChanged, snapCache, snapCorners],
+    [element, setLineVertexDragHintIfChanged, snapCache, snapCorners],
   );
 
   const updateVertexSnapPreview = useCallback(
@@ -1059,7 +985,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
   const getArrowBearingCandidates = (mode: ArrowRotateMode): ArrowBearingCandidate[] => {
     const candidates: ArrowBearingCandidate[] = [];
     if (mode === 'line') {
-      const sourceZ = coordinates[0]?.z;
+      const storey = getElementCanvasFloorZValue(element, floors) ?? currentFloorZ;
+      if (storey === undefined) return candidates;
       for (const candidate of Object.values(elementsById)) {
         const candidateCoordinates = candidate.coordinates;
         if (
@@ -1067,8 +994,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           Boolean((candidate as { parent_element?: unknown }).parent_element) ||
           !utilIsLineWallElementForSnap(candidate) ||
           candidateCoordinates?.length !== 2 ||
-          !isSameSnapFloor(element, sourceZ, candidate, candidateCoordinates[0]?.z) ||
-          !isSameSnapFloor(element, sourceZ, candidate, candidateCoordinates[1]?.z)
+          !snapsAcrossStoreys('fabric', candidate, storey, floors)
         ) {
           continue;
         }
@@ -1260,7 +1186,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
     });
   };
 
-  const moveArrowRotateDrag = (target: ArrowRotateDragTarget, shiftKey: boolean) => {
+  const moveArrowRotateDrag = (target: ArrowRotateDragTarget, unsnapped: boolean) => {
     const session = readCanvasInteractionSession(target);
     if (!session?.isActive() || !isArrowRotateSnapshot(session.snapshot)) return;
     const snapshot = session.snapshot;
@@ -1276,12 +1202,12 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
       getArrowBearingCandidates(snapshot.mode),
     );
     const resolvedBearing = normalizeOrientation360Deg(
-      shiftKey
+      unsnapped
         ? rawBearing
         : snappedCandidate?.bearing ?? Math.round(rawBearing / 5) * 5,
     );
     const orientation360 = roundToTwoDecimals(resolvedBearing);
-    const snapEvent: SnapEvent | null = shiftKey
+    const snapEvent: SnapEvent | null = unsnapped
       ? null
       : snappedCandidate?.kind === 'neighbour'
         ? {
@@ -1390,9 +1316,9 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
   const spaceLabellerDim =
     spaceLabellerSuppressFabricInteraction && isCurrentFloor && !categoryGhostOnCanvas ? 0.34 : 1;
   const opacity =
-    baseFloorOpacity * spaceLabellerDim * previewOpacity * (categoryGhostOnCanvas ? CATEGORY_GHOST_OPACITY_FACTOR : 1);
+    baseFloorOpacity * spaceLabellerDim * previewOpacity * (choiceReplaces ? CHOICE_PREVIEW_OPACITY.replaced : 1) * (categoryGhostOnCanvas ? CATEGORY_GHOST_OPACITY_FACTOR : 1);
 
-  const shape = getElementShape(element as any);
+  const shape = getElementShape(element);
   const orientationPitchAxis = shape === 'sloped-polygon' && isOrientationPitchAxis(element);
   // A dormer's members, and a bay's or conservatory's walls, are drawn by their part: no handle moves one alone.
   const drawnByItsPart = getDormerBundleInfo(element) !== null || isPartDrawnWall(element);
@@ -1402,7 +1328,9 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
     !isReadOnlyDevelopmentContextShading &&
     !parentElementName &&
     element.type !== 'OnSiteGeneration';
-  const showDirectSelectionHandles = isSelected && !drawnByItsPart;
+  // While a shape is drawn, a selected element shows no handle: one would take the click or move the element.
+  const showHandles = isSelected && drawMode === 'none';
+  const showDirectSelectionHandles = showHandles && !drawnByItsPart;
   // Memo: dormer cutouts iterate all elements; reproject only when geometry or view changes.
   const dormerCutoutCanvasPolygons = useMemo(
     () => getDormerCutoutPolygonsForHost(element, elementsById, selection, floors ?? [], resolvedGlobalOrientationOffset).map((polygon) =>
@@ -1418,7 +1346,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
     const defaultCoords = generateDefaultCoordinates(element);
     if (defaultCoords.length > 0) {
       const elementWithCoords = { ...element, coordinates: defaultCoords };
-      const store = geometryStore.getState() as any;
+      const store = geometryStore.getState();
       // Recursively render with generated coordinates
       return (
         <ElementRenderer
@@ -1432,7 +1360,6 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           elementsById={elementsById}
           elementIds={elementIds}
           nameToId={nameToId}
-          snapToParent={store.snapToParent}
           snapCorners={store.snapCorners}
           snapAngles={store.snapAngles}
           centerOnElement={centerOnElement}
@@ -1440,8 +1367,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           setSelectedVertex={undefined}
           drawMode={drawMode}
           setElementHover={setElementHover}
-          elementHover={elementHover}
-          overlapBadgeMenu={overlapBadgeMenu}
+          isHovered={isHovered}
+          isHoverHead={isHoverHead}
           currentFloorZ={currentFloorZ}
           vertexSnapMode={vertexSnapMode}
           commitVertexPositionUpdates={commitVertexPositionUpdates}
@@ -1463,15 +1390,12 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
     ? canvasCoordsProp
     : coordinates.map(coord => worldToCanvas(coord, scale, panOffset, canvasCenter));
 
-  // Any hover (canvas, elements panel, history) thickens the shape and glows in its colour;
-  // the overlap menu's hover also switches to the hover colour.
-  const isHovered = elementHover === element.id;
-  const isHoveredFromMenu = isHovered && overlapBadgeMenu !== null;
-  const typeColor = getElementColor(element as any, isSelected && !isGlassOfSelectedPart(element, wholeSelectedPartKeys, selection?.id), canvasElementPalette);
+  // Any hover or link (canvas, elements panel, the overlap menu, a panel link, history) glows (`LINK_GLOW`).
+  const typeColor = getElementColor(element, isSelected && !isGlassOfSelectedPart(element, wholeSelectedPartKeys, selection?.id), canvasElementPalette);
   const elementColor = typeColor.stroke || CANVAS_CONSTANTS.COLORS.WALL;
-  const hoverGlow = isHovered ? { shadowColor: elementColor, ...HOVER_GLOW } : undefined;
+  const hoverGlow = isHovered ? linkGlowShadow() : undefined;
+  const headStroke = isHoverHead ? LINK_GLOW.headStroke : 0;
   const elementFill = typeColor.fill || elementColor;
-  const hoverStroke = isHoveredFromMenu ? canvasElementPalette.hover : elementColor;
   // ContextShading, selected: the centre, a ray at each part boundary, each part's face and its measured distance.
   const contextShadingParts = isSelected && element.type === 'ContextShading'
     ? (() => {
@@ -1531,13 +1455,28 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
     })()
     : null;
 
+  // A double click centres the element. Konva calls any two quick clicks on one shape a double click, however far apart, so
+  // while drawing it is two points of the drawing: the view stays where it is.
+  const onElementDblClick = isInteractive && drawMode === 'none' ? (e: Konva.KonvaEventObject<MouseEvent>) => {
+    e.cancelBubble = true;
+    centerOnElement?.(element);
+  } : undefined;
+  // The pointer lights every shape the same way: each shape's group below takes these.
+  const hoverHandlers = isInteractive ? {
+    onMouseEnter: () => {
+      if (!isSelected) setElementHover?.(element.id);
+    },
+    // Always: the element may have been selected under the pointer, and its hover must not outlast it.
+    onMouseLeave: () => setElementHover?.(null),
+  } : {};
+
   // Render point elements (single coordinate)
   if (shape === 'point') {
-    const windowObjectScreen = getWindowShadingObjectScreenGeometry(element, elementsById, nameToId);
+    const windowObjectScreen = windowShadingObjectGeometry(element, elementsById, nameToId);
     const displayPoint = windowObjectScreen
       ? worldToCanvas(windowObjectScreen.center, scale, panOffset, canvasCenter)
       : canvasCoords[0];
-    const typeStroke = getElementColor(element as any, isSelected, canvasElementPalette).stroke;
+    const typeStroke = getElementColor(element, isSelected, canvasElementPalette).stroke;
     const isMvhrTerminal = element.type === 'MechanicalVentilationTerminal';
     const mvhrTerminalRole =
       isMvhrTerminal && (element as { terminal_type?: unknown }).terminal_type === 'exhaust'
@@ -1547,14 +1486,14 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
     const mvhrTerminalStyle = isMvhrTerminal
       ? getMechanicalVentilationDuctworkRoleStyle({ duct_type: mvhrTerminalRole })
       : null;
-    const iconNode = getPointElementIconNode(element as any);
+    const iconNode = getPointElementIconNode(element);
     const iconPx = isSelected ? 22 : 18;
     const iconScale = iconPx / 24;
     const lucideStrokeW = isSelected ? 2.15 : 1.85;
     const haloW = isSelected ? 4.2 : 3.4;
     const projectVentPointToParent = (world: { x: number; y: number; z?: number }) => {
-      if (element.type !== 'Vents' || !(element as any).parent_element) return null;
-      const parentId = nameToId[(element as any).parent_element as string];
+      if (element.type !== 'Vents' || !element.parent_element) return null;
+      const parentId = nameToId[element.parent_element as string];
       const parent = parentId ? elementsById[parentId] : undefined;
       if (!parent || !parent.coordinates || parent.coordinates.length !== 2) return null;
       const [PA, PB] = parent.coordinates as Array<{x:number,y:number,z:number}>;
@@ -1575,41 +1514,23 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           e.cancelBubble = true;
           handleElementClick(element.id, e);
         } : undefined}
-        onDblClick={isInteractive ? (e) => {
-          e.cancelBubble = true;
-          centerOnElement?.(element);
-        } : undefined}
-        onMouseEnter={isInteractive ? (() => {
-          if (isSelected) return;
-          setElementHover?.(element.id);
-        }) : undefined}
-        onMouseLeave={isInteractive ? (() => {
-          // Always: the element may have been selected under the pointer, and its hover must not outlast it.
-          setElementHover?.(null);
-        }) : undefined}
+        onDblClick={onElementDblClick}
+        {...hoverHandlers}
       >
         {windowObjectScreen ? (
           (() => {
             const screenStart = worldToCanvas(windowObjectScreen.start, scale, panOffset, canvasCenter);
             const screenEnd = worldToCanvas(windowObjectScreen.end, scale, panOffset, canvasCenter);
-            const windowMid = worldToCanvas(windowObjectScreen.midpoint, scale, panOffset, canvasCenter);
-            const transparency = isFiniteNumber((element as any).transparency) ? (element as any).transparency : 0;
+            const transparency = element.type === 'WindowShading' && isFiniteNumber(element.transparency) ? element.transparency : 0;
             const screenOpacity = Math.max(0.35, 0.9 - (0.45 * Math.max(0, Math.min(1, transparency))));
             return (
               <>
                 <Line
                   points={[screenStart.x, screenStart.y, screenEnd.x, screenEnd.y]}
-                  stroke={getElementColor(element as any, isSelected, canvasElementPalette).stroke}
+                  stroke={getElementColor(element, isSelected, canvasElementPalette).stroke}
                   strokeWidth={isSelected ? 10 : 8}
                   opacity={screenOpacity}
                   lineCap="round"
-                  listening={false}
-                />
-                <Line
-                  points={[windowMid.x, windowMid.y, displayPoint.x, displayPoint.y]}
-                  stroke={canvasInteractionPalette.warningGuide}
-                  strokeWidth={1.5}
-                  dash={[4, 4]}
                   listening={false}
                 />
               </>
@@ -1620,7 +1541,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           name={`point-${element.id}`}
           x={displayPoint.x}
           y={displayPoint.y}
-          draggable={isSelected && !isReadOnlyDevelopmentContextShading}
+          draggable={showHandles && !isReadOnlyDevelopmentContextShading}
           dragBoundFunc={(pos) => {
             // Constrain WindowShading to its parent window axis when parent is set
             try {
@@ -1639,8 +1560,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                 const canvas = worldToCanvas(next, scale, panOffset, canvasCenter);
                 return { x: canvas.x, y: canvas.y };
               }
-              if (element.type === 'WindowShading' && (element as any).parent_element && (element as any).shading_type !== 'object') {
-                const parentId = nameToId[(element as any).parent_element as string];
+              if (element.type === 'WindowShading' && element.parent_element && element.shading_type !== 'object') {
+                const parentId = nameToId[element.parent_element as string];
                 const parent = parentId ? elementsById[parentId] : undefined;
                 if (parent && parent.type === 'BuildingElementTransparent' && parent.coordinates && parent.coordinates.length === 2) {
                   const world = canvasToWorld({ x: pos.x, y: pos.y }, scale, panOffset, canvasCenter);
@@ -1652,7 +1573,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                   return { x: canvas.x, y: canvas.y };
                 }
               }
-              if (element.type === 'Vents' && (element as any).parent_element) {
+              if (element.type === 'Vents' && element.parent_element) {
                 const world = canvasToWorld({ x: pos.x, y: pos.y }, scale, panOffset, canvasCenter);
                 const projected = projectVentPointToParent(world);
                 if (projected) {
@@ -1693,7 +1614,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
             writeCanvasInteractionSession(e.target, null);
             const newWorld = canvasToWorld({ x: e.target.x(), y: e.target.y() }, scale, panOffset, canvasCenter);
             const updated = [...coordinates];
-            updated[0] = { ...updated[0], x: newWorld.x, y: newWorld.y } as any;
+            updated[0] = { ...updated[0], x: newWorld.x, y: newWorld.y };
 
             // A Context Shading update re-derives its directions and distance in the store.
             if (element.type === 'ContextShading') {
@@ -1711,9 +1632,9 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                 z: updated[0].z,
               };
               updateElement(element.id, { coordinates: [center], distance });
-            } else if (element.type === 'WindowShading' && (element as any).parent_element && (element as any).shading_type !== 'object') {
+            } else if (element.type === 'WindowShading' && element.parent_element && element.shading_type !== 'object') {
               // Final re-project on drop to ensure exact axis placement
-              const parentId = nameToId[(element as any).parent_element as string];
+              const parentId = nameToId[element.parent_element as string];
               const parent = parentId ? elementsById[parentId] : undefined;
               if (parent && parent.type === 'BuildingElementTransparent' && parent.coordinates && parent.coordinates.length === 2) {
                 const [PA, PB] = parent.coordinates as Array<{x:number,y:number,z:number}>;
@@ -1725,13 +1646,14 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                 updateElement(element.id, { coordinates: updated });
               }
             } else {
-              const projectedVentPoint = projectVentPointToParent(updated[0] as any);
-              updateElement(element.id, { coordinates: projectedVentPoint ? [projectedVentPoint] : updated });
+              const projectedVentPoint = projectVentPointToParent(updated[0]);
+              updateElement(element.id, { coordinates: projectedVentPoint ? [projectedVentPoint] : updated, ...fanDropLink(element, updated[0], snapCache, elementsById) });
             }
           }}
         >
           {isMvhrTerminal ? (
             <Group>
+              {isHovered && <Circle radius={20} stroke={linkGlowColor()} strokeWidth={isHoverHead ? 1.5 + LINK_GLOW.headStroke : 1.5} opacity={LINK_GLOW.shadowOpacity} {...linkGlowShadow()} listening={false} />}
               <Rect
                 x={-16}
                 y={-16}
@@ -1753,6 +1675,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           ) : (
             <Group scaleX={iconScale} scaleY={iconScale}>
               <Group x={-12} y={-12}>
+              {/* A point's glow (`LINK_GLOW`): a faint ring in the glow colour round its icon. */}
+              {isHovered && <Circle x={12} y={12} radius={14} stroke={linkGlowColor()} strokeWidth={isHoverHead ? 1.5 + LINK_GLOW.headStroke : 1.5} opacity={LINK_GLOW.shadowOpacity} {...linkGlowShadow()} listening={false} />}
               <Rect
                 x={0}
                 y={0}
@@ -1770,6 +1694,10 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                 haloStroke: typeStroke,
                 haloStrokeWidth: haloW,
               })}
+              {/* The missing-link ring: a link the run needs is missing (a heat source not placed). Its fault row says why. */}
+              {linkFaultColor && (
+                <Circle x={12} y={12} radius={15} stroke={linkFaultColor} strokeWidth={1.5} dash={[3, 3]} listening={false} />
+              )}
               </Group>
             </Group>
           )}
@@ -1786,7 +1714,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
       const [start, end] = canvasCoords;
       const isThermalBridgeLine = element.type === 'ThermalBridgeLinear';
       const ductRoleStyle = element.type === 'MechanicalVentilationDuctwork'
-        ? getMechanicalVentilationDuctworkRoleStyle(element as any)
+        ? getMechanicalVentilationDuctworkRoleStyle(element)
         : null;
       const selectedThermalBridgeHaloStroke = isSelected && isThermalBridgeLine
         ? canvasElementPalette.selected
@@ -1861,7 +1789,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                 onDragStart={(e) => beginArrowRotateDrag(e.target, 'line', lineDirectionArrow)}
                 onDragMove={(e) => {
                   // Shift suppresses snaps only for vertex/arrow drags; draw mode keeps Shift ortho-lock.
-                  moveArrowRotateDrag(e.target, !!e.evt?.shiftKey);
+                  moveArrowRotateDrag(e.target, isHandleDragUnsnapped(e.evt));
                 }}
                 onDragEnd={(e) => endArrowRotateDrag(e.target)}
               />
@@ -1877,9 +1805,6 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           visible={!categoryGhostOnCanvas}
           listening={isInteractive}
           onClick={isInteractive ? ((e) => {
-            if ((geometryStore.getState() as any) && (geometryStore.getState() as any).selection) {
-              // no-op
-            }
             if (drawMode !== 'none') {
               // Allow draw mode to consume clicks on geometry: do not cancelBubble
               return;
@@ -1887,18 +1812,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
             e.cancelBubble = true;
             handleElementClick(element.id, e);
           }) : undefined}
-          onDblClick={isInteractive ? ((e) => {
-            e.cancelBubble = true;
-            centerOnElement?.(element);
-          }) : undefined}
-          onMouseEnter={isInteractive ? (() => {
-            if (isSelected) return;
-            setElementHover?.(element.id);
-          }) : undefined}
-          onMouseLeave={isInteractive ? (() => {
-            // Always: the element may have been selected under the pointer, and its hover must not outlast it.
-            setElementHover?.(null);
-          }) : undefined}
+          onDblClick={onElementDblClick}
+          {...hoverHandlers}
         >
           {selectedThermalBridgeHaloStroke && (
             <Line
@@ -1914,27 +1829,37 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           {(() => {
             const band = glazingBand(element);
             return band ? (
-              <Line points={[start.x, start.y, end.x, end.y]} stroke={hoverStroke} strokeWidth={band.width}
+              <Line points={[start.x, start.y, end.x, end.y]} stroke={elementColor} strokeWidth={band.width}
                 opacity={band.opacity} lineCap="butt" listening={false} />
             ) : null;
+          })()}
+          {/* The missing-link ring round a line (an emitter with no space heating): a dashed capsule that hugs it. */}
+          {linkFaultColor && (() => {
+            const length = Math.hypot(end.x - start.x, end.y - start.y) + 16;
+            return (
+              <Rect x={(start.x + end.x) / 2} y={(start.y + end.y) / 2} width={length} height={16} offsetX={length / 2} offsetY={8}
+                rotation={(Math.atan2(end.y - start.y, end.x - start.x) * 180) / Math.PI} cornerRadius={8}
+                stroke={linkFaultColor} strokeWidth={1.5} dash={[3, 3]} listening={false} />
+            );
           })()}
           {/* Main line */}
           <Line
             name={`shape-${element.id}`}
             points={[start.x, start.y, end.x, end.y]}
-            stroke={hoverStroke}
+            stroke={elementColor}
             {...hoverGlow}
-            strokeWidth={
+            strokeWidth={(
               ductRoleStyle
                 ? (isSelected ? 4 : ductRoleStyle.strokeWidth)
                 : isThermalBridgeLine
-                ? (isSelected ? 5 : (isHovered ? 8 : 4))
-                : (isSelected ? 6 : (isHovered ? 8 : 4))
-            }
+                ? (isSelected ? 5 : 4)
+                : (isSelected ? 6 : 4)
+            ) + headStroke}
             hitStrokeWidth={12}
             lineCap="round"
             lineJoin="round"
             dash={(() => {
+              if (runLeftOut) return [...LEFT_OUT_DASH];
               // Special line styles for different element types
               if (ductRoleStyle) return ductRoleStyle.dash.length > 0 ? [...ductRoleStyle.dash] : undefined;
               if (element.type === 'BuildingElementAdjacentConditionedSpace' ||
@@ -1961,8 +1886,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
             const startSnapped = snappedVertices?.has(0) ?? false;
             const endSnapped = snappedVertices?.has(1) ?? false;
             const isOpening = element.type === 'BuildingElementTransparent';
-            const isExternalDoorOpaque = element.type === 'BuildingElementOpaque' && (element as any).is_external_door === true;
-            const parentAxisLocked = !isOpening && shouldSnapToParent(element) && !!(element as any).parent_element;
+            const isExternalDoorOpaque = element.type === 'BuildingElementOpaque' && element.is_external_door === true;
+            const parentAxisLocked = !isOpening && shouldSnapToParent(element) && !!element.parent_element;
             // Openings: snap-to-wall feedback is on the centroid (GeometryCanvas), not the segment endpoints.
             // External doors: keep "on parent" emphasis at endpoints when parent is set.
             const snapTargetAtVertex =
@@ -2005,6 +1930,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                           })
                         : null,
                     );
+                    vertexDragPoint = null;
                     beginActiveVertexPreview(e.target, 0);
                     clearLengthPillPreview(e.target);
                   }}
@@ -2012,8 +1938,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                   return perfMeasure('dragBoundFunc-line-start', () => {
                   // Center-based snapping to nearest wall when no parent set
                   const world = canvasToWorld({ x: pos.x, y: pos.y }, scale, panOffset, canvasCenter);
-                  const snapTol = (geometryStore.getState() as any).PROJECT_DEFAULTS?.snap_m || 0.1;
-                  if (!(element as any).parent_element) {
+                  const snapTol = CANVAS_TOLERANCES.snapTol;
+                  if (!element.parent_element) {
                       const hit = perfMeasure('findNearestWallProjection-line-start', () =>
                         utilFindNearestWallProjectionFromCache(world, snapCache, element.id, snapTol)
                       );
@@ -2024,8 +1950,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                     return pos;
                   }
                   // If already parented, keep axis projection visual during drag
-                  if (shouldSnapToParent(element) && (element as any).parent_element) {
-                    const parentId = nameToId[(element as any).parent_element as string];
+                  if (shouldSnapToParent(element) && element.parent_element) {
+                    const parentId = nameToId[element.parent_element as string];
                     const parent = parentId ? elementsById[parentId] : undefined;
                     if (!parent || !parent.coordinates || parent.coordinates.length !== 2) return pos;
                     const [PA, PB] = parent.coordinates as Array<{x:number,y:number,z:number}>;
@@ -2051,19 +1977,19 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                     0,
                     elementsById,
                     snapCache,
-                    geometryStore,
                     {
                       snapCorners: !!snapCorners,
                       snapAngles: !!snapAngles,
-                      suppressSnapping: !!e.evt?.shiftKey,
+                      suppressSnapping: isHandleDragUnsnapped(e.evt),
                       parentElement: lineParentElement,
                     },
                   );
                   const finalWorldPos = resolution.point;
+                  vertexDragPoint = finalWorldPos;
                   snapFeedbackSignal.set({ event: resolution.event });
                   const snappedCanvas = worldToCanvas(finalWorldPos, scale, panOffset, canvasCenter);
                   draggedNode.position({ x: snappedCanvas.x, y: snappedCanvas.y });
-                  if (e.evt?.shiftKey) setLineVertexDragHintIfChanged(null);
+                  if (isHandleDragUnsnapped(e.evt)) setLineVertexDragHintIfChanged(null);
                   else applyLineVertexSnapHint(0, { x: finalWorldPos.x, y: finalWorldPos.y });
                   publishContextShadingDrag(0, finalWorldPos);
 
@@ -2101,11 +2027,11 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                     const updatedCoords = [...coordinates];
                     updatedCoords[0] = { ...updatedCoords[0], x: finalWorldPos.x, y: finalWorldPos.y };
                     let previewCoords = updatedCoords;
-                    if (shouldSnapToParent(element) && (element as any).parent_element) {
-                      const parentId = nameToId[(element as any).parent_element as string];
+                    if (shouldSnapToParent(element) && element.parent_element) {
+                      const parentId = nameToId[element.parent_element as string];
                       const parent = parentId ? elementsById[parentId] : undefined;
                       if (parent && parent.coordinates && parent.coordinates.length === 2) {
-                        previewCoords = utilProjectSegmentOntoParent(updatedCoords as any, parent.coordinates as any) as any;
+                        previewCoords = utilProjectSegmentOntoParent(updatedCoords, parent.coordinates);
                       }
                     }
                       updateDraggedElementShapeFromCoords(
@@ -2127,54 +2053,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                   setLineVertexDragHintIfChanged(null);
                   // IMPERATIVE DRAG END: Sync final positions from Konva nodes to store
                   const draggedNode = e.target;
-                  const suppressSnapping = !!e.evt?.shiftKey;
-                  let newWorld = canvasToWorld(
-                    suppressSnapping ? dragEventCanvasPosition(e) : { x: draggedNode.x(), y: draggedNode.y() },
-                    scale,
-                    panOffset,
-                    canvasCenter,
-                  );
-                  const snapTol = getProjectDefaults(geometryStore).snapTol;
-
-                  // Re-snap on drop for precision with precedence: perp-to-wall (infinite) -> corner -> angle
-                  if (!suppressSnapping && !(shouldSnapToParent(element) && (element as any).parent_element)) {
-                    const other = { x: coordinates[1].x, y: coordinates[1].y };
-                    const perp = perfMeasure('findPerpFootOnWallInfinite-line-start', () =>
-                      utilFindPerpFootOnWallInfiniteFromCache(other as any, newWorld as any, snapCache, element.id, snapTol)
-                    );
-                    if (perp) {
-                      newWorld = perp.foot as any;
-                    } else if (snapCorners) {
-                      const best = perfMeasure('snapCornerToOtherCorners-onDragEnd-line-start', () =>
-                        findCornerVertexSnapTarget(element, 0, newWorld, elementsById, snapCache, snapTol)
-                      );
-                      if (best) newWorld = best as any;
-                      else {
-                        const res = utilApplyAngleSnapIfClose(newWorld as any, other as any, getProjectDefaults(geometryStore).angleTol);
-                        newWorld = res.point as any;
-                      }
-                    } else {
-                      const res = utilApplyAngleSnapIfClose(newWorld as any, other as any, getProjectDefaults(geometryStore).angleTol);
-                      newWorld = res.point as any;
-                    }
-                    newWorld = applyPlanVertexRightAngleSnap(
-                      { x: (newWorld as { x: number }).x, y: (newWorld as { y: number }).y },
-                      element,
-                      0,
-                      elementsById,
-                      geometryStore,
-                    ).point as any;
-                  } else if (!suppressSnapping) {
-                    if (snapCorners) {
-                      const best = perfMeasure('snapCornerToOtherCorners-onDragEnd-line-start-parented', () =>
-                        findCornerVertexSnapTarget(element, 0, newWorld, elementsById, snapCache, snapTol)
-                      );
-                      if (best) newWorld = best as any;
-                    }
-                  }
-
-                  newWorld = constrainLineVertexToParent(newWorld, element, lineParentElement);
-                  // Update dragged node position if snapped
+                  const newWorld = vertexDragPoint ?? coordinates[0];
                   const finalCanvasPos = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
                   draggedNode.position({ x: finalCanvasPos.x, y: finalCanvasPos.y });
                   const vertexDragState = getVertexDragState();
@@ -2190,11 +2069,11 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                     updatedCoords[0] = { ...updatedCoords[0], x: finalWorldPos.x, y: finalWorldPos.y };
 
                   let finalCoords = updatedCoords;
-                  if (shouldSnapToParent(element) && (element as any).parent_element) {
-                    const parentId = nameToId[(element as any).parent_element as string];
+                  if (shouldSnapToParent(element) && element.parent_element) {
+                    const parentId = nameToId[element.parent_element as string];
                     const parent = parentId ? elementsById[parentId] : undefined;
                     if (parent && parent.coordinates && parent.coordinates.length === 2) {
-                      finalCoords = utilProjectSegmentOntoParent(updatedCoords as any, parent.coordinates as any) as any;
+                      finalCoords = utilProjectSegmentOntoParent(updatedCoords, parent.coordinates);
                     }
                   }
                   updateElement(element.id, { coordinates: finalCoords });
@@ -2226,14 +2105,15 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                           })
                         : null,
                     );
+                    vertexDragPoint = null;
                     beginActiveVertexPreview(e.target, 1);
                     clearLengthPillPreview(e.target);
                   }}
                 dragBoundFunc={(pos) => {
                   return perfMeasure('dragBoundFunc-line-end', () => {
                   const world = canvasToWorld({ x: pos.x, y: pos.y }, scale, panOffset, canvasCenter);
-                  const snapTol = (geometryStore.getState() as any).PROJECT_DEFAULTS?.snap_m || 0.1;
-                  if (!(element as any).parent_element) {
+                  const snapTol = CANVAS_TOLERANCES.snapTol;
+                  if (!element.parent_element) {
                       const hit = perfMeasure('findNearestWallProjection-line-end', () =>
                         utilFindNearestWallProjectionFromCache(world, snapCache, element.id, snapTol)
                       );
@@ -2243,8 +2123,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                     }
                     return pos;
                   }
-                  if (shouldSnapToParent(element) && (element as any).parent_element) {
-                    const parentId = nameToId[(element as any).parent_element as string];
+                  if (shouldSnapToParent(element) && element.parent_element) {
+                    const parentId = nameToId[element.parent_element as string];
                     const parent = parentId ? elementsById[parentId] : undefined;
                     if (!parent || !parent.coordinates || parent.coordinates.length !== 2) return pos;
                     const [PA, PB] = parent.coordinates as Array<{x:number,y:number,z:number}>;
@@ -2270,19 +2150,19 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                       1,
                       elementsById,
                       snapCache,
-                      geometryStore,
                       {
                         snapCorners: !!snapCorners,
                         snapAngles: !!snapAngles,
-                        suppressSnapping: !!e.evt?.shiftKey,
+                        suppressSnapping: isHandleDragUnsnapped(e.evt),
                         parentElement: lineParentElement,
                       },
                     );
                     const newWorld = resolution.point;
+                    vertexDragPoint = newWorld;
                     snapFeedbackSignal.set({ event: resolution.event });
                     const snappedCanvas = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
                     draggedNode.position({ x: snappedCanvas.x, y: snappedCanvas.y });
-                    if (e.evt?.shiftKey) setLineVertexDragHintIfChanged(null);
+                    if (isHandleDragUnsnapped(e.evt)) setLineVertexDragHintIfChanged(null);
                     else applyLineVertexSnapHint(1, { x: newWorld.x, y: newWorld.y });
                     publishContextShadingDrag(1, newWorld);
 
@@ -2303,7 +2183,6 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                     vertexDragState.lengthPills = pills;
                     updateLengthPillPreview(draggedNode, pills);
 
-
                     // Single batchDraw() call at the end (removed redundant calls)
                     const layer = draggedNode.getLayer();
                     layer?.batchDraw();
@@ -2312,11 +2191,11 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                     const updatedCoords = [...coordinates];
                   updatedCoords[1] = { ...updatedCoords[1], x: newWorld.x, y: newWorld.y };
                   let previewCoords = updatedCoords;
-                  if (shouldSnapToParent(element) && (element as any).parent_element) {
-                    const parentId = nameToId[(element as any).parent_element as string];
+                  if (shouldSnapToParent(element) && element.parent_element) {
+                    const parentId = nameToId[element.parent_element as string];
                     const parent = parentId ? elementsById[parentId] : undefined;
                     if (parent && parent.coordinates && parent.coordinates.length === 2) {
-                      previewCoords = utilProjectSegmentOntoParent(updatedCoords as any, parent.coordinates as any) as any;
+                      previewCoords = utilProjectSegmentOntoParent(updatedCoords, parent.coordinates);
                     }
                   }
                     updateDraggedElementShapeFromCoords(
@@ -2339,48 +2218,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                   setLineVertexDragHintIfChanged(null);
                   // IMPERATIVE DRAG END: Sync final positions from Konva nodes to store
                   const draggedNode = e.target;
-                  const suppressSnapping = !!e.evt?.shiftKey;
-                  let newWorld = canvasToWorld(
-                    suppressSnapping ? dragEventCanvasPosition(e) : { x: draggedNode.x(), y: draggedNode.y() },
-                    scale,
-                    panOffset,
-                    canvasCenter,
-                  );
-                  const snapTol = getProjectDefaults(geometryStore).snapTol;
-
-                  // Re-snap on drop for precision with precedence: perp-to-wall (infinite) -> corner -> angle
-                  if (!suppressSnapping && !(shouldSnapToParent(element) && (element as any).parent_element)) {
-                    const other = { x: coordinates[0].x, y: coordinates[0].y };
-                    const perp = utilFindPerpFootOnWallInfiniteFromCache(other as any, newWorld as any, snapCache, element.id, snapTol);
-                    if (perp) {
-                      newWorld = perp.foot as any;
-                    } else if (snapCorners) {
-                      const best = findCornerVertexSnapTarget(element, 1, newWorld, elementsById, snapCache, snapTol);
-                      if (best) newWorld = best as any;
-                      else {
-                        const res = utilApplyAngleSnapIfClose(newWorld as any, other as any, getProjectDefaults(geometryStore).angleTol);
-                        newWorld = res.point as any;
-                      }
-                    } else {
-                      const res = utilApplyAngleSnapIfClose(newWorld as any, other as any, getProjectDefaults(geometryStore).angleTol);
-                      newWorld = res.point as any;
-                    }
-                    newWorld = applyPlanVertexRightAngleSnap(
-                      { x: (newWorld as { x: number }).x, y: (newWorld as { y: number }).y },
-                      element,
-                      1,
-                      elementsById,
-                      geometryStore,
-                    ).point as any;
-                  } else if (!suppressSnapping) {
-                    if (snapCorners) {
-                      const best = findCornerVertexSnapTarget(element, 1, newWorld, elementsById, snapCache, snapTol);
-                      if (best) newWorld = best as any;
-                    }
-                  }
-
-                  newWorld = constrainLineVertexToParent(newWorld, element, lineParentElement);
-                  // Update dragged node position if snapped
+                  const newWorld = vertexDragPoint ?? coordinates[1];
                   const finalCanvasPos = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
                   draggedNode.position({ x: finalCanvasPos.x, y: finalCanvasPos.y });
                   const vertexDragState = getVertexDragState();
@@ -2396,11 +2234,11 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                     updatedCoords[1] = { ...updatedCoords[1], x: finalWorldPos.x, y: finalWorldPos.y };
 
                   let finalCoords = updatedCoords;
-                  if (shouldSnapToParent(element) && (element as any).parent_element) {
-                    const parentId = nameToId[(element as any).parent_element as string];
+                  if (shouldSnapToParent(element) && element.parent_element) {
+                    const parentId = nameToId[element.parent_element as string];
                     const parent = parentId ? elementsById[parentId] : undefined;
                     if (parent && parent.coordinates && parent.coordinates.length === 2) {
-                      finalCoords = utilProjectSegmentOntoParent(updatedCoords as any, parent.coordinates as any) as any;
+                      finalCoords = utilProjectSegmentOntoParent(updatedCoords, parent.coordinates);
                     }
                   }
                   updateElement(element.id, { coordinates: finalCoords });
@@ -2419,6 +2257,205 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
   } else if (shape === 'polygon') {
     // Any polygon-capable element renders as polygon when it has 3+ points
     if (coordinates.length >= 3) {
+      // Selection handles for each coordinate
+      const vertexHandles = showHandles && canvasCoords.map((coord, index) => {
+        const isVertexSelected = selectedVertex?.elementId === element.id && selectedVertex?.vertexIndex === index;
+        const isSnapped = snappedVertices?.has(index) ?? false;
+        const isHostedPolygonOpening =
+          element.type === 'BuildingElementTransparent' &&
+          !!(element as { parent_element?: string | null }).parent_element &&
+          coordinates.length >= 3;
+        const isHandleHostSnapped = isSnapped || isHostedPolygonOpening;
+        const handleRadius = isVertexSelected ? 6 : 4;
+
+        return (
+          <React.Fragment key={index}>
+            <Circle
+              name={`vertex-${element.id}-${index}`}
+              x={coord.x}
+              y={coord.y}
+              radius={handleRadius}
+              fill={isHandleHostSnapped ? canvasInteractionPalette.snap : canvasInteractionPalette.handleFill}
+              stroke={isHandleHostSnapped ? canvasInteractionPalette.handleStrokeOnSnap : canvasInteractionPalette.handleStroke}
+              strokeWidth={isVertexSelected ? 3 : 2}
+              draggable={!isReadOnlyDevelopmentContextShading}
+              onClick={(e) => {
+                e.cancelBubble = true;
+                setSelectedVertex?.({ elementId: element.id, vertexIndex: index, pointCount: element.coordinates?.length ?? 0 });
+              }}
+              onDragStart={(e) => {
+                snapFeedbackSignal.reset();
+                beginVertexDrag();
+                setVertexDragState(
+                  vertexSnapMode
+                    ? buildVertexDragStateForElement({
+                        element,
+                        vertexIndex: index,
+                        elementsById,
+                        currentFloorZ,
+                        target: e.target,
+                      })
+                    : null,
+                );
+                vertexDragPoint = null;
+                beginActiveVertexPreview(e.target, index);
+                clearLengthPillPreview(e.target);
+              }}
+            onDragMove={(e) => {
+              return perfMeasure('onDragMove-polygon-vertex', () => {
+                // IMPERATIVE DRAG: Update Konva nodes directly, no React re-renders!
+                const draggedNode = e.target;
+                const suppressSnapping = isHandleDragUnsnapped(e.evt);
+                const newCanvasPos = suppressSnapping
+                  ? dragEventCanvasPosition(e)
+                  : { x: draggedNode.x(), y: draggedNode.y() };
+                let newWorld = canvasToWorld(newCanvasPos, scale, panOffset, canvasCenter);
+                const vertexDragState = getVertexDragState();
+                let snapEvent: SnapEvent | null = null;
+
+                // Corner-to-corner snapping to any other element's corners
+              const snapTol = CANVAS_TOLERANCES.snapTol;
+                let didSnap = !suppressSnapping && !!snapCorners && perfMeasure('snapCornerToOtherCorners-polygon-inline', () => {
+              const best = utilSnapCornerToOtherCornersFromCache(
+                newWorld,
+                element.id,
+                snapCache,
+                snapTol,
+                { minDistance: 1e-6 },
+              );
+                  if (best) {
+                    newWorld = best as {x:number,y:number};
+                    snapEvent = {
+                      kind: 'corner',
+                      sourceElementId: best.elementId,
+                      sourceVertexOrder: best.sourceVertexOrder,
+                    };
+                    const snappedCanvas = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
+                    draggedNode.position({ x: snappedCanvas.x, y: snappedCanvas.y });
+                    return true;
+                  }
+                  return false;
+                });
+
+                if (!suppressSnapping && !didSnap) {
+                  const wallTarget = findWallSegmentVertexSnapTarget(
+                    element,
+                    newWorld,
+                    elementsById,
+                    snapCache,
+                    snapTol,
+                  );
+                  if (wallTarget) {
+                    newWorld = wallTarget;
+                    didSnap = true;
+                    snapEvent = {
+                      kind: 'wall-segment',
+                      sourceElementId: wallTarget.elementId,
+                    };
+                    const snappedCanvas = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
+                    draggedNode.position({ x: snappedCanvas.x, y: snappedCanvas.y });
+                  }
+                }
+
+                if (!suppressSnapping && snapAngles && !didSnap) {
+                  const rightWorld = applyPlanVertexRightAngleSnap(
+                    { x: newWorld.x, y: newWorld.y },
+                    element,
+                    index,
+                    elementsById,
+                  );
+                  if (rightWorld.snapped) {
+                    newWorld = rightWorld.point;
+                    didSnap = true;
+                    snapEvent = { kind: 'right-angle', value: 90 };
+                    const snappedCanvas = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
+                    draggedNode.position({ x: snappedCanvas.x, y: snappedCanvas.y });
+                  }
+                }
+                snapFeedbackSignal.set({
+                  event: snapEvent
+                    ? { ...snapEvent, position: { x: newWorld.x, y: newWorld.y } }
+                    : null,
+                });
+                vertexDragPoint = newWorld;
+                publishContextShadingDrag(index, newWorld);
+
+                // Visual: change handle color while snapped (no batchDraw here - will batch at end)
+                try {
+                  const circleNode = draggedNode as Konva.Shape; // The vertex handle is a shape (a Circle).
+                  circleNode.fill(didSnap ? canvasInteractionPalette.snap : canvasInteractionPalette.handleFill);
+                } catch { /* swallow: best-effort */ }
+
+                // IMPERATIVE: Update connected nodes directly if vertex snap mode is active
+                if (vertexSnapMode && vertexDragState && vertexDragState.elementId === element.id && vertexDragState.vertexIndex === index) {
+                  const finalCanvasPos = draggedNode.position();
+                  const finalWorldPos = canvasToWorld(
+                    { x: finalCanvasPos.x, y: finalCanvasPos.y },
+                    scale,
+                    panOffset,
+                    canvasCenter,
+                  );
+
+                  updateVertexSnapPreview(vertexDragState, element, index, finalWorldPos);
+
+                  // Single batchDraw() call at the end (removed redundant calls)
+                  const layer = draggedNode.getLayer();
+                  layer?.batchDraw();
+                } else {
+                  // Normal drag: keep the polygon visually in sync without invalidating the store per frame.
+              const updatedCoords = [...coordinates];
+              updatedCoords[index] = { ...updatedCoords[index], x: newWorld.x, y: newWorld.y };
+
+                updateDraggedElementShapeFromCoords(
+                  draggedNode,
+                  element.id,
+                  updatedCoords,
+                  scale,
+                  panOffset,
+                  canvasCenter,
+                  element,
+                  resolvedGlobalOrientationOffset,
+                );
+                }
+              });
+            }}
+            onDragEnd={(e) => {
+              endVertexDrag();
+              snapFeedbackSignal.reset();
+              // IMPERATIVE DRAG END: Sync final positions from Konva nodes to store
+              const draggedNode = e.target;
+              try {
+                const circleNode = draggedNode as Konva.Shape; // The vertex handle is a shape (a Circle).
+                circleNode.fill(canvasInteractionPalette.handleFill);
+                // No batchDraw here - will be handled by store update or final sync
+              } catch { /* swallow: best-effort */ }
+
+              const newWorld = vertexDragPoint ?? coordinates[index];
+              const finalCanvasPos = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
+              draggedNode.position({ x: finalCanvasPos.x, y: finalCanvasPos.y });
+              const vertexDragState = getVertexDragState();
+
+              if (vertexSnapMode && vertexDragState && vertexDragState.elementId === element.id && vertexDragState.vertexIndex === index) {
+                recordVertexDragWorldPosition(element.id, index, newWorld, coordinates[index]?.z ?? 0, elementsById);
+                finalizeVertexDragFromState(commitVertexPositionUpdates, () => clearLengthPillPreview(draggedNode));
+              } else {
+                // Normal update (no snap mode): Sync dragged node position to store
+                const finalNodePos = draggedNode.position();
+                const finalWorldPos = canvasToWorld({ x: finalNodePos.x, y: finalNodePos.y }, scale, panOffset, canvasCenter);
+              const updated = [...coordinates];
+                updated[index] = { ...updated[index], x: finalWorldPos.x, y: finalWorldPos.y };
+
+              // A Context Shading update re-derives its directions and distance in the store.
+              updateElement(element.id, { coordinates: updated });
+              }
+
+              cleanupVertexInteractionAfterDragEnd(draggedNode);
+              }}
+            />
+          </React.Fragment>
+        );
+      });
+      if (polygonPart === 'handles') return <Group key={element.id} opacity={opacity} visible={!categoryGhostOnCanvas} listening={isInteractive}>{vertexHandles}</Group>;
       return (
         <Group
           key={element.id}
@@ -2430,22 +2467,12 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
             e.cancelBubble = true;
             handleElementClick(element.id, e);
           }) : undefined}
-          onDblClick={isInteractive ? ((e) => {
-            e.cancelBubble = true;
-            centerOnElement?.(element);
-          }) : undefined}
-          onMouseEnter={isInteractive ? (() => {
-            if (isSelected) return;
-            setElementHover?.(element.id);
-          }) : undefined}
-          onMouseLeave={isInteractive ? (() => {
-            // Always: the element may have been selected under the pointer, and its hover must not outlast it.
-            setElementHover?.(null);
-          }) : undefined}
+          onDblClick={onElementDblClick}
+          {...hoverHandlers}
         >
-          {dormerCutoutCanvasPolygons.map((polygon, index) => (
+          {dormerCutoutCanvasPolygons.map((polygon) => (
             <Line
-              key={`dormer-cutout-${element.id}-${index}`}
+              key={`dormer-cutout-${polygon.map((point) => `${point.x},${point.y}`).join(' ')}`}
               points={polygon.flatMap((point) => [point.x, point.y])}
               closed
               stroke={canvasInteractionPalette.dormerGuide}
@@ -2459,14 +2486,15 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           <Line
             name={`shape-${element.id}`}
             points={canvasCoords.flatMap(coord => [coord.x, coord.y])}
-            stroke={hoverStroke}
-            strokeWidth={isHovered ? 5 : (isSelected ? 3 : 2)}
+            stroke={elementColor}
+            strokeWidth={(isSelected ? 3 : 2) + headStroke}
             {...hoverGlow}
             closed={true}
-            fill={elementFill}
+            fill={runLeftOut ? 'transparent' : elementFill}
             opacity={typeColor.fill ? 1 : 0.3}
             listening={isInteractive}
             dash={(() => {
+              if (runLeftOut) return [...LEFT_OUT_DASH];
               // Special line styles for different element types
               if (element.type === 'BuildingElementAdjacentConditionedSpace' ||
                         element.type === 'BuildingElementAdjacentUnconditionedSpace_Simple' ||
@@ -2491,6 +2519,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
             fill={undefined}
             listening={false}
             dash={(() => {
+              if (runLeftOut) return [...LEFT_OUT_DASH];
               // Special line styles for different element types
               if (element.type === 'BuildingElementAdjacentConditionedSpace' ||
                         element.type === 'BuildingElementAdjacentUnconditionedSpace_Simple' ||
@@ -2503,245 +2532,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
 
           {/* Labels will be rendered separately with smart positioning */}
 
-          {/* Selection handles for each coordinate */}
-          {isSelected && canvasCoords.map((coord, index) => {
-            const isVertexSelected = selectedVertex?.elementId === element.id && selectedVertex?.vertexIndex === index;
-            const isSnapped = snappedVertices?.has(index) ?? false;
-            const isHostedPolygonOpening =
-              element.type === 'BuildingElementTransparent' &&
-              !!(element as { parent_element?: string | null }).parent_element &&
-              coordinates.length >= 3;
-            const isHandleHostSnapped = isSnapped || isHostedPolygonOpening;
-            const handleRadius = isVertexSelected ? 6 : 4;
-
-            return (
-              <React.Fragment key={index}>
-                <Circle
-                  name={`vertex-${element.id}-${index}`}
-                  x={coord.x}
-                  y={coord.y}
-                  radius={handleRadius}
-                  fill={isHandleHostSnapped ? canvasInteractionPalette.snap : canvasInteractionPalette.handleFill}
-                  stroke={isHandleHostSnapped ? canvasInteractionPalette.handleStrokeOnSnap : canvasInteractionPalette.handleStroke}
-                  strokeWidth={isVertexSelected ? 3 : 2}
-                  draggable={!isReadOnlyDevelopmentContextShading}
-                  onClick={(e) => {
-                    e.cancelBubble = true;
-                    setSelectedVertex?.({ elementId: element.id, vertexIndex: index });
-                  }}
-                  onDragStart={(e) => {
-                    snapFeedbackSignal.reset();
-                    beginVertexDrag();
-                    setVertexDragState(
-                      vertexSnapMode
-                        ? buildVertexDragStateForElement({
-                            element,
-                            vertexIndex: index,
-                            elementsById,
-                            currentFloorZ,
-                            target: e.target,
-                          })
-                        : null,
-                    );
-                    beginActiveVertexPreview(e.target, index);
-                    clearLengthPillPreview(e.target);
-                  }}
-                onDragMove={(e) => {
-                  return perfMeasure('onDragMove-polygon-vertex', () => {
-                    // IMPERATIVE DRAG: Update Konva nodes directly, no React re-renders!
-                    const draggedNode = e.target;
-                    const suppressSnapping = !!e.evt?.shiftKey;
-                    const newCanvasPos = suppressSnapping
-                      ? dragEventCanvasPosition(e)
-                      : { x: draggedNode.x(), y: draggedNode.y() };
-                    let newWorld = canvasToWorld(newCanvasPos, scale, panOffset, canvasCenter);
-                    const vertexDragState = getVertexDragState();
-                    let snapEvent: SnapEvent | null = null;
-
-                    // Corner-to-corner snapping to any other element's corners
-                  const snapTol = (geometryStore.getState() as any).PROJECT_DEFAULTS?.snap_m || 0.1;
-                    let didSnap = !suppressSnapping && perfMeasure('snapCornerToOtherCorners-polygon-inline', () => {
-                  const best = utilSnapCornerToOtherCornersFromCache(
-                    newWorld,
-                    element.id,
-                    snapCache,
-                    snapTol,
-                    { minDistance: 1e-6 },
-                  );
-                      if (best) {
-                        newWorld = best as {x:number,y:number};
-                        snapEvent = {
-                          kind: 'corner',
-                          sourceElementId: best.elementId,
-                          sourceVertexOrder: best.sourceVertexOrder,
-                        };
-                        const snappedCanvas = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
-                        draggedNode.position({ x: snappedCanvas.x, y: snappedCanvas.y });
-                        return true;
-                      }
-                      return false;
-                    });
-
-                    let didWallSegmentSnap = false;
-                    if (!suppressSnapping && !didSnap) {
-                      const wallTarget = findWallSegmentVertexSnapTarget(
-                        element,
-                        index,
-                        newWorld,
-                        elementsById,
-                        snapCache,
-                        snapTol,
-                      );
-                      if (wallTarget) {
-                        newWorld = wallTarget;
-                        didSnap = true;
-                        didWallSegmentSnap = true;
-                        snapEvent = {
-                          kind: 'wall-segment',
-                          sourceElementId: wallTarget.elementId,
-                        };
-                        const snappedCanvas = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
-                        draggedNode.position({ x: snappedCanvas.x, y: snappedCanvas.y });
-                      }
-                    }
-
-                    if (!suppressSnapping && !didWallSegmentSnap) {
-                      const rightWorld = applyPlanVertexRightAngleSnap(
-                        { x: newWorld.x, y: newWorld.y },
-                        element,
-                        index,
-                        elementsById,
-                        geometryStore,
-                      );
-                      if (rightWorld.snapped) {
-                        newWorld = rightWorld.point;
-                        didSnap = true;
-                        snapEvent = { kind: 'right-angle', value: 90 };
-                        const snappedCanvas = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
-                        draggedNode.position({ x: snappedCanvas.x, y: snappedCanvas.y });
-                      }
-                    }
-                    snapFeedbackSignal.set({
-                      event: snapEvent
-                        ? { ...snapEvent, position: { x: newWorld.x, y: newWorld.y } }
-                        : null,
-                    });
-                    publishContextShadingDrag(index, newWorld);
-
-                    // Visual: change handle color while snapped (no batchDraw here - will batch at end)
-                    try {
-                      const circleNode = draggedNode as any;
-                      circleNode.fill(didSnap ? canvasInteractionPalette.snap : canvasInteractionPalette.handleFill);
-                    } catch { /* swallow: best-effort */ }
-
-                    // IMPERATIVE: Update connected nodes directly if vertex snap mode is active
-                    if (vertexSnapMode && vertexDragState && vertexDragState.elementId === element.id && vertexDragState.vertexIndex === index) {
-                      const finalCanvasPos = draggedNode.position();
-                      const finalWorldPos = canvasToWorld(
-                        { x: finalCanvasPos.x, y: finalCanvasPos.y },
-                        scale,
-                        panOffset,
-                        canvasCenter,
-                      );
-
-                      updateVertexSnapPreview(vertexDragState, element, index, finalWorldPos);
-
-
-                      // Single batchDraw() call at the end (removed redundant calls)
-                      const layer = draggedNode.getLayer();
-                      layer?.batchDraw();
-                    } else {
-                      // Normal drag: keep the polygon visually in sync without invalidating the store per frame.
-                  const updatedCoords = [...coordinates];
-                  updatedCoords[index] = { ...updatedCoords[index], x: newWorld.x, y: newWorld.y };
-
-                    updateDraggedElementShapeFromCoords(
-                      draggedNode,
-                      element.id,
-                      updatedCoords,
-                      scale,
-                      panOffset,
-                      canvasCenter,
-                      element,
-                      resolvedGlobalOrientationOffset,
-                    );
-                    }
-                  });
-                }}
-                onDragEnd={(e) => {
-                  endVertexDrag();
-                  snapFeedbackSignal.reset();
-                  // IMPERATIVE DRAG END: Sync final positions from Konva nodes to store
-                  const draggedNode = e.target;
-                  try {
-                    const circleNode = draggedNode as any;
-                    circleNode.fill(canvasInteractionPalette.handleFill);
-                    // No batchDraw here - will be handled by store update or final sync
-                  } catch { /* swallow: best-effort */ }
-
-                  const suppressSnapping = !!e.evt?.shiftKey;
-                  let newWorld = canvasToWorld(
-                    suppressSnapping ? dragEventCanvasPosition(e) : { x: draggedNode.x(), y: draggedNode.y() },
-                    scale,
-                    panOffset,
-                    canvasCenter,
-                  );
-                  // Re-snap on drop for precision
-                  const snapTol = getProjectDefaults(geometryStore).snapTol;
-                  const best = suppressSnapping
-                    ? null
-                    : utilSnapCornerToOtherCornersFromCache(newWorld, element.id, snapCache, snapTol);
-                  let didWallSegmentSnap = false;
-                  if (best) {
-                    newWorld = best;
-                  } else if (!suppressSnapping) {
-                    const wallTarget = findWallSegmentVertexSnapTarget(
-                      element,
-                      index,
-                      newWorld,
-                      elementsById,
-                      snapCache,
-                      snapTol,
-                    );
-                    if (wallTarget) {
-                      newWorld = wallTarget;
-                      didWallSegmentSnap = true;
-                    }
-                  }
-                  if (!suppressSnapping && !didWallSegmentSnap) {
-                    newWorld = applyPlanVertexRightAngleSnap(
-                      { x: newWorld.x, y: newWorld.y },
-                      element,
-                      index,
-                      elementsById,
-                      geometryStore,
-                    ).point;
-                  }
-
-                  const finalCanvasPos = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
-                  draggedNode.position({ x: finalCanvasPos.x, y: finalCanvasPos.y });
-                  const vertexDragState = getVertexDragState();
-
-                  if (vertexSnapMode && vertexDragState && vertexDragState.elementId === element.id && vertexDragState.vertexIndex === index) {
-                    recordVertexDragWorldPosition(element.id, index, newWorld, coordinates[index]?.z ?? 0, elementsById);
-                    finalizeVertexDragFromState(commitVertexPositionUpdates, () => clearLengthPillPreview(draggedNode));
-                  } else {
-                    // Normal update (no snap mode): Sync dragged node position to store
-                    const finalNodePos = draggedNode.position();
-                    const finalWorldPos = canvasToWorld({ x: finalNodePos.x, y: finalNodePos.y }, scale, panOffset, canvasCenter);
-                  const updated = [...coordinates];
-                    updated[index] = { ...updated[index], x: finalWorldPos.x, y: finalWorldPos.y };
-
-                  // A Context Shading update re-derives its directions and distance in the store.
-                  updateElement(element.id, { coordinates: updated });
-                  }
-
-                  cleanupVertexInteractionAfterDragEnd(draggedNode);
-                  }}
-                />
-              </React.Fragment>
-            );
-          })}
+          {polygonPart !== 'body' && vertexHandles}
 
           {contextShadingParts}
 
@@ -2787,11 +2578,12 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
             e.cancelBubble = true;
             handleElementClick(element.id, e);
           } : undefined}
-          onDblClick={isInteractive ? (e) => { e.cancelBubble = true; centerOnElement?.(element); } : undefined}
+          onDblClick={onElementDblClick}
+          {...hoverHandlers}
         >
-          {dormerCutoutCanvasPolygons.map((polygon, index) => (
+          {dormerCutoutCanvasPolygons.map((polygon) => (
             <Line
-              key={`dormer-cutout-${element.id}-${index}`}
+              key={`dormer-cutout-${polygon.map((point) => `${point.x},${point.y}`).join(' ')}`}
               points={polygon.flatMap((point) => [point.x, point.y])}
               closed
               stroke={canvasInteractionPalette.dormerGuide}
@@ -2805,8 +2597,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           <Line
             name={`shape-${element.id}`}
             points={canvasCoords.flatMap(coord => [coord.x, coord.y])}
-            stroke={orientationPitchAxis && !isHoveredFromMenu ? 'transparent' : hoverStroke}
-            strokeWidth={isHovered ? 5 : (isSelected ? 3 : 2)}
+            stroke={orientationPitchAxis ? 'transparent' : elementColor}
+            strokeWidth={(isSelected ? 3 : 2) + headStroke}
             {...hoverGlow}
             closed={true}
             fill={elementFill}
@@ -2935,7 +2727,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                     }}
                     onDragMove={(e) => {
                       // Shift suppresses snaps only for vertex/arrow drags; draw mode keeps Shift ortho-lock.
-                      moveArrowRotateDrag(e.target, !!e.evt?.shiftKey);
+                      moveArrowRotateDrag(e.target, isHandleDragUnsnapped(e.evt));
                     }}
                     onDragEnd={(e) => {
                       endArrowRotateDrag(e.target);
@@ -2947,7 +2739,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
           })()}
 
           {/* Selection handles for each coordinate */}
-          {isSelected && canvasCoords.map((coord, index) => {
+          {showHandles && canvasCoords.map((coord, index) => {
             const isVertexSelected = selectedVertex?.elementId === element.id && selectedVertex?.vertexIndex === index;
             const isSnapped = snappedVertices?.has(index) ?? false;
             const isHostedPolygonOpening =
@@ -2970,7 +2762,7 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                   draggable={!isReadOnlyDevelopmentContextShading}
                   onClick={(e) => {
                     e.cancelBubble = true;
-                    setSelectedVertex?.({ elementId: element.id, vertexIndex: index });
+                    setSelectedVertex?.({ elementId: element.id, vertexIndex: index, pointCount: element.coordinates?.length ?? 0 });
                   }}
                   onDragStart={(e) => {
                     snapFeedbackSignal.reset();
@@ -2986,11 +2778,12 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                           })
                         : null,
                     );
+                    vertexDragPoint = null;
                     beginActiveVertexPreview(e.target, index);
                     clearLengthPillPreview(e.target);
                   }}
                   onDragMove={(e) => {
-                    const suppressSnapping = !!e.evt?.shiftKey;
+                    const suppressSnapping = isHandleDragUnsnapped(e.evt);
                     let newWorld = canvasToWorld(
                       suppressSnapping ? dragEventCanvasPosition(e) : { x: e.target.x(), y: e.target.y() },
                       scale,
@@ -2999,9 +2792,9 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                     );
                     const vertexDragState = getVertexDragState();
                     let snapEvent: SnapEvent | null = null;
-                    // Corner-to-corner snapping to any other element's corners (no segment projection, no self-snap)
-                    const snapTol = (geometryStore.getState() as any).PROJECT_DEFAULTS?.snap_m || 0.1;
-                    const best = suppressSnapping ? null : utilSnapCornerToOtherCornersFromCache(
+                    // Corner-to-corner snapping to any other element's corners (no self-snap), then to a wall's edge
+                    const snapTol = CANVAS_TOLERANCES.snapTol;
+                    const best = suppressSnapping || !snapCorners ? null : utilSnapCornerToOtherCornersFromCache(
                       newWorld,
                       element.id,
                       snapCache,
@@ -3017,13 +2810,19 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                         sourceVertexOrder: best.sourceVertexOrder,
                       };
                     }
-                    if (!suppressSnapping) {
+                    const wallTarget = suppressSnapping || didSnap ? null
+                      : findWallSegmentVertexSnapTarget(element, newWorld, elementsById, snapCache, snapTol);
+                    if (wallTarget) {
+                      newWorld = wallTarget;
+                      didSnap = true;
+                      snapEvent = { kind: 'wall-segment', sourceElementId: wallTarget.elementId };
+                    }
+                    if (!suppressSnapping && snapAngles && !didSnap) {
                       const rightWorld = applyPlanVertexRightAngleSnap(
                         { x: newWorld.x, y: newWorld.y },
                         element,
                         index,
                         elementsById,
-                        geometryStore,
                       );
                       if (rightWorld.snapped) {
                         newWorld = rightWorld.point;
@@ -3036,10 +2835,11 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                         ? { ...snapEvent, position: { x: newWorld.x, y: newWorld.y } }
                         : null,
                     });
+                    vertexDragPoint = newWorld;
                     publishContextShadingDrag(index, newWorld);
                     const snappedCanvas = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
                     e.target.position({ x: snappedCanvas.x, y: snappedCanvas.y });
-                    try { (e.target as any).attrs.fill = didSnap ? canvasInteractionPalette.snap : canvasInteractionPalette.handleFill; (e.target as any).getLayer()?.batchDraw?.(); } catch { /* swallow: best-effort */ }
+                    try { e.target.attrs.fill = didSnap ? canvasInteractionPalette.snap : canvasInteractionPalette.handleFill; e.target.getLayer()?.batchDraw?.(); } catch { /* swallow: best-effort */ }
 
                     // If vertex snap mode is active, calculate length pills for LINE elements
                     if (vertexSnapMode && vertexDragState && vertexDragState.elementId === element.id && vertexDragState.vertexIndex === index) {
@@ -3067,28 +2867,8 @@ const ElementRendererComponent: React.FC<ElementRendererProps> = ({
                   onDragEnd={(e) => {
                     endVertexDrag();
                     snapFeedbackSignal.reset();
-                    try { (e.target as any).attrs.fill = canvasInteractionPalette.handleFill; (e.target as any).getLayer()?.batchDraw?.(); } catch { /* swallow: best-effort */ }
-                    // Re-snap on drop for precision
-                    const suppressSnapping = !!e.evt?.shiftKey;
-                    let newWorld = canvasToWorld(
-                      suppressSnapping ? dragEventCanvasPosition(e) : { x: e.target.x(), y: e.target.y() },
-                      scale,
-                      panOffset,
-                      canvasCenter,
-                    );
-                    const best = suppressSnapping
-                      ? null
-                      : utilSnapCornerToOtherCornersFromCache(newWorld, element.id, snapCache, getProjectDefaults(geometryStore).snapTol);
-                    if (best) newWorld = best;
-                    if (!suppressSnapping) {
-                      newWorld = applyPlanVertexRightAngleSnap(
-                        { x: newWorld.x, y: newWorld.y },
-                        element,
-                        index,
-                        elementsById,
-                        geometryStore,
-                      ).point;
-                    }
+                    try { e.target.attrs.fill = canvasInteractionPalette.handleFill; e.target.getLayer()?.batchDraw?.(); } catch { /* swallow: best-effort */ }
+                    const newWorld = vertexDragPoint ?? coordinates[index];
                     const finalCanvasPos = worldToCanvas(newWorld, scale, panOffset, canvasCenter);
                     e.target.position({ x: finalCanvasPos.x, y: finalCanvasPos.y });
                     const vertexDragState = getVertexDragState();
@@ -3201,23 +2981,13 @@ export const ElementRenderer = memo(ElementRendererComponent, (prevProps, nextPr
   ) {
     return false;
   }
-  if (prevProps.elementHover !== nextProps.elementHover) {
-    const wasHovered = prevProps.elementHover === prevProps.element.id;
-    const isHovered = nextProps.elementHover === nextProps.element.id;
-    if (wasHovered !== isHovered) return false;
-  }
+  if (prevProps.isHovered !== nextProps.isHovered) return false;
+  if (prevProps.isHoverHead !== nextProps.isHoverHead) return false;
+  if (prevProps.linkFault !== nextProps.linkFault) return false;
 
   // Check selected vertex
   if (prevProps.selectedVertex?.elementId !== nextProps.selectedVertex?.elementId ||
       prevProps.selectedVertex?.vertexIndex !== nextProps.selectedVertex?.vertexIndex) return false;
-
-  // Check overlap badge menu (affects hover highlighting)
-  if (prevProps.overlapBadgeMenu !== nextProps.overlapBadgeMenu) {
-    // If menu state changed, check if it affects this element
-    const prevAffects = prevProps.overlapBadgeMenu?.elementIds.includes(prevProps.element.id);
-    const nextAffects = nextProps.overlapBadgeMenu?.elementIds.includes(nextProps.element.id);
-    if (prevAffects !== nextAffects) return false;
-  }
 
   // Check vertex snap mode (affects drag behavior)
   if (prevProps.vertexSnapMode !== nextProps.vertexSnapMode) return false;
@@ -3226,6 +2996,7 @@ export const ElementRenderer = memo(ElementRendererComponent, (prevProps, nextPr
   if (prevProps.previewOpacity !== nextProps.previewOpacity) return false;
   if (prevProps.snappedVertices !== nextProps.snappedVertices) return false;
   if (prevProps.mvhrBadgeInline !== nextProps.mvhrBadgeInline) return false;
+  if (prevProps.polygonPart !== nextProps.polygonPart) return false;
   if (prevProps.spaceLabellerSuppressFabricInteraction !== nextProps.spaceLabellerSuppressFabricInteraction)
     return false;
 

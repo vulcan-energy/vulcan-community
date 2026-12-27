@@ -7,7 +7,7 @@ import { Billboard, Html, OrbitControls, Grid, Edges, Line } from '@react-three/
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
 import type { Element, Floor } from '../../geometry/types';
-import { useGeometryStore } from '../../stores/geometryStore';
+import { useGeometryStore, useGeometryStoreApi } from '../../stores/geometryStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { useFabricPresetRulesVersion } from '../../hooks/useFabricPresetRulesVersion';
 import {
@@ -30,8 +30,11 @@ import {
   findClosestSnapCorner,
   translateShapeToSnapFromCache,
   type GeometrySnapCache,
+  CANVAS_TOLERANCES,
 } from '../../lib/snapUtils';
 import { readRootCssVar } from '../../lib/cssVars';
+import { LINK_GLOW, linkGlowColor } from './elementRendererPalette';
+import { litElementIds } from '../../lib/elementLinks';
 import { jsonValuesEqual } from '../../lib/jsonTypes';
 import type { WindowVentilation3D } from '../../lib/geometry3dPrimitivesTypes';
 import { computeElement3DFrameTarget } from '../../lib/geometry3dFrame';
@@ -56,6 +59,7 @@ import { isElementOnActiveCanvasFloor } from '../../lib/elementCanvasFloor';
 import { materialDimForCategoryGhost, CATEGORY_GHOST_OPACITY_FACTOR } from '../../lib/elementCategoryVisibility';
 import { ignoreObjectRaycast as ignoreRaycast, meshRaycastForInteractivity } from '../../lib/geometry3dRaycast';
 import { paintLucideIconOnCanvas } from '../../lib/lucideIconCanvas';
+import { getPointElementIconNode } from '../../lib/pointElementIconSpec';
 import { isServiceLineElementType } from '../../lib/serviceLineDrawModes';
 import { selectionForElement } from '../../lib/drawnElementSelection';
 import { mergeUnheatedPitchedRoofCeilingElevationExtraJson } from '../../lib/unheatedPitchedRoofCeiling';
@@ -67,6 +71,15 @@ import {
 } from '../../lib/hostedDescendantCascade';
 import type { AutoThermalBridgePreview } from '../../hooks/useAutoThermalBridgePreview';
 import { ThermalBridgePreview3D } from './ThermalBridgePreview3D';
+import {
+  captureEditPointer,
+  DragFeedbackLabel,
+  releaseEditPointer,
+  type Geometry3DDragFeedback,
+  type Geometry3DEditPointerEvent,
+} from './editDrag3D';
+import { useChoicePreview, useChoiceSlot } from '../../lib/useChoicePreview';
+import { CHOICE_PREVIEW_OPACITY, choicePreviewPrimitives, type ChoicePreviewPrimitive } from './choicePreviewPalette';
 import type { ThermalBridgePreviewHostSurface } from './thermalBridgePreview3dGeometry';
 import { findHostElementForAutoTbProposal } from '../../geometry/thermalBridge/resolveTbHostFloorId';
 interface Selection {
@@ -79,7 +92,6 @@ interface Selection {
 const WALL_POLYGON_OFFSET = { factor: 1, units: 1 } as const;
 const OPENING_POLYGON_OFFSET = { factor: -1, units: -4 } as const;
 const SELECTION_OVERLAY_OPACITY = 0.36;
-const HOVER_OVERLAY_OPACITY = 0.24;
 const SELECTION_OVERLAY_POLYGON_OFFSET = { factor: -1, units: -8 } as const;
 const DORMER_CUTOUT_OUTLINE_ELEVATION_M = 0.02;
 
@@ -89,7 +101,6 @@ const THERMAL_LINEAR_CYLINDER_RADIUS_M = 0.04;
 const THERMAL_BRIDGE_SELECTION_RADIUS_SCALE = 2.15;
 const THERMAL_BRIDGE_HOVER_RADIUS_SCALE = 2.7;
 const THERMAL_BRIDGE_SELECTION_OVERLAY_OPACITY = 0.55;
-const THERMAL_BRIDGE_HOVER_OVERLAY_OPACITY = 0.42;
 const THERMAL_BRIDGE_SELECTED_EMISSIVE_INTENSITY = 0.62;
 const EDIT_HANDLE_CENTER_RADIUS_M = 0.16;
 const EDIT_HANDLE_ENDPOINT_SIZE_M = 0.22;
@@ -157,15 +168,22 @@ const SelectionOverlayMaterial: React.FC<{
   />
 );
 
-const HoverOverlayMaterial: React.FC<{
-  doubleSided?: boolean;
-  opacity?: number;
-}> = ({ doubleSided = false, opacity = HOVER_OVERLAY_OPACITY }) => (
-  <SelectionOverlayMaterial
-    color={readRootCssVar('--canvas-3d-hover-overlay', '#5eead4')}
-    doubleSided={doubleSided}
-    opacity={opacity}
-  />
+/**
+ * The 3D side of the one glow (`LINK_GLOW`), inside the halo mesh: an overlay in the glow colour and an outline of the
+ * mesh's edges, so a lit element reads on any colour, glass included. A thermal bridge, a thin tube, takes a stronger
+ * overlay; a point marker takes no outline (its ring is its edge).
+ */
+const HoverOverlayMaterial: React.FC<{ doubleSided?: boolean; thermalBridge?: boolean; outline?: boolean }> = ({
+  doubleSided = false, thermalBridge = false, outline = true,
+}) => (
+  <>
+    <SelectionOverlayMaterial
+      color={linkGlowColor()}
+      doubleSided={doubleSided}
+      opacity={thermalBridge ? LINK_GLOW.thermalBridgeOverlayOpacity : LINK_GLOW.overlayOpacity}
+    />
+    {outline && <Edges color={linkGlowColor()} threshold={12} lineWidth={LINK_GLOW.outlineWidth} />}
+  </>
 );
 
 type HoverPointerEvent = { stopPropagation: () => void };
@@ -175,24 +193,30 @@ type HoverHandlers = {
 };
 const EMPTY_HOVER_HANDLERS: HoverHandlers = {};
 
-function useHoverHalo(isInteractive: boolean): [boolean, HoverHandlers] {
-  const [hovered, setHovered] = useState(false);
+/**
+ * The halo: an element lit by the one hover path (`litElementIds`, as the 2D glow reads it). Pointer over an
+ * element hovers it and its links, as a hover on the plan does.
+ */
+function useHoverHalo(isInteractive: boolean, elementId: string): [boolean, HoverHandlers] {
+  const lit = useGeometryStore((state) => litElementIds(state).has(elementId));
+  const hoverElement = useGeometryStore((state) => state.hoverElement);
+  const store = useGeometryStoreApi();
 
   const handlers = useMemo<HoverHandlers>(() => {
     if (!isInteractive) return EMPTY_HOVER_HANDLERS;
     return {
       onPointerOver: (event) => {
         event.stopPropagation();
-        setHovered(true);
+        hoverElement(elementId);
       },
       onPointerOut: (event) => {
         event.stopPropagation();
-        setHovered(false);
+        if (store.getState().hoveredElementIds[0] === elementId) hoverElement(null);
       },
     };
-  }, [isInteractive]);
+  }, [isInteractive, elementId, hoverElement, store]);
 
-  return [isInteractive && hovered, handlers];
+  return [lit, handlers];
 }
 
 /**
@@ -201,7 +225,6 @@ function useHoverHalo(isInteractive: boolean): [boolean, HoverHandlers] {
  * for profiled-top walls and their profiled openings so they read as real walls/windows in 3D
  * rather than vanishing flat cards.
  */
-// eslint-disable-next-line react-refresh/only-export-components -- geometry helper shared with tests.
 export function buildPlanarFaceGeometry(
   points: Array<[number, number, number]>,
   thicknessM?: number,
@@ -704,6 +727,8 @@ const THERMAL_BRIDGE_FABRIC_TYPES = new Set<Element['type']>([
 function thermalBridgePreviewSurfaceForPrimitive(
   primitive: Geometry3DPrimitive,
 ): ThermalBridgePreviewHostSurface | null {
+  // A wall drawn to close a loft is no model element, so no thermal bridge stands on it.
+  if ('closesLoft' in primitive && primitive.closesLoft) return null;
   let normal: THREE.Vector3 | null = null;
   let point: THREE.Vector3 | null = null;
   let thicknessM = 0;
@@ -876,14 +901,6 @@ const OrbitControlsWithFrame = memo(function OrbitControlsWithFrame({
   );
 });
 
-type Geometry3DEditPointerEvent = {
-  stopPropagation: () => void;
-  pointerId?: number;
-  clientY?: number;
-  ray?: THREE.Ray;
-  target?: { setPointerCapture?: (pointerId: number) => void; releasePointerCapture?: (pointerId: number) => void };
-};
-
 type Geometry3DDragSession =
   | {
       kind: 'element-plan';
@@ -922,12 +939,6 @@ type Geometry3DDragSession =
 type Geometry3DEditPreviewElementsById = Record<string, Element>;
 type SetGeometry3DEditPreviewElements = React.Dispatch<React.SetStateAction<Geometry3DEditPreviewElementsById | null>>;
 
-type Geometry3DDragFeedback = {
-  modelXY: { x: number; y: number };
-  elevationM: number;
-  text: string;
-};
-
 type Geometry3DSnapMarker = {
   modelXY: { x: number; y: number };
   elevationM: number;
@@ -951,7 +962,6 @@ function buildElementPreview(
   elementsById: Record<string, Element>,
   element: Element,
   updates: Partial<Element>,
-  floors: Floor[],
 ): Geometry3DEditPreviewElementsById {
   const directElementsById = {
     ...elementsById,
@@ -964,7 +974,6 @@ function buildElementPreview(
     previousElementsById: elementsById,
     nextElementsById: directElementsById,
     changedElementIds: [element.id],
-    floors,
   });
   const translated = cascadeHostedDescendantTranslation({
     previousElementsById: elementsById,
@@ -980,7 +989,6 @@ function buildElementPreview(
 function buildVertexPreviewElements(
   elementsById: Record<string, Element>,
   updates: Array<{ elementId: string; vertexIndex: number; newPosition: { x: number; y: number; z: number } }>,
-  floors: Floor[],
 ): Geometry3DEditPreviewElementsById {
   const directElementsById = { ...elementsById };
   const changedElementIds = new Set<string>();
@@ -1004,7 +1012,6 @@ function buildVertexPreviewElements(
     previousElementsById: elementsById,
     nextElementsById: directElementsById,
     changedElementIds,
-    floors,
   });
   return pickPreviewElements(cascaded.elementsById, cascaded.changedElementIds);
 }
@@ -1058,26 +1065,10 @@ function eventPlanPointAtElevation(event: Geometry3DEditPointerEvent, elevationM
   return { x: hit.x, y: -hit.z };
 }
 
-function captureEditPointer(event: Geometry3DEditPointerEvent) {
-  event.stopPropagation();
-  if (event.pointerId !== undefined) {
-    event.target?.setPointerCapture?.(event.pointerId);
-  }
-}
-
-function releaseEditPointer(event: Geometry3DEditPointerEvent) {
-  event.stopPropagation();
-  if (event.pointerId !== undefined) {
-    event.target?.releasePointerCapture?.(event.pointerId);
-  }
-}
-
 /**
- * Unlike the 2D vertex-drag snap (`ElementRenderer.findCornerVertexSnapTarget`), this does not
- * gate candidates by storey: `excludedElementIds` (built by `excludedElementIdsForVertex`)
- * already excludes the dragged element plus every element sharing the exact source vertex
- * coordinates, and the 3D edit view has no established need for a same-floor guard beyond that.
- * Kept as an explicit divergence rather than silently unified with the 2D behaviour.
+ * The snap cache already holds only the storeys the dragged element snaps to (`snapsAcrossStoreys`).
+ * `excludedElementIds` (built by `excludedElementIdsForVertex`) excludes the dragged element and every
+ * element that shares the exact source vertex.
  */
 function snap3DPlanPoint(
   point: { x: number; y: number },
@@ -1106,7 +1097,6 @@ const Geometry3DEditHandles: React.FC<{
   ) => void;
   setEditDragging: (dragging: boolean) => void;
   setPreviewElementsById: SetGeometry3DEditPreviewElements;
-  floors: Floor[];
 }> = ({
   element,
   model,
@@ -1118,7 +1108,6 @@ const Geometry3DEditHandles: React.FC<{
   commitVertexPositionUpdates,
   setEditDragging,
   setPreviewElementsById,
-  floors,
 }) => {
   const dragSessionRef = useRef<Geometry3DDragSession | null>(null);
   const pendingPreviewRef = useRef<Geometry3DEditPreviewElementsById | null>(null);
@@ -1168,11 +1157,11 @@ const Geometry3DEditHandles: React.FC<{
     const updates = buildSharedVertexPositionUpdates(elementsById, element.id, vertexIndex, next, 'plan');
     if (updates.length === 0) return;
     if (skipAutoSave) {
-      publishPreview(buildVertexPreviewElements(elementsById, updates, floors));
+      publishPreview(buildVertexPreviewElements(elementsById, updates));
       return;
     }
     commitVertexPositionUpdates(updates, skipAutoSave);
-  }, [commitVertexPositionUpdates, element.id, elementsById, floors, publishPreview]);
+  }, [commitVertexPositionUpdates, element.id, elementsById, publishPreview]);
 
   const projectParentConstrainedCoords = useCallback((coords: Array<{ x: number; y: number; z: number }>) => (
     projectParentConstrainedLineCoordinates(element, coords, elementsById)
@@ -1191,30 +1180,30 @@ const Geometry3DEditHandles: React.FC<{
     ));
     const projectedCoords = projectParentConstrainedCoords(coords);
     if (skipAutoSave) {
-      publishPreview(buildElementPreview(elementsById, element, { coordinates: projectedCoords } as Partial<Element>, floors));
+      publishPreview(buildElementPreview(elementsById, element, { coordinates: projectedCoords } as Partial<Element>));
       return;
     }
     updateElement(element.id, { coordinates: projectedCoords } as Partial<Element>, skipAutoSave);
-  }, [element, elementsById, floors, projectParentConstrainedCoords, publishPreview, updateElement]);
+  }, [element, elementsById, projectParentConstrainedCoords, publishPreview, updateElement]);
 
   const applyVertexElevation = useCallback((vertexIndex: number, next: { x: number; y: number; z: number }, skipAutoSave: boolean) => {
     const updates = buildSharedVertexPositionUpdates(elementsById, element.id, vertexIndex, next, 'elevation');
     if (updates.length === 0) return;
     if (skipAutoSave) {
-      publishPreview(buildVertexPreviewElements(elementsById, updates, floors));
+      publishPreview(buildVertexPreviewElements(elementsById, updates));
       return;
     }
     commitVertexPositionUpdates(updates, skipAutoSave);
-  }, [commitVertexPositionUpdates, element.id, elementsById, floors, publishPreview]);
+  }, [commitVertexPositionUpdates, element.id, elementsById, publishPreview]);
 
   const applyElementPlan = useCallback((coords: Array<{ x: number; y: number; z: number }>, skipAutoSave: boolean) => {
     const nextCoords = projectParentConstrainedCoords(coords);
     if (skipAutoSave) {
-      publishPreview(buildElementPreview(elementsById, element, { coordinates: nextCoords } as Partial<Element>, floors));
+      publishPreview(buildElementPreview(elementsById, element, { coordinates: nextCoords } as Partial<Element>));
       return;
     }
     updateElement(element.id, { coordinates: nextCoords } as Partial<Element>, skipAutoSave);
-  }, [element, elementsById, floors, projectParentConstrainedCoords, publishPreview, updateElement]);
+  }, [element, elementsById, projectParentConstrainedCoords, publishPreview, updateElement]);
 
   const applyElementElevation = useCallback((
     mode: Geometry3DElevationMode,
@@ -1231,7 +1220,7 @@ const Geometry3DEditHandles: React.FC<{
         z: roundEditMetres(coord.z + delta),
       }));
       if (skipAutoSave) {
-        publishPreview(buildElementPreview(elementsById, element, { coordinates } as Partial<Element>, floors));
+        publishPreview(buildElementPreview(elementsById, element, { coordinates } as Partial<Element>));
       } else {
         updateElement(
           element.id,
@@ -1247,14 +1236,14 @@ const Geometry3DEditHandles: React.FC<{
         roundEditMetres(valueM),
       );
       if (skipAutoSave) {
-        publishPreview(buildElementPreview(elementsById, element, { extra_json } as Partial<Element>, floors));
+        publishPreview(buildElementPreview(elementsById, element, { extra_json } as Partial<Element>));
         return;
       }
       updateElement(element.id, { extra_json } as Partial<Element>, skipAutoSave);
       return;
     }
     if (skipAutoSave) {
-      publishPreview(buildElementPreview(elementsById, element, { [mode]: roundEditMetres(valueM) } as Partial<Element>, floors));
+      publishPreview(buildElementPreview(elementsById, element, { [mode]: roundEditMetres(valueM) } as Partial<Element>));
       return;
     }
     updateElement(
@@ -1262,16 +1251,16 @@ const Geometry3DEditHandles: React.FC<{
       { [mode]: roundEditMetres(valueM) } as Partial<Element>,
       skipAutoSave,
     );
-  }, [element, elementsById, floors, publishPreview, updateElement]);
+  }, [element, elementsById, publishPreview, updateElement]);
 
   const applyElementPitch = useCallback((valueDeg: number, skipAutoSave: boolean) => {
     const pitch = roundEditDegrees(valueDeg);
     if (skipAutoSave) {
-      publishPreview(buildElementPreview(elementsById, element, { pitch } as Partial<Element>, floors));
+      publishPreview(buildElementPreview(elementsById, element, { pitch } as Partial<Element>));
       return;
     }
     updateElement(element.id, { pitch } as Partial<Element>, skipAutoSave);
-  }, [element, elementsById, floors, publishPreview, updateElement]);
+  }, [element, elementsById, publishPreview, updateElement]);
 
   const finishDrag = useCallback((event: Geometry3DEditPointerEvent) => {
     const session = dragSessionRef.current;
@@ -1758,19 +1747,6 @@ const SnapTargetMarker: React.FC<{
   );
 };
 
-const DragFeedbackLabel: React.FC<{
-  feedback: Geometry3DDragFeedback;
-}> = ({ feedback }) => {
-  const [x, z] = modelXYToThreeXZ([feedback.modelXY.x, feedback.modelXY.y]);
-  return (
-    <Html position={[x, feedback.elevationM, z]} center style={{ pointerEvents: 'none' }}>
-      <div className="geometry-canvas-3d-drag-feedback-label">
-        {feedback.text}
-      </div>
-    </Html>
-  );
-};
-
 const PitchHandle: React.FC<{
   handle: Geometry3DEditPitchHandle;
   color: string;
@@ -1883,14 +1859,16 @@ const PolygonPrismMesh: React.FC<{
   const canPick = previewActive
     ? previewOpaque && !categoryGhost
     : isInteractive;
-  const [hovered, hoverHandlers] = useHoverHalo(isInteractive);
+  const [hovered, hoverHandlers] = useHoverHalo(isInteractive, primitive.elementId);
   const showHoverHalo = hovered && !selected && !categoryGhost;
   const displayColor = floorDimmedMeshColor(
     previewDimmed ? muteThermalBridgePreviewFabricColor(primitive.color) : primitive.color,
     primitive.isCurrentFloor,
   );
   const matDim = materialDimForCategoryGhost(
-    lineMeshFloorDimmingProps(isWindow, !!primitive.usesFallbackHeight, primitive.isCurrentFloor, isAboveCurrentFloor),
+    primitive.opacity !== undefined
+      ? meshStandardFloorDimmingPropsWithBaseOpacity(primitive.opacity, isAboveCurrentFloor)
+      : lineMeshFloorDimmingProps(isWindow, !!primitive.usesFallbackHeight, primitive.isCurrentFloor, isAboveCurrentFloor),
     categoryGhost,
   );
   const openingKind: 'window' | 'door' | null = isOpening
@@ -1937,8 +1915,6 @@ const PolygonPrismMesh: React.FC<{
         }) : undefined}
         {...(previewActive ? EMPTY_HOVER_HANDLERS : hoverHandlers)}
         raycast={meshRaycastForInteractivity(canPick)}
-        castShadow={!isAboveCurrentFloor && !isWindow}
-        receiveShadow={!isAboveCurrentFloor}
         renderOrder={renderOrder}
       >
         <meshStandardMaterial
@@ -2021,14 +1997,13 @@ const PolygonSlopedMesh: React.FC<{
   const canPick = previewActive
     ? previewOpaque && !categoryGhost
     : isInteractive;
-  const [hovered, hoverHandlers] = useHoverHalo(isInteractive);
+  const [hovered, hoverHandlers] = useHoverHalo(isInteractive, primitive.elementId);
   const showHoverHalo = hovered && !selected && !categoryGhost;
   const opacity = primitive.opacity ?? 1;
   const hasExplicitTransparency = primitive.opacity !== undefined && opacity < 1;
   const matDim = materialDimForCategoryGhost(
     hasExplicitTransparency
       ? meshStandardFloorDimmingPropsWithBaseOpacity(
-          primitive.isCurrentFloor,
           opacity,
           isAboveCurrentFloor,
         )
@@ -2063,8 +2038,6 @@ const PolygonSlopedMesh: React.FC<{
       }) : undefined}
       {...(previewActive ? EMPTY_HOVER_HANDLERS : hoverHandlers)}
       raycast={meshRaycastForInteractivity(canPick)}
-      castShadow={!isAboveCurrentFloor && !hasExplicitTransparency}
-      receiveShadow={!isAboveCurrentFloor && !hasExplicitTransparency}
       renderOrder={renderOrder}
     >
       <meshStandardMaterial
@@ -2102,6 +2075,59 @@ const PolygonSlopedMesh: React.FC<{
   );
 };
 
+/**
+ * A choice's ghost (`choicePreviewPrimitives`): translucent lime faces with lime edges. It is not
+ * the model, so it takes no pick, hover or selection tint.
+ */
+const ChoiceGhostMesh: React.FC<{ primitive: ChoicePreviewPrimitive }> = ({ primitive }) => {
+  const placed = useMemo(() => {
+    switch (primitive.kind) {
+      case 'polygon-sloped':
+        return { geometry: buildSlopedPolygonBufferGeometry(primitive.points, primitive.hingeAnchorXY, primitive.inwardNormal2D, primitive.baseElevationM, primitive.pitchDeg, primitive.thicknessM, primitive.surface) };
+      case 'planar-face':
+        return { geometry: buildPlanarFaceGeometry(primitive.points, primitive.thicknessM) };
+      case 'wall-segment': {
+        const [ax, az] = modelXYToThreeXZ(primitive.start);
+        const [bx, bz] = modelXYToThreeXZ(primitive.end);
+        return {
+          geometry: new THREE.BoxGeometry(Math.hypot(bx - ax, bz - az), primitive.heightM, primitive.thicknessM),
+          position: [(ax + bx) / 2, primitive.baseElevationM + primitive.heightM / 2, (az + bz) / 2] as [number, number, number],
+          rotation: [0, modelSegmentToThreeYaw(primitive.start, primitive.end), 0] as [number, number, number],
+        };
+      }
+    }
+  }, [primitive]);
+  useEffect(() => () => placed.geometry.dispose(), [placed]);
+  return (
+    <mesh geometry={placed.geometry} position={placed.position} rotation={placed.rotation} raycast={ignoreRaycast} renderOrder={10}>
+      <meshBasicMaterial color={primitive.color} transparent opacity={CHOICE_PREVIEW_OPACITY.faces3D} depthWrite={false} side={THREE.DoubleSide} />
+      <Edges color={primitive.color} threshold={12} lineWidth={1.5} />
+    </mesh>
+  );
+};
+
+/**
+ * The 3D ghost of a choice's preview. It and each `ChoiceSlot` subscribe on their own, so a hover
+ * re-renders the ghost and the elements it replaces, not the scene.
+ */
+const ChoiceGhost3D: React.FC<{ elementsById: Record<string, Element>; floors: Parameters<typeof choicePreviewPrimitives>[2]['floors']; currentFloorZ?: number; globalOrientationOffset?: number }> = ({ elementsById, floors, currentFloorZ, globalOrientationOffset }) => {
+  const choice = useChoicePreview(elementsById);
+  const ghost = useMemo(
+    () => (choice ? choicePreviewPrimitives(choice, elementsById, { floors, currentFloorZ, globalOrientationOffset }) : []),
+    [choice, elementsById, floors, currentFloorZ, globalOrientationOffset],
+  );
+  return <>{ghost.map((primitive, index) => <ChoiceGhostMesh key={`choice-${primitive.elementId}-${index}`} primitive={primitive} />)}</>;
+};
+
+/**
+ * One element of the scene under a choice's preview: hidden when the ghost stands in its place, and
+ * drawn without its selection tint while a ghost shows. Only those two re-render on a hover.
+ */
+const ChoiceSlot: React.FC<{ id: string; live: Record<string, Element> | null; selected: boolean; children: (choiceShown: boolean) => React.ReactNode }> = ({ id, live, selected, children }) => {
+  const state = useChoiceSlot(id, live, selected);
+  return state === 'replaced' ? null : <>{children(state === 'tint-off')}</>;
+};
+
 const PlanarFaceMesh: React.FC<{
   primitive: Extract<Geometry3DPrimitive, { kind: 'planar-face' }>;
   selected: boolean;
@@ -2118,7 +2144,7 @@ const PlanarFaceMesh: React.FC<{
   const canPick = previewActive
     ? previewOpaque && !categoryGhost
     : isInteractive;
-  const [hovered, hoverHandlers] = useHoverHalo(isInteractive);
+  const [hovered, hoverHandlers] = useHoverHalo(isInteractive, primitive.elementId);
   const showHoverHalo = hovered && !selected && !categoryGhost;
   const hasThickness = primitive.thicknessM !== undefined;
   const geometry = useMemo(
@@ -2160,8 +2186,6 @@ const PlanarFaceMesh: React.FC<{
       }) : undefined}
       {...(previewActive ? EMPTY_HOVER_HANDLERS : hoverHandlers)}
       raycast={meshRaycastForInteractivity(canPick)}
-      castShadow={!isAboveCurrentFloor && !isOpening && !hasExplicitTransparency}
-      receiveShadow={!isAboveCurrentFloor && !hasExplicitTransparency}
       renderOrder={renderOrder}
     >
       <meshStandardMaterial
@@ -2201,7 +2225,6 @@ const PlanarFaceMesh: React.FC<{
         >
           <HoverOverlayMaterial
             doubleSided
-            opacity={isOpening ? Math.min(0.32, HOVER_OVERLAY_OPACITY) : HOVER_OVERLAY_OPACITY}
           />
         </mesh>
       ) : null}
@@ -2226,7 +2249,7 @@ const ThermalBridgeLinearHorizontalCylinder: React.FC<{
   const depthLikeOpening = Boolean(primitive.renderAboveWallPlane);
   const isAboveCurrentFloor = isPrimitiveAboveActiveFloor(primitive.floorZ, currentFloorZ);
   const isInteractive = primitive.isCurrentFloor && !categoryGhost;
-  const [hovered, hoverHandlers] = useHoverHalo(isInteractive);
+  const [hovered, hoverHandlers] = useHoverHalo(isInteractive, primitive.elementId);
   const showHoverHalo = hovered && !selected && !categoryGhost;
   const displayColor = floorDimmedMeshColor(primitive.color, primitive.isCurrentFloor);
   const matDim = materialDimForCategoryGhost(
@@ -2256,8 +2279,6 @@ const ThermalBridgeLinearHorizontalCylinder: React.FC<{
         }) : undefined}
         {...hoverHandlers}
         raycast={meshRaycastForInteractivity(isInteractive)}
-        castShadow={!isAboveCurrentFloor}
-        receiveShadow={!isAboveCurrentFloor}
         renderOrder={renderOrder}
       >
         <cylinderGeometry
@@ -2311,7 +2332,7 @@ const ThermalBridgeLinearHorizontalCylinder: React.FC<{
               16,
             ]}
           />
-          <HoverOverlayMaterial opacity={THERMAL_BRIDGE_HOVER_OVERLAY_OPACITY} />
+          <HoverOverlayMaterial thermalBridge />
         </mesh>
       ) : null}
     </group>
@@ -2328,7 +2349,7 @@ const ThermalBridgeLinearSlopedCylinder: React.FC<{
 }> = ({ primitive, selected, onSelect, currentFloorZ, categoryGhost = false }) => {
   const isAboveCurrentFloor = isPrimitiveAboveActiveFloor(primitive.floorZ, currentFloorZ);
   const isInteractive = primitive.isCurrentFloor && !categoryGhost;
-  const [hovered, hoverHandlers] = useHoverHalo(isInteractive);
+  const [hovered, hoverHandlers] = useHoverHalo(isInteractive, primitive.elementId);
   const showHoverHalo = hovered && !selected && !categoryGhost;
   const matDim = materialDimForCategoryGhost(
     meshStandardFloorDimmingProps(primitive.isCurrentFloor, isAboveCurrentFloor),
@@ -2363,8 +2384,6 @@ const ThermalBridgeLinearSlopedCylinder: React.FC<{
         }) : undefined}
         {...hoverHandlers}
         raycast={meshRaycastForInteractivity(isInteractive)}
-        castShadow={!isAboveCurrentFloor}
-        receiveShadow={!isAboveCurrentFloor}
         renderOrder={renderOrder}
       >
         <cylinderGeometry
@@ -2418,7 +2437,7 @@ const ThermalBridgeLinearSlopedCylinder: React.FC<{
               16,
             ]}
           />
-          <HoverOverlayMaterial opacity={THERMAL_BRIDGE_HOVER_OVERLAY_OPACITY} />
+          <HoverOverlayMaterial thermalBridge />
         </mesh>
       ) : null}
     </group>
@@ -2446,7 +2465,7 @@ const WallSegmentMesh: React.FC<{
   const canPick = previewActive
     ? previewOpaque && !categoryGhost
     : isInteractive;
-  const [hovered, hoverHandlers] = useHoverHalo(isInteractive);
+  const [hovered, hoverHandlers] = useHoverHalo(isInteractive, primitive.elementId);
   const showHoverHalo = hovered && !selected && !categoryGhost;
   const wallMatDim = materialDimForCategoryGhost(
     lineMeshFloorDimmingProps(isWindow, !!primitive.usesFallbackHeight, primitive.isCurrentFloor, isAboveCurrentFloor),
@@ -2504,8 +2523,6 @@ const WallSegmentMesh: React.FC<{
         }) : undefined}
         {...(previewActive ? EMPTY_HOVER_HANDLERS : hoverHandlers)}
         raycast={meshRaycastForInteractivity(canPick)}
-        castShadow={!isAboveCurrentFloor && !isWindow}
-        receiveShadow={!isAboveCurrentFloor}
         renderOrder={renderOrder}
       >
         <boxGeometry args={[length, primitive.heightM, primitive.thicknessM]} />
@@ -2578,7 +2595,7 @@ const ThermalBridgeVerticalLineMesh: React.FC<{
 }> = ({ primitive, selected, onSelect, currentFloorZ, categoryGhost = false }) => {
   const [tx, tz] = modelXYToThreeXZ(primitive.xy);
   const isInteractive = primitive.isCurrentFloor && !categoryGhost;
-  const [hovered, hoverHandlers] = useHoverHalo(isInteractive);
+  const [hovered, hoverHandlers] = useHoverHalo(isInteractive, primitive.elementId);
   const showHoverHalo = hovered && !selected && !categoryGhost;
   const isAboveCurrentFloor = isPrimitiveAboveActiveFloor(primitive.floorZ, currentFloorZ);
   const displayColor = floorDimmedMeshColor(primitive.color, primitive.isCurrentFloor);
@@ -2605,8 +2622,6 @@ const ThermalBridgeVerticalLineMesh: React.FC<{
         }
         {...hoverHandlers}
         raycast={meshRaycastForInteractivity(isInteractive)}
-        castShadow={!isAboveCurrentFloor}
-        receiveShadow={!isAboveCurrentFloor}
       >
         <cylinderGeometry
           args={[THERMAL_LINEAR_CYLINDER_RADIUS_M, THERMAL_LINEAR_CYLINDER_RADIUS_M, heightM, 8]}
@@ -2657,7 +2672,7 @@ const ThermalBridgeVerticalLineMesh: React.FC<{
               16,
             ]}
           />
-          <HoverOverlayMaterial opacity={THERMAL_BRIDGE_HOVER_OVERLAY_OPACITY} />
+          <HoverOverlayMaterial thermalBridge />
         </mesh>
       ) : null}
     </group>
@@ -2685,11 +2700,10 @@ const OrientedBoxMesh: React.FC<{
   const displayColor = floorDimmedMeshColor(primitive.color, primitive.isCurrentFloor);
   const isAboveCurrentFloor = isPrimitiveAboveActiveFloor(primitive.floorZ, currentFloorZ);
   const isInteractive = primitive.isCurrentFloor && !categoryGhost;
-  const [hovered, hoverHandlers] = useHoverHalo(isInteractive);
+  const [hovered, hoverHandlers] = useHoverHalo(isInteractive, primitive.elementId);
   const showHoverHalo = hovered && !selected && !categoryGhost;
   const dim = materialDimForCategoryGhost(
     meshStandardFloorDimmingPropsWithBaseOpacity(
-      primitive.isCurrentFloor,
       primitive.opacity ?? 1,
       isAboveCurrentFloor,
     ),
@@ -2708,8 +2722,6 @@ const OrientedBoxMesh: React.FC<{
         }) : undefined}
         {...hoverHandlers}
         raycast={meshRaycastForInteractivity(isInteractive)}
-        castShadow={dim.depthWrite}
-        receiveShadow={dim.depthWrite}
         renderOrder={renderOrder}
       >
         <boxGeometry args={primitive.size} />
@@ -2744,7 +2756,7 @@ const OrientedBoxMesh: React.FC<{
           renderOrder={renderOrder + 1}
         >
           <boxGeometry args={primitive.size} />
-          <HoverOverlayMaterial opacity={Math.min(0.32, HOVER_OVERLAY_OPACITY)} />
+          <HoverOverlayMaterial />
         </mesh>
       ) : null}
     </group>
@@ -2763,7 +2775,7 @@ const PointMarkerMesh: React.FC<{
   const displayColor = floorDimmedMeshColor(primitive.color, primitive.isCurrentFloor);
   const isAboveCurrentFloor = isPrimitiveAboveActiveFloor(primitive.floorZ, currentFloorZ);
   const isInteractive = primitive.isCurrentFloor && !categoryGhost;
-  const [hovered, hoverHandlers] = useHoverHalo(isInteractive);
+  const [hovered, hoverHandlers] = useHoverHalo(isInteractive, primitive.elementId);
   const showHoverHalo = hovered && !selected && !categoryGhost;
   const renderOrder = meshRenderOrderForFloor(primitive.isCurrentFloor, false);
   const planeSize = Math.max(0.08, primitive.radiusM * 4.8);
@@ -2771,6 +2783,7 @@ const PointMarkerMesh: React.FC<{
   const selectionRingInnerRadius = planeSize * 0.52;
   const hoverRingOuterRadius = planeSize * 0.6;
   const hoverRingInnerRadius = planeSize * 0.51;
+  const iconNode = getPointElementIconNode(primitive.element);
 
   const iconTexture = useMemo(() => {
     const size = 256;
@@ -2807,7 +2820,7 @@ const PointMarkerMesh: React.FC<{
     } else {
       ctx.save();
       ctx.translate((size - iconSize) / 2, (size - iconSize) / 2);
-      paintLucideIconOnCanvas(ctx, primitive.iconNode, {
+      paintLucideIconOnCanvas(ctx, iconNode, {
         stroke: iconStroke,
         strokeWidth: selected ? 2.35 : 2,
         sizePx: iconSize,
@@ -2821,7 +2834,7 @@ const PointMarkerMesh: React.FC<{
     tex.anisotropy = 4;
     tex.needsUpdate = true;
     return tex;
-  }, [primitive.iconNode, primitive.markerLabel, displayColor, selected]);
+  }, [iconNode, primitive.markerLabel, displayColor, selected]);
 
   useEffect(() => {
     return () => {
@@ -2869,7 +2882,7 @@ const PointMarkerMesh: React.FC<{
       {showHoverHalo ? (
         <mesh raycast={ignoreRaycast} renderOrder={renderOrder}>
           <ringGeometry args={[hoverRingInnerRadius, hoverRingOuterRadius, 64]} />
-          <HoverOverlayMaterial opacity={Math.min(0.42, HOVER_OVERLAY_OPACITY + 0.08)} />
+          <HoverOverlayMaterial outline={false} />
         </mesh>
       ) : null}
     </Billboard>
@@ -2898,7 +2911,7 @@ export const GeometryCanvas3D = memo<GeometryCanvas3DProps>(function GeometryCan
   const updateElement = useGeometryStore((state) => state.updateElement);
   const commitVertexPositionUpdates = useGeometryStore((state) => state.commitVertexPositionUpdates);
   const snapCorners = useGeometryStore((state) => state.snapCorners);
-  const snapTol = useGeometryStore((state) => ((state as { PROJECT_DEFAULTS?: { snap_m?: number } }).PROJECT_DEFAULTS?.snap_m ?? 0.1));
+  const snapTol = CANVAS_TOLERANCES.snapTol;
   const previewActive = Boolean(thermalBridgePreview?.active);
   // The floor between storeys is drawn as deep as its floor zone, which comes with the converter's rules.
   const floorsForZones = useGeometryStore((state) => state.floorsForZones);
@@ -2957,6 +2970,7 @@ export const GeometryCanvas3D = memo<GeometryCanvas3DProps>(function GeometryCan
     () => Object.keys(editPreviewElementsById ?? {}),
     [editPreviewElementsById],
   );
+  const selectedIdSet = useMemo(() => new Set(selectedElementIds ?? []), [selectedElementIds]);
   const editPreviewElementIdSet = useMemo(
     () => new Set(editPreviewElementIds),
     [editPreviewElementIds],
@@ -3080,14 +3094,15 @@ export const GeometryCanvas3D = memo<GeometryCanvas3DProps>(function GeometryCan
     previewActive,
   ]);
 
-  const renderPrimitive = (primitive: Geometry3DPrimitive, index: number, keyPrefix = '') => {
+  const renderPrimitive = (primitive: Geometry3DPrimitive, index: number, keyPrefix = '', choiceShown = false) => {
     const categoryGhost = isElementCategoryGhost(primitive.elementId);
     const directlySelected =
       primitive.isCurrentFloor &&
       (selection?.type === 'element' || selection?.type === 'global') &&
       selection.id === primitive.elementId;
+    // A choice's preview shows no selection tint: the ghost's lime and the tint's gold would mix.
     const selected =
-      !previewActive && primitive.isCurrentFloor &&
+      !previewActive && !choiceShown && primitive.isCurrentFloor &&
       (selectedElementIds ?? []).includes(primitive.elementId);
     const key = `${keyPrefix}${primitive.kind}-${primitive.elementId}-${index}`;
     const onSelect = (id: string, additive: boolean) => {
@@ -3242,19 +3257,15 @@ export const GeometryCanvas3D = memo<GeometryCanvas3DProps>(function GeometryCan
         Do not use Canvas `onCreated` for camera setup: R3F's Canvas re-invokes configure/onCreated on many
         layout passes, which kept resetting the camera. See InitialPerspectiveCamera + imperative orbit target.
       */}
-      {/* `shadows="percentage"` = PCFShadowMap, the non-deprecated successor to PCFSoftShadowMap.
-          The default `shadows` boolean still picks PCFSoftShadowMap, which logs a deprecation
-          warning every animation frame in recent three.js. */}
       <Canvas
         gl={createGeometryCanvasRenderer}
-        shadows="percentage"
         frameloop={paused ? 'never' : 'always'}
         onPointerMissed={() => { if (previewActive) thermalBridgePreview?.closeMenu(); else setSelection(null); }}
       >
         <color attach="background" args={[readRootCssVar('--canvas-3d-bg', '#0d1417')]} />
         <InitialPerspectiveCamera orbitTargetRef={orbitTargetRef} />
         <ambientLight intensity={0.5} />
-        <directionalLight position={[10, 20, 10]} intensity={0.8} castShadow />
+        <directionalLight position={[10, 20, 10]} intensity={0.8} />
         <Grid
           position={[orbitTarget[0], -0.03, orbitTarget[2]]}
           args={[40, 40]}
@@ -3271,9 +3282,15 @@ export const GeometryCanvas3D = memo<GeometryCanvas3DProps>(function GeometryCan
         {primitives.map((primitive, index) => (
           editPreviewElementIdSet.has(primitive.elementId)
             ? null
-            : renderPrimitive(primitive, index)
+            : (
+              <ChoiceSlot key={`slot-${primitive.kind}-${primitive.elementId}-${index}`} id={primitive.elementId} live={paused ? null : elementsById} selected={selectedIdSet.has(primitive.elementId)}>
+                {(choiceShown) => renderPrimitive(primitive, index, '', choiceShown)}
+              </ChoiceSlot>
+            )
         ))}
         {editPreviewPrimitives.map((primitive, index) => renderPrimitive(primitive, index, 'preview-'))}
+        {/* Hidden (paused) 3D draws no ghost: a plan hover builds no 3D geometry. */}
+        {paused ? null : <ChoiceGhost3D elementsById={elementsById} floors={zoneFloors} currentFloorZ={currentFloorZ} globalOrientationOffset={globalOrientationOffset} />}
         <ThermalBridgePreview3D
           preview={thermalBridgePreview}
           onInspectThermalBridge={onInspectThermalBridge}
@@ -3305,7 +3322,6 @@ export const GeometryCanvas3D = memo<GeometryCanvas3DProps>(function GeometryCan
             commitVertexPositionUpdates={commitVertexPositionUpdates}
             setEditDragging={setEditDragging}
             setPreviewElementsById={setEditPreviewElementsById}
-            floors={floors}
           />
         ) : null}
 

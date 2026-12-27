@@ -23,12 +23,12 @@ afterAll(() => resetGeometrySchemaAssetsForTests());
 afterEach(() => cleanup());
 
 // Form rows an existing building's conversion never reads are not shown; their stored values stay.
-async function renderForm(element: Element, constructionBands: boolean, extra: Element[] = []) {
+async function renderForm(element: Element, constructionBands: boolean, extra: Element[] = [], modelProfile: 'core' | 'fhs' | 'epc' = 'epc') {
   // As HEM:EPC's rules give an existing building (`editorTargetRules`): the vent's own height and facing are unread,
   // and so is a floor's wall-floor junction psi.
-  const hiddenFields = constructionBands ? { Vents: ['mid_height_air_flow_path', 'orientation360', 'pitch'], BuildingElementGround: ['total_area', 'perimeter', 'psi_wall_floor_junc'] } : {};
-  const derivedFields = constructionBands ? { Vents: ['mid_height_air_flow_path', 'orientation360', 'pitch'], BuildingElementGround: ['total_area', 'perimeter'] } : {};
-  const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hemDatabaseProducts: constructionBands, constructionBands, hiddenFields, derivedFields, modelProfile: 'epc' as const, targetLabel: 'HEM:EPC 0.13.2' }) };
+  const hiddenFields: Record<string, string[]> = constructionBands ? { Vents: ['mid_height_air_flow_path', 'orientation360', 'pitch'], BuildingElementGround: ['total_area', 'perimeter', 'psi_wall_floor_junc'] } : {};
+  const derivedFields: Record<string, string[]> = constructionBands ? { Vents: ['mid_height_air_flow_path', 'orientation360', 'pitch'], BuildingElementGround: ['total_area', 'perimeter'] } : {};
+  const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hemDatabaseProducts: constructionBands, constructionBands, hiddenFields, derivedFields, modelProfile, targetLabel: 'HEM:EPC 0.13.2' }) };
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
   const all = [element, ...extra];
   store.setState({ elementsById: Object.fromEntries(all.map((e) => [e.id, e])), elementIds: all.map((e) => e.id), defaultsLoading: false } as never);
@@ -169,13 +169,26 @@ describe('Guided lighting', () => {
 const fan = { id: 'f', type: 'MechanicalVentilation', name: 'Fan 1', zoneId: 'z', vent_type: 'Intermittent MEV', extra_json: {} } as unknown as Element;
 
 describe('Mechanical ventilation fan parent', () => {
-  it('is optional on a new build and asked for on an existing building, whose conversion needs a wall', async () => {
-    await renderForm(fan, false);
-    expect(document.body.textContent).toMatch(/Not stated/);
+  it.each([['a new build', false], ['an existing building', true]])('on %s the On line says that the fan has no wall, and offers one', async (_, existing) => {
+    await renderForm(fan, existing);
+    const on = document.querySelector('[data-window-wall-link]')!;
+    expect(on.textContent).toContain('No wall');
+    expect(on.querySelector('select')).toHaveDisplayValue('Put on a wall or roof');
   });
+});
 
-  it('asks an existing building for it: Choose, not Not stated', async () => {
-    await renderForm(fan, true);
-    expect(document.body.textContent).not.toMatch(/Not stated/);
-  });
+describe('Pipework form', () => {
+  const pipe = (pipework_type: string) => ({ id: 'p', type: 'WaterPipework', name: 'Pipe', pipework_type, location: 'internal', length: 4,
+    coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }], extra_json: {} }) as unknown as Element;
+  const choices = async () => {
+    fireEvent.click(document.getElementById(document.querySelector('label[for$="pipework_type"]')!.getAttribute('for')!)!);
+    return (await screen.findAllByRole('option')).map((option) => option.textContent);
+  };
+
+  // The HEM:FHS wrapper writes its own distribution pipes over the model's (`create_hot_water_distribution`).
+  it.each([['fhs', 'primary', false], ['epc', 'primary', false], ['core', 'primary', true], ['fhs', 'distribution', true]] as const)(
+    'on %s with a %s pipe, Distribution is a choice: %s', async (profile, type, offered) => {
+      await renderForm(pipe(type), false, [], profile);
+      expect((await choices()).includes('Distribution')).toBe(offered);
+    });
 });

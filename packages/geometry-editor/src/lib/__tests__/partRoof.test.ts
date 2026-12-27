@@ -8,15 +8,25 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import polygonClipping, { type Polygon } from 'polygon-clipping';
 import { describe, expect, it } from 'vitest';
+import { issueAction } from '../elementIssueActions';
 import type { BuildingElementOpaque, Element } from '../../geometry/types';
 import { createGeometryStore } from '../../stores/geometryStore';
 import { canonicalGeometrySchemaPort } from '../geometrySchemaPort';
 import { fitRoof, wallTopUnderRoof, type RoofFit } from '../fitRoof';
 import { bayFloorConstruction, drawHemieBundle, getHemieBundle, getHemieBundleMembers, hemieBundleHost, hemieBundleParameters, parseRoofRole, type BayParameters } from '../hemieBundles';
-import { drawRoofPart, fitRoofPart, partOutline, partRoofParameters, roofOutlineChanged, roofParameters, roofShape, shapeEdges, type RoofParameters, type StoreyOutline } from '../roofPart';
+import { drawRoofPart, fitRoofPart, isRoofStepRole, partOutline, partRoofParameters, roofOutlineChanged, roofParameters, roofShape, shapeEdges, type RoofParameters, type StoreyOutline } from '../roofPart';
 import { parseCsvSections } from '../../geometry/io/csvSectionRows';
+import { asOlderWriter } from './olderWriter';
+import { OPEN_FIXES, withWriterRow } from '../../geometry/io/openFixes';
 import { getRoofCover } from '../elementArea';
 import { currentUndoToast } from '../undoToast';
+
+// The glazing these files hold has the open area the old width × free area height rule wrote: each open lists it to
+// check (`openAreasToCheck`) until How it opens is chosen. These tests are about the roofs, so they leave those lines out.
+const withoutChecks = (notices: readonly string[]) => notices
+  .map((notice) => notice.split('\n').filter((line) => !line.includes(' needs a check: ')).join('\n')
+    .replace(/ ?\d+ values? needs? a check\./, '').trim())
+  .filter(Boolean);
 
 // The host gives an EPC-pinned file HEM:EPC's rules (they ask whether the building exists); other files FHS's.
 const EPC_PORT = { ...canonicalGeometrySchemaPort, targetRules: () => ({ requiredMetadataRows: ['IsExistingBuilding'], modelProfile: 'epc' as const }) };
@@ -81,8 +91,8 @@ function expectDrawn(store: ReturnType<typeof createGeometryStore>, p: RoofParam
   if ('problem' in placed) throw new Error(placed.problem);
   const all = Object.values(store.getState().elementsById);
   const anchor = store.getState().elementsById[placed.anchorId];
-  // The slopes (a conservatory's roof also has their glazing).
-  const members = getHemieBundleMembers(all, getHemieBundle(anchor)!.bundle_id).filter((m) => m.type === 'BuildingElementOpaque') as Array<Element & { area: number; pitch: number; base_height: number; is_unheated_pitched_roof: boolean }>;
+  // The slopes (a conservatory's roof also has their glazing, and a wall above a lower slope: its own test).
+  const members = getHemieBundleMembers(all, getHemieBundle(anchor)!.bundle_id).filter((m) => m.type === 'BuildingElementOpaque' && !isRoofStepRole(getHemieBundle(m)!.role)) as Array<Element & { area: number; pitch: number; base_height: number; is_unheated_pitched_roof: boolean }>;
   expect(members).toHaveLength(fit.faces.length);
   expect(members.reduce((s, m) => s + ringArea(m.coordinates), 0)).toBeCloseTo(ringArea(outline.edges.map((e) => e.a)), 2);
   for (const m of members.filter((m) => m.pitch > 0)) {
@@ -173,6 +183,24 @@ describe('a roof over a conservatory footprint', () => {
       expect(fit.faces.every((f) => f.pitch === (p.flat ? 0 : p.pitchChoice))).toBe(true);
     }
     expectDrawn(store, { ...added, pitchChoice: 20 }, fitted(outline, { ...added, pitchChoice: 20 }), outline);
+  });
+
+  it('t_shape: the lean-to over the stem stands above the head\'s rear slopes, and a wall closes each step', () => {
+    // The stem 1.2 m wide, the head 3.2 × 1.5 m, every slope at 20°. The stem's slope rises from the head's front wall over
+    // the head's ridge (0.75 m in) to the house; beside the stem, the head's rear slopes fall from that ridge to their
+    // eaves. Each step is a triangle 0.75 m long, from 0 to 1.5 × tan 20° = 0.55 m high at the head's rear wall.
+    const { store, bundleId } = fixture('t_shape');
+    const all = Object.values(store.getState().elementsById);
+    const p = { ...partRoofParameters(all, bundleId)!, pitchChoice: 20 };
+    const placed = drawRoofPart(store.getState(), p);
+    if ('problem' in placed) throw new Error(placed.problem);
+    const anchor = store.getState().elementsById[placed.anchorId];
+    const steps = getHemieBundleMembers(Object.values(store.getState().elementsById), getHemieBundle(anchor)!.bundle_id)
+      .filter((m) => isRoofStepRole(getHemieBundle(m)!.role)) as BuildingElementOpaque[];
+    const tan20 = Math.tan((20 * Math.PI) / 180);
+    expect(steps.map((m) => [m.name, m.pitch])).toEqual([['Conservatory 1 roof Conservatory 1 left side wall', 90], ['Conservatory 1 roof Conservatory 1 right side wall', 90]]);
+    // Its heights are stored to the centimetre: 0.75 × 0.55 / 2 = 0.21 m².
+    for (const m of steps) expect(m.area).toBeCloseTo(0.75 * 0.75 * tan20, 1);
   });
 
   it('rectangle: the lean-to is one slope from the front up to the house wall, at the pitch given', () => {
@@ -332,7 +360,7 @@ describe('a bay as tall as the bungalow wall, under a hipped house roof', () => 
     const bayId = getHemieBundle(store.getState().elementsById[placed.anchorId])!.bundle_id;
     return { store, all, bayId };
   };
-  type Plane = Element & { pitch: number; base_height: number };
+  type Plane = BuildingElementOpaque & { pitch: number; base_height: number };
   /** A plane's height at p: its base along its first edge, rising to the left of it. */
   const zOn = (e: Plane, p: P) => {
     const [a, b] = e.coordinates;
@@ -422,11 +450,37 @@ describe('a bay as tall as the bungalow wall, under a hipped house roof', () => 
     expect(all().filter((e) => getHemieBundle(e)?.part === bayId && getHemieBundle(e)?.role.startsWith('cheek:'))).toEqual([]);
   });
 
+  it('a bay roof an earlier fit did not join to the house roof on every slope is fitted again on open, and the notice gives its area', () => {
+    const { store, all, bayId } = house('vaulted');
+    const drawn = drawRoofPart(store.getState(), { ...partRoofParameters(all(), bayId)!, pitchChoice: 35 });
+    if ('problem' in drawn) throw new Error(drawn.problem);
+    const slopes = (s: typeof store) => Object.values(s.getState().elementsById).filter((e) => getHemieBundle(e)?.part === bayId && e.type === 'BuildingElementOpaque') as Plane[];
+    const right = slopes(store).map((f) => [f.name, f.area]);
+    const sum = (s: typeof store) => Math.round(slopes(s).reduce((t, f) => t + f.area, 0) * 100) / 100;
+    const whole = sum(store);
+    // As the earlier fit left it at some bearings: one side slope stops at the wall line.
+    const side = slopes(store).find((f) => f.coordinates.some((q) => q.y > HOST_Y + 0.01))!;
+    const { valleys: _v, run_on: _r, ...tag } = getHemieBundle(side)!;
+    const stopped = side.coordinates.map((q) => ({ ...q, y: Math.min(q.y, HOST_Y) }));
+    const stoppedArea = Math.round((unionArea([stopped]) / Math.cos((35 * Math.PI) / 180)) * 100) / 100;
+    store.setState((st) => ({ elementsById: { ...st.elementsById, [side.id]: { ...side, coordinates: stopped, area: stoppedArea, extra_json: { ...side.extra_json, hemie_bundle: tag } } as Element } }));
+    const open = (csv: string) => {
+      const opened = createGeometryStore();
+      return { opened, notices: opened.getState().loadFromCSV(csv).notices.join('\n') };
+    };
+    const saved = store.getState().generateCSV({ allowUnresolvedMigration: true });
+    const { opened, notices } = open(asOlderWriter(saved));
+    expect(slopes(opened).map((f) => [f.name, f.area])).toEqual(right);
+    expect(notices).toContain(`Opening the model fitted Bay 1 roof again to the roof behind it: its saved slopes did not all meet that roof. The area of its slopes changed from ${Math.round((whole - side.area + stoppedArea) * 100) / 100} m² to ${whole} m².`);
+    // This version's own save is not fitted again.
+    expect(open(opened.getState().generateCSV({ allowUnresolvedMigration: true })).notices).not.toMatch(/fitted Bay 1 roof/);
+  });
+
   it('cold: a U-value set on the heated slopes stays when the roof is fitted again', () => {
     const { store, all, bayId } = house();
     const drawn = drawRoofPart(store.getState(), { ...partRoofParameters(all(), bayId)!, pitchChoice: 35 });
     if ('problem' in drawn) throw new Error(drawn.problem);
-    const faces = () => all().filter((e) => getHemieBundle(e)?.part === bayId && e.type === 'BuildingElementOpaque');
+    const faces = () => all().filter((e) => getHemieBundle(e)?.part === bayId && e.type === 'BuildingElementOpaque') as Plane[];
     store.getState().updateElementsBulk(Object.fromEntries(faces().filter((f) => !f.is_unheated_pitched_roof).map((f) => [f.id, { extra_json: { ...f.extra_json, u_value: 0.2 } } as Partial<Element>])));
     const anchor = faces().find((f) => roofParameters(f))!;
     const again = drawRoofPart(store.getState(), roofParameters(anchor)!, anchor);
@@ -443,7 +497,7 @@ describe('a bay as tall as the bungalow wall, under a hipped house roof', () => 
     const deep = drawHemieBundle(store.getState(), 'bay', hemieBundleHost(anchor, all())!, { ...(hemieBundleParameters(anchor, all()) as BayParameters), centre: 5.54, depth: 3 }, anchor);
     if ('problem' in deep) throw new Error(deep.problem);
     expect(drawRoofPart(store.getState(), { ...partRoofParameters(all(), bayId)!, pitchChoice: 75 })).toEqual({
-      problem: 'The bay roof is higher than the ridge of the house roof behind it. Give the bay roof a lower pitch.',
+      problem: 'Bay 1 roof is higher than the ridge of the house roof. Give it a lower pitch.',
     });
   });
 
@@ -506,7 +560,7 @@ describe('a bay as tall as the bungalow wall, under a hipped house roof', () => 
     if ('problem' in bayRoof) throw new Error(bayRoof.problem);
     const before = store.getState().elementsById;
     expect(drawRoofPart(store.getState(), { level: 0, at: { x: -0.8, y: -1.1 } })).toEqual({
-      problem: 'Bay 1 roof cannot follow the house roof. The bay roof is higher than the ridge of the house roof behind it. Give the bay roof a lower pitch.',
+      problem: 'Bay 1 roof cannot follow the house roof. Bay 1 roof is higher than the ridge of the house roof. Give it a lower pitch.',
     });
     expect(store.getState().elementsById).toBe(before);
   });
@@ -655,9 +709,11 @@ describe('a bay roof over the wall head, closed by what is behind the wall line'
     const [wall, ...rest] = walls();
     expect(rest).toEqual([]);
     expect([wall.name, wall.type, wall.base_height]).toEqual(['Bay 1 roof end wall', 'BuildingElementOpaque', 2.4]);
-    // It faces north, over the flat roof; the house wall's split for the bay is not its fabric.
+    // It faces north, over the flat roof; the house wall's split for the bay is not its fabric. It
+    // continues the house wall, so it takes the fabric the file states in that wall's columns.
     expect((wall as Element & { orientation360: number }).orientation360).toBe(0);
-    expect(Object.keys(wall.extra_json ?? {}).sort()).toEqual(['geometry_face', 'hemie_bundle']);
+    expect(Object.keys(wall.extra_json ?? {}).sort()).toEqual(['areal_heat_capacity', 'geometry_face', 'hemie_bundle', 'mass_distribution_class', 'solar_absorption_coeff', 'u_value']);
+    expect(wall.extra_json).toMatchObject({ areal_heat_capacity: 'Medium', u_value: 0.18 });
     expect(wall.coordinates.every((q) => Math.abs(q.y - HOST_Y) < 1e-3)).toBe(true);
     // 0.56 between the hips' feet, falling to 0 at the bay's corners.
     expect(wall.area).toBeCloseTo((RISE * (2.4 + 0.8)) / 2, 2);
@@ -732,6 +788,67 @@ describe('a bay roof over the wall head, closed by what is behind the wall line'
     expect(walls().map((w) => w.name)).toEqual(['Bay 1 roof end wall']);
   });
 
+  it.each([
+    ['35°, chosen', 35, false],
+    ['20°, with no pitch chosen', 20, true],
+  ] as const)('a bay roof at %s, saved with no wall where it closes against the house roof: the open draws it again at its pitch with a line; saved, it opens quiet. In the editor its Refit is the fix, at its pitch', (_, pitch, blank) => {
+    const { store, all, roofBay, slopes, walls } = bungalow('hand-cold');
+    roofBay({ ...GABLE_ENDS, pitchChoice: pitch });
+    const closed = walls().map((w) => [w.name, w.area]);
+    expect(closed.length).toBeGreaterThan(0);
+    const anchor = () => slopes().find((f) => roofParameters(f))!;
+    const pitches = (elements: Element[]) => elements.filter((e) => parseRoofRole(getHemieBundle(e)?.role ?? '')?.kind === 'slope' && getHemieBundle(e)?.part).map((e) => (e as { pitch?: number }).pitch);
+    // As a release before bay roofs were closed against the house roof saved it: the walls left out, and (blank) no pitch chosen.
+    for (const w of walls()) store.getState().removeElement(w.id);
+    if (blank) {
+      const { pitchChoice: _p, ...rest } = roofParameters(anchor())!;
+      store.getState().updateElement(anchor().id, { extra_json: { ...anchor().extra_json, hemie_bundle: { ...getHemieBundle(anchor())!, parameters: rest } } } as never);
+    }
+    const rows = () => all().flatMap((e) => store.getState().validateElement(e).issues.map((i) => i.message).filter((m) => /roof planes\.$|Refit the roof\.$/.test(m)));
+    // In the editor (a house plane changed under it), the house plane's eaves on the bay roof name the bay roof's Refit.
+    expect(rows()).toEqual([`${anchor().name} (BuildingElementOpaque): 'Bay 1 roof' does not close against the house roof. Refit the roof.`]);
+    const opened = createGeometryStore({ defaultDefaultsPath: null });
+    // Saved by the last writer before this fix (`faultyRoofsOnOpen`).
+    const notices = opened.getState().loadFromCSV(withWriterRow(store.getState().generateCSV({ allowUnresolvedMigration: true }), OPEN_FIXES.faultyRoofsOnOpen.fixedInWriter - 1)).notices.join('\n');
+    expect(notices).toContain("Vulcan drew 'Bay 1 roof' again and closed it against the house roof.");
+    const openedAll = Object.values(opened.getState().elementsById);
+    expect((openedAll.filter((e) => /^cheek:/.test(getHemieBundle(e)?.role ?? '')) as Wall[]).map((w) => [w.name, w.area])).toEqual(closed);
+    expect(new Set(pitches(openedAll))).toEqual(new Set([pitch]));
+    // The pitch was the redraw's only: with none chosen, it still follows the roof behind.
+    expect(roofParameters(openedAll.find((e) => roofParameters(e)?.part)!)!.pitchChoice).toBe(blank ? undefined : pitch);
+    const again = createGeometryStore({ defaultDefaultsPath: null });
+    expect(again.getState().loadFromCSV(withWriterRow(opened.getState().generateCSV({ allowUnresolvedMigration: true }), OPEN_FIXES.faultyRoofsOnOpen.fixedInWriter - 1)).notices.join('\n')).not.toContain('closed it against the house roof');
+    // Refit, the row's button (`issueAction`, on the house plane the row is on): the row goes. A chosen pitch stays; with
+    // none chosen it follows the roof behind.
+    const fixes = all().flatMap((e) => store.getState().validateElement(e).issues.filter((i) => /Refit the roof\.$/.test(i.message))
+      .map((i) => issueAction(store, { elementId: e.id, fix: i.fix, message: i.message }, { epc: false })));
+    expect(fixes.map((fix) => fix?.label)).toEqual(['Refit']);
+    expect(fixes[0]!.run()).toBeUndefined();
+    expect(rows()).toEqual([]);
+    expect(roofParameters(anchor())!.pitchChoice).toBe(blank ? undefined : pitch);
+    if (!blank) expect(walls().map((w) => [w.name, w.area])).toEqual(closed);
+    expect(new Set(pitches(all()))).toEqual(new Set([blank ? 45 : pitch]));
+  });
+
+  it('a bay roof saved with one slope at a pitch the user typed and no wall where it closes against the house roof: the open keeps its planes; its Refit is the fix', () => {
+    const { store, all, roofBay, slopes, walls } = bungalow('hand-cold');
+    roofBay(GABLE_ENDS);
+    for (const w of walls()) store.getState().removeElement(w.id);
+    // As an earlier editor saved a pitch typed on the slope: the roof not marked as drawn.
+    const front = slopes().find((e) => getHemieBundle(e)!.role === 'slope:Bay 1 front')!;
+    store.setState((st) => ({ elementsById: { ...st.elementsById, [front.id]: { ...front, pitch: 30 } as Element } }));
+    const anchor = () => slopes().find((f) => roofParameters(f))!;
+    const { drawn: _marked, ...fitted } = roofParameters(anchor())!;
+    store.setState((st) => ({ elementsById: { ...st.elementsById, [anchor().id]: { ...anchor(), extra_json: { ...anchor().extra_json, hemie_bundle: { ...getHemieBundle(anchor())!, parameters: fitted } } } as Element } }));
+    expect(roofParameters(anchor())!.drawn).toBeUndefined();
+    const rows = () => all().flatMap((e) => store.getState().validateElement(e).issues.map((i) => i.message).filter((m) => /roof planes\.$|Refit the roof\.$/.test(m)));
+    expect(rows()).toEqual([`${anchor().name} (BuildingElementOpaque): 'Bay 1 roof' does not close against the house roof. Refit the roof.`]);
+    const opened = createGeometryStore({ defaultDefaultsPath: null });
+    const notices = opened.getState().loadFromCSV(withWriterRow(store.getState().generateCSV({ allowUnresolvedMigration: true }), OPEN_FIXES.faultyRoofsOnOpen.fixedInWriter - 1)).notices.join('\n');
+    expect(notices).not.toContain('closed it against the house roof');
+    expect((Object.values(opened.getState().elementsById).find((e) => e.name === front.name) as { pitch?: number }).pitch).toBe(30);
+  });
+
   it('a hand-drawn or flat house roof changed after the fit shows the bay roof out of date', () => {
     const { store, all, roofBay, slopes } = bungalow('flat');
     roofBay();
@@ -787,7 +904,7 @@ describe('a conservatory saved with its own roof, opened', () => {
     const store = storeFor(csv);
     // The open notice lists only what the load corrects anyway (a zone's height from its walls, a
     // notched plane's area since #1403); the re-read adds nothing to it.
-    const { notices } = store.getState().loadFromCSV(csv);
+    const notices = withoutChecks(store.getState().loadFromCSV(csv).notices);
     const corrected = notices.join('\n');
     const all = Object.values(store.getState().elementsById);
     const anchor = all.find((e) => getHemieBundle(e)?.kind === 'conservatory' && getHemieBundle(e)?.role === 'front-wall')!;
@@ -814,7 +931,8 @@ describe('a conservatory saved with its own roof, opened', () => {
         const words = column === 'max_window_open_area' ? 'open area' : column;
         if (column !== 'extra_json' && !corrected.includes(`${row.Name} ${words} `)) expect(saved[column], `${key} ${column}`).toBe(row[column]);
       }
-      const untagged = (cell: string) => ({ ...JSON.parse(cell || '{}'), hemie_bundle: undefined });
+      // A security risk an earlier editor filled in goes on open: the converter gives it (`securityRisksOnOpen`).
+      const untagged = (cell: string) => ({ ...JSON.parse(cell || '{}'), hemie_bundle: undefined, security_risk: undefined });
       expect(untagged(saved.extra_json), key).toEqual(untagged(row.extra_json));
     }
     // Planes over a rectangle are a fit; a lean-to over another footprint is kept as drawn.
@@ -829,7 +947,7 @@ describe('a conservatory saved with its own roof, opened', () => {
     expect(csv).not.toContain('roofGlazingFraction');
     const open = (text: string) => {
       const store = storeFor(text);
-      const { notices } = store.getState().loadFromCSV(text);
+      const notices = withoutChecks(store.getState().loadFromCSV(text).notices);
       const anchor = Object.values(store.getState().elementsById).find((e) => getHemieBundle(e)?.kind === 'conservatory' && getHemieBundle(e)?.role === 'front-wall')!;
       return { store, anchor, notice: notices.join('\n'), share: (getHemieBundle(anchor)!.parameters as { roofGlazingFraction?: number }).roofGlazingFraction };
     };
@@ -916,7 +1034,7 @@ describe('opening windows an earlier build saved wrongly', () => {
   const RECTANGLE = '../../geometry/__fixtures__/conservatory_footprints/rectangle.csv';
   const open = (csv: string) => {
     const store = storeFor(csv);
-    const { notices } = store.getState().loadFromCSV(csv);
+    const notices = withoutChecks(store.getState().loadFromCSV(csv).notices);
     const named = (name: string) => Object.values(store.getState().elementsById).find((e) => e.name === name) as Element & Record<string, number>;
     return { store, notice: notices.join('\n'), named };
   };
@@ -993,7 +1111,7 @@ describe('a conservatory saved with its own roof, opened: other saved states', (
   const RECTANGLE = '../../geometry/__fixtures__/conservatory_footprints/rectangle.csv';
   const opened = (csv: string) => {
     const store = storeFor(csv);
-    const { notices } = store.getState().loadFromCSV(csv);
+    const notices = withoutChecks(store.getState().loadFromCSV(csv).notices);
     const all = Object.values(store.getState().elementsById);
     const roof = all.filter((e) => getHemieBundle(e)?.kind === 'roof');
     return { store, notices, roof, p: roofParameters(roof.find((e) => roofParameters(e))!)! };
@@ -1060,7 +1178,7 @@ describe('a bay saved with its own roof, opened', () => {
     .map((row): [string, Record<string, string>] => [`${section.name}|${row.data.Name}`, row.data])));
   const open = (csv: string) => {
     const store = storeFor(csv);
-    const { notices } = store.getState().loadFromCSV(csv);
+    const notices = withoutChecks(store.getState().loadFromCSV(csv).notices);
     return { store, notices: notices.join('\n'), all: () => Object.values(store.getState().elementsById) };
   };
 
@@ -1068,7 +1186,8 @@ describe('a bay saved with its own roof, opened', () => {
   // 0.8 m / cos 35° = 0.977 m.
   const ROUNDED_TWICE: Record<string, Record<string, string>> = { box_pitched: { 'Exposed Elements|Bay 1 roof height': '0.98' } };
 
-  it.each(FILES)('%s: reads its roof as a roof part; every value as saved, and no notice', (name, path) => {
+  const CLOSED: Record<string, string[]> = { box_pitched: ['Bay 1 roof end wall'], canted_pitched: ['Bay 1 roof end wall'], two_storey_stack_pitched: ['Bay 2 roof wall to the loft'] };
+  it.each(FILES)('%s: reads its roof as a roof part; every value as saved, and no notice but a pitched roof closed against the house roof', (name, path) => {
     const csv = asCurrentFormat(readFileSync(join(import.meta.dirname, path), 'utf8'));
     const { store, notices, all } = open(csv);
     const bays = all().filter((e) => getHemieBundle(e)?.kind === 'bay' && getHemieBundle(e)?.role === 'front-wall');
@@ -1078,7 +1197,7 @@ describe('a bay saved with its own roof, opened', () => {
       const bay = getHemieBundle(anchor)!;
       expect(bay.parameters).not.toHaveProperty('roof');
       expect(getHemieBundleMembers(all(), bay.bundle_id).some((m) => getHemieBundle(m)!.role === 'roof')).toBe(false);
-      const roof = roofs.filter((e) => getHemieBundle(e)!.part === bay.bundle_id);
+      const roof = roofs.filter((e) => getHemieBundle(e)!.part === bay.bundle_id && roofParameters(e));
       const saved = /""roof"":""(flat|pitched)""/.exec(csv.split('\n').find((l) => l.includes(`""bundle_id"":""${bay.bundle_id}"",""role"":""front-wall""`))!)![1];
       const ownRoof = csv.includes(`""bundle_id"":""${bay.bundle_id}"",""role"":""roof""`);
       expect(roof.length).toBe(ownRoof ? 1 : 0);
@@ -1088,8 +1207,13 @@ describe('a bay saved with its own roof, opened', () => {
         expect(saved === 'flat' ? p.flat : p.pitchChoice).toBe(saved === 'flat' ? true : 35);
       }
     }
-    // Every row of the bays and their roofs saves every cell as the file has it, but the tags; nothing in the notice names them.
-    const names = new Set(all().filter((e) => getHemieBundle(e)).map((e) => e.name));
+    // A pitched bay roof saved before bay roofs were closed against the house roof is drawn again, closed (`faultyRoofsOnOpen`):
+    // the next test reads its planes and walls. Every other row of the bays and their roofs saves every cell as the file has
+    // it, but the tags; nothing in the notice names them.
+    const closed = CLOSED[name] ? roofs.filter((e) => roofParameters(e)?.part) : [];
+    for (const anchor of closed) expect(notices).toContain(`Vulcan drew '${getHemieBundle(anchor)!.bundle_name ?? anchor.name}' again and closed it against the house roof.`);
+    const redrawn = new Set(closed.map((e) => getHemieBundle(e)!.bundle_id));
+    const names = new Set(all().filter((e) => getHemieBundle(e) && !redrawn.has(getHemieBundle(e)!.bundle_id)).map((e) => e.name));
     const before = new Map([...rowsOf(csv)].filter(([key]) => names.has(key.split('|')[1])));
     const after = rowsOf(store.getState().generateCSV({ allowUnresolvedMigration: true }));
     // A bay floor saved with a copy of its ground floor's construction drops it on open, with a notice
@@ -1107,7 +1231,8 @@ describe('a bay saved with its own roof, opened', () => {
         continue;
       }
       for (const column of Object.keys(row)) if (column !== 'extra_json') expect(saved[column], `${key} ${column}`).toBe(ROUNDED_TWICE[name]?.[`${key} ${column}`] ?? row[column]);
-      const untagged = (cell: string) => ({ ...JSON.parse(cell || '{}'), hemie_bundle: undefined });
+      // A security risk an earlier editor filled in goes on open: the converter gives it (`securityRisksOnOpen`).
+      const untagged = (cell: string) => ({ ...JSON.parse(cell || '{}'), hemie_bundle: undefined, security_risk: undefined });
       expect(untagged(saved.extra_json), key).toEqual(untagged(row.extra_json));
     }
     // (A load-wide correction, such as a zone's volume from its walls, is listed as on main.)
@@ -1116,6 +1241,7 @@ describe('a bay saved with its own roof, opened', () => {
       if (!bayFloors.has(name)) expect(notices).not.toContain(name);
       expect(again.notices).not.toContain(name);
     }
+    expect(again.notices).not.toContain('closes against the house roof');
   });
 
   it.each(['box_mono35', 'box_one_side'])('%s: its 35° roof keeps the true slope height through open, save and open', (name) => {
@@ -1152,7 +1278,6 @@ describe('a bay saved with its own roof, opened', () => {
     expect(roofParameters(again)!.pitchChoice).toBeUndefined();
   });
 
-  const CLOSED: Record<string, string[]> = { box_pitched: ['Bay 1 roof end wall'], canted_pitched: ['Bay 1 roof end wall'], two_storey_stack_pitched: ['Bay 2 roof wall to the loft'] };
   it.each(FILES.filter(([, path]) => /pitched|flat|box_bay/.test(path)))('%s: its roof parameters fit the planes it saved, and its walls\' tops', (_name, path) => {
     const { store, all } = open(readFileSync(join(import.meta.dirname, path), 'utf8'));
     const anchors = all().filter((e) => roofParameters(e)?.part);

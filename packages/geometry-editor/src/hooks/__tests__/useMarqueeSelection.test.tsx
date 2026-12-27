@@ -3,6 +3,7 @@
 
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import type Konva from 'konva';
 
 import {
   releaseSendsClick,
@@ -38,13 +39,15 @@ function renderOrthogonalRoom(currentFloorZ: number) {
     setDrawMode: vi.fn(),
     setCurrentFloorZ: vi.fn(),
     zones: [{ id: 'z1' }],
+    snapRoomCorner: (world) => world,
   };
   const { result } = renderHook(() => useMarqueeSelection(deps));
+  // A partial Konva event: the handler reads only the stage pointer position.
   const event = {
     target: {
       getStage: () => ({ getPointerPosition: () => ({ x: 20, y: 30 }) }),
     },
-  };
+  } as unknown as Konva.KonvaEventObject<MouseEvent>;
 
   act(() => result.current.handleMarqueeEnd(event));
   return { createPlaceholderElement, updateElement };
@@ -80,6 +83,22 @@ describe('useMarqueeSelection orthogonal-room floor creation', () => {
       'BuildingElementGround-id',
       expect.not.objectContaining({ pitch: 180 }),
     );
+  });
+});
+
+describe('useMarqueeSelection release off the canvas', () => {
+  it('ends a box whose button is released outside the stage', () => {
+    const { result } = renderHook(() => useMarqueeSelection({
+      scale: 1, panOffset: { x: 0, y: 0 }, canvasCenter: { x: 0, y: 0 }, elementsById: {}, elementIds: [], drawMode: 'none',
+      setSelection: vi.fn(), setSelectedElementIds: vi.fn(), updateElement: vi.fn(), currentFloorZ: 0, floors: [],
+      orthogonalRoomStart: null, orthogonalRoomEnd: null, setOrthogonalRoomStart: vi.fn(), setOrthogonalRoomEnd: vi.fn(),
+      setDrawnRectangleRoom: vi.fn(), finalizeRoom: vi.fn(), createPlaceholderZone: vi.fn(), createPlaceholderElement: vi.fn(),
+      drawElementType: 'BuildingElementOpaque', setDrawMode: vi.fn(), setCurrentFloorZ: vi.fn(), zones: [],
+    } as unknown as UseMarqueeSelectionDeps));
+    act(() => result.current.setMarqueeSelection({ isActive: true, startX: 1, startY: 1, endX: 5, endY: 5 } as never));
+    expect(result.current.marqueeSelection).not.toBeNull();
+    act(() => { window.dispatchEvent(new MouseEvent('mouseup')); });
+    expect(result.current.marqueeSelection).toBeNull();
   });
 });
 

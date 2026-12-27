@@ -38,14 +38,17 @@
 // has many other consumers unrelated to this module (name-editing guards,
 // profile-top gating, the assembly-calculator bridge, etc.).
 
-import { storeyBaseWithout } from '../../lib/zoneDerivation';
+import { isVerticalLineWall, storeyBaseWithout, withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
+import { WALL_BELOW_SOURCE, wallBelowTop } from '../../lib/wallBelow';
+import { elementsOf } from '../../lib/roofCutouts';
 import { resolveFieldLabelContent } from '../../lib/schemaDescriptionOverrides';
 import { classifyOpaqueFabricVariantFromElement } from '../../lib/opaqueFabricVariant';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useNumericDraftInput } from '../numericDraftInput';
 import { roundToTwoDecimals, isVerticalPitch } from '../../geometry/constants';
-import { isExternalLineWall } from '../../geometry/thermalBridge/proposeExternalCorners';
 import {
+  areaFromFace3D,
+  canChooseDoor,
   getAreaBasedElementExportGeometry,
   getElementGrossArea,
   getOpaqueOpeningArea,
@@ -53,28 +56,24 @@ import {
   isUnheatedPitchedRoofPlanAreaElement,
 } from '../../lib/elementArea';
 import { areaRepeatsSize, readProfiledLineFace } from '../../lib/profileLineFace';
-import { findLinkedBasementGroundForLineElement } from '../../lib/basementGeometry';
-import { findSuspendedGroundSurfaceForLineElement } from '../../lib/suspendedFloorGeometry';
 import { isDormerAnchorElement } from '../../lib/dormerGeometry';
-import { getHemieBundle, isPartDrawnWall, PART_DRAWN_SOURCE, partOpeningRefusal } from '../../lib/hemieBundles';
-import { HEMIE_FRONT_DOOR } from '../../lib/hemieFabric';
+import { getHemieBundle, getHostSplit, isPartDrawnWall, PART_DRAWN_SOURCE, partOpeningRefusal } from '../../lib/hemieBundles';
+import { HEMIE_FRONT_DOOR, hemieConstructionType, hemieConstructionTypeLabel } from '../../lib/hemieFabric';
 import { useTargetRules } from '../../hooks/useTargetRules';
-import { useGeometryStore } from '../../stores/geometryStore';
+import { useGeometryStore, useGeometryStoreApi, type GeometryStoreApi } from '../../stores/geometryStore';
+import { groundFloorBase, groundFloorStoreyMove, isBundlePart, groundFloorWords, partBasementOnEpc, setStoreyBase, setWallOnGroundFloor } from '../../lib/groundFloorBase';
+import { storeyOfPoints } from '../../lib/suspendedFloorGeometry';
 import { baseForHeightOnWall, heightOnWall } from '../../lib/parentOrientation';
 import { isOrientationPitchAxis } from '../../lib/slopePitchAxis';
 import { facingHost, hostFacing, takesHostFacing } from '../../lib/parentOrientation';
 import {
   mergeUnheatedPitchedRoofCeilingElevationExtraJson,
-  readAuthoredUnheatedPitchedRoofCeilingElevationM,
+  readStoredUnheatedPitchedRoofCeilingElevationM,
   UNHEATED_PITCHED_ROOF_CEILING_ELEVATION_KEY,
   type UnheatedPitchedRoofCeilingElevationSource,
 } from '../../lib/unheatedPitchedRoofCeiling';
 import { ParentElementDropdown } from '../ParentElementDropdown';
-import { DefaultNote, DerivedSource, ParentSourceNote, Readout, SourceNote } from '../FieldSource';
-import { ResetFieldButton } from '../ResetFieldButton';
-import { fabricPresetForTarget } from '../../lib/fabricPreset';
-import { fabricPresetSourceFor, type FabricPresetSource } from '../../lib/fieldDefault';
-import { useFabricPresetRulesVersion } from '../../hooks/useFabricPresetRulesVersion';
+import { DerivedSource, LitButton, ParentSourceNote, Readout, SourceNote } from '../FieldSource';
 import { isOverridden } from '../../lib/fieldSource';
 import { StandardInput } from '../StandardInput';
 import { CompactSegmentedControl, YesNoControl } from '../WindowDetailControls';
@@ -96,6 +95,7 @@ import type {
   ElementFormStateCtx,
 } from './types';
 import { WindowWallLink } from '../WindowWallLink';
+import { Tooltip } from '../Tooltip';
 
 /** A door sits in a wall: not a roof slope or another door. A stated parent stays listed. */
 const doorHost = (parentName: string) => (parent: Element) =>
@@ -107,9 +107,10 @@ const isDoorElement = (element: Element | null | undefined) => element?.type ===
 function parentElementField(state: BuildingElementOpaqueFormState, ctx: ElementFormRenderCtx) {
   return (
     <>
-      {ctx.renderFieldLabel('Parent Element:', ctx.elementType, 'parent_element')}
+      {ctx.renderFieldLabel(ctx.fieldId('parent_element'), 'Parent element:', ctx.elementType, 'parent_element')}
       <div className="element-input" ref={ctx.registerBaseFieldRefs(['parentElement', 'parent_element'])}>
         <ParentElementDropdown
+          id={ctx.fieldId('parent_element')}
           value={state.parentElement}
           onChange={(value) => ctx.applyHostedParentElement(value, null)}
           elementType={ctx.elementType}
@@ -182,9 +183,9 @@ export interface BuildingElementOpaqueFormState {
   unheatedPitchedRoofCeilingElevationInput: NumericDraftInputBinding;
   /** Existing-building fabric (HEM:EPC): a door can be the front door. */
   constructionBands: boolean;
-  /** The values the element's preset gives it (`from <preset>`). */
-  presetSource: FabricPresetSource | undefined;
   applyExtraJsonMergeBulk: (patchesById: Record<string, Record<string, unknown>>) => void;
+  /** The store the element editor writes to: Use on a storey's base sets it there (`setStoreyBase`). */
+  store: GeometryStoreApi;
 }
 
 function useFormState(ctx: ElementFormStateCtx): BuildingElementOpaqueFormState {
@@ -222,15 +223,9 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementOpaqueFormState 
 
   const [isUnheatedPitchedRoof, setIsUnheatedPitchedRoof] = useState<boolean | undefined>(false);
   const [isExternalDoor, setIsExternalDoor] = useState<boolean>(false);
-  const targetRules = useTargetRules();
-  const { constructionBands } = targetRules;
+  const { constructionBands } = useTargetRules();
   const applyExtraJsonMergeBulk = useGeometryStore((s) => s.applyExtraJsonMergeBulk);
-  const storedPreset = useGeometryStore((s) => s.fabricPreset);
-  const presetRulesVersion = useFabricPresetRulesVersion();
-  const presetSource = useMemo(() => {
-    void presetRulesVersion;
-    return selected?.type === 'BuildingElementOpaque' ? fabricPresetSourceFor(selected, fabricPresetForTarget(storedPreset, targetRules)) : undefined;
-  }, [presetRulesVersion, selected, storedPreset, targetRules]);
+  const store = useGeometryStoreApi();
 
   return {
     widthInput: ctx.shared.widthInput,
@@ -254,8 +249,8 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementOpaqueFormState 
     setIsExternalDoor,
     unheatedPitchedRoofCeilingElevationInput,
     constructionBands,
-    presetSource,
     applyExtraJsonMergeBulk,
+    store,
   };
 }
 
@@ -273,7 +268,7 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
     state.setIsUnheatedPitchedRoof(element.is_unheated_pitched_roof);
     state.setIsExternalDoor(!!element.is_external_door);
     state.unheatedPitchedRoofCeilingElevationInput.setValue(
-      readAuthoredUnheatedPitchedRoofCeilingElevationM(element) ?? '',
+      readStoredUnheatedPitchedRoofCeilingElevationM(element) ?? '',
     );
     // The dormer-metadata hydrate block (setSelectedDormerType,
     // lateNumericInputSettersRef.current.dormer*, etc.) stays orchestrator-
@@ -292,8 +287,8 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
       elementType,
       selection,
       elementsById,
-      elementIds,
       commitExistingElementDraft,
+      fieldId,
       renderFieldLabel,
       renderFieldLabelWithComparisonIndicator,
       registerBaseFieldRefs,
@@ -337,7 +332,7 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
     const selectedOpaqueAreaSummary = (() => {
       if (!selectedElement || selectedElement.type !== 'BuildingElementOpaque') return null;
       const draftElement = { ...selectedElement, pitch: state.pitch } as Element;
-      const grossArea = selectedShape === 'polygon' || selectedShape === 'sloped-polygon'
+      const grossArea = selectedShape === 'polygon' || selectedShape === 'sloped-polygon' || areaFromFace3D(selectedElement)
         ? getElementGrossArea(draftElement, getGlobalOrientationOffset())
         : liveRectArea;
       const subtractedArea = getOpaqueOpeningArea(selectedElement, elementsById, getFloors(), getGlobalOrientationOffset());
@@ -356,20 +351,21 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
     // Base Height field stays the wall foot.
     const selectedFace = selectedElement ? readProfiledLineFace(selectedElement.extra_json) : null;
     const lowestEdgeM = selectedElement?.type === 'BuildingElementOpaque' && selectedFace?.bottom_profile.some((p) => p.h !== 0)
-      ? getAreaBasedElementExportGeometry(selectedElement, getGlobalOrientationOffset()).baseHeight
+      ? getAreaBasedElementExportGeometry(selectedElement, getGlobalOrientationOffset()).baseHeight ?? null
       : null;
 
     const canMarkUnheatedPitchedRoof = elementType === 'BuildingElementOpaque' && selectedShape === 'sloped-polygon';
-    // The roof's preset may say whether it is an unheated pitched roof: a blank flag follows it.
-    const presetUnheated = typeof state.presetSource?.values.is_unheated_pitched_roof === 'boolean' ? state.presetSource.values.is_unheated_pitched_roof : undefined;
-    const canMarkExternalDoor = elementType === 'BuildingElementOpaque'
+    const doorLike = elementType === 'BuildingElementOpaque'
       && !getHemieBundle(selectedElement)
       && selectedShape === 'line'
       && typeof state.pitch === 'number'
       && Number.isFinite(state.pitch)
-      && isVerticalPitch(state.pitch)
-      // A door sits in a wall; a wall with no host is not offered as a door.
-      && (!!state.isExternalDoor || !!state.parentElement);
+      && isVerticalPitch(state.pitch);
+    // The converters' door kind by its wall (`hemie.rs`; `builder.rs` openings_in_party_or_sheltered_walls_as_their_walls).
+    const hostedDoorKind = doorLike && state.isExternalDoor && state.parentElement && selectedElement
+      ? hemieConstructionType(selectedElement, Object.values(elementsById)) : undefined;
+    const canMarkExternalDoor = doorLike && !!selectedElement
+      && canChooseDoor({ ...selectedElement, is_external_door: !!state.isExternalDoor, parent_element: state.parentElement } as Element);
 
     // On existing-building fabric one external door is the front door: the only door is, unmarked.
     const isDoor = (el: Element) => el.type === 'BuildingElementOpaque' && el.is_external_door === true;
@@ -392,28 +388,37 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
     };
     const frontDoorField = doors.length === 1 ? (
       <div style={{ display: 'grid', gap: 4, minWidth: 0 }}>
-        {renderFieldLabel('Front door', elementType, undefined, <SourceNote>the only door</SourceNote>)}
-        <Readout value="Yes" label="Front door" />
+        {renderFieldLabel(fieldId('front_door'), 'Front door', elementType, undefined, <SourceNote>the only door</SourceNote>)}
+        <Readout value="Yes" id={fieldId('front_door')} />
       </div>
     ) : doors.length > 1 && selectedElement ? (
-      <div style={{ display: 'grid', gap: 4, minWidth: 0 }}>
-        {renderFieldLabel('Front door', elementType)}
+      <div data-field-key={HEMIE_FRONT_DOOR} style={{ display: 'grid', gap: 4, minWidth: 0 }}>
+        {renderFieldLabel({ group: fieldId('front_door') }, 'Front door', elementType)}
         <CompactSegmentedControl value={frontDoorMarked(selectedElement) ? 'yes' : 'no'} options={YES_NO_OPTIONS}
-          onChange={(value) => markFrontDoor(value === 'yes')} ariaLabel="Front door" />
+          onChange={(value) => markFrontDoor(value === 'yes')} labelledBy={fieldId('front_door')} />
         {otherFront && (
           <div className="field-source-note">
             {'Front door: '}
-            <button type="button" className="field-source-note__link" onClick={() => ctx.setSelection({ type: 'element', id: otherFront.id })}>{otherFront.name}</button>
+            <LitButton className="field-source-note__link" lightIds={[otherFront.id]} onClick={() => ctx.setSelection({ type: 'element', id: otherFront.id })}>{otherFront.name}</LitButton>
           </div>
         )}
       </div>
     ) : null;
     // External door and Front door side by side, straight after the size; Front door only where it applies.
-    const doorFields = canMarkExternalDoor ? (
-      <div data-door-fields style={{ display: 'grid', gridTemplateColumns: frontDoorField ? 'repeat(2, minmax(0, 1fr))' : '1fr', gap: 8 }}>
+    const doorFields = hostedDoorKind && selectedElement ? (
+      <div data-door-fields data-message-row style={{ display: 'grid', gridTemplateColumns: frontDoorField ? 'repeat(2, minmax(0, 1fr))' : '1fr', gap: 8 }}>
         <div style={{ display: 'grid', gap: 4, minWidth: 0 }}>
-          {renderFieldLabel(resolveFieldLabelContent('is_external_door'), elementType)}
-          <CompactSegmentedControl value={state.isExternalDoor ? 'yes' : 'no'} options={YES_NO_OPTIONS} ariaLabel="External door"
+          {renderFieldLabel(fieldId('is_external_door'), resolveFieldLabelContent('is_external_door'), elementType, 'is_external_door',
+            <ParentSourceNote parentName={state.parentElement} zoneId={selectedElement.zoneId} ctx={ctx} />)}
+          <Readout value={hemieConstructionTypeLabel(hostedDoorKind)} id={fieldId('is_external_door')} />
+        </div>
+        {frontDoorField}
+      </div>
+    ) : canMarkExternalDoor ? (
+      <div data-door-fields data-message-row style={{ display: 'grid', gridTemplateColumns: frontDoorField ? 'repeat(2, minmax(0, 1fr))' : '1fr', gap: 8 }}>
+        <div style={{ display: 'grid', gap: 4, minWidth: 0 }} ref={registerBaseFieldRefs('is_external_door')}>
+          {renderFieldLabel({ group: fieldId('is_external_door') }, resolveFieldLabelContent('is_external_door'), elementType)}
+          <CompactSegmentedControl value={state.isExternalDoor ? 'yes' : 'no'} options={YES_NO_OPTIONS} labelledBy={fieldId('is_external_door')}
             onChange={(value) => {
               const external = value === 'yes';
               if (external === !!state.isExternalDoor) return;
@@ -442,42 +447,33 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
     // load-bearing here (the same reason mechanicalVentilationTerminal.tsx
     // documents for its host dropdown).
     const allElements = Object.values(elementsById);
+    // The base a wall takes from its storey's ground floor (`groundFloorBase`). A bay, conservatory or dormer part follows its bundle, as in `groundFloorMiss` and `groundFloorStoreyMove`.
+    const fromGround = selectedElement && !isBundlePart(selectedElement) ? groundFloorBase(selectedElement, allElements) : null;
     const baseHeightResetTarget = (() => {
-      if (selection?.type === 'element') {
-        const el = elementsById[selection.id];
-        if (el?.type === 'BuildingElementOpaque' && isExternalLineWall(el)) {
-          const suspendedTarget = findSuspendedGroundSurfaceForLineElement(el, allElements);
-          if (suspendedTarget) {
-            return {
-              value: roundToTwoDecimals(suspendedTarget.surfaceM),
-              note: 'from the suspended floor',
-              title: 'Reset to suspended floor upper surface',
-            };
-          }
-          const basementTarget = findLinkedBasementGroundForLineElement(el, allElements);
-          if (basementTarget) {
-            const isUnheatedBasement = basementTarget.ground.floor_type === 'Unheated_basement';
-            return {
-              value: roundToTwoDecimals(basementTarget.targetBaseHeightM),
-              note: isUnheatedBasement
-                ? 'from the unheated basement'
-                : 'from the basement floor',
-              title: isUnheatedBasement
-                ? 'Reset to unheated basement wall height'
-                : 'Reset to basement floor surface',
-            };
-          }
-        }
+      // The wall above a bay or a conservatory stands on that part's roof: no floor gives its base.
+      if (getHostSplit(selectedElement)?.piece === 'strip') return null;
+      if (fromGround) {
+        return { value: fromGround.base, note: `from ${groundFloorWords(fromGround.ground)}` };
+      }
+      // A wall stands on the top of the wall below it.
+      const belowTop = selectedElement && isVerticalLineWall(selectedElement) ? wallBelowTop(selectedElement, elementsOf(elementsById)) : undefined;
+      if (belowTop !== undefined) {
+        return { value: belowTop, note: WALL_BELOW_SOURCE };
       }
       const floorBase = selectedElement ? storeyBaseWithout(selectedElement, getFloors(), allElements) : derivedBaseHeight;
-      return floorBase > 0
+      return floorBase !== null
         ? {
             value: floorBase,
             note: 'from the floor',
-            title: 'Reset to the base of the floor',
           }
         : null;
     })();
+
+    // On HEM:EPC a wall alone does not go down to a basement floor: that route takes a basement under part of a storey
+    // drawn on the floor below (`partBasementOnEpc`). The storey moving as a whole stays on offer.
+    const baseUseOff = state.constructionBands && selectedElement && fromGround && fromGround.base < 0
+      && !groundFloorStoreyMove(storeyOfPoints(selectedElement.coordinates), allElements, getFloors(), withEffectiveStoreyHeights(getFloors(), allElements))
+      ? partBasementOnEpc(storeyOfPoints(selectedElement.coordinates), fromGround.ground.name) : undefined;
 
     // A door's Base is above its wall's foot, as a window's sill (heightOnWall); a wall's is above the ground.
     const doorElement = selectedElement?.type === 'BuildingElementOpaque' && selectedElement.is_external_door === true ? selectedElement : undefined;
@@ -522,10 +518,8 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
             // A part wall the conversion refuses a door in is not offered (`partOpeningRefusal`).
             accepts={(wall) => doorHost(state.parentElement)(wall) && !partOpeningRefusal(wall, 'door', Object.values(elementsById), state.constructionBands)}
             onChange={(value) => applyHostedParentElement(value, null)}
-            onSelectWall={() => {
-              const wall = Object.values(elementsById).find((el) => el.name === state.parentElement && el.zoneId === elementZoneId);
-              if (wall) ctx.setSelection({ type: 'element', id: wall.id });
-            }}
+            hostId={Object.values(elementsById).find((el) => el.name === state.parentElement && el.zoneId === elementZoneId)?.id}
+            onSelectHost={(id) => ctx.setSelection({ type: 'element', id })}
           />
         ) : state.parentElement ? parentElementField(state, ctx) : null}
         {selectedShape !== 'polygon' && (
@@ -535,13 +529,13 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
         )}
         {doorFields}
         {!(selectedElement?.type === 'BuildingElementOpaque' && selectedElement.is_external_door === true && areaRepeatsSize(selectedElement, selectedShape)) && <>
-        {renderFieldLabelWithComparisonIndicator('Area (m²):', elementType, comparisonFieldIndicators.area, 'area', <SourceNote>from the drawing</SourceNote>)}
+        {renderFieldLabelWithComparisonIndicator(fieldId('area'), 'Area (m²):', elementType, comparisonFieldIndicators.area, 'area', <SourceNote>from the drawing</SourceNote>)}
         <div className="element-input" style={{ display: 'flex', flexDirection: 'column', gap: '2px', alignItems: 'stretch' }} ref={registerBaseFieldRef('area')}>
           {/* Net area is set by the drawing: HEM takes no other value, so it reads as text. */}
           <Readout
             value={formatToTwoDecimals(selectedOpaqueAreaSummary ? selectedOpaqueAreaSummary.netArea : (selectedShape === 'polygon' ? derivedPolygonArea : liveRectArea))}
             unit={fieldUnit('area')}
-            label="Area"
+            id={fieldId('area')}
           />
           {selectedOpaqueAreaSummary && (selectedOpaqueAreaSummary.cover || selectedOpaqueAreaSummary.subtractedArea > 0) && (
             <div className="field-source-note">
@@ -583,7 +577,7 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
         )}
         {showSlopePitchAxis ? (
           <>
-            {renderFieldLabel('Pitch axis:')}
+            {renderFieldLabel({ group: fieldId('pitch_axis') }, 'Pitch axis:')}
             <div className="element-input">
               <CompactSegmentedControl
                 value={orientationPitchAxis ? 'orientation' : 'bottom-edge'}
@@ -592,28 +586,37 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
                   { value: 'orientation', label: 'Orientation' },
                 ]}
                 onChange={(axis) => state.setSlopePitchAxis(selectedElement.id, axis)}
-                ariaLabel="Pitch axis"
+                labelledBy={fieldId('pitch_axis')}
               />
             </div>
           </>
         ) : null}
+        {/* A flat surface faces straight up: it has no orientation, and HEM reads none at pitch 0. The saved value stays. */}
+        {state.pitch === 0 ? null : <>
         {renderFieldLabel(
+          fieldId('orientation360'),
           'Orientation (degrees):',
           elementType,
           'orientation360',
           inherits ? <ParentSourceNote parentName={state.parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} />
             : partDrawn ? <SourceNote>{PART_DRAWN_SOURCE}</SourceNote> : undefined,
+          // The typed orientation's own commit: it turns the drawing.
+          inherits || partDrawn ? undefined : { put: ({ orientation360 }) => {
+            state.setOrientation360(orientation360);
+            state.applyOrientationToGeometry(orientation360);
+          } },
         )}
         <div className="element-input" style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }} ref={registerBaseFieldRefs('orientation360')}>
           {inherits ? (
             // A hosted element faces the way its host does: HEM takes no other value.
-            <Readout value={(selectedElement ? hostFacing(selectedElement, ctx.elementsById, ctx.getGlobalOrientationOffset()).orientation360 : undefined) ?? ''} unit={fieldUnit('orientation360')} label="Orientation" />
+            <Readout value={(selectedElement ? hostFacing(selectedElement, ctx.elementsById, ctx.getGlobalOrientationOffset()).orientation360 : undefined) ?? ''} unit={fieldUnit('orientation360')} id={fieldId('orientation360')} />
           ) : partDrawn ? (
-            <Readout value={Number.isFinite(state.orientation360) ? state.orientation360 : ''} unit={fieldUnit('orientation360')} label="Orientation" />
+            <Readout value={Number.isFinite(state.orientation360) ? state.orientation360 : ''} unit={fieldUnit('orientation360')} id={fieldId('orientation360')} />
           ) : (
           <div style={{ display: 'flex', gap: '4px', alignItems: 'flex-end', width: '100%' }}>
             <div style={{ flex: '1 1 auto', minWidth: 0 }}>
               <StandardInput
+                id={fieldId('orientation360')}
                 type="number"
                 value={Number.isFinite(state.orientation360) ? state.orientation360 : ''}
                 unit={fieldUnit('orientation360')}
@@ -630,10 +633,10 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
               />
             </div>
             {canFlipSelectedWallOrientation && (
+              <Tooltip tier="hint" text="Flip orientation by 180 degrees">
               <button
                 type="button"
                 className="btn btn-ghost btn-sm element-editor-input-action"
-                title="Flip orientation by 180 degrees"
                 onClick={() => {
                   if (selection?.type === 'element') {
                     flipElementOrientation(selection.id);
@@ -646,16 +649,22 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
               >
                 Flip 180°
               </button>
+              </Tooltip>
             )}
           </div>
           )}
         </div>
         </>}
+        </>}
         {renderFieldLabel(
+          fieldId('base_height'),
           `${resolveFieldLabelContent('base_height')} (m):`,
           elementType,
           'base_height',
-          partDrawn ? <SourceNote>{PART_DRAWN_SOURCE}</SourceNote> : <DerivedSource
+          partDrawn ? <SourceNote>{PART_DRAWN_SOURCE}</SourceNote>
+          // Off the wall below, the warning under the field carries Use: no second chip here.
+          : baseHeightResetTarget?.note === WALL_BELOW_SOURCE && baseResetShown !== undefined && isOverridden(baseResetShown, baseInput.value, 0.01) ? null
+          : <DerivedSource
             derived={baseResetShown}
             current={baseInput.value}
             tolerance={0.01}
@@ -663,8 +672,27 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
             useLabel={`Use ${baseHeightResetTarget?.note?.replace(/^from /, '') ?? 'the floor'}`}
             unit="m"
             fieldLabel="Base height"
+            off={baseUseOff}
             onUse={() => {
               if (!baseHeightResetTarget) return;
+              // A base every wall of the storey takes from its ground floor is the storey's: set there, it moves the walls and what stands on them.
+              const floors = getFloors();
+              const move = selectedElement && fromGround
+                ? groundFloorStoreyMove(storeyOfPoints(selectedElement.coordinates), allElements, floors, withEffectiveStoreyHeights(floors, allElements))
+                : undefined;
+              if (move) {
+                state.baseHeightInput.setValue(baseHeightResetTarget.value);
+                return setStoreyBase(state.store, move);
+              }
+              // Else the wall alone goes onto its ground floor and keeps its top; the fields show what the store holds.
+              if (selectedElement && fromGround) {
+                setWallOnGroundFloor(state.store, selectedElement, fromGround.base);
+                const held = state.store.getState().elementsById[selectedElement.id] as { base_height?: number; height?: number; area?: number } | undefined;
+                if (typeof held?.height === 'number') state.heightInput.setValue(held.height);
+                if (typeof held?.area === 'number') state.areaInput.setValue(held.area);
+                if (typeof held?.base_height === 'number') state.baseHeightInput.setValue(held.base_height);
+                return;
+              }
               state.baseHeightInput.setValue(baseHeightResetTarget.value);
               commitExistingElementDraft({ base_height: baseHeightResetTarget.value });
             }}
@@ -675,9 +703,9 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
           style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }}
           ref={registerBaseFieldRefs('base_height')}
         >
-          {partDrawn ? <Readout value={baseInput.value} unit={fieldUnit('base_height')} label={resolveFieldLabelContent('base_height')} /> : <StandardInput
+          {partDrawn ? <Readout value={baseInput.value} unit={fieldUnit('base_height')} id={fieldId('base_height')} /> : <StandardInput
+            id={fieldId('base_height')}
             {...numericInputProps(baseInput)}
-            aria-label={resolveFieldLabelContent('base_height')}
             unit={fieldUnit('base_height')}
             variant="ghost"
             size="md"
@@ -690,18 +718,13 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
         </div>
         {canMarkUnheatedPitchedRoof ? (
           <>
-            {renderFieldLabel('Unheated pitched roof', elementType, undefined, presetUnheated === undefined ? undefined
-              : state.isUnheatedPitchedRoof === undefined || state.isUnheatedPitchedRoof === presetUnheated ? <DefaultNote preset={state.presetSource} />
-                : (
-                  <ResetFieldButton align="note" label={`Use ${state.presetSource!.name}: ${presetUnheated ? 'Yes' : 'No'}`} title={`Use ${state.presetSource!.name}: ${presetUnheated ? 'Yes' : 'No'}`}
-                    ariaLabel={`Unheated pitched roof: use ${state.presetSource!.name}, ${presetUnheated ? 'Yes' : 'No'}`}
-                    onClick={() => { state.setIsUnheatedPitchedRoof(undefined); commitExistingElementDraft({ is_unheated_pitched_roof: undefined }); }} />
-                ))}
-            <div className="element-input">
+            {/* The drawing decides whether a roof is an unheated pitched roof, never its preset (`fabric_preset.rs`). */}
+            {renderFieldLabel({ group: fieldId('is_unheated_pitched_roof') }, 'Unheated pitched roof', elementType)}
+            <div className="element-input" ref={registerBaseFieldRefs('is_unheated_pitched_roof')}>
               <YesNoControl
-                ariaLabel="Unheated pitched roof"
+                labelledBy={fieldId('is_unheated_pitched_roof')}
                 // A blank answer shows as unanswered: showing No would hide that the run asks for it, and No would not store it.
-                value={state.isUnheatedPitchedRoof ?? presetUnheated}
+                value={state.isUnheatedPitchedRoof}
                 onChange={(checked) => {
                   state.setIsUnheatedPitchedRoof(checked);
                   if (checked) state.setIsExternalDoor(false);
@@ -714,13 +737,15 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
             </div>
           </>
         ) : null}
-        {canMarkUnheatedPitchedRoof && (state.isUnheatedPitchedRoof ?? presetUnheated) ? (
+        {canMarkUnheatedPitchedRoof && state.isUnheatedPitchedRoof ? (
           <>
             {renderFieldLabel(
+              fieldId('ceiling_elevation'),
               'Ceiling / heat-loss boundary elevation (m):',
               elementType,
               UNHEATED_PITCHED_ROOF_CEILING_ELEVATION_KEY,
               unheatedPitchedRoofCeilingElevationSuggestion && unheatedPitchedRoofCeilingElevationSuggestion.source !== 'authored'
+                && state.unheatedPitchedRoofCeilingElevationInput.inputValue === ''
                 ? <SourceNote>from the {unheatedPitchedRoofCeilingElevationSourceLabel(unheatedPitchedRoofCeilingElevationSuggestion.source)}</SourceNote>
                 : undefined,
             )}
@@ -733,6 +758,7 @@ export const buildingElementOpaqueFormModule: ElementFormModule<BuildingElementO
               ])}
             >
               <StandardInput
+                id={fieldId('ceiling_elevation')}
                 {...numericInputProps(state.unheatedPitchedRoofCeilingElevationInput)}
                 unit={fieldUnit(UNHEATED_PITCHED_ROOF_CEILING_ELEVATION_KEY)}
                 variant="ghost"

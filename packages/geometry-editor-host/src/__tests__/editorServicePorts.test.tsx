@@ -21,6 +21,9 @@ const schemaPort: GeometrySchemaPort = Object.freeze({
   getBaseFieldsForElementType: () => Object.freeze([]),
   getApplianceKeys: () => Object.freeze([]),
   getStrictestIntegerKeysForElementType: () => new Set<string>(),
+  getSchemaSubtypeForElementData: () => undefined,
+  getConditionalRequiredFields: () => Object.freeze([]),
+  validateProperty: () => ({ valid: true }),
   findParameter: () => null,
 });
 

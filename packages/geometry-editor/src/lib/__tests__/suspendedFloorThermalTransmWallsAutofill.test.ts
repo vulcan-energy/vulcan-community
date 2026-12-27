@@ -26,8 +26,7 @@ function wall(partial: Partial<BuildingElementOpaque> & Pick<BuildingElementOpaq
 }
 
 describe('suspendedFloorThermalTransmWallsAutofill', () => {
-  it('resolveOpaqueWallUValueForThermalTransmAutofill reads top-level then extra_json u_value', () => {
-    expect(resolveOpaqueWallUValueForThermalTransmAutofill(wall({ id: 'a', name: 'a', area: 1, u_value: 0.25 }))).toBe(0.25);
+  it('resolveOpaqueWallUValueForThermalTransmAutofill reads the extra_json u_value', () => {
     expect(
       resolveOpaqueWallUValueForThermalTransmAutofill(
         wall({ id: 'b', name: 'b', area: 1, extra_json: { u_value: 0.3 } }),
@@ -58,8 +57,8 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
         zoneId: 'z1',
         area: 10,
         pitch: 90,
-        u_value: 0.2,
-      } as BuildingElementOpaque),
+        extra_json: { u_value: 0.2 },
+      }),
     };
     expect(hasSuspendedFloorThermalTransmWallsAutofillSources(elements, [], 'z1')).toBe(true);
     expect(computeWeightedThermalTransmWallsFromZoneExternalWalls(elements, [], 'z1')).toBe(0.2);
@@ -73,8 +72,8 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
         zoneId: 'z1',
         area: 10,
         pitch: 90,
-        u_value: 0.2,
-      } as BuildingElementOpaque),
+        extra_json: { u_value: 0.2 },
+      }),
       w2: wall({
         id: 'w2',
         name: 'East wall',
@@ -82,7 +81,7 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
         area: 20,
         pitch: 90,
         extra_json: { u_value: 0.35 },
-      } as BuildingElementOpaque),
+      }),
     };
 
     const result = computeSuspendedThermalTransmWallsAutofillResult(elements, [], 'z1');
@@ -91,8 +90,8 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
     expect(result.sources[0]).toMatchObject({
       elementId: 'w1',
       label: 'North wall',
-      basis: 'top_level_u_value',
-      basisLabel: 'wall U-value',
+      basis: 'stored_fabric_u',
+      basisLabel: 'stored fabric U',
     });
     expect(result.sources[1]).toMatchObject({
       elementId: 'w2',
@@ -111,12 +110,12 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
         floorId: '0',
         area: 10,
         pitch: 90,
-        u_value: 0.2,
+        extra_json: { u_value: 0.2 },
         coordinates: [
           { x: 0, y: 0, z: 0 },
           { x: 5, y: 0, z: 0 },
-        ] as any,
-      } as BuildingElementOpaque),
+        ],
+      }),
       w1: wall({
         id: 'w1',
         name: 'Upper wall',
@@ -124,12 +123,12 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
         floorId: '1',
         area: 100,
         pitch: 90,
-        u_value: 0.9,
+        extra_json: { u_value: 0.9 },
         coordinates: [
           { x: 0, y: 0, z: 1 },
           { x: 5, y: 0, z: 1 },
-        ] as any,
-      } as BuildingElementOpaque),
+        ],
+      }),
     };
     const ground = {
       id: 'g1',
@@ -172,12 +171,12 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
         floorId: '0',
         area: 12,
         pitch: 90,
-        u_value: 0.2,
+        extra_json: { u_value: 0.2 },
         coordinates: [
           { x: 0, y: 0, z: 0 },
           { x: 5, y: 0, z: 0 },
         ],
-      } as BuildingElementOpaque),
+      }),
       pointOnly: wall({
         id: 'pointOnly',
         name: 'Point-only wall',
@@ -185,12 +184,12 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
         floorId: '0',
         area: 20,
         pitch: 90,
-        u_value: 0.9,
+        extra_json: { u_value: 0.9 },
         coordinates: [
           { x: 5, y: 0, z: 0 },
           { x: 7, y: -2, z: 0 },
         ],
-      } as BuildingElementOpaque),
+      }),
       colinearPointOnly: wall({
         id: 'colinearPointOnly',
         name: 'Colinear point-only wall',
@@ -198,12 +197,12 @@ describe('suspendedFloorThermalTransmWallsAutofill', () => {
         floorId: '0',
         area: 30,
         pitch: 90,
-        u_value: 1.2,
+        extra_json: { u_value: 1.2 },
         coordinates: [
           { x: 5, y: 0, z: 0 },
           { x: 7, y: 0, z: 0 },
         ],
-      } as BuildingElementOpaque),
+      }),
     };
 
     const result = computeSuspendedThermalTransmWallsAutofillResultForGroundElement(elements, [], ground);

@@ -2,20 +2,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { describe, expect, it, vi } from 'vitest';
-import type { Element } from '../../geometry/types';
+import type { BuildingElementOpaque } from '../../geometry/types';
 import { coerceElementToStrictestNumericTyping } from '../schemaCoercion';
 
 describe('schema coercion capability', () => {
   it('uses the supplied schema capability instead of a hidden schema cache', () => {
     const getStrictestIntegerKeysForElementType = vi.fn(() => new Set(['pitch']));
-    const element = {
+    const element: BuildingElementOpaque = {
       id: 'wall-1',
       name: 'Wall',
       type: 'BuildingElementOpaque',
       pitch: 90.6,
       orientation360: 181.234,
+      parent_element: null,
+      coordinates: [],
+      width: 4,
+      height: 2.4,
+      area: 9.6,
       extra_json: { pitch: 44.7 },
-    } as unknown as Element;
+    };
 
     coerceElementToStrictestNumericTyping(element, {
       availability: 'available',

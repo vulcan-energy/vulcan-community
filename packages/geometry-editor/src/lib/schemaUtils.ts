@@ -7,12 +7,10 @@ import {
   asSchemaNode,
   isSchemaNode,
   schemaType,
-  variantTitleFor,
   type SchemaNode,
 } from './schemaTypes';
 import { resolveRefChain, resolveSchemaRef } from './schemaRefResolver';
-
-export type { SchemaNode } from './schemaTypes';
+import { getContextPathForElementType, isElementKindSchemaDef, ownSchemaDefs } from './fieldTooltipMap';
 
 type SchemaSearchMatch = { param: SchemaNode; paramId: string; path: string[] };
 
@@ -41,7 +39,7 @@ export interface ParameterInfo {
 /**
  * Extract units from description text (e.g., "(unit: m²)")
  */
-export function extractUnitsFromDescription(description: string): string | null {
+function extractUnitsFromDescription(description: string): string | null {
   const unitMatch = description.match(/\(unit:\s*([^)]+)\)/i);
   return unitMatch?.[1]?.trim() || null;
 }
@@ -49,7 +47,7 @@ export function extractUnitsFromDescription(description: string): string | null 
 /**
  * Extract constraints (min, max, enum) from a parameter schema
  */
-export function extractConstraints(param: SchemaNode): {
+function extractConstraints(param: SchemaNode): {
   min?: number;
   max?: number;
   enum?: unknown[];
@@ -83,7 +81,12 @@ function resolveRefPreservingLocal(param: SchemaNode, root: SchemaNode): SchemaN
 }
 
 /**
- * Recursively search for a parameter in schema properties and $defs
+ * Recursively search for a parameter, by its exact key, in schema properties and $defs. A node is read whole: its own
+ * `properties`, and every branch it composes (`$ref`, `oneOf`, `anyOf`, `allOf`, `if`/`then`/`else`, `items`,
+ * `additionalProperties`), so a node that has both `properties` and a `oneOf` (the FHS `ColdWaterSource`) is searched
+ * in both. `blocked` names the `$defs` the search does not enter: another element kind's, so a field never takes the
+ * text of a field of the same name on another element (a ground floor's edge insulation Depth is not a window
+ * shading's Depth).
  */
 function searchInObject(
   obj: SchemaNode,
@@ -91,46 +94,43 @@ function searchInObject(
   root: SchemaNode,
   path: string[] = [],
   results: SchemaSearchMatch[] = [],
-  visitedRefs: Set<string> = new Set()
+  visitedRefs: Set<string> = new Set(),
+  blocked: (defName: string) => boolean = () => false,
 ): void {
-  // Handle $ref
   if (obj.$ref) {
+    const defName = /^#\/\$defs\/([^/]+)$/.exec(obj.$ref)?.[1];
     // Guard the active ref chain only: a repeated $ref along the current chain is a
     // cycle and must terminate, but the same $def reached again via a sibling path
     // is legitimate, so the ref is removed once its subtree has been searched.
-    if (visitedRefs.has(obj.$ref)) return;
-    const resolved = resolveSchemaRef(root, obj.$ref);
+    const resolved = (defName && blocked(defName)) || visitedRefs.has(obj.$ref) ? null : resolveSchemaRef(root, obj.$ref);
     if (resolved) {
       visitedRefs.add(obj.$ref);
-      searchInObject(resolved, paramId, root, path, results, visitedRefs);
+      searchInObject(resolved, paramId, root, path, results, visitedRefs, blocked);
       visitedRefs.delete(obj.$ref);
     }
-    return;
   }
 
-  // Handle oneOf/anyOf - search in each option
-  if (obj.oneOf || obj.anyOf) {
-    const options = obj.oneOf || obj.anyOf;
-    for (let i = 0; options && i < options.length; i++) {
-      searchInObject(options[i], paramId, root, path, results, visitedRefs);
+  // Each option of a oneOf/anyOf.
+  for (const options of [obj.oneOf, obj.anyOf]) {
+    for (const option of Array.isArray(options) ? options : []) {
+      searchInObject(option, paramId, root, path, results, visitedRefs, blocked);
     }
-    return;
   }
 
-  // Handle conditional / composed schemas used heavily by the FHS fabric defs.
+  // Conditional / composed schemas, used heavily by the FHS fabric defs.
   if (Array.isArray(obj.allOf)) {
     for (let i = 0; i < obj.allOf.length; i++) {
-      searchInObject(obj.allOf[i], paramId, root, [...path, 'allOf', String(i)], results, visitedRefs);
+      searchInObject(obj.allOf[i], paramId, root, [...path, 'allOf', String(i)], results, visitedRefs, blocked);
     }
   }
   if (obj.if) {
-    searchInObject(obj.if, paramId, root, [...path, 'if'], results, visitedRefs);
+    searchInObject(obj.if, paramId, root, [...path, 'if'], results, visitedRefs, blocked);
   }
   if (obj.then) {
-    searchInObject(obj.then, paramId, root, [...path, 'then'], results, visitedRefs);
+    searchInObject(obj.then, paramId, root, [...path, 'then'], results, visitedRefs, blocked);
   }
   if (obj.else) {
-    searchInObject(obj.else, paramId, root, [...path, 'else'], results, visitedRefs);
+    searchInObject(obj.else, paramId, root, [...path, 'else'], results, visitedRefs, blocked);
   }
 
   // Search in properties
@@ -149,40 +149,35 @@ function searchInObject(
         }
       }
 
-      // Case-insensitive partial match
-      if (key.toLowerCase().includes(paramId.toLowerCase()) ||
-          fullPath.toLowerCase().includes(paramId.toLowerCase())) {
-        const param = value;
-        const resolvedParam = param.$ref ? resolveRefPreservingLocal(param, root) : param;
-        if (resolvedParam && !results.some(r => r.paramId === key && r.path.join('.') === fullPath)) {
-          results.push({ param: resolvedParam, paramId: key, path: newPath });
-        }
-      }
-
       // Recursively search nested properties
       if (value && typeof value === 'object') {
-        searchInObject(value, paramId, root, newPath, results, visitedRefs);
+        searchInObject(value, paramId, root, newPath, results, visitedRefs, blocked);
       }
     }
   }
 
   // Search in items (for arrays)
   if (obj.items) {
-    searchInObject(obj.items, paramId, root, path, results, visitedRefs);
+    searchInObject(obj.items, paramId, root, path, results, visitedRefs, blocked);
   }
 
   // Search in additionalProperties
   if (isSchemaNode(obj.additionalProperties)) {
-    searchInObject(obj.additionalProperties, paramId, root, path, results, visitedRefs);
+    searchInObject(obj.additionalProperties, paramId, root, path, results, visitedRefs, blocked);
   }
 }
 
+function elementTypeHasNoDefinition(root: SchemaNode, elementType: string): boolean {
+  const defs = root.$defs ?? {};
+  return !(elementType in defs) && !(`${elementType}FHS` in defs) && getContextPathForElementType(elementType) === undefined;
+}
+
 /**
- * Find a parameter in the schema by paramId
- * Supports simple names, dot-separated paths, and fuzzy matching
+ * Find a parameter in the schema by its exact key (or dot-separated path).
  * @param paramId - The parameter ID to search for
  * @param contextPath - Optional path to limit search scope (e.g., ['$defs', 'BuildingElement'])
- * @param elementType - Optional element type to prefer when multiple matches exist (e.g., 'BuildingElementGround')
+ * @param elementType - The element kind whose field this is: the search reads only that kind's own definitions, or,
+ *   for a kind with none (Global Settings), the schema's top-level inputs.
  */
 // One answer per schema root and query: field labels and tooltips ask for the same
 // parameters on every render, and the fallback searches walk the whole schema.
@@ -211,6 +206,10 @@ function findParameterInRoot(
 ): ParameterInfo | null {
 
   const results: SchemaSearchMatch[] = [];
+  // An element kind's field is searched for in its own definitions only (its name, its FHS name, its context).
+  const ownDefs = new Set([...(elementType ? ownSchemaDefs(elementType) : []), contextPath?.[contextPath.length - 1]]);
+  const blocked = (defName: string) => elementType !== undefined && !ownDefs.has(defName)
+    && !(elementType === 'BuildingElementGround' && defName.startsWith('BuildingElementGround')) && isElementKindSchemaDef(defName);
 
   // SIMPLE DIRECT LOOKUP: If we have elementType, directly look it up in $defs
   // This is much simpler and more reliable than navigating through contextPath
@@ -280,7 +279,7 @@ function findParameterInRoot(
       // FHS fabric schemas often hide properties inside allOf/if/then branches.
       // Search within the resolved element definition as a fallback before giving up.
       if (results.length === 0 && resolvedDef) {
-        searchInObject(resolvedDef, paramId, root, ['$defs', actualElementTypeName], results);
+        searchInObject(resolvedDef, paramId, root, ['$defs', actualElementTypeName], results, new Set(), blocked);
       }
 
       // Special case: Lighting - count and power are in ZoneLightingBulbs (nested under bulbs.additionalProperties)
@@ -381,26 +380,8 @@ function findParameterInRoot(
       // Resolve $ref if needed
       contextNode = resolveNode(contextNode, root);
 
-      // Handle additionalProperties pattern (used in FHS schema for BuildingElement)
-      // The oneOf might be inside additionalProperties instead of directly on the node
-      let oneOfNode = contextNode?.oneOf;
-      if (!oneOfNode && isSchemaNode(contextNode?.additionalProperties)) {
-        const resolvedAdditional = resolveNode(contextNode.additionalProperties, root);
-        if (resolvedAdditional && resolvedAdditional.oneOf) {
-          oneOfNode = resolvedAdditional.oneOf;
-        }
-      }
-
-      // Search within context normally
-      // (elementType direct lookup already handled above if provided)
-      // Handle additionalProperties.oneOf pattern
-      if (oneOfNode && Array.isArray(oneOfNode)) {
-        for (const option of oneOfNode) {
-          searchInObject(option, paramId, root, contextPath, results);
-        }
-      } else if (contextNode) {
-        searchInObject(contextNode, paramId, root, contextPath, results);
-      }
+      // The search reads the node whole: its own properties, its oneOf options and its additionalProperties.
+      if (contextNode) searchInObject(contextNode, paramId, root, contextPath, results, new Set(), blocked);
     }
   }
 
@@ -408,7 +389,12 @@ function findParameterInRoot(
   // BUT: If contextPath was provided, we should have found results in that context
   // Only fall back to broad search if no contextPath was provided
   // This prevents finding wrong results (like PV pitch) when we have a valid context
-  if (results.length === 0 && (!contextPath || contextPath.length === 0)) {
+  // A kind with no definition of its own (Global Settings, System) takes only a top-level input of that key: a
+  // deeper one of the same name belongs to another object.
+  const ownRootInput = elementType !== undefined && elementTypeHasNoDefinition(root, elementType) ? root.properties?.[paramId] : undefined;
+  if (results.length === 0 && ownRootInput) {
+    results.push({ param: ownRootInput.$ref ? resolveRefPreservingLocal(ownRootInput, root) : ownRootInput, paramId, path: [paramId] });
+  } else if (results.length === 0 && elementType === undefined && (!contextPath || contextPath.length === 0)) {
     // Search in root properties
     if (root.properties) {
       searchInObject(root.properties, paramId, root, [], results);
@@ -592,730 +578,4 @@ function findParameterInRoot(
     param,
     source
   };
-}
-
-/**
- * Search result item for schema search
- */
-export interface SearchResult {
-  key: string;
-  path: string[]; // Array of path segments
-  jsonPath: string; // JSON Pointer format
-  dotPath: string; // Dot-separated path
-  type: string | string[];
-  param: SchemaNode; // The schema object
-  variants?: string[]; // Which oneOf/anyOf variants this property applies to (e.g., ["BuildingElementTransparent"])
-}
-
-/**
- * Navigate to a node in the schema by path
- */
-export function navigateToPath(path: string[], useFHSSchema = false): ParameterInfo | null {
-  const root = asSchemaNode(getSchemaObjectForMode(useFHSSchema));
-  if (!root) return null;
-
-  if (path.length === 0) {
-    // Root level - return schema root info
-    return {
-      name: 'root',
-      title: 'Schema Root',
-      description: root.description || '',
-      type: 'object',
-      jsonPath: '#/',
-      parentKeys: [],
-      param: root
-    };
-  }
-
-  let current: SchemaNode | null = root;
-  const resolvedPath: string[] = [];
-
-  // Navigate through path segments
-  for (let i = 0; i < path.length; i++) {
-    const segment = path[i];
-
-      if (current && typeof current === 'object') {
-        // Handle $ref
-        if (current.$ref) {
-          current = resolveSchemaRef(root, current.$ref);
-        }
-        if (!current) return null;
-
-      // Check if this is a root-level property (first segment)
-      if (i === 0 && root.properties && root.properties[segment]) {
-        current = root.properties[segment];
-        resolvedPath.push('properties', segment);
-      }
-      // Check if this is a $defs entry (first segment)
-      else if (i === 0 && root.$defs && root.$defs[segment]) {
-        current = root.$defs[segment];
-        resolvedPath.push('$defs', segment);
-      }
-      // Navigate within current object
-      else if (current.properties && current.properties[segment]) {
-        current = current.properties[segment];
-        resolvedPath.push(segment);
-      } else if (current.$defs && current.$defs[segment]) {
-        current = current.$defs[segment];
-        resolvedPath.push(segment);
-      }
-      // Handle additionalProperties pattern (e.g., HeatSourceWet)
-      else if (isSchemaNode(current.additionalProperties)) {
-        const additionalProps = current.additionalProperties;
-        const resolvedAdditional = resolveNode(additionalProps, root);
-
-        if (resolvedAdditional) {
-          // Check if segment exists in oneOf/anyOf options
-          let found = false;
-          if (resolvedAdditional.oneOf && Array.isArray(resolvedAdditional.oneOf)) {
-            for (const option of resolvedAdditional.oneOf) {
-              const resolvedOption = option.$ref ? resolveSchemaRef(root, option.$ref) : option;
-              if (resolvedOption && resolvedOption.properties && resolvedOption.properties[segment]) {
-                current = resolvedOption.properties[segment];
-                resolvedPath.push(segment);
-                found = true;
-                break;
-              }
-            }
-          }
-          if (!found && resolvedAdditional.anyOf && Array.isArray(resolvedAdditional.anyOf)) {
-            for (const option of resolvedAdditional.anyOf) {
-              const resolvedOption = option.$ref ? resolveSchemaRef(root, option.$ref) : option;
-              if (resolvedOption && resolvedOption.properties && resolvedOption.properties[segment]) {
-                current = resolvedOption.properties[segment];
-                resolvedPath.push(segment);
-                found = true;
-                break;
-              }
-            }
-          }
-          if (!found && resolvedAdditional.properties && resolvedAdditional.properties[segment]) {
-            current = resolvedAdditional.properties[segment];
-            resolvedPath.push(segment);
-            found = true;
-          }
-          if (!found) {
-            return null; // Path not found
-          }
-        } else {
-          return null; // Path not found
-        }
-      } else {
-        return null; // Path not found
-      }
-    } else {
-      return null;
-    }
-  }
-
-  // Resolve final $ref if needed
-  current = current ? resolveNode(current, root) : null;
-
-  if (!current) return null;
-
-  // Check if this property came from a oneOf/anyOf variant
-  // We need to trace back to see if the parent had oneOf/anyOf
-  let variants: string[] | undefined = undefined;
-  try {
-    // Navigate back to parent to check for oneOf/anyOf
-    let parentNode: SchemaNode | null = root;
-    const parentPath = path.slice(0, -1);
-    const propertyName = path[path.length - 1];
-
-    // Navigate to parent
-    for (let i = 0; i < parentPath.length; i++) {
-      const segment = parentPath[i];
-      if (i === 0 && root.properties && root.properties[segment]) {
-        parentNode = root.properties[segment];
-      } else if (parentNode?.properties && parentNode.properties[segment]) {
-        parentNode = parentNode.properties[segment];
-      } else if (isSchemaNode(parentNode?.additionalProperties)) {
-        const additionalProps = parentNode.additionalProperties;
-        const resolvedAdditional = resolveNode(additionalProps, root);
-        if (resolvedAdditional && resolvedAdditional.properties && resolvedAdditional.properties[segment]) {
-          parentNode = resolvedAdditional.properties[segment];
-        }
-      }
-
-      // Resolve $ref
-      parentNode = parentNode ? resolveNode(parentNode, root) : null;
-    }
-
-    // Check if parent has additionalProperties with oneOf/anyOf
-    if (isSchemaNode(parentNode?.additionalProperties)) {
-      const additionalProps = parentNode.additionalProperties;
-      const resolvedAdditional = resolveNode(additionalProps, root);
-
-      if (resolvedAdditional) {
-        const variantList: string[] = [];
-        if (resolvedAdditional.oneOf && Array.isArray(resolvedAdditional.oneOf)) {
-          for (const option of resolvedAdditional.oneOf) {
-            const resolvedOption = resolveNode(option, root);
-            if (resolvedOption && resolvedOption.properties && resolvedOption.properties[propertyName]) {
-              const variantTitle = variantTitleFor(resolvedOption);
-              if (variantTitle) variantList.push(variantTitle);
-            }
-          }
-        }
-        if (resolvedAdditional.anyOf && Array.isArray(resolvedAdditional.anyOf)) {
-          for (const option of resolvedAdditional.anyOf) {
-            const resolvedOption = resolveNode(option, root);
-            if (resolvedOption && resolvedOption.properties && resolvedOption.properties[propertyName]) {
-              const variantTitle = variantTitleFor(resolvedOption);
-              if (variantTitle && !variantList.includes(variantTitle)) variantList.push(variantTitle);
-            }
-          }
-        }
-        if (variantList.length > 0) {
-          variants = variantList;
-        }
-      }
-    }
-
-    // Also check if parent itself has oneOf/anyOf
-    if (!variants && parentNode) {
-      const variantList: string[] = [];
-      if (parentNode.oneOf && Array.isArray(parentNode.oneOf)) {
-        for (const option of parentNode.oneOf) {
-          const resolvedOption = resolveNode(option, root);
-          if (resolvedOption && resolvedOption.properties && resolvedOption.properties[propertyName]) {
-            const variantTitle = variantTitleFor(resolvedOption);
-            if (variantTitle) variantList.push(variantTitle);
-          }
-        }
-      }
-      if (parentNode.anyOf && Array.isArray(parentNode.anyOf)) {
-        for (const option of parentNode.anyOf) {
-          const resolvedOption = resolveNode(option, root);
-          if (resolvedOption && resolvedOption.properties && resolvedOption.properties[propertyName]) {
-            const variantTitle = variantTitleFor(resolvedOption);
-            if (variantTitle && !variantList.includes(variantTitle)) variantList.push(variantTitle);
-          }
-        }
-      }
-      if (variantList.length > 0) {
-        variants = variantList;
-      }
-    }
-  } catch {
-    // If variant detection fails, continue without variants
-  }
-
-  const description = current.description || '';
-  const units = extractUnitsFromDescription(description);
-  const constraints = extractConstraints(current);
-
-  const type = schemaType(current.type);
-
-  return {
-    name: path[path.length - 1] || '',
-    title: current.title || path[path.length - 1] || '',
-    description,
-    type,
-    units: units || undefined,
-    constraints: Object.keys(constraints).length > 0 ? constraints : undefined,
-    jsonPath: `#/${resolvedPath.join('/')}`,
-    parentKeys: resolvedPath.slice(0, -1),
-    param: current,
-    variants
-  };
-}
-
-/**
- * Get children of a node at the given path
- */
-export function getChildrenOfPath(path: string[], useFHSSchema = false): SearchResult[] {
-  const root = asSchemaNode(getSchemaObjectForMode(useFHSSchema));
-  if (!root) return [];
-
-  let current: SchemaNode | null = root;
-
-  // If path is empty, return root-level properties
-  if (path.length === 0) {
-    const children: SearchResult[] = [];
-    if (root.properties) {
-      for (const [key, value] of Object.entries(root.properties)) {
-        const resolvedParam = resolveNode(value, root);
-
-        if (resolvedParam) {
-          const type = schemaType(resolvedParam.type);
-
-          children.push({
-            key,
-            path: [key],
-            jsonPath: `#/properties/${key}`,
-            dotPath: key,
-            type,
-            param: resolvedParam
-          });
-        }
-      }
-    }
-    return children;
-  }
-
-  // Navigate to the node
-  for (let i = 0; i < path.length; i++) {
-    const segment = path[i];
-
-    if (current) {
-      current = resolveNode(current, root);
-      if (!current) return [];
-
-      // First segment - check root properties or $defs
-      if (i === 0 && root.properties && root.properties[segment]) {
-        current = root.properties[segment];
-      } else if (i === 0 && root.$defs && root.$defs[segment]) {
-        current = root.$defs[segment];
-      }
-      // Subsequent segments - navigate within current object
-      else if (current.properties && current.properties[segment]) {
-        current = current.properties[segment];
-      } else if (current.$defs && current.$defs[segment]) {
-        current = current.$defs[segment];
-      }
-      // Handle additionalProperties pattern (e.g., Zone -> ZoneInput -> BuildingElement)
-      else if (isSchemaNode(current.additionalProperties)) {
-        const additionalProps = current.additionalProperties;
-        const resolvedAdditional = resolveNode(additionalProps, root);
-
-        if (resolvedAdditional) {
-          // Check if segment exists in properties of the resolved additionalProperties
-          if (resolvedAdditional.properties && resolvedAdditional.properties[segment]) {
-            current = resolvedAdditional.properties[segment];
-          } else {
-            // If not found in properties, check oneOf/anyOf options
-            let found = false;
-            if (resolvedAdditional.oneOf && Array.isArray(resolvedAdditional.oneOf)) {
-              for (const option of resolvedAdditional.oneOf) {
-                const resolvedOption = resolveNode(option, root);
-                if (resolvedOption && resolvedOption.properties && resolvedOption.properties[segment]) {
-                  current = resolvedOption.properties[segment];
-                  found = true;
-                  break;
-                }
-              }
-            }
-            if (!found && resolvedAdditional.anyOf && Array.isArray(resolvedAdditional.anyOf)) {
-              for (const option of resolvedAdditional.anyOf) {
-                const resolvedOption = resolveNode(option, root);
-                if (resolvedOption && resolvedOption.properties && resolvedOption.properties[segment]) {
-                  current = resolvedOption.properties[segment];
-                  found = true;
-                  break;
-                }
-              }
-            }
-            if (!found) {
-              return [];
-            }
-          }
-        } else {
-          return [];
-        }
-      } else {
-        return [];
-      }
-    } else {
-      return [];
-    }
-  }
-
-  // Resolve final $ref if needed - keep resolving until we get a node without $ref
-  current = current ? resolveNode(current, root) : null;
-
-  if (!current) return [];
-
-  // Get children from properties
-  const children: SearchResult[] = [];
-  const seenKeys = new Set<string>();
-
-  // Helper to add a child if not already seen
-  const addChild = (key: string, value: SchemaNode, childPath: string[], variantTitle?: string) => {
-    const resolvedParam = resolveNode(value, root);
-
-    if (resolvedParam) {
-      const type = schemaType(resolvedParam.type);
-
-      const jsonPathParts = path.length > 0
-        ? ['properties', ...path, key]
-        : ['properties', key];
-
-      // If key already exists, merge variants
-      const existing = children.find(c => c.key === key);
-      if (existing) {
-        if (variantTitle && existing.variants && !existing.variants.includes(variantTitle)) {
-          existing.variants.push(variantTitle);
-        } else if (variantTitle && !existing.variants) {
-          existing.variants = [variantTitle];
-        }
-      } else {
-        children.push({
-          key,
-          path: childPath,
-          jsonPath: `#/${jsonPathParts.join('/')}`,
-          dotPath: childPath.join('.'),
-          type,
-          param: resolvedParam,
-          variants: variantTitle ? [variantTitle] : undefined
-        });
-        seenKeys.add(key);
-      }
-    }
-  };
-
-  // Check if current node has properties
-  if (current.properties && typeof current.properties === 'object') {
-    for (const [key, value] of Object.entries(current.properties)) {
-      addChild(key, value, [...path, key]);
-    }
-  }
-
-  // Check for additionalProperties (e.g., HeatSourceWet uses this pattern)
-  if (isSchemaNode(current.additionalProperties)) {
-    const additionalProps = current.additionalProperties;
-    const resolvedAdditional = resolveNode(additionalProps, root);
-
-    // If additionalProperties resolves to a oneOf/anyOf, extract children from all options
-    if (resolvedAdditional) {
-      if (resolvedAdditional.oneOf && Array.isArray(resolvedAdditional.oneOf)) {
-        for (const option of resolvedAdditional.oneOf) {
-          const resolvedOption = resolveNode(option, root);
-          if (resolvedOption && resolvedOption.properties) {
-            // Extract variant title (from title field or type const)
-            const variantTitle = variantTitleFor(resolvedOption);
-
-            for (const [key, value] of Object.entries(resolvedOption.properties)) {
-              // Skip the 'type' field itself as it's just a discriminator
-              if (key !== 'type') {
-                addChild(key, value, [...path, key], variantTitle);
-              }
-            }
-          }
-        }
-      } else if (resolvedAdditional.anyOf && Array.isArray(resolvedAdditional.anyOf)) {
-        for (const option of resolvedAdditional.anyOf) {
-          const resolvedOption = resolveNode(option, root);
-          if (resolvedOption && resolvedOption.properties) {
-            const variantTitle = variantTitleFor(resolvedOption);
-
-            for (const [key, value] of Object.entries(resolvedOption.properties)) {
-              if (key !== 'type') {
-                addChild(key, value, [...path, key], variantTitle);
-              }
-            }
-          }
-        }
-      } else if (resolvedAdditional.properties) {
-        // additionalProperties itself has properties (unlikely but possible)
-        for (const [key, value] of Object.entries(resolvedAdditional.properties)) {
-          addChild(key, value, [...path, key]);
-        }
-      }
-    }
-  }
-
-  // Also check if the resolved node has oneOf/anyOf - extract children from all options
-  if (current.oneOf && Array.isArray(current.oneOf)) {
-    for (const option of current.oneOf) {
-      const resolvedOption = resolveNode(option, root);
-      if (resolvedOption && resolvedOption.properties) {
-        // Extract variant title
-        const variantTitle = variantTitleFor(resolvedOption);
-
-        for (const [key, value] of Object.entries(resolvedOption.properties)) {
-          if (key !== 'type') {
-            addChild(key, value, [...path, key], variantTitle);
-          }
-        }
-      }
-    }
-  }
-
-  if (current.anyOf && Array.isArray(current.anyOf)) {
-    for (const option of current.anyOf) {
-      const resolvedOption = resolveNode(option, root);
-      if (resolvedOption && resolvedOption.properties) {
-        const variantTitle = variantTitleFor(resolvedOption);
-
-        for (const [key, value] of Object.entries(resolvedOption.properties)) {
-          if (key !== 'type') {
-            addChild(key, value, [...path, key], variantTitle);
-          }
-        }
-      }
-    }
-  }
-
-  return children;
-}
-
-/**
- * Build search index from a subschema (starting from a given path)
- */
-function buildSearchIndex(
-  node: SchemaNode,
-  root: SchemaNode,
-  basePath: string[] = [],
-  index: SearchResult[] = [],
-  seen: WeakSet<object> = new WeakSet(),
-  variantTitle?: string
-): void {
-  // Prevent infinite loops
-  if (seen.has(node)) return;
-  seen.add(node);
-
-  // Handle $ref
-  if (node.$ref) {
-    const resolved = resolveSchemaRef(root, node.$ref);
-    if (resolved) {
-      buildSearchIndex(resolved, root, basePath, index, seen, variantTitle);
-    }
-    return;
-  }
-
-  // Handle oneOf/anyOf - extract variant titles and index each option
-  if (node.oneOf || node.anyOf) {
-    const options = node.oneOf || node.anyOf;
-    for (const option of options || []) {
-      const resolvedOption = resolveNode(option, root);
-      if (!resolvedOption) continue;
-      const optionVariantTitle = variantTitleFor(resolvedOption);
-      buildSearchIndex(resolvedOption, root, basePath, index, seen, optionVariantTitle);
-    }
-    return;
-  }
-
-  // Index properties
-  if (node.properties && typeof node.properties === 'object') {
-    for (const [key, value] of Object.entries(node.properties)) {
-      const resolvedParam = resolveNode(value, root);
-
-      if (resolvedParam) {
-        const fullPath = [...basePath, key];
-        const type = schemaType(resolvedParam.type);
-
-        // Build JSON path correctly
-        const jsonPathParts = basePath.length > 0
-          ? ['properties', ...basePath, key]
-          : ['properties', key];
-
-        // Check if this key already exists in index (from another variant)
-        const existing = index.find(item => item.key === key && item.dotPath === fullPath.join('.'));
-        if (existing) {
-          // Merge variants
-          if (variantTitle && existing.variants && !existing.variants.includes(variantTitle)) {
-            existing.variants.push(variantTitle);
-          } else if (variantTitle && !existing.variants) {
-            existing.variants = [variantTitle];
-          }
-        } else {
-          index.push({
-            key,
-            path: fullPath,
-            jsonPath: `#/${jsonPathParts.join('/')}`,
-            dotPath: fullPath.join('.'),
-            type,
-            param: resolvedParam,
-            variants: variantTitle ? [variantTitle] : undefined
-          });
-        }
-
-        // Recursively index nested properties
-        if (resolvedParam.properties || resolvedParam.$ref) {
-          buildSearchIndex(resolvedParam, root, fullPath, index, seen, variantTitle);
-        }
-      }
-    }
-  }
-
-  // Index items (for arrays)
-  if (node.items) {
-    buildSearchIndex(node.items, root, basePath, index, seen, variantTitle);
-  }
-
-  // Index additionalProperties
-  if (isSchemaNode(node.additionalProperties)) {
-    buildSearchIndex(node.additionalProperties, root, basePath, index, seen, variantTitle);
-  }
-}
-
-/**
- * Search within a subschema (from a given path)
- * If fromPath is empty or null, searches entire schema
- */
-export function searchSubschema(
-  searchTerm: string,
-  fromPath: string[] | null = null,
-  useFHSSchema = false,
-): SearchResult[] {
-  const root = asSchemaNode(getSchemaObjectForMode(useFHSSchema));
-  if (!root) return [];
-
-  if (!searchTerm.trim()) return [];
-
-  const term = searchTerm.toLowerCase().trim();
-
-  // If fromPath is null or empty, search entire schema
-  if (!fromPath || fromPath.length === 0) {
-    // Build index from root
-    const index: SearchResult[] = [];
-    buildSearchIndex(root, root, [], index, new WeakSet());
-
-    // Search and rank results
-    const results: Array<SearchResult & { score: number }> = [];
-
-    for (const item of index) {
-      let score = 0;
-      const keyLower = item.key.toLowerCase();
-      const dotPathLower = item.dotPath.toLowerCase();
-
-      // Exact key match (highest priority)
-      if (keyLower === term) {
-        score = 1000;
-      }
-      // Key starts with term
-      else if (keyLower.startsWith(term)) {
-        score = 500;
-      }
-      // Key contains term
-      else if (keyLower.includes(term)) {
-        score = 200;
-      }
-      // Path contains term
-      else if (dotPathLower.includes(term)) {
-        score = 100;
-      }
-      // Path segment matches
-      else if (item.path.some(seg => seg.toLowerCase().includes(term))) {
-        score = 50;
-      }
-
-      if (score > 0) {
-        results.push({ ...item, score });
-      }
-    }
-
-    // Sort by score (descending), then alphabetically
-    results.sort((a, b) => {
-      if (a.score !== b.score) return b.score - a.score;
-      return a.dotPath.localeCompare(b.dotPath);
-    });
-
-    return results.map((result) => {
-      const item: SearchResult & { score?: number } = { ...result };
-      delete item.score;
-      return item;
-    });
-  }
-
-  // Build index from the subschema
-  let startNode: SchemaNode | null = root;
-
-  // Navigate to starting path
-  for (const segment of fromPath) {
-    if (startNode) {
-      startNode = resolveNode(startNode, root);
-      if (!startNode) {
-        startNode = root;
-        break;
-      }
-
-      if (startNode.properties && startNode.properties[segment]) {
-        startNode = startNode.properties[segment];
-      } else if (startNode.$defs && startNode.$defs[segment]) {
-        startNode = startNode.$defs[segment];
-      } else {
-        // Path not found, search from root
-        startNode = root;
-        break;
-      }
-    }
-  }
-
-  // Resolve $ref if needed
-  startNode = startNode ? (resolveNode(startNode, root) ?? root) : root;
-
-  // Build index from this node's subtree
-  const index: SearchResult[] = [];
-  buildSearchIndex(startNode, root, fromPath, index, new WeakSet());
-
-  // Search and rank results
-  const results: Array<SearchResult & { score: number }> = [];
-
-  for (const item of index) {
-    let score = 0;
-    const keyLower = item.key.toLowerCase();
-    const dotPathLower = item.dotPath.toLowerCase();
-
-    // Exact key match (highest priority)
-    if (keyLower === term) {
-      score = 1000;
-    }
-    // Key starts with term
-    else if (keyLower.startsWith(term)) {
-      score = 500;
-    }
-    // Key contains term
-    else if (keyLower.includes(term)) {
-      score = 200;
-    }
-    // Path contains term
-    else if (dotPathLower.includes(term)) {
-      score = 100;
-    }
-    // Path segment matches
-    else if (item.path.some(seg => seg.toLowerCase().includes(term))) {
-      score = 50;
-    }
-
-    if (score > 0) {
-      // Bonus for shorter paths (closer to current location)
-      const pathDepth = item.path.length - fromPath.length;
-      score += Math.max(0, 10 - pathDepth);
-
-      results.push({ ...item, score });
-    }
-  }
-
-  // Sort by score (descending), then alphabetically
-  results.sort((a, b) => {
-    if (a.score !== b.score) return b.score - a.score;
-    return a.dotPath.localeCompare(b.dotPath);
-  });
-
-  return results.map((result) => {
-    const item: SearchResult & { score?: number } = { ...result };
-    delete item.score;
-    return item;
-  });
-}
-
-/**
- * Parse a path string into path array
- * Supports: JSON Pointer (#/properties/Control), dot-path (Control.setPoint), or simple name
- * Handles trailing dots by treating them as partial paths
- */
-export function parsePath(pathStr: string): { path: string[]; format: 'json-pointer' | 'dot-path' | 'simple'; isPartial?: boolean } | null {
-  if (!pathStr.trim()) return null;
-
-  const trimmed = pathStr.trim();
-
-  // JSON Pointer format
-  if (trimmed.startsWith('#/')) {
-    const segments = trimmed.slice(2).split('/').filter(Boolean);
-    // Remove 'properties' or '$defs' prefix if present (we'll handle it in navigation)
-    const filtered = segments.filter(s => s !== 'properties' && s !== '$defs');
-    return { path: filtered, format: 'json-pointer' };
-  }
-
-  // Dot-path format
-  if (trimmed.includes('.')) {
-    const segments = trimmed.split('.').filter(Boolean);
-    const isPartial = trimmed.endsWith('.');
-    return { path: segments, format: 'dot-path', isPartial };
-  }
-
-  // Simple name (will trigger fuzzy search)
-  return { path: [trimmed], format: 'simple' };
 }

@@ -3183,9 +3183,9 @@
     ]
   },
   {
-    "case": "a cheek wall with no part",
+    "case": "a lower part's roof's cheek wall (no part)",
     "element": "Cheek",
-    "held": true,
+    "held": false,
     "elements": [
       {
         "name": "W00",

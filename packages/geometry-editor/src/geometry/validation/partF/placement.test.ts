@@ -30,7 +30,7 @@ function makeBgAreaContinuousFinding(required: number, supplied: number): PartFF
     required,
     supplied,
     units: 'cm²',
-    shortLabel: `Background area: ${supplied} / ${required} cm²`,
+    shortLabel: `Air vent area: ${supplied} / ${required} cm²`,
     fullMessage: 'test',
     affectedElementIds: [],
   };
@@ -262,6 +262,17 @@ describe('planBackgroundVents — window selection', () => {
     expect(plan!.drafts.every((v) => v.parent_element === null)).toBe(true);
   });
 
+  it('a window in a party wall or a wall to an unheated space opens to no outside air: no vent goes in it', () => {
+    const wall = (name: string, type: string) => ({ id: newId(), name, type, coordinates: [{ x: -1, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }], isPlaceholder: false });
+    const inWall = (name: string, host: string) => ({ ...makeWindow(name, 0, 0), parent_element: host });
+    const plan = planBackgroundVents(makeBgAreaContinuousFinding(200, 0), baseInput(), {
+      elements: [wall('Party', 'BuildingElementPartyWall'), wall('Garage wall', 'BuildingElementAdjacentUnconditionedSpace_Simple'),
+        inWall('PartyW', 'Party'), inWall('GarageW', 'Garage wall')] as never,
+      spaceLabels: [makeRoomLabel('bedroom', 0, 0)],
+    });
+    expect(plan!.drafts.every((v) => v.parent_element === null)).toBe(true);
+  });
+
   it('bedroom window beats living-room window when both contain a candidate vent', () => {
     const finding = makeBgAreaContinuousFinding(40, 0); // small → 1 vent expected for some inputs
     const livingWindow = makeWindow('LivingW', 10, 10);
@@ -444,7 +455,7 @@ describe('planBackgroundVents — summary', () => {
       elements: [],
       spaceLabels: [],
     });
-    expect(plan!.summary).toMatch(/^6 background vents \(.+ cm² total\)$/);
+    expect(plan!.summary).toMatch(/^6 air vents \(.+ cm² total\)$/);
   });
 
   it('summary uses singular when count = 1', () => {
@@ -454,7 +465,7 @@ describe('planBackgroundVents — summary', () => {
       elements: existing,
       spaceLabels: [],
     });
-    expect(plan!.summary).toMatch(/^1 background vent \(/);
+    expect(plan!.summary).toMatch(/^1 air vent \(/);
   });
 });
 

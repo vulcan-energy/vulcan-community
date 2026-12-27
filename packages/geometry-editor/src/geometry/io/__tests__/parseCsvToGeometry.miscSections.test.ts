@@ -4,7 +4,11 @@
 import { describe, expect, it } from 'vitest';
 import { parseCsvToGeometry } from '../parseCsvToGeometry';
 import { createGeometryStore } from '../../../stores/geometryStore';
-import type { Element, Zone } from '../../types';
+import type { BuildingElementTransparent, ElectricBattery, Element, WaterPipework, Zone } from '../../types';
+
+/** The element of this name in a store, which must be of this type. */
+const named = <T extends Element['type']>(store: ReturnType<typeof createGeometryStore>, name: string, type: T) =>
+  Object.values(store.getState().elementsById).find((e): e is Extract<Element, { type: T }> => e.name === name && e.type === type)!;
 
 describe('parseCsvToGeometry — miscellaneous section handling', () => {
   const windowCsv = (referenceRow: string, midHeight: number, partMidHeight: number) => `
@@ -27,7 +31,7 @@ Window 1,Living,BuildingElementTransparent,1.2,90,1,1.2,0,3.2,,0.1,0.4,${midHeig
     const window = parsed.elements.find((element) => element.type === 'BuildingElementTransparent');
 
     expect(window?.mid_height).toBe(3.8);
-    expect((window?.extra_json as any).window_part_list).toEqual([{ mid_height_air_flow_path: 3.8 }]);
+    expect(window!.extra_json!.window_part_list).toEqual([{ mid_height_air_flow_path: 3.8 }]);
     expect(parsed.metadata.vulcanCsvVersion).toBe(1);
   });
 
@@ -62,7 +66,7 @@ PV 1,OnSiteGeneration,PhotovoltaicSystem,35,180,0,3.375,1.6125,1.0125,,"{}"
     store.getState().loadFromCSV(csv);
     const reopened = createGeometryStore();
     reopened.getState().loadFromCSV(store.getState().generateCSV());
-    const byName = (name: string) => Object.values(reopened.getState().elementsById).find((element) => element.name === name) as any;
+    const byName = (name: string) => Object.values(reopened.getState().elementsById).find((element) => element.name === name);
 
     expect(byName('Window 1')).toMatchObject({
       base_height: 0.905, frame_area_fraction: 0.125, free_area_height: 0.645, mid_height: 1.234, max_window_open_area: 1.782,
@@ -77,7 +81,7 @@ PV 1,OnSiteGeneration,PhotovoltaicSystem,35,180,0,3.375,1.6125,1.0125,,"{}"
     const window = parsed.elements.find((element) => element.type === 'BuildingElementTransparent');
 
     expect(window?.mid_height).toBe(3.8);
-    expect((window?.extra_json as any).window_part_list).toEqual([{ mid_height_air_flow_path: 3.8 }]);
+    expect(window!.extra_json!.window_part_list).toEqual([{ mid_height_air_flow_path: 3.8 }]);
     expect(parsed.metadata.vulcanCsvVersion).toBe(2);
   });
 
@@ -106,20 +110,20 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,"{""u_value"":0.25}"
     store.getState().resolveCsvUValueInterpretation([party.id], 'whole_wall');
     expect(store.getState().generateCSV({ allowUnresolvedMigration: true })).toContain('VulcanCsvVersion,1');
     const upgraded = store.getState().generateCSV();
-    expect(upgraded).toContain('VulcanCsvVersion,6');
+    expect(upgraded).toContain('VulcanCsvVersion,7');
     const upgradedWindow = parseCsvToGeometry(upgraded).elements.find(element => element.type === 'BuildingElementTransparent')!;
     expect(upgradedWindow.mid_height).toBe(3.8);
     expect(upgradedWindow.extra_json?.window_part_list).toEqual([{ mid_height_air_flow_path: 3.8 }]);
   });
 
   it('rejects unsupported future Vulcan CSV versions instead of guessing', () => {
-    expect(() => parseCsvToGeometry(windowCsv('VulcanCsvVersion,7,,,,,,,,,,,,,', 1.4, 1.4)))
-      .toThrow('A newer version of Vulcan saved this model file (file version 7). Reload the page to get the latest Vulcan, then open the file again.');
+    expect(() => parseCsvToGeometry(windowCsv('VulcanCsvVersion,8,,,,,,,,,,,,,', 1.4, 1.4)))
+      .toThrow('A newer version of Vulcan saved this model file (file version 8). Reload the page to get the latest Vulcan, then open the file again.');
   });
 
   it('rejects file version 0 as a value to correct, not as an older Vulcan', () => {
     expect(() => parseCsvToGeometry(windowCsv('VulcanCsvVersion,0,,,,,,,,,,,,,', 1.4, 1.4)))
-      .toThrow('The file version of this model file is 0. File versions start at 1. Correct it in the file and open it again.');
+      .toThrow('The file version of this model file is 0. File versions start at 1. Correct the file version in the file and open the file again.');
   });
 
   it.each(['', '2.5', 'not-a-version'])(
@@ -132,12 +136,13 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,"{""u_value"":0.25}"
 
   it('exports HEM-relative window and window-part mid-heights as idempotent current-version CSV', () => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
-    const zone = { id: 'zone-1', name: 'Living', type: 'Zone' } as Zone;
+    const zone: Zone = { id: 'zone-1', name: 'Living', floorArea: 20, height: 2.4 };
     const window = {
       id: 'window-1',
       name: 'Window 1',
       type: 'BuildingElementTransparent',
       zoneId: zone.id,
+      parent_element: null,
       width: 1,
       height: 1.2,
       area: 1.2,
@@ -157,20 +162,20 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,"{""u_value"":0.25}"
     });
 
     const csv = store.getState().generateCSV();
-    expect(csv).toContain('VulcanCsvVersion,6');
+    expect(csv).toContain('VulcanCsvVersion,7');
     expect(csv).toContain('"{""window_part_list"":[{""mid_height_air_flow_path"":1.4}]}"');
 
     const parsed = parseCsvToGeometry(csv);
     const roundTrippedWindow = parsed.elements.find((element) => element.type === 'BuildingElementTransparent');
     expect(roundTrippedWindow?.mid_height).toBe(3.8);
-    expect((roundTrippedWindow?.extra_json as any).window_part_list).toEqual([
+    expect(roundTrippedWindow!.extra_json!.window_part_list).toEqual([
       { mid_height_air_flow_path: 3.8 },
     ]);
 
     const reloaded = createGeometryStore({ defaultDefaultsPath: null });
     reloaded.getState().loadFromCSV(csv);
     const savedAgain = reloaded.getState().generateCSV();
-    expect(savedAgain).toContain('VulcanCsvVersion,6');
+    expect(savedAgain).toContain('VulcanCsvVersion,7');
     expect(savedAgain).toContain('"{""window_part_list"":[{""mid_height_air_flow_path"":1.4}]}"');
   });
 
@@ -192,7 +197,7 @@ Window 1,Basement,BuildingElementTransparent,1.2,90,1,1.2,0,-0.8,,0.1,0.4,0.9,0.
     const window = parsed.elements.find((element) => element.type === 'BuildingElementTransparent');
 
     expect(window?.mid_height).toBe(-0.3);
-    expect((window?.extra_json as any).window_part_list).toEqual([
+    expect(window!.extra_json!.window_part_list).toEqual([
       { mid_height_air_flow_path: -0.1, note: 'preserve' },
     ]);
   });
@@ -217,8 +222,7 @@ Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,${terminal},,315,90,,"1.00
   const ventHeights = (csv: string) => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     store.getState().loadFromCSV(csv);
-    const byName = (name: string) => Object.values(store.getState().elementsById).find((e) => e.name === name) as any;
-    return { store, vent: byName('Trickle').mid_height_air_flow_path, terminal: byName('Intake').mid_height_air_flow_path };
+    return { store, vent: named(store, 'Trickle', 'Vents').mid_height_air_flow_path, terminal: named(store, 'Intake', 'MechanicalVentilationTerminal').mid_height_air_flow_path };
   };
 
   it.each([
@@ -228,7 +232,8 @@ Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,${terminal},,315,90,,"1.00
     const loaded = ventHeights(ventCsv('VulcanCsvVersion,4,,,,,,,,,,,,,', base, ventCell, String(terminalCell), terminal));
     expect(loaded).toMatchObject({ vent, terminal });
     const csv = loaded.store.getState().generateCSV();
-    expect(csv).toContain('VulcanCsvVersion,4');
+    // From version 4 an open model is one of the current version: the heights below mean the same in both.
+    expect(csv).toContain('VulcanCsvVersion,7');
     expect(csv).toContain(`Trickle,Vents,,,,,,${ventCell},`);
     expect(csv).toContain(`Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,${terminalCell},`);
     const reloaded = ventHeights(csv);
@@ -249,7 +254,7 @@ Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,${terminal},,315,90,,"1.00
     expect(ordinarySave).toContain('Trickle,Vents,,,,,,4.3,');
     loaded.store.getState().requestCsvUpgrade();
     const upgraded = loaded.store.getState().generateCSV();
-    expect(upgraded).toContain('VulcanCsvVersion,6');
+    expect(upgraded).toContain('VulcanCsvVersion,7');
     expect(upgraded).toContain('Trickle,Vents,,,,,,1.5,');
     expect(upgraded).toContain('Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,1.8,');
     expect(ventHeights(upgraded)).toMatchObject({ vent: 4.3, terminal: 4.6 });
@@ -282,8 +287,7 @@ Ventilation,,System,InfiltrationVentilation,,,,"{""InfiltrationVentilation"":{""
   const openBaseSource = (csv: string) => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     store.getState().loadFromCSV(csv);
-    const byName = (name: string) => Object.values(store.getState().elementsById).find((e) => e.name === name) as any;
-    return { store, vent: byName('Trickle').mid_height_air_flow_path, window: byName('Window 1').mid_height };
+    return { store, vent: named(store, 'Trickle', 'Vents').mid_height_air_flow_path, window: named(store, 'Window 1', 'BuildingElementTransparent').mid_height };
   };
 
   const flatRows = [
@@ -314,11 +318,11 @@ Window 1,Living,BuildingElementTransparent,1.2,90,1,1.2,180,${drawnAt + 0.9},Sou
 Ventilation Systems`);
     const loaded = ventHeights(withWall(ventCsv(version, 9, ventCell, version.includes(',4') ? '2.4' : String(drawnAt + 2.4), drawnAt + 2.4)));
     expect(loaded).toMatchObject({ vent: drawnAt + 1.6, terminal: drawnAt + 2.4 });
-    const window = Object.values(loaded.store.getState().elementsById).find((e) => e.name === 'Window 1') as any;
+    const window = named(loaded.store, 'Window 1', 'BuildingElementTransparent');
     expect(window.mid_height).toBe(drawnAt + 1.5);
     loaded.store.getState().requestCsvUpgrade();
     const saved = loaded.store.getState().generateCSV();
-    expect(saved).toContain('VulcanCsvVersion,6');
+    expect(saved).toContain('VulcanCsvVersion,7');
     expect(saved).toContain('Trickle,Vents,,,,,,1.6,');
     expect(saved).toContain('Intake,MechanicalVentilationTerminal,,,intake,MVHR 1,,2.4,');
     expect(saved).toMatch(/Window 1,Living,BuildingElementTransparent,[^\n]*,1\.5,0\.4,/);
@@ -378,8 +382,7 @@ Ventilation Systems`);
       if (when === 'before') store.setState({ defaultsJson: template, defaultsLoading: false } as never);
       store.getState().loadFromCSV(csv, when === 'before' ? { keepUnchangedDefaults: true } : undefined);
       if (when === 'after') store.setState({ defaultsJson: template, defaultsLoading: false } as never);
-      const byName = (name: string) => Object.values(store.getState().elementsById).find((e) => e.name === name) as any;
-      return { store, vent: byName('Trickle').mid_height_air_flow_path, window: byName('Window 1').mid_height };
+      return { store, vent: named(store, 'Trickle', 'Vents').mid_height_air_flow_path, window: named(store, 'Window 1', 'BuildingElementTransparent').mid_height };
     };
     // The converter fills the absent row from the defaults and the run goes ahead, so the ask is a warning, not a blocker.
     const issues = (store: ReturnType<typeof createGeometryStore>) => {
@@ -462,7 +465,7 @@ GuideOverlaySource,v1|pdf|input/overlay-sources/2026-04-24T15-41-22-468Z_floorpl
 
     const parsed = parseCsvToGeometry(csv);
 
-    expect((parsed.metadata as any).guideOverlay).toEqual({
+    expect(parsed.metadata.guideOverlay).toEqual({
       path: 'input/overlays/2026-04-24T15-41-22-468Z_floorplans_p3.png',
       opacity01: 0.5,
       pos_m: { x: 0, y: 0 },
@@ -473,7 +476,7 @@ GuideOverlaySource,v1|pdf|input/overlay-sources/2026-04-24T15-41-22-468Z_floorpl
         real_m: 3,
       },
     });
-    expect((parsed.metadata as any).guideOverlaySource).toEqual({
+    expect(parsed.metadata.guideOverlaySource).toEqual({
       kind: 'pdf',
       source_path: 'input/overlay-sources/2026-04-24T15-41-22-468Z_floorplans.pdf',
       source_filename: 'floorplans.pdf',
@@ -534,7 +537,7 @@ Bed 2,Dwelling,first,bedroom,,,
       'F2 storey height (2.7m) is left out, because Vulcan cannot read it as a number, so the drawing gives the height',
       'F1 storey height (abc) is left out, because Vulcan cannot read it as a number, so the drawing gives the height',
       'F1 storey base height (0.3m) is left out, because Vulcan cannot read it as a number, so the drawing gives the base',
-      'Join context shading parts (yes) is left out, because Vulcan reads only TRUE or FALSE there',
+      'Join shading parts (yes) is left out, because Vulcan reads only Yes or No there',
       'Bed 1 height override (2.7m) is left out, because Vulcan cannot read it as a number',
       'Bed 2 storey (first) is left out, because Vulcan cannot read it as a number',
     ]) expect(lost).toContain(line);
@@ -589,8 +592,8 @@ AirPermeability_env_area,50m2,,,,,,,,,,,,,
     expect(saved).toMatch(/^ColdWaterSource,tank,/m);
     expect(saved).toMatch(/^AirPermeability_env_area,50m2,/m);
     expect(store.getState().collectAllGeometryWarnings().criticalIssues).toEqual(expect.arrayContaining([
-      "Global Settings: Cold water source is 'tank', which the target does not accept. Enter it in Global Settings.",
-      "Global Settings: Envelope area is '50m2', which the target does not accept. Enter it in Global Settings.",
+      "Global Settings: Cold water source is 'tank', which the target does not accept. Choose a value in Global Settings.",
+      "Global Settings: Envelope area is '50m2', which the target does not accept. Enter a value in Global Settings.",
     ]));
   });
 
@@ -650,8 +653,8 @@ Shade 1,Living,object,Window 1,,1.4,0.6,0.25,"5.000,6.000,0.000","{""source"":""
     const shade = elements.find((e) => e.type === 'WindowShading' && e.name === 'Shade 1');
 
     expect(shade).toBeDefined();
-    expect((shade as any).coordinates).toEqual([{ x: 5, y: 6, z: 0 }]);
-    expect((shade as any).extra_json).toEqual({ source: 'manual', note: 'keep me' });
+    expect(shade!.coordinates).toEqual([{ x: 5, y: 6, z: 0 }]);
+    expect(shade!.extra_json).toEqual({ source: 'manual', note: 'keep me' });
   });
 
   it('restores lighting extra_json from current exports', () => {
@@ -672,8 +675,8 @@ Living lights,Living,90,4,24,"2.000,3.000,0.000","{""calc_mode"":""detailed""}"
     const lighting = elements.find((e) => e.type === 'Lighting' && e.name === 'Living lights');
 
     expect(lighting).toBeDefined();
-    expect((lighting as any).coordinates).toEqual([{ x: 2, y: 3, z: 0 }]);
-    expect((lighting as any).extra_json).toEqual({ calc_mode: 'detailed' });
+    expect(lighting!.coordinates).toEqual([{ x: 2, y: 3, z: 0 }]);
+    expect(lighting!.extra_json).toEqual({ calc_mode: 'detailed' });
   });
 
   it('restores Appliances extra_json from current exports', () => {
@@ -721,10 +724,10 @@ Pipe,WaterPipework,3.5,internal,"0.000,0.000,0.000|3.500,0.000,0.000","{}"
 `.trim();
 
     const { elements } = parseCsvToGeometry(csv);
-    const pipe = elements.find((e) => e.type === 'WaterPipework' && e.name === 'Pipe');
+    const pipe = elements.find((e): e is WaterPipework => e.type === 'WaterPipework' && e.name === 'Pipe');
 
     expect(pipe).toBeDefined();
-    expect((pipe as any).pipework_type).toBeUndefined();
+    expect(pipe!.pipework_type).toBeUndefined();
   });
 
   it('maps additive object base_height columns to viewer-only elevation metadata outside ventilation', () => {
@@ -824,11 +827,11 @@ Battery,Living,ElectricBattery,"-3.620,3.920,0.000","{""capacity"":10,""battery_
 `.trim();
 
     const { elements } = parseCsvToGeometry(csv);
-    const battery = elements.find((e) => e.type === 'ElectricBattery' && e.name === 'Battery');
+    const battery = elements.find((e): e is ElectricBattery => e.type === 'ElectricBattery' && e.name === 'Battery');
 
     expect(battery).toBeDefined();
-    expect((battery as any).capacity).toBe(10);
-    expect((battery as any).coordinates).toEqual([{ x: -3.62, y: 3.92, z: 0 }]);
+    expect(battery!.capacity).toBe(10);
+    expect(battery!.coordinates).toEqual([{ x: -3.62, y: 3.92, z: 0 }]);
   });
 
   it('normalizes malformed multi-point System coordinates to the first point', () => {
@@ -955,7 +958,7 @@ Rooflight A,Zone A,BuildingElementTransparent,1,0,1,1,0,0,Roof A,0.1,0.4,0.5,0.4
     );
     const uniqueOpening = Object.values(uniqueStore.getState().elementsById).find(
       (element) => element.name === 'Rooflight A',
-    );
+    ) as BuildingElementTransparent | undefined;
 
     expect(duplicateOpening).toMatchObject({ pitch: 30, orientation360: 90, base_height: uniqueOpening?.base_height });
     expect(duplicateOpening?.coordinates).toEqual(uniqueOpening?.coordinates);

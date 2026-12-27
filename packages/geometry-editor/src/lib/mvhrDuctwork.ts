@@ -47,13 +47,13 @@ export function isMvhrTerminalHost(element: Element | undefined): boolean {
 }
 
 /** The host wall's bearing as a window or door on it takes it (getParentOrientation360). */
-export function deriveHostOrientation360(host: Element | undefined, offset = 0): number | undefined {
+function deriveHostOrientation360(host: Element | undefined, offset = 0): number | undefined {
   if (!host || !isMvhrTerminalHost(host)) return undefined;
   const orientation = getParentOrientation360(host, offset);
   return orientation === undefined ? undefined : normalizeOrientation360Deg(orientation);
 }
 
-export function deriveHostPitch(host: Element | undefined): number | undefined {
+function deriveHostPitch(host: Element | undefined): number | undefined {
   if (!host || !isMvhrTerminalHost(host)) return undefined;
   const explicit = finiteNumber((host as { pitch?: unknown }).pitch);
   if (explicit !== undefined) return explicit;
@@ -61,7 +61,7 @@ export function deriveHostPitch(host: Element | undefined): number | undefined {
   return undefined;
 }
 
-export function getFirstPoint3(element: Pick<Element, 'coordinates'>): Point3 | undefined {
+function getFirstPoint3(element: Pick<Element, 'coordinates'>): Point3 | undefined {
   const point = element.coordinates?.[0];
   if (!point) return undefined;
   const x = finiteNumber(point.x);
@@ -71,7 +71,7 @@ export function getFirstPoint3(element: Pick<Element, 'coordinates'>): Point3 | 
   return { x, y, z };
 }
 
-export function getTerminalPoint(terminal: Pick<MechanicalVentilationTerminal, 'coordinates'>): Point3 | undefined {
+function getTerminalPoint(terminal: Pick<MechanicalVentilationTerminal, 'coordinates'>): Point3 | undefined {
   return getFirstPoint3(terminal);
 }
 
@@ -98,7 +98,7 @@ export function deriveMechanicalVentilationTerminalPosition(
   };
 }
 
-export function distance3d(a: Point3, b: Point3): number {
+function distance3d(a: Point3, b: Point3): number {
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
 
@@ -155,7 +155,7 @@ function buildDuctEndpointComponents(
   return { endpoints, roots: endpoints.map((_, index) => find(index)) };
 }
 
-export function countDuctEndpointComponents(
+function countDuctEndpointComponents(
   ducts: ReadonlyArray<Pick<MechanicalVentilationDuctwork, 'coordinates'>>,
 ): number {
   const components = buildDuctEndpointComponents(ducts);
@@ -163,7 +163,7 @@ export function countDuctEndpointComponents(
 }
 
 /** Ducts grouped into runs: each run is one endpoint component (ducts joined end to end). */
-export function ductEndpointRuns<T extends Pick<MechanicalVentilationDuctwork, 'coordinates'>>(
+function ductEndpointRuns<T extends Pick<MechanicalVentilationDuctwork, 'coordinates'>>(
   ducts: ReadonlyArray<T>,
 ): T[][] {
   const valid = ducts.filter((duct) => ductEndpoints(duct) !== null);
@@ -183,7 +183,7 @@ function ductRunTouchesPoint(
   return run.some((duct) => ductEndpoints(duct)!.some((end) => sameDuctPoint(end, point)));
 }
 
-export function allDuctEndpointComponentsConnectToPoint(
+function allDuctEndpointComponentsConnectToPoint(
   ducts: ReadonlyArray<Pick<MechanicalVentilationDuctwork, 'coordinates'>>,
   point: Point3,
 ): boolean {
@@ -191,13 +191,13 @@ export function allDuctEndpointComponentsConnectToPoint(
   return runs.length > 0 && runs.every((run) => ductRunTouchesPoint(run, point));
 }
 
-export type MvhrCrossRoleEndpointOverlap = {
+type MvhrCrossRoleEndpointOverlap = {
   roles: [MvhrDuctRole, MvhrDuctRole];
   ductNames: [string | undefined, string | undefined];
   point: Point3;
 };
 
-export function findExactCrossRoleDuctEndpointOverlap(
+function findExactCrossRoleDuctEndpointOverlap(
   ducts: ReadonlyArray<Pick<MechanicalVentilationDuctwork, 'coordinates' | 'duct_type' | 'name'>>,
   ignoredPoint?: Point3,
 ): MvhrCrossRoleEndpointOverlap | null {
@@ -365,7 +365,7 @@ function runEndNearest(run: ReadonlyArray<Pick<Element, 'coordinates'>>, targets
 type PlanPoint = { x: number; y: number };
 
 /** Height above its storey's base a new MVHR terminal gets, whether drawn, added from the unit panel or auto-planned. */
-export const DEFAULT_DRAWN_MVHR_TERMINAL_HEIGHT_M = 2.4;
+const DEFAULT_DRAWN_MVHR_TERMINAL_HEIGHT_M = 2.4;
 
 /**
  * Physical z of a new terminal on a storey whose base is `storeyBaseHeightM` (from
@@ -867,7 +867,7 @@ function splitAtFootprint(a: Point3, b: Point3, rings: PlanPoint[][]): PipePiece
  * than that gets nothing. The HEM pipe fields (diameters, insulation, contents) come from the defaults'
  * primary pipework at merge, as for drawn pipes.
  *
- * Primary rows have no parent and the model transform attaches every one to every StorageTank (so
+ * Primary rows have no parent and the model transform attaches every one to every storage tank and smart hot water tank (so
  * several cylinders each get every pair's pipes, an existing transform limit); once any primary
  * pipe exists, placeholders included, the user owns that network and the plan is empty (a loose
  * one is fixed with Snap). Without a footprint the location can't be derived, so the plan is empty
@@ -933,6 +933,18 @@ export function drawnPipeDefaults(
 /** `planPrimaryPipeworkByPair`'s drafts, flat. */
 export function planPrimaryPipework(elements: Element[], effectiveFloors: StackFloor[]): ElementDraft[] {
   return planPrimaryPipeworkByPair(elements, effectiveFloors).flatMap((run) => run.drafts);
+}
+
+/** Whether the primary pipe's run reaches both the heat source and the cylinder of some pair. */
+export function primaryPipeJoinsPlant(
+  pipe: Element,
+  elements: ReadonlyArray<Element>,
+  effectiveFloors: StackFloor[],
+): boolean {
+  if (pipe.type !== 'WaterPipework' || (pipe.pipework_type ?? 'primary') !== 'primary') return false;
+  const run = ductEndpointRuns(primaryPipes(elements)).find((r) => r.some((p) => p.id === pipe.id));
+  return !!run && primaryPipeworkPairs(elements, effectiveFloors)
+    .some((pair) => ductRunTouchesPoint(run, pair.heatSourcePoint) && ductRunTouchesPoint(run, pair.cylinderPoint));
 }
 
 /**

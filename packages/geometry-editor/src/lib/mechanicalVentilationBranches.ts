@@ -17,7 +17,7 @@ export const MECHANICAL_VENTILATION_FLAT_POSITION_FIELDS = [
 ] as const;
 
 export const MECHANICAL_VENTILATION_POSITION_OBJECT_FIELDS = ['position_exhaust', 'position_intake'] as const;
-export const MECHANICAL_VENTILATION_HOSTED_FAN_TYPES = new Set([
+const MECHANICAL_VENTILATION_HOSTED_FAN_TYPES = new Set([
   'Intermittent MEV',
   'Centralised continuous MEV',
   'Decentralised continuous MEV',
@@ -31,7 +31,7 @@ export function isPlainRecord(value: unknown): value is Record<string, unknown> 
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function hasAnyOwnProperty(record: Record<string, unknown>, keys: readonly string[]): boolean {
+function hasAnyOwnProperty(record: Record<string, unknown>, keys: readonly string[]): boolean {
   return keys.some((key) => Object.prototype.hasOwnProperty.call(record, key));
 }
 

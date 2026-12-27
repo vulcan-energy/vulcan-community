@@ -37,6 +37,9 @@ pub struct SchemaOmission {
     /// test is not a simple value); none on any other omission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<Value>,
+    /// The CSV row the omission is on, as `ValidationError::row_path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +108,7 @@ pub fn finalize_model_explained(
                         path.push_str(U_VALUE_OR_RESISTANCE_FIELD);
                     }
                     ValidationError {
+                        row_path: None,
                         code: "E026".into(),
                         path,
                         message: e.to_string(),
@@ -489,9 +493,10 @@ fn compatible(
     compatible_with(schema, instance, root, depth, false)
 }
 
-/// `strict` also requires each required `const` discriminator to be present and every
-/// value of a map to suit the map's value schema. Only the tie-break for alternatives
-/// that remain after presence uses it (EPC: a full-input map beside a HEMIE map).
+/// `strict` also requires each required `const` discriminator to be present, a required `enum`
+/// one to be in its list (a supply's fuel), and every value of a map to suit the map's value
+/// schema. Only the tie-break for alternatives that remain after presence uses it (EPC: a
+/// full-input map beside a HEMIE map).
 fn compatible_with(
     schema: &Value,
     instance: &Value,
@@ -522,6 +527,10 @@ fn compatible_with(
     }
     if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
         for (key, definition) in properties {
+            let required = || {
+                let required = schema.get("required").and_then(Value::as_array);
+                required.is_some_and(|required| required.iter().any(|r| r == key))
+            };
             if let Some(actual) = instance.get(key) {
                 if let Some(expected) = definition.get("const") {
                     if actual != expected {
@@ -530,13 +539,11 @@ fn compatible_with(
                 }
                 // Enumerations can constrain ordinary declared inputs, not just
                 // discriminators. Invalid enum values must remain validation errors.
-            } else if strict
-                && definition.get("const").is_some()
-                && schema
-                    .get("required")
-                    .and_then(Value::as_array)
-                    .is_some_and(|required| required.iter().any(|r| r == key))
-            {
+                let listed = definition.get("enum").and_then(Value::as_array);
+                if strict && required() && listed.is_some_and(|l| !l.contains(actual)) {
+                    return Ok(false);
+                }
+            } else if strict && definition.get("const").is_some() && required() {
                 return Ok(false);
             }
         }
@@ -712,11 +719,19 @@ fn project(
         applicable(schema, value, root, &mut nodes, 0)?;
     }
     let mut ambiguous = false;
+    let mut product_forms = Vec::new();
     for node in &nodes {
         for keyword in ["oneOf", "anyOf"] {
             if let Some(branches) = node.get(keyword).and_then(Value::as_array) {
-                let count = selected_branches(branches, value, root, 0)?.len();
-                ambiguous |= count != 1;
+                let selected = selected_branches(branches, value, root, 0)?;
+                ambiguous |= selected.len() != 1;
+                if selected.len() > 1 && value.get("product_id").is_some() {
+                    for form in selected {
+                        let mut form_nodes = Vec::new();
+                        applicable(form, value, root, &mut form_nodes, 0)?;
+                        product_forms.push(form_nodes);
+                    }
+                }
             }
         }
     }
@@ -780,10 +795,16 @@ fn project(
                     }
                 }
             }
-            // Ambiguous unions are validation errors, not permission to erase fields.
+            // Ambiguous unions are validation errors, not permission to erase fields, except one that
+            // no form of a stated product takes: the product gives it.
+            let refuses = |node: &&Value| {
+                node["additionalProperties"] == false && node["properties"].get(&key).is_none()
+            };
+            local_forbidden |= !product_forms.is_empty()
+                && product_forms.iter().all(|form| form.iter().any(refuses));
             if local_forbidden || (unevaluated_closed && !declared && !ambiguous) {
                 removed.insert(key.clone());
-                omissions.push(SchemaOmission { condition, label: None, code:"TARGET_FIELD_OMITTED".into(), path:pointer(path, &key), message:"Field is not allowed by the selected target schema in this context; the authored source is preserved.".into() });
+                omissions.push(SchemaOmission { row_path: None, condition, label: None, code:"TARGET_FIELD_OMITTED".into(), path:pointer(path, &key), message:"Field is not allowed by the selected target schema in this context; the authored source is preserved.".into() });
             } else if !children.is_empty() {
                 project(
                     object.get_mut(&key).unwrap(),

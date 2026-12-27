@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { GlobalWorkerOptions, getDocument } from 'pdfjs-dist';
+import { GlobalWorkerOptions, OPS, getDocument } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
+import { OVERLAY_PDF_SCALE, readPlanLines, type PlanCorners, type PlanLines } from './planCorners';
 
 let overlayPdfWorkerConfigured = false;
 
@@ -57,8 +58,28 @@ export const renderOverlayPdfPageToFile = async (
   pdf: PDFDocumentProxy,
   pageNumber: number,
   outputName: string,
-  scale = 2,
+  scale = OVERLAY_PDF_SCALE,
 ): Promise<File> => {
   const blob = await renderOverlayPdfPageToBlob(pdf, pageNumber, scale);
   return new File([blob], outputName, { type: 'image/png' });
 };
+
+/** The lines of the page an overlay picture was made from, in that picture's pixels. */
+export const readOverlayPdfPlan = async (file: File, pageNumber: number) => {
+  const { pdf } = await openOverlayPdfDocument(file);
+  try {
+    return await readPlanLines(pdf, pageNumber, OPS);
+  } finally {
+    await pdf.destroy();
+  }
+};
+
+/** The corners of a page's lines at the overlay's scale, found in a worker that `signal` stops. */
+export const findOverlayPlanCorners = (lines: PlanLines, pxPerM: number, signal: AbortSignal) => new Promise<PlanCorners>((resolve, reject) => {
+  signal.throwIfAborted();
+  const worker = new Worker(new URL('./planCornersWorker.ts', import.meta.url), { type: 'module' });
+  worker.onmessage = ({ data }: MessageEvent<PlanCorners>) => { worker.terminate(); resolve(data); };
+  worker.onerror = (event) => { worker.terminate(); reject(new Error(event.message || 'The plan corner worker did not start.')); };
+  signal.addEventListener('abort', () => { worker.terminate(); reject(signal.reason); }, { once: true });
+  worker.postMessage({ lines, pxPerM });
+});

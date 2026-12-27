@@ -167,7 +167,7 @@ describe('assemblyCavityModel', () => {
           surface_emissivity: 'high',
         },
         { kind: 'solid', materialId: 'b', thickness_m: 0.01 },
-      ] as any,
+      ],
       90,
     );
     expect(ctx.errors).toEqual([]);

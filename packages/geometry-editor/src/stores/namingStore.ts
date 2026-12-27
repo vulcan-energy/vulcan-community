@@ -38,7 +38,7 @@ export type NamingRuleId =
 
 export type FloorLabelStyle = 'fhs';
 export type OrientationLabelStyle = 'short-brackets' | 'short' | 'long' | 'bearing';
-export type NamingLabelMode = 'editable' | 'derived';
+type NamingLabelMode = 'editable' | 'derived';
 export type NamingToken = 'floor' | 'name' | 'orientation' | 'number';
 
 export type ElementNamingRule = {
@@ -67,7 +67,7 @@ export type ElementAutoNameParts = {
   floor?: string;
 };
 
-export type NamingOptionDefinition = {
+type NamingOptionDefinition = {
   id: string;
   label: string;
   defaultLabel: string;
@@ -107,9 +107,9 @@ export const NAMING_RULE_DEFINITIONS: ReadonlyArray<NamingRuleDefinition> = [
     label: 'Systems',
     defaultLabel: 'System',
     labelMode: 'derived',
-    preview: { ruleId: 'systemDerived', defaultLabel: 'System', derivedLabel: 'Heat source wet', derivedOptionId: 'HeatSourceWet', floor: 'GF' },
+    preview: { ruleId: 'systemDerived', defaultLabel: 'System', derivedLabel: 'Heat source', derivedOptionId: 'HeatSourceWet', floor: 'GF' },
     options: [
-      { id: 'HeatSourceWet', label: 'Heat source wet', defaultLabel: 'Heat source wet' },
+      { id: 'HeatSourceWet', label: 'Heat source', defaultLabel: 'Heat source' },
       { id: 'HotWaterSource', label: 'Hot water source', defaultLabel: 'Hot water' },
       { id: 'SpaceCoolSystem', label: 'Space cooling', defaultLabel: 'Space cooling' },
       { id: 'SpaceHeatSystem', label: 'Space heating', defaultLabel: 'Space heating' },
@@ -180,7 +180,7 @@ export const NAMING_RULE_DEFINITIONS: ReadonlyArray<NamingRuleDefinition> = [
   { id: 'ventilationTerminal', label: 'MVHR terminals', defaultLabel: 'Terminal', labelMode: 'editable', preview: { ruleId: 'ventilationTerminal', defaultLabel: 'Terminal', floor: 'GF' } },
   { id: 'waterPipework', label: 'Water pipework', defaultLabel: 'Pipe', labelMode: 'editable', preview: { ruleId: 'waterPipework', defaultLabel: 'Pipe', floor: 'GF' } },
   { id: 'contextShading', label: 'External shading', defaultLabel: 'External shading', labelMode: 'editable', preview: { ruleId: 'contextShading', defaultLabel: 'External shading', floor: 'GF' } },
-  { id: 'vent', label: 'Vents', defaultLabel: 'Vent', labelMode: 'editable', preview: { ruleId: 'vent', defaultLabel: 'Vent', floor: 'GF' } },
+  { id: 'vent', label: 'Air vents', defaultLabel: 'Vent', labelMode: 'editable', preview: { ruleId: 'vent', defaultLabel: 'Vent', floor: 'GF' } },
   { id: 'onSiteGeneration', label: 'On-site generation', defaultLabel: 'Solar Panel', labelMode: 'editable', preview: { ruleId: 'onSiteGeneration', defaultLabel: 'Solar Panel', floor: 'F1' } },
   { id: 'electricBattery', label: 'Electric batteries', defaultLabel: 'Electric Battery', labelMode: 'editable', preview: { ruleId: 'electricBattery', defaultLabel: 'Electric Battery', floor: 'GF' } },
 ];

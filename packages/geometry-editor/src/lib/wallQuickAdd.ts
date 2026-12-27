@@ -11,15 +11,16 @@ import { DEFAULT_DOOR_HEIGHT, isVerticalPitch } from '../geometry/constants';
 import { computeLineHostedOpeningClearance, isLineHostedOpeningElement } from './lineHostedOpeningPlacement';
 import { lineFaceEdgesAt, lineFaceRunsAtHeight, readProfiledLineFace } from './profileLineFace';
 import { SMART_LABEL_METRICS } from './labelUtils';
-import { doorHostTypes } from './snapUtils';
+import { openingHostTypes } from './snapUtils';
 import { partOpeningRefusal } from './hemieBundles';
 import { carryFor } from './windowCarry';
+import { storeyWallFoot } from './zoneDerivation';
 
 export type QuickAddKind = 'window' | 'door';
 type Coord = { x: number; y: number; z: number };
 
 /** The size an opening takes with no earlier one to carry from. */
-export const QUICK_ADD_DEFAULT_SIZE: Readonly<Record<QuickAddKind, { width: number; height: number; sill: number }>> = {
+const QUICK_ADD_DEFAULT_SIZE: Readonly<Record<QuickAddKind, { width: number; height: number; sill: number }>> = {
   window: { width: 1.2, height: 1.2, sill: 0.9 },
   door: { width: 0.9, height: DEFAULT_DOOR_HEIGHT, sill: 0 },
 };
@@ -33,9 +34,16 @@ export interface QuickAddSize {
 }
 
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
-const footOf = (element: Element | undefined) => {
-  const base = (element as { base_height?: unknown } | undefined)?.base_height;
-  return typeof base === 'number' && Number.isFinite(base) ? base : 0;
+type Model = Pick<GeometryState, 'elementsById' | 'floors'>;
+/**
+ * A wall's foot: `base_height`, or on a party or unheated wall, whose base is the editor's own `_base_height` (zoneDerivation), that,
+ * else its storey's base, as the wall's own panel and the 3D view give it. An outside wall states its base: the run takes it.
+ */
+const footOf = (element: Element | undefined, { floors, elementsById }: Model): number | undefined => {
+  if (!element) return undefined;
+  const record = element as { base_height?: unknown; _base_height?: unknown };
+  const base = [record.base_height, record._base_height].find((value) => typeof value === 'number' && Number.isFinite(value));
+  return (base as number | undefined) ?? (element.type === 'BuildingElementOpaque' ? undefined : storeyWallFoot(floors, Object.values(elementsById))(element));
 };
 const lineLength = (element: Element) => {
   const [a, b] = element.coordinates ?? [];
@@ -50,9 +58,10 @@ const lineLength = (element: Element) => {
 export function quickAddSize(
   kind: QuickAddKind,
   source: Element | undefined,
-  elementsById: Record<string, Element>,
+  model: Model,
   hostKeys: readonly string[] = [],
 ): QuickAddSize {
+  const { elementsById } = model;
   const fallback = QUICK_ADD_DEFAULT_SIZE[kind];
   const carry = carryFor(kind, source, hostKeys);
   if (!source || !carry) return { ...fallback, carry: null };
@@ -60,27 +69,32 @@ export function quickAddSize(
   const height = (carry as { height?: unknown }).height;
   const base = (carry as { base_height?: unknown }).base_height;
   const host = Object.values(elementsById).find((element) => element.name === source.parent_element && element.zoneId === source.zoneId);
+  const hostFoot = footOf(host, model);
   return {
     width: positive(sourceWidth) ? sourceWidth : fallback.width,
     height: positive(height) ? height : fallback.height,
-    sill: kind === 'door' ? 0 : typeof base === 'number' && Number.isFinite(base) ? Math.max(0, base - footOf(host)) : fallback.sill,
+    sill: kind === 'door' ? 0 : typeof base === 'number' && Number.isFinite(base) && hostFoot !== undefined ? Math.max(0, base - hostFoot) : fallback.sill,
     carry,
   };
 }
 
 /**
- * The openings a wall can take from its label: a window in an external wall, a door where a door is
- * allowed, less those a part wall refuses on an existing building (`partOpeningRefusal`).
+ * The openings a wall can take from its label: a window or a door where it goes (`openingHostTypes`), less those a part wall refuses on an existing building (`partOpeningRefusal`).
  */
-export function quickAddKinds(wall: Element | undefined, partyOrShelteredDoors: boolean, elements: readonly Element[], epc: boolean): QuickAddKind[] {
+export function quickAddKinds(wall: Element | undefined, elements: readonly Element[], epc: boolean): QuickAddKind[] {
   if (!wall || wall.coordinates?.length !== 2 || lineLength(wall) <= 0) return [];
   if (wall.type === 'BuildingElementOpaque' && (wall.is_external_door === true || wall.is_unheated_pitched_roof === true)) return [];
   const pitch = (wall as { pitch?: unknown }).pitch;
   if (typeof pitch === 'number' && !isVerticalPitch(pitch)) return [];
   return [
-    ...(wall.type === 'BuildingElementOpaque' ? ['window' as const] : []),
-    ...(doorHostTypes(partyOrShelteredDoors).has(wall.type) ? ['door' as const] : []),
+    ...(openingHostTypes('window', epc).has(wall.type) ? ['window' as const] : []),
+    ...(openingHostTypes('door', epc).has(wall.type) ? ['door' as const] : []),
   ].filter((kind) => !partOpeningRefusal(wall, kind, elements, epc));
+}
+
+/** Why the wall's openings are off now, or null: a wall with no base gives an opening no foot to stand on. */
+export function quickAddRefusal(wall: Element | undefined, model: Model): string | null {
+  return wall && footOf(wall, model) === undefined ? "Enter the wall's base height." : null;
 }
 
 /** Where the wall's openings sit: [start, end] in metres along it from its first point, in order. */
@@ -214,7 +228,7 @@ export function quickAddCoordinates(wall: Pick<Element, 'coordinates'>, startM: 
   return [at(startM), at(endM)];
 }
 
-type QuickAddStore = { getState: () => Pick<GeometryState, 'createPlaceholderElement' | 'updateElement' | 'saveToHistory'> };
+type QuickAddStore = { getState: () => Model & Pick<GeometryState, 'createPlaceholderElement' | 'updateElement' | 'saveToHistory'> };
 
 /**
  * Adds the opening the way a drawn one is added (placeholder, then its line, host and values in
@@ -227,6 +241,9 @@ export function quickAddOpening(
   size: QuickAddSize,
   placement: { startM: number; endM: number },
 ): string {
+  const foot = footOf(wall, store.getState());
+  // The chips and keys are off on a wall with no base (quickAddRefusal).
+  if (foot === undefined) throw new Error(`Wall '${wall.name}' has no base height. Enter its base height.`);
   const state = store.getState();
   const type = kind === 'window' ? 'BuildingElementTransparent' : 'BuildingElementOpaque';
   const id = state.createPlaceholderElement(wall.zoneId ?? '', type);
@@ -237,7 +254,7 @@ export function quickAddOpening(
     coordinates: quickAddCoordinates(wall, placement.startM, placement.endM),
     parent_element: wall.name,
     height: size.height,
-    base_height: round(footOf(wall) + size.sill),
+    base_height: round(foot + size.sill),
     ...(kind === 'door' ? { is_external_door: true } : {}),
   } as Partial<Element>, true);
   store.getState().saveToHistory(kind === 'window' ? 'quick-add window' : 'quick-add door');
@@ -252,6 +269,8 @@ export interface QuickAddChip {
   compact: boolean;
   offset: number;
   width: number;
+  /** Why the chip is off (`quickAddRefusal`), or null. */
+  refusal: string | null;
 }
 
 const CHIP_TEXT: Record<QuickAddKind, { text: string; title: string }> = {
@@ -259,14 +278,19 @@ const CHIP_TEXT: Record<QuickAddKind, { text: string; title: string }> = {
   door: { text: '+ Door', title: 'Add a door (D)' },
 };
 /** A compact chip: "+" and an icon, the height of a metric pill. */
-export const QUICK_ADD_COMPACT_CHIP_WIDTH = 22;
+const QUICK_ADD_COMPACT_CHIP_WIDTH = 22;
 
 /**
  * The chips a selected wall's label gains, sized as its metric pills are. They read in full when
  * the label with them is no longer than the wall on screen (`labelWidthPx`: the label without
  * them); on a shorter wall they turn compact (an icon, titled).
  */
-export function quickAddChips(kinds: readonly QuickAddKind[], labelWidthPx: number, wallLengthPx: number): QuickAddChip[] {
+export function quickAddChips(
+  kinds: readonly QuickAddKind[],
+  labelWidthPx: number,
+  wallLengthPx: number,
+  refusal: string | null,
+): QuickAddChip[] {
   const { spacing, pillCharWidth, pillPadding } = SMART_LABEL_METRICS;
   const fullWidth = (kind: QuickAddKind) => CHIP_TEXT[kind].text.length * pillCharWidth + pillPadding * 2;
   const total = kinds.reduce((sum, kind) => sum + spacing + fullWidth(kind), 0);
@@ -274,7 +298,7 @@ export function quickAddChips(kinds: readonly QuickAddKind[], labelWidthPx: numb
   let offset = 0;
   return kinds.map((kind) => {
     const width = compact ? QUICK_ADD_COMPACT_CHIP_WIDTH : fullWidth(kind);
-    const chip = { kind, ...CHIP_TEXT[kind], compact, offset: offset + spacing, width };
+    const chip = { kind, ...CHIP_TEXT[kind], compact, offset: offset + spacing, width, refusal };
     offset += spacing + width;
     return chip;
   });

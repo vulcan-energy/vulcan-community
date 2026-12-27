@@ -48,3 +48,23 @@ describe('3D roof with a cut-out', () => {
     expect(faces / 2).toBeCloseTo((24 - 6) / Math.cos(Math.PI / 4), 3);
   });
 });
+
+describe('3D roof window', () => {
+  it('lies in its roof plane when it is drawn turned on the roof', () => {
+    // 1 m wide and 1 m up the 45° slope (cos 45° on plan), turned 15° about (4, 1.5); its foot on the roof.
+    const turn = 15 * Math.PI / 180; const depth = Math.cos(Math.PI / 4);
+    const corners = [[-0.5, -depth / 2], [0.5, -depth / 2], [0.5, depth / 2], [-0.5, depth / 2]]
+      .map(([u, v]) => ({ x: 4 + u! * Math.cos(turn) - v! * Math.sin(turn), y: 1.5 + u! * Math.sin(turn) + v! * Math.cos(turn), z: 0 }));
+    const window = { id: 'window', name: 'Roof window', type: 'BuildingElementTransparent', zoneId: 'z', pitch: 45, parent_element: 'Front roof',
+      base_height: 5 + Math.min(...corners.map((c) => c.y)), width: 1, height: 1, area: 1, coordinates: corners } as unknown as Element;
+    const primitive = buildGeometry3DPrimitives({ elementsById: { roof, window }, elementIds: ['roof', 'window'], floors: [], globalOrientationOffset: 0 })
+      .find((p) => p.elementId === 'window')!;
+    if (primitive.kind !== 'polygon-sloped') throw new Error('roof window is not sloped');
+    const tan = Math.tan(primitive.pitchDeg * Math.PI / 180);
+    for (const [x, y] of primitive.points) {
+      const z = primitive.baseElevationM + ((x - primitive.hingeAnchorXY[0]) * primitive.inwardNormal2D[0] + (y - primitive.hingeAnchorXY[1]) * primitive.inwardNormal2D[1]) * tan;
+      // The roof's plane: 5 m at its eaves (y = 0), rising 1 m per metre on plan.
+      expect(z).toBeCloseTo(5 + y, 9);
+    }
+  });
+});

@@ -90,3 +90,26 @@ fn names_and_references_stay_text() {
     assert_eq!(parsed["Exposed Elements"][0]["width"], 4);
     assert_eq!(parsed["Window Elements"][0]["parent_element"], "1");
 }
+
+#[test]
+fn keeps_every_extra_json_key_for_the_converter() {
+    let csv = r#"Zone
+Name,Type,volume,floor_area
+Living,Zone,100,40
+
+Window Elements
+Name,Zone,Type,extra_json
+W1,Living,BuildingElementTransparent,"{""u_value"":1.2,""_vulcan_overheating_opening_style"":""side_hung"",""_vulcan_overheating_opening_angle"":30,""_vulcan_width_fraction"":0.5,""_vulcan_ui_opening_part"":""top"",""_name_auto_sync"":false}"
+"#;
+    let parsed = CSVParser::new().parse_csv(csv).expect("CSV should parse");
+    let extra = &parsed["Window Elements"][0]["extra_json"];
+    for key in [
+        "_vulcan_overheating_opening_style",
+        "_vulcan_overheating_opening_angle",
+        "_vulcan_width_fraction",
+        "_vulcan_ui_opening_part",
+        "_name_auto_sync",
+    ] {
+        assert!(extra.get(key).is_some(), "{key} must reach the converter");
+    }
+}

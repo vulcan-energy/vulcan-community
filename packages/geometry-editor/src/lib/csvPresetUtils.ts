@@ -4,27 +4,10 @@
 import { parseGeometryCsvLine as parseCSVLine } from '../../../geometry-document/src/geometryCsvSections';
 import { SLOPE_PITCH_AXIS_EXTRA_JSON_KEY } from './slopePitchAxis';
 import {
-  ELEMENT_NAME_AUTO_SYNC_DESCRIPTOR,
   EXTRA_JSON_OVERRIDE_MARKER_KEYS,
 } from './overrideProvenance';
 import { WALL_PRESET_HEAT_CAPACITY_CHECKED_KEY } from '../geometry/io/csvSemanticMigration';
 import { PRESET_ID_KEY } from './fabricPreset';
-
-export { SLOPE_PITCH_AXIS_EXTRA_JSON_KEY } from './slopePitchAxis';
-
-/**
- * Shared CSV preset utilities.
- * Extracted from geometryWorker so they can be unit-tested outside the worker context.
- */
-
-/**
- * extra_json marker persisting `Element._nameAutoSync === false` across save/load. Shared by the
- * CSV parser (promotes it back onto the typed field on ingest) and `ioSlice`'s `generateCSV`
- * (projects the typed field back onto this key at export time), so the two sides can't drift on
- * the literal. See the entry in `EXTRA_JSON_UI_KEYS` below for why no Rust-side registration is
- * required.
- */
-export const NAME_AUTO_SYNC_EXTRA_JSON_KEY = ELEMENT_NAME_AUTO_SYNC_DESCRIPTOR.key;
 
 /**
  * extra_json key of the evidence files a host links to an element's fields: `{ [fieldKey]: workspacePath[] }`.
@@ -112,10 +95,10 @@ export const keptThroughAdvancedFields = (key: string): boolean => key.startsWit
  * When `FALSE`, the model’s base JSON is hidden from the Scenarios tab base-model picker
  * (set automatically after merge from strict FHS/ECaaS validation outcome).
  */
-export const SCENARIOS_BASE_MODEL_ENABLED_KEY = 'ScenariosBaseModelEnabled';
+const SCENARIOS_BASE_MODEL_ENABLED_KEY = 'ScenariosBaseModelEnabled';
 
 /** Trailing empty columns match `ioSlice` metadata row shape. */
-export function scenariosBaseModelEnabledCsvLine(enabled: boolean): string {
+function scenariosBaseModelEnabledCsvLine(enabled: boolean): string {
   return `${SCENARIOS_BASE_MODEL_ENABLED_KEY},${enabled ? 'TRUE' : 'FALSE'},,,,,,,,,,,,,`;
 }
 

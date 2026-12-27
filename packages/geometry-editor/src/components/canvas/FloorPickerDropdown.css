@@ -157,7 +157,6 @@
 .floor-picker-height-input {
   width: 36px;
   border: none;
-  outline: none;
   background: transparent;
   color: var(--text-primary);
   font-size: var(--font-size-xs);
@@ -213,7 +212,6 @@
   padding: 0;
   border: none;
   border-bottom: 1px solid transparent;
-  outline: none;
   background: transparent;
   color: inherit;
   font: inherit;

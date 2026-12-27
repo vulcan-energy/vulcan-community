@@ -56,7 +56,7 @@ function opaqueWallBaseElevationMForBasementE6(w: HeatLossLineWall, floors?: Sta
   return Math.min(z0, z1);
 }
 
-export function unheatedBasementWallFloorElevationTargetMForContinuousE6(
+function unheatedBasementWallFloorElevationTargetMForContinuousE6(
   w: HeatLossLineWall,
   elements: Element[],
 ): number | null {

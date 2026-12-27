@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { WallSegment2D } from '../types';
-import { extractInteriorFaceRings } from '../polygonizeInteriorFaces';
+import { extractInteriorFaceRings, extractInteriorFaces } from '../polygonizeInteriorFaces';
 import { signedShoelaceArea2 } from '../signedArea';
 
 const MIN_A = 1e-4;
@@ -152,5 +152,24 @@ describe('inferred ring coordinates', () => {
     );
     expect(rings).toHaveLength(1);
     expect(Math.abs(signedShoelaceArea2(rings[0]!))).toBeCloseTo(4.009 * 3.013, 6);
+  });
+
+  it('a wall keeps its own ends where the next wall leaves its corner a little off square', () => {
+    // The upper storey of an estimated terrace: the foot of one wall on the next fell 0.09 mm short of their
+    // corner, over the edge of a grid square, and the closed outline read as open.
+    const ring = [[2.256, 3.797], [-3.369, 2.842], [-2.345, -3.221], [-2.248, -3.797], [1.383, -3.184], [3.361, -2.85], [3.265, -2.273]]
+      .map(([x, y]) => ({ x: x!, y: y! }));
+    const walls = ring.map((a, i) => ({ a, b: ring[(i + 1) % ring.length]!, wallZIndex: 1 }));
+    const faces = extractInteriorFaces(walls, 0.5, { keepWallCoordinates: true });
+    expect(faces).toHaveLength(1);
+    expect(ring.filter((p) => !faces[0]!.exteriorRing.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 1e-9))).toEqual([]);
+  });
+
+  it('a partition that ends within a hair of the outside wall divides the home', () => {
+    // A 5.6 by 7.2 m home, turned, saved to the millimetre: the partition is a split of each wall it meets, less than 0.1 mm off its end.
+    const wall = (ax: number, ay: number, bx: number, by: number) => ({ a: { x: ax, y: ay }, b: { x: bx, y: by }, wallZIndex: 0 });
+    const outside = [wall(9.035, -1.696, 13.462, 1.763), wall(13.462, 1.763, 9.021, 7.446), wall(9.021, 7.446, 4.594, 3.987), wall(4.594, 3.987, 7.014, 0.876), wall(7.014, 0.876, 9.035, -1.696)];
+    const areas = sortedAreas(extractInteriorFaceRings([...outside, wall(10.05, -0.903, 5.609, 4.78)], 0.5, { keepWallCoordinates: true }));
+    expect(areas.map((a) => Math.round(a * 100) / 100)).toEqual([9.32, 31.23]);
   });
 });

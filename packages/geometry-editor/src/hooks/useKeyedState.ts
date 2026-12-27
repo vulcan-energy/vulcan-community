@@ -25,7 +25,7 @@ export function useKeyedState<T>(
       const nextValue = typeof action === 'function'
         ? (action as (previous: T) => T)(currentValue)
         : action;
-      return { key, value: nextValue };
+      return current.key === key && Object.is(currentValue, nextValue) ? current : { key, value: nextValue };
     });
   }, [initialValue, key]);
 

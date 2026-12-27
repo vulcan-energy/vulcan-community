@@ -50,6 +50,7 @@
 // nothing). It needs updateElement and the store, captured into this module's
 // own state during useFormState.
 
+import modelFileWords from '../../../../../crates/vulcan-model-transform/src/model_file_words.json';
 import { useState } from 'react';
 import { getElementShape, convertShapeCoordinates } from '../../lib/shapeUtils';
 import { changeWithUndo } from '../../lib/undoToast';
@@ -71,12 +72,13 @@ import {
   useIntegerInput,
 } from './formPrimitives';
 import { radiatorOutputGivesC } from '../systemEditorUtils';
-import { blocksField, childPointer } from '../../lib/buildErrorDisplay';
+import { blocksField } from '../../lib/buildErrorDisplay';
+import { childPointer } from '../../lib/issueTarget';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
 import { fieldLabel, valueLabel } from '../../lib/fieldPresentation';
 
 /** One radiator's catalogue output at ΔT50 (W); the converter turns it into c. */
-const RADIATOR_OUTPUT_DT50_KEY = 'heat_output_dt50';
+const RADIATOR_OUTPUT_DT50_KEY = modelFileWords.keys.radiator_output_dt50;
 
 /** ElementCreator's own local ElementOfType<T> alias (not exported there) had
  * exactly one remaining caller — the subcategory dropdown's value cast below —
@@ -145,6 +147,7 @@ export const wetEmitterFormModule: ElementFormModule<WetEmitterFormState> = {
     const {
       elementType,
       fieldUnit,
+      fieldId,
       renderFieldLabel,
       renderFieldLabelWithComparisonIndicator,
       registerBaseFieldRefs,
@@ -160,18 +163,20 @@ export const wetEmitterFormModule: ElementFormModule<WetEmitterFormState> = {
 
     return (
       <>
-        {renderFieldLabel('Emitter type:', elementType, 'subcategory')}
+        {renderFieldLabel(fieldId('subcategory'), 'Emitter type:', elementType, 'subcategory')}
         <div className="element-input" ref={registerBaseFieldRefs('subcategory')}>
           <StandardDropdown
-            aria-label="Emitter type"
+            id={fieldId('subcategory')}
             value={subcategory}
             onChange={(value) => {
               const nextValue = value as ElementOfType<'WetEmitter'>['subcategory'];
               setSubcategory(nextValue);
-              commitExistingElementDraft({ subcategory: nextValue });
+              // A product (or a radiator type) belongs to one emitter type: a new type drops it.
+              const { product_id: dropped, ...keptExtra } = selectedElement?.type === 'WetEmitter' ? readExtraJsonRecord(selectedElement.extra_json) : {};
+              commitExistingElementDraft(dropped === undefined || nextValue === subcategory ? { subcategory: nextValue } : { subcategory: nextValue, extra_json: keptExtra });
               // Underfloor heating is drawn as an area, a radiator or fan coil as a line: the
               // shape follows the type as its own step, with Undo (not asked first).
-              const emitter = selectedElement?.type === 'WetEmitter' ? selectedElement : null;
+              const emitter = selectedElement?.type === 'WetEmitter' ? (dropped === undefined ? selectedElement : { ...selectedElement, extra_json: keptExtra }) : null;
               const shape = emitter ? getElementShape(emitter) : null;
               const coords = emitter?.coordinates ?? [];
               const target = nextValue === 'ufh' ? (shape !== 'polygon' && coords.length >= 2 ? 'polygon' : null)
@@ -188,24 +193,24 @@ export const wetEmitterFormModule: ElementFormModule<WetEmitterFormState> = {
             size="md"
           />
         </div>
-        {/* Its product on HEM:EPC; on FHS a radiator's type. */}
-        {state.hemDatabaseProducts || subcategory === 'radiator' ? ctx.productSlots : null}
+        {/* Its product on HEM:EPC; on FHS a radiator's type or an underfloor heating product (a fan coil has none). */}
+        {state.hemDatabaseProducts || subcategory === 'radiator' || subcategory === 'ufh' ? ctx.productSlots : null}
         {renderSpaceHeatSystemPicker()}
         {subcategory === 'ufh' && (
           <>
-            {renderFieldLabelWithComparisonIndicator('Area (m²):', elementType, comparisonFieldIndicators.area, 'area', <SourceNote>from the drawing</SourceNote>)}
+            {renderFieldLabelWithComparisonIndicator(fieldId('area'), 'Area (m²):', elementType, comparisonFieldIndicators.area, 'area', <SourceNote>from the drawing</SourceNote>)}
             <div className="element-input" ref={registerBaseFieldRefs('area')}>
-              <Readout value={drawnArea === null ? '' : formatToTwoDecimals(drawnArea)} unit={fieldUnit('area')} label="Area" />
+              <Readout value={drawnArea === null ? '' : formatToTwoDecimals(drawnArea)} unit={fieldUnit('area')} id={fieldId('area')} />
             </div>
           </>
         )}
         {(subcategory === 'radiator' || subcategory === 'fancoil') && (
           <>
-            {renderFieldLabel(fieldLabel('unit_number'), elementType, 'unit_number')}
+            {renderFieldLabel(fieldId('unit_number'), fieldLabel('unit_number'), elementType, 'unit_number')}
             <div className="element-input" ref={registerBaseFieldRefs(['unitNumber', 'unit_number'])}>
               <StandardInput
+                id={fieldId('unit_number')}
                 {...numericInputProps(unitNumberInput)}
-                aria-label={fieldLabel('unit_number')}
                 unit={fieldUnit('unit_number')}
                 required
                 variant="ghost"
@@ -235,7 +240,7 @@ export const wetEmitterFormModule: ElementFormModule<WetEmitterFormState> = {
           };
           return (
             <>
-              {renderFieldLabel('Output at ΔT50 (W):', elementType, RADIATOR_OUTPUT_DT50_KEY,
+              {renderFieldLabel(fieldId(RADIATOR_OUTPUT_DT50_KEY), 'Output at ΔT50 (W):', elementType, RADIATOR_OUTPUT_DT50_KEY,
                 <DerivedSource derived={fromType} current={stated} info={<SourceNote>from type × length</SourceNote>}
                   useLabel="Use type × length" unit="W" fieldLabel="Output at ΔT50" onUse={() => commitOutput(undefined)} />)}
               <div className="element-input" ref={registerBaseFieldRefs(RADIATOR_OUTPUT_DT50_KEY)}>
@@ -246,7 +251,7 @@ export const wetEmitterFormModule: ElementFormModule<WetEmitterFormState> = {
                   unit="W"
                   defaultValue={stated ?? ''}
                   placeholder={fromType === undefined ? undefined : String(fromType)}
-                  aria-label="Output at ΔT50"
+                  id={fieldId(RADIATOR_OUTPUT_DT50_KEY)}
                   variant="ghost"
                   size="md"
                   className="flex-1"

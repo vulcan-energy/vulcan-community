@@ -16,6 +16,7 @@ this policy.
 | `README.md`, cleared prose/diagrams and HEF starter catalogue data | `CC-BY-4.0` | Include with attribution |
 | `data/junction_psi_defaults/table_3_7_default_psi.csv` | `OGL-UK-3.0` | Include with HEM guidance Building Fabric Table 3.7/Crown attribution |
 | Exact HEM/FHS upstream material and schemas | Upstream `MIT` | Include at pinned revisions with upstream notices |
+| `data/engine-facts/**` (values the pinned HEM:EPC engine code gives, Crown Copyright) | Upstream `MIT` | Include unchanged. Each file names the engine revisions it comes from. Vulcan's maintainers write it with a script that is not in this repository, so do not edit it by hand |
 | `crates/vulcan-model-transform/tests/fixtures/desnz_demo_inputs/**` (DESNZ HEM:EPC demo inputs, Crown Copyright) | Upstream `MIT`; `PROVENANCE.md` is first-party `AGPL-3.0-only` | Include unchanged with each folder's `LICENCE.txt` and `PROVENANCE.md` |
 | `apps/geometry-editor/src/assets/ifc/ifc_parser.py` | `AGPL-3.0-only` plus Vulcan Origin Terms | First-party HEF parser; include in the public source release |
 | Fetched `ifcopenshell-0.8.3+34a1bc6-cp313-cp313-emscripten_4_0_9_wasm32.whl` | Effective `GPL-3.0-or-later` binary | Excluded from Git and source releases; users or deployers may fetch the pinned artifact with `scripts/fetch-ifc-wheel.sh`, which verifies its SHA-256 |

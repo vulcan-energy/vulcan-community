@@ -50,6 +50,9 @@ const NOT_WRITTEN_IN: ReadonlyArray<[RegExp, string]> = [
   [/^\/(NumberOfBedrooms|NumberOfWetRooms|InfiltrationVentilation\/Leaks\/test_result)$/, 'a required row before the last release: a file without it did not run'],
   [/^\/EnergySupply\/[^/]+\/ElectricBattery\/(capacity|charge_discharge_efficiency_round_trip|battery_location)$/, 'asked before the last release (the converter\'s BATTERY_DESIGN_FIELDS)'],
   [/\/(primary_pipework|ductwork)\/\d+\/length$/, 'the row states its length'],
+  // A file with no terrain row ran with Suburban, the converter's value, not the template's Open field: open writes
+  // Suburban in, for the assessor to check (suburbanTerrainOnOpen).
+  [/^\/InfiltrationVentilation\/terrain_class$/, 'it ran with the converter\'s Suburban, which open writes in'],
   // The template circuit reached a file only as the circuit the converter made for emitters with no
   // circuit link (an older file), or as the demo circuit of a file with no emitters. Both are named
   // now: the model has no circuit to write a value into.

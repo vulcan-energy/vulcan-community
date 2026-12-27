@@ -59,3 +59,48 @@ describe('a window that follows its preset', () => {
     expect(asked(preset)).not.toContain('g_value');
   });
 });
+
+describe('a party wall, ground floor, internal wall or wall to unheated space that follows its preset', () => {
+  registerFakeFabricPresets();
+  const mass = 'D: Mass equally distributed';
+  const preset: FabricPreset = { name: 'S', family: 'epc', version: 3, values: {
+    party_wall: { thermal_resistance_construction: 0.5, party_wall_cavity_type: 'filled_sealed', areal_heat_capacity: 'Medium', mass_distribution_class: mass },
+    ground_floor: { thermal_resistance_floor_construction: 4.5, areal_heat_capacity: 'Heavy', mass_distribution_class: mass },
+    internal_wall: { u_value: 0.5, areal_heat_capacity: 'Light', mass_distribution_class: mass },
+    adjacent_wall: { u_value: 0.3, areal_heat_capacity: 'Medium', mass_distribution_class: mass },
+  } };
+  const line = [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }];
+  it.each([
+    ['party wall', { type: 'BuildingElementPartyWall', width: 4, height: 2.5, area: 10, pitch: 90, coordinates: line }, ['thermal_resistance_construction', 'party_wall_cavity_type']],
+    ['ground floor', { type: 'BuildingElementGround', area: 20, total_area: 20, perimeter: 18, thickness_walls: 0.3, floor_type: 'Slab_no_edge_insulation',
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }, { x: 5, y: 4, z: 0 }, { x: 0, y: 4, z: 0 }] }, []],
+    ['internal wall', { type: 'BuildingElementAdjacentConditionedSpace', width: 4, height: 2.5, area: 10, pitch: 90, coordinates: line }, []],
+    ['wall to unheated space', { type: 'BuildingElementAdjacentUnconditionedSpace_Simple', width: 4, height: 2.5, area: 10, pitch: 90, coordinates: line }, []],
+  ] as const)('a %s is checked with its preset heat capacity and mass distribution: neither is asked for', (_kind, fields, more) => {
+    __setSchemaObjectForTests(epcSchema as never);
+    const port: GeometrySchemaPort = { ...canonicalGeometrySchemaPort, targetSchemaMode: () => 'core', targetRules: () => ({ modelProfile: 'epc' }) };
+    const element = { id: 'x', name: 'x', zoneId: 'z', extra_json: {}, ...fields } as unknown as Element;
+    const asked = (fabricPreset: FabricPreset | null) => validateElementCore(element, { schemaPort: port, elementsById: { x: element }, fabricPreset })
+      .issues.map((issue) => issue.fieldKey ?? '');
+    const keys = ['areal_heat_capacity', 'mass_distribution_class', ...more];
+    expect(asked(null)).toEqual(expect.arrayContaining(keys));
+    for (const key of keys) expect(asked(preset)).not.toContain(key);
+  });
+});
+
+describe('a party wall that follows its preset cavity and lining', () => {
+  registerFakeFabricPresets();
+  it('is asked for neither; a lined cavity with no lining in the preset asks for the lining', () => {
+    __setSchemaObjectForTests(epcSchema as never);
+    const port: GeometrySchemaPort = { ...canonicalGeometrySchemaPort, targetSchemaMode: () => 'core', targetRules: () => ({ modelProfile: 'epc' }) };
+    const party = { id: 'x', name: 'x', zoneId: 'z', type: 'BuildingElementPartyWall', width: 4, height: 2.5, area: 10, pitch: 90, extra_json: {},
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }] } as unknown as Element;
+    const asked = (party_wall: Record<string, unknown>) => validateElementCore(party, { schemaPort: port, elementsById: { x: party },
+      fabricPreset: { name: 'S', family: 'epc', version: 3, values: { party_wall } } }).issues.map((issue) => issue.fieldKey ?? '');
+    const cavity = { party_wall_cavity_type: 'unfilled_unsealed' };
+    expect(asked(cavity)).toContain('party_wall_lining_type');
+    const both = asked({ ...cavity, party_wall_lining_type: 'dry_lined' });
+    expect(both).not.toContain('party_wall_cavity_type');
+    expect(both).not.toContain('party_wall_lining_type');
+  });
+});

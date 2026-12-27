@@ -103,7 +103,7 @@ describe('StandardDropdown persistent unit adornment', () => {
 
     const select = screen.getByLabelText('Mass class') as HTMLSelectElement;
     expect(select).toHaveValue('NOT_A_CLASS');
-    expect(select.selectedOptions[0]).toHaveTextContent('NOT_A_CLASS (not in list)');
+    expect(select.selectedOptions[0]).toHaveTextContent('Not in the list');
     expect(select.selectedOptions[0]).toBeDisabled();
     // The placeholder is for the EMPTY state and must not coexist with a value.
     expect(screen.queryByText('Choose')).not.toBeInTheDocument();
@@ -113,12 +113,12 @@ describe('StandardDropdown persistent unit adornment', () => {
     const { rerender } = render(
       <StandardDropdown aria-label="Mode" value="0.25" options={OPTIONS} onChange={() => undefined} />,
     );
-    expect(screen.queryByText(/\(not in list\)/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Not in the list/)).not.toBeInTheDocument();
 
     rerender(
       <StandardDropdown aria-label="Mode" value="" options={OPTIONS} onChange={() => undefined} />,
     );
-    expect(screen.queryByText(/\(not in list\)/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Not in the list/)).not.toBeInTheDocument();
     expect(screen.getByText('Choose')).toBeInTheDocument();
   });
 
@@ -148,7 +148,7 @@ describe('StandardDropdown persistent unit adornment', () => {
 
     expect(seen).toEqual(['0.5']);
     expect(select).toHaveValue('0.5');
-    expect(screen.queryByText(/\(not in list\)/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Not in the list/)).not.toBeInTheDocument();
   });
 
   it('a runtime-lied undefined value renders the placeholder alone -- never a malformed sentinel', () => {
@@ -166,7 +166,7 @@ describe('StandardDropdown persistent unit adornment', () => {
       />,
     );
 
-    expect(screen.queryByText(/\(not in list\)/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Not in the list/)).not.toBeInTheDocument();
     expect(screen.getByText('Choose')).toBeInTheDocument();
   });
 
@@ -206,4 +206,10 @@ describe('StandardDropdown option groups', () => {
     expect(select.querySelector(':scope > option[value="none"]')).not.toBeNull();
     expect(select).toHaveValue('a');
   });
+});
+
+it('a default shown in the closed list is not a second choice in the open one', () => {
+  render(<StandardDropdown label="Construction weight" value="" placeholder="0.5" options={OPTIONS} onChange={() => {}} />);
+  expect(screen.getByLabelText('Construction weight')).toHaveDisplayValue('0.5');
+  expect(screen.getAllByText('0.5').filter((option) => !(option as HTMLOptionElement).hidden)).toHaveLength(1);
 });

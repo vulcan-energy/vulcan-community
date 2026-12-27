@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react';
 import type { CanvasPreview } from '../../hooks/useAutoThermalBridgePreview';
 import { JUNCTION_TYPE_DESCRIPTIONS } from '../../lib/simplifiedFabricMap';
 import './ThermalBridgePreview.css';
+import { Tooltip } from '../Tooltip';
 import { externalDetailCandidateKey } from '../../geometry/thermalBridge/externalDetailContracts';
 
 export function ThermalBridgePreviewControls({ preview, width, height, viewMode, showStatus = true }: {
@@ -58,11 +59,12 @@ export function ThermalBridgePreviewControls({ preview, width, height, viewMode,
     top: Math.max(8, Math.min(shown.anchor.y + 12, height - (preview.menu ? Math.min(300, height / 2) + 80 : 70))),
   } : undefined;
   return <>
+    {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- a hover card that is a dialog once open as a menu; its buttons are the controls, and the handlers only keep pointer events off the canvas */}
     {shown && (rows.length > 0 || issue || preview.menu) && <div
       ref={menuRef}
       className={`tb-preview-label${preview.menu ? ' tb-preview-menu' : ''}`}
       style={position}
-      role={preview.menu ? 'dialog' : undefined}
+      role={preview.menu ? 'dialog' : 'presentation'}
       aria-label={preview.menu ? 'Choose thermal bridge' : undefined}
       data-suppress-canvas-keyboard={preview.menu ? '' : undefined}
       onMouseEnter={() => preview.onHover(shown.ids, shown.anchor)}
@@ -76,13 +78,16 @@ export function ThermalBridgePreviewControls({ preview, width, height, viewMode,
           <button type="button" className="btn btn-ghost btn-small" aria-label="Close junction choices" onClick={preview.closeMenu}>×</button>
         </div>
         {rows.length === 0 && <span>No suggestions remain here.</span>}
-        {rows.map((row) => <div className="tb-preview-row" key={row.proposalId}
+        {rows.map((row) => <div role="presentation" className="tb-preview-row" key={row.proposalId}
           onMouseEnter={() => preview.onHover([row.proposalId], shown.anchor)}
           onFocus={() => preview.onHover([row.proposalId], shown.anchor)}>
-          <button type="button" className="btn btn-ghost tb-preview-add" disabled={!!row.addabilityError} onClick={() => preview.add(row.proposalId)} title={row.reason}>
-            Add {JUNCTION_TYPE_DESCRIPTIONS[row.junctionCode] ?? 'Junction'} ({row.junctionCode}) · {row.suggestedLengthM.toFixed(2)} m
-            <span>{row.openingName}</span>
-          </button>
+          <Tooltip tier="hint" text={row.addabilityError ? `Cannot add: ${row.addabilityError}` : row.reason || null}>
+            <button type="button" className="btn btn-ghost tb-preview-add" aria-disabled={Boolean(row.addabilityError) || undefined}
+              onClick={() => { if (!row.addabilityError) preview.add(row.proposalId); }}>
+              Add {JUNCTION_TYPE_DESCRIPTIONS[row.junctionCode] ?? 'Junction'} ({row.junctionCode}) · {row.suggestedLengthM.toFixed(2)} m
+              <span>{row.openingName}</span>
+            </button>
+          </Tooltip>
           {/* eslint-disable-next-line vulcan/design-system-controls -- the canvas junction menu */}
           {row.junctionOptions.length > 1 && <select
             className="standard-dropdown standard-dropdown-ghost"
@@ -138,7 +143,7 @@ export function ThermalBridgePreviewStatus({ preview, viewMode, inline = false }
           ? `Release A to ${viewMode === '3d' ? 'exit' : 'draw'}`
           : preview.candidates.length ? 'No addable suggestions on this floor' : 'No suggestions on this floor'}</span>}
       {preview.unplacedCount > 0 && <span>{preview.kind === 'thermalBridge'
-        ? `${preview.unplacedCount} suggestions need a floor · Add thermal bridges…`
+        ? `${preview.unplacedCount} suggestions need a floor · Thermal bridges…`
         : `${preview.unplacedCount} suggestions need a floor · Review all…`}</span>}
       {preview.otherFloorCount > 0 && <span>{preview.otherFloorCount} suggestions on other floors</span>}
     </div>

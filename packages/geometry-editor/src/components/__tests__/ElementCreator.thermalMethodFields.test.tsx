@@ -12,7 +12,7 @@ import React from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import coreSchema from '../../../../../data/schemas/core-input.schema.json';
 import fhsSchema from '../../../../../data/schemas/input_fhs.schema.json';
-import type { AssemblyExample, MaterialRow } from '../../lib/assemblyTypes';
+import type { AssemblyElementMode, AssemblyExample, MaterialRow } from '../../lib/assemblyTypes';
 import type { BundledAssemblyLibrary } from '../../lib/assemblyLibrary';
 
 const library = vi.hoisted(() => {
@@ -33,7 +33,7 @@ import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-
 import { unavailableGeometryWorkspaceResourcePort } from '../../../../geometry-editor-host/src/workspaceResourcePort';
 import { emptyGeometryInspectorContributions } from '../../../../geometry-editor-host/src/inspectorContributions';
 import { createGeometryStore, GeometryStoreProvider, type GeometryStoreApi } from '../../stores/geometryStore';
-import type { Element } from '../../geometry/types';
+import type { BuildingElementAdjacentUnconditionedSpace_Simple, BuildingElementOpaque, BuildingElementPartyWall, Element } from '../../geometry/types';
 import { ElementCreator } from '../ElementCreator';
 import { ASSEMBLY_SET_ASIDE_KEY } from '../../lib/assemblyAppliedUi';
 import { computePatchFromSavedAssembly } from '../../lib/multiSelectAssemblyApply';
@@ -59,7 +59,7 @@ const wallBuildUp: AssemblyExample = {
   id: 'calculator:layered', name: '', elementType: 'wall',
   layers: [{ kind: 'solid', materialId: 'insulation', thickness_m: 0.15 }, { kind: 'solid', materialId: 'brick', thickness_m: 0.1 }],
 };
-const layered = (type: string, pitch: number) => computePatchFromSavedAssembly(wallBuildUp, lib, type, pitch);
+const layered = (type: AssemblyElementMode, pitch: number) => computePatchFromSavedAssembly(wallBuildUp, lib, type, pitch);
 
 const square = [{ x: 0, y: 0, z: 0 }, { x: 6, y: 0, z: 0 }, { x: 6, y: 5, z: 0 }, { x: 0, y: 5, z: 0 }];
 const elements: Record<string, Element> = {
@@ -81,8 +81,8 @@ function open(element: Element, constructionBands = false): GeometryStoreApi {
   const port = { ...canonicalGeometrySchemaPort, targetRules: () => ({ constructionBands }) };
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
   store.setState({
-    elementsById: { e: { id: 'e', zoneId: 'z', floorId: '0', ...element } }, elementIds: ['e'], defaultsLoading: false,
-    zones: [{ id: 'z', name: 'Zone', floorArea: 30, height: 2.4 }], zoneIds: ['z'],
+    elementsById: { e: { zoneId: 'z', floorId: '0', ...element, id: 'e' } }, elementIds: ['e'], defaultsLoading: false,
+    zones: [{ id: 'z', name: 'Zone', floorArea: 30, height: 2.4 }],
   } as never);
   render(
     <GeometryEditorServicePortsProvider schemaPort={port} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
@@ -132,7 +132,7 @@ describe('each method shows only its own fields (new build)', () => {
   });
 
   it.each(['wall', 'roof', 'sheltered', 'party'])('%s with layers: the U-value is a read-only result from the layers', async (name) => {
-    const element = elements[name]!;
+    const element = elements[name] as BuildingElementOpaque | BuildingElementAdjacentUnconditionedSpace_Simple | BuildingElementPartyWall;
     const { patch, preview } = layered(element.type, element.pitch as number);
     open({ ...element, extra_json: patch } as Element);
     await waitFor(() => expect(methodButton('Layers')).toHaveAttribute('aria-pressed', 'true'));
@@ -201,7 +201,10 @@ describe('each method shows only its own fields (existing building)', () => {
     await choose('Layers');
     await waitFor(() => expect(layerTable()).toBeTruthy());
     expect(uInputs()).toHaveLength(0);
-    expect(screen.getByText('Until you add layers, the run uses the U-value from the age band.')).toBeInTheDocument();
+    // A wall shows the host's layers of its age band, with their U-value, in place of this line.
+    const line = screen.queryByText('Until you add layers, the run uses the U-value from the age band.');
+    if (name === 'sheltered') expect(line).toBeNull();
+    else expect(line).toBeInTheDocument();
   });
 
   it('ground floor on Layers: a read-only U-value from the floor calculation', async () => {
@@ -231,5 +234,46 @@ describe('a U-value typed over layers in a saved model', () => {
     expect(saved()[ASSEMBLY_SET_ASIDE_KEY]).toBeUndefined();
     await waitFor(() => expect(uReadout()).toBeTruthy());
     expect(uInputs()).toHaveLength(0);
+  });
+});
+
+describe('one "Thermal values from" control: Age band, U-value, R-value, Layers', () => {
+  registerFakeAssemblyFabric();
+
+  it('offers R-value beside U-value; a switch clears the value in the other unit, and names it on the hint', async () => {
+    const store = open({ ...elements.wall!, extra_json: { u_value: 0.3 } } as Element);
+    await waitFor(() => expect(methodButton('U-value')).toHaveAttribute('aria-pressed', 'true'));
+    const group = screen.getByRole('group', { name: 'Thermal values from' });
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['U-value', 'R-value', 'Layers']);
+    await waitFor(() => expect(methodButton('R-value')).toHaveAccessibleDescription('Clears U-value.'));
+    // No second U / R switch on the field.
+    expect(screen.queryByRole('group', { name: 'Enter as' })).toBeNull();
+    await choose('R-value');
+    expect(store.getState().elementsById.e!.extra_json).toEqual({});
+    await waitFor(() => expect(document.querySelector('[data-field-key="thermal_resistance_construction"] input')).toBeTruthy());
+    expect(document.querySelector('[data-field-key="u_value"] input')).toBeNull();
+  });
+
+  it('opens a stated resistance on R-value; an existing wall lists Age band first', async () => {
+    open({ ...elements.wall!, extra_json: { thermal_resistance_construction: 2 } } as Element);
+    await waitFor(() => expect(methodButton('R-value')).toHaveAttribute('aria-pressed', 'true'));
+    cleanup();
+    open({ ...elements.wall!, extra_json: { age_band: 'D' } } as Element, true);
+    await waitFor(() => expect(methodButton('Age band')).toHaveAttribute('aria-pressed', 'true'));
+    expect(within(screen.getByRole('group', { name: 'Thermal values from' })).getAllByRole('button').map((b) => b.textContent))
+      .toEqual(['Age band', 'U-value', 'R-value', 'Layers']);
+  });
+
+  it('sets the build-up aside when the switch leaves Layers, and Layers brings it back', async () => {
+    const { patch } = layered('BuildingElementOpaque', 90);
+    const store = open({ ...elements.wall!, extra_json: { vulcan_assembly_v1: patch.vulcan_assembly_v1 } } as Element);
+    await waitFor(() => expect(methodButton('Layers')).toHaveAttribute('aria-pressed', 'true'));
+    expect(methodButton('U-value')).toHaveAccessibleDescription('');
+    await choose('U-value');
+    const saved = () => store.getState().elementsById.e!.extra_json as Record<string, unknown>;
+    expect(saved().vulcan_assembly_v1).toBeUndefined();
+    expect(saved()[ASSEMBLY_SET_ASIDE_KEY]).toEqual(patch.vulcan_assembly_v1);
+    await choose('Layers');
+    await waitFor(() => expect(saved().vulcan_assembly_v1).toEqual(patch.vulcan_assembly_v1));
   });
 });

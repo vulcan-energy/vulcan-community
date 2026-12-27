@@ -74,6 +74,8 @@ export function useServiceLineFormState(args: {
   getElementById: (id: string) => Element | undefined;
   commitExistingElementDraftRef: MutableRefObject<(overrides?: Partial<Element>) => void>;
   selectedElementV: number;
+  /** A primary pipe whose run reaches the heat source and the cylinder: its ends stay on them. */
+  joinsPlant: (element: Element) => boolean;
 }): ServiceLineFormGroup {
   const {
     commitElementNumericField,
@@ -82,6 +84,7 @@ export function useServiceLineFormState(args: {
     getElementById,
     commitExistingElementDraftRef,
     selectedElementV,
+    joinsPlant,
   } = args;
 
   const commitServiceLineEndpointZ = useCallback(
@@ -138,6 +141,13 @@ export function useServiceLineFormState(args: {
           value > 0
         ) {
           const mode = inferServiceLineModeFromCoordinates(el.coordinates);
+          // A pipe that joins the heat source and the cylinder keeps its ends there: the stated length
+          // is the pipe's, the line is the drawn run between the two (the converter reads the length). Sending the
+          // coordinates unchanged stops the store rescaling the line to the length.
+          if (mode === 'plan' && joinsPlant(el)) {
+            commitExistingElementDraftRef.current({ coordinates: el.coordinates, length: roundToTwoDecimals(value) } as Partial<Element>);
+            return;
+          }
           if (mode !== 'vertical') {
             const nextCoords = applyServiceLinePlanLengthToCoordinates(el.coordinates, value);
             if (nextCoords) {
@@ -152,13 +162,15 @@ export function useServiceLineFormState(args: {
       }
       commitElementNumericField('length')(value);
     },
-    [selection, isExistingElementSelection, getElementById, commitExistingElementDraftRef, commitElementNumericField],
+    [selection, isExistingElementSelection, getElementById, commitExistingElementDraftRef, commitElementNumericField, joinsPlant],
   );
 
   const lengthInput = useDecimalInput('', commitServiceLineLength, { commitOnChange: true });
   const tbZ0Input = useDecimalInput(0, commitServiceLineEndpointZ(0), { commitOnChange: true });
   const tbZ1Input = useDecimalInput(0, commitServiceLineEndpointZ(1), { commitOnChange: true });
 
+  const joinsPlantRef = useRef(joinsPlant);
+  useEffect(() => { joinsPlantRef.current = joinsPlant; });
   const lengthInputSetValueRef = useRef(lengthInput.syncValue);
   const tbZ0InputSetValueRef = useRef(tbZ0Input.syncValue);
   const tbZ1InputSetValueRef = useRef(tbZ1Input.syncValue);
@@ -195,7 +207,9 @@ export function useServiceLineFormState(args: {
       lengthInputSetValueRef.current(
         lineMode === 'slope'
           ? getServiceLinePlanLengthFromCoordinates(el.coordinates)
-          : getServiceLineLengthFromCoordinates(el.coordinates),
+          : joinsPlantRef.current(el) && 'length' in el && typeof el.length === 'number' && el.length > 0
+            ? el.length
+            : getServiceLineLengthFromCoordinates(el.coordinates),
       );
     } else {
       lengthInputSetValueRef.current('length' in el ? el.length ?? '' : '');
@@ -255,15 +269,17 @@ export function renderServiceLineCoreFields(
   opts: ServiceLineCoreFieldsOptions,
 ): ReactNode {
   const { lengthInput, tbZ0Input, tbZ1Input, mode, actualLength } = group;
-  const { elementType, fieldUnit, renderFieldLabel, registerBaseFieldRefs, getFieldValidationIssue } = ctx;
+  const { elementType, fieldUnit, fieldId, renderFieldLabel, registerBaseFieldRefs, getFieldValidationIssue } = ctx;
   const [z0Key, z1Key] = opts.zRefKeys;
   const lengthReadOnly = opts.lengthReadOnlyWhenVertical && mode === 'vertical';
 
   return (
     <>
-      {renderFieldLabel(opts.lengthLabel(mode), elementType)}
+      {/* Named by its key: the words (Plan length, Vertical length) are not a field's, so a lookup by them finds no help. */}
+      {renderFieldLabel(fieldId('length'), opts.lengthLabel(mode), elementType, 'length')}
       <div className="element-input" ref={registerBaseFieldRefs('length')}>
         <StandardInput
+          id={fieldId('length')}
           {...numericInputProps(lengthInput)}
           unit={fieldUnit('length')}
           onChange={lengthReadOnly ? undefined : lengthInput.handleInputChange}
@@ -275,9 +291,10 @@ export function renderServiceLineCoreFields(
         />
         <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('length', lengthInput.value)} issue={getFieldValidationIssue('length', lengthInput.value) || undefined} />
       </div>
-      {renderFieldLabel(mode === 'plan' ? 'Height:' : 'Height at line start:', elementType)}
+      {renderFieldLabel(fieldId(z0Key), mode === 'plan' ? 'Height:' : 'Height at line start:', elementType, z0Key)}
       <div className="element-input" ref={registerBaseFieldRefs(z0Key)}>
         <StandardInput
+          id={fieldId(z0Key)}
           {...numericInputProps(tbZ0Input)}
           unit={fieldUnit(z0Key)}
           variant="ghost"
@@ -287,9 +304,10 @@ export function renderServiceLineCoreFields(
       </div>
       {mode !== 'plan' && (
         <>
-          {renderFieldLabel('Height at line end:', elementType)}
+          {renderFieldLabel(fieldId(z1Key), 'Height at line end:', elementType, z1Key)}
           <div className="element-input" ref={registerBaseFieldRefs(z1Key)}>
             <StandardInput
+              id={fieldId(z1Key)}
               {...numericInputProps(tbZ1Input)}
               unit={fieldUnit(z1Key)}
               variant="ghost"
@@ -301,9 +319,9 @@ export function renderServiceLineCoreFields(
       )}
       {opts.showActualLengthWhenSlope && mode === 'slope' && (
         <>
-          {renderFieldLabel('Actual length (m):', elementType)}
+          {renderFieldLabel(fieldId('actual_length'), 'Actual length (m):', elementType)}
           <div className="element-input">
-            <Readout value={actualLength} unit={fieldUnit('length')} label="Actual length" />
+            <Readout value={actualLength} unit={fieldUnit('length')} id={fieldId('actual_length')} />
           </div>
         </>
       )}

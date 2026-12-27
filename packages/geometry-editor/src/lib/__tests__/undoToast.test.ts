@@ -8,9 +8,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { UndoToast } from '../../components/UndoToast';
 import { canonicalGeometrySchemaPort } from '../geometrySchemaPort';
 import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
-import { changeWithUndo, currentUndoToast, dismissUndoToast, showNotice, undoOfferedChange, undoStep } from '../undoToast';
+import { changeWithUndo, currentPageNotice, currentUndoToast, dismissPageNotice, dismissUndoToast, showNotice, undoOfferedChange, undoStep } from '../undoToast';
 
-afterEach(dismissUndoToast);
+afterEach(() => {
+  dismissUndoToast();
+  dismissPageNotice();
+});
 
 const setup = () => {
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
@@ -175,4 +178,14 @@ it('shows an offer only at its place, and waits while the pointer is on it', () 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('a page notice has its own place: the canvas offer and its Undo stay', () => {
+  const { store, id } = setup();
+  changeWithUndo(store, 'Renamed the wall', () => store.getState().updateElement(id, { name: 'Flat' } as never));
+  showNotice('Vulcan copied the JSON.', { at: 'page' });
+  expect(currentUndoToast()).toMatchObject({ message: 'Renamed the wall' });
+  expect(currentPageNotice()).toMatchObject({ message: 'Vulcan copied the JSON.' });
+  expect(undoOfferedChange()).toBe(true);
+  expect(currentPageNotice()).toMatchObject({ message: 'Vulcan copied the JSON.' });
 });

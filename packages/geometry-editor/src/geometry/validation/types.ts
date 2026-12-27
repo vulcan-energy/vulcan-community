@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { ElementDraft, ElementType } from '../types';
+import type { IssueFix } from '../../types/buildErrors';
 
 /** Elements a missing-element CTA creates in one history step (Part F vents, auto-ducts). */
 export interface BatchPlan {
   drafts: ElementDraft[];
-  /** Display string e.g. "3 background vents (200 cm² total)". */
+  /** Display string e.g. "3 air vents (200 cm² total)". */
   summary: string;
 }
 
@@ -24,6 +25,10 @@ export interface MissingElement {
    * run blocker is at its path.
    */
   blocksRun?: boolean;
+  /** The drawing tool the row starts: a roof is drawn with the Roof tool, not added as an element. */
+  drawTool?: 'roof';
+  /** The element the row is for (an MVHR, a cylinder): Save's verdict names it. */
+  elementName?: string;
   /** When set, links this row to a zone field in the inspector (where supported). */
   fieldKey?: string;
   /**
@@ -43,6 +48,10 @@ export interface ValidationIssue {
   spaceLabelId?: string;
   spaceLabelIds?: string[];
   source: ValidationSource;
+  /** The one action that resolves it, as a button beside the message. */
+  fix?: IssueFix;
+  /** The converter's code, for a code's fix button (`issueAction`). */
+  code?: string;
 }
 
 export interface ValidationResult {
@@ -85,10 +94,6 @@ export function withHostFindings(
   };
 }
 
-export function issueMessages(items: ValidationIssue[]): string[] {
-  return items.map((i) => i.message);
-}
-
 /**
  * A validation message as an element's own panel shows it: without the "Name (Type): " the check puts in front, as
  * the element is already named where it shows.
@@ -96,7 +101,16 @@ export function issueMessages(items: ValidationIssue[]): string[] {
 export function compactElementMessage(message: string, element: { name?: string; type?: string } | null | undefined): string {
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let compact = message.trim().replace(/\s+/g, ' ');
-  if (element?.name) compact = compact.replace(new RegExp(`^${escape(element.name)}\\s*(?:\\([^)]*\\))?:\\s*`, 'i'), '');
+  if (element?.name) compact = compact.replace(new RegExp(`^'?${escape(element.name)}'?\\s*(?:\\([^)]*\\))?:\\s*`, 'i'), '');
   if (element?.type) compact = compact.replace(new RegExp(`^\\(?${escape(element.type)}\\)?:\\s*`, 'i'), '');
-  return compact;
+  // What is left starts the sentence; a field key or a quoted name keeps its case.
+  return /^[a-z]+[\s']/.test(compact) ? compact.charAt(0).toUpperCase() + compact.slice(1) : compact;
 }
+
+/**
+ * The converter's hot water or space heating link to a heat source while the model has none
+ * (`report_unresolved_hot_water_links`, `report_unresolved_space_heat_links`): the "Heat source"
+ * To add row shows it, with its add action.
+ */
+export const isNoHeatSourceLinkError = (item: { code?: string }): boolean =>
+  item.code === 'E_HOT_WATER_NO_HEAT_SOURCE' || item.code === 'E_SPACE_HEAT_NO_HEAT_SOURCE';

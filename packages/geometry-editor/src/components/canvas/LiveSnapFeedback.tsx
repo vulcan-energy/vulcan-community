@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { memo, useSyncExternalStore } from 'react';
-import { Circle, Group, Line } from 'react-konva';
+import { Group, Line } from 'react-konva';
 import type { Element } from '../../geometry/types';
 import { calculateArrowPoints, calculateDirectionArrow } from '../../lib/directionArrows';
 import {
@@ -11,7 +11,7 @@ import {
 } from '../../lib/drawModeTooltipPill';
 import type { SnapEvent } from '../../lib/snapEvent';
 import { worldToCanvas } from '../../lib/shapeUtils';
-import { renderDrawModeTooltipPill } from './DrawingPreview';
+import { renderDrawModeTooltipPill, renderSnapRing } from './DrawingPreview';
 import type { DrawingCanvasPalette } from './drawingPreviewPalette';
 import type { CanvasInteractionPalette } from './elementRendererPalette';
 import type { SnapFeedbackSignal } from './snapFeedbackSignal';
@@ -175,17 +175,7 @@ export const LiveSnapFeedback = memo<LiveSnapFeedbackProps>(function LiveSnapFee
 
   return (
     <Group name="snap-feedback" listening={false}>
-      {cornerAnchor && (
-        <Circle
-          name="snap-feedback-corner"
-          x={cornerAnchor.x}
-          y={cornerAnchor.y}
-          radius={9}
-          stroke={canvasInteractionPalette.snap}
-          strokeWidth={3}
-          listening={false}
-        />
-      )}
+      {cornerAnchor && renderSnapRing('snap-feedback-corner', cornerAnchor, canvasInteractionPalette.snap)}
       {segmentPoints && (
         <Line
           name="snap-feedback-segment"

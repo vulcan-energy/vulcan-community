@@ -11,27 +11,50 @@ export const DEFAULT_CAMERA_OFFSET: Point3 = [10, 8, 10];
 
 const ORIGIN: Point3 = [0, 0, 0];
 
+type SceneFrame<T> = { key: number; centre: T | null };
+
 /**
- * The point the 3D view looks at. It is a new array only when the view must frame it again.
+ * The frame a view shows: a new object only when the view must frame the model again.
  *
  * `documentKey` is the store's `canvasViewResetKey` (an open or New Model adds one), so another
  * model is framed when it opens. Within one model the frame stays put while the user edits: it
- * moves once when an empty model gets its first element, and never when the model becomes empty.
- * `centre` is null for an empty model. While `paused` (2D covers the view) the elements are the
- * ones shown last, so a new key waits until 3D shows the new model's elements.
+ * moves once when an empty model gets its first element, and never when the model becomes empty
+ * (so an undo after a delete does not move it). `centre` is null for an empty model. While
+ * `paused` the elements are the ones shown last, so a new key waits until the view shows them.
+ */
+function useSceneFrame<T>(documentKey: number, centre: T | null, paused: boolean): SceneFrame<T> {
+  const [frame, setFrame] = useState<SceneFrame<T>>(() => ({ key: documentKey, centre }));
+  if (!paused && (frame.key !== documentKey || (frame.centre === null && centre !== null))) {
+    const next = { key: documentKey, centre };
+    setFrame(next);
+    return next;
+  }
+  return frame;
+}
+
+/**
+ * The point the 3D view looks at. It is a new array only when the view must frame it again
+ * (`useSceneFrame`). While `paused` (2D covers the view) 3D still holds the last model's elements.
  */
 export function useDocumentSceneFrame(
   documentKey: number,
   centre: Point3 | null,
   paused = false,
 ): Point3 {
-  const [frame, setFrame] = useState<{ key: number; centre: Point3 | null }>(() => ({ key: documentKey, centre }));
-  let shown = frame;
-  if (!paused && (frame.key !== documentKey || (frame.centre === null && centre !== null))) {
-    shown = { key: documentKey, centre };
-    setFrame(shown);
+  return useSceneFrame(documentKey, centre, paused).centre ?? ORIGIN;
+}
+
+/**
+ * Calls `onFirst` during render, once, when an empty model gets its first element: the same rule
+ * as the 3D frame (`useSceneFrame`). A model that opens is left to the caller's open reset.
+ */
+export function useFirstElementFrame(documentKey: number, hasElements: boolean, onFirst: () => void): void {
+  const frame = useSceneFrame(documentKey, hasElements ? true : null, false);
+  const [seen, setSeen] = useState(frame);
+  if (seen !== frame) {
+    setSeen(frame);
+    if (frame.key === seen.key) onFirst();
   }
-  return shown.centre ?? ORIGIN;
 }
 
 /** Points the orbit at `target` and puts the camera at the default offset from it. */

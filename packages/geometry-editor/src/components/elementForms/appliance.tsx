@@ -14,8 +14,10 @@
 import { useState } from 'react';
 import type { Element } from '../../geometry/types';
 import { energySupplyLabel } from '../systemEditorUtils';
-import { applianceRequiresEnergySupply } from '../../lib/schemaCache';
+import { openGlobalSettingsField } from '../../lib/fieldSource';
+import { applianceRequiresEnergySupply, targetFieldAvailability } from '../../lib/schemaCache';
 import { useGeometryStore } from '../../stores/geometryStore';
+import { SourceNote } from '../FieldSource';
 import { StandardDropdown } from '../StandardDropdown';
 import { readExtraJsonRecord } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
@@ -32,6 +34,8 @@ export interface ApplianceFormState {
   setEnergySupply: (value: string) => void;
   requiresEnergySupply: (applianceKey: string) => boolean;
   energySupplyNames: readonly string[];
+  /** The target asks for the dryer and the separate fridge or freezer in Global Settings (HEM:EPC), not as elements. */
+  asksInGlobalSettings: boolean;
 }
 
 function useFormState(ctx: ElementFormStateCtx): ApplianceFormState {
@@ -49,6 +53,7 @@ function useFormState(ctx: ElementFormStateCtx): ApplianceFormState {
     setEnergySupply,
     requiresEnergySupply: (key) => applianceRequiresEnergySupply(root, key),
     energySupplyNames: Object.keys(supplies),
+    asksInGlobalSettings: targetFieldAvailability(root, ['Appliances', 'has_dryer']) === 'available',
   };
 }
 
@@ -69,14 +74,15 @@ export const applianceFormModule: ElementFormModule<ApplianceFormState> = {
   },
 
   renderPanel(state, ctx) {
-    const { applianceKey, setApplianceKey, applianceKeyOptions, energySupply, setEnergySupply, energySupplyNames } = state;
-    const { elementType, renderFieldLabel, registerBaseFieldRefs, commitExistingElementDraft, selection, getElementById } = ctx;
-    const supplyLabel = state.requiresEnergySupply(applianceKey) ? renderFieldLabel('Energy supply:', elementType, 'EnergySupply') : null;
+    const { applianceKey, setApplianceKey, applianceKeyOptions, energySupply, setEnergySupply, energySupplyNames, asksInGlobalSettings } = state;
+    const { elementType, fieldId, renderFieldLabel, registerBaseFieldRefs, commitExistingElementDraft, selection, getElementById } = ctx;
+    const supplyLabel = state.requiresEnergySupply(applianceKey) ? renderFieldLabel(fieldId('EnergySupply'), 'Energy supply:', elementType, 'EnergySupply') : null;
     return (
       <>
-        {renderFieldLabel('Appliance:', elementType, 'appliancekey')}
+        {renderFieldLabel(fieldId('appliancekey'), 'Appliance:', elementType, 'appliancekey')}
         <div className="element-input" ref={registerBaseFieldRefs(['applianceKey', 'appliancekey', 'appliance_key'])}>
           <StandardDropdown
+            id={fieldId('appliancekey')}
             value={applianceKey}
             onChange={(value) => {
               const nextValue = value as ApplianceElement['appliancekey'] | '';
@@ -92,12 +98,18 @@ export const applianceFormModule: ElementFormModule<ApplianceFormState> = {
             variant="ghost"
             size="md"
           />
+          {asksInGlobalSettings && (
+            <SourceNote link="Global Settings" onGo={() => openGlobalSettingsField('Appliances_has_dryer')}>
+              Dryer, separate fridge or freezer: in
+            </SourceNote>
+          )}
         </div>
         {supplyLabel && (
           <>
             {supplyLabel}
             <div className="element-input" ref={registerBaseFieldRefs('EnergySupply')}>
               <StandardDropdown
+                id={fieldId('EnergySupply')}
                 value={energySupply}
                 onChange={(value) => {
                   setEnergySupply(value);

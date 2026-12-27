@@ -1,17 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { currentUndoToast, showNotice, undoOfferedChange } from '../undoToast';
 
 vi.mock('../undoToast', async (importOriginal) => ({ ...await importOriginal<typeof import('../undoToast')>(), showNotice: vi.fn() }));
-import { openAreaOf } from '../windowOpenings';
+import { GROUND_EXPOSED_PERIMETER_MANUAL_KEY } from '../groundExposedPerimeter';
 import { isPartGeometry, PART_NOT_COPIED, partDuplicateRefusal, partGeometryLocked } from '../partGeometryLock';
-import type { BuildingElementGround, BuildingElementOpaque, Element } from '../../geometry/types';
+import type { BuildingElementGround, BuildingElementOpaque, BuildingElementTransparent, Element } from '../../geometry/types';
 import {
+  OPENING_TYPE_OPTIONS,
   bayCoveredAbove,
+  partWithHost,
   bayFloorConstruction,
   bayFloorConstructionOnOpen,
   bayFloorGround,
@@ -55,10 +57,17 @@ import {
   partRoofMembers,
   planBundleRename,
   planBundleUpdate,
+  keptName,
   splitWallAt,
+  hemieBundleHostAt,
+  hostHoldsPart,
   uniqueBundleId,
   windowSections,
+  withOpeningType,
   withWindowSections,
+  withRolesInPlace,
+  authoredKey,
+  OFF_WHEN_BLANK,
   type BayParameters,
   type ConservatoryParameters,
   type FootprintPoint,
@@ -69,8 +78,9 @@ import { getMaxLineWallHeightOnFloor } from '../zoneDerivation';
 import { isPointInPolygon2D } from '../pointInPolygon';
 import { isElementOnActiveCanvasFloor } from '../elementCanvasFloor';
 import { canonicalGeometrySchemaPort } from '../geometrySchemaPort';
+import { validateElementCore } from '../../geometry/validation/validateElement';
 import { createGeometryStore } from '../../stores/geometryStore';
-import { drawRoofPart, glazedShare, partOutline, partRoofParameters, roofParameters, roofPitchDegrees, type RoofParameters } from '../roofPart';
+import { drawRoofPart, glazedShare, isRoofStepRole, partOutline, partRoofParameters, roofParameters, roofPitchDegrees, type RoofParameters } from '../roofPart';
 import type { P3 } from '../fitRoof';
 
 /** A south-facing wall, west to east, on floor `level`. */
@@ -89,7 +99,7 @@ const host = (level = 0): BuildingElementOpaque => ({
   base_height: 2.8 * level,
 });
 
-const role = (members: { role: string }[], r: string) => members.find((m) => m.role === r)!;
+const role = <M extends { role: string }>(members: M[], r: string) => members.find((m) => m.role === r)!;
 const roles = (members: { role: string }[]) => members.map((m) => m.role);
 const asElements = (members: HemieBundleMemberDraft[]) => members.map((m, i) => ({
   id: `m${i}`, name: m.name, type: m.type, zoneId: 'z', parent_element: m.parent_element, ...m.updates,
@@ -174,7 +184,7 @@ describe('bay bundle', () => {
     expect(bayParameters({ ...saved, sideAngle: 90 } as never).frontWidth).toBe(2);
     const low = buildBayBundleDraft({ host: host(), parameters: { ...bayParameters(SAVED_BAY as never), wallHeight: 2.4 }, existingNames: [], globalOrientationOffset: 0 });
     expect(role(low.members, 'front-wall').updates.height).toBe(2.4);
-    expect(bayParametersProblem(host(), { ...DRAWN_BAY, wallHeight: 3 })).toMatch(/bay wall height/);
+    expect(bayParametersProblem(host(), { ...DRAWN_BAY, wallHeight: 3 })).toMatch(/Give the bay height/);
     expect(bayParametersProblem(host(), { ...DRAWN_BAY, frontWidth: 2.1 })).toMatch(/front facet width/);
   });
 
@@ -294,6 +304,130 @@ describe('bay bundle', () => {
   });
 });
 
+describe('a roof drawn again', () => {
+  // A roof opened from an earlier version: its knee wall took its role from the house wall 'Wall 1-11';
+  // drawn again, the house wall under it is 'Wall 1-12', and the knee wall is the same, in the same place.
+  const tag = (role: string) => ({ hemie_bundle: { kind: 'roof', bundle_id: 'roof-1', role } });
+  const at = (x: number) => [{ x, y: 0, z: 1 }, { x, y: 4, z: 1 }];
+  const knee = (role: string, name: string, x: number): HemieBundleMemberDraft => ({
+    role, type: 'BuildingElementAdjacentUnconditionedSpace_Simple', name, parent_element: null,
+    updates: { coordinates: at(x), height: 0.26, extra_json: tag(role) },
+  });
+  const saved = asElements([knee('knee:Wall 1-11', 'Roof 1 Wall 1-11 knee wall', 0), knee('knee:Wall 1-13', 'Roof 1 Wall 1-13 knee wall', 6)]);
+  saved[0].extra_json = { ...saved[0].extra_json, u_value: 0.3 };
+
+  it('keeps a member of the same kind in the same place, with its name and what the user set', () => {
+    const plan = planBundleUpdate(saved, { bundleId: 'roof-1', members: [knee('knee:Wall 1-12', 'Roof 1 Wall 1-12 knee wall', 0.01)] });
+    expect(plan.add).toEqual([]);
+    expect(plan.remove).toEqual(['m1']);
+    expect(plan.update.m0).not.toHaveProperty('name');
+    expect(plan.update.m0.extra_json).toMatchObject({ u_value: 0.3, hemie_bundle: { role: 'knee:Wall 1-12' } });
+  });
+
+  it('takes the nearest member in its place, and a link the draft makes names the name that member keeps', () => {
+    const glazing: HemieBundleMemberDraft = {
+      role: 'glazing:Wall 1-12', type: 'BuildingElementTransparent', name: 'Roof 1 Wall 1-12 glazing', parent_element: 'Roof 1 Wall 1-12 knee wall',
+      updates: { coordinates: at(0), extra_json: tag('glazing:Wall 1-12') },
+    };
+    // Both saved knee walls are within 5 cm of the new one; the one 1 cm off is nearer than the one 4 cm off.
+    const two = asElements([knee('knee:Wall 1-10', 'Roof 1 Wall 1-10 knee wall', 0.04), knee('knee:Wall 1-11', 'Roof 1 Wall 1-11 knee wall', 0.01)]);
+    const plan = planBundleUpdate(two, { bundleId: 'roof-1', members: [knee('knee:Wall 1-12', 'Roof 1 Wall 1-12 knee wall', 0), glazing] });
+    expect(plan.ids).toEqual({ 'knee:Wall 1-12': 'm1' });
+    expect(plan.remove).toEqual(['m0']);
+    expect(plan.add.map((m) => m.parent_element)).toEqual(['Roof 1 Wall 1-11 knee wall']);
+    expect(keptName(plan, 'Roof 1 Wall 1-12 knee wall')).toBe('Roof 1 Wall 1-11 knee wall');
+  });
+
+  it('draws a member new where no member of its kind was in its place', () => {
+    const plan = planBundleUpdate(saved, { bundleId: 'roof-1', members: [knee('knee:Wall 1-12', 'Roof 1 Wall 1-12 knee wall', 3)] });
+    expect(plan.add.map((m) => m.role)).toEqual(['knee:Wall 1-12']);
+    expect(plan.remove).toEqual(['m0', 'm1']);
+  });
+
+  it('a wall renumbered and moved 30 cm is the same wall; one 3 m off is another', () => {
+    const plan = planBundleUpdate(saved, { bundleId: 'roof-1', members: [knee('knee:Wall 1-12', 'Roof 1 Wall 1-12 knee wall', 0.3)] });
+    expect(plan.ids).toEqual({ 'knee:Wall 1-12': 'm0' });
+    expect(plan.update.m0.extra_json).toMatchObject({ u_value: 0.3 });
+  });
+
+  // Two pieces of one slope over the loft, numbered the other way round by the redraw, and each moved 10 cm.
+  const loft = (role: string, name: string, [x0, x1]: [number, number]): HemieBundleMemberDraft => ({
+    role, type: 'BuildingElementOpaque', name, parent_element: null,
+    updates: { coordinates: [{ x: x0, y: 0, z: 1 }, { x: x1, y: 0, z: 1 }, { x: x1, y: 3, z: 1 }, { x: x0, y: 3, z: 1 }], extra_json: tag(role) },
+  });
+  it('each piece of a slope keeps its fabric where it is, whatever the redraw numbers it', () => {
+    const pieces = asElements([loft('loft:Front', 'Roof 1 Front slope over the loft', [0, 2]), loft('loft:Front:2', 'Roof 1 Front slope over the loft 2', [8, 10])]);
+    pieces[0].extra_json = { ...pieces[0].extra_json, insulation_thickness: 100 };
+    pieces[1].extra_json = { ...pieces[1].extra_json, insulation_thickness: 300 };
+    const draft = { bundleId: 'roof-1', members: [loft('loft:Front', 'Roof 1 Front slope over the loft', [7.9, 10]), loft('loft:Front:2', 'Roof 1 Front slope over the loft 2', [0, 2.1])] };
+    const roles = withRolesInPlace(pieces, draft).map((e) => getHemieBundle(e)!.role);
+    expect(roles).toEqual(['loft:Front:2', 'loft:Front']);
+    // The draft names its members by these roles, so the planes keep their names and fabric (`planBundleUpdate`).
+    const plan = planBundleUpdate(withRolesInPlace(pieces, draft), draft);
+    expect(plan.ids).toEqual({ 'loft:Front': 'm1', 'loft:Front:2': 'm0' });
+    expect(plan.update.m0.extra_json).toMatchObject({ insulation_thickness: 100 });
+  });
+
+  it('a flat plane drawn again from its opposite edge is the same plane; a slope that faces the other way is not', () => {
+    const plane = (role: string, orientation360: number, pitch: number) => {
+      const made = loft(role, role, [0, 2]);
+      return { ...made, updates: { ...made.updates, orientation360, pitch } };
+    };
+    const redraw = (pitch: number) => withRolesInPlace(asElements([plane('slope:Rear', 27, pitch)]), { bundleId: 'roof-1', members: [plane('slope:Front', 206, pitch)] })
+      .map((e) => getHemieBundle(e)!.role);
+    expect([redraw(0), redraw(35)]).toEqual([['slope:Front'], ['slope:Rear']]);
+  });
+
+  it('a piece cut in two keeps its fabric on the larger part, and the other piece keeps its own', () => {
+    const pieces = asElements([loft('loft:Front', 'Roof 1 Front slope over the loft', [0, 4]), loft('loft:Front:2', 'Roof 1 Front slope over the loft 2', [8, 10])]);
+    pieces[0].extra_json = { ...pieces[0].extra_json, insulation_thickness: 100 };
+    pieces[1].extra_json = { ...pieces[1].extra_json, insulation_thickness: 300 };
+    const draft = { bundleId: 'roof-1', members: [loft('loft:Front', 'Roof 1 Front slope over the loft', [0, 1]), loft('loft:Front:2', 'Roof 1 Front slope over the loft 2', [1, 4]), loft('loft:Front:3', 'Roof 1 Front slope over the loft 3', [8, 10])] };
+    expect(withRolesInPlace(pieces, draft).map((e) => getHemieBundle(e)!.role)).toEqual(['loft:Front:2', 'loft:Front:3']);
+    const plan = planBundleUpdate(withRolesInPlace(pieces, draft), draft);
+    expect(plan.ids).toEqual({ 'loft:Front:2': 'm0', 'loft:Front:3': 'm1' });
+    expect(plan.update.m1.extra_json).toMatchObject({ insulation_thickness: 300 });
+    expect(plan.add.map((m) => m.role)).toEqual(['loft:Front']);
+  });
+
+  it('two pieces joined into one: the larger keeps its place, the other goes, and a new piece elsewhere is new', () => {
+    const pieces = asElements([loft('loft:Front:2', 'Roof 1 Front slope over the loft 2', [0, 2.5]), loft('loft:Front', 'Roof 1 Front slope over the loft', [2.5, 4])]);
+    pieces[0].extra_json = { ...pieces[0].extra_json, insulation_thickness: 100 };
+    pieces[1].extra_json = { ...pieces[1].extra_json, insulation_thickness: 300 };
+    const draft = { bundleId: 'roof-1', members: [loft('loft:Front', 'Roof 1 Front slope over the loft', [0, 4]), loft('loft:Front:2', 'Roof 1 Front slope over the loft 2', [8, 10])] };
+    expect(withRolesInPlace(pieces, draft).map((e) => getHemieBundle(e)!.role)).toEqual(['loft:Front', 'loft:Front:gone:m1']);
+    const plan = planBundleUpdate(withRolesInPlace(pieces, draft), draft);
+    expect(plan.ids).toEqual({ 'loft:Front': 'm0' });
+    expect(plan.update.m0.extra_json).toMatchObject({ insulation_thickness: 100 });
+    expect(plan.add.map((m) => m.role)).toEqual(['loft:Front:2']);
+    expect(plan.remove).toEqual(['m1']);
+  });
+
+  it('a wall renumbered and moved more than 5 cm keeps its fabric', () => {
+    const two = asElements([knee('knee:W1', 'Roof 1 W1 knee wall', 0), knee('knee:W1:2', 'Roof 1 W1 knee wall 2', 6)]);
+    two[0].extra_json = { ...two[0].extra_json, u_value: 0.3 };
+    const draft = { bundleId: 'roof-1', members: [knee('knee:W1', 'Roof 1 W1 knee wall', 6.1), knee('knee:W1:2', 'Roof 1 W1 knee wall 2', 0.1)] };
+    expect(withRolesInPlace(two, draft).map((e) => getHemieBundle(e)!.role)).toEqual(['knee:W1:2', 'knee:W1']);
+  });
+});
+
+describe('two members with the same fabric', () => {
+  const slope = (fields: Record<string, unknown>) => ({ id: 's', name: 's', type: 'BuildingElementOpaque', coordinates: [], ...fields }) as unknown as Element;
+  it('read a door flag unset and off as the same, and an unheated pitched roof unset and off as two choices', () => {
+    expect(authoredKey(slope({ is_external_door: null }))).toBe(authoredKey(slope({ is_external_door: false })));
+    expect(authoredKey(slope({ is_external_door: true }))).not.toBe(authoredKey(slope({ is_external_door: false })));
+    expect(authoredKey(slope({ is_unheated_pitched_roof: null }))).not.toBe(authoredKey(slope({ is_unheated_pitched_roof: false })));
+  });
+
+  it('the flags read the same unset and off are the converter\'s: each it reads as off when blank, less each whose blank it asks', () => {
+    const src = resolve(__dirname, '../../../../../crates/vulcan-model-transform/src');
+    const rust = readdirSync(src).filter((f) => f.endsWith('.rs')).map((f) => readFileSync(resolve(src, f), 'utf8')).join('\n');
+    const read = new Set([...rust.matchAll(/\.flag\("([a-z_]+)"\)|json_truthy_external_door\([^)]*get\("([a-z_]+)"\)/g)].map((m) => m[1] ?? m[2]!));
+    const asked = (key: string) => rust.includes(`fn derive_blank_${key.replace(/^is_/, '')}(`);
+    expect([...OFF_WHEN_BLANK].sort()).toEqual([...read].filter((key) => !asked(key)).sort());
+  });
+});
+
 describe('the Bay tool, by keys', () => {
   it('C cycles box, canted and bow; 3, 5, 7 and 9 set a bow\'s facets, and do nothing on a box', () => {
     const shapes = [EMPTY_BAY_DRAFT];
@@ -352,8 +486,9 @@ describe('conservatory bundle', () => {
     globalOrientationOffset: 0,
   });
 
-  it('nets the wall it adjoins only when non-separated', () => {
-    expect(role(draft().members, 'front-wall').updates.extra_json.parent_netting_area).toBe(8.4);
+  it('nets the wall it adjoins only when non-separated, up to its eaves', () => {
+    // 3 m × 2.4 m: the wall above the eaves stays outside.
+    expect(role(draft().members, 'front-wall').updates.extra_json.parent_netting_area).toBe(7.2);
     expect(role(draft({ conservatoryType: 'separated' }).members, 'front-wall').updates.extra_json).not.toHaveProperty('parent_netting_area');
     expect(role(draft({ conservatoryType: 'separated' }).members, 'floor').updates.extra_json.hemie_bundle).toMatchObject({
       conservatory_type: 'separated',
@@ -413,20 +548,19 @@ describe('conservatory bundle', () => {
     expect(roles(drawn.members)).toEqual(['front-wall', 'left-wall', 'right-wall', 'floor']);
     expect(role(drawn.members, 'front-wall').updates.height).toBe(2.8);
     const anchor = asElements(drawn.members)[0];
-    expect(hemieBundleMissing(anchor, [host(), anchor])).toBe(
+    // Off HEM:EPC's existing building the editor asks for the inputs the drawing needs.
+    expect(hemieBundleMissing(anchor, [host(), anchor], false)).toBe(
       "Give 'Conservatory 1' a dwarf wall height. 'Conservatory 1' has no roof. Add its roof.",
     );
-    // Every input given but the roof: on every target, its roof is asked for.
     const unroofed = asElements(draft().members)[0];
-    expect(hemieBundleMissing(unroofed, [host(), unroofed])).toBe('\'Conservatory 1\' has no roof. Add its roof.');
     expect(hemieBundleMissing(unroofed, [host(), unroofed], false)).toBe('\'Conservatory 1\' has no roof. Add its roof.');
     const roofed = conservatoryWithRoof(FILLED);
-    expect(hemieBundleMissing(roofed.s.getState().elementsById[roofed.anchorId], roofed.all())).toBeNull();
-    // Not entered in the EPC: nothing is required.
-    const separated = asElements(draft({ conservatoryType: 'separated', wallHeight: undefined }).members)[0];
-    expect(hemieBundleMissing(separated, [host(), separated])).toBeNull();
+    expect(hemieBundleMissing(roofed.s.getState().elementsById[roofed.anchorId], roofed.all(), false)).toBeNull();
+    // On HEM:EPC's existing building the converter owns every conservatory input check (a CSV run
+    // has no editor pass): the editor asks for none, so the panel shows each fault once.
+    expect(hemieBundleMissing(anchor, [host(), anchor])).toBeNull();
     const unanswered = asElements(draft({ conservatoryType: undefined }).members)[0];
-    expect(hemieBundleMissing(unanswered, [host(), unanswered])).toBe("Choose Separated or Unheated for 'Conservatory 1'.");
+    expect(hemieBundleMissing(unanswered, [host(), unanswered])).toBeNull();
   });
 
   it('refuses a dwarf wall not below the eaves, and a roof glazing fraction outside 0 to 1', () => {
@@ -477,13 +611,26 @@ describe('conservatory bundle', () => {
     expect(role(members, 'left-wall').updates.extra_json.hemie_bundle).toMatchObject({ adjacent_space_type: 'garage' });
   });
 
-  it('names a bundle whose host wall moved', () => {
+  it('names a bundle whose host wall moved, with Place again where its wall is there to place it on', () => {
     const members = asElements(draft().members);
     const anchor = members[0];
     expect(hemieBundleHostProblem(anchor, [host(), ...members])).toBeNull();
     const moved = { ...host(), coordinates: [{ x: 0, y: -1, z: 0 }, { x: 6, y: -1, z: 0 }] };
-    expect(hemieBundleHostProblem(anchor, [moved, ...members])).toMatch(/no longer sits on its host wall 'Wall \(S\)'/);
-    expect(hemieBundleHostProblem(anchor, members)).toMatch(/is gone/);
+    expect(hemieBundleHostProblem(anchor, [moved, ...members])).toMatchObject({ message: expect.stringMatching(/no longer sits on its host wall 'Wall \(S\)'/), placeAgain: true });
+    expect(hemieBundleHostProblem(anchor, members)).toEqual({ message: expect.stringMatching(/is gone/) });
+    const { base_height: _base, ...unbased } = host() as unknown as Record<string, unknown>;
+    expect(hemieBundleHostProblem(anchor, [unbased as never, ...members])?.message).toMatch(/host wall 'Wall \(S\)' has no base height\. Enter the wall's base height\./);
+  });
+
+  it('a conservatory whose host wall is gone says that alone: what it lacks waits until it is placed again', () => {
+    const members = asElements(draft().members);
+    const said = (all: Element[]) => validateElementCore(members[0]!, { schemaPort: canonicalGeometrySchemaPort, elementsById: Object.fromEntries(all.map((e) => [e.id, e])) })
+      .issues.filter((i) => i.fieldKey === 'coordinates').map((i) => i.message);
+    // With its wall, it lacks a roof; with its wall gone, that is the one fault.
+    expect(said([host(), ...members]).some((m) => /has no roof\. Add its roof\./.test(m))).toBe(true);
+    const gone = said(members);
+    expect(gone).toHaveLength(1);
+    expect(gone[0]).toMatch(/Its host wall 'Wall \(S\)' is gone\. Delete the conservatory and place it again\./);
   });
 });
 
@@ -543,7 +690,8 @@ describe('conservatory footprints', () => {
     expect(total(opaque(flat))).toBeCloseTo(area, 2);
     expect(total(glazed(flat))).toBeCloseTo(area * 0.5, 1);
     // The default roof: every slope at 20°, so the slopes are the footprint ÷ cos 20°, half glazed.
-    const leanTo = roofOf(footprint);
+    // A T also has a wall above each of the head's rear slopes beside the stem (partRoof.test.ts).
+    const leanTo = roofOf(footprint).filter((m) => !isRoofStepRole(getHemieBundle(m)!.role));
     expect(opaque(leanTo).every((m) => m.pitch === 20)).toBe(true);
     expect(total(opaque(leanTo))).toBeCloseTo(area / cos20, 1);
     expect(total(glazed(leanTo))).toBeCloseTo((area / cos20) * 0.5, 1);
@@ -559,6 +707,11 @@ describe('conservatory footprints', () => {
   it('refuses walls that cross, and walls past the ends of its wall', () => {
     expect(conservatoryParametersProblem(host(), { ...STATED, footprint: fp([1, 0], [1, 2], [4, 3], [4, 1], [1, 3], [5, 0]) })).toMatch(/cross/);
     expect(conservatoryParametersProblem(host(), { ...STATED, footprint: fp([1, 0], [1, 2], [7, 2], [7, 0]) })).toMatch(/past the ends/);
+    // A wall 8.7695 m long by its saved ends: a corner on its end is saved at 8.77 m.
+    const long = { ...host(), coordinates: [{ x: 3.579, y: -5.32, z: 0 }, { x: 2.63, y: 3.398, z: 0 }] } as BuildingElementOpaque;
+    const toEnd = (end: number) => conservatoryParametersProblem(long, { ...STATED, footprint: fp([3.355, 0], [3.355, 2.6], [8.6, 2.6], [end, 0]) });
+    expect(toEnd(8.77)).toBeNull();
+    expect(toEnd(8.78)).toMatch(/past the ends/);
   });
 
   it('glazes a wall set back under its roof from the dwarf wall up to its own top', () => {
@@ -651,6 +804,39 @@ describe('the Conservatory tool, click by click', () => {
     // The arc's four facets (the first is the anchor, the front), not the straight sides.
     expect(curved.sort()).toEqual(['facet-2-wall', 'facet-3-wall', 'facet-4-wall', 'front-wall']);
   });
+
+  it('gives each straight corner a length to type, which sets the corner along the clicked direction', () => {
+    const wall = host();
+    let points = [{ x: 1, y: 0 }];
+    let draft = EMPTY_CONSERVATORY_DRAFT;
+    let footprint: FootprintPoint[] | undefined;
+    // The length box's commit: the corner moves along its segment to the typed length.
+    const typed = (length: number) => {
+      const end = points.length - 1;
+      const a = points[end - 1];
+      const b = points[end];
+      const k = length / Math.hypot(b.x - a.x, b.y - a.y);
+      points = points.map((p, i) => (i === end ? { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k } : p));
+    };
+    const click = (p: { x: number; y: number }) => {
+      const next = conservatoryClick(wall, points, draft, p);
+      if ('tip' in next) throw new Error(next.tip);
+      ({ points, draft, footprint } = next);
+      return next.segmentEnd;
+    };
+    expect(click({ x: 1, y: -1.2 })).toBe(1);
+    typed(2);
+    expect(click({ x: 4, y: -2 })).toBe(2);
+    typed(3.5);
+    expect(click({ x: 4.5, y: 0.05 })).toBeUndefined();
+    expect(footprint!.map((q) => [q.along, q.out])).toEqual([[1, 0], [1, 2], [4.5, 2], [4.5, 0]]);
+    // A curve's corners take no typed length.
+    const arc = { ...EMPTY_CONSERVATORY_DRAFT, arc: true };
+    const end = conservatoryClick(wall, [{ x: 1, y: 0 }, { x: 1, y: -2 }], arc, { x: 4, y: -2 });
+    expect('tip' in end || end.segmentEnd).toBeUndefined();
+    const curve = conservatoryClick(wall, [{ x: 1, y: 0 }, { x: 1, y: -2 }], { ...arc, arcEnd: { x: 4, y: -2 } }, { x: 2.5, y: -3 });
+    expect('tip' in curve || curve.segmentEnd).toBeUndefined();
+  });
 });
 
 describe('bundle parts', () => {
@@ -659,17 +845,17 @@ describe('bundle parts', () => {
   it('lists walls, its roof\'s slopes and floor, the wall glazing as one row and the rooflights as another', () => {
     const c = conservatoryWithRoof(FILLED);
     expect(hemieBundleParts([...getHemieBundleMembers(c.all(), c.bundleId), ...c.roof()]).map((part) => [part.label, part.ids.length, part.mixed])).toEqual([
-      ['Front', 1, false], ['Left side', 1, false], ['Right side', 1, false], ['Roof', 1, false], ['Floor', 1, false], ['Internal wall', 1, false], ['Wall glazing (3)', 3, false], ['Roof glazing', 1, false],
+      ['Front', 1, 0], ['Left side', 1, 0], ['Right side', 1, 0], ['Roof', 1, 0], ['Floor', 1, 0], ['Internal wall', 1, 0], ['Wall glazing (3)', 3, 0], ['Roof glazing', 1, 0],
     ]);
   });
 
-  it('says Mixed when the members of a row differ in what the user set', () => {
+  it('says how many values a row has when its members differ in what the user set', () => {
     const glazing = members.filter((m) => m.type === 'BuildingElementTransparent');
     // The editor's own bookkeeping is not a difference.
     glazing[1] = { ...glazing[1], floorId: 'other', _v: 2 } as never;
-    expect(hemieBundleParts(members.map((m) => (m.id === glazing[1].id ? glazing[1] : m))).find((part) => part.label === 'Wall glazing (3)')!.mixed).toBe(false);
+    expect(hemieBundleParts(members.map((m) => (m.id === glazing[1].id ? glazing[1] : m))).find((part) => part.label === 'Wall glazing (3)')!.mixed).toBe(0);
     glazing[0].extra_json = { ...glazing[0].extra_json, u_value: 1.4 };
-    expect(hemieBundleParts(members).find((part) => part.label === 'Wall glazing (3)')!.mixed).toBe(true);
+    expect(hemieBundleParts(members).find((part) => part.label === 'Wall glazing (3)')!.mixed).toBe(2);
   });
 });
 
@@ -951,7 +1137,7 @@ describe('bundle store edits', () => {
     }
     expect(floor.extra_json?.u_value).toBe(0.2);
     // One line per value, so the notice counts each.
-    const lines = result.notices.join('\n').replace(/\.$/, '').split(/\n|; /).filter((line) => line.startsWith('Bay 1 floor '));
+    const lines = result.notices.join('\n').split(/\n|; /).map((line) => line.replace(/\.$/, '')).filter((line) => line.startsWith('Bay 1 floor '));
     expect(lines).toEqual(['floor type', 'wall thickness', 'heat capacity per area', 'mass distribution', 'floor construction thermal resistance', 'wall-floor junction psi']
       .map((label) => `Bay 1 floor ${label} is now taken from ground floor 'Floor', because it was a copy of the ground floor's value`));
     // It still takes the ground floor's, as the converter gives it, with its own U-value.
@@ -988,12 +1174,57 @@ describe('bundle store edits', () => {
     expect(hemieBundleMissing(anchor, [host(), anchor])).toBeNull();
   });
 
+  it('leaves no wall past the end of its wall, or a 2 mm one, where its corners read 2 mm off the end', () => {
+    for (const end of [6.002, 5.998]) {
+      const s = createGeometryStore({ defaultDefaultsPath: null });
+      s.getState().addZone({ name: 'Dwelling', floorArea: 36, height: 2.8, volume: 100.8 });
+      s.getState().addElements([{ ...host(), zoneId: s.getState().zones[0]!.id }] as never);
+      const wall = Object.values(s.getState().elementsById)[0] as BuildingElementOpaque;
+      const footprint = [{ along: 0, out: 0 }, { along: 0, out: 3 }, { along: end, out: 3 }, { along: end, out: 0 }];
+      expect(drawHemieBundle(s.getState(), 'conservatory', wall, { footprint, conservatoryType: 'non-separated', wallHeight: 2.4 })).toHaveProperty('anchorId');
+      const [a, b] = s.getState().elementsById[wall.id]!.coordinates;
+      expect(b).toEqual(a);
+    }
+  });
+
+  const separated = (to: number) => ({ footprint: [{ along: 1, out: 0 }, { along: 1, out: 3 }, { along: to, out: 3 }, { along: to, out: 0 }], conservatoryType: 'separated', wallHeight: 2.4 });
+  it.each([
+    // The perimeter as placed, with its left side a party wall, drawn again, drawn at another width, and typed as 5.5 m.
+    ['conservatory', separated(5), separated(6), [14, 11, 11, 13, 5.5]],
+    ['bay', DRAWN_BAY, { ...DRAWN_BAY, frontWidth: 1.2 }, [3.2, 2.6, 2.6, 1.92, 5.5]],
+  ] as const)('a %s drawn again keeps the perimeter the drawing gives its floor, or the one typed', (kind, parameters, other, expected) => {
+    const s = createGeometryStore({ defaultDefaultsPath: null });
+    s.getState().addZone({ name: 'Dwelling', floorArea: 36, height: 2.8, volume: 100.8 });
+    s.getState().addElements([{ ...host(), zoneId: s.getState().zones[0]!.id }] as never);
+    const all = () => Object.values(s.getState().elementsById);
+    const member = (role: string) => all().find((e) => getHemieBundle(e)?.role === role)!;
+    const draw = (p: unknown, anchor?: Element) => {
+      const drawn = drawHemieBundle(s.getState(), kind, (anchor ? hemieBundleHost(anchor, all()) : all()[0]) as BuildingElementOpaque, p as never, anchor);
+      if ('problem' in drawn) throw new Error(drawn.problem);
+      return s.getState().elementsById[drawn.anchorId]!;
+    };
+    const perimeter = () => (member('floor') as BuildingElementGround).perimeter;
+    const anchor = draw(parameters);
+    const read = [perimeter()];
+    s.getState().updateElement(member('left-wall').id, { type: 'BuildingElementPartyWall' } as never);
+    read.push(perimeter());
+    for (const p of [parameters, other]) {
+      draw(p, s.getState().elementsById[anchor.id]);
+      read.push(perimeter());
+    }
+    const floor = member('floor');
+    s.getState().updateElement(floor.id, { perimeter: 5.5, extra_json: { ...floor.extra_json, [GROUND_EXPOSED_PERIMETER_MANUAL_KEY]: true } } as never);
+    draw(parameters, s.getState().elementsById[anchor.id]);
+    read.push(perimeter());
+    expect(read).toEqual(expected);
+  });
+
   it('says so when the wall it split is moved off its line', () => {
     const { s, anchorId } = store();
     const piece = Object.values(s.getState().elementsById).find((e) => e.name === 'Wall (S)')!;
     s.getState().updateElement(piece.id, { coordinates: [{ x: 0, y: -1, z: 0 }, { x: 2, y: -1, z: 0 }] });
     const all = Object.values(s.getState().elementsById);
-    expect(hemieBundleHostProblem(s.getState().elementsById[anchorId], all)).toMatch(/moved off the line/);
+    expect(hemieBundleHostProblem(s.getState().elementsById[anchorId], all)).toEqual({ message: expect.stringMatching(/moved off the line/) });
   });
 
   it('reshapes a conservatory when its floor\'s corner is dragged, in the same undo step', () => {
@@ -1004,7 +1235,7 @@ describe('bundle store edits', () => {
     const wall = Object.values(s.getState().elementsById)[0] as BuildingElementOpaque;
     const footprint = [{ along: 1, out: 0 }, { along: 1, out: 3 }, { along: 4, out: 3 }, { along: 4, out: 0 }];
     const placed = drawHemieBundle(s.getState(), 'conservatory', wall, {
-      footprint, roof: 'flat', conservatoryType: 'non-separated', wallHeight: 2.4, dwarfWallHeight: 0.6, roofGlazingFraction: 0.5,
+      footprint, conservatoryType: 'non-separated', wallHeight: 2.4, dwarfWallHeight: 0.6, roofGlazingFraction: 0.5,
     });
     if ('problem' in placed) throw new Error(placed.problem);
     const members = () => getHemieBundleMembers(Object.values(s.getState().elementsById), getHemieBundle(s.getState().elementsById[placed.anchorId])!.bundle_id);
@@ -1025,7 +1256,7 @@ describe('bundle store edits', () => {
     ]);
     const right = members().find((m) => getHemieBundle(m)!.role === 'right-wall')!;
     expect(right.coordinates.map((p) => p.y)).toEqual([-4, 0]);
-    expect((members().find((m) => getHemieBundle(m)!.role === 'floor')!.area)).toBeCloseTo(10.5, 3);
+    expect((members().find((m) => getHemieBundle(m)!.role === 'floor') as BuildingElementGround).area).toBeCloseTo(10.5, 3);
     // One undo puts the corner and the conservatory back together.
     s.getState().undo();
     expect((getHemieBundle(s.getState().elementsById[placed.anchorId])!.parameters as ConservatoryParameters).footprint).toEqual(footprint);
@@ -1037,7 +1268,7 @@ describe('bundle store edits', () => {
     const anchor = () => s.getState().elementsById[anchorId];
     const all = () => Object.values(s.getState().elementsById);
     drawHemieBundle(s.getState(), 'bay', hemieBundleHost(anchor(), all())!, { ...DRAWN_BAY, frontWindow: {} }, anchor());
-    const front = () => all().find((e) => getHemieBundle(e)?.role === 'front-window') as Element & { width: number; height: number };
+    const front = () => all().find((e) => getHemieBundle(e)?.role === 'front-window') as BuildingElementTransparent;
     expect(front().width).toBe(1.7);
     vi.useFakeTimers();
     try {
@@ -1082,7 +1313,7 @@ describe('bundle store edits', () => {
     const anchor = () => s.getState().elementsById[anchorId];
     const all = () => Object.values(s.getState().elementsById);
     drawHemieBundle(s.getState(), 'bay', hemieBundleHost(anchor(), all())!, { ...DRAWN_BAY, frontWindow: {} }, anchor());
-    const front = () => all().find((e) => getHemieBundle(e)?.role === 'front-window') as Element & { width: number; height: number };
+    const front = () => all().find((e) => getHemieBundle(e)?.role === 'front-window') as BuildingElementTransparent;
     const edit = (patch: Partial<{ width: number; height: number }>) => {
       vi.useFakeTimers();
       try {
@@ -1099,7 +1330,7 @@ describe('bundle store edits', () => {
     edit({ width: 5 });
     expect(front().width).toBe(1);
     expect((hemieBundleParameters(anchor(), all()) as BayParameters).frontWindow).toEqual({ width: 1 });
-    expect(vi.mocked(showNotice).mock.calls).toEqual([['Give the front window a width above 0 m and no more than the front facet (2 m).']]);
+    expect(vi.mocked(showNotice).mock.calls).toEqual([['Give the front window a width above 0 m and no more than the front facet (2 m).', { error: true }]]);
     // The next edit still works.
     edit({ height: 1 });
     expect((hemieBundleParameters(anchor(), all()) as BayParameters).frontWindow).toEqual({ width: 1, height: 1 });
@@ -1259,7 +1490,7 @@ describe('the host wall split where a part adjoins it', () => {
     if ('problem' in placed) throw new Error(placed.problem);
     expect(walls(s)).toEqual([
       { name: 'Wall (S)', x: [0, 2], base: 0, height: 2.8 },
-      { name: 'Wall (S) over the bay (2)', x: [2, 4], base: 2.4, height: 0.4 },
+      { name: 'Wall (S) over the bay', x: [2, 4], base: 2.4, height: 0.4 },
       { name: 'Wall (S) (2)', x: [4, 6], base: 0, height: 2.8 },
     ]);
   });
@@ -1268,21 +1499,21 @@ describe('the host wall split where a part adjoins it', () => {
     .filter((e) => e.type === 'BuildingElementAdjacentConditionedSpace');
   const LEAN_TO: ConservatoryParameters = {
     footprint: [{ along: 1, out: 0 }, { along: 1, out: 3 }, { along: 4, out: 3 }, { along: 4, out: 0 }],
-    roof: 'flat', conservatoryType: 'non-separated', wallHeight: 2.4, dwarfWallHeight: 0.6, roofGlazingFraction: 0.5,
+    conservatoryType: 'non-separated', wallHeight: 2.4, dwarfWallHeight: 0.6, roofGlazingFraction: 0.5,
   };
 
-  it("keeps a conservatory's span as an internal wall with the host wall's height and construction, which follows and goes with the part", () => {
+  it("keeps a conservatory's span as an internal wall up to its roof with the host wall's construction, which follows and goes with the part", () => {
     const { s } = setup();
     const wall = Object.values(s.getState().elementsById).find((e) => e.name === 'Wall (S)') as BuildingElementOpaque;
     // The host's layers (an external wall's) stay with the host.
-    s.getState().updateElement(wall.id, { u_value: 0.3, areal_heat_capacity: 190000, mass_distribution_class: 'IE', extra_json: { ...wall.extra_json, vulcan_assembly_v1: { schemaVersion: 1 } } } as never);
+    s.getState().updateElement(wall.id, { extra_json: { ...wall.extra_json, u_value: 0.3, areal_heat_capacity: 190000, mass_distribution_class: 'IE', vulcan_assembly_v1: { schemaVersion: 1 } } } as never);
     const placed = drawHemieBundle(s.getState(), 'conservatory', s.getState().elementsById[wall.id] as BuildingElementOpaque, LEAN_TO);
     if ('problem' in placed) throw new Error(placed.problem);
     const [kept] = internalWalls(s);
     expect(internalWalls(s)).toHaveLength(1);
     expect(kept).toMatchObject({
-      name: 'Conservatory 1 internal wall', coordinates: [{ x: 1, y: 0 }, { x: 4, y: 0 }], height: 2.8, base_height: 0, pitch: 90, area: 16.8, parent_element: null,
-      // Both faces of 3 m × 2.8 m, as the save writes it. The whole wall's construction: R = 1/U − Rsi − Rse = 1/0.3 − 0.1311 − 0.0414, not the U an
+      name: 'Conservatory 1 internal wall', coordinates: [{ x: 1, y: 0 }, { x: 4, y: 0 }], height: 2.4, base_height: 0, pitch: 90, area: 14.4, parent_element: null,
+      // Both faces of 3 m × 2.4 m (the eaves; the wall is 2.8 m), as the save writes it. The whole wall's construction: R = 1/U − Rsi − Rse = 1/0.3 − 0.1311 − 0.0414, not the U an
       // external wall's surfaces give it.
       extra_json: { thermal_resistance_construction: 3.1608, areal_heat_capacity: 190000, mass_distribution_class: 'IE', construction_basis: 'full' },
     });
@@ -1349,15 +1580,27 @@ describe('the host wall split where a part adjoins it', () => {
 
   it('keeps no internal wall in a bay\'s opening, which is open to the bay', () => {
     const { s, wall } = setup();
-    const placed = drawHemieBundle(s.getState(), 'bay', wall, { ...DRAWN_BAY, roof: 'flat' });
+    const placed = drawHemieBundle(s.getState(), 'bay', wall, DRAWN_BAY);
     if ('problem' in placed) throw new Error(placed.problem);
     expect(internalWalls(s)).toEqual([]);
   });
 
   it('refuses a part over a window in the wall', () => {
     const { s, wall } = setup([window('W mid', 2.5, 3.5)]);
-    expect(drawHemieBundle(s.getState(), 'bay', wall, DRAWN_BAY)).toEqual({ problem: "'W mid' is in the part of 'Wall (S)' the bay adjoins: move or delete it first." });
+    expect(drawHemieBundle(s.getState(), 'bay', wall, DRAWN_BAY)).toEqual({ problem: "'W mid' reaches into the part of 'Wall (S)' the bay adjoins: move it, make it narrower or delete it first." });
     expect(walls(s)).toEqual([{ name: 'Wall (S)', x: [0, 6], base: 0, height: 2.8 }]);
+  });
+
+  it('refuses a part over the end of a window whose middle is outside it, so no window is left off its wall', () => {
+    // The opening is 2 m to 4 m; the window 3.5 m to 5.5 m has its middle past it.
+    const { s, wall } = setup([window('W across', 3.5, 5.5)]);
+    expect(drawHemieBundle(s.getState(), 'bay', wall, DRAWN_BAY)).toEqual({ problem: "'W across' reaches into the part of 'Wall (S)' the bay adjoins: move it, make it narrower or delete it first." });
+    expect(walls(s)).toEqual([{ name: 'Wall (S)', x: [0, 6], base: 0, height: 2.8 }]);
+    // Widened over its end, a placed bay is refused too.
+    const { s: t, wall: host } = setup([window('W east', 4.5, 5.5)]);
+    const placed = drawHemieBundle(t.getState(), 'bay', host, DRAWN_BAY);
+    if ('problem' in placed) throw new Error(placed.problem);
+    expect(() => redraw(t, placed.anchorId, { openingWidth: 3.4 })).toThrow("'W east' reaches into the part of 'Wall (S)' the bay adjoins");
   });
 
   it('places a part over a thermal bridge along the wall: the bridge is not an opening', () => {
@@ -1372,12 +1615,12 @@ describe('the host wall split where a part adjoins it', () => {
       vi.runAllTimers();
       const placed = drawHemieBundle(s.getState(), 'conservatory', wall, {
         footprint: [{ along: 1, out: 0 }, { along: 1, out: 3 }, { along: 4, out: 3 }, { along: 4, out: 0 }],
-        roof: 'flat', conservatoryType: 'non-separated', wallHeight: 2.4, dwarfWallHeight: 0.6, roofGlazingFraction: 0.5,
+        conservatoryType: 'non-separated', wallHeight: 2.4, dwarfWallHeight: 0.6, roofGlazingFraction: 0.5,
       });
       if ('problem' in placed) throw new Error(placed.problem);
       vi.runAllTimers();
       const split = walls(s);
-      expect(split.map((w) => w.x)).toEqual([[0, 1], [4, 6]]);
+      expect(split.map((w) => w.x)).toEqual([[0, 1], [1, 4], [4, 6]]);
       s.getState().removeElements(deletionSet(s.getState().elementsById, [placed.anchorId]).ids);
       vi.runAllTimers();
       expect(walls(s)).toEqual([{ name: 'Wall (S)', x: [0, 6], base: 0, height: 2.8 }]);
@@ -1427,7 +1670,7 @@ describe('the host wall split where a part adjoins it', () => {
     s.getState().updateElement(wall.id, { height: 3 } as never);
     expect(walls(s)).toEqual([
       { name: 'Wall (S)', x: [0, 2], base: 0, height: 3 },
-      { name: 'Wall (S) over the bay (2)', x: [2, 4], base: 2.4, height: 0.6 },
+      { name: 'Wall (S) over the bay', x: [2, 4], base: 2.4, height: 0.6 },
       { name: 'Wall (S) (2)', x: [4, 6], base: 0, height: 3 },
     ]);
   });
@@ -1436,12 +1679,12 @@ describe('the host wall split where a part adjoins it', () => {
     const { s, wall } = setup();
     const separated = drawHemieBundle(s.getState(), 'conservatory', wall, {
       footprint: [{ along: 0.5, out: 0 }, { along: 0.5, out: 2 }, { along: 2, out: 2 }, { along: 2, out: 0 }],
-      roof: 'flat', conservatoryType: 'separated', wallHeight: 2.4, dwarfWallHeight: 0.6, roofGlazingFraction: 0.5,
+      conservatoryType: 'separated', wallHeight: 2.4, dwarfWallHeight: 0.6, roofGlazingFraction: 0.5,
     });
     if ('problem' in separated) throw new Error(separated.problem);
     const now = Object.values(s.getState().elementsById).find((e) => e.name === 'Wall (S)') as BuildingElementOpaque;
     expect(drawHemieBundle(s.getState(), 'bay', now, { ...DRAWN_BAY, centre: 4, openingWidth: 1 })).toEqual({
-      problem: 'This wall already holds a bay or conservatory: place it on another wall, or delete that part first.',
+      problem: "'Wall (S)' already holds a bay or conservatory: place it on another wall, or delete that part first.",
     });
   });
 
@@ -1452,7 +1695,7 @@ describe('the host wall split where a part adjoins it', () => {
     const before = walls(s);
     const piece = Object.values(s.getState().elementsById).find((e) => e.name === 'Wall (S) (2)') as BuildingElementOpaque;
     expect(drawHemieBundle(s.getState(), 'bay', piece, { ...DRAWN_BAY, centre: 2 })).toEqual({
-      problem: 'This wall already holds a bay or conservatory: place it on another wall, or delete that part first.',
+      problem: "'Wall (S) (2)' already holds a bay or conservatory: place it on another wall, or delete that part first.",
     });
     expect(walls(s)).toEqual(before);
   });
@@ -1519,6 +1762,227 @@ describe('the host wall split where a part adjoins it', () => {
     expect(splitWallAt(s.getState(), again, { x: 5, y: 0 })).toEqual({ problem: "'W east' is where the wall would split: split it beside the opening." });
   });
 
+  describe('what a wall holds keeps its place in plan as the wall is cut and joined', () => {
+    // On both sides of x = 4: windows, a door, an air vent, an extract fan and an MVHR terminal; and a vent and shading on the first window.
+    const at = (x: number, y = 0) => [{ x, y, z: 0 }];
+    const held = () => [
+      window('W west', 0.5, 1.5), window('W east', 4.5, 5.5),
+      { ...window('Door', 2.5, 3.4), type: 'BuildingElementOpaque', is_external_door: true, base_height: 0, height: 2 },
+      ...[1.8, 4.2].map((x) => ({ name: `Vent ${x}`, type: 'Vents', parent_element: 'Wall (S)', coordinates: at(x), area_cm2: 50, mid_height_air_flow_path: 2 })),
+      ...[2.2, 5.8].map((x) => ({ name: `Fan ${x}`, type: 'MechanicalVentilation', vent_type: 'Intermittent MEV', parent_element: 'Wall (S)', coordinates: at(x) })),
+      ...[0.3, 4.4].map((x) => ({ name: `Terminal ${x}`, type: 'MechanicalVentilationTerminal', terminal_type: 'intake', host_element: 'Wall (S)', coordinates: at(x) })),
+      { name: 'Trickle', type: 'Vents', parent_element: 'W west', coordinates: at(1), area_cm2: 50, mid_height_air_flow_path: 2 },
+      { name: 'Reveal', type: 'WindowShading', parent_element: 'W west', coordinates: at(1, -0.3) },
+    ];
+    const names = held().map((e) => e.name);
+    const places = (s: ReturnType<typeof setup>['s']) => Object.fromEntries(Object.values(s.getState().elementsById).flatMap((e) => (names.includes(e.name)
+      ? [[e.name, e.coordinates.map((p) => [Math.round(p.x * 1e6) / 1e6, Math.round(p.y * 1e6) / 1e6])]] : [])));
+    const hostOf = (s: ReturnType<typeof setup>['s'], name: string) => {
+      const e = Object.values(s.getState().elementsById).find((el) => el.name === name) as Element & { host_element?: string };
+      return e.host_element ?? e.parent_element;
+    };
+    const PAST = ['W east', 'Vent 4.2', 'Fan 5.8', 'Terminal 4.4'];
+
+    it('splits a wall: each part takes what stands on it', () => {
+      const { s, wall } = setup(held());
+      const before = places(s);
+      expect(Object.keys(before).sort()).toEqual([...names].sort());
+      const split = splitWallAt(s.getState(), wall, { x: 4, y: 0 });
+      if ('problem' in split) throw new Error(split.problem);
+      expect(places(s)).toEqual(before);
+      for (const name of names.filter((n) => hostOf(s, n) !== 'W west')) expect(hostOf(s, name), name).toBe(PAST.includes(name) ? 'Wall (S) (2)' : 'Wall (S)');
+    });
+
+    it('places a conservatory on the wall, and deletes it', () => {
+      // The part takes 3.5 m to 4.1 m out of the wall.
+      const { s, wall } = setup(held());
+      const before = places(s);
+      const placed = drawHemieBundle(s.getState(), 'conservatory', wall, {
+        ...LEAN_TO, footprint: [{ along: 3.5, out: 0 }, { along: 3.5, out: 2 }, { along: 4.1, out: 2 }, { along: 4.1, out: 0 }],
+      });
+      if ('problem' in placed) throw new Error(placed.problem);
+      expect(places(s)).toEqual(before);
+      for (const name of PAST) expect(hostOf(s, name), name).toBe('Wall (S) (2)');
+      s.getState().removeElements(deletionSet(s.getState().elementsById, [placed.anchorId]).ids);
+      expect(walls(s).filter((w) => w.name !== 'Door')).toEqual([{ name: 'Wall (S)', x: [0, 6], base: 0, height: 2.8 }]);
+      expect(places(s)).toEqual(before);
+      for (const name of PAST) expect(hostOf(s, name), name).toBe('Wall (S)');
+    });
+
+    it.each(['Vent 4.2', 'Fan 5.8', 'Terminal 4.4'])('refuses a bay or conservatory over %s, until it is moved or deleted', (name) => {
+      const { s, wall } = setup(held().filter((e) => e.name === name));
+      const x = Number(name.split(' ')[1]);
+      const before = s.getState().generateCSV();
+      const place = () => drawHemieBundle(s.getState(), 'conservatory', wall, {
+        ...LEAN_TO, footprint: [{ along: x - 0.2, out: 0 }, { along: x - 0.2, out: 2 }, { along: 6, out: 2 }, { along: 6, out: 0 }],
+      });
+      expect(place()).toEqual({ problem: `'${name}' is in the part of 'Wall (S)' the conservatory adjoins: move it or delete it first.` });
+      const bay = drawHemieBundle(s.getState(), 'bay', wall, { ...DRAWN_BAY, centre: x - 0.8 });
+      expect(bay).toEqual({ problem: `'${name}' is in the part of 'Wall (S)' the bay adjoins: move it or delete it first.` });
+      expect(s.getState().generateCSV()).toBe(before);
+      // The fix the message names.
+      const on = Object.values(s.getState().elementsById).find((e) => e.name === name)!;
+      s.getState().updateElement(on.id, { coordinates: at(1) } as never);
+      const placed = place();
+      if ('problem' in placed) throw new Error(placed.problem);
+      expect(places(s)[name]).toEqual([[1, 0]]);
+    });
+
+    it('refuses to move a placed bay over a fan on the other piece of its wall', () => {
+      const { s, wall } = setup([held().find((e) => e.name === 'Fan 5.8')!]);
+      const placed = drawHemieBundle(s.getState(), 'bay', wall, DRAWN_BAY);
+      if ('problem' in placed) throw new Error(placed.problem);
+      const anchor = s.getState().elementsById[placed.anchorId]!;
+      const whole = hemieBundleHost(anchor, Object.values(s.getState().elementsById))!;
+      expect(drawHemieBundle(s.getState(), 'bay', whole, { ...DRAWN_BAY, centre: 5 }, anchor))
+        .toEqual({ problem: "'Fan 5.8' is in the part of 'Wall (S)' the bay adjoins: move it or delete it first." });
+    });
+
+    // `zoned`: as drawn. Opened from a file, a vent, fan or terminal has no zone: its place says which wall it is on.
+    it.each([true, false])('leaves what a wall of the same name in another zone holds (zoned: %s)', (zoned) => {
+      const { s, wall } = setup(held());
+      s.getState().addZone({ name: 'Annexe', floorArea: 36, height: 2.8, volume: 100.8 });
+      const annexe = s.getState().zones.find((z) => z.name === 'Annexe')!.id;
+      const copies = [host(), ...held().filter((e) => PAST.includes(e.name))].map((e) => ({ ...e, id: undefined, zoneId: annexe,
+        name: e.name === 'Wall (S)' ? e.name : `Annexe ${e.name}`, coordinates: e.coordinates.map((p) => ({ ...p, y: p.y + 20 })) }));
+      s.getState().addElements(copies as never);
+      if (!zoned) s.setState({ elementsById: Object.fromEntries(Object.entries(s.getState().elementsById).map(([id, e]) => [id,
+        ['Vents', 'MechanicalVentilation', 'MechanicalVentilationTerminal'].includes(e.type) ? { ...e, zoneId: undefined } as unknown as Element : e])) });
+      const of = (e: Element) => (e as { host_element?: string }).host_element ?? e.parent_element;
+      const there = () => Object.values(s.getState().elementsById).filter((e) => e.coordinates[0]?.y === 20).map((e) => [e.name, of(e), e.coordinates]);
+      const before = there();
+      expect(before).toHaveLength(5);
+      const split = splitWallAt(s.getState(), wall, { x: 4, y: 0 });
+      if ('problem' in split) throw new Error(split.problem);
+      expect(there()).toEqual(before);
+      for (const name of PAST) expect(hostOf(s, name), name).toBe('Wall (S) (2)');
+      s.getState().undo();
+      const whole = s.getState().elementsById[wall.id] as BuildingElementOpaque;
+      const placed = drawHemieBundle(s.getState(), 'conservatory', whole, {
+        ...LEAN_TO, footprint: [{ along: 3.5, out: 0 }, { along: 3.5, out: 2 }, { along: 4.1, out: 2 }, { along: 4.1, out: 0 }],
+      });
+      if ('problem' in placed) throw new Error(placed.problem);
+      expect(there()).toEqual(before);
+      for (const name of PAST) expect(hostOf(s, name), name).toBe('Wall (S) (2)');
+      s.getState().removeElements(deletionSet(s.getState().elementsById, [placed.anchorId]).ids);
+      expect(there()).toEqual(before);
+      for (const name of PAST) expect(hostOf(s, name), name).toBe('Wall (S)');
+    });
+
+    it('keeps a fan with another zone than its wall in its place: its link is the dwelling\'s', () => {
+      const { s, wall } = setup([held().find((e) => e.name === 'Fan 5.8')!]);
+      s.getState().addZone({ name: 'Annexe', floorArea: 36, height: 2.8, volume: 100.8 });
+      const annexe = s.getState().zones.find((z) => z.name === 'Annexe')!.id;
+      s.setState({ elementsById: Object.fromEntries(Object.entries(s.getState().elementsById).map(([id, e]) => [id, e.name === 'Fan 5.8' ? { ...e, zoneId: annexe } as Element : e])) });
+      expect(splitWallAt(s.getState(), wall, { x: 4, y: 0 })).not.toHaveProperty('problem');
+      expect(places(s)['Fan 5.8']).toEqual([[5.8, 0]]);
+      expect(hostOf(s, 'Fan 5.8')).toBe('Wall (S) (2)');
+    });
+
+    it('a window of a wall of the same name in another zone stops no split', () => {
+      const { s, wall } = setup();
+      s.getState().addZone({ name: 'Annexe', floorArea: 36, height: 2.8, volume: 100.8 });
+      const annexe = s.getState().zones.find((z) => z.name === 'Annexe')!.id;
+      const far = (e: { coordinates: { x: number; y: number; z: number }[] }) => ({ ...e, id: undefined, zoneId: annexe, coordinates: e.coordinates.map((p) => ({ ...p, y: 20 })) });
+      s.getState().addElements([far(host()), far(window('W far', 2.5, 3.5))] as never);
+      expect(splitWallAt(s.getState(), wall, { x: 3, y: 0 })).not.toHaveProperty('problem');
+      s.getState().undo();
+      expect(drawHemieBundle(s.getState(), 'bay', s.getState().elementsById[wall.id] as BuildingElementOpaque, DRAWN_BAY)).not.toHaveProperty('problem');
+    });
+  });
+
+  it('splits at the corner of an extension drawn against the wall, as the outline message asks', () => {
+    // An extension's walls end part-way along Wall (S), at x = 2 and x = 4 (the outline message says to split there).
+    const ext = (name: string, a: [number, number], b: [number, number]) => ({
+      name, type: 'BuildingElementOpaque', parent_element: null, coordinates: [{ x: a[0], y: a[1], z: 0 }, { x: b[0], y: b[1], z: 0 }],
+      width: Math.hypot(b[0] - a[0], b[1] - a[1]), height: 2.8, area: 2.8 * Math.hypot(b[0] - a[0], b[1] - a[1]), pitch: 90, base_height: 0,
+    });
+    const { s } = setup([ext('Ext W', [2, 0], [2, -3]), ext('Ext S', [2, -3], [4, -3]), ext('Ext E', [4, -3], [4, 0])]);
+    const at = (p: { x: number; y: number }) => hemieBundleHostAt(Object.values(s.getState().elementsById), p, 0.2);
+    // A click on the corner: the wall that goes on past it, not the extension's wall that ends there.
+    const first = at({ x: 2, y: 0 });
+    if (!first || 'problem' in first) throw new Error('no host');
+    expect(first.host.name).toBe('Wall (S)');
+    const one = splitWallAt(s.getState(), first.host, { x: 2, y: 0 });
+    if ('problem' in one) throw new Error(one.problem);
+    // A click near the other corner, on the new piece: the split goes to the corner.
+    const second = at({ x: 4.2, y: 0.02 });
+    if (!second || 'problem' in second) throw new Error('no host');
+    expect(second.host.name).toBe('Wall (S) (2)');
+    const two = splitWallAt(s.getState(), second.host, { x: 4.2, y: 0.02 });
+    if ('problem' in two) throw new Error(two.problem);
+    expect(walls(s).filter((w) => w.name.startsWith('Wall (S)')).map((w) => w.x)).toEqual([[0, 2], [2, 4], [4, 6]]);
+  });
+
+  it('splits at a junction within the canvas snap radius, else at the click', () => {
+    const ext = (name: string, a: [number, number], b: [number, number]) => ({
+      name, type: 'BuildingElementOpaque', parent_element: null, coordinates: [{ x: a[0], y: a[1], z: 0 }, { x: b[0], y: b[1], z: 0 }],
+      width: Math.hypot(b[0] - a[0], b[1] - a[1]), height: 2.8, area: 2.8 * Math.hypot(b[0] - a[0], b[1] - a[1]), pitch: 90, base_height: 0,
+    });
+    const extension = [ext('Ext W', [2, 0], [2, -3]), ext('Ext S', [2, -3], [4, -3]), ext('Ext E', [4, -3], [4, 0])];
+    // 0.4 m from the corner at x = 2: past 0.3 m, so the split is at the click.
+    const near = setup(extension);
+    const atClick = splitWallAt(near.s.getState(), near.wall, { x: 2.4, y: 0 });
+    if ('problem' in atClick) throw new Error(atClick.problem);
+    expect(walls(near.s).filter((w) => w.name.startsWith('Wall (S)')).map((w) => w.x)).toEqual([[0, 2.4], [2.4, 6]]);
+    // Zoomed out so 12 px on screen is 0.5 m: the same click splits at the corner.
+    const far = setup(extension);
+    const atCorner = splitWallAt(far.s.getState(), far.wall, { x: 2.4, y: 0 }, 0.5);
+    if ('problem' in atCorner) throw new Error(atCorner.problem);
+    expect(walls(far.s).filter((w) => w.name.startsWith('Wall (S)')).map((w) => w.x)).toEqual([[0, 2], [2, 6]]);
+  });
+
+  it('splits the main wall at the corner of a closed extension drawn against it, not the extension wall on its line', () => {
+    const ext = (name: string, a: [number, number], b: [number, number]) => ({
+      name, type: 'BuildingElementOpaque', parent_element: null, coordinates: [{ x: a[0], y: a[1], z: 0 }, { x: b[0], y: b[1], z: 0 }],
+      width: Math.hypot(b[0] - a[0], b[1] - a[1]), height: 2.8, area: 2.8 * Math.hypot(b[0] - a[0], b[1] - a[1]), pitch: 90, base_height: 0,
+    });
+    // A room drawn closed: its wall along Wall (S) lies on Wall (S)'s line from x = 2 to x = 4.
+    const { s } = setup([ext('Ext N', [4, 0], [2, 0]), ext('Ext W', [2, 0], [2, -3]), ext('Ext S', [2, -3], [4, -3]), ext('Ext E', [4, -3], [4, 0])]);
+    // 0.17 m from the corner, inside the extension's span: the main wall, which goes on past the corner, whatever the
+    // canvas's drawing order (the extension's wall listed first).
+    const found = hemieBundleHostAt(Object.values(s.getState().elementsById).reverse(), { x: 2.17, y: 0 }, 0.2);
+    if (!found || 'problem' in found) throw new Error('no host');
+    expect(found.host.name).toBe('Wall (S)');
+    const split = splitWallAt(s.getState(), found.host, { x: 2.17, y: 0 });
+    if ('problem' in split) throw new Error(split.problem);
+    expect(walls(s).filter((w) => w.name.startsWith('Wall (S)')).map((w) => w.x)).toEqual([[0, 2], [2, 6]]);
+  });
+
+  it('takes the wall that goes on past the click on a rotated house too, where the two distances differ by rounding', () => {
+    const turn = (x: number, y: number) => ({ x: x * Math.cos(0.7) - y * Math.sin(0.7), y: x * Math.sin(0.7) + y * Math.cos(0.7), z: 0 });
+    const wall = (name: string, a: [number, number], b: [number, number]) => ({
+      id: name, name, type: 'BuildingElementOpaque', parent_element: null, coordinates: [turn(...a), turn(...b)],
+      width: Math.hypot(b[0] - a[0], b[1] - a[1]), height: 2.8, area: 2.8 * Math.hypot(b[0] - a[0], b[1] - a[1]), pitch: 90, base_height: 0,
+    }) as unknown as Element;
+    const main = wall('Main', [0, 0], [6, 0]);
+    const extension = wall('Ext N', [4, 0], [2, 0]);
+    // Every click along the extension's span, either drawing order.
+    for (let x = 2.15; x < 3.9; x += 0.05) {
+      const p = turn(x, 0);
+      for (const order of [[extension, main], [main, extension]]) {
+        const found = hemieBundleHostAt(order, { x: p.x, y: p.y }, 0.2);
+        if (!found || 'problem' in found) throw new Error('no host');
+        expect(found.host.name, `x = ${x.toFixed(2)}`).toBe('Main');
+      }
+    }
+  });
+
+  it('says why a wall takes no bay, at the click', () => {
+    const { s } = setup([{ name: 'Party', type: 'BuildingElementPartyWall', parent_element: null, coordinates: [{ x: 0, y: 5, z: 0 }, { x: 6, y: 5, z: 0 }], pitch: 90, height: 2.8, width: 6, area: 16.8 }]);
+    const all = () => Object.values(s.getState().elementsById);
+    expect(hemieBundleHostAt(all(), { x: 3, y: 5 }, 0.2)).toEqual({ problem: "'Party' is not an external wall: click an external wall." });
+    const placed = drawHemieBundle(s.getState(), 'bay', all().find((e) => e.name === 'Wall (S)') as BuildingElementOpaque, DRAWN_BAY);
+    if ('problem' in placed) throw new Error(placed.problem);
+    const piece = all().find((e) => e.name === 'Wall (S) (2)')!;
+    const [a, b] = piece.coordinates;
+    const found = hemieBundleHostAt(all(), { x: (a.x + b.x) / 2, y: 0 }, 0.2);
+    if (!found || 'problem' in found) throw new Error('no host');
+    expect(hostHoldsPart(found.host, all())).toBe("'Wall (S) (2)' already holds a bay or conservatory: place it on another wall, or delete that part first.");
+    // A click in the opening the bay took out of the wall names the wall that holds it.
+    expect(hemieBundleHostAt(all(), { x: 3, y: 0 }, 0.2)).toEqual({ problem: "'Wall (S)' already holds a bay or conservatory: place it on another wall, or delete that part first." });
+  });
+
   it('leaves the wall split when the part is detached', () => {
     const { s, wall } = setup();
     const placed = drawHemieBundle(s.getState(), 'bay', wall, DRAWN_BAY);
@@ -1561,7 +2025,7 @@ describe('bundle walls after a CSV round trip', () => {
     loaded.getState().loadFromCSV(source.getState().generateCSV({ allowUnresolvedMigration: true }));
     const elements = Object.values(loaded.getState().elementsById);
     // The profiled side walls come back with their mean height, above the host's.
-    const side = elements.find((element) => element.name === 'Conservatory 1 left side')!;
+    const side = elements.find((element) => element.name === 'Conservatory 1 left side') as BuildingElementOpaque;
     expect(side.height).toBeGreaterThan(2.8);
     expect(getMaxLineWallHeightOnFloor(0, elements)).toBe(2.8);
   });
@@ -1572,8 +2036,8 @@ describe('window sections', () => {
     const window = { extra_json: {} } as unknown as Element;
     const extra = withWindowSections(window, [
       { windowType: 'closed', widthFraction: 0.4 },
-      { windowType: 'top dual air flow path', openingAngle: 'restricted' },
-      { windowType: 'full opening', openingAngle: 'standard' },
+      { windowType: 'top dual air flow path', openingAngles: ['restricted', 'restricted'] },
+      { windowType: 'full opening', openingAngles: ['standard'] },
     ]);
     expect(extra.window_sections).toEqual([
       { window_type: 'closed', width_fraction: 0.4 },
@@ -1582,20 +2046,52 @@ describe('window sections', () => {
     ]);
     expect(windowSections({ extra_json: extra } as unknown as Element)).toEqual([
       { windowType: 'closed', widthFraction: 0.4 },
-      { windowType: 'top dual air flow path', openingAngle: 'restricted' },
+      { windowType: 'top dual air flow path', openingAngles: ['restricted', 'restricted'] },
       { windowType: 'full opening' },
+    ]);
+  });
+
+  it('keeps a different opening angle on each part, top to bottom, and a part with no angle takes the default', () => {
+    const window = { extra_json: {} } as unknown as Element;
+    const extra = withWindowSections(window, [{ windowType: 'multi air flow path', openingAngles: ['full', undefined, 'restricted'] }]);
+    // HEMIE needs one part for each of the type's parts; a part with no angle is standard (its schema default).
+    expect(extra.window_sections).toEqual([
+      { window_type: 'multi air flow path', window_part_list: [{ opening_angle_category: 'full' }, {}, { opening_angle_category: 'restricted' }] },
+    ]);
+    expect(windowSections({ extra_json: extra } as unknown as Element)).toEqual([
+      { windowType: 'multi air flow path', openingAngles: ['full', undefined, 'restricted'] },
+    ]);
+  });
+
+  it('states no width on a section that is the whole window: the last one left, or the one opening type of a dormer or bay', () => {
+    const window = { extra_json: { window_sections: [{ window_type: 'closed', width_fraction: 0.4 }, { window_type: 'full opening', width_fraction: 0.6 }] } } as unknown as Element;
+    expect(withWindowSections(window, windowSections(window).slice(0, 1)).window_sections).toEqual([{ window_type: 'closed' }]);
+    expect(withOpeningType(window, 'top hung').window_sections).toEqual([{ window_type: 'top hung' }]);
+  });
+
+  it('fits the stated angles to the part count of a new opening type', () => {
+    const window = { extra_json: { window_sections: [{ window_type: 'top dual air flow path', window_part_list: [{ opening_angle_category: 'full' }, {}] }] } } as unknown as Element;
+    expect(withOpeningType(window, 'full opening').window_sections).toEqual([
+      { window_type: 'full opening', window_part_list: [{ opening_angle_category: 'full' }] },
+    ]);
+    expect(withOpeningType(window, 'multi air flow path').window_sections).toEqual([
+      { window_type: 'multi air flow path', window_part_list: [{ opening_angle_category: 'full' }, {}, {}] },
+    ]);
+    expect(withOpeningType(window, 'closed').window_sections).toEqual([{ window_type: 'closed' }]);
+  });
+
+  it('copies the angle of a one-part section to every part of a new opening type with more parts', () => {
+    const window = { extra_json: { window_sections: [{ window_type: 'full opening', window_part_list: [{ opening_angle_category: 'restricted' }] }] } } as unknown as Element;
+    expect(withOpeningType(window, 'multi air flow path').window_sections).toEqual([
+      { window_type: 'multi air flow path', window_part_list: Array.from({ length: 3 }, () => ({ opening_angle_category: 'restricted' })) },
     ]);
   });
 });
 
 describe("a conservatory's roof part", () => {
-  it('gives a window the open area of the window as saved: a width to 2 decimals, rounded down', () => {
-    // A 45° facet √2 m wide saves as 1.41 m: 1.41 × 1.61 = 2.2701, not √2 × 1.61 = 2.277.
-    expect(openAreaOf(Math.SQRT2, 1.61)).toBe(2.27);
-    // Rounded down, never up past the window: 1.2 × 0.468 = 0.5616.
-    expect(openAreaOf(1.2, 0.468)).toBe(0.561);
-    // An exact product stays (no float shortfall): 1.25 × 0.9 = 1.125.
-    expect(openAreaOf(1.25, 0.9)).toBe(1.125);
+  it('writes no open area on its glazing: the run reads it from Approved Document O once How it opens is chosen', () => {
+    const [, light] = conservatoryWithRoof(FILLED).roof();
+    expect(light.max_window_open_area).toBeUndefined();
   });
 
   it('keeps its rooflight on its slope\'s storey through an edit (the slope is shown with the storey below)', () => {
@@ -1694,6 +2190,9 @@ describe('openings in a part wall on an existing building', () => {
     const hand = drawByHand('Hand', member('left-wall'));
     expect(partDuplicateRefusal([hand.id], byId(), true)).toBe(BAY_WALL_SECOND_WINDOW);
     expect(partDuplicateRefusal([hand.id], byId(), false)).toBeNull();
+    // The whole part, with its wall and the window drawn by hand in it, copies.
+    const whole = [...partWithHost(all(), getHemieBundle(member('front-wall'))!.bundle_id), hand].map((e) => e.id);
+    expect(partDuplicateRefusal(whole, byId(), true)).toBeNull();
     const other = all().find((e) => !getHemieBundle(e) && e.type === 'BuildingElementOpaque')!;
     expect(partDuplicateRefusal([other.id], byId(), true)).toBeNull();
   });
@@ -1730,4 +2229,12 @@ describe('openings in a part wall on an existing building', () => {
     // On the opening: that opening.
     expect(partFixDeletes(door, all())).toEqual([door]);
   });
+});
+
+it('every opening type HEM:EPC takes has one name, its own, in the list', () => {
+  const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../../../../data/schemas/hem_epc_orchestrator_input.schema.json'), 'utf8')) as { $defs: { WindowType: { enum: string[] } } };
+  expect(OPENING_TYPE_OPTIONS.map(({ value }) => value).sort()).toEqual([...schema.$defs.WindowType.enum].sort());
+  const names = OPENING_TYPE_OPTIONS.map(({ label }) => label);
+  expect(new Set(names).size).toBe(names.length);
+  for (const { value, label } of OPENING_TYPE_OPTIONS) expect(label, value).not.toBe(value);
 });

@@ -23,7 +23,7 @@ export function ensureCounterClockwisePolygon<T extends PlanPoint>(points: T[]):
   return isClockwisePolygon(points) ? [...points].reverse() : points.slice();
 }
 
-export function reversePolygonKeepingLeadEdge<T>(points: T[]): T[] {
+function reversePolygonKeepingLeadEdge<T>(points: T[]): T[] {
   if (points.length < 2) return points.slice();
   return [points[1], points[0], ...points.slice(2).reverse()];
 }

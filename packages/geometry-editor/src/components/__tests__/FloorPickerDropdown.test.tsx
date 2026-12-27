@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Element } from '../../geometry/types';
 import type { ValidationResult } from '../../geometry/validation/types';
 import { FloorPickerDropdown } from '../canvas/FloorPickerDropdown';
+import { elementFixture } from '../../lib/__tests__/elementFixture';
 import { fakeFabricPresetRules, registerFakeFabricPresets } from '../../lib/__tests__/fakeFabricPresets';
 import { setFabricPresetRules } from '../../lib/fabricPreset';
 
@@ -19,7 +20,7 @@ describe('FloorPickerDropdown', () => {
     { id: 'floor-1', name: '1', zIndex: 1, height: 2.4, isRoofSpace: true },
   ];
 
-  const elementsById = {
+  const elementsById: Record<string, Element> = {
     wall0: {
       id: 'wall0',
       name: 'Ground wall',
@@ -48,11 +49,11 @@ describe('FloorPickerDropdown', () => {
     },
     // F2's other walls: with the first, they close its outline, so F2 is a storey over F1's wall.
     ...Object.fromEntries(([['wall1e', [2, 0], [2, 2]], ['wall1n', [2, 2], [0, 2]], ['wall1w', [0, 2], [0, 0]]] as const).map(([id, a, b]) => [id, {
-      id, name: `First wall ${id.slice(-1)}`, type: 'BuildingElementOpaque', width: 2, height: 2.4, area: 4.8, pitch: 90, floorId: 'floor-1',
+      id, name: `First wall ${id.slice(-1)}`, type: 'BuildingElementOpaque' as const, width: 2, height: 2.4, area: 4.8, pitch: 90, floorId: 'floor-1',
       coordinates: [{ x: a[0], y: a[1], z: 1 }, { x: b[0], y: b[1], z: 1 }], zoneId: 'zone-1', parent_element: null,
     }])),
     // F2's floor, drawn over the ground-floor wall: F1's walls run to it.
-    floor1: {
+    floor1: elementFixture({
       id: 'floor1',
       name: 'First floor',
       type: 'BuildingElementAdjacentConditionedSpace',
@@ -61,8 +62,8 @@ describe('FloorPickerDropdown', () => {
       coordinates: [{ x: 0, y: 0, z: 1 }, { x: 2, y: 0, z: 1 }, { x: 2, y: 2, z: 1 }, { x: 0, y: 2, z: 1 }],
       zoneId: 'zone-1',
       parent_element: null,
-    },
-  } as any;
+    }),
+  };
 
   it('switches floors when a floor row is clicked', () => {
     const onSelectFloor = vi.fn();
@@ -78,7 +79,7 @@ describe('FloorPickerDropdown', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     fireEvent.click(screen.getByRole('option', { name: /f2/i }));
 
     expect(onSelectFloor).toHaveBeenCalledWith(1);
@@ -98,8 +99,8 @@ describe('FloorPickerDropdown', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle('Current floor'));
-    const addInput = screen.getByLabelText('FHS floor number to add');
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
+    const addInput = screen.getByLabelText('Floor number to add');
     expect(addInput).toHaveAttribute('placeholder', '3');
     fireEvent.change(addInput, { target: { value: '1' } });
     expect(screen.getByText('F1: Ground exists')).toBeInTheDocument();
@@ -123,12 +124,26 @@ describe('FloorPickerDropdown', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle('Current floor'));
-    const addInput = screen.getByLabelText('FHS floor number to add');
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
+    const addInput = screen.getByLabelText('Floor number to add');
     fireEvent.change(addInput, { target: { value: '0' } });
     fireEvent.click(screen.getByRole('button', { name: 'Empty' }));
 
     expect(onAddFloor).toHaveBeenCalledWith(-1);
+  });
+
+  it('says why a floor cannot be added in 3D, to keyboard and screen reader users too', () => {
+    const onAddFloor = vi.fn();
+    render(
+      <FloorPickerDropdown currentFloorZ={0} floors={floors} elementsById={elementsById} addDisabled
+        onSelectFloor={vi.fn()} onAddFloor={onAddFloor} onDeleteFloor={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
+    const empty = screen.getByRole('button', { name: 'Empty' });
+    expect(empty).toHaveAttribute('aria-disabled', 'true');
+    expect(empty).toHaveAccessibleDescription('Switch to 2D view to add a floor');
+    fireEvent.click(empty);
+    expect(onAddFloor).not.toHaveBeenCalled();
   });
 
   it('adds nothing while the floor number is not a whole number, and adds once it is', () => {
@@ -137,17 +152,18 @@ describe('FloorPickerDropdown', () => {
       <FloorPickerDropdown currentFloorZ={0} floors={floors} elementsById={elementsById}
         onSelectFloor={vi.fn()} onAddFloor={onAddFloor} onDeleteFloor={vi.fn()} />,
     );
-    fireEvent.click(screen.getByTitle('Current floor'));
-    const addInput = screen.getByLabelText('FHS floor number to add');
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
+    const addInput = screen.getByLabelText('Floor number to add');
     const empty = screen.getByRole('button', { name: 'Empty' });
     fireEvent.focus(addInput);
     fireEvent.change(addInput, { target: { value: '3' } });
     fireEvent.change(addInput, { target: { value: '3.' } });
-    expect(empty).toBeDisabled();
+    expect(empty).toHaveAttribute('aria-disabled', 'true');
     fireEvent.keyDown(addInput, { key: 'Enter' });
+    fireEvent.click(empty);
     expect(onAddFloor).not.toHaveBeenCalled();
     fireEvent.change(addInput, { target: { value: '3' } });
-    expect(empty).toBeEnabled();
+    expect(empty).not.toHaveAttribute('aria-disabled');
     fireEvent.click(empty);
     expect(onAddFloor).toHaveBeenCalledWith(2);
   });
@@ -166,7 +182,7 @@ describe('FloorPickerDropdown', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     const groundInput = screen.getByLabelText('Base height for F1: Ground in metres');
     const upperInput = screen.getByLabelText('Base height for F2 in metres');
     expect(groundInput).toHaveAttribute('type', 'text');
@@ -198,7 +214,7 @@ describe('FloorPickerDropdown', () => {
         onUpdateFloor={onUpdateFloor}
       />,
     );
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     const ground = screen.getByLabelText('Ceiling height for F1: Ground in metres');
     expect(ground).toHaveValue('2.5');
     fireEvent.change(ground, { target: { value: '' } });
@@ -228,7 +244,7 @@ describe('FloorPickerDropdown', () => {
         onUpdateFloor={onUpdateFloor}
       />,
     );
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     const zone = screen.getByLabelText('Floor zone for F1: Ground in metres');
     fireEvent.change(zone, { target: { value: '0.35' } });
     fireEvent.blur(zone);
@@ -247,7 +263,7 @@ describe('FloorPickerDropdown', () => {
         onUpdateFloor={onUpdateFloor}
       />,
     );
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     expect(screen.getByLabelText('Ceiling height for F1: Ground in metres')).toHaveAttribute('placeholder', '2.15');
     const typed = screen.getByLabelText('Floor zone for F1: Ground in metres');
     expect(typed).toHaveValue('0.35');
@@ -269,7 +285,7 @@ describe('FloorPickerDropdown', () => {
           onUpdateFloor={vi.fn()}
         />,
     );
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     // HEM:EPC takes the converter's floor zone; a typed one is not read.
     expect(screen.getByRole('status', { name: 'Floor zone for F1: Ground in metres' })).toHaveTextContent('0.25');
     expect(screen.getByLabelText('Ceiling height for F1: Ground in metres')).toHaveAttribute('placeholder', '2.15');
@@ -277,12 +293,12 @@ describe('FloorPickerDropdown', () => {
 
   it('shows no floor zone under a roof, and no number before the floor zone is known', () => {
     // A bungalow: the ground wall, and a roof on level 1 in place of F2.
-    const roofed = { wall0: elementsById.wall0, floor1: { ...elementsById.floor1, name: 'Roof', type: 'BuildingElementOpaque', pitch: 35 } };
+    const roofed = { wall0: elementsById.wall0, floor1: elementFixture({ ...elementsById.floor1, name: 'Roof', type: 'BuildingElementOpaque', pitch: 35 }) };
     render(
       <FloorPickerDropdown currentFloorZ={0} floors={floors} elementsById={roofed} onSelectFloor={vi.fn()}
         onAddFloor={vi.fn()} onDeleteFloor={vi.fn()} onUpdateFloor={vi.fn()} />,
     );
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     // A roof on level 1 is not a floor: F1's walls run to its ceiling.
     expect(screen.getByLabelText('Ceiling height for F1: Ground in metres')).toHaveAttribute('placeholder', '2.4');
     expect(screen.queryByLabelText('Floor zone for F1: Ground in metres')).not.toBeInTheDocument();
@@ -293,7 +309,7 @@ describe('FloorPickerDropdown', () => {
         <FloorPickerDropdown currentFloorZ={0} floors={floors} elementsById={elementsById} onSelectFloor={vi.fn()}
           onAddFloor={vi.fn()} onDeleteFloor={vi.fn()} onUpdateFloor={vi.fn()} />,
       );
-      fireEvent.click(screen.getByTitle('Current floor'));
+      fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
       expect(screen.getByLabelText('Floor zone for F1: Ground in metres')).not.toHaveAttribute('placeholder', '0.25');
       expect(screen.getByLabelText('Ceiling height for F1: Ground in metres')).not.toHaveAttribute('placeholder', '2.15');
     } finally {
@@ -312,7 +328,7 @@ describe('FloorPickerDropdown', () => {
       onCopyFloor,
     };
     const { unmount } = render(<FloorPickerDropdown {...props} elementsById={elementsById} />);
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     // One short line, so it does not wrap in the picker.
     expect(screen.getByText('Copies walls, windows and doors.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Copy of F2' }));
@@ -320,11 +336,11 @@ describe('FloorPickerDropdown', () => {
     unmount();
 
     const roof = {
-      id: 'roof', name: 'Roof', type: 'BuildingElementOpaque', width: 4, height: 4, area: 16, pitch: 35, base_height: 4.8,
+      id: 'roof', name: 'Roof', type: 'BuildingElementOpaque' as const, width: 4, height: 4, area: 16, pitch: 35, base_height: 4.8,
       coordinates: [{ x: 0, y: -1, z: 1 }, { x: 4, y: -1, z: 1 }, { x: 4, y: 4, z: 1 }], parent_element: null,
     };
     render(<FloorPickerDropdown {...props} elementsById={{ ...elementsById, roof }} />);
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     expect(screen.getByRole('button', { name: 'Empty' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Copy of/ })).toBeNull();
   });
@@ -344,7 +360,7 @@ describe('FloorPickerDropdown', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     const input = screen.getByLabelText('Base height for F1: Ground in metres');
     expect(input).not.toBeDisabled();
     fireEvent.change(input, { target: { value: '0.3' } });
@@ -371,7 +387,7 @@ describe('FloorPickerDropdown', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     const input = screen.getByLabelText('Base height for F2 in metres');
     fireEvent.change(input, { target: { value: '2.7' } });
     fireEvent.blur(input);
@@ -399,7 +415,7 @@ describe('FloorPickerDropdown', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
 
     expect(screen.getByRole('option', { name: /F1: Ground/i })).toBeInTheDocument();
     const input = screen.getByRole('textbox', { name: /Base height for F1: Ground/i });
@@ -419,9 +435,9 @@ describe('FloorPickerDropdown', () => {
       { id: 'floor-b1', name: '-1', zIndex: -1, height: 2.4, isRoofSpace: false },
       ...floors,
     ];
-    const elementsWithBasement = {
+    const elementsWithBasement: Record<string, Element> = {
       ...elementsById,
-      wallB: {
+      wallB: elementFixture({
         id: 'wallB',
         name: 'Basement wall',
         type: 'BuildingElementOpaque',
@@ -430,8 +446,8 @@ describe('FloorPickerDropdown', () => {
         height: 2.4,
         zoneId: 'zone-1',
         parent_element: null,
-      },
-    } as any;
+      }),
+    };
 
     render(
       <FloorPickerDropdown
@@ -445,7 +461,7 @@ describe('FloorPickerDropdown', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     const input = screen.getByLabelText('Base height for F0: Basement 1 in metres');
     expect(input).toHaveAttribute('type', 'text');
     expect(input).toHaveAttribute('placeholder', '-2.4');
@@ -469,7 +485,7 @@ describe('FloorPickerDropdown', () => {
         element.id === 'wall1'
           ? [
               {
-                message: 'Floor geometry may overlap or separate.',
+                message: 'The top of this wall does not meet the walls of the storey above. Change the height of this wall to reach the base of the storey above.',
                 fieldKey: 'floor_stack',
                 source: 'geometry',
               },
@@ -491,9 +507,9 @@ describe('FloorPickerDropdown', () => {
 
     // The dot is available on the closed picker button and remains attached to the affected row
     // when the picker is opened.
-    expect(screen.getByTitle('Floor geometry may overlap or separate.')).toBeInTheDocument();
-    fireEvent.click(screen.getByTitle('Current floor'));
-    expect(screen.getAllByTitle('Floor geometry may overlap or separate.')).toHaveLength(2);
+    expect(screen.getByTitle('Walls of this storey and the next do not meet. Change the height or base height of each wall with a warning.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
+    expect(screen.getAllByTitle('Walls of this storey and the next do not meet. Change the height or base height of each wall with a warning.')).toHaveLength(2);
   });
 
   it('does not render base inputs when onUpdateFloor is not provided', () => {
@@ -508,7 +524,7 @@ describe('FloorPickerDropdown', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     expect(screen.queryByLabelText('Base height for F1: Ground in metres')).toBeNull();
   });
 
@@ -526,7 +542,7 @@ describe('FloorPickerDropdown', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     fireEvent.click(screen.getByLabelText('Delete F2'));
     // Undo brings a deleted floor back: the dialog does not say it cannot be undone.
     expect(screen.queryByText('This action cannot be undone.')).toBeNull();
@@ -536,13 +552,13 @@ describe('FloorPickerDropdown', () => {
   });
 
   it('the delete confirmation counts what the delete removes, including a hosted part on another floor', () => {
-    const hosted = {
+    const hosted: Record<string, Element> = {
       ...elementsById,
-      window0: {
+      window0: elementFixture({
         id: 'window0', name: 'Ground window', type: 'BuildingElementTransparent', floorId: 'floor-0',
         coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }], zoneId: 'zone-1', parent_element: 'First wall',
-      },
-    } as any;
+      }),
+    };
     render(
       <FloorPickerDropdown
         currentFloorZ={0}
@@ -554,7 +570,7 @@ describe('FloorPickerDropdown', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTitle('Current floor'));
+    fireEvent.click(screen.getByRole('button', { description: 'Current floor' }));
     fireEvent.click(screen.getByLabelText('Delete F2'));
     expect(screen.getByText(/This will also delete 6 elements on this floor/)).toBeTruthy();
     expect(screen.getByText('Ground window')).toBeTruthy();

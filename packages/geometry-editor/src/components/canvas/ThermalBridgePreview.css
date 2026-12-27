@@ -13,7 +13,9 @@
 }
 .tb-preview-label > span { display: inline-block; max-width: 100%; line-height: 1.35; }
 .tb-preview-label > .btn-small { min-width: 32px; min-height: 32px; display: inline-flex; align-items: center; justify-content: center; }
-.tb-preview-menu { box-sizing: border-box; max-height: min(300px, 50vh); overflow-y: auto; }
+/* The chooser a click opens sits above the floating panels (.glass-panel and the File bar, up to 2300 in
+   GeometryCanvas.css), so a panel never covers its Add or × buttons. The hover label stays under them. */
+.tb-preview-menu { z-index: 2400; box-sizing: border-box; max-height: min(300px, 50vh); overflow-y: auto; }
 .tb-preview-menu-heading { display: flex; justify-content: space-between; align-items: center; }
 .tb-preview-row { display: grid; gap: 4px; padding: 6px 0; border-top: 1px solid var(--border-overlay); }
 .tb-preview-row select { max-width: 100%; width: 250px; }

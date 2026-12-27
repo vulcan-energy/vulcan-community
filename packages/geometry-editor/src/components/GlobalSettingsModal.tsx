@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import './GlobalButtonSystem.css';
 import { targetRules, targetSchemaMode } from '../../../geometry-editor-host/src/schemaPort';
-import { isContextShadingJoinPartsError } from '../lib/contextShadingGeometry';
-import { targetValidationFlags } from '../geometry/validation/validateElement';
+import { CONTEXT_SHADING_JOIN_PARTS_LABEL, offersContextShadingJoinParts } from '../lib/contextShadingGeometry';
 import React, {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,6 +16,8 @@ import React, {
   type ReactNode,
 } from "react";
 import ReactDOM from "react-dom";
+import { ask } from "../lib/question";
+import { isTopModal, onEscapeKey } from "../lib/topModal";
 import { useShallow } from "zustand/react/shallow";
 import type { GeometryWorkspaceResourcePort } from "../../../geometry-editor-host/src/workspaceResourcePort";
 import {
@@ -22,9 +25,12 @@ import {
   useGeometrySourceComparisonPort,
 } from "../../../geometry-editor-host/src/editorServicePorts";
 import type { GeometrySchemaPort } from "../../../geometry-editor-host/src/schemaPort";
-import { targetFieldAvailability } from "../lib/schemaCache";
+import { targetFieldAvailability, targetFieldRange } from "../lib/schemaCache";
+import { inRange, rangeMessage } from "../lib/rangeMessage";
+import { batteryEnergySupply } from "./elementForms/electricBattery";
+import { readExtraJsonRecord } from "./elementForms/formPrimitives";
 import { HEMIE_AIR_TEST_LABELS, HEMIE_DOUBLE_GLAZING_PERIOD, HEMIE_HEAT_LOSS_CORRIDOR, HEMIE_NATION, HEMIE_OPEN_FIREPLACES, NATIONS, hasDoubleGlazedWindow, postcodeBorderArea, postcodeRegion, postcodeUnrecognised, withRoofStart } from "../lib/hemieFabric";
-import { FieldLabelRow, SourceNote } from "./FieldSource";
+import { FieldLabelRow, Readout, SourceNote } from "./FieldSource";
 import { calculateDwellingLengthWidthFromGroundElements } from "../lib/buildingFootprintDimensions";
 
 import { resolveFieldPresentation, valueLabel } from "../lib/fieldPresentation";
@@ -42,12 +48,19 @@ import {
   buildTypeHasStoreyRows,
   EPC_FORM_LABELS,
   REQUIRED_SETTINGS_LABELS,
+  settingsVerb,
   EPC_GLOBAL_VALUES_TITLES,
   GLOBAL_SETTINGS_SECTION_TITLES,
   usesEpcGlobalValues,
+  shownRowDefault,
   templateMetadataValue,
   metadataSettingKey,
+  metadataSchemaPath,
+  ELECTRICITY_SUPPLY_LABELS,
+  SURPLUS_FIRST_CHOICES,
+  type ListSettingRow,
 } from "../lib/globalSettingsValidation";
+import { isHouseType } from "../lib/dwellingStorey";
 import { KeptValuesLine } from "./KeptValuesLine";
 import { APPLIANCE_ROWS, choiceOptions, EPC_FORM_ROWS, FHS_FORM_ROWS } from "../lib/globalSettingsFormRows";
 import { keptTargetName, type KeptItem } from "../lib/keptValues";
@@ -68,18 +81,19 @@ import type { DwellingCountField } from "../lib/spaceLabelDerivation";
 import {
   aggregateDwellingCounts,
   dwellingCountZoneIds,
-  formatDwellingCountMismatchWarnings,
+  dwellingCountMismatchWarning,
   fullDwellingCountsCompliancePatch,
   getDwellingCountSpaceLabelMismatchState,
+  USE_SPACE_LABELS_EVERY_COUNT,
 } from "../lib/spaceLabelDerivation";
-import { formatSchemaInfoForTooltip } from "../utils/schemaTooltipHelpers";
+import { FieldHelpWords } from "./ResolvedFieldLabel";
 import {
   calculateDwellingDetailsSuggestion,
   calculateGroundFloorArea,
   calculateSuggestedVentilationBaseHeight,
   calculateSuggestedVentilationHeight,
 } from "../lib/zoneDerivation";
-import type { SapBuiltFormCode } from "../geometry/types";
+import type { Element, SapBuiltFormCode } from "../geometry/types";
 import {
   useGeometryStore,
   useGeometryStoreApi,
@@ -87,29 +101,28 @@ import {
 import { DerivedNumberField } from "./DerivedNumberField";
 import { FabricTable } from "./FabricTable";
 import { fabricPresetFamily } from "../lib/fabricPreset";
+import { rowDerivedDefaults } from "../lib/systemSchemaFlatten";
 import { useFabricPresetRulesVersion } from "../hooks/useFabricPresetRulesVersion";
 import { GroupAccordion } from "./jsonformsRenderers";
-import { moreHint } from "../lib/fieldSource";
+import { formatSourceValue, moreHint } from "../lib/fieldSource";
 import { CompactSegmentedControl } from "./WindowDetailControls";
 import { YES_NO_OPTIONS } from "../lib/yesNoOptions";
 import { FabricTabCloseContext } from "./fabricTabCloseContext";
 import { ModalHeader } from "./ModalHeader";
 import { ResetFieldButton } from "./ResetFieldButton";
-import { StandardDropdown } from "./StandardDropdown";
+import { StandardDropdown, type StandardDropdownProps } from "./StandardDropdown";
 import { StandardInput } from "./StandardInput";
 import { Tooltip } from "./Tooltip";
 import "./PresetDropdown.css";
 import { ValidationIndicator, ValidationPill } from "./ValidationIndicator";
 import { useKeyedState } from "../hooks/useKeyedState";
 import { useTargetRules } from "../hooks/useTargetRules";
-import { getElementEffectiveArea } from "../lib/elementArea";
+import { usePresetBlockers } from "../hooks/useModelPresetChooser";
+import type { BuildErrorItem } from "../types/buildErrors";
+import { globalSettingsFieldOf, presetBlockerText } from "../lib/buildErrorDisplay";
 import { BUILT_IN_FABRIC_FILES, contentHashDefaultsShortHash, defaultsFileLabel } from "../lib/defaultsFiles";
 
 /** Global Settings rows of HEMIE's leakage-estimate inputs (hemie.rs `leakage_estimate_inputs`). */
-
-/** Element types the converter counts in the envelope area (a party adjacent element counts too). */
-const ENVELOPE_TYPES: ReadonlySet<string> = new Set(["BuildingElementOpaque", "BuildingElementTransparent", "BuildingElementGround",
-  "BuildingElementPartyWall", "BuildingElementAdjacentUnconditionedSpace_Simple"]);
 
 export type GlobalSettingsDefaultsCompatibility = DefaultsCompatibility;
 
@@ -120,10 +133,13 @@ export type GlobalSettingsIndicator = Readonly<{
   focusKey?: string;
 }>;
 
+
 export type GlobalSettingsModalProps = Readonly<{
   isOpen: boolean;
   onClose(): void;
   workspaceResourcePort: GeometryWorkspaceResourcePort;
+  /** The Run blockers list's items (`useRunBlockerListItems`): the Fabric tab is marked for those its presets fix. */
+  runBlockerItems: readonly BuildErrorItem[];
   /** Hosts may retain an established template path; Community omits this. */
   fallbackDefaultsPath?: string;
   inspectDefaultsCompatibility?: (
@@ -249,6 +265,14 @@ const DOUBLE_GLAZING_PERIODS: Readonly<Record<string, string>> = {
   double_glazing_post_2002: "2002 or later", double_glazing_pre_2002: "Before 2002", double_glazing_unknown_install_date: valueLabel("unknown"),
 };
 const CORRIDORS: Readonly<Record<string, string>> = { no_corridor: "No corridor", heated_corridor: "Heated corridor", unheated_corridor: "Unheated corridor" };
+/**
+ * A Global Settings list, keyed by its row: a row asked from a list (`ListSettingRow`, `settingsFieldKind`), so its blank
+ * message reads "Choose the …" with the form's label. It shows its row's message.
+ */
+function SettingsDropdown({ row, issues, ...props }: { row: ListSettingRow; issues: Readonly<Record<string, string | undefined>> } & Omit<StandardDropdownProps, "error" | "variant">) {
+  return <StandardDropdown {...props} variant="ghost" error={issues[row]} />;
+}
+
 /** Rows whose label names no unit; others take theirs from the label ("Building length (m)"). */
 const ROW_UNITS: Readonly<Record<string, string>> = { AirPermeability_env_area: "m²", Ventilation_altitude: "m" };
 
@@ -314,7 +338,7 @@ function YesNoField({ label, shownLabel, fieldKey, value, given, source, useLabe
   const sourceTag = given === undefined ? null : value === undefined ? (
     <SourceNote>{source}</SourceNote>
   ) : value !== given ? (
-    <ResetFieldButton align="note" label={`${useLabel}: ${yesNoWords(given)}`} title={`${useLabel}: ${yesNoWords(given)}`}
+    <ResetFieldButton align="note" label={`${useLabel}: ${yesNoWords(given)}`} hint={`${useLabel}: ${yesNoWords(given)}`}
       ariaLabel={`${label}: ${useLabel?.toLowerCase()}, ${yesNoWords(given)}`} onClick={() => onChange(undefined)} />
   ) : null;
   return (
@@ -328,6 +352,91 @@ function YesNoField({ label, shownLabel, fieldKey, value, given, source, useLabe
         onChange={(next) => { if (value !== undefined || (next === "yes") !== given) onChange(next === "yes"); }}
       />
       {error ? <div className="standard-input-error-text">{error}</div> : null}
+    </div>
+  );
+}
+
+type SupplyRow = keyof typeof ELECTRICITY_SUPPLY_LABELS;
+const SUPPLY_ROWS = Object.keys(ELECTRICITY_SUPPLY_LABELS) as SupplyRow[];
+
+/** What mains electricity carries in the drawing: PV, a battery, a cylinder heater with the PV diverter. */
+function mainsElectricityHolds(elements: readonly Element[]) {
+  const onMains = (supply: unknown) => supply === "mains elec";
+  const heaters = elements.flatMap((element) => element.type !== "System" ? [] : Object.values(readExtraJsonRecord(readExtraJsonRecord(element.extra_json).HotWaterSource))
+    .flatMap((source) => Object.values(readExtraJsonRecord(readExtraJsonRecord(source).HeatSource)).map(readExtraJsonRecord)));
+  return {
+    pv: elements.some((element) => element.type === "OnSiteGeneration"),
+    battery: elements.some((element) => element.type === "ElectricBattery" && onMains(batteryEnergySupply(readExtraJsonRecord(element.extra_json)))),
+    diverter: heaters.some((heater) => heater.pv_diverter === true && onMains(heater.EnergySupply)),
+  };
+}
+
+/**
+ * Mains electricity on HEM:FHS (`electricity_supply.rs` owns the rules): export to the grid, its limit, and, with a
+ * battery and a PV diverter, what takes surplus electricity first. Shown when the drawing has PV or a battery, or a
+ * row holds a value; a blank shows the default the run takes. A run error on a row shows at its field.
+ */
+function ElectricitySupplyFields({ targetRoot, defaultsJson, label }: { targetRoot: unknown; defaultsJson: unknown; label: (text: string, key: string) => ReactNode }) {
+  const { settings, elements, items } = useGeometryStore(useShallow((state) => ({
+    settings: state.complianceSettings, elements: state.elementsById, items: state.targetValidation?.items,
+  })));
+  const setComplianceSettings = useGeometryStore((state) => state.setComplianceSettings);
+  const holds = useMemo(() => mainsElectricityHolds(Object.values(elements)), [elements]);
+  if (!holds.pv && !holds.battery && !SUPPLY_ROWS.some((key) => settings[key] !== undefined)) return null;
+  // A blank row takes the defaults file's value; a file without one takes the engine's, which exports.
+  const exportDefault = templateMetadataValue(defaultsJson, "ElectricitySupply_is_export_capable") ?? true;
+  const takesLimit = targetFieldAvailability(targetRoot, metadataSchemaPath("ElectricitySupply_power_limit_export")) !== "absent";
+  const exports = settings.ElectricitySupply_is_export_capable !== false;
+  const limit = settings.ElectricitySupply_power_limit_export;
+  const range = targetFieldRange(targetRoot, metadataSchemaPath("ElectricitySupply_power_limit_export"));
+  // The run's message at its row; the schema's range for a typed limit before the run gives it.
+  const runIssue = (key: SupplyRow) => items?.find((item) => item.severity !== "warning" && globalSettingsFieldOf(item.path, item) === key)?.message;
+  const limitIssue = limit !== undefined && range && !inRange(limit, range)
+    ? rangeMessage(ELECTRICITY_SUPPLY_LABELS.ElectricitySupply_power_limit_export, { ...range, unit: "kW" }) : runIssue("ElectricitySupply_power_limit_export");
+  return (
+    <div style={{ display: "grid", gap: "var(--spacing-sm)" }}>
+      <h4 style={EPC_GROUP_TITLE}>Electricity supply</h4>
+      <YesNoField label={ELECTRICITY_SUPPLY_LABELS.ElectricitySupply_is_export_capable} fieldKey="ElectricitySupply_is_export_capable"
+        shownLabel={label(ELECTRICITY_SUPPLY_LABELS.ElectricitySupply_is_export_capable, "ElectricitySupply_is_export_capable")}
+        value={settings.ElectricitySupply_is_export_capable} given={typeof exportDefault === "boolean" ? exportDefault : undefined} source="default" useLabel="Use default"
+        error={runIssue("ElectricitySupply_is_export_capable")}
+        onChange={(value) => setComplianceSettings({ ElectricitySupply_is_export_capable: value })} />
+      {(takesLimit && exports) || limit !== undefined ? (
+        <div data-field-key="ElectricitySupply_power_limit_export">
+          <StandardInput type="number" unit="kW"
+            label={label(ELECTRICITY_SUPPLY_LABELS.ElectricitySupply_power_limit_export, "ElectricitySupply_power_limit_export")}
+            value={limit?.toString() ?? ""}
+            onChange={(event) => {
+              const value = event.target.value === "" ? undefined : parseFloat(event.target.value);
+              setComplianceSettings({ ElectricitySupply_power_limit_export: value === undefined || isNaN(value) ? undefined : value });
+            }}
+            placeholder="No limit" variant="ghost" size="md" error={limitIssue} />
+        </div>
+      ) : null}
+      {(holds.battery && holds.diverter) || settings.ElectricitySupply_priority !== undefined ? (
+        <div data-field-key="ElectricitySupply_priority" style={EPC_FIELD}>
+          <FieldLabelRow label={<span className="standard-input-label">{label(ELECTRICITY_SUPPLY_LABELS.ElectricitySupply_priority, "ElectricitySupply_priority")}</span>}
+            labelExtra={settings.ElectricitySupply_priority === undefined ? <SourceNote>default</SourceNote> : null} />
+          <CompactSegmentedControl ariaLabel={ELECTRICITY_SUPPLY_LABELS.ElectricitySupply_priority}
+            value={settings.ElectricitySupply_priority ?? "ElectricBattery"}
+            options={SURPLUS_FIRST_CHOICES.map((choice) => ({ ...choice }))}
+            // Picking the default while blank keeps the row following it.
+            onChange={(next) => { if (settings.ElectricitySupply_priority !== undefined || next !== "ElectricBattery") setComplianceSettings({ ElectricitySupply_priority: next as "ElectricBattery" | "diverter" }); }} />
+          {runIssue("ElectricitySupply_priority") ? <div className="standard-input-error-text">{runIssue("ElectricitySupply_priority")}</div> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** A length the drawing gives, to the centimetre. */
+const metres = (value: number) => formatSourceValue(Number(value.toFixed(2)));
+/** A dwelling input HEM:EPC's conversion measures on the drawing: no field sets it. */
+function DrawnReadout({ label, value, unit }: { label: string; value: string; unit?: string }) {
+  return (
+    <div style={EPC_FIELD}>
+      <FieldLabelRow label={label} labelExtra={<SourceNote>from the drawing</SourceNote>} />
+      <Readout value={value} unit={unit} label={label} />
     </div>
   );
 }
@@ -349,7 +458,7 @@ function SourceTag({ shown, overridden, onUse, fieldLabel, note = "from the draw
   if (!overridden) return <SourceNote>{note}</SourceNote>;
   const value = `${shown}${unit ? ` ${unit}` : ""}`;
   return (
-    <ResetFieldButton align="note" label={`${useLabel}: ${value}`} title={`${useLabel}: ${value}`}
+    <ResetFieldButton align="note" label={`${useLabel}: ${value}`} hint={`${useLabel}: ${value}`}
       ariaLabel={`${fieldLabel}: ${useLabel.toLowerCase()}, ${value}`} onClick={onUse} />
   );
 }
@@ -374,11 +483,11 @@ function mergeIndicators(first: GlobalSettingsIndicator | null, second: GlobalSe
 
 /** An issue as Global Settings itself shows it: no pointer back to Global Settings. */
 const inGlobalSettingsWords = (issue: string) =>
-  issue.replace(/^Global Settings: /, "").replace(" Enter it in Global Settings.", " Enter it below.");
+  issue.replace(/^Global Settings: /, "").replace(/ (Enter|Choose) (it|a value) in Global Settings\./, " $1 $2 below.");
 
 /** An issue at its own field: the label is beside it, so an unset value reads "Required". */
 const atFieldWords = (issue: string) =>
-  inGlobalSettingsWords(issue).replace(/^.+ is not set\. Enter it below\.(.*)$/, (_, rest: string) => (rest ? `Required.${rest}` : "Required"));
+  inGlobalSettingsWords(issue).replace(/^.+ is not set\. (?:Enter|Choose) a value below\.(.*)$/, (_, rest: string) => (rest ? `Required.${rest}` : "Required"));
 
 function buildComplianceFieldLabel(
   label: string,
@@ -393,7 +502,14 @@ function buildComplianceFieldLabel(
     elementType: "Global",
     label,
   }, schemaPort);
-  const labelSpan = (
+  const extra = hardcodedExtra?.trim();
+  const info = presentation.tooltipInfo && extra
+    ? {
+        ...presentation.tooltipInfo,
+        description: `${presentation.tooltipInfo.description ?? ""}\n\n${extra}`.trim(),
+      }
+    : presentation.tooltipInfo;
+  return (
     <span
       data-field-key={paramId}
       style={{
@@ -402,29 +518,9 @@ function buildComplianceFieldLabel(
         color: "var(--text-primary)",
       }}
     >
-      {presentation.label}
+      <FieldHelpWords presentation={{ ...presentation, tooltipInfo: info }} words={presentation.label} />
     </span>
   );
-  if (presentation.tooltipInfo) {
-    const extra = hardcodedExtra?.trim();
-    const info = extra
-      ? {
-          ...presentation.tooltipInfo,
-          description: `${presentation.tooltipInfo.description ?? ""}\n\n${extra}`.trim(),
-        }
-      : presentation.tooltipInfo;
-    return (
-      <Tooltip
-        content={formatSchemaInfoForTooltip(info)}
-        useFHSSchema={useFHSSchema}
-        position="right"
-        maxWidth={350}
-      >
-        {labelSpan}
-      </Tooltip>
-    );
-  }
-  return labelSpan;
 }
 
 const collapsedIssueBadgeBaseStyle: React.CSSProperties = {
@@ -476,7 +572,7 @@ function GlobalSettingsCollapsedIssueBadges({
     return null;
   }
   return (
-    <div
+    <span
       style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}
     >
       {errorCount > 0 && (
@@ -512,7 +608,7 @@ function GlobalSettingsCollapsedIssueBadges({
           {infoCount}
         </span>
       )}
-    </div>
+    </span>
   );
 }
 
@@ -532,7 +628,10 @@ function GlobalSettingsAccordionHeader({
   infoCount: number;
 }) {
   return (
-    <div
+    <button
+      type="button"
+      className="btn-bare"
+      aria-expanded={expanded}
       onClick={onToggle}
       style={{
         display: "flex",
@@ -556,7 +655,7 @@ function GlobalSettingsAccordionHeader({
       >
         {title}
       </span>
-      <div
+      <span
         style={{
           display: "flex",
           alignItems: "center",
@@ -588,8 +687,8 @@ function GlobalSettingsAccordionHeader({
             strokeLinejoin="round"
           />
         </svg>
-      </div>
-    </div>
+      </span>
+    </button>
   );
 }
 
@@ -625,21 +724,21 @@ function GlobalSettingsSectionValidationStrip({
     >
       {errorIssues.map((text, index) => (
         <ValidationPill
-          key={`gse-${index}-${text.slice(0, 24)}`}
+          key={`gse-${text}-${index}`}
           message={text}
           variant="error"
         />
       ))}
       {warningIssues.map((text, index) => (
         <ValidationPill
-          key={`gsw-${index}-${text.slice(0, 24)}`}
+          key={`gsw-${text}-${index}`}
           message={text}
           variant="warning"
         />
       ))}
       {infoIssues.map((text, index) => (
         <ValidationPill
-          key={`gsi-${index}-${text.slice(0, 24)}`}
+          key={`gsi-${text}-${index}`}
           message={text}
           variant="info"
         />
@@ -678,6 +777,7 @@ export function GlobalSettingsModal({
   isOpen,
   onClose,
   workspaceResourcePort,
+  runBlockerItems,
   fallbackDefaultsPath,
   inspectDefaultsCompatibility,
   onEditDefaults,
@@ -706,6 +806,7 @@ export function GlobalSettingsModal({
   const globalRules = useTargetRules();
   const { requiredMetadataRows, storeyBuildTypes, desnzDefaultRows, derivedMetadataRows, fhsInputRules } = globalRules;
   const requiredRows = useMemo(() => new Set(requiredMetadataRows), [requiredMetadataRows]);
+  const terrainDefault = shownRowDefault("Ventilation_terrain_class", globalRules);
   // HEM:EPC reads neither the SAP built form nor the thermal bridging settings of an existing building.
   const epcTarget = usesEpcGlobalValues(requiredMetadataRows);
   // Dwelling fields show only where the target's root schema has them (no schema says nothing).
@@ -761,7 +862,7 @@ export function GlobalSettingsModal({
   );
   // Joining Context Shading parts is a conversion switch most models never need: shown while it is on
   // or while the converter's over-limit error asks for it.
-  const joinPartsNeeded = useGeometryStore((state) => !!state.targetValidation?.items?.some((item) => isContextShadingJoinPartsError(item.message)));
+  const joinPartsNeeded = useGeometryStore((state) => !!state.targetValidation?.items?.some(offersContextShadingJoinParts));
   const setDefaultsPath = useGeometryStore((state) => state.setDefaultsPath);
   const pinnedDefaultsPath = useGeometryStore((state) => state.pinnedDefaultsPath(state.targetBundleId));
   const setPropertyPostcode = useGeometryStore(
@@ -784,17 +885,14 @@ export function GlobalSettingsModal({
   // The rules arrive with the WASM: read the family again then.
   useFabricPresetRulesVersion();
   const presetFamily = fabricPresetFamily(modelTargetRules);
-  // The drawn envelope area, as the converter sums it when the model states none.
-  const drawnEnvelopeArea = useMemo(() => {
-    let sum = 0;
-    for (const element of Object.values(elementsById)) {
-      const party = (element.extra_json as Record<string, unknown> | undefined)?._vulcan_ui_party_element === true;
-      if (ENVELOPE_TYPES.has(element.type) || (element.type === 'BuildingElementAdjacentConditionedSpace' && party)) {
-        sum += getElementEffectiveArea(element, elementsById, floors, globalOrientationOffset);
-      }
-    }
-    return Math.round(sum * 10) / 10;
-  }, [elementsById, floors, globalOrientationOffset]);
+  // The envelope area is the converter's, which the live target check reports, so the field shows the area the run
+  // takes: a new build's drawn elements less the walls between its rooms (`builder.rs` `calculate_env_area`), and an
+  // existing building's, with a test result, with the party walls, floors and ceilings (`hemie.rs` `infiltration`).
+  const convertedDerived = useGeometryStore((state) => state.targetValidation?.systemDefaults?.derived);
+  const convertedLeaks = rowDerivedDefaults(convertedDerived, "/InfiltrationVentilation/Leaks");
+  const convertedEnvelopeArea = convertedLeaks?.env_area;
+  // The period the double-glazed windows' ages give, when they agree (`stated_glazing_period` in `hemie.rs`).
+  const windowsPeriod = convertedLeaks?.double_glazing_installation_period;
   const borderArea = postcodeBorderArea(propertyPostcode);
   const openSpaceLabeller = useGeometryStore(
     (state) => state.openSpaceLabeller
@@ -809,6 +907,10 @@ export function GlobalSettingsModal({
     elementType: "Global",
     label,
   }, schemaPort);
+  /** A field's label in its own type style, with the field's help where it has one. Every label with a `data-field-key` is one. */
+  const helpLabel = (text: string, key: string) => (
+    <span data-field-key={key}><FieldHelpWords presentation={complianceFieldPresentation(key, text)} words={text} /></span>
+  );
   const complianceFieldLabel = (
     label: string,
     paramId: string,
@@ -831,6 +933,15 @@ export function GlobalSettingsModal({
     delete others[key];
     setComplianceSettings({ hemieSettings: value === "" ? others : { ...others, [key]: value } });
   };
+  const statedPeriod = complianceSettings.hemieSettings?.[HEMIE_DOUBLE_GLAZING_PERIOD];
+  const windowsPeriodLabel = DOUBLE_GLAZING_PERIODS[String(windowsPeriod)];
+  const windowsPeriodUsed = !statedPeriod && windowsPeriodLabel !== undefined;
+  const windowsPeriodSource = windowsPeriodUsed ? <SourceNote>from the windows</SourceNote>
+    : windowsPeriodLabel !== undefined && statedPeriod !== windowsPeriod ? (
+      <ResetFieldButton align="note" label={`Use the windows: ${windowsPeriodLabel}`} hint={`Use the windows: ${windowsPeriodLabel}`}
+        ariaLabel={`${HEMIE_AIR_TEST_LABELS[HEMIE_DOUBLE_GLAZING_PERIOD]}: use the windows, ${windowsPeriodLabel}`}
+        onClick={() => setHemieSetting(HEMIE_DOUBLE_GLAZING_PERIOD, "")} />
+    ) : null;
   // A Yes/No row the run fills when unset (templateMetadataValue): a new model shows that value as the default, and so
   // does an opened file the fill gave it to (initialValueRows), so both look the same and match the run.
   const defaultYesNo = (key: "PartO_active_cooling_required" | "KitchenExtractorHoodExternal") => {
@@ -974,7 +1085,7 @@ export function GlobalSettingsModal({
     if (
       // A failed check asks too: the user's file is never replaced unasked.
       (await workspaceResourcePort.exists(path).catch(() => true)) &&
-      !window.confirm(`A ψ file named "${label}" is in the folder. Replace it?`)
+      !await ask({ title: 'Replace ψ file', message: `A ψ file named "${label}" is in the folder. Replace it?`, answer: 'Replace', danger: true })
     ) {
       return false;
     }
@@ -1078,10 +1189,15 @@ export function GlobalSettingsModal({
     dwellingDetailsSuggestion.storeysInDwelling;
   // The built form the conversion works out from the party walls (HEM:EPC).
   const convertedBuiltForm = useGeometryStore((state) => state.targetValidation?.builtForm);
+  const drawnSize = useGeometryStore((state) => state.targetValidation?.drawnSize);
   const storeysFromConversion = constructionBands;
   const effectiveStoreyOfDwelling =
     complianceSettings.storey_of_dwelling ??
     dwellingDetailsSuggestion.storeyOfDwelling;
+  // An upper flat is often drawn on F1, where every plan starts: F1 with no floor on the ground does not say its storey.
+  const drawnStoreyOfDwelling = dwellingDetailsSuggestion.storeyOfDwelling;
+  const storeyOnlyFromF1 = drawnStoreyOfDwelling === 1 && !dwellingDetailsSuggestion.hasGroundElement;
+  const overAnotherHome = isHouseType(shownBuildType) !== true && (effectiveStoreyOfDwelling ?? 1) > 1 && !dwellingDetailsSuggestion.hasGroundElement;
   const isBuildTypeManual = complianceSettings.build_type !== undefined;
   const isStoreysInDwellingManual =
     !storeysFromConversion && complianceSettings.storeys_in_dwelling !== undefined;
@@ -1090,12 +1206,9 @@ export function GlobalSettingsModal({
 
   const suggestedVentHeight = useMemo(
     () =>
-      calculateSuggestedVentilationHeight(Object.values(elementsById), floors),
-    [elementsById, floors]
+      calculateSuggestedVentilationHeight(Object.values(elementsById), floors, { offset: globalOrientationOffset }),
+    [elementsById, floors, globalOrientationOffset]
   );
-  const effectiveVentHeight =
-    complianceSettings.AirPermeability_ventilation_zone_height ??
-    (suggestedVentHeight > 0 ? suggestedVentHeight : undefined);
   const isVentHeightManualOverride =
     complianceSettings.AirPermeability_ventilation_zone_height !== undefined;
   // Where the target derives the height (an existing building), it is the converter's, which the
@@ -1103,7 +1216,7 @@ export function GlobalSettingsModal({
   const ventHeightFromConverter = derivedRows.has("AirPermeability_ventilation_zone_height");
   const convertedVentHeight = useGeometryStore((state) => state.targetValidation?.ventilationZoneHeight);
   const shownVentHeight = ventHeightFromConverter ? convertedVentHeight ?? 0 : suggestedVentHeight;
-  const suggestedVentBaseHeight = useMemo(
+  const drawnVentBaseHeight = useMemo(
     () =>
       calculateSuggestedVentilationBaseHeight(
         Object.values(elementsById),
@@ -1112,7 +1225,7 @@ export function GlobalSettingsModal({
           buildType: effectiveBuildType,
           storeysInDwelling: effectiveStoreysInDwelling,
           storeyOfDwelling: effectiveStoreyOfDwelling,
-          ventilationZoneHeight: effectiveVentHeight,
+          ventilationZoneHeight: complianceSettings.AirPermeability_ventilation_zone_height,
         }
       ),
     [
@@ -1121,11 +1234,15 @@ export function GlobalSettingsModal({
       effectiveBuildType,
       effectiveStoreysInDwelling,
       effectiveStoreyOfDwelling,
-      effectiveVentHeight,
+      complianceSettings.AirPermeability_ventilation_zone_height,
     ]
   );
-  const isVentBaseHeightManualOverride =
-    complianceSettings.Ventilation_ventilation_zone_base_height !== undefined;
+  // On an existing building the converter replaces a height below the ground with its lowest storey's (`hemie.rs`), so that one is shown.
+  const statedVentBaseHeight = complianceSettings.Ventilation_ventilation_zone_base_height;
+  const sentVentBaseHeight = constructionBands && Math.min(drawnVentBaseHeight, statedVentBaseHeight ?? 0) < 0
+    ? rowDerivedDefaults(convertedDerived, "/InfiltrationVentilation")?.ventilation_zone_base_height as number | undefined : undefined;
+  const suggestedVentBaseHeight = sentVentBaseHeight ?? drawnVentBaseHeight;
+  const isVentBaseHeightManualOverride = statedVentBaseHeight !== undefined && !(constructionBands && statedVentBaseHeight < 0);
 
   const loadDefaultsList = useCallback(async (): Promise<{
     available: string[];
@@ -1277,6 +1394,11 @@ export function GlobalSettingsModal({
       ],
     };
   }, [effectiveDefaultsPath, selectedDefaults, selectedExists]);
+  // The Fabric tab's dot: its defaults file problem, and the run blockers one of its preset rows fixes.
+  const presetBlockerGroups = usePresetBlockers(runBlockerItems);
+  const fabricTabIndicator = useMemo<GlobalSettingsIndicator | null>(() => mergeIndicators(defaultsTabIndicator, presetBlockerGroups.length
+    ? { variant: "error", issues: presetBlockerGroups.map((group) => `${group.preset.heading}: ${presetBlockerText(group)}`) }
+    : null), [defaultsTabIndicator, presetBlockerGroups]);
 
   // The defaults file a model cannot run with, in words, with the way back to the target's own file.
   const defaultsFileProblem = !defaultsCheckReady
@@ -1296,14 +1418,13 @@ export function GlobalSettingsModal({
     const issues: GlobalSettingsFieldIssue[] = [];
     // Every model-input row the save would leave out: the same check that blocks the model.
     issues.push(...unsetMetadataInputRows(
-      { zones, elementsById, spaceLabelsById, spaceLabelIds, complianceSettings, floors, elements: Object.values(elementsById) },
+      { zones, elementsById, spaceLabelsById, spaceLabelIds, complianceSettings, floors, globalOrientationOffset, elements: Object.values(elementsById) },
       targetRoot,
       defaultsJson,
       { requiredMetadataRows, storeyBuildTypes, desnzDefaultRows, derivedMetadataRows, constructionBands },
     ));
-    const bedroomCountIssue = fhsBedroomCountIssue(
-      complianceSettings.NumberOfBedrooms
-    );
+    // HEM:EPC takes no bedroom as one, with its notice (`epc_mappings.rs`): only HEM:FHS refuses it.
+    const bedroomCountIssue = fhsInputRules ? fhsBedroomCountIssue(complianceSettings.NumberOfBedrooms) : undefined;
     if (bedroomCountIssue) {
       issues.push({ key: "NumberOfBedrooms", message: bedroomCountIssue, severity: "error" });
     }
@@ -1338,7 +1459,7 @@ export function GlobalSettingsModal({
       }
     }
     if (complianceSettings.ColdWaterSource === undefined) {
-      issues.push({ key: "ColdWaterSource", message: "Global Settings: Cold water source is not set. Enter it in Global Settings.",
+      issues.push({ key: "ColdWaterSource", message: `Global Settings: ${REQUIRED_SETTINGS_LABELS.ColdWaterSource} is not set. ${settingsVerb("ColdWaterSource")} a value in Global Settings.`,
         // Required on HEM:EPC; elsewhere the converter takes its default and the run goes ahead.
         severity: requiredMetadataRows?.includes("ColdWaterSource") ? "error" : "warning" });
     }
@@ -1350,6 +1471,7 @@ export function GlobalSettingsModal({
     effectiveStoreysInDwelling,
     elementsById,
     floors,
+    globalOrientationOffset,
     spaceLabelIds,
     spaceLabelsById,
     targetRoot,
@@ -1360,6 +1482,7 @@ export function GlobalSettingsModal({
     desnzDefaultRows,
     derivedMetadataRows,
     constructionBands,
+    fhsInputRules,
     zones,
   ]);
 
@@ -1413,9 +1536,7 @@ export function GlobalSettingsModal({
   );
   const dwellingCountVersusSpaceLabelWarnings = useMemo(
     () =>
-      formatDwellingCountMismatchWarnings(
-        dwellingCountSpaceLabelMismatchState.mismatches
-      ),
+      dwellingCountSpaceLabelMismatchState.mismatches.map(dwellingCountMismatchWarning),
     [dwellingCountSpaceLabelMismatchState.mismatches]
   );
   const globalSettingsWarnings = useMemo(
@@ -1423,23 +1544,17 @@ export function GlobalSettingsModal({
       collectGlobalSettingsWarnings({
         elements: elementIds.flatMap((id) => elementsById[id] ?? []),
         floors,
-        zones,
-        complianceValidationEnabled: targetValidationFlags(schemaPort, complianceSettings).complianceValidationEnabled,
         complianceSettings,
-        globalOrientationOffset,
         storeysFromConversion: constructionBands,
         targetRoot,
-      }),
+      }).map((warning) => warning.message),
     [
       targetRoot,
       constructionBands,
       complianceSettings,
-      schemaPort,
       elementsById,
       elementIds,
       floors,
-      globalOrientationOffset,
-      zones,
     ]
   );
   const globalSettingsWarningIssues = useMemo(
@@ -1486,6 +1601,29 @@ export function GlobalSettingsModal({
 
   const titleId = useId();
   const containerRef = useRef<HTMLDialogElement | null>(null);
+  // A control that goes while it has focus (a menu item, a row's Remove) leaves focus on the page, outside the
+  // dialog's key handler: Escape there still closes the dialog. Focus anywhere else is another dialog's, and so is
+  // Escape while another dialog (the Defaults editor) is open over this one.
+  const onCloseRef = useRef(onClose);
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+  });
+  useEffect(() => {
+    if (!isOpen) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.activeElement && document.activeElement !== document.body) return;
+      if (!isTopModal(containerRef.current)) return;
+      onCloseRef.current();
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [isOpen]);
+  // The tabs share one scrolling body: each tab opens at its top (a field asked for scrolls there after).
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [activeTab]);
   // Focus lands inside the dialog on open so Escape reaches its key handler.
   const attachContainer = useCallback((el: HTMLDialogElement | null) => {
     containerRef.current = el;
@@ -1547,21 +1685,16 @@ export function GlobalSettingsModal({
             };
             const nextEffectiveBuildType = next;
             if (nextEffectiveBuildType !== undefined && !buildTypeHasStoreyRows(targetRoot, nextEffectiveBuildType, storeyBuildTypes)) {
-              patch.storey_of_dwelling = undefined;
-              patch.storeys_in_building = undefined;
-            }
-            // The user's choice replaces the file's build type.
-            if (fileBuildType) {
-              const unread = { ...complianceSettings.unreadMetadataRows };
-              delete unread.General_build_type;
-              patch.unreadMetadataRows = unread;
+              // Only a storey value that is there: a write takes the row from the file (`fileRowsAfterWrite`).
+              if (complianceSettings.storey_of_dwelling !== undefined) patch.storey_of_dwelling = undefined;
+              if (complianceSettings.storeys_in_building !== undefined) patch.storeys_in_building = undefined;
             }
             setComplianceSettings(patch);
   };
   // In a postcode area that spans two nations, the model states the nation, on any target (Part O reads it). It goes under the Postcode.
   const nationField = borderArea ? (
         <StandardDropdown
-          label={<span data-field-key={HEMIE_NATION}>Nation</span>}
+          label={helpLabel("Nation", HEMIE_NATION)}
           value={complianceSettings.hemieSettings?.[HEMIE_NATION] ?? ""}
           onChange={(value) => {
             const others = { ...complianceSettings.hemieSettings };
@@ -1606,7 +1739,7 @@ export function GlobalSettingsModal({
                                     )}
                                   </div>
                                 }
-                                labelExtra={<SourceTag shown={dwellingDetailsSuggestion.storeyOfDwelling} overridden={isStoreyOfDwellingManual}
+                                labelExtra={<SourceTag shown={isStoreyOfDwellingManual && storeyOnlyFromF1 ? undefined : drawnStoreyOfDwelling} overridden={isStoreyOfDwellingManual}
                                   fieldLabel="Storey of dwelling" note="from the floors drawn" useLabel="Use the floors drawn" onUse={() => setComplianceSettings({ storey_of_dwelling: undefined })} />}
                                 value={
                                   effectiveStoreyOfDwelling?.toString() || ""
@@ -1670,10 +1803,10 @@ export function GlobalSettingsModal({
   ) : null;
   const joinPartsRow = complianceSettings.ContextShadingJoinParts || joinPartsNeeded ? (
     <div style={{ marginTop: "var(--spacing-md)" }}>
-    <YesNoField label="Join shading parts to fit HEM's segment limit" fieldKey="ContextShadingJoinParts"
+    <YesNoField label={CONTEXT_SHADING_JOIN_PARTS_LABEL} fieldKey="ContextShadingJoinParts"
       value={complianceSettings.ContextShadingJoinParts}
       onChange={(value) => setComplianceSettings({ ContextShadingJoinParts: value })} />
-    <div style={EPC_HELP}>Joins neighbouring parts of one object at the nearer distance.</div>
+    <div style={EPC_HELP}>When HEM needs fewer segments, this joins neighbouring parts of one object at the nearer distance.</div>
     </div>
   ) : null;
   // Thermal bridging defaults: every target but an existing building's, which takes none.
@@ -1686,7 +1819,10 @@ export function GlobalSettingsModal({
                   paddingTop: "var(--spacing-md)",
                 }}
               >
-                <div
+                <button
+                  type="button"
+                  className="btn-bare"
+                  aria-expanded={thermalBridgingExpanded}
                   onClick={() =>
                     setThermalBridgingExpanded(!thermalBridgingExpanded)
                   }
@@ -1735,7 +1871,7 @@ export function GlobalSettingsModal({
                       strokeLinejoin="round"
                     />
                   </svg>
-                </div>
+                </button>
 
                 {thermalBridgingExpanded && (
                   <div
@@ -1776,12 +1912,8 @@ export function GlobalSettingsModal({
                               alignItems: "stretch",
                             }}
                           >
-                            <Tooltip
-                              content={`Vulcan keeps ψ files in input › ${JUNCTION_PSI_DEFAULTS_FOLDER} in your workspace folder. Edit a file there to change its values.`}
-                              position="top"
-                              maxWidth={320}
-                            >
                               <StandardDropdown
+                                hint={`Vulcan keeps ψ files in input › ${JUNCTION_PSI_DEFAULTS_FOLDER} in your workspace folder. Edit a file there to change its values.`}
                                 aria-label="Fallback ψ source"
                                 value={junctionPsiShownAsDefault ? "" : junctionPsiFallbackPath}
                                 onChange={(v) => {
@@ -1799,7 +1931,6 @@ export function GlobalSettingsModal({
                                 variant="ghost"
                                 size="md"
                               />
-                            </Tooltip>
                             {junctionPsiNewName !== null && (
                               <div className="element-editor-preset-actions">
                                 <input
@@ -1812,14 +1943,17 @@ export function GlobalSettingsModal({
                                   onChange={(event) => setJunctionPsiNewName(event.target.value)}
                                   onKeyDown={(event) => {
                                     if (event.key === "Enter") void startJunctionPsiFileFromTable37(junctionPsiNewName);
-                                    if (event.key === "Escape") setJunctionPsiNewName(null);
+                                    if (event.key === "Escape") {
+                                      event.preventDefault();
+                                      setJunctionPsiNewName(null);
+                                    }
                                   }}
                                   style={{ flex: "1 1 auto", minWidth: 0 }}
                                 />
+                                <Tooltip tier="hint">
                                 <button
                                   type="button"
                                   className="preset-icon-btn preset-icon-btn-confirm"
-                                  title="Make the copy"
                                   aria-label="Make the copy"
                                   disabled={!junctionPsiFileStem(junctionPsiNewName)}
                                   onClick={() => void startJunctionPsiFileFromTable37(junctionPsiNewName)}
@@ -1828,10 +1962,11 @@ export function GlobalSettingsModal({
                                     <polyline points="20 6 9 17 4 12" />
                                   </svg>
                                 </button>
+                                </Tooltip>
+                                <Tooltip tier="hint">
                                 <button
                                   type="button"
                                   className="preset-icon-btn"
-                                  title="Cancel"
                                   aria-label="Cancel"
                                   onClick={() => setJunctionPsiNewName(null)}
                                 >
@@ -1839,6 +1974,7 @@ export function GlobalSettingsModal({
                                     <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
                                   </svg>
                                 </button>
+                                </Tooltip>
                               </div>
                             )}
                             <div
@@ -1861,6 +1997,8 @@ export function GlobalSettingsModal({
                               <input
                                 ref={junctionPsiFileInputRef}
                                 type="file"
+                                aria-hidden="true"
+                                tabIndex={-1}
                                 accept=".csv"
                                 style={{ display: "none" }}
                                 onChange={(event) => {
@@ -1941,7 +2079,7 @@ export function GlobalSettingsModal({
     <>
       <StandardInput
         type="text"
-        label={<span data-field-key="Postcode">Property postcode</span>}
+        label={helpLabel("Property postcode", "Postcode")}
         value={propertyPostcode ?? ""}
         onChange={(event) => {
           const value = event.target.value.toUpperCase();
@@ -1962,7 +2100,7 @@ export function GlobalSettingsModal({
           gap: "var(--spacing-xs)",
         }}
       >
-        <StandardDropdown
+        <SettingsDropdown row="General_build_type" issues={fieldIssues}
           label={
             <div
               style={{
@@ -1991,9 +2129,7 @@ export function GlobalSettingsModal({
               : []),
           ]}
           placeholder="Choose"
-          variant="ghost"
           size="md"
-          error={fieldIssues["General_build_type"]}
         />
       </div>
     </>
@@ -2009,6 +2145,8 @@ export function GlobalSettingsModal({
     : existingBuilding && complianceSettings.AirPermeability_test_result === undefined ? "none" : "";
   // With no result, the conversion estimates the leakage, whatever the pressure, and asks these inputs.
   const leakageEstimated = existingBuilding && complianceSettings.AirPermeability_test_result === undefined;
+  // With no result, the converter's area is the one for HEM:EPC's estimate, not a test's: not shown.
+  const shownEnvelopeArea = !leakageEstimated && typeof convertedEnvelopeArea === "number" ? Math.round(convertedEnvelopeArea * 10) / 10 : 0;
   const region = postcodeRegion(propertyPostcode, complianceSettings.hemieSettings?.[HEMIE_NATION]);
   // Shelter waits under More where the conversion takes it from the terrain (an existing building);
   // a new build must state it, so it is asked with the other site inputs.
@@ -2024,14 +2162,14 @@ export function GlobalSettingsModal({
   // A field's label, with the host's evidence line where its value expects evidence.
   const epcLabel = (text: string, key: string) => (
     <span style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-      <span data-field-key={key}>{text}</span>
+      {helpLabel(text, key)}
       {renderEvidencePill(key, text)}
     </span>
   );
   // One tag for the row of room counts: they share their source (the UI conventions §1).
   const roomCountsTag = dwellingCountSpaceLabelMismatchState.mismatches.length > 0 ? (
-    <ResetFieldButton align="note" label="Use the space labels" title="Set every room count from the space labels"
-      ariaLabel="Room counts: use the space labels" onClick={applyAllRoomCountsFromSpaceLabels} />
+    <ResetFieldButton align="note" label={USE_SPACE_LABELS_EVERY_COUNT} hint="Set every room count, typed ones too, from the space labels"
+      ariaLabel="Room counts: use the space labels for every count" onClick={applyAllRoomCountsFromSpaceLabels} />
   ) : dwellingRoomCounts && primaryZoneForSpaceLabels ? (
     <SourceNote link="from the space labels" title="Open the space labels on the plan" onGo={() => {
       openSpaceLabeller(primaryZoneForSpaceLabels);
@@ -2039,12 +2177,12 @@ export function GlobalSettingsModal({
     }} />
   ) : null;
   const shelterField = (
-    <StandardDropdown
-      label={<span data-field-key="Ventilation_shield_class">{EPC_FORM_LABELS.Ventilation_shield_class}</span>}
+    <SettingsDropdown row="Ventilation_shield_class" issues={fieldIssues}
+      label={helpLabel(EPC_FORM_LABELS.Ventilation_shield_class, "Ventilation_shield_class")}
       labelExtra={!shelterInMore ? undefined : complianceSettings.Ventilation_shield_class === undefined ? (
         <SourceNote>from the terrain</SourceNote>
       ) : terrainShelter && terrainShelter !== complianceSettings.Ventilation_shield_class ? (
-        <ResetFieldButton align="note" label={`Use the terrain: ${terrainShelter}`} title={`Use the terrain: ${terrainShelter}`}
+        <ResetFieldButton align="note" label={`Use the terrain: ${terrainShelter}`} hint={`Use the terrain: ${terrainShelter}`}
           ariaLabel={`Shelter: use the terrain, ${terrainShelter}`} onClick={() => setComplianceSettings({ Ventilation_shield_class: undefined })} />
       ) : null}
       className={shelterInMore && complianceSettings.Ventilation_shield_class === undefined ? "field-value--source" : ""}
@@ -2060,9 +2198,7 @@ export function GlobalSettingsModal({
         ...choiceOptions("Ventilation_shield_class"),
       ]}
       placeholder="Choose"
-      variant="ghost"
       size="md"
-      error={fieldIssues["Ventilation_shield_class"]}
     />
   );
   // The rows that hold the user's value and that this form does not show now (the other form's, or one the target's
@@ -2137,7 +2273,7 @@ export function GlobalSettingsModal({
               it or one is stated (New model asks it), so a stated postcode can always be changed here. */}
           {(constructionBands || postcodeNeeded || propertyPostcode) && <StandardInput
             type="text"
-            label={<span data-field-key="Postcode">Postcode</span>}
+            label={helpLabel("Postcode", "Postcode")}
             value={propertyPostcode ?? ""}
             onChange={(event) => setPropertyPostcode(event.target.value.toUpperCase() || undefined)}
             placeholder="e.g. MK40 1AA"
@@ -2148,11 +2284,10 @@ export function GlobalSettingsModal({
             size="md"
           />}
           <div style={EPC_FIELD}>
-            <StandardDropdown
-              error={fieldIssues.General_build_type}
-              label={<span data-field-key="General_build_type">Built form</span>}
+            <SettingsDropdown row="General_build_type" issues={fieldIssues}
+              label={helpLabel(EPC_FORM_LABELS.General_build_type, "General_build_type")}
               labelExtra={isBuildTypeManual || fileBuildType ? (
-                <ResetFieldButton align="note" label="Use the party walls" title="Use the built form the party walls give"
+                <ResetFieldButton align="note" label="Use the party walls" hint="Use the built form the party walls give"
                   ariaLabel="Built form: use the party walls" onClick={() => setBuildType("")} />
               ) : <SourceNote>from the party walls</SourceNote>}
               className={shownBuildType ? "" : "field-value--source"}
@@ -2166,13 +2301,34 @@ export function GlobalSettingsModal({
                   ? [{ value: fileBuildType, label: fileBuildType }]
                   : []),
               ]}
-              variant="ghost"
               size="md"
             />
           </div>
         </div>
         {(constructionBands || postcodeNeeded || propertyPostcode) && nationField}
         {storeyRowFields}
+        {/* Required for HEM:EPC's leakage estimate; with an air test it still says whether the model needs a front door. */}
+        {existingBuilding && (shownBuildType === "flat" || shownBuildType === "maisonette") ? (
+          <StandardDropdown
+            label={helpLabel(HEMIE_AIR_TEST_LABELS[HEMIE_HEAT_LOSS_CORRIDOR], HEMIE_HEAT_LOSS_CORRIDOR)}
+            value={complianceSettings.hemieSettings?.[HEMIE_HEAT_LOSS_CORRIDOR] ?? ""}
+            onChange={(value) => setHemieSetting(HEMIE_HEAT_LOSS_CORRIDOR, value)}
+            options={[
+              ...(leakageEstimated ? [] : [{ value: "", label: "Not stated" }]),
+              ...Object.entries(CORRIDORS).map(([value, label]) => ({ value, label })),
+            ]}
+            placeholder="Choose"
+            variant="ghost"
+            size="md"
+          />
+        ) : null}
+        {drawnSize ? (
+          <div style={EPC_COLUMNS}>
+            <DrawnReadout label="Length × width" value={`${metres(drawnSize.building_length)} m × ${metres(drawnSize.building_width)} m`} />
+            <DrawnReadout label={overAnotherHome ? "Lowest floor area" : "Ground floor area"} value={metres(drawnSize.ground_floor_area)} unit="m²" />
+            {drawnSize.General ? <DrawnReadout label="Storeys" value={String(drawnSize.General.storeys_in_dwelling)} /> : null}
+          </div>
+        ) : null}
       </section>
 
       <section data-field-section="dwelling" style={EPC_GROUP}>
@@ -2200,7 +2356,7 @@ export function GlobalSettingsModal({
           {roomCountsTag}
         </div>
         <div style={EPC_COLUMNS}>
-          <StandardDropdown
+          <SettingsDropdown row="HeatingControlType" issues={fieldIssues}
             label={epcLabel(EPC_FORM_LABELS.HeatingControlType, "HeatingControlType")}
             value={complianceSettings.HeatingControlType || ""}
             onChange={(value) => setComplianceSettings({
@@ -2208,9 +2364,7 @@ export function GlobalSettingsModal({
             })}
             options={choiceOptions("HeatingControlType")}
             placeholder="Choose"
-            variant="ghost"
             size="md"
-            error={fieldIssues["HeatingControlType"]}
           />
           <div data-field-key="ColdWaterSource" style={EPC_FIELD}>
             {/* The label's own key comes after the field's, so a signpost finds the field. */}
@@ -2226,14 +2380,14 @@ export function GlobalSettingsModal({
           <YesNoField label={EPC_FORM_LABELS.HasElectricitySmartMeter} fieldKey="HasElectricitySmartMeter"
             value={complianceSettings.HasElectricitySmartMeter}
             onChange={(value) => setComplianceSettings({ HasElectricitySmartMeter: value })} error={fieldIssues["HasElectricitySmartMeter"]} />
-          <YesNoField label="Water use meets Part G" fieldKey="PartGcompliance"
+          <YesNoField label="Water use meets Part G" shownLabel={helpLabel("Water use meets Part G", "PartGcompliance")} fieldKey="PartGcompliance"
             value={complianceSettings.PartGcompliance}
             onChange={(value) => setComplianceSettings({ PartGcompliance: value })} error={fieldIssues["PartGcompliance"]} />
         </div>
         {complianceSettings.HasElectricitySmartMeter === true || complianceSettings.ElectricitySmartMeterGUID ? (
           <StandardInput
             type="text"
-            label={<span data-field-key="ElectricitySmartMeterGUID">Smart meter GUID</span>}
+            label={helpLabel("Smart meter GUID", "ElectricitySmartMeterGUID")}
             value={complianceSettings.ElectricitySmartMeterGUID ?? ""}
             onChange={(event) => setComplianceSettings({ ElectricitySmartMeterGUID: event.target.value.trim() || undefined })}
             placeholder="e.g. 0A1B2C3D4E5F6071"
@@ -2282,7 +2436,7 @@ export function GlobalSettingsModal({
           <div style={EPC_COLUMNS}>
             <StandardInput
               type="number"
-              label={<span data-field-key={HEMIE_OPEN_FIREPLACES}>{HEMIE_AIR_TEST_LABELS[HEMIE_OPEN_FIREPLACES]}</span>}
+              label={helpLabel(HEMIE_AIR_TEST_LABELS[HEMIE_OPEN_FIREPLACES], HEMIE_OPEN_FIREPLACES)}
               helperText="Open to the outside, for example a chimney."
               value={complianceSettings.hemieSettings?.[HEMIE_OPEN_FIREPLACES] ?? ""}
               onChange={(e) => setHemieSetting(HEMIE_OPEN_FIREPLACES, e.target.value)}
@@ -2291,28 +2445,14 @@ export function GlobalSettingsModal({
             />
             {doubleGlazed ? (
               <StandardDropdown
-                label={<span data-field-key={HEMIE_DOUBLE_GLAZING_PERIOD}>{HEMIE_AIR_TEST_LABELS[HEMIE_DOUBLE_GLAZING_PERIOD]}</span>}
+                label={helpLabel(HEMIE_AIR_TEST_LABELS[HEMIE_DOUBLE_GLAZING_PERIOD], HEMIE_DOUBLE_GLAZING_PERIOD)}
                 value={complianceSettings.hemieSettings?.[HEMIE_DOUBLE_GLAZING_PERIOD] ?? ""}
                 onChange={(value) => setHemieSetting(HEMIE_DOUBLE_GLAZING_PERIOD, value)}
+                labelExtra={windowsPeriodSource}
+                className={windowsPeriodUsed ? "field-value--source" : ""}
                 options={[
-                  { value: "double_glazing_post_2002", label: "2002 or later" },
-                  { value: "double_glazing_pre_2002", label: "Before 2002" },
-                  { value: "double_glazing_unknown_install_date", label: valueLabel("unknown") },
-                ]}
-                placeholder="Choose"
-                variant="ghost"
-                size="md"
-              />
-            ) : null}
-            {shownBuildType === "flat" || shownBuildType === "maisonette" ? (
-              <StandardDropdown
-                label={<span data-field-key={HEMIE_HEAT_LOSS_CORRIDOR}>{HEMIE_AIR_TEST_LABELS[HEMIE_HEAT_LOSS_CORRIDOR]}</span>}
-                value={complianceSettings.hemieSettings?.[HEMIE_HEAT_LOSS_CORRIDOR] ?? ""}
-                onChange={(value) => setHemieSetting(HEMIE_HEAT_LOSS_CORRIDOR, value)}
-                options={[
-                  { value: "no_corridor", label: "No corridor" },
-                  { value: "heated_corridor", label: "Heated corridor" },
-                  { value: "unheated_corridor", label: "Unheated corridor" },
+                  ...(windowsPeriodUsed ? [{ value: "", label: windowsPeriodLabel! }] : []),
+                  ...Object.entries(DOUBLE_GLAZING_PERIODS).map(([value, label]) => ({ value, label })),
                 ]}
                 placeholder="Choose"
                 variant="ghost"
@@ -2338,13 +2478,14 @@ export function GlobalSettingsModal({
             />
             {hemDatabaseProducts ? (
               <DerivedNumberField
-                label={<span data-field-key="AirPermeability_env_area">Envelope area</span>}
+                label={helpLabel("Envelope area", "AirPermeability_env_area")}
                 unit="m²"
-                derivedValue={drawnEnvelopeArea}
+                derivedValue={shownEnvelopeArea}
+                sourceBeforeValue
                 manualValue={complianceSettings.AirPermeability_env_area}
                 onChange={(next) => setComplianceSettings({ AirPermeability_env_area: next })}
-                resetTitle={`Use the drawn envelope area (${drawnEnvelopeArea} m²)`}
-                resetAriaLabel="Envelope area: use the drawing"
+                resetTitle={`Use the ${existingBuilding ? "calculated" : "drawn"} envelope area (${shownEnvelopeArea} m²)`}
+                resetAriaLabel={`Envelope area: use the ${existingBuilding ? "calculated area" : "drawing"}`}
                 error={fieldIssues["AirPermeability_env_area"]}
               />
             ) : null}
@@ -2355,22 +2496,20 @@ export function GlobalSettingsModal({
       <section data-field-section="ventilation" style={EPC_GROUP}>
         <h3 style={EPC_GROUP_TITLE}>{EPC_GLOBAL_VALUES_TITLES.ventilation}{requiredBadge("ventilation")}</h3>
         <div style={EPC_COLUMNS}>
-          <StandardDropdown
-            label={<span data-field-key="Ventilation_terrain_class">{EPC_FORM_LABELS.Ventilation_terrain_class}</span>}
+          <SettingsDropdown row="Ventilation_terrain_class" issues={fieldIssues}
+            label={helpLabel(EPC_FORM_LABELS.Ventilation_terrain_class, "Ventilation_terrain_class")}
             value={complianceSettings.Ventilation_terrain_class || ""}
             onChange={(value) => setComplianceSettings({
               Ventilation_terrain_class: (value || undefined) as "OpenWater" | "OpenField" | "Suburban" | "Urban" | undefined,
             })}
             options={choiceOptions("Ventilation_terrain_class")}
             placeholder="Choose"
-            variant="ghost"
             size="md"
-            error={fieldIssues["Ventilation_terrain_class"]}
           />
           <StandardInput
             type="number"
             unit="m"
-            label={<span data-field-key="Ventilation_altitude">Altitude</span>}
+            label={helpLabel("Altitude", "Ventilation_altitude")}
             value={complianceSettings.Ventilation_altitude?.toString() ?? ""}
             onChange={(e) => {
               const value = e.target.value === "" ? undefined : parseFloat(e.target.value);
@@ -2383,10 +2522,17 @@ export function GlobalSettingsModal({
           />
         </div>
         <div style={EPC_COLUMNS}>
-          {/* HEM:EPC is removing the noise nuisance input: the converter applies the default No. */}
-          <YesNoField label={EPC_FORM_LABELS.Ventilation_cross_vent_possible} fieldKey="Ventilation_cross_vent_possible"
+          <YesNoField label={EPC_FORM_LABELS.Ventilation_cross_vent_possible} shownLabel={helpLabel(EPC_FORM_LABELS.Ventilation_cross_vent_possible, "Ventilation_cross_vent_possible")} fieldKey="Ventilation_cross_vent_possible"
             value={complianceSettings.Ventilation_cross_vent_possible}
             onChange={(value) => setComplianceSettings({ Ventilation_cross_vent_possible: value })} error={fieldIssues["Ventilation_cross_vent_possible"]} />
+          {/* HEM:EPC is removing the noise nuisance input, so it is not asked: blank takes the default No.
+              A stated one (a model from HEM:FHS) reaches the run, so it shows until it goes back to the default. */}
+          {complianceSettings.Ventilation_noise_nuisance === undefined ? null : (
+            <YesNoField label="Noise nuisance" fieldKey="Ventilation_noise_nuisance" value={complianceSettings.Ventilation_noise_nuisance}
+              shownLabel={helpLabel("Noise nuisance", "Ventilation_noise_nuisance")}
+              given={false} source="default" useLabel="Use default"
+              onChange={(value) => setComplianceSettings({ Ventilation_noise_nuisance: value })} />
+          )}
           {shelterInMore ? null : shelterField}
         </div>
         {distantShadingSection}
@@ -2401,7 +2547,7 @@ export function GlobalSettingsModal({
             {shelterInMore ? shelterField : null}
             <div style={EPC_COLUMNS}>
               <DerivedNumberField
-                label={<span data-field-key="AirPermeability_ventilation_zone_height">{EPC_FORM_LABELS.AirPermeability_ventilation_zone_height}</span>}
+                label={helpLabel(EPC_FORM_LABELS.AirPermeability_ventilation_zone_height, "AirPermeability_ventilation_zone_height")}
                 unit="m"
                 derivedValue={shownVentHeight}
                 manualValue={complianceSettings.AirPermeability_ventilation_zone_height}
@@ -2417,19 +2563,19 @@ export function GlobalSettingsModal({
                   type="number"
                   unit="m"
                   label={<FieldLabelRow
-                    label={<span data-field-key="Ventilation_ventilation_zone_base_height">Ventilation zone base height</span>}
+                    label={helpLabel("Ventilation zone base height", "Ventilation_ventilation_zone_base_height")}
                     labelExtra={isVentBaseHeightManualOverride ? (
                       <ResetFieldButton align="note" label={`Use the drawing: ${suggestedVentBaseHeight} m`}
-                        title={`Use the drawn base height (${suggestedVentBaseHeight} m)`} ariaLabel="Ventilation zone base height: use the drawing"
+                        hint={`Use the drawn base height (${suggestedVentBaseHeight} m)`} ariaLabel="Ventilation zone base height: use the drawing"
                         onClick={() => setComplianceSettings({ Ventilation_ventilation_zone_base_height: undefined })} />
                     ) : <SourceNote>from the drawing</SourceNote>}
                   />}
-                  value={complianceSettings.Ventilation_ventilation_zone_base_height?.toString() ?? ""}
+                  value={isVentBaseHeightManualOverride ? statedVentBaseHeight.toString() : ""}
                   onChange={(e) => {
                     const value = e.target.value === "" ? undefined : parseFloat(e.target.value);
                     setComplianceSettings({
                       Ventilation_ventilation_zone_base_height:
-                        value === undefined || isNaN(value) || Math.abs(value - suggestedVentBaseHeight) < 1e-9 ? undefined : value,
+                        value === undefined || isNaN(value) || (constructionBands && value < 0) || Math.abs(value - suggestedVentBaseHeight) < 1e-9 ? undefined : value,
                     });
                   }}
                   placeholder={suggestedVentBaseHeight.toString()}
@@ -2450,18 +2596,12 @@ export function GlobalSettingsModal({
 
   return ReactDOM.createPortal(
     <div
+      role="presentation"
       className="modal-backdrop"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      onKeyDown={(e) => {
-        if (e.key !== "Escape" || e.defaultPrevented) return;
-        // Escape from a portalled child dialog, or one an expanded combobox consumes, is not ours.
-        const target = e.target as Element;
-        if (!containerRef.current?.contains(target)) return;
-        if (target.getAttribute("aria-expanded") === "true") return;
-        onClose();
-      }}
+      onKeyDown={(e) => onEscapeKey(e, onClose)}
     >
       <dialog
         open
@@ -2531,12 +2671,12 @@ export function GlobalSettingsModal({
                   justifyContent: "center",
                 }}
               >
-                {defaultsTabIndicator ? (
+                {fabricTabIndicator ? (
                   <ValidationIndicator
                     hasIssues
-                    issues={defaultsTabIndicator.issues}
+                    issues={fabricTabIndicator.issues}
                     size="small"
-                    variant={defaultsTabIndicator.variant}
+                    variant={fabricTabIndicator.variant}
                   />
                 ) : null}
               </span>
@@ -2599,6 +2739,7 @@ export function GlobalSettingsModal({
         </div>
 
         <div
+          ref={bodyRef}
           className="modal-body"
           style={{
             display: "flex",
@@ -2691,11 +2832,19 @@ export function GlobalSettingsModal({
                         const selected = p === selectedDefaults;
                         const compat = compatibilityMap.get(p);
                         const hasWarnings = !!compat?.warnings?.length;
+                        const choose = async () => {
+                          if (selected) return;
+                          setSelectedDefaults(p);
+                          const ok = await workspaceResourcePort.exists(p).catch(() => false);
+                          setSelectedExists(!!ok);
+                          if (ok) setDefaultsPath(p);
+                        };
+                        // A click anywhere on the row chooses the file; the name button is the keyboard control.
                         return (
                           <div
                             key={p}
+                            role="presentation"
                             data-fabric-file={p}
-                            title={p}
                             style={{
                               display: "flex",
                               alignItems: "center",
@@ -2707,15 +2856,14 @@ export function GlobalSettingsModal({
                               boxShadow: selected ? "inset 3px 0 0 var(--row-highlight-border)" : "none",
                               minWidth: 0,
                             }}
-                            onClick={async () => {
-                              if (selected) return;
-                              setSelectedDefaults(p);
-                              const ok = await workspaceResourcePort.exists(p).catch(() => false);
-                              setSelectedExists(!!ok);
-                              if (ok) setDefaultsPath(p);
-                            }}
+                            onClick={choose}
                           >
-                            <span
+                            <Tooltip tier="hint" text={p}>
+                            <button
+                              type="button"
+                              className="btn-bare"
+                              aria-pressed={selected}
+                              onClick={(e) => { e.stopPropagation(); void choose(); }}
                               style={{
                                 fontWeight: 500,
                                 overflow: "hidden",
@@ -2729,7 +2877,8 @@ export function GlobalSettingsModal({
                               {selected && selectedExists === false ? (
                                 <span style={{ color: "var(--error-text)", fontSize: 12, fontWeight: 400 }}> (not found)</span>
                               ) : null}
-                            </span>
+                            </button>
+                            </Tooltip>
                             <span style={{ fontSize: 12, color: "var(--text-muted)", flexShrink: 0 }}>{defaultsFileTag(p)}</span>
                             {hasWarnings && (
                               <span
@@ -2740,10 +2889,11 @@ export function GlobalSettingsModal({
                               </span>
                             )}
                             {onEditDefaults ? (
+                              <Tooltip tier="hint">
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-small"
-                                title="Edit"
+                                aria-label="Edit defaults file"
                                 style={{ padding: "2px 6px", flexShrink: 0 }}
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -2752,6 +2902,7 @@ export function GlobalSettingsModal({
                               >
                                 <DefaultsEditIcon />
                               </button>
+                              </Tooltip>
                             ) : null}
                           </div>
                         );
@@ -2822,12 +2973,11 @@ export function GlobalSettingsModal({
                         {surveyFields}
 
                         {!epcTarget && (
-                        <StandardDropdown
+                        <SettingsDropdown row="General_built_form" issues={fieldIssues}
                           label={complianceFieldLabel(
                             "SAP built form",
                             "General_built_form"
                           )}
-                          error={fieldIssues.General_built_form}
                           value={
                             complianceSettings.built_form?.toString() || ""
                           }
@@ -2853,7 +3003,6 @@ export function GlobalSettingsModal({
                             { value: "6", label: "Enclosed mid-terrace" },
                           ]}
                           placeholder="Choose"
-                          variant="ghost"
                           size="md"
                         />
                         )}
@@ -2924,8 +3073,8 @@ export function GlobalSettingsModal({
                         }}
                       >
                         <YesNoField label="Part O active cooling required" fieldKey="PartO_active_cooling_required"
-                          shownLabel={<>{complianceFieldLabel("Part O Active Cooling Required", "PartO_active_cooling_required")}
-                            {renderEvidencePill("PartO_active_cooling_required", "Part O Active Cooling")}</>}
+                          shownLabel={<>{complianceFieldLabel("Part O active cooling required", "PartO_active_cooling_required")}
+                            {renderEvidencePill("PartO_active_cooling_required", "Part O active cooling")}</>}
                           {...defaultYesNo("PartO_active_cooling_required")}
                           onChange={(value) => setComplianceSettings({ PartO_active_cooling_required: value })} />
                       </div>
@@ -3018,18 +3167,18 @@ export function GlobalSettingsModal({
                       <div>
                         <DerivedNumberField
                           label={complianceFieldLabel(
-                            "Ground Floor Area (m²)",
+                            "Ground floor area (m²)",
                             "GroundFloorArea"
                           )}
                           derivedValue={derivedGFA}
-                          unit={complianceFieldUnit("GroundFloorArea", "Ground Floor Area (m²)")}
+                          unit={complianceFieldUnit("GroundFloorArea", "Ground floor area (m²)")}
                           manualValue={complianceSettings.GroundFloorArea}
                           onChange={(next) =>
                             setComplianceSettings({ GroundFloorArea: next })
                           }
                           labelAccessory={renderEvidencePill(
                             "GroundFloorArea",
-                            "Ground Floor Area"
+                            "Ground floor area"
                           )}
                           resetTitle={`Reset to geometry-derived ground floor area (${derivedGFA} m²)`}
                           resetAriaLabel="Reset ground floor area to derived value"
@@ -3086,7 +3235,7 @@ export function GlobalSettingsModal({
                       />
                       ) : null}
 
-                      <StandardDropdown
+                      <SettingsDropdown row="HeatingControlType" issues={fieldIssues}
                         label={
                           <div
                             style={{
@@ -3116,13 +3265,11 @@ export function GlobalSettingsModal({
                         }
                         options={choiceOptions("HeatingControlType")}
                         placeholder="Choose"
-                        variant="ghost"
                         size="md"
-                        error={fieldIssues["HeatingControlType"]}
                         warning={heatingControlWarning}
                       />
 
-                      <StandardDropdown
+                      <SettingsDropdown row="ColdWaterSource" issues={fieldIssues}
                         label={
                           <div
                             style={{
@@ -3137,7 +3284,7 @@ export function GlobalSettingsModal({
                             )}
                             {renderEvidencePill(
                               "ColdWaterSource",
-                              "Cold Water Source"
+                              "Cold water source"
                             )}
                           </div>
                         }
@@ -3151,9 +3298,7 @@ export function GlobalSettingsModal({
                         }}
                         options={choiceOptions("ColdWaterSource")}
                         placeholder="Choose"
-                        variant="ghost"
                         size="md"
-                        error={fieldIssues["ColdWaterSource"]}
                       />
 
                       <YesNoField label="Part G compliance" fieldKey="PartGcompliance"
@@ -3168,6 +3313,7 @@ export function GlobalSettingsModal({
                         {...defaultYesNo("KitchenExtractorHoodExternal")}
                         onChange={(value) => setComplianceSettings({ KitchenExtractorHoodExternal: value })} />
                       )}
+                      <ElectricitySupplyFields targetRoot={targetRoot} defaultsJson={defaultsJson} label={(text, key) => complianceFieldLabel(text, key)} />
                     </div>
                   </div>
                 )}
@@ -3204,7 +3350,7 @@ export function GlobalSettingsModal({
                       gap: "var(--spacing-md)",
                     }}
                   >
-                    <StandardDropdown
+                    <SettingsDropdown row="AirPermeability_test_pressure" issues={fieldIssues}
                       label={
                         <div
                           style={{
@@ -3213,10 +3359,10 @@ export function GlobalSettingsModal({
                             gap: "6px",
                           }}
                         >
-                          <span data-field-key="AirPermeability_test_pressure">Test Pressure</span>
+                          {helpLabel("Test pressure", "AirPermeability_test_pressure")}
                           {renderEvidencePill(
                             "AirPermeability_test_pressure",
-                            "Test Pressure"
+                            "Test pressure"
                           )}
                         </div>
                       }
@@ -3236,14 +3382,12 @@ export function GlobalSettingsModal({
                         { value: "Pulse test only", label: fhsInputRules ? "Pulse test only" : "Pulse (4 Pa)" },
                       ]}
                       placeholder="Choose"
-                      variant="ghost"
                       size="md"
-                      error={fieldIssues["AirPermeability_test_pressure"]}
                     />
 
                     <StandardInput
                       type="number"
-                      unit={complianceFieldUnit("AirPermeability_test_result", "Test Result")}
+                      unit={complianceFieldUnit("AirPermeability_test_result", "Test result")}
                       label={
                         <div
                           style={{
@@ -3252,7 +3396,7 @@ export function GlobalSettingsModal({
                             gap: "6px",
                           }}
                         >
-                          <span data-field-key="AirPermeability_test_result">Test Result</span>
+                          {helpLabel("Test result", "AirPermeability_test_result")}
                           {comparisonGlobalFieldIndicators.AirPermeability_test_result
                             ?.length ? (
                             <ValidationIndicator
@@ -3266,7 +3410,7 @@ export function GlobalSettingsModal({
                           ) : null}
                           {renderEvidencePill(
                             "AirPermeability_test_result",
-                            "Test Result"
+                            "Test result"
                           )}
                         </div>
                       }
@@ -3322,16 +3466,16 @@ export function GlobalSettingsModal({
                   >
                     <StandardInput
                       type="number"
-                      unit={complianceFieldUnit("AirPermeability_ventilation_zone_height", "Ventilation Zone Height (m)")}
+                      unit={complianceFieldUnit("AirPermeability_ventilation_zone_height", "Ventilation zone height (m)")}
                       label={
                         <>
                           {complianceFieldLabel(
-                            "Ventilation Zone Height (m)",
+                            "Ventilation zone height (m)",
                             "AirPermeability_ventilation_zone_height"
                           )}
                           {renderEvidencePill(
                             "AirPermeability_ventilation_zone_height",
-                            "Ventilation Zone Height"
+                            "Ventilation zone height"
                           )}
                         </>
                       }
@@ -3364,12 +3508,13 @@ export function GlobalSettingsModal({
                     {/* Where DESNZ derives shield class from the terrain class, terrain comes first. */}
                     <div style={{ display: "flex", flexDirection: "column", gap: "var(--spacing-md)" }}>
                     <div style={{ order: requiredRows.has("Ventilation_terrain_class") ? 2 : 1 }}>
-                    <StandardDropdown
-                      label={<span data-field-key="Ventilation_shield_class">Shield Class</span>}
+                    <SettingsDropdown row="Ventilation_shield_class" issues={fieldIssues}
+                      label={helpLabel("Shield class", "Ventilation_shield_class")}
                       labelExtra={complianceSettings.Ventilation_shield_class || requiredRows.has("Ventilation_shield_class") ? undefined
                         : <SourceNote>{derivedRows.has("Ventilation_shield_class") ? "from the terrain" : "default"}</SourceNote>}
                       className={complianceSettings.Ventilation_shield_class ? "" : "field-value--source"}
-                      value={complianceSettings.Ventilation_shield_class || ""}
+                      // A blank that follows the terrain stays a choice; a plain default shows as the chosen class, with the tag.
+                      value={complianceSettings.Ventilation_shield_class || (derivedRows.has("Ventilation_shield_class") || requiredRows.has("Ventilation_shield_class") ? "" : "Normal")}
                       onChange={(value) => {
                         const val =
                           value === ""
@@ -3380,21 +3525,20 @@ export function GlobalSettingsModal({
                         });
                       }}
                       options={[
-                        { value: "", label: derivedRows.has("Ventilation_shield_class") ? terrainShelter ?? "—" : requiredRows.has("Ventilation_shield_class") ? "Choose" : "Normal" },
+                        ...(derivedRows.has("Ventilation_shield_class") ? [{ value: "", label: terrainShelter ?? "—" }] : []),
                         ...choiceOptions("Ventilation_shield_class"),
                       ]}
-                      variant="ghost"
                       size="md"
-                      error={fieldIssues["Ventilation_shield_class"]}
                     />
 
                     </div>
                     <div style={{ order: requiredRows.has("Ventilation_terrain_class") ? 1 : 2 }}>
-                    <StandardDropdown
-                      label={<span data-field-key="Ventilation_terrain_class">Terrain Class</span>}
-                      labelExtra={complianceSettings.Ventilation_terrain_class || requiredRows.has("Ventilation_terrain_class") ? undefined : <SourceNote>default</SourceNote>}
+                    <SettingsDropdown row="Ventilation_terrain_class" issues={fieldIssues}
+                      label={helpLabel("Terrain class", "Ventilation_terrain_class")}
+                      labelExtra={complianceSettings.Ventilation_terrain_class || !terrainDefault ? undefined : <SourceNote>default</SourceNote>}
                       className={complianceSettings.Ventilation_terrain_class ? "" : "field-value--source"}
-                      value={complianceSettings.Ventilation_terrain_class || ""}
+                      // On a Core model a blank shows its default as the chosen class, with the default tag, so the list names each class once.
+                      value={complianceSettings.Ventilation_terrain_class || (terrainDefault ?? "")}
                       onChange={(value) => {
                         const val =
                           value === ""
@@ -3408,13 +3552,8 @@ export function GlobalSettingsModal({
                           Ventilation_terrain_class: val,
                         });
                       }}
-                      options={[
-                        { value: "", label: requiredRows.has("Ventilation_terrain_class") ? "Choose" : "Suburban" },
-                        ...choiceOptions("Ventilation_terrain_class"),
-                      ]}
-                      variant="ghost"
+                      options={choiceOptions("Ventilation_terrain_class")}
                       size="md"
-                      error={fieldIssues["Ventilation_terrain_class"]}
                     />
 
                     </div>
@@ -3446,16 +3585,16 @@ export function GlobalSettingsModal({
 
                     <StandardInput
                       type="number"
-                      unit={complianceFieldUnit("Ventilation_ventilation_zone_base_height", "Ventilation Zone Base Height (m)")}
+                      unit={complianceFieldUnit("Ventilation_ventilation_zone_base_height", "Ventilation zone base height (m)")}
                       label={
                         <>
                           {complianceFieldLabel(
-                            "Ventilation Zone Base Height (m)",
+                            "Ventilation zone base height (m)",
                             "Ventilation_ventilation_zone_base_height"
                           )}
                           {renderEvidencePill(
                             "Ventilation_ventilation_zone_base_height",
-                            "Ventilation Zone Base Height"
+                            "Ventilation zone base height"
                           )}
                         </>
                       }
@@ -3481,7 +3620,7 @@ export function GlobalSettingsModal({
                     />
 
                     <YesNoField label="Noise nuisance" fieldKey="Ventilation_noise_nuisance"
-                      shownLabel={<span title="Whether external noise limits window opening for cooling">Noise nuisance</span>}
+                      shownLabel={helpLabel("Noise nuisance", "Ventilation_noise_nuisance")}
                       value={complianceSettings.Ventilation_noise_nuisance}
                       onChange={(value) => setComplianceSettings({ Ventilation_noise_nuisance: value })} />
                   </div>

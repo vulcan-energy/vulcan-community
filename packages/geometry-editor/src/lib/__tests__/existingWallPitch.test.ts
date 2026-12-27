@@ -20,7 +20,7 @@ const line = (name: string, type: string, extra_json?: Record<string, unknown>) 
 }) as unknown as Element;
 
 const wall = line('W', 'BuildingElementOpaque');
-const REFUSED = 'The existing-building EPC takes a wall pitch over 60° and up to 120°. To make a flat surface, type 0 (facing up) or 180 (facing down). For a sloped surface, draw a roof.';
+const REFUSED = 'HEM:EPC takes a wall pitch over 60° and under 180°. To make a flat surface, type 0 (facing up) or 180 (facing down). For a sloped surface, draw a roof.';
 const typed = (value: string) => ({ target: { value } }) as ChangeEvent<HTMLInputElement>;
 const left = (value: string) => ({ currentTarget: { value } }) as FocusEvent<HTMLInputElement>;
 
@@ -28,9 +28,20 @@ describe('the single-wall Pitch field on an existing building', () => {
   it('refuses a wall pitch outside the converter range, and takes one inside it', () => {
     expect(wallPitchFieldRefusal(35, true, wall, [wall])).toBe(REFUSED);
     expect(wallPitchFieldRefusal(60, true, wall, [wall])).toBe(REFUSED);
-    expect(wallPitchFieldRefusal(121, true, wall, [wall])).toBe(REFUSED);
+    expect(wallPitchFieldRefusal(181, true, wall, [wall])).toBe(REFUSED);
     expect(wallPitchFieldRefusal(60.5, true, wall, [wall])).toBeUndefined();
-    expect(wallPitchFieldRefusal(120, true, wall, [wall])).toBeUndefined();
+    expect(wallPitchFieldRefusal(130, true, wall, [wall])).toBeUndefined();
+    expect(wallPitchFieldRefusal(179.5, true, wall, [wall])).toBeUndefined();
+  });
+
+  it('refuses a party wall pitch outside 60° to 120°, as the converter does', () => {
+    const party = line('P', 'BuildingElementPartyWall');
+    expect(wallPitchFieldRefusal(130, true, party, [party])).toBe('HEM:EPC takes a party wall pitch from 60° to 120°. To make a flat surface, type 0 (facing up) or 180 (facing down). For a sloped surface, draw a roof.');
+    expect(wallPitchFieldRefusal(120, true, party, [party])).toBeUndefined();
+    expect(wallPitchFieldRefusal(60, true, party, [party])).toBeUndefined();
+    expect(wallPitchFieldRefusal(59.5, true, party, [party])).toBeDefined();
+    const sheltered = line('S', 'BuildingElementAdjacentUnconditionedSpace_Simple');
+    expect(wallPitchFieldRefusal(130, true, sheltered, [sheltered])).toBeUndefined();
   });
 
   it('takes 0 and 180, which make the line a flat surface', () => {

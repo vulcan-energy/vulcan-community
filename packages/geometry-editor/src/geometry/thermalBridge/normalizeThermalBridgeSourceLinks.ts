@@ -8,6 +8,8 @@ import { proposeAutoThermalBridges } from './autoThermalBridgePipeline';
 import { tbPlanAnchorXY } from './linearTbCornerValidation';
 import { VULCAN_UI_TB_ADJACENT_ELEMENT_ID_KEY } from './linearTbPsi';
 import { overlapLengthBetweenSegmentElements } from './linearTbSegmentOverlap';
+import { openNoticeLeftOut } from '../../lib/openNoticeLine';
+import { THERMAL_BRIDGE_JUNCTION_HOST_ID_KEYS, THERMAL_BRIDGE_SOURCE_HOST_ID_KEYS } from './tbLinkage';
 import {
   E16_E17_CORNER_PLAN_TOL_M,
   DEFAULT_TB_DEDUPE_TOLERANCE_M,
@@ -15,7 +17,7 @@ import {
 
 type CornerJunctionType = 'E16' | 'E17';
 /** `_id` keys holding runtime element ids; the CSV carries the matching `_name` key instead. */
-const SOURCE_HOST_ID_KEYS = new Set(['host_wall_id', 'host_wall_b_id', 'host_floor_id']);
+const SOURCE_HOST_ID_KEYS = new Set<string>(THERMAL_BRIDGE_SOURCE_HOST_ID_KEYS);
 const EXTRA_JSON_HOST_ID_KEYS = new Set<string>([VULCAN_UI_TB_ADJACENT_ELEMENT_ID_KEY]);
 type ThermalBridgeSource = { host_wall_id: string; host_wall_b_id?: string };
 
@@ -39,7 +41,7 @@ function hasResolvableSourceLinks(tb: ThermalBridgeLinear, elementsById: Record<
   if (Object.keys(source).some((key) => key.endsWith('_name') && SOURCE_HOST_ID_KEYS.has(key.replace(/_name$/, '_id')))) {
     return false;
   }
-  const ids = ['host_wall_id', 'host_wall_b_id', 'host_floor_id']
+  const ids = THERMAL_BRIDGE_SOURCE_HOST_ID_KEYS
     .map((key) => (typeof source[key] === 'string' ? String(source[key]).trim() : ''))
     .filter(Boolean);
   return ids.length > 0 && ids.every((id) => elementsById[id] !== undefined);
@@ -53,9 +55,14 @@ function zSpan(coords: ThermalBridgeLinear['coordinates']): { min: number; max: 
   return { min: Math.min(...zs), max: Math.max(...zs) };
 }
 
-function spansOverlap(a: { min: number; max: number } | null, b: { min: number; max: number } | null): boolean {
+/**
+ * Whether two height spans meet. A corner (E16, E17) runs up its storey, so it must share more than
+ * 1 cm of height: one that only touches the corner above or below is a different junction.
+ */
+function spansOverlap(a: { min: number; max: number } | null, b: { min: number; max: number } | null, corner = false): boolean {
   if (!a || !b) return true;
-  return Math.min(a.max, b.max) - Math.max(a.min, b.min) >= -0.01;
+  const overlap = Math.min(a.max, b.max) - Math.max(a.min, b.min);
+  return corner ? overlap > 0.01 : overlap >= -0.01;
 }
 
 function sourceWithHostPair(
@@ -181,7 +188,7 @@ function segmentsSubstantiallyMatch(
   // too, except on a flat-roof edge, whose saved rows may carry an old height.
   return Math.hypot(tbAnchor.x - proposalAnchor.x, tbAnchor.y - proposalAnchor.y) <= DEFAULT_TB_DEDUPE_TOLERANCE_M &&
     Math.abs(segmentLength(tb.coordinates) - proposal.suggestedLengthM) <= 0.02 &&
-    (proposalMatchesOnPlanOnly(proposal) || spansOverlap(zSpan(tb.coordinates), zSpan(proposal.coordinates)));
+    (proposalMatchesOnPlanOnly(proposal) || spansOverlap(zSpan(tb.coordinates), zSpan(proposal.coordinates), readCornerJunctionType(tb) !== undefined));
 }
 
 type NameLookup = ReturnType<typeof createElementNameLookup>;
@@ -265,7 +272,7 @@ export function thermalBridgeExtraJsonForCsv(
 }
 
 /** Inverse of {@link thermalBridgeExtraJsonForCsv}: host names that resolve become runtime ids. */
-function resolveHostNames(elements: Element[]): Element[] {
+export function resolveHostNames(elements: Element[]): Element[] {
   const resolveName = createElementNameLookup(elements);
   let changed = false;
   const next = elements.map((element) => {
@@ -284,6 +291,59 @@ function resolveHostNames(elements: Element[]): Element[] {
     } as Element;
   });
   return changed ? next : elements;
+}
+
+const WALL_CORNERS = new Set(['E16', 'E17', 'E18']);
+export const WINDOW_JUNCTIONS = new Set(['E1', 'E2', 'E3', 'E4']);
+
+/**
+ * The bridges of a file that saves hosts by name whose junction is gone: one that names a host by an
+ * id that is not in the model (a CSV saves a host that exists by its name, and ids are new on each
+ * open) beside a host that resolves by name, or a window's lintel, sill or jamb (E1-E4) with no parent
+ * whose hosts are all such ids. They go, as a delete of that host takes them, one data-loss
+ * warning line each, before the position match below could pair them with another junction.
+ * A bridge with a parent and no host that resolves is left to the position match: a file first
+ * saved with ids keeps the ids that match failed to rebind. Assumes a host that exists has a name
+ * that is unique in its zone, or across the model when it is in another zone (same-zone names are
+ * unique; a corner whose other wall has a name shared with another zone would be removed).
+ */
+export function dropDeletedThermalBridgeHosts(elements: Element[]): { elements: Element[]; leftOut: string[]; removed: Element[] } {
+  const sources = new Map(elements.flatMap((element) => {
+    const source = element.type === 'ThermalBridgeLinear' || element.type === 'ThermalBridgePoint'
+      ? asRecord(asRecord(element.extra_json)?.thermal_bridge_source)
+      : null;
+    return source ? [[element, source] as const] : [];
+  }));
+  const savesNames = [...sources.values()].some((source) =>
+    THERMAL_BRIDGE_SOURCE_HOST_ID_KEYS.some((key) => typeof source[nameKeyFor(key)] === 'string'));
+  if (!savesNames) return { elements, leftOut: [], removed: [] };
+  const resolveName = createElementNameLookup(elements);
+  const ids = new Set(elements.map((element) => element.id));
+  const leftOut: string[] = [];
+  const removed: Element[] = [];
+  for (const [element, source] of sources) {
+    const deadIds = THERMAL_BRIDGE_JUNCTION_HOST_ID_KEYS.filter((key) => typeof source[key] === 'string' && !ids.has(String(source[key])));
+    if (deadIds.length === 0) continue;
+    const namedHost = THERMAL_BRIDGE_JUNCTION_HOST_ID_KEYS.some((key) => {
+      const name = source[nameKeyFor(key)];
+      return typeof name === 'string' && resolveHostName(resolveName, name, element.zoneId) !== undefined;
+    });
+    const parent = 'parent_element' in element && typeof element.parent_element === 'string' ? element.parent_element.trim() : '';
+    const allDead = deadIds.length === THERMAL_BRIDGE_JUNCTION_HOST_ID_KEYS.filter((key) => typeof source[key] === 'string' || typeof source[nameKeyFor(key)] === 'string').length;
+    const junction = String(asRecord(element.extra_json)?.junction_type ?? '').trim().toUpperCase();
+    if (!namedHost && !(allDead && !parent && WINDOW_JUNCTIONS.has(junction))) continue;
+    const host = namedHost
+      ? WALL_CORNERS.has(junction) ? 'other wall' : 'other element'
+      : 'window';
+    removed.push(element);
+    leftOut.push(openNoticeLeftOut({
+      what: `Thermal bridge '${element.name}'${parent ? ` on '${parent}'` : ''}`,
+      why: `the ${host} it joins is not in the model`,
+    }));
+  }
+  if (removed.length === 0) return { elements, leftOut, removed };
+  const gone = new Set(removed);
+  return { elements: elements.filter((element) => !gone.has(element)), leftOut, removed };
 }
 
 /**
@@ -335,7 +395,7 @@ export function normalizeThermalBridgeSourceLinks(
         const proposalAnchor = proposal.coordinates[0];
         const d = Math.hypot(anchor.x - proposalAnchor.x, anchor.y - proposalAnchor.y);
         if (d > E16_E17_CORNER_PLAN_TOL_M) return false;
-        return spansOverlap(bridgeSpan, zSpan(proposal.coordinates));
+        return spansOverlap(bridgeSpan, zSpan(proposal.coordinates), true);
       }
 
       return true;
@@ -348,4 +408,15 @@ export function normalizeThermalBridgeSourceLinks(
   });
 
   return changed ? nextElements : elements;
+}
+
+/** A bridge's extra_json with each element it is linked to by id, its hosts and the one beside it, as `to` gives it. */
+export function withBridgeHostIds(extra: Record<string, unknown> | undefined, to: (id: string) => string): Record<string, unknown> {
+  const mapped = (record: Record<string, unknown>, keys: readonly string[]) =>
+    Object.fromEntries(keys.flatMap((key) => (typeof record[key] === 'string' ? [[key, to(record[key])]] : [])));
+  const source = extra?.thermal_bridge_source;
+  return {
+    ...extra, ...mapped(extra ?? {}, [VULCAN_UI_TB_ADJACENT_ELEMENT_ID_KEY]),
+    ...(source && typeof source === 'object' ? { thermal_bridge_source: { ...source, ...mapped(source as Record<string, unknown>, THERMAL_BRIDGE_SOURCE_HOST_ID_KEYS) } } : {}),
+  };
 }

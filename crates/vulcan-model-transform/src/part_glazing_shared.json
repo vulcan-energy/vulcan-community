@@ -1,0 +1,5 @@
+{
+  "about": "On an existing building, HEM:EPC takes one window for a bay's front, one for both bay sides, one glazing for each conservatory wall and one for a conservatory roof. These values of that glazing are one per group: the editor writes a change on one window to every window of its group (geometry-editor lib/partGlazingGroups.ts), and the converter names a group whose windows still differ (hemie_bundles.rs). A conservatory roof takes only the opening type (HEMIE enters its glazing as no security risk and with no close shading).",
+  "wall": ["window_sections", "security_risk", "overhang", "side_fin_left", "side_fin_right", "obstacle"],
+  "conservatory_roof": ["window_sections"]
+}

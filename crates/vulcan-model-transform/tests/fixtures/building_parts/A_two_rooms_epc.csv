@@ -53,7 +53,7 @@ F1 2,Zone 1,BuildingElementOpaque,21.20,90,8.00,2.65,0,2.65,FALSE,FALSE,,"8.000,
 F1 3,Zone 1,BuildingElementOpaque,15.90,90,6.00,2.65,0,2.65,FALSE,FALSE,,"0.000,6.000,1.000|0.000,0.000,1.000",
 Front,Zone 1,BuildingElementOpaque,2,90,1,2,0,0,FALSE,TRUE,G main 0,"3.500,0.000,0.000|4.500,0.000,0.000","{""is_front_door"": true, ""u_value"": 1.5}"
 Roof S,Zone 1,BuildingElementOpaque,24.00,40,1,1,0,5.3,TRUE,FALSE,,"0.000,0.000,2.000|8.000,0.000,2.000|8.000,3.000,2.000|0.000,3.000,2.000",
-Roof N,Zone 1,BuildingElementOpaque,24.00,40,1,1,0,5.3,TRUE,FALSE,,"0.000,3.000,2.000|8.000,3.000,2.000|8.000,6.000,2.000|0.000,6.000,2.000",
+Roof N,Zone 1,BuildingElementOpaque,24.00,40,1,1,0,5.3,TRUE,FALSE,,"8.000,6.000,2.000|0.000,6.000,2.000|0.000,3.000,2.000|8.000,3.000,2.000",
 Ext roof,Zone 1,BuildingElementOpaque,12.00,0,1,1,0,2.65,FALSE,FALSE,,"0.000,6.000,1.000|4.000,6.000,1.000|4.000,9.000,1.000|0.000,9.000,1.000","{""u_value"": 0.3}"
 
 Window Elements,,,,

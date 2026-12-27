@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { shownErrorText } from '../../../lib/jsonTypes';
+import { targetRules, type GeometrySchemaPort } from '../../../../../geometry-editor-host/src/schemaPort';
 import type { StateCreator } from 'zustand';
 import type { GeometryState } from '../../geometryStore';
 import { NO_TARGET_SIZING_REASON_PREFIX, sizeHeating, type DesignHeatLoss, type HeatingSizing } from '../../../lib/heatingSizing';
@@ -83,6 +84,7 @@ export const hasSpaceHeating = (model: Json): boolean => {
 
 export const createHeatingSizingSlice = (
   provider: HeatingSizingProvider | undefined,
+  schemaPort: GeometrySchemaPort,
 ): StateCreator<GeometryState, [], [], HeatingSizingSlice> => (set, get, api) => {
   const cache = new Map<string, HeatingSizingState>();
   let active: AbortController | undefined;
@@ -124,9 +126,10 @@ export const createHeatingSizingSlice = (
       const controller = new AbortController();
       active = controller;
       activeJob = request.job;
+      const boilerProducts = targetRules(schemaPort, get().complianceSettings).hemDatabaseProducts;
       void provider.compute(request, controller.signal)
         .then((computed): HeatingSizingState => computed.status === 'ready'
-          ? { status: 'ready', modelKey, result: sizeHeating(computed.model, computed.designHeatLoss) }
+          ? { status: 'ready', modelKey, result: sizeHeating(computed.model, computed.designHeatLoss, boilerProducts) }
           : computed.sizingTarget
             ? { status: 'unavailable', reason: computed.reason, sizingTarget: computed.sizingTarget, modelKey }
             : { ...hideUnlessSized(request.targetBundleId, computed.reason), modelKey })

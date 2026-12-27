@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import modelFileWords from '../../../../../crates/vulcan-model-transform/src/model_file_words.json';
+import { CSV_NAME_COLUMNS } from '../../../../geometry-document/src/geometryCsvSections';
 import { plainMessageError } from '../../lib/jsonTypes';
 import type { BaseElement, ContextShadingPart, Element, ElementType } from '../types';
 
 /**
  * Canonical column headers for each tabular geometry CSV section.
  * - **Export:** `ioSlice` imports these lists for `generateCSV` (single header row per section).
- * - **Import:** every canonical column must be present; extra columns are allowed (older files).
+ * - **Import:** every canonical column must be present; extra columns are allowed, and open keeps
+ *   or lists each one (`extraColumnsOnOpen`).
  */
 
 type ElementByType<T extends ElementType> = Extract<Element, { type: T }>;
@@ -266,6 +269,9 @@ const ELEMENT_CSV_SECTION: Partial<Record<ElementType, string>> = {
   OnSiteGeneration: 'On-Site Generation',
 };
 
+/** The tabular section an element of `type` writes its row in. */
+export const elementCsvSection = (type: ElementType): string | undefined => ELEMENT_CSV_SECTION[type];
+
 /**
  * True when `field` has its own column in the element's CSV row. A blank cell there is not filled
  * from the defaults template, so a required value must come from the element itself.
@@ -320,7 +326,7 @@ function headerNameSet(columnHeaders: string[]): Set<string> {
 
 /**
  * Import validation: every **canonical** column for the section must appear in the file
- * (order-independent). Extra columns (e.g. older exports) are ignored — ingest reads by name.
+ * (order-independent). Extra columns are allowed: open keeps or lists each one (`extraColumnsOnOpen`).
  * Current exports stay the single canonical header row from `EXPECTED_SECTION_HEADERS` / Zone helpers.
  */
 export function validateGeometrySectionHeaders(sectionName: string, columnHeaders: string[]): void {
@@ -367,6 +373,95 @@ export function validateGeometrySectionHeaders(sectionName: string, columnHeader
 
 /** A finite number as the converter parses a cell (Rust f64 syntax); any other text is E055 or a schema type error there. */
 export const NUMBER_CELL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
+/**
+ * The sections whose extra column the converter reads as the row's field, as it reads the same
+ * key in the row's extra_json: a building element's (a field its type takes), a ventilation
+ * system's, a pipe's, an emitter's and a thermal bridge's. The converter reads no other section's
+ * extra column.
+ */
+const FIELD_COLUMN_SECTIONS = new Set(['Exposed Elements', 'Window Elements', 'Ground Elements', 'Non-Exposed Elements',
+  'Ventilation Systems', 'Water Pipework', 'Wet Emitters', 'Thermal Bridging Elements']);
+/**
+ * The sections of building elements: the converter reads an extra column only when it is a field the row's type takes
+ * on the target the file pins. Open keeps such a column and checks it once that target's schema is loaded
+ * (elementColumnsOnOpen in ioSlice).
+ */
+export const ELEMENT_SECTIONS: ReadonlySet<string> = new Set(modelFileWords.element_sections);
+
+/** Whether the converter reads a column of this section that Vulcan does not write as the row's field (extraColumnsOnOpen). */
+export const readsFieldColumns = (sectionName: string): boolean => FIELD_COLUMN_SECTIONS.has(sectionName);
+
+/** Columns older files carry that nothing reads now (the converter skips them). */
+const RETIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  Lighting: ['simplified lighting'],
+  'Water Pipework': ['simplified pipework', 'simplified_pipework'],
+};
+
+/** The placement columns: where a section has none, its drawing places the row. */
+const PLACEMENT_COLUMNS = new Set(['orientation360', 'pitch', 'base_height', 'coords']);
+
+/** The columns of a section the editor reads: its own, and the older names it reads them by. */
+function readColumns(sectionName: string): ReadonlySet<string> {
+  if (sectionName === 'Zone') return new Set(ZONE_HEADERS_FHS);
+  return new Set([...(SECTION_COLUMNS.get(sectionName) ?? []), ...Object.values(HEADER_ALIASES[sectionName] ?? {}).flat()]);
+}
+
+/** A cell as the converter types it (vulcan-csv-codec `parse_value`): a finite number, TRUE or FALSE, else text. A name column is always text. */
+function typedCell(column: string, value: string): unknown {
+  if (CSV_NAME_COLUMNS.has(column)) return value;
+  if (NUMBER_CELL.test(value) && Number.isFinite(Number(value))) return Number(value);
+  return /^true$/i.test(value) ? true : /^false$/i.test(value) ? false : value;
+}
+
+/**
+ * What open does with a column Vulcan does not write. A column the converter reads as the row's field
+ * (FIELD_COLUMN_SECTIONS) is `kept`: it goes in the row's extra_json, where the converter reads it too. `retired`
+ * (RETIRED_COLUMNS) and `placement` (a placement column the section does not have: the drawing places the row) change
+ * nothing, so open lists them as updates. `lost`: every other column, and each one of a row whose extra_json is not a
+ * JSON object; Save leaves it out, and open lists it. A floor's pitch is lost: the converter reads it from its column only.
+ */
+export type ExtraColumnFate = 'retired' | 'placement' | 'lost';
+
+/**
+ * The cells of a row in columns Vulcan does not write, as open treats them (ExtraColumnFate). `extraJson` is the row's
+ * cell with the kept columns, typed as the converter types them; a kept column wins over the same extra_json key, as
+ * in the converter. `kept` lists them with the key's value before (`before`, absent when the key was not there): in an
+ * element section open checks each against the pinned target's schema. A blank cell states nothing.
+ */
+export function extraColumnsOnOpen(sectionName: string, row: Readonly<Record<string, string>>): {
+  extraJson: string | undefined;
+  kept: Array<{ column: string; value: string; before?: { value: unknown } }>;
+  dropped: Array<{ column: string; value: string; fate: ExtraColumnFate }>;
+} {
+  const cell = row.extra_json;
+  const read = readColumns(sectionName);
+  const retired = new Set(RETIRED_COLUMNS[sectionName] ?? []);
+  const cells = Object.entries(row)
+    .filter(([column, value]) => column.trim() && !read.has(column) && value?.trim())
+    .map(([column, value]) => ({ column, value: value.trim() }));
+  if (!cells.length) return { extraJson: cell, kept: [], dropped: [] };
+  let extra: unknown;
+  try {
+    extra = cell?.trim() ? JSON.parse(cell) : {};
+  } catch {
+    extra = undefined;
+  }
+  const object = !!extra && typeof extra === 'object' && !Array.isArray(extra) ? extra as Record<string, unknown> : undefined;
+  const fate = (column: string): ExtraColumnFate | 'kept' => {
+    if (retired.has(column)) return 'retired';
+    if (sectionName === 'Ground Elements' && column === 'pitch') return 'lost';
+    if (PLACEMENT_COLUMNS.has(column)) return 'placement';
+    return FIELD_COLUMN_SECTIONS.has(sectionName) && object ? 'kept' : 'lost';
+  };
+  const sorted = cells.map((c) => ({ ...c, fate: fate(c.column) }));
+  const kept = sorted.filter((c) => c.fate === 'kept');
+  return {
+    extraJson: kept.length ? JSON.stringify({ ...object, ...Object.fromEntries(kept.map(({ column, value }) => [column, typedCell(column, value)])) }) : cell,
+    kept: kept.map(({ column, value }) => ({ column, value, ...(object && column in object ? { before: { value: object[column] } } : {}) })),
+    dropped: sorted.flatMap((c) => (c.fate === 'kept' ? [] : [{ column: c.column, value: c.value, fate: c.fate }])),
+  };
+}
 
 /**
  * A coords cell as the converter reads it (`parse_coords_points`, E055): points `x,y,z` separated

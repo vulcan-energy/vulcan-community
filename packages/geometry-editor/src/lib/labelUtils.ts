@@ -5,6 +5,8 @@ import type { ReactNode } from 'react';
 import type { Element, ElementType } from '../geometry/types';
 import { getElementTypeBaseName } from './displayNames';
 import { isVerticalPitch } from '../geometry/constants';
+import { readExtraJsonRecord } from './groundSuspendedFabricSync';
+import { atEditorDefaultCoords } from './overrideProvenance';
 
 export const SMART_LABEL_METRICS = {
   labelHeight: 18,
@@ -53,6 +55,14 @@ export interface CanvasAnnotation {
   /** Movable only: the owning element's canvas bounds; a loser hides only while these are fully on canvas. */
   ownerBounds?: RectBounds;
   render?: (rect: RectBounds) => ReactNode;
+}
+
+/**
+ * The floating panels over the canvas (Elements, Details) as fixed annotations, so labels and the
+ * chips at their end are placed clear of them. A closed panel is `false`.
+ */
+export function panelObstacles(panels: ReadonlyArray<{ key: string; rect: RectBounds } | false>): CanvasAnnotation[] {
+  return panels.flatMap((panel) => panel ? [{ key: `panel-${panel.key}`, rect: panel.rect, priority: ANNOTATION_PRIORITY.label, movable: false }] : []);
 }
 
 /** Where layout put a movable annotation, as an offset from its `rect` so it survives a pan. */
@@ -196,7 +206,7 @@ export function calculateElementBounds(canvasCoords: Array<{x: number, y: number
   };
 }
 
-export function rectsOverlap(a: RectBounds, b: RectBounds): boolean {
+function rectsOverlap(a: RectBounds, b: RectBounds): boolean {
   return !(a.x + a.width < b.x || b.x + b.width < a.x || a.y + a.height < b.y || b.y + b.height < a.y);
 }
 
@@ -228,7 +238,7 @@ function formatWetEmitterUnitCount(value: unknown): string | null {
   return `${rounded} ${numeric === 1 ? 'unit' : 'units'}`;
 }
 
-export function calculateElementWidth(element: Element): number {
+function calculateElementWidth(element: Element): number {
   const coords = element.coordinates || [];
   if (coords.length < 2) return 0;
 
@@ -280,6 +290,13 @@ export function getSmartLabelPillTexts(
     return pills;
   }
 
+  // A window shading object: its distance from the window, the value the run uses (`windowShadingObjectGeometry`).
+  if (element.type === 'WindowShading' && element.shading_type === 'object') {
+    const distance = element.distance;
+    if (typeof distance === 'number' && Number.isFinite(distance) && distance > 0) pills.push(`${distance.toFixed(2)}m`);
+    return pills;
+  }
+
   if (element.type === 'ThermalBridgeLinear') {
     const psi = element.linear_thermal_transmittance;
     if (Number.isFinite(psi)) {
@@ -302,6 +319,14 @@ export function getSmartLabelPillTexts(
       const countText = formatWetEmitterUnitCount(element.unit_number);
       if (countText) pills.push(countText);
     }
+  }
+
+  // A radiator's own length is the one the run uses, before the line's; a line still where Vulcan put it states none (`atEditorDefaultCoords`).
+  if (isLine && element.type === 'WetEmitter') {
+    const stated = readExtraJsonRecord(element.extra_json).length;
+    const length = typeof stated === 'number' && stated > 0 ? stated : atEditorDefaultCoords(element) ? 0 : elementWidth;
+    if (length > 0) pills.push(`${length.toFixed(1)}m`);
+    return pills;
   }
 
   if (isLine && elementWidth > 0) {

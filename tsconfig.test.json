@@ -1,0 +1,20 @@
+{
+  /* The vitest suites, with the source's options (tsconfig.phase1a.json). They run on Node 22,
+     so they get its library (Array.at, replaceAll); the source stays on ES2020. */
+  "extends": "./tsconfig.phase1a.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
+  },
+  "include": [
+    "vitest.setup.ts",
+    "vitest.globalSetup.ts",
+    "packages/*/src/**/*.d.ts",
+    "apps/*/src/**/*.d.ts",
+    "packages/*/src/**/__tests__/**/*",
+    "packages/*/src/**/__fixtures__/**/*.ts",
+    "packages/*/src/**/*.test.*",
+    "apps/*/src/**/__tests__/**/*",
+    "apps/*/src/**/*.test.*"
+  ],
+  "exclude": []
+}

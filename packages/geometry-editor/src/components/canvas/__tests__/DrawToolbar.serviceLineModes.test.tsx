@@ -64,6 +64,24 @@ function renderToolbar(
 describe('DrawToolbar shape dropdown and internal draw modes', () => {
   afterEach(cleanup);
 
+  // The fault as found: a flat on storey 3, drawn on F1, read "F1: Ground". The build type and storey alone decide, on every target.
+  it('names the storey an upper flat is drawn on by its code alone, and a house\'s and a ground-floor flat\'s as the ground', () => {
+    const named = (settings: { build_type?: string; storey_of_dwelling?: number }) => {
+      const store = createGeometryStore({ defaultDefaultsPath: null });
+      store.getState().setComplianceSettings(settings);
+      const { container } = renderToolbar('BuildingElementOpaque', {}, undefined, store);
+      const text = container.querySelector('.floor-picker-trigger-label')!.textContent;
+      cleanup();
+      return text;
+    };
+    expect(named({ build_type: 'flat', storey_of_dwelling: 3 })).toBe('F1');
+    expect(named({ build_type: 'maisonette', storey_of_dwelling: 2 })).toBe('F1');
+    expect(named({ build_type: 'flat', storey_of_dwelling: 1 })).toBe('F1: Ground');
+    expect(named({ build_type: 'flat' })).toBe('F1: Ground');
+    expect(named({ build_type: 'detached', storey_of_dwelling: 3 })).toBe('F1: Ground');
+    expect(named({})).toBe('F1: Ground');
+  });
+
   it('shows the placeholder, not an internal token, while an unlisted mode like space-label-polygon is active', () => {
     // `drawMode` carries modes this toolbar never offers (`space-label-polygon` is
     // entered from the Space Labeller's "Draw a manual room footprint" with the
@@ -80,7 +98,7 @@ describe('DrawToolbar shape dropdown and internal draw modes', () => {
     expect(select).not.toBeNull();
     expect(select.value).toBe('');
     expect(select.selectedOptions[0]).toHaveTextContent('Shape');
-    expect(screen.queryByText(/\(not in list\)/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Not in the list/)).not.toBeInTheDocument();
   });
 });
 

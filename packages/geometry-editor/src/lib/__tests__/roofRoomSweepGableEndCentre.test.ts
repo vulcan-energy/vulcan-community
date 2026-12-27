@@ -1,0 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+import { sweepRoomBesideTurnedPart } from './support/roofRoomSweep';
+
+sweepRoomBesideTurnedPart('gable end', 'centre');

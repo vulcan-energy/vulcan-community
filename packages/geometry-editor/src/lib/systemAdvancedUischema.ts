@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { resolveFieldLabelContent, startCaseKey } from './schemaDescriptionOverrides';
+import { valueLabel } from './fieldPresentation';
 import { encodePointerToken } from './schemaRefResolver';
 import { PLANT_KEYS_ARE_USER_NAMES } from './systemAdvancedSchemaExpand';
 import { HEAT_NETWORK_FACTORS } from './heatNetworkFactors';
@@ -170,24 +171,27 @@ function plantBlobControl(scopePrefix: string, ctx: PlantControlCtx): AdvancedFi
  * `Group` branch at all, which is why `AdvancedFieldsLayoutNode` above does not name
  * one either.
  */
-/** A cylinder heater's kind, as its rows are prefixed. */
-const HEATER_LABELS: Readonly<Record<string, string>> = {
-  HeatSourceWet: 'Coil', ImmersionHeater: 'Immersion heater', SolarThermalSystem: 'Solar thermal', HeatPump_HWOnly: 'Heat pump',
+/** A cylinder heater's kind, as its row in the cylinder ("Heated by") and its fields' prefix name it. */
+export const CYLINDER_HEATER_LABELS: Readonly<Record<string, string>> = {
+  // A wet heat source heats a cylinder through its coil; every other heater by its type's one name (`valueLabel`).
+  HeatSourceWet: 'Coil',
+  ...Object.fromEntries(['ImmersionHeater', 'SolarThermalSystem', 'HeatPump_HWOnly'].map((type) => [type, valueLabel(type)])),
 };
 const heaterType = (schema: unknown) => {
-  const type = ((schema as { properties?: { type?: { const?: unknown } } } | undefined)?.properties?.type?.const);
+  const node = schema as { 'x-vulcan-heater-type'?: unknown; properties?: { type?: { const?: unknown } } } | undefined;
+  const type = node?.['x-vulcan-heater-type'] ?? node?.properties?.type?.const;
   return typeof type === 'string' ? type : undefined;
 };
 
 /**
- * A cylinder heater's prefix: its kind ("Coil"), with the user's name for it only when another
- * heater is of the same kind; the name alone when the kind is not known.
+ * A cylinder heater's prefix: its kind ("Coil"), numbered in the cylinder's order when another
+ * heater is of the same kind ("Hot-water-only heat pump 2"). The key is Vulcan's, never shown.
  */
 function heaterLabel(key: string, heaters: Record<string, unknown>): string {
   const type = heaterType(heaters[key]);
-  const label = type ? HEATER_LABELS[type] : undefined;
-  if (!label) return key;
-  return Object.values(heaters).filter((heater) => heaterType(heater) === type).length > 1 ? `${label} (${key})` : label;
+  const label = (type && CYLINDER_HEATER_LABELS[type]) || 'Heater';
+  const same = Object.keys(heaters).filter((other) => heaterType(heaters[other]) === type);
+  return same.length > 1 ? `${label} ${same.indexOf(key) + 1}` : label;
 }
 
 function buildControlsForSchema(schema: unknown, scopePrefix: string, ctx: PlantControlCtx): AdvancedFieldsLayoutNode[] {

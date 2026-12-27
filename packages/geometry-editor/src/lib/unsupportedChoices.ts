@@ -16,6 +16,8 @@ export type UnsupportedChoice = Readonly<{
   value?: unknown;
   /** Only while the object states one of these values at this field. */
   when?: Readonly<{ field: string; values: readonly unknown[] }>;
+  /** Fields below the object that, all stated, lift the refusal (a room heater's flue duct from a CSV row). */
+  unless?: readonly string[];
   /** The converter's error code; none: the target leaves the element out with no error. */
   code?: string;
   reason: string;
@@ -50,8 +52,13 @@ export function unsupportedReason(
   return choices.find((choice) => choice.on === ANY_CHOICE || (choice.on === on
     && choice.field === field
     && (choice.value === undefined || (value !== undefined && same(choice.value, value)))
-    && (!choice.when || valuesAt(object, choice.when.field).some((stated) => choice.when!.values.some((want) => same(want, stated))))))?.reason;
+    && (!choice.when || valuesAt(object, choice.when.field).some((stated) => choice.when!.values.some((want) => same(want, stated))))
+    && !lifted(choice, object)))?.reason;
 }
+
+/** Whether `object` states every field that lifts the choice (`unless`), as the converter's `unsupported::lifted` reads it. */
+const lifted = (choice: UnsupportedChoice, object: unknown): boolean => !!choice.unless?.length
+  && choice.unless.every((field) => valuesAt(object, field).some((value) => value !== null && value !== undefined));
 
 /**
  * The object a choice's condition reads for a form field at `segments` (the field's decoded path
@@ -68,6 +75,33 @@ export function choiceObject(data: unknown, segments: readonly string[] | undefi
 /** The element types the target does not take, each with its reason: placing one is disabled. */
 export function excludedElementTypes(choices: readonly UnsupportedChoice[]): Readonly<Record<string, { reason: string }>> {
   return Object.fromEntries(choices.flatMap((choice) => (choice.field === undefined && choice.on !== ANY_CHOICE ? [[choice.on, { reason: choice.reason }]] : [])));
+}
+
+/** Why the target refuses `field` on `subcategory`'s plants whatever its value (an existing building's heat pump boiler). */
+export function refusedPlantField(choices: readonly UnsupportedChoice[], subcategory: string, field: string): string | undefined {
+  return choices.find((choice) => choice.on === subcategory && choice.field === field && choice.value === undefined && !choice.when)?.reason;
+}
+
+/** The plants of `subcategory` that state a field the target refuses whatever its value: the form offers to remove each. */
+export function heldRefusedPlantFields(
+  choices: readonly UnsupportedChoice[],
+  subcategory: string,
+  extraJson: unknown,
+): { plant: string; field: string; reason: string }[] {
+  const section = isRecord(extraJson) ? extraJson[subcategory] : undefined;
+  if (!isRecord(section)) return [];
+  return Object.entries(section).flatMap(([plant, data]) => (!isRecord(data) ? [] : Object.entries(data).flatMap(([field, value]) => {
+    const reason = value === null || value === undefined ? undefined : refusedPlantField(choices, subcategory, field);
+    return reason ? [{ plant, field, reason }] : [];
+  })));
+}
+
+/** `extraJson` with `field` removed from one plant of `subcategory`. */
+export function withoutPlantField(extraJson: Record<string, unknown>, subcategory: string, plant: string, field: string): Record<string, unknown> {
+  const section = isRecord(extraJson[subcategory]) ? extraJson[subcategory] as Record<string, unknown> : {};
+  const data = isRecord(section[plant]) ? section[plant] as Record<string, unknown> : {};
+  const { [field]: _removed, ...rest } = data;
+  return { ...extraJson, [subcategory]: { ...section, [plant]: rest } };
 }
 
 /** Options with each refused value disabled, its reason as the tooltip. */

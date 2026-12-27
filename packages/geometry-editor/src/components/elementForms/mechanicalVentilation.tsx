@@ -35,7 +35,7 @@
 import { useState } from 'react';
 import { roundToTwoDecimals } from '../../geometry/constants';
 import type { Element } from '../../geometry/types';
-import { hostFacing, roofFanMidHeight } from '../../lib/parentOrientation';
+import { hostFacing, isFanHost, roofFanMidHeight } from '../../lib/parentOrientation';
 import { resolveVentilationZoneBaseDrawingZ } from '../../lib/effectiveDwellingDetails';
 import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
 import {
@@ -43,7 +43,7 @@ import {
   canMechanicalVentilationInheritHostPlacement,
   getMechanicalVentilationPositionValues,
 } from '../../lib/mechanicalVentilationBranches';
-import { ParentElementDropdown } from '../ParentElementDropdown';
+import { WindowWallLink } from '../WindowWallLink';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
@@ -55,13 +55,10 @@ import {
   type NumericDraftInputBinding,
 } from './formPrimitives';
 import { useGeometryStore } from '../../stores/geometryStore';
-import { useTargetRules } from '../../hooks/useTargetRules';
 import { ParentSourceNote, Readout } from '../FieldSource';
 import type { ElementFormModule, ElementFormSelection, ElementFormStateCtx } from './types';
 
 export interface MechanicalVentilationFormState {
-  /** An existing building takes a hosted fan's height, orientation and pitch from its host element. */
-  existingBuilding: boolean;
   /** Only a target whose schema declares a fan without heat recovery takes positive input ventilation. */
   offersPositiveInputVentilation: boolean;
   ventType: string;
@@ -129,7 +126,6 @@ function useFormState(ctx: ElementFormStateCtx): MechanicalVentilationFormState 
 
   return {
     ventilationZoneBaseHeightM,
-    existingBuilding: useTargetRules().constructionBands,
     offersPositiveInputVentilation: ctx.schemaPort.availability === 'available'
       && !!(ctx.schemaPort.getRootSchema(ctx.schemaMode) as { $defs?: Record<string, unknown> } | null)?.$defs?.MechanicalVentilationWithoutHeatRecovery,
     ventType,
@@ -161,9 +157,9 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
         : '',
     );
     state.orientationInput.setValue(
-      typeof positionValues.orientation360 === 'number' ? Math.round(positionValues.orientation360) : '',
+      typeof positionValues.orientation360 === 'number' ? roundToTwoDecimals(positionValues.orientation360) : '',
     );
-    state.pitchInput.setValue(typeof positionValues.pitch === 'number' ? Math.round(positionValues.pitch) : '');
+    state.pitchInput.setValue(typeof positionValues.pitch === 'number' ? roundToTwoDecimals(positionValues.pitch) : '');
   },
 
   reset(state) {
@@ -176,7 +172,6 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
   renderPanel(state, ctx) {
     const {
       offersPositiveInputVentilation,
-      existingBuilding,
       ventType,
       setVentType,
       mechanicalVentilationMidHeightInput,
@@ -190,6 +185,7 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
       elementType,
       elementsById,
       fieldUnit,
+      fieldId,
       renderFieldLabel,
       renderFieldLabelWithComparisonIndicator,
       registerBaseFieldRef,
@@ -215,12 +211,30 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
 
     return (
       <>
-        {renderFieldLabelWithComparisonIndicator('Ventilation Type:', elementType, comparisonFieldIndicators.vent_type)}
+        {/* "On Wall (S) · faces S", as a window and a vent name their wall. */}
+        {/* A drop on a wall links a fan before its type is chosen (fanDropLink): the line says so. */}
+        {(mechanicalVentilationCanBeHosted || (!ventType && parentElement)) && selection && (selection.type === 'element' || selection.type === 'global') && (
+          <WindowWallLink
+            parentName={parentElement}
+            {...hosted}
+            zoneId=""
+            selfId={selection.id}
+            elementType={elementType}
+            onChange={(value) => {
+              setParentElement(value);
+              updateElement(selection.id, { parent_element: value || null } as Partial<Element>);
+            }}
+            hostId={Object.values(elementsById).find((el) => el.name === parentElement && isFanHost(el))?.id}
+            onSelectHost={(id) => ctx.setSelection({ type: 'element', id })}
+          />
+        )}
+        {renderFieldLabelWithComparisonIndicator(fieldId('vent_type'), 'Ventilation type:', elementType, comparisonFieldIndicators.vent_type)}
         <div className="element-input" ref={registerBaseFieldRef('vent_type')}>
           <StandardDropdown
+            id={fieldId('vent_type')}
             value={ventType}
             onChange={(value) => {
-              const nextValue = value as any;
+              const nextValue = value;
               setVentType(nextValue);
               if (!canMechanicalVentilationInheritHostPlacement(nextValue)) {
                 setParentElement('');
@@ -244,29 +258,14 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
         {ctx.productSlots}
         {mechanicalVentilationCanBeHosted && (
           <>
-            {renderFieldLabel('Parent Element:', elementType, 'parent_element')}
-            <div className="element-input" ref={registerBaseFieldRefs(['parentElement', 'parent_element'])}>
-              <ParentElementDropdown
-                value={parentElement}
-                onChange={(value) => {
-                  setParentElement(value);
-                  if (selection?.type === 'element' || selection?.type === 'global') {
-                    updateElement(selection.id, { parent_element: value || null } as Partial<Element>);
-                  }
-                }}
-                elementType={elementType}
-                zoneId=""
-                placeholder={existingBuilding ? "Choose" : "Not stated"}
-                selfId={selection?.type === 'element' ? selection.id : undefined}
-              />
-            </div>
             {!ctx.hidden('mid_height_air_flow_path') && <>
-            {renderFieldLabel('Mid height air flow path (m):', elementType, 'mid_height_air_flow_path', roofMidHeight !== undefined ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} /> : undefined)}
+            {renderFieldLabel(fieldId('mid_height_air_flow_path'), 'Mid height air flow path (m):', elementType, 'mid_height_air_flow_path', roofMidHeight !== undefined ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} /> : undefined)}
             <div className="element-input" ref={registerBaseFieldRefs(['mechanicalVentilationMidHeight', 'mid_height_air_flow_path'])}>
               {roofMidHeight !== undefined ? (
-                <Readout value={roofMidHeight === null ? '' : formatConditionalDecimals(roofMidHeight)} unit={fieldUnit('mid_height_air_flow_path')} label="Mid height" />
+                <Readout value={roofMidHeight === null ? '' : formatConditionalDecimals(roofMidHeight)} unit={fieldUnit('mid_height_air_flow_path')} id={fieldId('mid_height_air_flow_path')} />
               ) : (<>
               <StandardInput
+                id={fieldId('mid_height_air_flow_path')}
                 {...numericInputProps(mechanicalVentilationMidHeightInput)}
                 unit={fieldUnit('mid_height_air_flow_path')}
                 variant="ghost"
@@ -281,12 +280,13 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
             </div>
             </>}
             {!ctx.hidden('orientation360') && <>
-            {renderFieldLabel('Orientation (degrees):', elementType, 'orientation360', parentElement ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} /> : undefined)}
+            {renderFieldLabel(fieldId('orientation360'), 'Orientation (degrees):', elementType, 'orientation360', parentElement ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} /> : undefined)}
             <div className="element-input" style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }} ref={registerBaseFieldRefs('orientation360')}>
               {parentElement ? (
-                <Readout value={hosted.orientation360 ?? ''} unit={fieldUnit('orientation360')} label="Orientation" />
+                <Readout value={hosted.orientation360 ?? ''} unit={fieldUnit('orientation360')} id={fieldId('orientation360')} />
               ) : (
               <StandardInput
+                id={fieldId('orientation360')}
                 {...numericInputProps(orientationInput)}
                 unit={fieldUnit('orientation360')}
                 variant="ghost"
@@ -296,12 +296,13 @@ export const mechanicalVentilationFormModule: ElementFormModule<MechanicalVentil
             </div>
             </>}
             {!ctx.hidden('pitch') && <>
-            {renderFieldLabel('Pitch (degrees):', elementType, 'pitch', parentElement ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} /> : undefined)}
+            {renderFieldLabel(fieldId('pitch'), 'Pitch (degrees):', elementType, 'pitch', parentElement ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} /> : undefined)}
             <div className="element-input" style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }} ref={registerBaseFieldRefs('pitch')}>
               {parentElement ? (
-                <Readout value={hosted.pitch !== undefined ? formatConditionalDecimals(hosted.pitch) : ''} unit={fieldUnit('pitch')} label="Pitch" />
+                <Readout value={hosted.pitch !== undefined ? formatConditionalDecimals(hosted.pitch) : ''} unit={fieldUnit('pitch')} id={fieldId('pitch')} />
               ) : (
               <StandardInput
+                id={fieldId('pitch')}
                 {...numericInputProps(pitchInput)}
                 unit={fieldUnit('pitch')}
                 variant="ghost"

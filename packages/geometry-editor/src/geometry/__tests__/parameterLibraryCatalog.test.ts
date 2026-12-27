@@ -11,6 +11,7 @@ import {
   manifestIncludesSnippet,
   presetFileStem,
 } from '../parameterLibraryCatalog';
+import { libraryFileLabel } from '../libraryLabels';
 import type { GeometryWorkspaceResourcePort } from '../../../../geometry-editor-host/src/workspaceResourcePort';
 
 const resources: GeometryWorkspaceResourcePort = {
@@ -111,29 +112,47 @@ describe('parameterLibraryCatalog', () => {
       {
         id: 'gas_boiler',
         file: 'gas_boiler.json',
-        label: 'gas boiler',
+        label: 'Gas boiler',
         source: 'library',
       },
       {
         id: 'custom_boiler',
         file: 'custom_boiler.json',
-        label: 'custom boiler',
+        label: 'Custom boiler',
         source: 'user',
       },
     ]);
   });
 
-  it('names shipped heat pump files in plain words and leaves other names as they are', async () => {
+  it('names shipped heat pump files in plain words and other files by their name in sentence case', async () => {
     readFileMock.mockResolvedValueOnce(JSON.stringify({ heat_source_wet: ['hp.json', 'hp_large.json', 'a2a_heat_pump.json'] }));
     listFilesMock.mockResolvedValueOnce(['hp', 'hp_large', 'a2a_heat_pump', 'my_heat_pump'].map((name) => ({ name: `${name}.json`, kind: 'file' as const })));
     const options = await listCategoryJsonOptions(resources, 'heat_source_wet');
-    expect(options.map((option) => option.label)).toEqual(['Heat pump', 'Heat pump, large', 'Air-to-air heat pump', 'my heat pump']);
+    expect(options.map((option) => option.label)).toEqual(['Heat pump', 'Heat pump, large', 'Air-to-air heat pump', 'My heat pump']);
   });
 
-  it('keeps the file name for a user file that shares a library name', async () => {
+  // UI_Conventions §7: labels are sentence case. Tester round 10 saw "wet distribution" and "gas boiler" in the
+  // Preset list while Scenarios named the same files "Wet distribution" (two owners, `libraryFileLabel` now).
+  it('names every preset file in sentence case, as Scenarios does', async () => {
+    const ids = ['wet_distribution', 'warm_air_heat_pump', 'gas_boiler', 'heat_battery', 'RAF_Bedford_01'];
+    readFileMock.mockResolvedValueOnce(JSON.stringify({ heat_source_wet: ids.map((id) => `${id}.json`) }));
+    listFilesMock.mockResolvedValueOnce(ids.map((id) => ({ name: `${id}.json`, kind: 'file' as const })));
+    const labels = (await listCategoryJsonOptions(resources, 'heat_source_wet')).map((option) => option.label);
+    expect(labels).toEqual(['Wet distribution', 'Warm air heat pump', 'Gas boiler', 'Heat battery', 'RAF Bedford 01']);
+    // Scenarios' formatParameterName names a file by libraryFileLabel too.
+    expect(labels).toEqual(ids.map((id) => libraryFileLabel(id, true)));
+  });
+
+  it('names the no_cooling library file "Cooling as drawn"', async () => {
+    readFileMock.mockResolvedValueOnce(JSON.stringify({ space_cooling_systems: ['no_cooling.json'] }));
+    listFilesMock.mockResolvedValueOnce([{ name: 'no_cooling.json', kind: 'file' as const }]);
+    expect((await listCategoryJsonOptions(resources, 'space_cooling_systems')).map((option) => option.label)).toEqual(['Cooling as drawn']);
+  });
+
+  it('names a user file that shares a library name by its file name', async () => {
     readFileMock.mockResolvedValueOnce(JSON.stringify({ heat_source_wet: ['gas_boiler.json'] }));
     listFilesMock.mockResolvedValueOnce([{ name: 'hp.json', kind: 'file' as const }]);
-    expect((await listCategoryJsonOptions(resources, 'heat_source_wet')).map((option) => option.label)).toEqual(['hp']);
+    expect((await listCategoryJsonOptions(resources, 'heat_source_wet')).map((option) => option.label)).toEqual(['Hp']);
   });
 
   it('keeps custom snippets available after a refreshed manifest omits them', async () => {

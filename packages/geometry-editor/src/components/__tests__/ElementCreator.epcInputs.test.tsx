@@ -116,10 +116,26 @@ const other = (id: string, extra_json: Record<string, unknown>) => ({ ...battery
 const offBattery = { ...battery, extra_json: { grid_charging_possible: false } } as Element;
 const withOthers = (...others: Element[]) => ({ ...batteryDefaults, elementsById: Object.fromEntries([offBattery, ...others].map((e) => [e.id, e])), elementIds: [offBattery, ...others].map((e) => e.id) });
 
-it('names the existing building default for the supply limit', () => {
-  renderGlobal(battery, rules(true), batteryDefaults);
-  expect(screen.getByPlaceholderText('18.4')).toBeInTheDocument();
+// HEMIE's 18.4 kW default is in its schema only: the pinned Orchestrator sends a blank on as no limit.
+it.each([true, false])('shows that a blank supply limit is no limit (existing building: %s)', (existing) => {
+  renderGlobal(battery, rules(existing), batteryDefaults);
+  expect(screen.getByPlaceholderText('No limit')).toBeInTheDocument();
   expect(screen.getByText(LIMIT).closest('.field-label-row')).toHaveTextContent('default');
+});
+
+// HEM:EPC holds two or more batteries on one supply by place and name, so each one's defaults have its own path.
+it('shows a battery of several on one supply its own defaults and the limit another one states', () => {
+  const blank = other('Loft/1', {});
+  renderGlobal(blank, rules(false), {
+    targetValidation: { hemVersion: 'v', items: [], systemDefaults: { weatherCurves: [], derived: [
+      { path: '/EnergySupply/mains elec/ElectricBattery/2 Garage', field: 'battery_age', value: 9 },
+      { path: '/EnergySupply/mains elec/ElectricBattery/1 Loft~11', field: 'battery_age', value: 5 },
+    ] } },
+    elementsById: { 'Loft/1': blank, Garage: other('Garage', { power_limit_battery_import: 7.2 }) }, elementIds: ['Loft/1', 'Garage'],
+  });
+  expect(screen.getByPlaceholderText('5')).toBeInTheDocument();
+  expect(screen.getByPlaceholderText('7.2')).toBeInTheDocument();
+  expect(screen.getByText(LIMIT).closest('.field-label-row')).toHaveTextContent('from Garage');
 });
 
 it('hides the supply limit when every battery on the supply has grid charging off', () => {
@@ -163,22 +179,16 @@ function renderElement(element: Element, schemaPort: Partial<GeometrySchemaPort>
   return store;
 }
 
-// An existing building's window states whether it has a trickle vent; unticked writes nothing.
-it('saves a trickle vent on an existing-building window', async () => {
+// A window's trickle vent is a vent drawn in it (Trickle vents row): the form asks no Yes/No that no engine reads.
+it('asks no trickle vent Yes/No on an existing-building window, and offers Add trickle vent', () => {
   const window = {
     id: 'w', name: 'Window', type: 'BuildingElementTransparent', zoneId: 'z', floorId: '0',
     coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }], width: 1, height: 1, area: 1, pitch: 90, base_height: 1,
     extra_json: { window_sections: [{ window_type: 'casement' }] },
   } as unknown as Element;
-  const store = renderElement(window, { targetRules: () => ({ constructionBands: true }) });
-  const answer = screen.getByRole('group', { name: 'Trickle vent' });
-  expect(within(answer).getByRole('button', { name: 'No' })).toHaveAttribute('aria-pressed', 'true');
-  const user = userEvent.setup();
-  await user.click(within(answer).getByRole('button', { name: 'Yes' }));
-  expect(store.getState().elementsById.w.extra_json).toMatchObject({ window_sections: [{ window_type: 'casement' }], has_trickle_vent: true });
-  await user.click(within(screen.getByRole('group', { name: 'Trickle vent' })).getByRole('button', { name: 'No' }));
-  expect(store.getState().elementsById.w.extra_json).toMatchObject({ window_sections: [{ window_type: 'casement' }] });
-  expect(store.getState().elementsById.w.extra_json).not.toHaveProperty('has_trickle_vent');
+  renderElement(window, { targetRules: () => ({ constructionBands: true }) });
+  expect(screen.queryByRole('group', { name: 'Trickle vent' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Add trickle vent' })).toBeInTheDocument();
 });
 
 // A warm-air heater is a system category wherever the target schema has one.
@@ -226,7 +236,7 @@ it.each([[true, false], [false, true]])('shows the zone height and volume only w
       </GeometryStoreProvider>
     </GeometryEditorServicePortsProvider>,
   );
-  expect(screen.queryByText('Height') !== null).toBe(shown);
+  expect(screen.queryByText('Mean height') !== null).toBe(shown);
   expect(screen.queryByText('Volume') !== null).toBe(shown);
   // No space is labelled living room: the living room area is entered here, and the rest follows from it.
   expect(screen.getByLabelText('Living room area')).toHaveValue('50');

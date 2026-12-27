@@ -159,7 +159,7 @@ describe('resolveThermalBridgeLineMode', () => {
         { x: 0, y: 0, z: 1 },
         { x: 2, y: 0, z: 2 },
       ],
-    } as ThermalBridgeLinear;
+    } satisfies Pick<ThermalBridgeLinear, 'coordinates' | 'extra_json'>;
     expect(resolveThermalBridgeLineMode(tb)).toBe('plan');
   });
 });
@@ -195,7 +195,7 @@ describe('applyThermalBridgeLinearLengthToCoordinates', () => {
         { x: 0, y: 0, z: 1 },
         { x: 3, y: 4, z: 2 },
       ],
-    } as ThermalBridgeLinear;
+    } satisfies Pick<ThermalBridgeLinear, 'coordinates' | 'extra_json'>;
     const next = applyThermalBridgeLinearLengthToCoordinates(tb, 10);
     expect(next).toEqual([
       { x: 0, y: 0, z: 1 },
@@ -222,6 +222,7 @@ describe('thermalBridgeLinearHasPositiveRun', () => {
       id: 't',
       name: 't',
       zoneId: 'z',
+      parent_element: null,
       type: 'ThermalBridgeLinear',
       length: 0,
       linear_thermal_transmittance: 0.1,

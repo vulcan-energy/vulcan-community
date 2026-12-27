@@ -17,7 +17,8 @@ import { createGeometryStore } from '../../stores/geometryStore';
 import { roofPlaneOf, roofWindowInPlane, wallTopUnderRoof } from '../fitRoof';
 import { drawHemieBundle, getHemieBundle, type BayParameters } from '../hemieBundles';
 import { deriveFromHostRoof } from '../pvHostDerivation';
-import { drawRoofPart, fitRoofPart, partRoofParameters, roofOutline, shapeEdges, type RoofParameters } from '../roofPart';
+import { drawRoofPart, fitRoofPart, partRoofParameters, shapeEdges, type RoofParameters } from '../roofPart';
+import { roofOutline } from './drawnOutline';
 import { interpolateProfileHeight, wallFaceBreakpoints } from '../profileLineFace';
 import { deriveWallEdgeFromRoofs } from '../wallEdgeFromRoofs';
 import { withEffectiveStoreyHeights } from '../zoneDerivation';
@@ -166,7 +167,7 @@ describe('roof owner parity: a roof window\'s foot', () => {
     expect(pairs.length).toBeGreaterThan(0);
     const rows = pairs.flatMap(({ slope, w }) => {
       const owner = roundToTwoDecimals(roofWindowInPlane(roofPlaneOf(slope as never), w.coordinates).foot);
-      const copy = deriveFromHostRoof(w as BuildingElementTransparent, slope, floors, offset).base_height;
+      const copy = deriveFromHostRoof(w as BuildingElementTransparent, slope, store.getState().elementsById, floors, offset).base_height;
       return owner === copy ? [] : [`${slope.name} / ${w.name}: owner ${owner}, copy ${copy}`];
     });
     expect(rows).toEqual([]);
@@ -192,7 +193,7 @@ describe('roof owner parity: a wall\'s top under its roof', () => {
       for (const e of outline.edges) {
         const w = elements.find((x) => x.name === e.wall);
         if (e.fixed === 'abuts' || !w || w.coordinates.length !== 2) continue;
-        const [a, b] = w.coordinates as [P, P];
+        const [a, b] = w.coordinates;
         const foot = (w as { base_height?: number }).base_height ?? 0;
         const owner = loft ? { height: outline.eaves - foot } : wallTopUnderRoof(fit.faces, a, b, outline.eaves - foot);
         const ownerTop = ('geometry_face' in owner ? owner.geometry_face?.top_profile : undefined) ?? [{ t: 0, h: owner.height }, { t: 1, h: owner.height }];
@@ -226,21 +227,24 @@ describe('a wall\'s top where the roof steps at its end', () => {
     const outline = roofOutline(elements, p)!;
     const fit = fitRoofPart(outline, p);
     if ('problem' in fit) throw new Error(fit.problem);
-    const [a, b] = w.coordinates as [P, P];
+    const [a, b] = w.coordinates;
     const owner = wallTopUnderRoof(fit.faces, a, b, outline.eaves - ((w as { base_height?: number }).base_height ?? 0));
     const copy = deriveWallEdgeFromRoofs(w, elements, floorsOf(store), store.getState().globalOrientationOffset, 'top')!;
     const at = (t: number) => interpolateProfileHeight(copy.profile, t);
     return { owner: owner.geometry_face?.top_profile ?? owner.height, copy: [at(0), at(0.5), at(1)] };
   }
 
+  /** The L with its wing's one slope up from its far end (W4) to the main wing. */
+  const leanToL = () => roofed(house(L), { level: 0, at, use: 'vaulted', edges: { W0: 'eaves', W1: 'gable', W2: 'eaves', W3: 'gable', W4: 'eaves', W5: 'gable' } });
+
   it('an L whose wing is a lean-to up to the inside corner: the main wing\'s eaves wall is level, the wing\'s gable rises 4 m', () => {
-    const store = shaped(L, 'gable', { use: 'vaulted' });
+    const store = leanToL();
     expect(tops(store, 'W2')).toEqual({ owner: 2.5, copy: [2.5, 2.5, 2.5] });
     expect(tops(store, 'W3')).toEqual({ owner: [{ t: 0, h: 6.5 }, { t: 1, h: 2.5 }], copy: [6.5, 4.5, 2.5] });
   });
 
   it('the same L with its walls drawn 3 cm outside the roof: each wall takes the face nearest it', () => {
-    const store = shaped(L, 'gable', { use: 'vaulted' });
+    const store = leanToL();
     // Each storey wall moved 3 cm out (the ring runs counter-clockwise: out is to the right).
     const elements = elementsOf(store).map((e) => {
       if (!/^W\d$/.test(e.name)) return e;

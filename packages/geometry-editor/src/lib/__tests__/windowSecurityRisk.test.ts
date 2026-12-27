@@ -4,12 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Element } from '../../geometry/types';
 import { WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR } from '../overrideProvenance';
-import { syncWindowSecurityRiskForStorey } from '../windowSecurityRisk';
-
-const floors = [
-  { id: 'ground', zIndex: 0 },
-  { id: 'first', zIndex: 1 },
-];
+import { withoutUnchosenSecurityRisk } from '../windowSecurityRisk';
 
 type WindowWithSecurityOverride = Element & {
   _windowSecurityRiskUserOverride?: boolean;
@@ -36,56 +31,13 @@ function windowAt(
 }
 
 describe('window security risk provenance', () => {
-  it.each([false, true])('preserves an explicit value through a floor round-trip (%s)', (value) => {
-    const initial = syncWindowSecurityRiskForStorey(
-      windowAt(0, 'ground', { security_risk: value }),
-      undefined,
-      floors,
-    );
-    const first = syncWindowSecurityRiskForStorey(
-      windowAt(1, 'first', initial.extra_json, initial[WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.flag]),
-      initial,
-      floors,
-    );
-    const ground = syncWindowSecurityRiskForStorey(
-      windowAt(0, 'ground', first.extra_json, first[WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.flag]),
-      first,
-      floors,
-    );
-
-    expect(initial.extra_json?.security_risk).toBe(value);
-    expect(initial[WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.flag]).toBe(true);
-    expect(first.extra_json?.security_risk).toBe(value);
-    expect(ground.extra_json?.security_risk).toBe(value);
+  it.each([false, true])('keeps a chosen value (%s)', (value) => {
+    const chosen = windowAt(0, 'ground', { security_risk: value }, true);
+    expect(withoutUnchosenSecurityRisk(chosen)).toBe(chosen);
   });
 
-  it('promotes a legacy divergent value to provenance on its first move', () => {
-    const legacyGround = windowAt(0, 'ground', { security_risk: false });
-    const first = syncWindowSecurityRiskForStorey(
-      windowAt(1, 'first', legacyGround.extra_json),
-      legacyGround,
-      floors,
-    );
-
-    expect(first.extra_json?.security_risk).toBe(false);
-    expect(first[WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.flag]).toBe(true);
-  });
-
-  it('honours an explicit reset-to-auto flag', () => {
-    const manualGround = windowAt(0, 'ground', { security_risk: false }, true);
-    const resetFirst = syncWindowSecurityRiskForStorey(
-      windowAt(1, 'first', { security_risk: false }, false),
-      manualGround,
-      floors,
-    );
-    const automaticGround = syncWindowSecurityRiskForStorey(
-      windowAt(0, 'ground', resetFirst.extra_json, false),
-      resetFirst,
-      floors,
-    );
-
-    expect(resetFirst.extra_json?.security_risk).toBe(false);
-    expect(resetFirst[WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.flag]).toBe(false);
-    expect(automaticGround.extra_json?.security_risk).toBe(true);
+  it.each([undefined, false])('takes out a value with no choice, and a marker a reset left (flag %s)', (flag) => {
+    expect(withoutUnchosenSecurityRisk(windowAt(0, 'ground', { security_risk: true, g_value: 0.6 }, flag)).extra_json).toEqual({ g_value: 0.6 });
+    expect(withoutUnchosenSecurityRisk(windowAt(1, 'first', { security_risk: true, _security_risk_chosen: true }, false)).extra_json).toEqual({});
   });
 });

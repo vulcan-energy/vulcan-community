@@ -77,7 +77,7 @@ function isPlanarFacePrimitive(
   return primitive.kind === 'planar-face';
 }
 
-export function usesCoordinateZElevation(element: Pick<Element, 'type'>): boolean {
+function usesCoordinateZElevation(element: Pick<Element, 'type'>): boolean {
   return PHYSICAL_Z_ELEMENT_TYPES.has(element.type);
 }
 
@@ -279,7 +279,7 @@ function editableElevationValue(element: Element, mode: Geometry3DElevationMode,
   return isFiniteNumber(raw) ? raw : fallbackM;
 }
 
-export function countCoincidentVertices(
+function countCoincidentVertices(
   elementsById: Record<string, Element>,
   elementId: string,
   vertexIndex: number,
@@ -390,7 +390,9 @@ export function buildGeometry3DEditHandleModel(
         }))
       : [];
 
-  const baseHeightKey = editableBaseHeightKey(element);
+  // Glass drawn as a line in a roof, with no face of its own, takes its height from the roof: no handle moves it off.
+  const liesInRoof = element.type === 'BuildingElementTransparent' && shape === 'line' && !element.extra_json?.geometry_face && ceilingPrimitive !== undefined;
+  const baseHeightKey = liesInRoof ? null : editableBaseHeightKey(element);
   const elevationMode: Geometry3DElevationMode | null = physicalZ
     ? 'coordinates-z'
     : baseHeightKey;

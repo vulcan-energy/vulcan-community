@@ -3,11 +3,13 @@
 
 import type { StackFloor } from './elementCanvasFloor';
 import { normalizeProfilePoints, interpolateProfileHeight } from './profileLineFace';
-import polygonClipping from 'polygon-clipping';
 import { isRoofLikeOpaqueElement } from './roofElement';
+import { isPointInPolygon2D } from './pointInPolygon';
+import { roofWindowInPlane, type RoofPlane } from './fitRoof';
+import { roomsOverStorey } from './roomsInRoof';
+import { edgeWallsTop } from './wallBelow';
 import { getHemieBundle } from './hemieBundles';
 import { deriveRoofCutout, effectiveFloorsOf, elementsOf } from './roofCutouts';
-import { getPointElementIconNode } from './pointElementIconSpec';
 import { getElementColor } from './shapeUtils';
 import { isOpaqueExternalDoorLineElement, isUnheatedPitchedRoofPlanAreaElement } from './elementArea';
 import { getUnheatedPitchedRoofCeilingElevationM } from './unheatedPitchedRoofCeiling';
@@ -22,9 +24,12 @@ import type { BuildingElementGround, BuildingElementOpaque, BuildingElementTrans
 import type { WindowVentilation3D } from './geometry3dPrimitivesTypes';
 import {
   buildContextShadingSectorPrism,
+  TREE_SHADING_COLOR,
   buildWindowShadingOrientedBoxes,
 } from './shading3dFromElements';
+import { contextShadingIsTree } from './contextShadingGeometry';
 import { sanitizeClosedPolygonRing } from './polygonWinding';
+import { createParentElementLookup } from './elementNameRemap';
 import { groundSlabPolygonEdgesXY, nonBasementGroundSurfaceElevationM } from './suspendedFloorGeometry';
 import {
   basementFloorSurfaceElevationM,
@@ -33,7 +38,7 @@ import {
   readUnheatedBasementWallHeightAboveGroundM,
 } from './basementGeometry';
 import { isOrientationPitchAxis, slopedPolygonPlaneBasis } from './slopePitchAxis';
-import { calculateDerivedBaseHeight, storeyFloorZone, storeyUnderFloorAbove, withEffectiveStoreyHeights } from './zoneDerivation';
+import { calculateDerivedBaseHeight, isVerticalLineWall, storeyFloorZone, storeyOverRuns, storeyUnderFloorAbove, withEffectiveStoreyHeights } from './zoneDerivation';
 import { getMechanicalVentilationDuctworkRoleStyle } from './mvhrRoles';
 import { readRootCssVar } from './cssVars';
 import type {
@@ -51,14 +56,7 @@ import { classifyWindowOpenings, type WindowOpeningSource } from './windowOpenin
 import { DEFAULT_CEILING_HEIGHT, pitchFacing } from '../geometry/constants';
 export type {
   Geometry3DPrimitive,
-  PlanarFacePrimitive,
-  WallSegmentPrimitive,
-  PolygonPrismPrimitive,
-  PolygonSlopedPrimitive,
   PointMarkerPrimitive,
-  OrientedBoxPrimitive,
-  ThermalBridgeSlopedLinePrimitive,
-  ThermalBridgeVerticalLinePrimitive,
 } from './geometry3dPrimitivesTypes';
 
 interface BuildGeometry3DPrimitivesOptions {
@@ -76,6 +74,8 @@ const WALL_DEFAULT_THICKNESS_M = 0.05;
 const OPENING_LINE_THICKNESS_M = 0.15;
 const GROUND_DEFAULT_THICKNESS_M = 0.05;
 const PLANAR_ELEMENT_THICKNESS_M = 0.08;
+/** Glass in a flat roof is drawn over the roof's slab, or the slab hides it. */
+const FLAT_ROOF_GLASS_TOP_M = PLANAR_ELEMENT_THICKNESS_M + 0.02;
 const BASEMENT_CONTEXT_BELOW_GROUND_OPACITY = 0.2;
 const BASEMENT_CONTEXT_ABOVE_GROUND_OPACITY = 0.14;
 const BASEMENT_CONTEXT_MIN_HEIGHT_M = 0.05;
@@ -228,6 +228,7 @@ function getTopOfStoreyElevationM(
 ): number {
   const bottom = floorElevations.get(floorZ) ?? 0;
   const floorDef = floors.find((f) => f.zIndex === floorZ);
+  // eslint-disable-next-line no-restricted-syntax -- a storey not in the stack has no height, as calculateDerivedBaseHeight counts it; a 3D roof only.
   return bottom + (floorDef?.height ?? 0);
 }
 
@@ -245,7 +246,7 @@ function isPitchSlopedSurface(element: Element): boolean {
  * for "bottom of this floor". For 3D, the flat deck should sit at the top of that storey.
  *
  * Any **planar** pitched opaque (0° < pitch < 90°) uses the storey **floor slab** when `base_height` is
- * missing or placeholder `0`, including renamed elements that no longer match {@link isRoofLikeOpaqueElement}.
+ * missing or placeholder `0`.
  * Flat roof-like decks still use {@link getTopOfStoreyElevationM} when placeholder (CSV convention).
  */
 function getOpaquePolygonBaseElevationM(
@@ -326,6 +327,36 @@ function getPolygonBaseElevationFor3D(
     }
   }
   return getElementBaseElevation(element, floorElevations, floorZLookup);
+}
+
+/** A stored base the draw path wrote: the storey's own level, to the centimetre. */
+const atLevel = (value: number, level: number | undefined) => level !== undefined && Math.abs(value - level) < 0.005;
+
+/**
+ * The 3D view only: a floor drawn at its storey's base draws at the top of the walls under its
+ * edges, and a flat roof or ceiling drawn at its storey's top (or, on the storey over its walls, at
+ * that storey's base) at the top of the walls along its edges (`edgeWallsTop`: a lower extension's). The draw path wrote
+ * that level; a base typed to another value stays. It stores nothing and changes no HEM value.
+ */
+function roomLevelFor3D(
+  element: Element,
+  points: Array<[number, number]>,
+  drawn: number,
+  floorElevations: Map<number, number>,
+  floors: StackFloor[],
+  floorZLookup: FloorZLookup,
+  allElements: Element[],
+): number {
+  const pitch = (element as { pitch?: unknown }).pitch;
+  const ring = points.map(([x, y]) => ({ x, y }));
+  const z = getElementFloorZ(element, floorZLookup);
+  if (pitch === 180) {
+    return (atLevel(drawn, floorElevations.get(z)) ? edgeWallsTop(ring, z - 1, allElements) : undefined) ?? drawn;
+  }
+  if (pitch !== 0 || !isRoofLikeOpaqueElement(element)) return drawn;
+  const top = atLevel(drawn, getTopOfStoreyElevationM(z, floors, floorElevations)) ? edgeWallsTop(ring, z, allElements)
+    : z >= 1 && atLevel(drawn, floorElevations.get(z)) ? edgeWallsTop(ring, z - 1, allElements) : undefined;
+  return top ?? drawn;
 }
 
 function tryMapPolygonSlopedPrimitive(
@@ -411,6 +442,150 @@ function mapUnheatedPitchedRoofCeilingFace(
   };
 }
 
+/** Walls that close a loft: external, party and sheltered walls, not internal ones. */
+const LOFT_WALL_TYPES: ReadonlyArray<Element['type']> = ['BuildingElementOpaque', 'BuildingElementPartyWall', 'BuildingElementAdjacentUnconditionedSpace_Simple'];
+/** How far a slope's edge may run past the wall under it: an eaves or verge overhang. */
+const MAX_OVERHANG_M = 0.6;
+
+/**
+ * The walls that close a loft or a roof void under an unheated slope, which HEM counts as outside
+ * the envelope (its slope and ceiling are HEM's unheated pitched roof), so they are no element: drawn
+ * only (`closesLoft`). Under each edge of the slope, over a storey wall below it (or within an
+ * overhang of it), the wall rises from the loft's ceiling or its own top, whichever is higher, to the
+ * slope: under the eaves where a room in the roof raises them, and at a gable, half-hip or party gable
+ * end up to the roof's profile. Beside a room in the roof (`besideRoomInRoof`) it rises from the storey's
+ * ceiling, a floor zone lower. Any other wall that stops under the loft's ceiling shows its gap. Each takes the colour of the wall below and the slope's id, so a click
+ * selects the roof. Not drawn where a wall already stands on that line above the ceiling (a room's own
+ * gable, the storey above a lean-to), where another roof beyond the edge rises as high (the house a
+ * lean-to abuts), nor for a bay roof's piece over the loft, which its own closures close.
+ * ponytail: scans every wall and roof for each loft slope; index them by line if models grow large.
+ */
+function mapLoftWalls(
+  element: Element,
+  slope: PolygonSlopedPrimitive,
+  ceilingElevationM: number,
+  allElements: Element[],
+  floorElevations: Map<number, number>,
+  floors: StackFloor[],
+  floorZLookup: FloorZLookup,
+  globalOrientationOffset: number | undefined,
+): Array<WallSegmentPrimitive | PlanarFacePrimitive> {
+  if (getHemieBundle(element)?.run_on) return [];
+  const [ax, ay] = slope.hingeAnchorXY;
+  const [nx, ny] = slope.inwardNormal2D;
+  const tan = Math.tan((slope.pitchDeg * Math.PI) / 180);
+  const elevation = ([x, y]: [number, number]) => slope.baseElevationM + Math.max(0, (x - ax) * nx + (y - ay) * ny) * tan;
+  // A wall with no height closes nothing.
+  const walls = allElements.filter((e) => isVerticalLineWall(e) && LOFT_WALL_TYPES.includes(e.type) && typeof (e as { height?: unknown }).height === 'number');
+  // Where the storey is open to an extension no wall is under the edge: the edge of the extension's flat roof stands in for one.
+  const flats = allElements.filter((e) => (e as { pitch?: unknown }).pitch === 0 && (e.coordinates?.length ?? 0) >= 3 && isRoofPlaneElement(e))
+    .flatMap((e) => e.coordinates.map((p, i) => ({
+      ...e, pitch: 90, height: 0, extra_json: undefined,
+      coordinates: [p, e.coordinates[(i + 1) % e.coordinates.length]!].map((q) => ({ ...q, z: q.z - 1 })),
+    }) as Element));
+  const top = (w: Element) => getElementBaseElevation(w, floorElevations, floorZLookup) + (w as { height: number }).height;
+  // The levels of a wall's top along it: one height, or its shape's own (a wall partly under a room steps down beside it).
+  const levels = (w: Element): Array<{ t0: number; t1: number; z: number }> => {
+    const face = w.extra_json?.geometry_face as { kind?: unknown; top_profile?: unknown } | undefined;
+    const profile = face?.kind === 'profiled-line-face' ? normalizeProfilePoints(face.top_profile) : null;
+    const base = getElementBaseElevation(w, floorElevations, floorZLookup);
+    const flat = profile?.slice(1).flatMap((q, i) => (q.t - profile[i]!.t > 1e-3 ? [{ t0: profile[i]!.t, t1: q.t, h0: profile[i]!.h, h1: q.h }] : []));
+    // A sloped top follows a roof: its mean height, as a wall of one height.
+    if (!flat?.length || flat.some((s) => Math.abs(s.h1 - s.h0) > 0.01)) return [{ t0: 0, t1: 1, z: top(w) }];
+    return flat.map((s) => ({ t0: s.t0, t1: s.t1, z: base + s.h0 }));
+  };
+  // Whether a storey wall at `t` along it is beside a room in the roof, under this loft: a room of the same roof has its floor
+  // level with the loft's, and the room is not over the wall there (a wall under the room carries the floor zone itself).
+  const besideRoomInRoof = (w: Element, z: number, t: number, loftFloorM: number): boolean =>
+    roomsOverStorey(allElements).some((room) => room.level === z + 1
+      && room.walls.some((wall) => getHemieBundle(wall)?.bundle_id === getHemieBundle(element)?.bundle_id
+        && Math.abs(getElementBaseElevation(wall, floorElevations, floorZLookup) - loftFloorM) <= 0.02))
+    && !storeyOverRuns(w, allElements).some(([t0, t1]) => t >= t0 && t <= t1);
+  const ring = slope.points.map(([x, y]) => ({ x, y }));
+  // The top of another roof at a plan point, or null where none is over it.
+  const roofs = allElements.filter((e) => e.id !== element.id && (e.coordinates?.length ?? 0) >= 3 && isRoofPlaneElement(e));
+  const roofTopAt = (pt: [number, number]): number | null => roofs.reduce<number | null>((best, e) => {
+    if (!isPointInPolygon2D({ x: pt[0], y: pt[1] }, e.coordinates)) return best;
+    const prim = mapPolygonElementToPrism(e, floorElevations, floors, floorZLookup, globalOrientationOffset, allElements);
+    if (!prim) return best;
+    const z = prim.kind === 'polygon-sloped'
+      ? prim.baseElevationM + Math.max(0, (pt[0] - prim.hingeAnchorXY[0]) * prim.inwardNormal2D[0] + (pt[1] - prim.hingeAnchorXY[1]) * prim.inwardNormal2D[1]) * Math.tan((prim.pitchDeg * Math.PI) / 180)
+      : prim.baseElevationM + prim.heightM;
+    return best === null || z > best ? z : best;
+  }, null);
+  const out: Array<WallSegmentPrimitive | PlanarFacePrimitive> = [];
+  slope.points.forEach((a, i) => {
+    const b = slope.points[(i + 1) % slope.points.length]!;
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len < 0.01) return;
+    const [ux, uy] = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+    // Into the slope from this edge.
+    const mid: [number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const [ix, iy] = isPointInPolygon2D({ x: mid[0] - uy * 0.01, y: mid[1] + ux * 0.01 }, ring) ? [-uy, ux] : [uy, -ux];
+    // A wall on a line along the edge, at most an overhang in under it: its offset in and the part
+    // of the edge [t0, t1] it runs under.
+    const under = (w: Element, [p, q] = w.coordinates): { d: number; t0: number; t1: number } | null => {
+      const [dp, dq] = [(p.x - a[0]) * ix + (p.y - a[1]) * iy, (q.x - a[0]) * ix + (q.y - a[1]) * iy];
+      if (Math.abs(dp - dq) > 0.05 || dp < -0.05 || dp > MAX_OVERHANG_M) return null;
+      const [tp, tq] = [((p.x - a[0]) * ux + (p.y - a[1]) * uy) / len, ((q.x - a[0]) * ux + (q.y - a[1]) * uy) / len];
+      const [t0, t1] = [Math.max(0, Math.min(tp, tq)), Math.min(1, Math.max(tp, tq))];
+      return t1 - t0 > 0.01 / len ? { d: Math.max(0, dp), t0, t1 } : null;
+    };
+    const onEdge = (lines: Element[]) => lines.flatMap((w) => {
+      const at = under(w);
+      return at ? [{ w, ...at, z: getElementFloorZ(w, floorZLookup) }] : [];
+    });
+    const overlaps = (c: { t0: number; t1: number }, t0: number, t1: number) => c.t0 < t1 - 1e-6 && c.t1 > t0 + 1e-6;
+    const onLine = onEdge(walls);
+    // A flat roof's edge stands in only where no wall of its storey is.
+    const below = [...onLine, ...onEdge(flats).filter((f) => !onLine.some((c) => c.z === f.z && overlaps(c, f.t0, f.t1)))].filter((c) => c.z < slope.floorZ);
+    const storey = Math.max(...below.map((c) => c.z));
+    // Walls already standing above the ceiling on this line close it there.
+    const closed = onLine.filter((c) => c.z >= slope.floorZ && top(c.w) > ceilingElevationM + 0.01);
+    const storeyWalls = below.filter((c) => c.z === storey);
+    const pieces = storeyWalls.flatMap(({ w, z }) => levels(w).flatMap((level) => {
+      const [p, q] = w.coordinates;
+      const along = (t: number) => ({ ...p, x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+      const at = under(w, [along(level.t0), along(level.t1)]);
+      if (!at) return [];
+      const zone = storeyFloorZone(z, floors);
+      const inFloorZone = zone !== undefined && level.z < ceilingElevationM - 0.01 && level.z >= ceilingElevationM - zone - 0.01;
+      const closes = inFloorZone && besideRoomInRoof(w, z, (level.t0 + level.t1) / 2, ceilingElevationM);
+      return [{ w, ...at, bottom: closes ? level.z : Math.max(ceilingElevationM, level.z) }];
+    }));
+    for (const { w, d, t0, t1, bottom } of pieces) {
+      if (closed.some((c) => Math.abs(c.d - d) < 0.05 && overlaps(c, t0, t1))) continue;
+      // Only the wall nearest the edge rises, not one set in behind it (a bay, a set-in wall).
+      // ponytail: drops the whole set-in wall if any of it is behind a nearer one; clip by t-range if partial overlaps matter.
+      if (storeyWalls.some((c) => c.d < d - 0.05 && overlaps(c, t0, t1))) continue;
+      const at = (t: number, off: number): [number, number] => [a[0] + t * (b[0] - a[0]) + ix * off, a[1] + t * (b[1] - a[1]) + iy * off];
+      let [p, q] = [at(t0, d), at(t1, d)];
+      let [zp, zq] = [elevation(p), elevation(q)];
+      if (Math.max(zp, zq) <= bottom + 0.01) continue;
+      // Another roof beyond the edge as high as this wall would rise: the wall is the one between them.
+      // ponytail: probes the middle of the wall only; split the range at the other roof's outline if one
+      // roof rises over part of a long gable.
+      const beyond = roofTopAt(at((t0 + t1) / 2, -0.1));
+      if (beyond !== null && beyond >= Math.max(zp, zq) - 0.01) continue;
+      // Where the slope is below the bottom, the wall starts where the slope crosses it.
+      if (zp < bottom) [p, zp] = [[p[0] + ((q[0] - p[0]) * (bottom - zp)) / (zq - zp), p[1] + ((q[1] - p[1]) * (bottom - zp)) / (zq - zp)], bottom];
+      if (zq < bottom) [q, zq] = [[q[0] + ((p[0] - q[0]) * (bottom - zq)) / (zp - zq), q[1] + ((p[1] - q[1]) * (bottom - zq)) / (zp - zq)], bottom];
+      const shared = { elementId: element.id, elementType: w.type, floorZ: slope.floorZ, isCurrentFloor: slope.isCurrentFloor, color: getColorForElement3D(w), isOpening: false, closesLoft: true as const };
+      if (Math.abs(zp - zq) < 0.01) {
+        // Under the eaves: a wall of one height.
+        out.push({ ...shared, kind: 'wall-segment', start: p, end: q, baseElevationM: bottom, heightM: zp - bottom, thicknessM: WALL_DEFAULT_THICKNESS_M });
+        continue;
+      }
+      // Under a rising edge: up to the roof's profile.
+      const face: Array<[number, number, number]> = [[p[0], bottom, p[1]], [q[0], bottom, q[1]]];
+      if (zq > bottom + 0.01) face.push([q[0], zq, q[1]]);
+      if (zp > bottom + 0.01) face.push([p[0], zp, p[1]]);
+      out.push({ ...shared, kind: 'planar-face', points: face, thicknessM: WALL_DEFAULT_THICKNESS_M });
+    }
+  });
+  return out;
+}
+
 function isPlanarAtSingleZ(element: Element): boolean {
   if (!Array.isArray(element.coordinates) || element.coordinates.length < 3) return false;
   const zValues = element.coordinates
@@ -422,10 +597,10 @@ function isPlanarAtSingleZ(element: Element): boolean {
 }
 
 /**
- * The one rule for which 3D faces are roof planes, whatever their material: a roof or roof part slope
- * and a roof part's glazing (a conservatory's glazed roof). A window in a house roof is an opening, not a roof plane.
+ * Which 3D faces draw as roof: every member of a roof part (its glazing too: a conservatory's glazed roof), and
+ * a roof plane (`isRoofPlane`, through `isRoofLikeOpaqueElement`) that is no opening. A window in a house roof is an opening.
  */
-export function isRoofPlaneElement(element: Element): boolean {
+function isRoofPlaneElement(element: Element): boolean {
   if (getHemieBundle(element)?.kind === 'roof') return true;
   return !isOpeningElement(element) && isRoofLikeOpaqueElement(element);
 }
@@ -496,6 +671,7 @@ function getColorForElement3D(element: Element): string {
     case 'HotWaterDemand':
       return readRootCssVar('--canvas-element-hot-water-stroke', '#FB7185');
     case 'ContextShading':
+      if (contextShadingIsTree(element)) return TREE_SHADING_COLOR;
       return readRootCssVar('--canvas-element-context-stroke', '#64748b');
     case 'Vents':
       return readRootCssVar('--canvas-element-vent-stroke', '#22D3EE');
@@ -643,6 +819,9 @@ function mapGeometryFaceToPlanarFace(
       )
       .map((point) => [point.x, point.z, point.y] as [number, number, number]);
     if (points.length < 3) return null;
+    if (isOpening && points.every((point) => Math.abs(point[1] - points[0]![1]) < 1e-3)) {
+      for (const point of points) point[1] += FLAT_ROOF_GLASS_TOP_M;
+    }
 
     return {
       kind: 'planar-face',
@@ -698,6 +877,77 @@ function mapLineElementToWall(
   };
 }
 
+/** The plane of the roof a window is in, as the roof draws it: the window lies in it. */
+function hostRoofPlane(
+  window: Element,
+  allElements: Element[],
+  floorElevations: Map<number, number>,
+  floors: StackFloor[],
+  floorZLookup: FloorZLookup,
+  globalOrientationOffset: number | undefined,
+  currentFloorZ?: number,
+): PolygonSlopedPrimitive | null {
+  const host = window.parent_element ? createParentElementLookup(allElements)(window) : undefined;
+  const points = host ? getElementPlanPolygonPoints(host) : [];
+  return host && points.length >= 3
+    ? tryMapPolygonSlopedPrimitive(host, points, floorElevations, floors, isPlanarAtSingleZ(host), floorZLookup, globalOrientationOffset, currentFloorZ)
+    : null;
+}
+
+/** The flat roof a window is in, as the roof draws it. */
+function hostFlatRoof(
+  window: Element,
+  allElements: Element[],
+  floorElevations: Map<number, number>,
+  floors: StackFloor[],
+  floorZLookup: FloorZLookup,
+  globalOrientationOffset: number | undefined,
+  currentFloorZ?: number,
+): PolygonPrismPrimitive | null {
+  const host = window.parent_element ? createParentElementLookup(allElements)(window) : undefined;
+  if (!host || host.id === window.id || host.type !== 'BuildingElementOpaque' || host.pitch !== 0) return null;
+  const roof = mapPolygonElementToPrism(host, floorElevations, floors, floorZLookup, globalOrientationOffset, allElements, currentFloorZ);
+  return roof?.kind === 'polygon-prism' ? roof : null;
+}
+
+/** A flat roof as the plane a window drawn as the line p→q lies in: the window goes to the side of its line where the roof is. */
+function flatRoofPlane(roof: PolygonPrismPrimitive, [p, q]: Element['coordinates'], height: number): RoofPlane | null {
+  const length = Math.hypot(q!.x - p!.x, q!.y - p!.y);
+  if (length < 1e-6) return null;
+  const ring = roof.points.map(([x, y]) => ({ x, y }));
+  const left = { x: -(q!.y - p!.y) / length, y: (q!.x - p!.x) / length };
+  const right = { x: -left.x, y: -left.y };
+  const over = (up: { x: number; y: number }, by: number) => isPointInPolygon2D({ x: (p!.x + q!.x) / 2 + up.x * by, y: (p!.y + q!.y) / 2 + up.y * by }, ring);
+  const up = [left, right].find((side) => over(side, height - 0.01)) ?? [left, right].find((side) => over(side, 0.01)) ?? left;
+  return { foot: { x: p!.x, y: p!.y }, up, base: roof.baseElevationM, pitch: 0 };
+}
+
+/**
+ * A roof window drawn as its foot edge, with no face of its own (a conservatory's roof glazing from an earlier
+ * version): it lies in its roof's plane, its height up the slope (`roofWindowInPlane`), and does not stand upright.
+ * It takes its roof's pitch, as its row in the file and HEM do, whatever its own says.
+ */
+function mapRoofWindowDrawnAsLine(
+  element: Element,
+  allElements: Element[],
+  floorElevations: Map<number, number>,
+  floors: StackFloor[],
+  floorZLookup: FloorZLookup,
+  globalOrientationOffset: number | undefined,
+  currentFloorZ?: number,
+): PlanarFacePrimitive | null {
+  if (element.type !== 'BuildingElementTransparent') return null;
+  const roof = hostRoofPlane(element, allElements, floorElevations, floors, floorZLookup, globalOrientationOffset, currentFloorZ);
+  const flat = roof ? null : hostFlatRoof(element, allElements, floorElevations, floors, floorZLookup, globalOrientationOffset, currentFloorZ);
+  const height = getElementHeight(element);
+  const plane: RoofPlane | null = roof
+    ? { foot: { x: roof.hingeAnchorXY[0], y: roof.hingeAnchorXY[1] }, up: { x: roof.inwardNormal2D[0], y: roof.inwardNormal2D[1] }, base: roof.baseElevationM, pitch: roof.pitchDeg }
+    : flat && flatRoofPlane(flat, element.coordinates, height);
+  if (!plane) return null;
+  const { face } = roofWindowInPlane(plane, element.coordinates, height);
+  return face ? mapGeometryFaceToPlanarFace({ ...element, extra_json: { ...element.extra_json, geometry_face: face } }, floorElevations, floorZLookup, currentFloorZ, floors) : null;
+}
+
 function mapPolygonElementToPrism(
   element: Element,
   floorElevations: Map<number, number>,
@@ -717,10 +967,22 @@ function mapPolygonElementToPrism(
 
   const planarByZ = isPlanarAtSingleZ(element);
   const sloped = tryMapPolygonSlopedPrimitive(element, points, floorElevations, floors, planarByZ, floorZLookup, globalOrientationOffset, currentFloorZ);
+  if (sloped && element.type === 'BuildingElementTransparent') {
+    // Its own first edge would tilt a window turned on the roof off it.
+    const roof = hostRoofPlane(element, allElements, floorElevations, floors, floorZLookup, globalOrientationOffset, currentFloorZ);
+    if (roof) {
+      return { ...sloped, baseElevationM: roof.baseElevationM, pitchDeg: roof.pitchDeg, hingeAnchorXY: roof.hingeAnchorXY,
+        pitchAxis: roof.pitchAxis, inwardNormal2D: roof.inwardNormal2D };
+    }
+  }
   if (sloped) return sloped;
+  const flatGlass = element.type === 'BuildingElementTransparent' && element.pitch === 0;
+  const flatHost = flatGlass ? hostFlatRoof(element, allElements, floorElevations, floors, floorZLookup, globalOrientationOffset, currentFloorZ) : null;
 
   let heightM = getElementHeight(element);
-  let baseElevationM = getPolygonBaseElevationFor3D(element, floorElevations, floors, planarByZ, floorZLookup);
+  let baseElevationM = planarByZ
+    ? roomLevelFor3D(element, points, getPolygonBaseElevationFor3D(element, floorElevations, floors, planarByZ, floorZLookup), floorElevations, floors, floorZLookup, allElements)
+    : getPolygonBaseElevationFor3D(element, floorElevations, floors, planarByZ, floorZLookup);
   const zone = planarByZ ? floorZoneUnder(element, floors, floorZLookup, allElements) : undefined;
   if (element.type === 'BuildingElementGround') {
     heightM = GROUND_DEFAULT_THICKNESS_M;
@@ -729,6 +991,9 @@ function mapPolygonElementToPrism(
     // ceiling of the storey below, so the room below stands at its ceiling height.
     heightM = zone;
     baseElevationM -= zone;
+  } else if (flatGlass) {
+    heightM = FLAT_ROOF_GLASS_TOP_M;
+    baseElevationM = flatHost?.baseElevationM ?? baseElevationM;
   } else if (planarByZ && isPlanarPolygonElementType(element)) {
     // Roof/floor-like polygons should render as slabs, not tall volumetric blocks.
     heightM = PLANAR_ELEMENT_THICKNESS_M;
@@ -806,7 +1071,7 @@ function mapPointMarkerPrimitive(
     radiusM,
     color: getColorForElement3D(element),
     isCurrentFloor: isElementOnActiveCanvasFloor(element, currentFloorZ, floors),
-    iconNode: getPointElementIconNode(element),
+    element,
     markerLabel: element.type === 'MechanicalVentilationTerminal'
       ? ((element as { terminal_type?: unknown }).terminal_type === 'exhaust' ? 'OUT' : 'IN')
       : undefined,
@@ -1113,6 +1378,8 @@ function mapElementTo3DPrimitives(
   // Core envelope (walls, windows, floors, roofs)
   if (t === 'BuildingElementGround' || t === 'BuildingElementOpaque' || t === 'BuildingElementTransparent') {
     if (coordsLength === 2) {
+      const inRoof = mapRoofWindowDrawnAsLine(element, allElements, floorElevations, floors, floorZLookup, globalOrientationOffset, currentFloorZ);
+      if (inRoof) return [inRoof];
       const p = mapLineElementToWall(element, floorElevations, floorZLookup, currentFloorZ, floors);
       return p ? [p] : [];
     }
@@ -1127,10 +1394,9 @@ function mapElementTo3DPrimitives(
       }
       if (t === 'BuildingElementOpaque') {
         const cutout = deriveRoofCutout(element, allElements, floors, globalOrientationOffset);
-        // The part of the roof under walls standing on it is inside the dwelling: not drawn.
-        if (cutout && cutout.polygons.length > 0) {
-          p.surface = polygonClipping.difference([p.points], cutout.polygons).map((polygon) => polygon.map((ring) => ring.slice(0, -1)));
-        }
+        // The part of the roof under walls standing on it is inside the dwelling: not drawn. Where
+        // that cut fails the roof is drawn whole, and its `cannotDraw` warning says so.
+        if (cutout?.surface) p.surface = cutout.surface;
       }
       if (p.kind === 'polygon-sloped') {
         const ceilingFace = mapUnheatedPitchedRoofCeilingFace(
@@ -1141,7 +1407,8 @@ function mapElementTo3DPrimitives(
           allElements,
           currentFloorZ,
         );
-        return ceilingFace ? [ceilingFace, p] : [p];
+        if (!ceilingFace) return [p];
+        return [ceilingFace, p, ...mapLoftWalls(element, p, ceilingFace.points[0]![1], allElements, floorElevations, floors, floorZLookup, globalOrientationOffset)];
       }
       return [p];
     }

@@ -32,12 +32,10 @@ The final command writes the deployable site to
 `apps/geometry-editor/dist/`. Configure a single-page application fallback so
 unknown application paths serve `index.html` rather than a host-branded 404.
 
-## Required response headers
+## Response headers
 
-FHS preprocessing uses Rayon through `wasm-bindgen-rayon`. Browser Rayon workers
-require `SharedArrayBuffer`, and browsers expose `SharedArrayBuffer` only when
-the document is cross-origin isolated. The deployed site must return these
-headers:
+The site should return these security headers. They limit what the page can load
+and which sites can embed it:
 
 ```text
 Cross-Origin-Opener-Policy: same-origin
@@ -46,9 +44,8 @@ Cross-Origin-Resource-Policy: same-origin
 Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:
 ```
 
-Without the COOP and COEP headers, the editor still loads and Core editing still
-works, but FHS preflight does not work. The editor reports this as a deployment
-configuration error when an FHS model is saved.
+The editor, FHS preflight included, also works on a static host that cannot set
+them.
 
 The production Content Security Policy intentionally does not permit `ws:`.
 The Vite development server adds that source only for its hot-module reload
@@ -98,28 +95,14 @@ configuration with `nginx -t`. If another nginx `location` adds response
 headers, nginx stops inheriting `add_header` values from the parent; include the
 Vulcan snippet in that location as well.
 
-Static hosts that cannot set custom response headers cannot provide FHS
-preflight. Use a host or reverse proxy that lets you configure COOP and COEP.
-
 ## Verify the deployment
 
-First confirm the response headers from outside the browser:
+Confirm the response headers from outside the browser:
 
 ```bash
 curl -I https://community.example.com/
 ```
 
-The response must contain the three `Cross-Origin-*` headers and the production
+The response should contain the three `Cross-Origin-*` headers and the production
 `Content-Security-Policy` shown above. Check an asset URL as well if the host has
 path-specific header rules.
-
-Then open the deployed editor in Chromium and run this in DevTools:
-
-```js
-crossOriginIsolated === true
-```
-
-The result must be `true`. `typeof SharedArrayBuffer === 'function'` is a useful
-second check. If either check fails, inspect the final document response after
-redirects and confirm that no proxy, CDN, or platform rule removed or replaced
-COOP or COEP.

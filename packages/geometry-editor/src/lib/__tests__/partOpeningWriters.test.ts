@@ -14,17 +14,20 @@ const WRITERS = [
   { writer: 'Window and Door tools', file: 'components/GeometryCanvas.tsx', writes: /const openingParentPatch = doorParent \?\? windowParent/, checks: /partOpeningRefusalOn\(\(doorParent \?\? windowParent\)\?\.parentId\)/ },
   { writer: 'drag onto a wall', file: 'components/GeometryCanvas.tsx', writes: /parent_element: parentPatch\.parentName/, checks: /acceptsOpening\(wallOpeningKind\(dragEl\)/ },
   { writer: 'quick-add chips and keys', file: 'lib/wallQuickAdd.ts', writes: /parent_element: wall\.name/, checks: /partOpeningRefusal\(wall, kind/ },
-  { writer: 'Linked wall picker', file: 'components/ElementCreator.tsx', writes: /buildHostedLinearParentPatch\(/, checks: /accepts=\{\(wall\) => !partOpeningRefusal\(wall, 'window'/ },
+  { writer: 'Linked wall picker', file: 'components/ElementCreator.tsx', writes: /moveOpeningToHost\(geometryStore/, checks: /accepts=\{\(wall\) => openingHostTypes\('window', constructionBands\)\.has\(wall\.type\) && !partOpeningRefusal\(wall, 'window'/ },
   { writer: 'door wall picker', file: 'components/elementForms/buildingElementOpaque.tsx', writes: /<WindowWallLink/, checks: /partOpeningRefusal\(wall, 'door'/ },
   { writer: 'Duplicate (one element)', file: 'components/ElementCreator.tsx', writes: /duplicateElement\(selection\.id\)/, checks: /partDuplicateRefusal\(\[selection\.id\]/ },
   { writer: 'Duplicate (a selection)', file: 'components/MultiSelectPanel.tsx', writes: /duplicateElements\(selectedElementIds\)/, checks: /partDuplicateRefusal\(selectedElementIds/ },
-  { writer: 'Copy storey', file: 'stores/geometryStore.ts', writes: /get\(\)\.duplicateElements\(sourceIds/, checks: /wallOpeningKind\(el\) && isPartDrawnWall\(resolveHost\(el\)\)/ },
+  // An open fix moves an opening an earlier build left past its wall only onto a plain piece of the same wall.
+  { writer: 'open fix of an opening past its wall', file: 'lib/openingsOnHostWallOnOpen.ts', writes: /parent_element: target\.wall\.name/, checks: /getHostSplit\(e\)\?\.piece !== 'strip' && !getHemieBundle\(e\)/ },
+  // Copy storey writes through the store's Duplicate, which refuses what a part wall cannot take; the behaviour: `geometryStore.storeys.test.ts`.
+  { writer: 'Copy storey', file: 'stores/geometryStoreCore.ts', writes: /get\(\)\.duplicateElements\(sourceIds/, checks: /partDuplicateRefusal\(ids, state\.elementsById/ },
 ] as const;
 
 /** The calls that set an opening's host. A new file that makes one must join `WRITERS`. */
-const HOST_WRITES = /ResolveOpeningSegmentParentFromCache\(|resolveOpeningSegmentParentFromCache\(|quickAddOpening\(|duplicateElements?\(|buildHostedLinearParentPatch\(/;
+const HOST_WRITES = /ResolveOpeningSegmentParentFromCache\(|resolveOpeningSegmentParentFromCache\(|quickAddOpening\(|duplicateElements?\(|buildHostedLinearParentPatch\(|moveOpeningToHost\(/;
 /** Where those calls are defined or only passed through. */
-const NOT_WRITERS = new Set(['lib/snapUtils.ts', 'lib/parentOrientation.ts', 'hooks/useWallQuickAdd.ts']);
+const NOT_WRITERS = new Set(['lib/snapUtils.ts', 'lib/parentOrientation.ts', 'lib/openingMove.ts', 'hooks/useWallQuickAdd.ts']);
 
 /** A literal host write: `parent_element:` or `linked_wall:` with a value (not a type, not a clear to null). */
 const LITERAL_HOST_WRITE = /\b(parent_element|linked_wall):\s*(?!string\b|null\b|undefined\b)\S/;
@@ -38,13 +41,20 @@ const NOT_OPENING_HOSTS: Record<string, string> = {
   'components/elementForms/vents.tsx': 'a vent\'s host',
   'components/elementForms/windowShading.tsx': 'window shading, hosted by its window',
   'components/MvhrDuctTerminalManager.tsx': 'ducts and terminals of an MVHR unit',
+  'components/ThermalBridgePsiTab.tsx': 'reads a host, writes none',
   'geometry/io/ingestGeometryTabularSections.ts': 'a CSV import: the converter refuses what a part wall cannot take, and the part panel offers the fix',
   'geometry/thermalBridge/autoThermalBridgeCandidates.ts': 'a thermal bridge',
   'geometry/validation/partF/placement.ts': 'a vent on a window',
   'lib/developmentContextShading.ts': 'context shading',
+  'lib/dormerGeometry.ts': 'a dormer\'s own members, on its roof',
+  'lib/elementNameRemap.ts': 'the thermal bridge lines held with a split wall, on a rename',
+  'lib/fanDropLink.ts': 'a fan\'s or an air vent\'s host',
   'lib/groundExposedPerimeter.ts': 'reads a host, writes none',
   'lib/hemieBundles.ts': 'a part\'s own members, drawn by the part',
   'lib/mvhrDuctwork.ts': 'ducts of an MVHR unit',
+  'lib/onlyLink.ts': 'an MVHR duct\'s or terminal\'s unit',
+  'lib/savedCsvOnOpen.ts': 'the outside wall above a conservatory that `openConservatoryWallsOnOpen` puts the opening in, not a part wall',
+  'lib/wallBridgeLines.ts': 'a thermal bridge',
   'lib/roofPart.ts': 'rooflights on a roof part\'s slopes',
 };
 

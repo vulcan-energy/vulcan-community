@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { Element, Floor, MechanicalVentilation } from '../geometry/types';
+import type { BuildingElementOpaque, Element, Floor, MechanicalVentilation, ThermalBridgeLinear } from '../geometry/types';
 import { createParentElementLookup } from './elementNameRemap';
 import { canMechanicalVentilationInheritHostPlacement } from './mechanicalVentilationBranches';
 import { baseForHeightOnWall } from './parentOrientation';
 import { roundToTwoDecimals } from '../geometry/constants';
 import { baseHeightMovePatch } from './zoneDerivation';
 import { segmentTangentAndOpeningOutwardModelXY } from './openingSegmentOutward';
-import { syncWindowSecurityRiskForStorey } from './windowSecurityRisk';
+import { THERMAL_BRIDGE_JUNCTION_HOST_ID_KEYS, thermalBridgeSourceHostIds } from '../geometry/thermalBridge/tbLinkage';
+import { roofTopElevationAtPlanM } from './roofTopElevationAtPlanM';
+import { syncThermalBridgeLinearLengthFromCoordinates } from './thermalBridgeLinearGeometry';
 
 type ElementCoordinate = { x: number; y: number; z: number };
 type CoordinateTranslation = { dx: number; dy: number; dz: number };
@@ -137,11 +139,20 @@ const OUTLIVES_HOST = new Set(['ContextShading', 'MechanicalVentilation']);
 /**
  * Everything hosted on `ids` (by `parent_element`), at any depth, that has no place without its host:
  * a wall's windows and doors, their vents and shading, its thermal bridges; an MVHR unit's ducts and
- * terminals. Read it through `deletionSet`, which adds the bundles a user delete also takes. A move
- * (`moveSet`) also takes what outlives its host: the host still places it.
+ * terminals. A delete also takes each thermal bridge that joins a deleted wall (the two walls its
+ * `thermal_bridge_source` names, such as the second wall of a corner, or a window for its lintel):
+ * that junction is gone. Read it through `deletionSet`, which adds the bundles a user delete also takes. A move (`moveSet`) also
+ * takes what outlives its host, as the host still places it, and leaves a bridge on its own host.
  */
 export function collectDeletedWithHosts(elementsById: Record<string, Element>, ids: Iterable<string>, outliving = false): string[] {
   const childrenByParentId = buildChildrenByParentId(elementsById);
+  if (!outliving) {
+    for (const bridge of Object.values(elementsById)) {
+      for (const hostId of thermalBridgeSourceHostIds(bridge, THERMAL_BRIDGE_JUNCTION_HOST_ID_KEYS)) {
+        childrenByParentId.set(hostId, [...(childrenByParentId.get(hostId) ?? []), bridge.id]);
+      }
+    }
+  }
   const seen = new Set(ids);
   const queue = [...seen];
   const found: string[] = [];
@@ -156,7 +167,26 @@ export function collectDeletedWithHosts(elementsById: Record<string, Element>, i
   return found;
 }
 
-export function shouldSnapToLineParent(element: Element | undefined): boolean {
+/**
+ * What a redraw takes with the elements `ids` that go: only the linear thermal bridges that have no place without
+ * them, by the rule of a delete. What the assessor drew there (a window, a vent, a shading) stays, detached, and so
+ * does a bridge round a window that stays.
+ */
+export function bridgesGoneWith(elementsById: Record<string, Element>, ids: readonly string[]): string[] {
+  const going = new Set(ids);
+  const stays = (bridge: Element) => {
+    const joined = thermalBridgeSourceHostIds(bridge, THERMAL_BRIDGE_JUNCTION_HOST_ID_KEYS);
+    return joined.length > 0 && joined.every((id) => elementsById[id] && !going.has(id));
+  };
+  return collectDeletedWithHosts(Object.fromEntries(Object.entries(elementsById)
+    .filter(([id, element]) => going.has(id) || (element.type === 'ThermalBridgeLinear' && !stays(element)))), ids);
+}
+
+/** The notice line for the bridges a redraw of the part `part` takes (`bridgesGoneWith`): none, no line. */
+export const bridgesGoneLines = (part: string, names: readonly string[]): string[] => (names.length
+  ? [`Vulcan deleted ${names.length} thermal bridge${names.length > 1 ? 's' : ''} (${names.join(', ')}): '${part}' no longer has what ${names.length > 1 ? 'they join' : 'it joins'}.`] : []);
+
+function shouldSnapToLineParent(element: Element | undefined): boolean {
   if (!element) return false;
   if (element.type === 'BuildingElementTransparent') return true;
   return element.type === 'BuildingElementOpaque' && (element as { is_external_door?: unknown }).is_external_door === true;
@@ -284,7 +314,6 @@ function updateLineOpeningChild(
   previousChild: Element,
   previousParentCoords: [ElementCoordinate, ElementCoordinate],
   nextParentCoords: [ElementCoordinate, ElementCoordinate],
-  floors: Pick<Floor, 'id' | 'zIndex'>[],
 ): Element | null {
   const geometry = childCenterAndLength(previousChild);
   if (!geometry) return null;
@@ -308,8 +337,7 @@ function updateLineOpeningChild(
     coordinates,
     _v: (child._v ?? 0) + 1,
   } as Element;
-  const secured = syncWindowSecurityRiskForStorey(nextChild, previousChild, floors);
-  return elementPatchChanged(child, secured) ? secured : null;
+  return elementPatchChanged(child, nextChild) ? nextChild : null;
 }
 
 function updateHostedVentChild(
@@ -379,12 +407,10 @@ export function cascadeHostedDescendantGeometry({
   previousElementsById,
   nextElementsById,
   changedElementIds,
-  floors = [],
 }: {
   previousElementsById: Record<string, Element>;
   nextElementsById: Record<string, Element>;
   changedElementIds: Iterable<string>;
-  floors?: Pick<Floor, 'id' | 'zIndex'>[];
 }): HostedDescendantCascadeResult {
   let elementsById = nextElementsById;
   const changedIds = new Set(changedElementIds);
@@ -412,7 +438,7 @@ export function cascadeHostedDescendantGeometry({
 
       const previousChild = previousElementsById[child.id] ?? child;
       const nextChild = shouldSnapToLineParent(child)
-        ? updateLineOpeningChild(child, previousChild, previousParentCoords, nextParentCoords, floors)
+        ? updateLineOpeningChild(child, previousChild, previousParentCoords, nextParentCoords)
         : isHostedVentPointElement(child)
           ? updateHostedVentChild(child, previousChild, previousParentCoords, nextParentCoords)
           : isWindowShadingElement(child)
@@ -446,10 +472,117 @@ export function cascadeHostedDescendantGeometry({
     }
   }
 
+  for (const bridge of bridgesOnMovedHosts(previousElementsById, elementsById, childrenByParentId)) {
+    if (elementsById === nextElementsById) elementsById = { ...nextElementsById };
+    elementsById[bridge.id] = bridge;
+    changedIds.add(bridge.id);
+  }
+
   return {
     elementsById,
     changedElementIds: changedIds,
   };
+}
+
+/** Endpoints of a bridge and its elements are the same point within 1 mm. */
+const ON_HOST_M = 0.001;
+/** A line's height is on its slope within the centimetre that heights are saved to, at each of the two. */
+const ON_SLOPE_M = 0.02;
+/** A side of an outline that gained or lost a corner is the same side while it turned less than this (rad) from the first side: a hip is not the verge it replaced. */
+const SAME_SIDE_TURN = Math.PI / 6;
+
+type Side = [ElementCoordinate, ElementCoordinate];
+const sideOf = (ring: ElementCoordinate[], i: number): Side => [ring[i]!, ring[(i + 1) % ring.length]!];
+const planDistance = (p: { x: number; y: number }, q: { x: number; y: number }) => Math.hypot(p.x - q.x, p.y - q.y);
+const isOnSide = (p: ElementCoordinate, side: Side) => planDistance(p, pointOnSegmentAtT(side, projectionTOnSegment(p, side))) <= ON_HOST_M;
+
+/** The side of `before` that `line` runs along, and that side in `after`, an outline with more or fewer corners: of the sides that kept their direction from the first side (a slope's foot), the nearest. */
+function sameSide(line: ElementCoordinate[], before: ElementCoordinate[], after: ElementCoordinate[]): { before: Side; after: Side } | null {
+  const i = before.findIndex((_, k) => line.every((p) => isOnSide(p, sideOf(before, k))));
+  if (i < 0) return null;
+  const side = sideOf(before, i);
+  const bearing = ([a, b]: Side) => Math.atan2(b.y - a.y, b.x - a.x);
+  const fromFirst = (ring: ElementCoordinate[], s: Side) => bearing(s) - bearing(sideOf(ring, 0));
+  const apart = (s: Side) => planDistance(s[0], side[0]) + planDistance(s[1], side[1]);
+  const [now] = after.map((_, k) => sideOf(after, k))
+    .filter((s) => Math.cos(fromFirst(after, s) - fromFirst(before, side)) > Math.cos(SAME_SIDE_TURN))
+    .sort((s, t) => apart(s) - apart(t));
+  return now ? { before: side, after: now } : null;
+}
+
+/**
+ * The thermal bridge lines whose elements moved, with each end where that point of its element is now: at the same
+ * corner, or the same part of the way along the same side. An end that is still on that side stays. An end at its
+ * slope's height stays at it. A line that the same change moved is left alone.
+ */
+function bridgesOnMovedHosts(
+  previousElementsById: Record<string, Element>,
+  elementsById: Record<string, Element>,
+  knownChildren: Map<string, string[]> | null,
+): ThermalBridgeLinear[] {
+  const pointsOf = (el: Element | undefined) => (el?.coordinates ?? []) as ElementCoordinate[];
+  // A wall turned to face the other way has the same ends in the other order.
+  const sameCorners = (before: ElementCoordinate[], after: ElementCoordinate[]) =>
+    before.length === after.length && before.every((p) => after.some((q) => p.x === q.x && p.y === q.y));
+  const slopeChanged = (id: string) => (['pitch', 'base_height'] as const).some((key) =>
+    (previousElementsById[id] as { pitch?: number; base_height?: number })[key] !== (elementsById[id] as { pitch?: number; base_height?: number })[key]);
+  const hasMoved = (id: string) => {
+    const [before, after] = [pointsOf(previousElementsById[id]), pointsOf(elementsById[id])];
+    if (before.length < 2 || after.length < 2) return false;
+    return !sameCorners(before, after) || (before.length > 2 && slopeChanged(id));
+  };
+  const bridges = Object.values(elementsById).filter((el): el is ThermalBridgeLinear =>
+    el.type === 'ThermalBridgeLinear' && el.coordinates?.length === 2 && previousElementsById[el.id] != null &&
+    !coordinatesChanged(pointsOf(previousElementsById[el.id]), pointsOf(el)));
+  if (bridges.length === 0 || !Object.keys(elementsById).some((id) => elementsById[id] !== previousElementsById[id] && hasMoved(id))) return [];
+  const childrenByParentId = knownChildren ?? buildChildrenByParentId(elementsById, previousElementsById);
+  const parentsOf = new Map<string, string[]>();
+  for (const [parentId, ids] of childrenByParentId) for (const id of ids) parentsOf.set(id, [...(parentsOf.get(id) ?? []), parentId]);
+
+  return bridges.flatMap((bridge) => {
+    const hosts = [...(parentsOf.get(bridge.id) ?? []), ...thermalBridgeSourceHostIds(bridge)];
+    // A line over a window can name only the wall: the window's ends say where it goes.
+    const moved = [...new Set([...hosts, ...hosts.flatMap((id) => childrenByParentId.get(id) ?? [])])]
+      .filter((id) => elementsById[id]?.type !== 'ThermalBridgeLinear' && hasMoved(id))
+      .flatMap((id) => {
+        const [before, after] = [pointsOf(previousElementsById[id]), pointsOf(elementsById[id])];
+        const slope = before.length > 2 ? { was: previousElementsById[id] as BuildingElementOpaque, now: elementsById[id] as BuildingElementOpaque } : null;
+        if (sameCorners(before, after)) return [{ before, after: before, slope }];
+        const sides = before.length === after.length ? { before, after } : sameSide(bridge.coordinates, before, after);
+        return sides ? [{ ...sides, slope }] : [];
+      });
+    // At its slope's height, a line stays at it: a longer or steeper slope's verge rises further.
+    const atHeight = (p: ElementCoordinate, to: ElementCoordinate): ElementCoordinate => {
+      for (const { slope } of moved) {
+        const was = slope && roofTopElevationAtPlanM(slope.was, p.x, p.y, undefined);
+        const now = slope && roofTopElevationAtPlanM(slope.now, to.x, to.y, undefined);
+        if (typeof was === 'number' && typeof now === 'number' && Math.abs(was - p.z) <= ON_SLOPE_M && Math.abs(now - p.z) > ON_SLOPE_M) return { ...to, z: roundToTwoDecimals(now) };
+      }
+      return to;
+    };
+    const placeOf = (p: ElementCoordinate): ElementCoordinate => {
+      const near = (q: { x: number; y: number }) => planDistance(p, q) <= ON_HOST_M;
+      for (const { before, after } of moved) {
+        const corner = before.findIndex(near);
+        if (corner >= 0) return { ...p, x: after[corner]!.x, y: after[corner]!.y };
+      }
+      for (const { before, after } of moved) {
+        for (let i = 0; i < (before.length === 2 ? 1 : before.length); i += 1) {
+          if (!isOnSide(p, sideOf(before, i))) continue;
+          if (isOnSide(p, sideOf(after, i))) return p;
+          const { x, y } = pointOnSegmentAtT(sideOf(after, i), projectionTOnSegment(p, sideOf(before, i)));
+          return { ...p, x, y };
+        }
+      }
+      return p;
+    };
+    const coordinates = bridge.coordinates.map((p) => atHeight(p, placeOf(p)));
+    if (!coordinatesChanged(bridge.coordinates, coordinates)) return [];
+    const next = { ...bridge, coordinates, _v: (bridge._v ?? 0) + 1 };
+    // A length that did not come from the line is the user's own.
+    if (bridge.length === syncThermalBridgeLinearLengthFromCoordinates(bridge)) next.length = syncThermalBridgeLinearLengthFromCoordinates(next);
+    return [next];
+  });
 }
 
 export function cascadeHostedDescendantTranslation({

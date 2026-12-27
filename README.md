@@ -125,9 +125,8 @@ Every command accepts `--json` for machine-readable output. `convert` and
 
 ## Self-hosting
 
-Self-hosted deployments must be cross-origin isolated for FHS preflight because
-it relies on `SharedArrayBuffer`. The [deployment guide](docs/DEPLOYMENT.md)
-covers the required COOP/COEP configuration and supported hosting patterns.
+The [deployment guide](docs/DEPLOYMENT.md) covers the security headers and
+supported hosting patterns.
 
 ## Run the tests
 
@@ -144,9 +143,8 @@ npm run quality
 npm run licence
 ```
 
-`npm run lint` is the raw ESLint report; the recorded debt is warnings, so it exits zero unless ESLint finds an error.
-`npm run quality` is the enforcing ratchet: it accepts the baseline but fails if ESLint or
-React Doctor gets worse.
+`npm run lint` is the raw ESLint report. `npm run quality` is the gate: it fails if ESLint
+or React Doctor reports any finding.
 
 Run installation and tests from the repository root rather than from an
 individual workspace package. Nested installs can introduce a second React copy,
@@ -170,7 +168,7 @@ account-backed managed workspaces and other commercial services are separate
 | `crates/vulcan-csv-codec/**` | `Apache-2.0` |
 | This README, approved documentation and the HEF-authored starter assembly data | `CC-BY-4.0` |
 | `data/junction_psi_defaults/table_3_7_default_psi.csv` | `OGL-UK-3.0` with Crown attribution |
-| The pinned HEM/FHS upstreams and exact copied upstream schemas | Their upstream `MIT` terms |
+| The pinned HEM/FHS upstreams, exact copied upstream schemas and the HEM:EPC engine values in `data/engine-facts/**` | Their upstream `MIT` terms |
 | Other `third_party/**` material | Its identified upstream terms; never a Vulcan first-party header |
 
 The AGPL-3.0 text is in [`LICENSE`](LICENSE), the upstream MIT text is in

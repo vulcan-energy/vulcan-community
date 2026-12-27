@@ -58,12 +58,12 @@ describe('PeopleControl', () => {
     );
     const alex = screen.getByRole('button', { name: /Alex/ });
     expect(alex).toHaveTextContent(/^AlexF2$/);
-    expect(alex).toHaveAttribute('title', 'Alex · Click to follow');
+    expect(alex).toHaveAccessibleDescription('Alex · Click to follow');
     expect(alex).toHaveAttribute('aria-pressed', 'false');
     const sam = screen.getByRole('button', { name: 'Sam Jones' });
     expect(sam).toHaveTextContent(/^Sam$/);
     expect(sam).toHaveAttribute('aria-pressed', 'true');
-    expect(sam).toHaveAttribute('title', 'Sam Jones · Following · click to stop');
+    expect(sam).toHaveAccessibleDescription('Sam Jones · Following · click to stop');
     fireEvent.click(alex);
     expect(onFollow).toHaveBeenCalledWith('u-alex');
   });

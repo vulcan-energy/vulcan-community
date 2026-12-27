@@ -9,11 +9,13 @@ import type {
 import type { ProjectShadingOnOpen, ProjectShadingProject } from './developmentContextShading';
 import type { Element, Floor, SpaceLabel, Zone } from '../geometry/types';
 import { parseCsvToGeometry, type ParsedCsvMetadata } from '../geometry/io/parseCsvToGeometry';
+import { runOpenFix } from '../geometry/io/openFixes';
 import {
   applyFloorBaseHeightOverrides,
   applyFloorHeightOverrides,
   deriveFloorsFromElements,
 } from './floorDerivation';
+import { modelRulesSettled } from './windowOpenArea';
 import { typedCeilingHeightsOnOpen } from './zoneDerivation';
 
 export type DevelopmentContextProject = GeometryProjectContextProject;
@@ -117,7 +119,7 @@ export function parseDevelopmentContextModel(stem: string, csvContent: string): 
   // as the open does (typedCeilingHeightsOnOpen), so a neighbour's storeys stand where its own open puts them.
   const floors = parsed.metadata.typedHeightIsCeiling
     ? typedFloors
-    : typedCeilingHeightsOnOpen(typedFloors, typedFloors, parsed.elements).floors;
+    : runOpenFix('typedCeilingHeightsOnOpen', parsed.metadata.vulcanWriter, () => typedCeilingHeightsOnOpen(typedFloors, typedFloors, parsed.elements).floors, typedFloors);
   const floorsWithBaseOverrides = applyFloorBaseHeightOverrides(
     floors,
     parsed.metadata.floorBaseHeightOverrides,
@@ -143,6 +145,8 @@ export async function loadDevelopmentContextModels(
 ): Promise<{ models: DevelopmentContextModel[]; errors: { stem: string; error: unknown }[] }> {
   const results = await Promise.all(getDevelopmentContextStems(project, currentStem).map(async (stem) => {
     try {
+      // A plot's storeys are read with the converter's rules.
+      await modelRulesSettled();
       return { model: parseDevelopmentContextModel(stem, await port.loadModelText(stem)) };
     } catch (error) {
       return { error: { stem, error } };
@@ -157,7 +161,7 @@ export async function loadDevelopmentContextModels(
 /**
  * The Development project `stem` is a plot of: the one that lists it, whatever the assessor has
  * selected. A plot two Development projects list (an older workspace) has none, and `refusal`
- * says why. A plot can be in one Development project only (Manage Projects refuses a second).
+ * says why. A plot can be in one Development project only (Manage projects refuses a second).
  */
 export function developmentProjectOf(
   projects: readonly DevelopmentContextProject[],
@@ -174,10 +178,10 @@ export function developmentProjectOf(
 }
 
 /** The open's line when Vulcan could not read the workspace's projects. */
-export const PROJECTS_UNREAD_NOTE = 'Vulcan could not read the projects. The shading from other plots stays as saved.';
+const PROJECTS_UNREAD_NOTE = 'Vulcan could not read the projects. The shading from other plots stays as saved.';
 
 /** The port's projects once they have loaded: an open waits for them, so it never misses a plot's project. */
-export function settledProjectContext(port: GeometryProjectContextPort): Promise<GeometryProjectContextSnapshot> {
+function settledProjectContext(port: GeometryProjectContextPort): Promise<GeometryProjectContextSnapshot> {
   const now = port.getSnapshot();
   if (now.status !== 'loading') return Promise.resolve(now);
   return new Promise((resolve) => {

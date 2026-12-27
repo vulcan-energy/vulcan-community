@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { calculateDirectionArrow, calculateArrowPoints } from '../directionArrows';
+import { elementFixture } from './elementFixture';
 
 describe('Direction Arrow Calculations', () => {
   describe('calculateDirectionArrow', () => {
@@ -19,7 +20,7 @@ describe('Direction Arrow Calculations', () => {
         extra_json: { _slope_pitch_axis: 'orientation' },
       };
 
-      const result = calculateDirectionArrow(element as any, 30);
+      const result = calculateDirectionArrow(elementFixture(element), 30);
 
       // One fixed length for every direction arrow, footprint-independent.
       const arrowLength = 0.25;
@@ -32,13 +33,13 @@ describe('Direction Arrow Calculations', () => {
 
     it('uses the same fixed length on a large footprint as on a small one', () => {
       const arrowXFor = (coordinates: Array<{ x: number; y: number; z: number }>) =>
-        calculateDirectionArrow({
+        calculateDirectionArrow(elementFixture({
           type: 'BuildingElementOpaque' as const,
           coordinates,
           pitch: 30,
           orientation360: 90,
           extra_json: { _slope_pitch_axis: 'orientation' },
-        } as any, 0)?.arrowX;
+        }), 0)?.arrowX;
 
       expect(arrowXFor([
         { x: 0, y: 0, z: 0 },
@@ -66,7 +67,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: 180,
       };
 
-      expect(calculateDirectionArrow(element as any, 47)).toEqual({
+      expect(calculateDirectionArrow(elementFixture(element), 47)).toEqual({
         centerX: 2,
         centerY: 0,
         arrowX: 2,
@@ -85,7 +86,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: 0 // This value is ignored - arrow always points perpendicular
       };
       
-      const result = calculateDirectionArrow(element as any);
+      const result = calculateDirectionArrow(elementFixture(element));
       
       // Horizontal line A→B points east, so the outward arrow points south.
       expect(result).toEqual({
@@ -107,7 +108,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: 90 // Ignored — arrow is always perpendicular to wall geometry
       };
       
-      const result = calculateDirectionArrow(element as any);
+      const result = calculateDirectionArrow(elementFixture(element));
       
       // Horizontal line always has the same outward normal regardless of orientation360.
       expect(result?.centerX).toBeCloseTo(5, 5);
@@ -127,7 +128,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: 180 // Ignored
       };
       
-      const result = calculateDirectionArrow(element as any);
+      const result = calculateDirectionArrow(elementFixture(element));
       
       expect(result?.centerX).toBeCloseTo(5, 5);
       expect(result?.centerY).toBeCloseTo(0, 5);
@@ -146,7 +147,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: 270 // Ignored
       };
       
-      const result = calculateDirectionArrow(element as any);
+      const result = calculateDirectionArrow(elementFixture(element));
       
       expect(result?.centerX).toBeCloseTo(5, 5);
       expect(result?.centerY).toBeCloseTo(0, 5);
@@ -165,7 +166,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: 0 // Ignored
       };
       
-      const result = calculateDirectionArrow(element as any);
+      const result = calculateDirectionArrow(elementFixture(element));
       
       // Vertical line going south: perpendicular points East (90°)
       expect(result?.centerX).toBeCloseTo(0, 5);
@@ -185,7 +186,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: 45
       };
       
-      const result = calculateDirectionArrow(element as any);
+      const result = calculateDirectionArrow(elementFixture(element));
       
       // Line goes NE, so the outward normal points SE.
       const expectedArrowX = 5 + 0.25 * Math.cos((45 - 90) * Math.PI / 180);
@@ -209,7 +210,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: 0
       };
       
-      const result = calculateDirectionArrow(element as any);
+      const result = calculateDirectionArrow(elementFixture(element));
       expect(result).toBeNull();
     });
 
@@ -225,10 +226,10 @@ describe('Direction Arrow Calculations', () => {
         ]
         // No orientation360 property
       };
-      expect(calculateDirectionArrow(element as any)).toBeNull();
+      expect(calculateDirectionArrow(elementFixture(element))).toBeNull();
       // A hosted window stores none: it faces its host.
       const line = { type: 'BuildingElementTransparent' as const, coordinates: element.coordinates.slice(0, 2) };
-      expect(calculateDirectionArrow(line as any)).not.toBeNull();
+      expect(calculateDirectionArrow(elementFixture(line))).not.toBeNull();
     });
 
     it('should return null for elements with wrong number of coordinates', () => {
@@ -240,7 +241,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: 0
       };
       
-      const result = calculateDirectionArrow(element as any);
+      const result = calculateDirectionArrow(elementFixture(element));
       expect(result).toBeNull();
     });
   });
@@ -334,7 +335,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: 450 // Ignored — arrow is always perpendicular to wall geometry
       };
       
-      const result = calculateDirectionArrow(element as any);
+      const result = calculateDirectionArrow(elementFixture(element));
       
       expect(result?.orientation).toBeCloseTo(180, 5);
       expect(result?.arrowX).toBeCloseTo(5, 5);
@@ -351,7 +352,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: -90 // Ignored — arrow is always perpendicular to wall geometry
       };
       
-      const result = calculateDirectionArrow(element as any);
+      const result = calculateDirectionArrow(elementFixture(element));
       
       expect(result?.orientation).toBeCloseTo(180, 5);
       expect(result?.arrowX).toBeCloseTo(5, 5);
@@ -368,7 +369,7 @@ describe('Direction Arrow Calculations', () => {
         orientation360: 0
       };
       
-      const result = calculateDirectionArrow(element as any);
+      const result = calculateDirectionArrow(elementFixture(element));
       
       expect(result?.centerX).toBeCloseTo(0.05, 5);
       expect(result?.centerY).toBeCloseTo(0, 5);

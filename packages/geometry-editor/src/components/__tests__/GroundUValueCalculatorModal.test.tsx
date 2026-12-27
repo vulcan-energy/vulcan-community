@@ -53,3 +53,19 @@ it('shows and applies no U-value while the wind speed is not a number', () => {
   expect(apply).toBeEnabled();
   setGroundUValueCalculator(null);
 });
+
+it('closes only on a click that starts and ends on the backdrop', () => {
+  const onClose = vi.fn();
+  render(<GroundUValueCalculatorModal isOpen onClose={onClose} onApply={() => {}} basis={{ totalArea: 100, perimeter: 40 }}
+    currentData={{ total_area: 100, perimeter: 40, thickness_walls: 0.3, floor_type: 'Slab_no_edge_insulation' }} advancedFieldsData={{}} />);
+  const backdrop = document.querySelector('.modal-backdrop') as HTMLElement;
+  // A press alone, or a text selection dragged out of the dialog, does not close it.
+  fireEvent.mouseDown(backdrop);
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.mouseDown(screen.getByText('Ground floor U-value calculator'));
+  fireEvent.click(backdrop);
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.mouseDown(backdrop);
+  fireEvent.click(backdrop);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});

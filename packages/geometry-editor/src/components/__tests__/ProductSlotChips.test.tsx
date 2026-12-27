@@ -37,9 +37,9 @@ it('renders nothing when the conversion reports no slot for the element', () => 
 });
 
 it('names the source, gives the product and rule on hover, and shows the picker with no click', () => {
-  renderChips('Heat pump', [slot('Heat pump', { product_id: 600001, source: 'default', label: 'HEM Default MEV', rule: 'the only CentralisedMev product' })]);
+  renderChips('Heat pump', [slot('Heat pump', { product_id: 600001, source: 'default', label: 'HEM Default MEV', rule: 'the only centralised MEV product' })]);
   const chip = screen.getByRole('button', { name: 'HEM Default MEV · default' });
-  expect(chip.title).toBe('HEM Default MEV. The only CentralisedMev product.');
+  expect(chip).toHaveAccessibleDescription('HEM Default MEV. The only centralised MEV product.');
   expect(screen.getByText('picker for /HeatSourceWet/Heat pump')).toBeTruthy();
   fireEvent.click(chip);
   expect(screen.getByText('picker for /HeatSourceWet/Heat pump')).toBeTruthy();
@@ -47,7 +47,7 @@ it('names the source, gives the product and rule on hover, and shows the picker 
 
 it('shows a picked product as Product', () => {
   renderChips('Heat pump', [slot('Heat pump', { product_id: 693003, label: 'HEM Default ASHP 6kW' })]);
-  expect(screen.getByRole('button', { name: 'HEM Default ASHP 6kW' }).title).toBe('HEM Default ASHP 6kW. Picked on the element.');
+  expect(screen.getByRole('button', { name: 'HEM Default ASHP 6kW' })).toHaveAccessibleDescription('HEM Default ASHP 6kW. Picked on the element.');
 });
 
 // The conversion's error on the slot's path says what to pick: one message for one fault.
@@ -85,4 +85,10 @@ it('marks a slot on the row itself as the row\'s product_id field', () => {
   expect(container.querySelector('[data-field-key="product_id"]')?.textContent).toBe('picker for /Wet Emitters/Radiator');
   cleanup();
   expect(renderChips('Heat pump', [slot('Heat pump', { row_path: '/HeatSourceWet', product_id: null })]).container.querySelector('[data-field-key]')).toBeNull();
+});
+
+// The network's product is asked for on its picker, for a heat interface unit and a booster heat pump alike.
+it.each(['EnergySupply', 'EnergySupply_heat_network'])('marks a heat network slot as the plant\'s %s field', (field) => {
+  const { container } = renderChips('Plant', [slot('Plant', { path: `/HeatSourceWet/hp/${field}`, row_path: '/HeatSourceWet/hp', product_id: null })]);
+  expect(container.querySelector(`[data-field-key="${field}"]`)?.textContent).toBe(`picker for /HeatSourceWet/hp/${field}`);
 });

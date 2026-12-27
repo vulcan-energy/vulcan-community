@@ -6,6 +6,7 @@ import type { Element, ElementType } from '../geometry/types';
 import { modelToCanvas2D, canvasToModel2D } from './geometryTransform';
 import { getMechanicalVentilationDuctworkRoleStyle } from './mvhrRoles';
 import { isVerticalPitch, pitchFacing } from '../geometry/constants';
+import { PART_MEMBER_TYPE_OVERRIDE_DESCRIPTOR } from './overrideProvenance';
 
 export type CanvasShape = 'line' | 'polygon' | 'sloped-polygon' | 'point';
 
@@ -59,13 +60,13 @@ export function isSlopedPitch(pitch: unknown): boolean {
 
 // Determine canonical canvas shape for an element from its coordinates and fields
 export function getElementShape(element: Element | undefined | null): CanvasShape {
-  if (!element || !Array.isArray((element as any).coordinates)) return 'point';
-  const coordCount = (element as any).coordinates.length;
+  if (!element || !Array.isArray(element.coordinates)) return 'point';
+  const coordCount = element.coordinates.length;
   if (coordCount <= 1) return 'point';
   if (coordCount === 2) return 'line';
 
   // Check for sloped polygon: pitch > 0 && pitch < 90
-  if (isSlopedPitch((element as any).pitch)) {
+  if (isSlopedPitch((element as { pitch?: unknown }).pitch)) {
     return 'sloped-polygon';
   }
 
@@ -95,7 +96,7 @@ export function canDeleteVertexFromElement(element: Element | undefined | null):
 }
 
 // List compatible element types for a given canonical shape
-export function getCompatibleElementTypes(shape: CanvasShape): ElementType[] {
+function getCompatibleElementTypes(shape: CanvasShape): ElementType[] {
   switch (shape) {
     case 'point':
       return [
@@ -373,10 +374,27 @@ export function convertShapeCoordinates(
   return coords;
 }
 
+/**
+ * The edit that gives an element another type, as the user sets it: a type that does not take the drawn shape converts
+ * it rather than losing it, and a roof part's member records the type as the user's, so the next draw keeps it
+ * (`typeIsTheUsers`). The store drops the values the new type reads another way (`typeChangeDroppedKeys`).
+ */
+export function typeChangePatch(element: Element, type: ElementType): Partial<Element> {
+  const nextShape = isTypeShapeCompatible(type, getElementShape(element))
+    ? undefined
+    : (['point', 'line', 'polygon', 'sloped-polygon'] as const).find((candidate) => isTypeShapeCompatible(type, candidate));
+  const partMember = (element.extra_json?.hemie_bundle as { kind?: unknown } | undefined)?.kind === 'roof';
+  return {
+    type,
+    ...(nextShape ? { coordinates: convertShapeCoordinates(element, nextShape) } : {}),
+    ...(partMember ? { [PART_MEMBER_TYPE_OVERRIDE_DESCRIPTOR.flag]: PART_MEMBER_TYPE_OVERRIDE_DESCRIPTOR.positiveSense } : {}),
+  } as Partial<Element>;
+}
+
 // Geometric intersection utilities for marquee selection and collision detection
 
 // Check if two line segments intersect
-export function segmentsIntersect(
+function segmentsIntersect(
   p1: { x: number, y: number },
   p2: { x: number, y: number },
   p3: { x: number, y: number },
@@ -433,20 +451,6 @@ export function isColinear(
   return crossNorm <= tol;
 }
 
-// Check if point lies on segment within tolerance
-export function onSegment(
-  s1: { x: number, y: number },
-  s2: { x: number, y: number },
-  p: { x: number, y: number },
-  tol: number = 1e-6
-): boolean {
-  const minX = Math.min(s1.x, s2.x) - tol;
-  const maxX = Math.max(s1.x, s2.x) + tol;
-  const minY = Math.min(s1.y, s2.y) - tol;
-  const maxY = Math.max(s1.y, s2.y) + tol;
-  return p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
-}
-
 // Check if a line segment intersects with a rectangle
 export function segmentIntersectsRect(
   p1: { x: number, y: number },
@@ -474,30 +478,6 @@ export function segmentIntersectsRect(
   }
 
   return false;
-}
-
-/**
- * World plan (x,y) center of the axis-aligned bounding box of all element vertex coordinates.
- * Used to frame the 2D view after a full model import.
- */
-export function computePlanViewBoundsCenter(elements: Element[]): { x: number; y: number } | null {
-  const xs: number[] = [];
-  const ys: number[] = [];
-  for (const el of elements) {
-    const coords = (el as { coordinates?: Array<{ x: number; y: number }> }).coordinates;
-    if (!coords || coords.length === 0) continue;
-    for (const p of coords) {
-      if (Number.isFinite(p.x) && Number.isFinite(p.y)) {
-        xs.push(p.x);
-        ys.push(p.y);
-      }
-    }
-  }
-  if (xs.length === 0) return null;
-  return {
-    x: (Math.min(...xs) + Math.max(...xs)) / 2,
-    y: (Math.min(...ys) + Math.max(...ys)) / 2,
-  };
 }
 
 // Coordinate transformation utilities

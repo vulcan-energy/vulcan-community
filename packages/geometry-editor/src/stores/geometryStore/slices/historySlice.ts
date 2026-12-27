@@ -69,8 +69,9 @@ const entrySelection = (state: GeometryState): Pick<HistoryEntry, 'selection' | 
 };
 
 /** The selection a state keeps: ids that no longer exist drop out. */
-export function survivingSelection(state: Pick<GeometryState, 'selection' | 'selectedElementIds' | 'zones' | 'elementsById'>) {
-  const sel = state.selection;
+export function survivingSelection(state: Pick<GeometryState,
+  'selection' | 'selectedElementIds' | 'spaceLabellerSelectedLabelId' | 'zones' | 'elementsById' | 'spaceLabelsById'>) {
+  const { selection: sel, spaceLabellerSelectedLabelId: label } = state;
   const survives =
     !sel ||
     sel.type === 'global' ||
@@ -79,6 +80,7 @@ export function survivingSelection(state: Pick<GeometryState, 'selection' | 'sel
   return {
     selectedElementIds: state.selectedElementIds.filter((id) => id in state.elementsById),
     selection: survives ? sel : null,
+    spaceLabellerSelectedLabelId: label && label in state.spaceLabelsById ? label : null,
   };
 }
 
@@ -88,7 +90,7 @@ export function survivingSelection(state: Pick<GeometryState, 'selection' | 'sel
  * `default` and `derived` are the editor's own fills and follow-ups: they neither dirty the model,
  * add a step nor record (see `writeAs`).
  */
-export type WriteIntent = 'user' | 'default' | `preset:${string}` | 'derived';
+type WriteIntent = 'user' | 'default' | `preset:${string}` | 'derived';
 
 export interface HistorySlice {
   /**
@@ -96,6 +98,11 @@ export interface HistorySlice {
    * cannot tell it. Ask it through `provenanceOf`; saved as the `Provenance` Metadata row.
    */
   provenance: ProvenanceTable;
+  /**
+   * Records who wrote an element's fields, as the user's gesture: a host puts back its estimate
+   * (`estimate:<source>`) after writing the values through the form's own commit.
+   */
+  setFieldSources: (elementId: string, sources: Readonly<Record<string, ProvenanceSource>>) => void;
   history: HistoryEntry[];
   historyIndex: number;
   maxHistorySize: number;
@@ -128,6 +135,11 @@ export interface HistorySlice {
    */
   writeAs: <T>(intent: WriteIntent, write: () => T) => T;
   /**
+   * Runs `arrive`, which brings the target's schema into use, as a `derived` write: the schema decides which rows a
+   * save writes, so a model just opened stays clean when it comes after the open.
+   */
+  asSchemaArrival: (arrive: () => void) => void;
+  /**
    * The intent of the write in progress: `user` outside `writeAs` and document loads. A preset
    * write is the user's gesture and reports `user`.
    */
@@ -138,12 +150,18 @@ export interface HistorySlice {
    * (`writeIntent`) stay still.
    */
   asDocumentLoad: <T>(load: () => T) => T;
+  /** True inside `asDocumentLoad`: an open, or a late open fix. */
+  inDocumentLoad: () => boolean;
   /**
    * Runs a follower's writes inside the user edit that triggered them, as `derived`: they ride in
    * that edit's step and record no source. No export, so it costs nothing per edit. Only for code
    * that runs while the user's edit is being applied.
    */
   asEditFollowUp: <T>(write: () => T) => T;
+  /** Runs an edit of several writes as one undo step: one that throws, or gives a `problem`, leaves the model and its undo steps as they were. */
+  allOrNothing: <T>(write: () => T) => T;
+  /** True inside `allOrNothing`: a draw that owns what its writes mean. */
+  inWholeEdit: () => boolean;
 }
 
 export type GeometryStoreSlice = StateCreator<GeometryState, [], [], HistorySlice>;
@@ -169,6 +187,9 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
   // Depth of the editor's own writes in progress; the change subscriber starts no capture during them.
   let systemWriteDepth = 0;
   let systemIntent: WriteIntent = 'user';
+  let documentLoadDepth = 0;
+  // Inside `allOrNothing`: the step its writes asked for, captured once they all stand.
+  let wholeEdit: { label: string | null } | null = null;
   // The source user writes record; a preset write names its preset.
   let recordSource: ProvenanceSource = 'user';
   const asSystem = <T>(intent: WriteIntent, run: () => T): T => {
@@ -280,6 +301,12 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
     } catch { /* keep the entry text */ }
     const history = state.history.slice();
     history[target] = { ...entry, csv, floors: get().floors };
+    // Back at the saved step the model is saved, though its text can differ now (the target's schema came after it).
+    if (state.lastSavedCsv && stripModelVersionRow(state.lastSavedCsv) === entry.csv && csv !== entry.csv) {
+      const text = getDocumentCsv();
+      asSystem('derived', () => set({ lastSavedCsv: text }));
+      documentCsvCache = { state: get(), csv: text };
+    }
     setHistory({
       history,
       historyIndex: target,
@@ -334,11 +361,16 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
     return result;
   };
 
+  const asSchemaArrival = (arrive: () => void): void => {
+    // The text depends on the schema, which is not in the state: a new state identity drops the cached text.
+    writeAs('derived', () => { arrive(); set({}); });
+  };
+
   // Every user change records its fields' source and (re)starts the capture window.
   api.subscribe((state, previous) => {
     if (systemWriteDepth > 0 || isHistoryOnlyChange(state, previous)) return;
+    if (state.elementsById !== previous.elementsById || state.spaceLabelsById !== previous.spaceLabelsById) selectionBeforeEdit ??= entrySelection(previous);
     if (state.elementsById !== previous.elementsById) {
-      selectionBeforeEdit ??= entrySelection(previous);
       const provenance = recordProvenance(
         state.provenance,
         previous.elementsById,
@@ -357,6 +389,12 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
 
   return {
     provenance: {},
+    setFieldSources: (elementId, sources) => {
+      const table = get().provenance;
+      const entries = { ...table[elementId], ...sources };
+      if (Object.keys(sources).every((field) => table[elementId]?.[field] === sources[field])) return;
+      set({ provenance: { ...table, [elementId]: entries } });
+    },
     history: [],
     historyIndex: -1,
     maxHistorySize: 50,
@@ -368,7 +406,9 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
     // The editor's own writes add no step (`writeAs`): a follower's add inside a user edit (a part
     // drawn again after a move) rides in that edit's step, which the pending capture takes.
     saveToHistory: (source = 'unspecified') => {
-      if (systemWriteDepth === 0) capture(source);
+      if (systemWriteDepth > 0) return;
+      if (wholeEdit) wholeEdit.label ??= source;
+      else capture(source);
     },
     saveToHistoryDebounced: () => {},
     seedHistory: (label, csv) => {
@@ -383,8 +423,34 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
     undo: () => goTo(-1),
     redo: () => goTo(1),
     writeAs,
+    asSchemaArrival,
     writeIntent: () => systemIntent,
-    asDocumentLoad: (load) => asSystem('derived', load),
+    asDocumentLoad: (load) => {
+      documentLoadDepth += 1;
+      try {
+        return asSystem('derived', load);
+      } finally {
+        documentLoadDepth -= 1;
+      }
+    },
+    inDocumentLoad: () => documentLoadDepth > 0,
     asEditFollowUp: (write) => asSystem('derived', write),
+    inWholeEdit: () => wholeEdit !== null,
+    allOrNothing: (write) => {
+      const before = get();
+      const outer = wholeEdit;
+      const edit = (wholeEdit = { label: null as string | null });
+      let done = false;
+      try {
+        const result = write();
+        done = !(typeof result === 'object' && result !== null && 'problem' in result);
+        return result;
+      } finally {
+        wholeEdit = outer;
+        if (!done) {
+          if (get() !== before) asSystem('derived', () => set(before));
+        } else if (edit.label !== null) get().saveToHistory(edit.label);
+      }
+    },
   };
 };

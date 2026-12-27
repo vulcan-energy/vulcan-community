@@ -53,8 +53,7 @@ cleanup_build_temp() {
 }
 trap cleanup_build_temp EXIT
 
-# FHS preprocessing uses Rayon. Scope the browser flags to the WASM target so
-# wasm-pack's native helper installation never inherits incompatible flags.
+# Scope the browser flags to the WASM target so wasm-pack's native helper installation never inherits incompatible flags.
 rust_sysroot="$(rustc --print sysroot)"
 build_home="${HOME:-}"
 cargo_home="${CARGO_HOME:-}"
@@ -63,12 +62,9 @@ if [[ -z "$cargo_home" && -n "$build_home" ]]; then
 fi
 build_tmp_root="${TMPDIR:-/tmp}"
 build_tmp_root="${build_tmp_root%/}"
-wasm_rustflags='-C target-feature=+atomics,+bulk-memory,+simd128,+nontrapping-fptoint,+sign-ext,+extended-const --cfg getrandom_backend="wasm_js"'
-# Newer rustc no longer gives +atomics a shared, imported memory with exported
-# TLS symbols; the Rayon pool needs them, and wasm-bindgen needs __heap_base.
-wasm_rustflags+=' -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--max-memory=1073741824'
-wasm_rustflags+=' -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align'
-wasm_rustflags+=' -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base'
+# No +atomics or shared memory: a check takes under a second on one thread, and Rayon runs on the
+# calling thread where it cannot start others. So the site needs no thread pool or isolation headers.
+wasm_rustflags='-C target-feature=+simd128,+nontrapping-fptoint,+sign-ext,+extended-const --cfg getrandom_backend="wasm_js"'
 
 # Cargo's target-specific RUSTFLAGS variable is whitespace-delimited. Reject an
 # unsupported checkout/toolchain path instead of silently producing an
@@ -120,18 +116,20 @@ wasm-pack build \
 
 declarations="$staging_dir/vulcan_model_wasm.d.ts"
 wasm_binary="$staging_dir/vulcan_model_wasm_bg.wasm"
+# The editor's converter rules come from the list every host registers (MODEL_RULE_EXPORTS), not a copy.
+model_rule_exports="$(node --input-type=module -e '
+const { MODEL_RULE_EXPORTS } = await import(process.argv[1]);
+process.stdout.write(MODEL_RULE_EXPORTS.join(" "));
+' "$community_root/packages/geometry-editor/src/lib/modelRuleExports.ts")"
+# shellcheck disable=SC2086 # one word per export name
 for export_name in \
     convert_geometry_csv_request \
     hem_core_version \
     fhs_wrapper_version \
     validate_fhs_preflight \
-    fabric_presets \
-    fabric_preset_check \
-    fabric_preset_element \
-    fabric_preset_family \
-    initialize_rayon_thread_pool
+    $model_rule_exports
 do
-    if ! grep -q "$export_name" "$declarations"; then
+    if ! grep -q "^export function $export_name(" "$declarations"; then
         echo "Generated Community WASM is missing export: $export_name" >&2
         exit 1
     fi
@@ -144,6 +142,9 @@ then
     echo "Generated Community WASM or its glue contains a non-portable private build path." >&2
     exit 1
 fi
+
+# What the pregate compares to see whether these bindings are older than their Rust.
+"$script_dir/model-wasm-source-hash.sh" > "$staging_dir/.source-hash"
 
 backup_parent="$(mktemp -d "$build_tmp_root/vulcan-community-model-wasm-backup.XXXXXX")"
 backup_dir="$backup_parent/model-wasm"

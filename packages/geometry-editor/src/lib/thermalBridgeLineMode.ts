@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-export const TB_LINE_MODE_KEY = '_tb_line_mode';
+const TB_LINE_MODE_KEY = '_tb_line_mode';
 
 export type TbLineMode = 'plan' | 'vertical' | 'slope';
 

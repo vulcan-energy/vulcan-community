@@ -27,6 +27,7 @@ export function GeometryFilesConfirmDialog({
 
   const content = (
     <div
+      role="presentation"
       className="geometry-files-dialog-backdrop"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onCancel();

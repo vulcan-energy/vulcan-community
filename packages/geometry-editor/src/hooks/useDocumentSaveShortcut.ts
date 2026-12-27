@@ -55,6 +55,11 @@ export function useDocumentSaveShortcut({
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
+      // A field that applies its value when the edit ends (a wall's width) applies it now, so the save has it.
+      if (activeInsideOwner && activeElement instanceof HTMLElement) {
+        activeElement.blur();
+        activeElement.focus();
+      }
       const saveActions = root.querySelectorAll<HTMLButtonElement>('button[data-geometry-save-action]');
       if (saveActions.length > 0) {
         // The visible action owns format review and disabled/saving behavior.

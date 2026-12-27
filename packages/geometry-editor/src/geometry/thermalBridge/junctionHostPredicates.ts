@@ -27,7 +27,6 @@ import { isExternalLineWall, isHeatLossLineWall } from './proposeExternalCorners
 import { isExternalDoorFacadeOpening, isWallFacadeOpening } from './proposeFacadeOpenings';
 import { isRoofWindowOpening } from './proposeRoofOpenings';
 import { isPartyWallVerticalEnvelopeLine } from './proposePartyWallToExternalE18';
-import { isSlopedRoofOpaqueForP4P5 } from './proposePartyWallToSlopedRoofP4P5';
 import { isSlopedPitchedRoofElementForEavesGable } from './proposeSlopedRoofEavesGable';
 
 function isBasementGroundHost(g: BuildingElementGround): boolean {
@@ -223,7 +222,7 @@ export function validateHostForProposerPattern(
       }
       return {
         ok: false,
-        detail: 'Expected basement ground (Heated_basement or Unheated_basement polygon).',
+        detail: 'Expected a basement floor, heated or unheated.',
       };
     case 'roof_window_opening_2pt':
       if (host.type === 'BuildingElementTransparent' && isRoofWindowOpening(host as BuildingElementTransparent)) {
@@ -264,7 +263,7 @@ export function validateHostForProposerPattern(
       if (isPartyWallVerticalEnvelopeLine(host)) return { ok: true, detail: '' };
       if (host.type === 'BuildingElementOpaque') {
         const o = host as BuildingElementOpaque;
-        if (isSlopedRoofOpaqueForP4P5(o)) return { ok: true, detail: '' };
+        if (isSlopedPitchedRoofElementForEavesGable(o)) return { ok: true, detail: '' };
         if (isFlatRoofOpaqueForPartyWallToFlatRoofP4(o)) return { ok: true, detail: '' };
       }
       return {

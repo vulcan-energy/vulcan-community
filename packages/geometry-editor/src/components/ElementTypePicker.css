@@ -87,6 +87,22 @@
   border-color: var(--border-subtle);
 }
 
+.element-type-picker__option[aria-disabled='true'] {
+  background: transparent;
+  border-color: transparent;
+  cursor: not-allowed;
+}
+
+/* Dimmed as every other choice that cannot be made; the reason under it keeps its full contrast. */
+.element-type-picker__option[aria-disabled='true'] .element-type-picker__option-label {
+  opacity: 0.5;
+}
+
+/* The reason a type cannot be picked is read whole. */
+.element-type-picker__option[aria-disabled='true'] .element-type-picker__option-subtitle {
+  white-space: normal;
+}
+
 .element-type-picker__option.is-selected {
   background: var(--surface-overlay-selected, var(--accent-bg));
   border-color: var(--accent-primary);

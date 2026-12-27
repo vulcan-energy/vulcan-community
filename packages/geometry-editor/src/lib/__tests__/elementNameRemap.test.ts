@@ -11,8 +11,6 @@ import {
 } from '../elementNameRemap';
 
 const makeElement = (overrides: Partial<Element> & { id: string; name: string }): Element => ({
-  id: overrides.id,
-  name: overrides.name,
   type: 'BuildingElementOpaque',
   coordinates: [],
   parent_element: null,
@@ -108,10 +106,10 @@ describe('elementNameRemap', () => {
     expect(result.extra_json?.hemie_bundle).toEqual({ kind: 'bay', bundle_id: 'bay-1', role: 'left-wall', host_wall: 'Front wall' });
   });
 
-  it('a wall rename moves a roof part’s edge types and the wall in every member’s role', () => {
+  it('a wall rename moves a roof part’s edge types, slope pitches, Room position, Room over and the wall in every member’s role', () => {
     const wall = makeElement({ id: 'wall', name: 'Wall (S)' });
     const tag = (role: string, extra = {}) => ({ extra_json: { hemie_bundle: { kind: 'roof', bundle_id: 'roof-0', role, ...extra } } });
-    const anchor = makeElement({ id: 'a', name: 'Roof 1 Wall (S) slope', ...tag('slope:Wall (S)', { parameters: { level: 0, at: { x: 1, y: 1 }, edges: { 'Wall (S)': 'gable', 'Wall (N)': 'eaves' } } }) });
+    const anchor = makeElement({ id: 'a', name: 'Roof 1 Wall (S) slope', ...tag('slope:Wall (S)', { parameters: { level: 0, at: { x: 1, y: 1 }, edges: { 'Wall (S)': 'gable', 'Wall (N)': 'eaves' }, edgePitch: { 'Wall (S)': 30 }, roomPosition: 'Wall (S)', roomWing: 'Wall (S)' } }) });
     const upper = makeElement({ id: 'b', name: 'Roof 1 Wall (S) upper slope 2', ...tag('slope:Wall (S):upper:2') });
     const other = makeElement({ id: 'c', name: 'Roof 1 Wall (N) slope', ...tag('slope:Wall (N)') });
     const over = makeElement({ id: 'd', name: 'Roof 1 Wall (S) slope over ceiling', ...tag('over:Wall (S)') });
@@ -124,9 +122,23 @@ describe('elementNameRemap', () => {
     const bundle = (id: string) => result.elementsById[id].extra_json?.hemie_bundle as { role: string; parameters?: { edges: Record<string, string> } };
     expect(bundle('a').role).toBe('slope:Front wall');
     expect(bundle('a').parameters?.edges).toEqual({ 'Front wall': 'gable', 'Wall (N)': 'eaves' });
+    expect(bundle('a').parameters).toMatchObject({ edgePitch: { 'Front wall': 30 }, roomPosition: 'Front wall', roomWing: 'Front wall' });
     expect(bundle('b').role).toBe('slope:Front wall:upper:2');
     expect(['d', 'e', 'f'].map((id) => bundle(id).role)).toEqual(['over:Front wall', 'void:Front wall', 'knee:Front wall:set-in']);
     expect(result.elementsById.c).toBe(other);
+  });
+
+  it('a wall rename moves the wall in a roof part’s glazing, loft and cheek roles, and in the roof a covered bay keeps', () => {
+    const roof = (role: string) => makeElement({ id: role, name: role, extra_json: { hemie_bundle: { kind: 'roof', bundle_id: 'roof-0', role } } });
+    const map = new Map([['Bay 1 front', 'Porch']]);
+    const role = (from: string) => (remapElementNameReferences(roof(from), map).extra_json?.hemie_bundle as { role: string }).role;
+    expect(['glazing:Bay 1 front:upper:2', 'loft:Bay 1 front', 'cheek:Bay 1 front', 'slope:Bay 1 front:plane 2'].map(role))
+      .toEqual(['glazing:Porch:upper:2', 'loft:Porch', 'cheek:Porch', 'slope:Porch:plane 2']);
+
+    const coveredRoof = { level: 0, at: { x: 1, y: 1 }, edges: { 'Bay 1 front': 'gable' }, edgePitch: { 'Bay 1 front': 30 } };
+    const bay = makeElement({ id: 'b', name: 'Bay 1 front', extra_json: { hemie_bundle: { kind: 'bay', bundle_id: 'bay-1', role: 'front-wall', host_wall: 'Wall (S)', parameters: { centre: 3, coveredRoof } } } });
+    expect((remapElementNameReferences(bay, map).extra_json?.hemie_bundle as { parameters: unknown }).parameters)
+      .toEqual({ centre: 3, coveredRoof: { level: 0, at: { x: 1, y: 1 }, edges: { Porch: 'gable' }, edgePitch: { Porch: 30 } } });
   });
 
   it('remaps wet emitter distribution system references', () => {

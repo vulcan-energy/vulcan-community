@@ -25,20 +25,16 @@
 use serde::Serialize;
 use serde_json::Value;
 
-const H_RI: f64 = 5.13;
-const H_CI_UPWARDS: f64 = 5.0;
-const H_CI_HORIZONTAL: f64 = 2.5;
-const H_CI_DOWNWARDS: f64 = 0.7;
-const H_CE: f64 = 20.0;
-const H_RE: f64 = 4.14;
-const PITCH_LIMIT_HORIZ_CEILING: f64 = 60.0;
-const PITCH_LIMIT_HORIZ_FLOOR: f64 = 120.0;
 const FRAC_EPS: f64 = 1e-9;
 const FRAC_ALIGN_EPS: f64 = 1e-5;
 const MAX_UPPER_TO_LOWER_RATIO: f64 = 1.5;
 const DEFAULT_R_SE: f64 = 0.04;
 const DEFAULT_UNVENTILATED_GAP_M: f64 = 0.05;
-const LOW_EMISSIVITY_MIN_GAP_M: f64 = 0.025;
+/// The surface coefficients and the low emissivity cavity's smallest gap: `fabric_values.json`,
+/// which the editor reads too.
+fn low_emissivity_min_gap_m() -> f64 {
+    crate::shared_tables::FABRIC.low_emissivity_min_gap_m
+}
 
 /// True for a number above zero (false for NaN, as the editor's `!(x > 0)` reads it).
 fn positive(x: f64) -> bool {
@@ -49,18 +45,20 @@ fn non_negative(x: f64) -> bool {
     x >= 0.0
 }
 
-fn r_se_default() -> f64 {
-    1.0 / (H_CE + H_RE)
+pub(crate) fn r_se_default() -> f64 {
+    let c = &crate::shared_tables::FABRIC.surface_coefficients;
+    1.0 / (c.h_ce + c.h_re)
 }
 
 /// R_si by pitch (degrees from horizontal).
-fn r_si_for_pitch(pitch: f64) -> f64 {
-    if (PITCH_LIMIT_HORIZ_CEILING..=PITCH_LIMIT_HORIZ_FLOOR).contains(&pitch) {
-        1.0 / (H_RI + H_CI_HORIZONTAL)
-    } else if pitch < PITCH_LIMIT_HORIZ_CEILING {
-        1.0 / (H_RI + H_CI_UPWARDS)
+pub(crate) fn r_si_for_pitch(pitch: f64) -> f64 {
+    let c = &crate::shared_tables::FABRIC.surface_coefficients;
+    if (c.pitch_limit_horiz_ceiling..=c.pitch_limit_horiz_floor).contains(&pitch) {
+        1.0 / (c.h_ri + c.h_ci_horizontal)
+    } else if pitch < c.pitch_limit_horiz_ceiling {
+        1.0 / (c.h_ri + c.h_ci_upwards)
     } else {
-        1.0 / (H_RI + H_CI_DOWNWARDS)
+        1.0 / (c.h_ri + c.h_ci_downwards)
     }
 }
 
@@ -207,7 +205,7 @@ impl Cavity {
                 "unventilated_low_emissivity_horizontal"
                 | "unventilated_low_emissivity_upwards"
                 | "unventilated_low_emissivity_downwards",
-            ) => Some(LOW_EMISSIVITY_MIN_GAP_M),
+            ) => Some(low_emissivity_min_gap_m()),
             Some("unventilated_wall_cavity_high_emissivity") => Some(DEFAULT_UNVENTILATED_GAP_M),
             other => (other.is_some_and(|t| !t.is_empty())
                 || finite_positive(self.fixed_resistance).is_some())
@@ -233,7 +231,7 @@ impl Cavity {
                 "unventilated_low_emissivity_horizontal"
                 | "unventilated_low_emissivity_upwards"
                 | "unventilated_low_emissivity_downwards",
-            ) => (LOW_EMISSIVITY_MIN_GAP_M, "low"),
+            ) => (low_emissivity_min_gap_m(), "low"),
             Some("unventilated_wall_cavity_high_emissivity") => {
                 (DEFAULT_UNVENTILATED_GAP_M, "high")
             }
@@ -258,7 +256,7 @@ impl Cavity {
         match self.emissivity.as_deref() {
             Some("high") => Ok(if gap <= 0.0155 { 0.17 } else { 0.18 }),
             Some("low") => {
-                if gap + 1e-9 < LOW_EMISSIVITY_MIN_GAP_M {
+                if gap + 1e-9 < low_emissivity_min_gap_m() {
                     return Err("Low-emissivity cavities need a gap of at least 25 mm in the current BR 443-based convention.".into());
                 }
                 Ok(match heat_flow(pitch) {
@@ -419,7 +417,7 @@ fn bridge_terms(
     for (bi, b) in bridges.iter().enumerate() {
         let tag = format!("Repeating bridge {}", bi + 1);
         if !b.has_material_id {
-            errors.push(format!("{tag}: select a bridge material."));
+            errors.push(format!("{tag}: choose a bridge material."));
             continue;
         }
         let Some(v) = value(&b.material) else {
@@ -845,20 +843,23 @@ fn combined(layers: &[Layer], pitch: f64) -> Combined {
     }
 }
 
-fn layout_errors(layers: &[Layer], raw: &[Value]) -> Vec<String> {
+/// `suspended`: a suspended floor, whose ventilated void can be the last layer, over bare ground. `assembly_fabric` says
+/// what is wrong with the void of one.
+fn layout_errors(layers: &[Layer], raw: &[Value], suspended: bool) -> Vec<String> {
     let mut errors = Vec::new();
     let n = layers.len();
     let is_cavity = |i: usize| matches!(layers[i], Layer::Cavity(_));
     if n == 0 {
         return vec!["Add at least one layer.".into()];
     }
-    if n == 1 && is_cavity(0) {
+    if n == 1 && is_cavity(0) && !suspended {
         return vec!["A cavity cannot be the only layer — add solid layers on the heated side and on the outside.".into()];
     }
-    if is_cavity(0) {
+    if is_cavity(0) && !(suspended && n == 1) {
         errors.push("The innermost layer cannot be a cavity — put a solid leaf against the heated space first.".into());
     }
-    if n > 1 && is_cavity(n - 1) {
+    let void_above = !well_ventilated_indices(&layers[..n - 1]).is_empty();
+    if is_cavity(n - 1) && (!suspended || void_above) {
         errors.push("The outermost layer cannot be a cavity — put a solid outer leaf last.".into());
     }
     if (0..n - 1).any(|i| is_cavity(i) && is_cavity(i + 1)) {
@@ -872,7 +873,7 @@ fn layout_errors(layers: &[Layer], raw: &[Value]) -> Vec<String> {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 if id.trim().is_empty() {
-                    errors.push(format!("Layer {}: select a material.", i + 1));
+                    errors.push(format!("Layer {}: choose a material.", i + 1));
                 }
                 if !positive(s.thickness) {
                     errors.push(format!(
@@ -921,6 +922,75 @@ struct AnnexInputs {
     inverted_roof: bool,
     p_mm_per_day: f64,
     f_times_x: f64,
+}
+
+impl AnnexInputs {
+    fn read(annex: Option<&Value>) -> Self {
+        let num = |k: &str, default: f64| {
+            annex
+                .and_then(|a| a.get(k))
+                .and_then(Value::as_f64)
+                .unwrap_or(default)
+        };
+        Self {
+            fastener_nf: num("fastenerNf_per_m2", 0.0),
+            fastener_chi: num("fastenerChi_W_per_m2K", 0.0),
+            inverted_roof: annex
+                .and_then(|a| a.get("invertedRoof"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            p_mm_per_day: num("p_mm_per_day", 2.5),
+            f_times_x: num("f_times_x", 0.04),
+        }
+    }
+}
+
+/// Why a build-up's Annex F inputs cannot be used: a negative one (older editors could save one)
+/// is refused, not read as no correction. Only the inputs the correction uses are checked, so an
+/// unused one never blocks. Separate from the layer checks: a run keeps the stored values for an
+/// invalid stack (`derive_assembly_row`) but refuses these.
+pub(crate) fn annex_input_errors(envelope: &Value, element: AssemblyElement<'_>) -> Vec<String> {
+    let layers: Vec<Layer> = envelope
+        .pointer("/assemblySnapshot/layers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(read_layer)
+        .collect();
+    // A suspended floor's void takes the place of Annex F (`assembly_fabric`).
+    let void = element.element_type == "BuildingElementGround"
+        && element.floor_type == Some("Suspended_floor")
+        && !well_ventilated_indices(&layers).is_empty();
+    if void {
+        return Vec::new();
+    }
+    let annex = AnnexInputs::read(envelope.get("annexF_v1"));
+    let mut errors = Vec::new();
+    let mut below = |value: f64, field: &str, fix: &str| {
+        if value < 0.0 {
+            errors.push(format!("{field} is below zero. {fix}"));
+        }
+    };
+    let no_fasteners = "Enter 0 or more, or leave the value blank for no fasteners.";
+    below(
+        annex.fastener_nf,
+        "Fasteners per square metre",
+        no_fasteners,
+    );
+    below(annex.fastener_chi, "Heat loss per fastener", no_fasteners);
+    if annex.inverted_roof && element.is_roof {
+        below(
+            annex.p_mm_per_day,
+            "Heating-season rainfall",
+            "Enter 0 or more, or leave the value blank for the default.",
+        );
+        below(
+            annex.f_times_x,
+            "Drainage / system factor (f×x)",
+            "Enter 0 or more, or leave the value blank for no inverted roof.",
+        );
+    }
+    errors
 }
 
 /// Which cavity drives the air-void correction and R₁: the only one, the one picked, or the first.
@@ -977,7 +1047,7 @@ fn u_of(r_layers: f64, pitch: f64, r_se: f64) -> (f64, f64) {
 }
 
 /// Annex F on the whole construction; the ΔU to add to the element's U (a half construction
-/// takes half the corrected resistance).
+/// takes half the corrected resistance), and the parts of the whole that fasteners and rain add.
 #[allow(clippy::too_many_arguments)]
 fn annex_f_delta_u(
     r_full_mean: f64,
@@ -991,7 +1061,7 @@ fn annex_f_delta_u(
     level: u8,
     annex: &AnnexInputs,
     is_roof: bool,
-) -> (f64, f64) {
+) -> (f64, f64, f64, f64) {
     let (u0, _) = u_of(r_full_mean, pitch, r_se);
     let (_, r_tot) = u_of(r_full_series, pitch, r_se);
     let idx = if effective_len == 0 {
@@ -1037,7 +1107,7 @@ fn annex_f_delta_u(
         let u_half = |r: f64| u_of(r / 2.0, pitch, r_se).0;
         u_half(r_corrected_full) - u_half(r_full_mean)
     };
-    (total, for_element)
+    (total, for_element, du_f, du_r)
 }
 
 /// What a build-up gives an element.
@@ -1105,12 +1175,6 @@ pub fn assembly_fabric(
         .map(Vec::as_slice)
         .unwrap_or_default();
     let annex = envelope.get("annexF_v1");
-    let annex_num = |k: &str, default: f64| {
-        annex
-            .and_then(|a| a.get(k))
-            .and_then(Value::as_f64)
-            .unwrap_or(default)
-    };
     let mut layers: Vec<Layer> = raw.iter().map(read_layer).collect();
     // The air-void level stated with the corrections sits on its cavity.
     if let Some(a) = annex {
@@ -1122,16 +1186,7 @@ pub fn assembly_fabric(
             }
         }
     }
-    let annex_inputs = AnnexInputs {
-        fastener_nf: annex_num("fastenerNf_per_m2", 0.0),
-        fastener_chi: annex_num("fastenerChi_W_per_m2K", 0.0),
-        inverted_roof: annex
-            .and_then(|a| a.get("invertedRoof"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        p_mm_per_day: annex_num("p_mm_per_day", 2.5),
-        f_times_x: annex_num("f_times_x", 0.04),
-    };
+    let annex_inputs = AnnexInputs::read(annex);
     let picked = envelope
         .pointer("/assemblySnapshot/annexFPrimaryCavityLayerIndex")
         .map(|v| v.as_u64().map(|i| i as usize))
@@ -1150,7 +1205,7 @@ pub fn assembly_fabric(
     );
     let suspended = ground && element.floor_type == Some("Suspended_floor");
 
-    let mut errors = layout_errors(&layers, raw);
+    let mut errors = layout_errors(&layers, raw, suspended);
     // A suspended floor's ventilated void splits the deck (R_f) from the insulation below (R_g).
     let mut void_split: Option<(usize, Option<f64>)> = None;
     if suspended {
@@ -1173,7 +1228,7 @@ pub fn assembly_fabric(
                         errors.push("Add at least one floor-construction layer above the ventilated underfloor void.".into());
                     }
                     if !height.is_some_and(|h| h > 0.0) {
-                        errors.push("Ventilated underfloor void needs a positive gap to derive height_upper_surface.".into());
+                        errors.push("Enter a gap above 0 for the ventilated underfloor void: the gap gives the upper surface height.".into());
                     }
                 }
             }
@@ -1211,6 +1266,10 @@ pub fn assembly_fabric(
     if !positive(r_mean) || !positive(u) {
         return Err(vec!["Invalid U-value".into()]);
     }
+    let annex_errors = annex_input_errors(envelope, element);
+    if !annex_errors.is_empty() {
+        return Err(annex_errors);
+    }
     let mut annex_r1_index = None;
     let mut air_void_level = 0;
     let annex_f = if ground && void_split.is_some() {
@@ -1240,7 +1299,7 @@ pub fn assembly_fabric(
             element.is_roof,
         ))
     };
-    let (delta_u_total, delta_u) = annex_f.unwrap_or((0.0, 0.0));
+    let (delta_u_total, delta_u, fasteners, rain) = annex_f.unwrap_or_default();
 
     // HEM convention: R reproduces the final U where a ΔU or a non-default R_se applies.
     let rounded_r = round2(r_mean);
@@ -1256,7 +1315,18 @@ pub fn assembly_fabric(
         rounded_r
     };
     if !(r_write.is_finite() && r_write > 0.0) {
-        return Err(vec!["This assembly gives a non-positive construction resistance for HEM — check the layers and any Annex F / surface-resistance corrections.".into()]);
+        // Layers that round to no resistance are at fault themselves; else the larger correction is.
+        let is_corrected = rounded_r > 0.0 && fasteners.max(rain) > 0.0;
+        return Err(vec![if is_corrected && fasteners >= rain {
+            "The fasteners let through more heat than the layers hold back. Check the number of fasteners and the heat loss per fastener."
+        } else if is_corrected {
+            "The rain takes more heat than the layers hold back. Check the heating-season rainfall and the drainage factor."
+        } else if calc_layers.len() == 1 {
+            "Layer 1 holds back almost no heat. Check its thickness and conductivity, or add the other layers."
+        } else {
+            "The layers hold back almost no heat. Check the thickness and conductivity of each layer, or add the missing layers."
+        }
+        .into()]);
     }
 
     let areal = ht
@@ -1312,9 +1382,13 @@ fn cell_number(v: Option<&Value>) -> Option<f64> {
 pub(crate) fn derive_assembly_row(
     row: &Row,
     areal: Option<crate::ArealHeatCapacityInput>,
-) -> Option<Row> {
-    let extra = row.get("extra_json")?.as_object()?;
-    let envelope = extra.get("vulcan_assembly_v1")?;
+) -> Result<Option<Row>, Vec<String>> {
+    let Some(extra) = row.get("extra_json").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let Some(envelope) = extra.get("vulcan_assembly_v1") else {
+        return Ok(None);
+    };
     // The schema type, so an alias ("Floor", "Party") takes its element's rule.
     let element_type = crate::builder::map_csv_type_to_schema_type(
         row.get("Type").and_then(Value::as_str).unwrap_or_default(),
@@ -1339,12 +1413,16 @@ pub(crate) fn derive_assembly_row(
             || (element_type == "BuildingElementOpaque" && pitch == 0.0),
         floor_type,
     };
+    let annex_errors = annex_input_errors(envelope, element);
+    if !annex_errors.is_empty() {
+        return Err(annex_errors);
+    }
     let Ok(fabric) = assembly_fabric(envelope, element) else {
-        return crate::target_mappings::derive_assembly_areal_heat_capacity(
+        return Ok(crate::target_mappings::derive_assembly_areal_heat_capacity(
             row,
             areal,
             element_type,
-        );
+        ));
     };
     let mut extra = extra.clone();
     if ground {
@@ -1395,7 +1473,7 @@ pub(crate) fn derive_assembly_row(
     extra.insert("vulcan_assembly_v1".into(), working);
     let mut row = row.clone();
     row.insert("extra_json".into(), Value::Object(extra));
-    Some(row)
+    Ok(Some(row))
 }
 
 /// The values `derive_assembly_row` replaces, with the words a notice names them by.
@@ -1424,12 +1502,26 @@ fn shown(v: &Value) -> String {
 pub(crate) fn derive_assembly_rows(
     csv: &mut std::collections::BTreeMap<String, Vec<Row>>,
     areal: Option<crate::ArealHeatCapacityInput>,
-) -> Vec<crate::finalization::SchemaOmission> {
+) -> (
+    Vec<crate::finalization::SchemaOmission>,
+    Vec<(String, String, String)>,
+) {
     let mut warnings = Vec::new();
+    // (zone, element name, message) for each element whose Annex F inputs the run refuses.
+    let mut refused = Vec::new();
     for rows in csv.values_mut() {
         for row in rows.iter_mut() {
-            let Some(derived) = derive_assembly_row(row, areal) else {
-                continue;
+            let cell = |key| row.get(key).and_then(Value::as_str).unwrap_or_default();
+            let derived = match derive_assembly_row(row, areal) {
+                Ok(Some(derived)) => derived,
+                Ok(None) => continue,
+                Err(errors) => {
+                    let (zone, name) = (cell("Zone"), cell("Name"));
+                    for e in errors {
+                        refused.push((zone.to_string(), name.to_string(), format!("{name}: {e}")));
+                    }
+                    continue;
+                }
             };
             let changes: Vec<String> = DERIVED_VALUES
                 .iter()
@@ -1444,14 +1536,13 @@ pub(crate) fn derive_assembly_rows(
                 })
                 .collect();
             if !changes.is_empty() {
-                let cell = |key| row.get(key).and_then(Value::as_str).unwrap_or_default();
                 let (name, zone) = (cell("Name"), cell("Zone"));
-                warnings.push(crate::finalization::SchemaOmission { condition: None,
+                warnings.push(crate::finalization::SchemaOmission { row_path: None, condition: None,
                     label: None,
                     code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
                     path: crate::json_pointer(&["Zone", zone, "BuildingElement", name]),
                     message: format!(
-                        "{name} takes its values from its layers, not the stored ones: {}. Open and save the model to store them.",
+                        "{name} takes its values from its layers, not the stored ones: {}. Open and save the model to store the values from the layers.",
                         changes.join(", ")
                     ),
                 });
@@ -1459,7 +1550,7 @@ pub(crate) fn derive_assembly_rows(
             *row = derived;
         }
     }
-    warnings
+    (warnings, refused)
 }
 
 #[cfg(test)]
@@ -1525,6 +1616,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_negative_annex_input_is_refused_by_name() {
+        let with = |annex: Value| {
+            let mut e = wall();
+            e["annexF_v1"] = annex;
+            e
+        };
+        let roof = || AssemblyElement {
+            is_roof: true,
+            pitch: 30.0,
+            ..element("BuildingElementOpaque")
+        };
+        let wall_el = || element("BuildingElementOpaque");
+        let err = |e: &Value, el| assembly_fabric(e, el).unwrap_err();
+        assert_eq!(
+            err(&with(json!({"fastenerNf_per_m2": -1.0})), wall_el()),
+            ["Fasteners per square metre is below zero. Enter 0 or more, or leave the value blank for no fasteners."]
+        );
+        assert_eq!(
+            err(&with(json!({"fastenerChi_W_per_m2K": -0.1})), wall_el()),
+            ["Heat loss per fastener is below zero. Enter 0 or more, or leave the value blank for no fasteners."]
+        );
+        let inverted = |k: &str| with(json!({"invertedRoof": true, k: -1.0}));
+        assert_eq!(
+            err(&inverted("p_mm_per_day"), roof()),
+            ["Heating-season rainfall is below zero. Enter 0 or more, or leave the value blank for the default."]
+        );
+        assert_eq!(
+            err(&inverted("f_times_x"), roof()),
+            ["Drainage / system factor (f×x) is below zero. Enter 0 or more, or leave the value blank for no inverted roof."]
+        );
+        // Unused: not an inverted roof, or not a roof. Zero is valid.
+        assert!(assembly_fabric(&with(json!({"p_mm_per_day": -1.0})), roof()).is_ok());
+        assert!(assembly_fabric(&inverted("f_times_x"), wall_el()).is_ok());
+        assert!(assembly_fabric(&with(json!({"fastenerNf_per_m2": 0.0})), wall_el()).is_ok());
+    }
+
     fn row(extra: Value) -> Row {
         [
             ("Type".to_string(), json!("BuildingElementOpaque")),
@@ -1540,7 +1668,7 @@ mod tests {
         let input = crate::ConversionProfile::PythonFhsA9.areal_heat_capacity_input();
         let stored = json!({"u_value": 0.8, "thermal_resistance_construction": 0.44,
             "areal_heat_capacity": "Light", "vulcan_assembly_v1": wall()});
-        let derived = derive_assembly_row(&row(stored), input).unwrap();
+        let derived = derive_assembly_row(&row(stored), input).unwrap().unwrap();
         let extra = &derived["extra_json"];
         assert_eq!(extra["u_value"], json!(0.35));
         assert_eq!(extra["thermal_resistance_construction"], json!(2.68));
@@ -1568,8 +1696,9 @@ mod tests {
             "height_upper_surface": 0.5, "floor_type": "Suspended_floor", "vulcan_assembly_v1": envelope(layers)});
         // "Floor" is the CSV alias of a ground floor.
         for element_type in ["BuildingElementGround", "Floor"] {
-            let derived =
-                derive_assembly_row(&typed_row(element_type, "", stored.clone()), None).unwrap();
+            let derived = derive_assembly_row(&typed_row(element_type, "", stored.clone()), None)
+                .unwrap()
+                .unwrap();
             let extra = &derived["extra_json"];
             assert_eq!(extra["thermal_resistance_floor_construction"], json!(0.2));
             assert_eq!(extra["thermal_resist_insul"], json!(2.5));
@@ -1578,11 +1707,144 @@ mod tests {
         }
     }
 
+    fn csv_of(row: Row) -> std::collections::BTreeMap<String, Vec<Row>> {
+        let mut row = row;
+        row.insert("Zone".into(), json!("Zone 1"));
+        row.insert("Name".into(), json!("Wall (2)"));
+        [("Exposed Elements".to_string(), vec![row])]
+            .into_iter()
+            .collect()
+    }
+
+    /// A timber floor over bare ground: 20 mm at λ 0.13 is R 0.15, and nothing holds back heat below the void.
+    #[test]
+    fn a_suspended_floor_can_end_at_its_void() {
+        let void = |ventilation: &str| json!({"kind": "cavity", "ventilation": ventilation, "gap_thickness_m": 0.18, "surface_emissivity": "high"});
+        let floor = AssemblyElement {
+            pitch: 180.0,
+            floor_type: Some("Suspended_floor"),
+            ..element("BuildingElementGround")
+        };
+        let of = |layers: Vec<Value>, element| assembly_fabric(&envelope(layers), element);
+        let deck = || layer(0.13, 0.02);
+        let fabric = of(vec![deck(), void("well_ventilated")], floor).unwrap();
+        assert_eq!(fabric.thermal_resistance_construction, 0.15);
+        assert_eq!(fabric.thermal_resist_insul, Some(0.0));
+        assert_eq!(fabric.height_upper_surface, Some(0.18));
+        // The deck is the same with a layer on the ground.
+        let covered = of(
+            vec![deck(), void("well_ventilated"), layer(0.035, 0.06)],
+            floor,
+        )
+        .unwrap();
+        assert_eq!(covered.thermal_resistance_construction, 0.15);
+
+        // Told what is wrong, and never to put a layer below the void.
+        assert_eq!(
+            of(vec![deck(), void("unventilated")], floor).unwrap_err(),
+            ["Suspended floors need one well ventilated cavity to mark the underfloor void."]
+        );
+        assert_eq!(
+            of(vec![void("well_ventilated")], floor).unwrap_err()[0],
+            "Add at least one floor-construction layer above the ventilated underfloor void."
+        );
+        let outer = "The outermost layer cannot be a cavity — put a solid outer leaf last.";
+        let below = vec![
+            deck(),
+            void("well_ventilated"),
+            deck(),
+            void("unventilated"),
+        ];
+        assert!(of(below, floor).unwrap_err().iter().any(|e| e == outer));
+        let wall = of(
+            vec![deck(), void("well_ventilated")],
+            element("BuildingElementOpaque"),
+        );
+        assert!(wall.unwrap_err().iter().any(|e| e == outer));
+    }
+
+    /// 1 mm of concrete (λ 2) is 0.0005 m²K/W, which is 0 to the two decimals that HEM takes.
+    #[test]
+    fn layers_that_hold_back_no_heat_say_what_to_check() {
+        let thin = || layer(2.0, 0.001);
+        let of = |layers: Vec<Value>, annex: Value, element: AssemblyElement<'_>| {
+            let mut wall = envelope(layers);
+            wall["annexF_v1"] = annex;
+            assembly_fabric(&wall, element).unwrap_err().join(" ")
+        };
+        assert_eq!(
+            of(vec![thin()], json!({}), element("BuildingElementOpaque")),
+            "Layer 1 holds back almost no heat. Check its thickness and conductivity, or add the other layers."
+        );
+        assert_eq!(
+            of(vec![thin(), thin()], json!({}), element("BuildingElementOpaque")),
+            "The layers hold back almost no heat. Check the thickness and conductivity of each layer, or add the missing layers."
+        );
+        // 0.1 m at λ 0.5 is 0.2 m²K/W, U 2.7; 10 fasteners of 1 W/K add 10, and R is below 0.
+        assert!(of(
+            vec![layer(0.5, 0.1)],
+            json!({"fastenerNf_per_m2": 10.0, "fastenerChi_W_per_m2K": 1.0}),
+            element("BuildingElementOpaque")
+        )
+        .starts_with("The fasteners let through more heat"));
+        assert!(of(
+            vec![layer(0.5, 0.1)],
+            json!({"invertedRoof": true, "p_mm_per_day": 100.0, "f_times_x": 1.0, "fastenerNf_per_m2": 4.0, "fastenerChi_W_per_m2K": 0.001}),
+            AssemblyElement {
+                pitch: 0.0,
+                is_roof: true,
+                ..element("BuildingElementOpaque")
+            }
+        )
+        .starts_with("The rain takes more heat"));
+    }
+
+    #[test]
+    fn a_saved_negative_annex_input_refuses_the_run_and_names_the_element() {
+        let mut stored_wall = wall();
+        stored_wall["annexF_v1"] = json!({"fastenerChi_W_per_m2K": -0.1});
+        let stored = json!({"u_value": 0.8, "vulcan_assembly_v1": stored_wall});
+        let mut csv = csv_of(row(stored));
+        let (_, refused) = derive_assembly_rows(&mut csv, None);
+        assert_eq!(
+            refused,
+            [(
+                "Zone 1".to_string(),
+                "Wall (2)".to_string(),
+                "Wall (2): Heat loss per fastener is below zero. Enter 0 or more, or leave the value blank for no fasteners.".to_string()
+            )]
+        );
+        // The same wall with an invalid stack still keeps its stored U, as before.
+        let mut invalid = wall();
+        invalid["assemblySnapshot"]["layers"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("lambda_W_mK");
+        let mut csv = csv_of(row(json!({"u_value": 0.8, "vulcan_assembly_v1": invalid})));
+        assert!(derive_assembly_rows(&mut csv, None).1.is_empty());
+    }
+
+    #[test]
+    fn a_negative_annex_input_on_a_suspended_floor_with_a_void_is_not_refused() {
+        let layers = vec![
+            layer(0.5, 0.1),
+            json!({"kind": "cavity", "ventilation": "well_ventilated", "gap_thickness_m": 0.3, "surface_emissivity": "high"}),
+            layer(0.04, 0.1),
+        ];
+        let mut envelope = envelope(layers);
+        envelope["annexF_v1"] = json!({"fastenerNf_per_m2": -5.0});
+        let stored = json!({"floor_type": "Suspended_floor", "vulcan_assembly_v1": envelope});
+        let mut csv = csv_of(typed_row("BuildingElementGround", "", stored));
+        let (_, refused) = derive_assembly_rows(&mut csv, None);
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+
     #[test]
     fn a_party_wall_takes_half_r_and_no_u_value() {
         let stored = json!({"u_value": 0.8, "thermal_resistance_construction": 0.44, "vulcan_assembly_v1": wall()});
         let derived =
             derive_assembly_row(&typed_row("BuildingElementPartyWall", "90", stored), None)
+                .unwrap()
                 .unwrap();
         let extra = derived["extra_json"].as_object().unwrap();
         assert_eq!(extra["thermal_resistance_construction"], json!(1.34));
@@ -1592,7 +1854,9 @@ mod tests {
         // A stated whole-wall U is not the layers' to replace.
         let whole = json!({"u_value": 0.5, "u_value_interpretation": "whole_wall", "vulcan_assembly_v1": wall()});
         let derived =
-            derive_assembly_row(&typed_row("BuildingElementPartyWall", "90", whole), None).unwrap();
+            derive_assembly_row(&typed_row("BuildingElementPartyWall", "90", whole), None)
+                .unwrap()
+                .unwrap();
         assert_eq!(derived["extra_json"]["u_value"], json!(0.5));
     }
 
@@ -1603,6 +1867,7 @@ mod tests {
             &typed_row("Party", "90", json!({"vulcan_assembly_v1": wall()})),
             None,
         )
+        .unwrap()
         .unwrap();
         assert_eq!(
             derived["extra_json"]["thermal_resistance_construction"],
@@ -1619,7 +1884,7 @@ mod tests {
             .unwrap()
             .remove("lambda_W_mK");
         let stored = json!({"u_value": 0.8, "vulcan_assembly_v1": envelope});
-        assert!(derive_assembly_row(&row(stored), None).is_none());
+        assert!(derive_assembly_row(&row(stored), None).unwrap().is_none());
     }
 
     #[test]

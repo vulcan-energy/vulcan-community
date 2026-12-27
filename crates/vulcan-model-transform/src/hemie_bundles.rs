@@ -14,8 +14,6 @@ use super::*;
 /// (top) only.
 const CONSERVATORY_WALL_WINDOW_TYPES: [&str; 3] =
     ["closed", "half opening top", "top third opening"];
-/// DESNZ-defined: HEMIE's conservatory roof pitch when none is given (degrees).
-const CONSERVATORY_DEFAULT_PITCH: f64 = 20.0;
 
 /// An element's editor bundle tag.
 pub(super) struct Tag<'a> {
@@ -58,6 +56,16 @@ fn member<'s, 'e>(els: &'s [El<'e>], id: &str, role: &str) -> Option<&'s El<'e>>
         .find(|e| tag(e).is_some_and(|t| t.id == id && t.role == role))
 }
 
+/// Where an error about part `id` as a whole points: its front wall (the part's anchor), else a
+/// member it still has, so the editor shows it in the part's editor. A part id is read from its
+/// members' tags, so it always has one.
+fn part_path(els: &[El], id: &str) -> String {
+    member(els, id, "front-wall")
+        .or_else(|| els.iter().find(|e| tag(e).is_some_and(|t| t.id == id)))
+        .expect("a part id is read from a member's tag")
+        .path()
+}
+
 /// The name the editor shows for bundle `id`, so a message names a part as the editor does: the
 /// `bundle_name` on its front wall (the part's anchor), else that wall's own name without the
 /// " front" the editor names it with ("Bay 1 front" is bay "Bay 1").
@@ -75,7 +83,7 @@ pub(super) fn part_name(els: &[El], id: &str) -> String {
 
 /// The ends of a side wall: the one on the host wall line, then the other.
 fn side_ends(side: &El, host: &El) -> Option<(P, P)> {
-    let on = |p: P| seg_dist(p, host.pts[0], host.pts[1]) <= TOL;
+    let on = |p: P| seg_dist(p, host.pts[0], host.pts[1]) <= GEOMETRY.outline_tol_m;
     match (on(side.pts[0]), on(side.pts[1])) {
         (true, false) => Some((side.pts[0], side.pts[1])),
         (false, true) => Some((side.pts[1], side.pts[0])),
@@ -113,7 +121,13 @@ pub(super) fn left_out<'a>(ctx: &mut Ctx, els: &[El<'a>]) -> BTreeSet<&'a str> {
             Some(s @ ("separated" | "unheated")) => s,
             other => {
                 if said.insert(t.id) {
-                    ctx.errors.push(error("CONSERVATORY", e.path(), format!("Conservatory '{}' has type {}. Give it non-separated, separated or unheated.", part_name(els, t.id), other.map_or("none".into(), |o| format!("'{o}'")))));
+                    ctx.errors.push(error("CONSERVATORY", e.path(), {
+                        // The part editor sets the type with one control, its Set as heated
+                        // and open button (`HemieBundleEditor.tsx`).
+                        let name = part_name(els, t.id);
+                        let stated = other.map_or("states no type".into(), |o| format!("states the type '{o}', which HEM:EPC does not take"));
+                        format!("Conservatory '{name}' {stated}. Set conservatory '{name}' as heated and open.")
+                    }));
                 }
                 continue;
             }
@@ -128,13 +142,14 @@ pub(super) fn left_out<'a>(ctx: &mut Ctx, els: &[El<'a>]) -> BTreeSet<&'a str> {
             } else {
                 format!("'{}' stays an external wall.", t.host)
             };
-            ctx.notices.push(notice("/Zone", format!("The {status} conservatory on '{}' is left out: only a heated conservatory open to the dwelling is entered. {host}", t.host)));
+            ctx.notices.push(notice(&e.path(), format!("The {status} conservatory on '{}' is left out: only a heated conservatory open to the dwelling is entered. {host}", t.host)));
         }
     }
     // A bay roof's piece behind the wall over a cold loft is in the loft (the one owner of the rule).
     for e in els {
         if let Some(message) = crate::builder::loft_run_on_notice(e.name, e.row.get("extra_json")) {
             ctx.notices.push(SchemaOmission {
+                row_path: None,
                 condition: None,
                 label: None,
                 code: crate::target_mappings::TARGET_ELEMENT_OMITTED.into(),
@@ -164,6 +179,13 @@ pub(super) fn left_out<'a>(ctx: &mut Ctx, els: &[El<'a>]) -> BTreeSet<&'a str> {
     out
 }
 
+/// The kind of the part (`bay`, `conservatory`) whose roof `e` is a member of: none on a house roof.
+pub(super) fn roof_part_kind<'a>(els: &[El<'a>], e: &El) -> Option<&'a str> {
+    let part = roof_part_of(e)?;
+    els.iter()
+        .find_map(|o| tag(o).filter(|t| t.id == part).map(|t| t.kind))
+}
+
 /// The part a roof part's member roofs (its `hemie_bundle.part`): a conservatory's roof is a roof
 /// part over it.
 fn roof_part_of<'e>(e: &El<'e>) -> Option<&'e str> {
@@ -172,11 +194,13 @@ fn roof_part_of<'e>(e: &El<'e>) -> Option<&'e str> {
     t.get("part")?.as_str()
 }
 
-/// A wall that closes a bay roof above the house wall head (role `cheek`): a wall to a cold loft
-/// or an end wall at the wall line, or a wall beside the roof where it runs on over the house roof.
-/// Not a storey wall. A part roof's gables and knee walls are not it.
+/// A wall that closes a roof above a taller wall head (role `cheek`): a bay roof's, or the roof of a
+/// lower part of a storey that runs on into the house roof. A wall to a cold loft or an end wall at
+/// the wall line, or a wall beside the roof where it runs on over the house roof. Not a storey
+/// wall. A roof part's gables and knee walls are not it.
 pub(super) fn is_part_roof_wall(e: &El) -> bool {
-    roof_part_of(e).is_some()
+    e.get("hemie_bundle")
+        .is_some_and(|t| t.get("kind").and_then(Value::as_str) == Some("roof"))
         && e.pts.len() == 2
         && e.get("hemie_bundle")
             .and_then(|t| t.get("role"))
@@ -184,10 +208,32 @@ pub(super) fn is_part_roof_wall(e: &El) -> bool {
             .is_some_and(|r| r.starts_with("cheek:"))
 }
 
+/// A heated roof's wall where a slope stands above a lower slope of the same roof (role
+/// `cheek:<wall>:step`, the editor's `isRoofStepRole`): not a storey wall, and no bay's.
+pub(super) fn is_roof_step_wall(e: &El) -> bool {
+    is_part_roof_wall(e)
+        && e.get("hemie_bundle")
+            .and_then(|t| t.get("role"))
+            .and_then(Value::as_str)
+            .and_then(|r| r.strip_prefix("cheek:"))
+            .is_some_and(|rest| {
+                let rest = rest.trim_end_matches(|c: char| c.is_ascii_digit());
+                rest.ends_with(":step") || rest.ends_with(":step:")
+            })
+}
+
 /// The editor's tag on a piece of a host wall it split where a bundle adjoins it.
-fn host_split<'a>(e: &El<'a>) -> Option<(&'a str, &'a str)> {
+pub(super) fn host_split<'a>(e: &El<'a>) -> Option<(&'a str, &'a str)> {
     let t = e.get("hemie_host_split")?;
     Some((t.get("bundle_id")?.as_str()?, t.get("piece")?.as_str()?))
+}
+
+/// The piece of a split host wall that is the host (the bay's or conservatory's parent).
+pub(super) fn is_split_host(e: &El) -> bool {
+    e.get("hemie_host_split")
+        .and_then(|t| t.get("host"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 fn is_split_for(els: &[El], id: &str) -> bool {
@@ -209,8 +255,8 @@ fn bay_chain<'s, 'e>(els: &'s [El<'e>], id: &str) -> Option<(Vec<&'s El<'e>>, P,
     if all.iter().any(|w| w.pts.len() != 2) {
         return None;
     }
-    let on = |p: P, w: &El| w.pts.iter().any(|q| dist(p, *q) <= TOL);
-    let other = |w: &El, p: P| w.pts[usize::from(dist(w.pts[0], p) <= TOL)];
+    let on = |p: P, w: &El| w.pts.iter().any(|q| dist(p, *q) <= GEOMETRY.outline_tol_m);
+    let other = |w: &El, p: P| w.pts[usize::from(dist(w.pts[0], p) <= GEOMETRY.outline_tol_m)];
     let a = left
         .pts
         .iter()
@@ -233,7 +279,9 @@ fn bay_chain<'s, 'e>(els: &'s [El<'e>], id: &str) -> Option<(Vec<&'s El<'e>>, P,
 /// model: HEMIE's bay stands on a wall that runs across its opening and takes the opening (its
 /// width by the bay height) out of that wall itself. So the piece that is the host wall runs on
 /// across the span, gross, and the strip the editor kept over a bay lower than the wall is left
-/// out (HEMIE's subtraction leaves it). The piece on the far side stays a wall of its own.
+/// out (HEMIE's subtraction leaves it). The piece on the far side joins it again when they agree
+/// (`join_split_walls`). The strip over a non-separated conservatory is taken out too:
+/// `walls_over_conservatories` gives it an edge of its own.
 pub(super) fn rejoin_bay_spans<'a>(els: Vec<El<'a>>) -> Vec<El<'a>> {
     let mut spans: BTreeMap<&str, (P, P)> = BTreeMap::new();
     let bays: BTreeSet<&str> = els
@@ -247,14 +295,9 @@ pub(super) fn rejoin_bay_spans<'a>(els: Vec<El<'a>>) -> Vec<El<'a>> {
         }
     }
     els.into_iter()
-        .filter(|e| host_split(e).is_none_or(|(_, p)| p != "strip"))
+        .filter(|e| !is_strip(e))
         .map(|mut e| {
-            let is_host = e
-                .get("hemie_host_split")
-                .and_then(|t| t.get("host"))
-                .and_then(Value::as_bool)
-                == Some(true);
-            if let (true, Some((id, _))) = (is_host, host_split(&e)) {
+            if let (true, Some((id, _))) = (is_split_host(&e), host_split(&e)) {
                 if let Some((a, b)) = spans.get(id) {
                     // Saved before hosts were split, a bay has no pieces and nets its opening.
                     let (p, q) = (e.pts[0], e.pts[1]);
@@ -277,15 +320,102 @@ pub(super) fn rejoin_bay_spans<'a>(els: Vec<El<'a>>) -> Vec<El<'a>> {
         .collect()
 }
 
+/// The strip of a host wall over a bay, which `rejoin_bay_spans` leaves out, by name: the host wall, which HEMIE
+/// takes across the bay with the strip in it. It takes the strip's windows, doors, vents and fans.
+pub(super) fn walls_with_bay_strips<'a>(els: &[El<'a>]) -> BTreeMap<&'a str, &'a str> {
+    els.iter()
+        .filter(|e| is_strip(e) && over_a_bay(els, e))
+        .filter_map(|strip| {
+            let id = host_split(strip)?.0;
+            let host = (els.iter())
+                .find(|e| is_split_host(e) && host_split(e).is_some_and(|(b, _)| b == id))?;
+            Some((strip.name, host.name))
+        })
+        .collect()
+}
+
+fn is_strip(e: &El) -> bool {
+    host_split(e).is_some_and(|(_, piece)| piece == "strip")
+}
+
+fn over_a_bay(els: &[El], strip: &El) -> bool {
+    let id = host_split(strip).map(|(id, _)| id);
+    (els.iter().filter_map(tag)).any(|t| Some(t.id) == id && t.kind == "bay")
+}
+
+// method-note: epc-wall-over-conservatory
+/// The outside walls over a conservatory open to the home. Each stands on the edge that the home and the
+/// conservatory share, and goes to HEMIE as a wall on part of that edge (`strip_length`).
+pub(super) fn walls_over_conservatories<'a>(els: &[El<'a>]) -> Vec<El<'a>> {
+    els.iter()
+        .filter(|e| is_strip(e) && !over_a_bay(els, e) && e.pts.len() == 2)
+        .map(|e| El {
+            row: e.row,
+            name: e.name,
+            zone: e.zone,
+            ty: e.ty,
+            pts: e.pts.clone(),
+            level: e.level,
+        })
+        .collect()
+}
+
+/// The length of storey edge that holds the area of `strip`, a wall over a conservatory. HEMIE takes each wall at the
+/// storey's `ceiling` height. As for each wall of a storey with a floor over it, the `floor_zone` at the wall's top is
+/// not in the area. None when the strip has no height.
+pub(super) fn strip_length(strip: &El, floor_zone: f64, ceiling: f64) -> Option<f64> {
+    let edge = |key: &str| -> Option<Vec<(f64, f64)>> {
+        (strip.get("geometry_face")?.get(key)?.as_array()?)
+            .iter()
+            .map(|q| Some((q["t"].as_f64()?, q["h"].as_f64()?)))
+            .collect()
+    };
+    let level = |h: f64| vec![(0.0, h), (1.0, h)];
+    let (top, bottom) = match (edge("top_profile"), edge("bottom_profile")) {
+        (Some(top), Some(bottom)) => (top, bottom),
+        _ => (level(strip.num("height")?), level(0.0)),
+    };
+    let at = |points: &[(f64, f64)], t: f64| {
+        let k = (1..points.len().saturating_sub(1))
+            .find(|&k| t <= points[k].0)
+            .unwrap_or(points.len() - 1);
+        let ((t0, h0), (t1, h1)) = (points[k.max(1) - 1], points[k]);
+        if t1 - t0 < 1e-12 {
+            h1
+        } else {
+            h0 + (h1 - h0) * (t - t0) / (t1 - t0)
+        }
+    };
+    let mut ts: Vec<f64> = top.iter().chain(&bottom).map(|q| q.0).collect();
+    ts.sort_by(f64::total_cmp);
+    let mean: f64 = ts
+        .windows(2)
+        .map(|w| {
+            let open = |t: f64| at(&top, t) - at(&bottom, t) - floor_zone;
+            let (a, b) = (open(w[0]), open(w[1]));
+            // The part of the stretch where the wall is above the conservatory's roof: a straight line cut at 0.
+            let positive = match (a > 0.0, b > 0.0) {
+                (true, true) => (a + b) / 2.0,
+                (true, false) => a * a / (a - b) / 2.0,
+                (false, true) => b * b / (b - a) / 2.0,
+                (false, false) => 0.0,
+            };
+            positive * (w[1] - w[0])
+        })
+        .sum();
+    Some(strip.length() * mean / ceiling)
+}
+
 /// A conservatory's host wall, split where the conservatory adjoins it. Non-separated, that span
 /// is internal, between two parts of the dwelling (DESNZ-defined: a conservatory wall is an
 /// edge not shared with another building part), so it is left out. Unheated, the span is a
 /// sheltered wall with the unheated space type the bundle states (DESNZ-defined).
 /// Separated, the host wall stays as drawn. Reads the members of every conservatory, so it
 /// takes the elements before `left_out`. Returns the host walls replaced, their pieces (each with
-/// its unheated space type when sheltered), and the non-separated conservatory floors (each its
-/// own building part), and the windows and doors in a non-separated span, which are inside the
-/// dwelling and not entered (DESNZ-defined, as the span; a question for DESNZ; reported).
+/// its unheated space type when sheltered), the non-separated conservatory floors with their
+/// conservatory's name (each its own building part), and the windows and doors in a
+/// non-separated span, which are inside the dwelling and not entered (DESNZ-defined, as the span;
+/// a question for DESNZ; reported).
 #[allow(clippy::type_complexity)]
 pub(super) fn conservatory_hosts<'a>(
     ctx: &mut Ctx,
@@ -293,7 +423,7 @@ pub(super) fn conservatory_hosts<'a>(
 ) -> (
     BTreeSet<&'a str>,
     Vec<(El<'a>, Option<&'a str>)>,
-    Vec<Vec<P>>,
+    Vec<(String, Vec<P>)>,
     BTreeSet<&'a str>,
 ) {
     let (mut hosts, mut pieces, mut floors) = (BTreeSet::new(), Vec::new(), Vec::new());
@@ -319,7 +449,7 @@ pub(super) fn conservatory_hosts<'a>(
             member(els, id, "right-wall"),
             member(els, id, "floor"),
         ) else {
-            ctx.errors.push(error("CONSERVATORY", "/Zone".into(), format!("Conservatory '{name}' has lost a wall or its floor. Place the conservatory again from its host wall.")));
+            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("CONSERVATORY", part_path(els, id), format!("Conservatory '{name}' has lost a wall or its floor. Place the conservatory again from its host wall."))));
             continue;
         };
         let t = tag(left).expect("member");
@@ -328,29 +458,31 @@ pub(super) fn conservatory_hosts<'a>(
         // wall's, as the editor draws the walls, reported as a default) and the dwarf wall.
         if !unheated {
             match conservatory_eaves(els, id) {
-                None => ctx.errors.push(error("CONSERVATORY", front.path(), format!("Conservatory '{name}' has no eaves height above 0 m, and its host wall '{host_name}' gives none. Give it an eaves height on the conservatory."))),
+                None => ctx.errors.push(error("CONSERVATORY", format!("{}/wallHeight", front.path()), format!("Conservatory '{name}' has no eaves height above 0 m, and its host wall '{host_name}' gives none. Enter an Eaves height on '{name}'."))),
                 Some((height, derived)) => {
                     if derived {
                         ctx.derived.push(crate::DerivedDefault {
+                            from: None,
+                            stated: false,
                             path: front.path(),
                             field: "eavesHeight".into(),
                             value: json!(height),
                         });
                     }
                     if let Err(fault) = dwarf_wall_share(els, id, height) {
-                        ctx.errors.push(error("CONSERVATORY", front.path(), fault));
+                        ctx.errors.push(error("CONSERVATORY", format!("{}/dwarfWallHeight", front.path()), fault));
                     }
                 }
             }
         }
         // Split by the editor: the span is already out of the host wall.
         if !unheated && is_split_for(els, id) {
-            floors.push(floor.pts.clone());
+            floors.push((name.clone(), floor.pts.clone()));
             continue;
         }
         let space = if unheated {
             let Some(space) = t.adjacent_space_type else {
-                ctx.errors.push(error("CONSERVATORY", left.path(), format!("Unheated conservatory '{name}' does not state what unheated space '{host_name}' borders. Choose corridor, garage, roof void or stairwell on the conservatory.")));
+                ctx.errors.push(error("CONSERVATORY", format!("{}/unheated_space_type", left.path()), format!("Unheated conservatory '{name}' does not state what unheated space '{host_name}' borders. Choose the Unheated space type on '{name}': corridor, garage, roof void or stairwell.")));
                 continue;
             };
             Some(space)
@@ -380,7 +512,7 @@ pub(super) fn conservatory_hosts<'a>(
             spans.insert(1, (lo, hi, space));
         }
         for (from, to, space) in spans {
-            if dist(from, to) > TOL {
+            if dist(from, to) > GEOMETRY.outline_tol_m {
                 let ty = if space.is_some() {
                     "BuildingElementAdjacentUnconditionedSpace_Simple"
                 } else {
@@ -398,7 +530,7 @@ pub(super) fn conservatory_hosts<'a>(
             }
         }
         if !unheated {
-            floors.push(floor.pts.clone());
+            floors.push((name.clone(), floor.pts.clone()));
         }
     }
     (hosts, pieces, floors, inside)
@@ -422,8 +554,8 @@ fn covered_openings<'s, 'e: 's>(
         o.host() == Some(host.name)
             && (o.ty == "BuildingElementTransparent" || o.flag("is_external_door"))
             && o.pts.len() >= 2
-            && (along(o.plan_mid()) - along(lo)) > TOL
-            && (along(hi) - along(o.plan_mid())) > TOL
+            && (along(o.plan_mid()) - along(lo)) > GEOMETRY.outline_tol_m
+            && (along(hi) - along(o.plan_mid())) > GEOMETRY.outline_tol_m
     })
 }
 
@@ -444,8 +576,63 @@ pub(super) struct Bay<'a> {
     poly: Vec<P>,
 }
 
+/// The bay `attach_bays` puts on `wall`: its walls' names, and the windows in its front and in
+/// its sides.
+pub(super) fn bay_on<'a>(
+    bays: &[Bay<'a>],
+    wall: &HemieWall,
+    windows: &[&'a El<'a>],
+) -> Option<(String, Vec<&'a El<'a>>, Vec<&'a El<'a>>)> {
+    let bay = bays.iter().find(|bay| {
+        wall.source.name == bay.parent
+            && wall.level == bay.level
+            && seg_dist(bay.a, wall.a, wall.b) <= GEOMETRY.outline_tol_m
+            && seg_dist(bay.b, wall.a, wall.b) <= GEOMETRY.outline_tol_m
+    })?;
+    let in_walls = |walls: Vec<&El>| -> Vec<&'a El<'a>> {
+        windows
+            .iter()
+            .copied()
+            .filter(|w| walls.iter().any(|f| w.host() == Some(f.name)))
+            .collect()
+    };
+    let front = bay.walls[bay.front];
+    let sides = bay
+        .walls
+        .iter()
+        .copied()
+        .filter(|f| !std::ptr::eq(*f, front))
+        .collect();
+    Some((
+        quoted(&bay.walls.iter().map(|f| f.name).collect::<Vec<_>>()),
+        in_walls(vec![front]),
+        in_walls(sides),
+    ))
+}
+
 pub(super) fn is_bay_wall(e: &El) -> bool {
     is_member_wall(e, "bay")
+}
+
+/// Whether bay wall `e` states a value that gives its bay a construction of its own. With none, the bay takes its host
+/// wall's, whatever wall type or layers its walls state.
+fn states_construction(e: &El) -> bool {
+    [
+        "u_value",
+        "thermal_resistance_construction",
+        "areal_heat_capacity",
+    ]
+    .iter()
+    .any(|k| e.get(k).is_some())
+}
+
+/// The wall whose construction HEM:EPC gets for `e`: a bay wall's host wall, where `e` states no value that gives the bay its own.
+pub(super) fn construction_host<'s, 'e>(els: &'s [El<'e>], e: &El) -> Option<&'s El<'e>> {
+    let host = tag(e)
+        .filter(|_| is_bay_wall(e) && !states_construction(e))?
+        .host;
+    els.iter()
+        .find(|w| w.name == host && wall_kind(w) == Some(Kind::External) && !is_bay_wall(w))
 }
 
 /// The bay bundles in the model. Derived from the model: measured from the drawn members; a
@@ -464,11 +651,12 @@ pub(super) fn bays<'a>(ctx: &mut Ctx, els: &'a [El<'a>]) -> Vec<Bay<'a>> {
             member(els, id, "front-wall"),
             member(els, id, "right-wall"),
         ) else {
-            ctx.errors.push(error(
-                "BAY",
-                "/Zone".into(),
-                format!(
-                    "Bay '{name}' has lost one of its walls. Place the bay again from its host wall."
+            ctx.errors.push(with_fix(
+                IssueFix::PlaceAgain,
+                error(
+                    "BAY",
+                    part_path(els, id),
+                    format!("Bay '{name}' has lost one of its walls. Place the bay again from its host wall."),
                 ),
             ));
             continue;
@@ -491,7 +679,7 @@ pub(super) fn bays<'a>(ctx: &mut Ctx, els: &'a [El<'a>]) -> Vec<Bay<'a>> {
             .expect("the front is a bay wall");
         // Derived from the model: the host wall runs through both ends of the opening.
         let on_line = |w: &El, p: P| {
-            seg_dist(p, w.pts[0], w.pts[1]) <= TOL
+            seg_dist(p, w.pts[0], w.pts[1]) <= GEOMETRY.outline_tol_m
                 && cross(unit(sub(w.pts[1], w.pts[0])), unit(sub(b, a))).abs() < 0.05
         };
         let Some(parent) = els.iter().find(|w| {
@@ -512,7 +700,7 @@ pub(super) fn bays<'a>(ctx: &mut Ctx, els: &'a [El<'a>]) -> Vec<Bay<'a>> {
         // HEMIE builds the bay's glazing from the bay alone: an opening left in the covered
         // part of the parent wall would count twice.
         if let Some(o) = covered_openings(els, parent, a, b).next() {
-            ctx.errors.push(error("BAY", o.path(), format!("'{}' is in the part of '{}' that bay {names} covers. Delete it, or move it to a bay wall.", o.name, parent.name)));
+            ctx.errors.push(error("BAY", o.path(), format!("'{}' is in the part of '{}' that bay {names} covers. Delete '{0}', or move '{0}' to a bay wall.", o.name, parent.name)));
             continue;
         }
         // DESNZ-defined: only bays that start at the base of the parent wall.
@@ -523,8 +711,11 @@ pub(super) fn bays<'a>(ctx: &mut Ctx, els: &'a [El<'a>]) -> Vec<Bay<'a>> {
             .collect();
         let Some(bases) = bases else { continue };
         let parent_base = bases[bases.len() - 1];
-        if bases.iter().any(|b| (b - parent_base).abs() > TOL) {
-            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("BAY", path, format!("The bay walls {names} start above the base of '{}'. A projection that starts above the base of its wall, such as an oriel, cannot be entered: give the bay walls the wall's base height.", parent.name))));
+        if bases
+            .iter()
+            .any(|b| (b - parent_base).abs() > GEOMETRY.outline_tol_m)
+        {
+            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("BAY", path, format!("The bay walls {names} do not start at the base of '{}'. A projection that starts higher or lower than its wall, such as an oriel, cannot be entered. Give the bay walls the base height of the wall.", parent.name))));
             continue;
         }
         // HEMIE's bay is symmetric: a front parallel to the opening, sides tapering equally.
@@ -536,16 +727,16 @@ pub(super) fn bays<'a>(ctx: &mut Ctx, els: &'a [El<'a>]) -> Vec<Bay<'a>> {
         };
         let (taper_a, taper_b) = (dot(sub(f0, a), along), dist(a, b) - dot(sub(f1, a), along));
         if cross(unit(sub(f1, f0)), along).abs() >= 0.05
-            || (taper_a - taper_b).abs() > TOL
-            || taper_a < -TOL
+            || (taper_a - taper_b).abs() > GEOMETRY.outline_tol_m
+            || taper_a < -GEOMETRY.outline_tol_m
         {
             // method-note: epc-shapes-not-taken
-            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("BAY", path, format!("The bay walls {names} are not symmetric. Give the bay two equal sides, with the front parallel to the wall and no wider than the opening (within {TOL} m)."))));
+            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("BAY", path, format!("The bay walls {names} are not symmetric. Give the bay two equal sides, with the front parallel to the wall and no wider than the opening (within {tol} m).", tol = GEOMETRY.outline_tol_m))));
             continue;
         }
         let mut poly = vec![a];
         poly.extend(chain.iter().scan(a, |at, w| {
-            *at = w.pts[usize::from(dist(w.pts[0], *at) <= TOL)];
+            *at = w.pts[usize::from(dist(w.pts[0], *at) <= GEOMETRY.outline_tol_m)];
             Some(*at)
         }));
         out.push(Bay {
@@ -597,18 +788,14 @@ pub(super) fn roof_owner<'e>(
     if let Some(i) = conservatory_ids.iter().position(|c| *c == Some(part)) {
         return Some(RoofOwner::Part(i));
     }
-    // A part that is not entered goes with its own error, when it has one (on a member, or on
-    // the model naming it); otherwise its roof would be dropped silently.
+    // A part that is not entered goes with its own error, when it has one (on a member,
+    // `part_path`); otherwise its roof would be dropped silently.
     let members: BTreeSet<String> = els
         .iter()
         .filter(|e| tag(e).is_some_and(|t| t.id == part && t.kind != "roof"))
         .map(|e| e.path())
         .collect();
-    let named = format!("'{}'", part_name(els, part));
-    if errors
-        .iter()
-        .any(|e| members.contains(&e.path) || (e.path == "/Zone" && e.message.contains(&named)))
-    {
+    if errors.iter().any(|e| members.contains(&e.path)) {
         return Some(RoofOwner::Gone);
     }
     Some(RoofOwner::Missing {
@@ -647,17 +834,22 @@ pub(super) fn missing_part_roofs(ctx: &mut Ctx, els: &[El], missing: &[(&str, bo
         let names = quoted(&planes.iter().map(|e| e.name).collect::<Vec<_>>());
         let roof = if planes.len() == 1 { "Roof" } else { "Roofs" };
         let is = if planes.len() == 1 { "is" } else { "are" };
-        let why = if drawn {
-            "which Vulcan cannot enter as a part. Place the part again from its host wall, and fit its roof."
-        } else {
-            "which is not in the model. Delete the roof, or draw the part again and fit its roof."
-        };
-        ctx.errors.push(error(
-            "ROOF",
+        let (path, what) = (
             planes[0].path(),
-            format!("{roof} {names} {is} the roof of '{name}', {why}"),
-        ));
+            format!("{roof} {names} {is} the roof of '{name}', which"),
+        );
+        ctx.errors.push(if drawn {
+            with_fix(IssueFix::PlaceAgain, error("ROOF", path, format!("{what} Vulcan cannot enter as a part. Place the part again from its host wall, and fit its roof.")))
+        } else {
+            error("ROOF", path, format!("{what} is not in the model. Delete the roof, or draw the part again and fit its roof."))
+        });
     }
+}
+
+/// A roof plane or party ceiling that is a building part's own: no bay's, and no roof part's
+/// over a conservatory (`roof_owner`).
+pub(super) fn own_roof(bays: &[Bay], plane: &El) -> bool {
+    roof_part_of(plane).is_none() && !bays.iter().any(|b| roofs_bay(b, plane))
 }
 
 /// True when `plane` is the bay's roof: by its tag when it has one, else by its middle.
@@ -668,7 +860,7 @@ fn roofs_bay(bay: &Bay, plane: &El) -> bool {
             .first()
             .and_then(|w| tag(w))
             .is_some_and(|t| t.id == part),
-        None => inside(centroid(&plane.pts), &bay.poly),
+        None => inside(inner_point(&plane.pts), &bay.poly),
     }
 }
 
@@ -684,8 +876,8 @@ pub(super) fn bay_members(
         let Some(w) = walls.iter().find(|w| {
             w.source.name == bay.parent
                 && w.level == bay.level
-                && seg_dist(bay.a, w.a, w.b) <= TOL
-                && seg_dist(bay.b, w.a, w.b) <= TOL
+                && seg_dist(bay.a, w.a, w.b) <= GEOMETRY.outline_tol_m
+                && seg_dist(bay.b, w.a, w.b) <= GEOMETRY.outline_tol_m
         }) else {
             continue;
         };
@@ -720,14 +912,14 @@ pub(super) fn attach_bays(
         let Some(wi) = walls.iter().position(|w| {
             w.source.name == bay.parent
                 && w.level == bay.level
-                && seg_dist(bay.a, w.a, w.b) <= TOL
-                && seg_dist(bay.b, w.a, w.b) <= TOL
+                && seg_dist(bay.a, w.a, w.b) <= GEOMETRY.outline_tol_m
+                && seg_dist(bay.b, w.a, w.b) <= GEOMETRY.outline_tol_m
         }) else {
             ctx.errors.push(error(
                 "BAY",
                 front.path(),
                 format!(
-                    "The bay walls {names} are not on one edge of the storey outline of '{}'.",
+                    "The bay walls {names} are not on the wall '{}' of one building part. Move the bay so that the whole bay is on the wall of one building part.",
                     bay.parent
                 ),
             ));
@@ -756,7 +948,7 @@ pub(super) fn attach_bays(
                     "BAY",
                     d.path(),
                     format!(
-                        "Door '{}' is in a bay wall, which holds windows only. Move the door to another wall.",
+                        "Door '{}' is in a bay wall, which holds windows only. Delete the door, or move the door to another wall.",
                         d.name
                     ),
                 ),
@@ -770,32 +962,64 @@ pub(super) fn attach_bays(
                 .filter(|w| w.host() == Some(f.name))
                 .collect()
         };
-        let [front_window] = hosted(front)[..] else {
-            let e = error(
-                "BAY",
-                front.path(),
-                format!(
-                    "Bay front '{}' has {} windows. Give the bay front exactly one window.",
-                    front.name,
-                    hosted(front).len()
-                ),
-            );
-            // Too many: delete those drawn by hand. None: place the bay again, which redraws its window.
+        let labels = |ws: &[&El]| quoted(&ws.iter().map(|w| w.name).collect::<Vec<_>>());
+        let fronts = hosted(front);
+        if fronts.is_empty() {
+            // Place the bay again: that redraws its window.
             ctx.errors.push(with_fix(
-                if hosted(front).len() > 1 {
-                    IssueFix::Delete
-                } else {
-                    IssueFix::PlaceAgain
-                },
-                e,
+                IssueFix::PlaceAgain,
+                error(
+                    "BAY",
+                    front.path(),
+                    format!(
+                        "Bay front '{}' has no window. Give the bay front a window.",
+                        front.name
+                    ),
+                ),
             ));
             continue;
-        };
+        }
         let mut bay_value = Map::new();
-        placed.insert(front_window.name.to_string());
-        let Some(w) = window(ctx, front_window, true) else {
+        for w in &fronts {
+            placed.insert(w.name.to_string());
+        }
+        // HEM:EPC takes the front's windows as one: one construction (owner decision, 10 Dec).
+        let front_key = window_construction(ctx, &fronts, true);
+        let Some(converted) = fronts
+            .iter()
+            .map(|w| window(ctx, w, true, Some(&front_key)))
+            .collect::<Option<Vec<Value>>>()
+        else {
             continue;
         };
+        // method-note: epc-bay-approximations
+        // HEMIE takes one front window: the front's windows go in as one of their total area.
+        let w = match merged_window(converted) {
+            Ok(w) => w,
+            Err(e) => {
+                let names: Vec<&str> = fronts.iter().map(|w| w.name).collect();
+                let at = match &e {
+                    MergeError::Differ(_, j, _) | MergeError::NoSize(j, _) => *j,
+                };
+                ctx.errors.push(error(
+                    "BAY",
+                    fronts[at].path(),
+                    e.message(&names, |a, b, d| {
+                        bay_windows_differ(
+                            &format!("Bay front windows '{a}' and '{b}'"),
+                            "bay front",
+                            d,
+                        )
+                    }),
+                ));
+                continue;
+            }
+        };
+        if fronts.len() > 1 {
+            let size = |key: &str| w[key].as_f64().expect("merged windows have a size");
+            let (width, height) = (size("width"), size("height"));
+            ctx.notices.push(notice(&fronts[0].path(), format!("Bay {names}: front windows {} go in as one window of their total area, {width:.2} × {height:.2} m (approximation).", labels(&fronts))));
+        }
         bay_value.insert("front_window".into(), w);
         // method-note: epc-bay-approximations
         // DESNZ-defined: one side window serves both sides, or none. Ours (owner decision, 22 Nov):
@@ -816,29 +1040,45 @@ pub(super) fn attach_bays(
             ));
             continue;
         }
+        // Both sides share one window, so all their windows one construction.
+        let all_sides: Vec<&El> = side_a
+            .iter()
+            .chain(side_b)
+            .flat_map(|f| hosted(f))
+            .collect();
+        let side_key = (!all_sides.is_empty()).then(|| window_construction(ctx, &all_sides, true));
         // A side's windows, and their one window (`merged_window`).
         let side = |ctx: &mut Ctx, facets: &[&El]| -> Option<Option<(Vec<&El>, Value)>> {
             let ws: Vec<&El> = facets.iter().flat_map(|f| hosted(f)).collect();
             let converted: Vec<Value> = ws
                 .iter()
-                .map(|w| window(ctx, w, true))
+                .map(|w| window(ctx, w, true, side_key.as_deref()))
                 .collect::<Option<_>>()?;
             if ws.is_empty() {
                 return Some(None);
             }
             match merged_window(converted) {
                 Ok(w) => Some(Some((ws, w))),
-                Err((i, j)) => {
+                Err(e) => {
+                    let names: Vec<&str> = ws.iter().map(|w| w.name).collect();
+                    let at = match &e {
+                        MergeError::Differ(_, j, _) | MergeError::NoSize(j, _) => *j,
+                    };
                     ctx.errors.push(error(
                         "BAY",
-                        ws[j].path(),
-                        format!("Bay windows '{}' and '{}' on one side of the bow differ in more than their size. Give them the same fabric, opening type and vents.", ws[i].name, ws[j].name),
+                        ws[at].path(),
+                        e.message(&names, |a, b, d| {
+                            bay_windows_differ(
+                                &format!("Bay windows '{a}' and '{b}' on one side of the bow"),
+                                "two bay sides",
+                                d,
+                            )
+                        }),
                     ));
                     None
                 }
             }
         };
-        let labels = |ws: &[&El]| quoted(&ws.iter().map(|w| w.name).collect::<Vec<_>>());
         let side_windows = |f: &[&El]| f.iter().flat_map(|f| hosted(f)).count();
         let merged = side_windows(side_a) > 1 || side_windows(side_b) > 1;
         for w in side_a.iter().chain(side_b).flat_map(|f| hosted(f)) {
@@ -892,7 +1132,10 @@ pub(super) fn attach_bays(
         let Some(heights) = heights.into_iter().collect::<Option<Vec<f64>>>() else {
             continue;
         };
-        if heights.iter().any(|h| (h - heights[bay.front]).abs() > TOL) {
+        if heights
+            .iter()
+            .any(|h| (h - heights[bay.front]).abs() > GEOMETRY.outline_tol_m)
+        {
             ctx.errors.push(error(
                 "BAY",
                 front.path(),
@@ -905,7 +1148,7 @@ pub(super) fn attach_bays(
         // The top bay of a stack: a bay above it has no bay above.
         let top = bays
             .iter()
-            .filter(|o| o.poly == bay.poly || inside(centroid(&bay.poly), &o.poly))
+            .filter(|o| o.poly == bay.poly || inside(inner_point(&bay.poly), &o.poly))
             .map(|o| o.level)
             .max();
         // Derived from the model, as for storey walls: the floor zone sits only between storeys.
@@ -925,79 +1168,63 @@ pub(super) fn attach_bays(
             bay_value.insert("age_band".into(), band.clone());
         }
         // DESNZ-defined: with no construction of their own, the bay walls take the parent
-        // wall's.
-        if bay.walls.iter().any(|f| {
-            [
-                "u_value",
-                "thermal_resistance_construction",
-                "areal_heat_capacity",
-            ]
-            .iter()
-            .any(|k| f.get(k).is_some())
-        }) {
-            let key = ctx.construction("external_wall", &bay.walls, &[]);
+        // wall's. HEMIE takes one wall construction for a bay: stated U-values that differ go in
+        // weighted by each wall's net area (ours, owner decision 10 Dec).
+        if bay.walls.iter().any(|f| states_construction(f)) {
+            let key =
+                ctx.construction_by_area("external_wall", &bay.walls, &[], Some(&["area"]), &[]);
             bay_value.insert("wall_construction".into(), json!(key));
         }
-        // Derived from the model: a roof drawn over the bay on its top storey; none where the
-        // storey above covers it. Its type follows the drawn planes; HEMIE
-        // simplifies a pitched bay roof to one slope facing out from the wall, at 45°.
-        if top != Some(bay.level) {
-            // A roof drawn over a lower bay of a stack, outside the top bay, is not entered.
-            if let Some(p) = planes.iter().find(|p| {
+        // Derived from the model: a roof drawn over the bay; none where nothing is drawn (HEMIE
+        // takes a bay with no roof). Its type follows the drawn planes; HEMIE simplifies a pitched
+        // bay roof to one slope facing out from the wall, at 45°.
+        // method-note: epc-bay-approximations
+        // A lower bay of a stack takes the roof drawn over it outside the bays above (a bay above
+        // narrower than it); HEMIE sizes a bay roof over the whole bay.
+        let over: Vec<&El> = planes
+            .iter()
+            .copied()
+            .filter(|p| {
                 roofs_bay(bay, p) && !bays.iter().any(|o| o.level > bay.level && roofs_bay(o, p))
-            }) {
-                ctx.errors.push(error("BAY", p.path(), format!("Roof '{}' is over the bay {names}, which has a bay above it. Only the top bay of a stack has a roof: delete this roof or draw it over the top bay.", p.name)));
+            })
+            .collect();
+        if top != Some(bay.level) {
+            if let Some(p) = over.first() {
+                ctx.notices.push(notice(&p.path(), format!("Bay {names}: roof {} goes in as a roof over the whole bay, also where the bay above covers it (approximation).", quoted(&over.iter().map(|p| p.name).collect::<Vec<_>>()))));
             }
-        } else {
-            let over: Vec<&El> = planes
-                .iter()
-                .copied()
-                .filter(|p| roofs_bay(bay, p))
-                .collect();
-            // A top bay's roof is a roof part over it: a bay the editor placed has none until one is
-            // added, and stops rather than enter none (one saved with no roof states 'none').
-            if over.is_empty() && editor_parameters(front).is_some_and(|p| p.get("roof").is_none())
-            {
-                ctx.errors.push(error(
-                    "BAY",
-                    front.path(),
-                    format!("The bay {names} has no roof. Add its roof on the bay."),
-                ));
+        }
+        let flat = over.iter().filter(|p| p.num("pitch") == Some(0.0)).count();
+        let construction_type = match (flat, over.len()) {
+            (_, 0) => None,
+            (f, n) if f == n => Some("mini_flat_roof"),
+            (0, _) => Some("mini_pitched_roof"),
+            _ => {
+                ctx.errors.push(error("BAY", over[0].path(), format!("The bay roof {} is part flat and part pitched. Draw the bay roof all flat or all pitched.", quoted(&over.iter().map(|p| p.name).collect::<Vec<_>>()))));
                 continue;
             }
-            let flat = over.iter().filter(|p| p.num("pitch") == Some(0.0)).count();
-            let construction_type = match (flat, over.len()) {
-                (_, 0) => None,
-                (f, n) if f == n => Some("mini_flat_roof"),
-                (0, _) => Some("mini_pitched_roof"),
-                _ => {
-                    ctx.errors.push(error("BAY", over[0].path(), format!("The bay roof {} is part flat and part pitched. Draw the bay roof all flat or all pitched.", quoted(&over.iter().map(|p| p.name).collect::<Vec<_>>()))));
-                    continue;
-                }
-            };
-            // method-note: epc-bay-roof
-            // HEMIE's pitched bay roof is one slope facing out from the wall, at its own 45° (it takes
-            // no pitch; owner decision, 28 Nov: no notice). Any other shape (a hip) is entered as that
-            // one slope, with a notice. HEMIE takes the bay from its sizes, with its ceiling at the bay's head,
-            // so the walls that close a bay roof over the house wall head are left out; the method
-            // note `epc-bay-approximations` and the guide say so, with no notice (owner decision, 28 Nov).
-            if construction_type == Some("mini_pitched_roof") {
-                let facing = front.num("orientation360");
-                let taken = matches!(&over[..], [p]
-                    if p.num("orientation360").zip(facing).is_some_and(|(o, f)| bearing_gap(o, f) <= 1.0));
-                if !taken {
-                    let slopes = if over.len() == 1 {
-                        "roof of 1 slope".to_string()
-                    } else {
-                        format!("roof of {} slopes", over.len())
-                    };
-                    ctx.notices.push(notice(&over[0].path(), format!("Bay {names}: {slopes} entered as one slope facing out from the wall (approximation).")));
-                }
+        };
+        // method-note: epc-bay-roof
+        // HEMIE's pitched bay roof is one slope facing out from the wall, at its own 45° (it takes
+        // no pitch; owner decision, 28 Nov: no notice). Any other shape (a hip) is entered as that
+        // one slope, with a notice. HEMIE takes the bay from its sizes, with its ceiling at the bay's head,
+        // so the walls that close a bay roof over the house wall head are left out; the method
+        // note `epc-bay-approximations` and the guide say so, with no notice (owner decision, 28 Nov).
+        if construction_type == Some("mini_pitched_roof") {
+            let facing = front.num("orientation360");
+            let taken = matches!(&over[..], [p]
+                    if p.num("orientation360").zip(facing).is_some_and(|(o, f)| crate::shared_tables::same_way(bearing_gap(o, f))));
+            if !taken {
+                let slopes = if over.len() == 1 {
+                    "roof of 1 slope".to_string()
+                } else {
+                    format!("roof of {} slopes", over.len())
+                };
+                ctx.notices.push(notice(&over[0].path(), format!("Bay {names}: {slopes} entered as one slope facing out from the wall (approximation).")));
             }
-            if let Some(t) = construction_type {
-                let key = ctx.construction(t, &over, &[]);
-                bay_value.insert("roof_construction".into(), json!(key));
-            }
+        }
+        if let Some(t) = construction_type {
+            let key = ctx.construction(t, &over, &[]);
+            bay_value.insert("roof_construction".into(), json!(key));
         }
         // method-note: epc-bay-approximations
         // A bow: its front facet the front, the chords from the opening's ends to it the sides
@@ -1023,6 +1250,10 @@ pub(super) fn attach_bays(
 
 /// The conservatory bundle's ground floor under a building part, when it is a conservatory.
 fn conservatory_floor<'s, 'e>(els: &'s [El<'e>], part: &Part) -> Option<&'s El<'e>> {
+    // A part stacked over the conservatory's plan cell (`parts::column`) is not on its floor.
+    if part.bottom > 0 {
+        return None;
+    }
     let interior = interior_point(&part.poly);
     els.iter().find(|e| {
         e.ty == "BuildingElementGround"
@@ -1058,16 +1289,16 @@ pub(super) fn conservatories(ctx: &mut Ctx, els: &[El], parts: &[Part]) -> Vec<O
             let name = part_name(els, tag(g).expect("conservatory floor").id);
             // DESNZ-defined: a conservatory is one storey on a slab or suspended floor.
             if part.top > 0 {
-                ctx.errors.push(with_fix(IssueFix::Detach, error("CONSERVATORY", g.path(), format!("Conservatory '{name}' has {} storeys. A conservatory is a single storey: draw nothing over it.", part.top + 1))));
+                ctx.errors.push(with_fix(IssueFix::Detach, error("CONSERVATORY", g.path(), format!("Conservatory '{name}' has {} storeys. A conservatory is a single storey. Remove what is drawn over the conservatory, or detach the conservatory: its walls and floor then become part of the dwelling.", part.top + 1))));
             }
             if !matches!(g.text("floor_type"), Some("Slab_no_edge_insulation" | "Slab_edge_insulation" | "Suspended_floor")) {
-                ctx.errors.push(error("CONSERVATORY", g.path(), format!("Conservatory floor '{}' is not a slab or suspended floor. Give it one of those floor types.", g.name)));
+                ctx.errors.push(error("CONSERVATORY", format!("{}/floor_type", g.path()), format!("Conservatory floor '{}' is not a slab or suspended floor. Give the floor one of those floor types.", g.name)));
             }
             // The reference part is "Main" whatever it is.
             if i > 0 {
                 let host = tag(g).expect("conservatory floor").host;
                 if name == crate::hemie::MAIN_PART {
-                    ctx.errors.push(error("CONSERVATORY", g.path(), format!("Conservatory '{name}' on wall '{host}' has the name of the main building part. Give it another name.")));
+                    ctx.errors.push(error("CONSERVATORY", g.path(), format!("Conservatory '{name}' on wall '{host}' has the name of the main building part. Give the conservatory another name.")));
                 } else if let Some(other) = named.insert(name.clone(), host) {
                     ctx.errors.push(error("CONSERVATORY", g.path(), format!("The conservatories on walls '{other}' and '{host}' are both named '{name}'. Give each its own name.")));
                 }
@@ -1077,15 +1308,19 @@ pub(super) fn conservatories(ctx: &mut Ctx, els: &[El], parts: &[Part]) -> Vec<O
         .collect()
 }
 
-/// Opening type and security risk of the glazing in a conservatory wall or roof, which must be
-/// measured. Derived from the model; a glazing (or section) with no opening type stated takes
-/// DESNZ's default, closed (the editor's opening type shows "Closed (default)").
-fn glazing(
-    ctx: &mut Ctx,
-    glazing: &[&El],
-    allowed: Option<&[&str]>,
-    owner: &El,
-) -> Option<(String, Option<bool>)> {
+/// The editor's name for an opening type (`model_file_words.json`, which `hemieBundles.ts` reads too).
+fn opening_type_label(window_type: &str) -> &str {
+    crate::shared_tables::MODEL_FILE
+        .window_opening_types
+        .iter()
+        .find(|(value, _)| value == window_type)
+        .map_or(window_type, |(_, label)| label)
+}
+
+/// Opening type of the glazing in a conservatory wall or roof, which must be measured. Derived
+/// from the model; a glazing (or section) with no opening type stated takes DESNZ's default,
+/// closed (the editor's opening type shows it as the default).
+fn glazing(ctx: &mut Ctx, glazing: &[&El], allowed: Option<&[&str]>, owner: &El) -> Option<String> {
     let types: BTreeSet<&str> = glazing
         .iter()
         .flat_map(|w| {
@@ -1110,26 +1345,35 @@ fn glazing(
     let window_type = match types.iter().collect::<Vec<_>>()[..] {
         [t] if allowed.is_none_or(|a| a.contains(t)) => t.to_string(),
         _ => {
-            ctx.errors.push(error("CONSERVATORY", owner.path(), format!("The glazing {names} of conservatory element '{}' opens as {}. A conservatory wall or roof takes one opening type{}: give all its glazing the same one.", owner.name, quoted(&types.into_iter().collect::<Vec<_>>()), allowed.map(|a| format!(": {}", quoted(a))).unwrap_or_default())));
+            ctx.errors.push(error("CONSERVATORY", owner.path(), format!("The glazing {names} of conservatory element '{}' opens as {}. A conservatory wall or roof takes one opening type{}. Choose the right opening type on the window that differs. Vulcan then gives the other windows the same.", owner.name, quoted(&types.into_iter().map(opening_type_label).collect::<Vec<_>>()), allowed.map(|a| format!(": {}", quoted(&a.iter().copied().map(opening_type_label).collect::<Vec<_>>()))).unwrap_or_default())));
             return None;
         }
     };
+    glazed_area(ctx, glazing)?;
+    Some(window_type)
+}
+
+/// The security risk of a conservatory wall's glazing, one for the wall: each glazing's, as a
+/// window's (`security::security_risk`). Only a wall takes one: HEMIE enters a conservatory roof's
+/// glazing as no security risk (`glazed_model`).
+fn wall_security_risk(ctx: &mut Ctx, glazing: &[&El], owner: &El) -> Option<Option<bool>> {
+    let names = quoted(&glazing.iter().map(|w| w.name).collect::<Vec<_>>());
     let risks: BTreeSet<bool> = glazing
         .iter()
-        .filter_map(|w| w.get("security_risk")?.as_bool())
+        .filter_map(|w| super::security::security_risk(ctx, w))
         .collect();
     if risks.len() > 1 {
-        ctx.errors.push(error("CONSERVATORY", 
+        ctx.errors.push(error(
+            "CONSERVATORY",
             owner.path(),
             format!(
-                "The glazing {names} of '{}' differs in security risk. The existing-building EPC gives it one.",
+                "The glazing {names} of conservatory wall '{}' differs in security risk. HEM:EPC takes one security risk for the whole wall. Choose the right security risk on the window that differs. Vulcan then gives the other windows the same.",
                 owner.name
             ),
         ));
         return None;
     }
-    glazed_area(ctx, glazing)?;
-    Some((window_type, risks.into_iter().next()))
+    Some(risks.into_iter().next())
 }
 
 /// The summed width × height of the glazing; a missing measurement is an error.
@@ -1145,12 +1389,8 @@ fn glazed_area(ctx: &mut Ctx, glazing: &[&El]) -> Option<f64> {
 /// tag names, else its anchor's parent element; never a strip the editor split off over a part.
 fn host_wall<'s, 'e>(els: &'s [El<'e>], anchor: &El) -> Option<&'s El<'e>> {
     let named = |name: &str| {
-        els.iter().find(|e| {
-            e.name == name
-                && wall_kind(e).is_some()
-                && tag(e).is_none()
-                && host_split(e).is_none_or(|(_, piece)| piece != "strip")
-        })
+        els.iter()
+            .find(|e| e.name == name && wall_kind(e).is_some() && tag(e).is_none() && !is_strip(e))
     };
     tag(anchor)
         .and_then(|t| named(t.host))
@@ -1193,19 +1433,19 @@ fn dwarf_wall_share(els: &[El], id: &str, height: f64) -> Result<f64, String> {
         return if f > 0.0 && f <= 1.0 {
             Ok(f)
         } else {
-            Err(format!("Conservatory '{name}' states a wall glazing fraction of {f}. Give it a dwarf wall from 0 m to below its eaves height ({height} m)."))
+            Err(format!("Conservatory '{name}' states a wall glazing fraction of {f}. Give '{name}' a dwarf wall from 0 m to below its eaves height ({height} m)."))
         };
     }
     let Some(dwarf) = number("dwarfWallHeight") else {
         return Err(format!(
-            "Conservatory '{name}' states no dwarf wall height. Give one on the conservatory."
+            "Conservatory '{name}' states no dwarf wall height. Give '{name}' a dwarf wall height."
         ));
     };
     let share = share_above_dwarf_wall(dwarf, height);
     if share > 0.0 && share <= 1.0 {
         Ok(share)
     } else {
-        Err(format!("Conservatory '{name}' has a dwarf wall of {dwarf} m. Give it from 0 m to below its eaves height ({height} m)."))
+        Err(format!("Conservatory '{name}' has a dwarf wall of {dwarf} m. Give the dwarf wall a height from 0 m to below the eaves height ({height} m)."))
     }
 }
 
@@ -1223,16 +1463,16 @@ fn stated_roof_fraction(ctx: &mut Ctx, els: &[El], member_el: &El, id: &str) -> 
         Some(f) => {
             ctx.errors.push(error(
                 "CONSERVATORY",
-                member_el.path(),
-                format!("Conservatory '{name}' states a roof glazing fraction of {f}. Give it above 0 and up to 1."),
+                format!("{}/roofGlazingFraction", member_el.path()),
+                format!("Conservatory '{name}' states a roof glazed share of {f}. Give the roof glazed share a value above 0 and up to 1."),
             ));
             None
         }
         None => {
             ctx.errors.push(error(
                 "CONSERVATORY",
-                member_el.path(),
-                format!("Conservatory '{name}' states no roof glazing fraction. Give one on the conservatory."),
+                format!("{}/roofGlazingFraction", member_el.path()),
+                format!("Conservatory '{name}' states no roof glazed share. Give '{name}' a roof glazed share."),
             ));
             None
         }
@@ -1309,7 +1549,7 @@ pub(super) fn conservatory_walls(
             .filter(|d| d.host() == Some(source.name) && nearest(d) == Some(wi))
         {
             placed.insert(d.name.to_string());
-            ctx.errors.push(with_fix(IssueFix::Delete, error("CONSERVATORY", d.path(), format!("'{}' is a door in conservatory wall '{}'. A conservatory wall takes no door: delete the door. The wall is glass above its dwarf wall, set on the conservatory.", d.name, source.name))));
+            ctx.errors.push(with_fix(IssueFix::Delete, error("CONSERVATORY", d.path(), format!("'{}' is a door in conservatory wall '{}'. A conservatory wall takes no door. Delete the door. The wall is glass above its dwarf wall, set on the conservatory.", d.name, source.name))));
         }
         for w in &glazed {
             placed.insert(w.name.to_string());
@@ -1320,11 +1560,11 @@ pub(super) fn conservatory_walls(
             .iter()
             .find(|w| !tag(w).is_some_and(|t| t.role.ends_with("-glazing")))
         {
-            ctx.errors.push(with_fix(IssueFix::Delete, error("CONSERVATORY", w.path(), format!("'{}' is a window drawn on conservatory wall '{}'. A conservatory wall is glazed by its glazing fraction, not by windows: delete the window and set the glazing on the conservatory.", w.name, source.name))));
+            ctx.errors.push(with_fix(IssueFix::Delete, error("CONSERVATORY", w.path(), format!("'{}' is a window drawn on conservatory wall '{}'. A conservatory wall is glazed by its glazing fraction, not by windows. Delete the window. The conservatory's dwarf wall sets the glazing of its walls.", w.name, source.name))));
             continue;
         }
         let Some(t) = tag(source) else {
-            ctx.errors.push(error("CONSERVATORY", source.path(), format!("'{}' is in a conservatory but is not one of its parts. Delete it, or place the conservatory again.", source.name)));
+            ctx.errors.push(error("CONSERVATORY", source.path(), format!("'{}' is in a conservatory but is not one of its parts. Delete '{0}', or place the conservatory again.", source.name)));
             continue;
         };
         let length = dist(walls[wi].a, walls[wi].b);
@@ -1333,12 +1573,15 @@ pub(super) fn conservatory_walls(
         };
         if glazed.is_empty() {
             // method-note: epc-shapes-not-taken
-            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("CONSERVATORY", source.path(), format!("Conservatory wall '{}' has no glazing to take the glazing construction from. Choose Place again on the conservatory.", source.name))));
+            ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("CONSERVATORY", source.path(), format!("Conservatory wall '{}' has no glazing to take the glazing construction from. Place '{}' again.", source.name, part_name(els, t.id)))));
             continue;
         }
-        let Some((window_type, risk)) =
+        let Some(window_type) =
             glazing(ctx, &glazed, Some(&CONSERVATORY_WALL_WINDOW_TYPES), source)
         else {
+            continue;
+        };
+        let Some(risk) = wall_security_risk(ctx, &glazed, source) else {
             continue;
         };
         // HEMIE takes the close shading of a conservatory wall's glazing on the wall, as one
@@ -1352,7 +1595,7 @@ pub(super) fn conservatory_walls(
             })
             .collect();
         if shades.iter().any(|v| *v != shades[0]) {
-            ctx.errors.push(error("CONSERVATORY", source.path(), format!("The glazing {} of conservatory wall '{}' differs in close shading (overhang, side fins, obstacle). The existing-building EPC glazes a conservatory wall as one element: give its glazing the same close shading.", quoted(&glazed.iter().map(|w| w.name).collect::<Vec<_>>()), source.name)));
+            ctx.errors.push(error("CONSERVATORY", source.path(), format!("The glazing {} of conservatory wall '{}' differs in close shading (overhang, side fins, obstacle). HEM:EPC takes one close shading for the whole wall. Choose the right close shading on the window that differs. Vulcan then gives the other windows the same.", quoted(&glazed.iter().map(|w| w.name).collect::<Vec<_>>()), source.name)));
             continue;
         }
         let value = &mut walls[wi].value;
@@ -1374,10 +1617,10 @@ pub(super) fn conservatory_walls(
                 Some(space) => {
                     walls[wi].value.insert("adjacent_space_type".into(), json!(space));
                 }
-                None => ctx.errors.push(error("CONSERVATORY", source.path(), format!("Sheltered conservatory wall '{}' does not state the unheated space it borders. Choose its unheated space type.", source.name))),
+                None => ctx.errors.push(error("CONSERVATORY", format!("{}/adjacent_space_type", source.path()), format!("Sheltered conservatory wall '{}' does not state the unheated space it borders. Choose its unheated space type.", source.name))),
             }
         }
-        let key = ctx.construction("window", &glazed, &[]);
+        let key = window_construction(ctx, &glazed, kind == Kind::External);
         walls[wi]
             .value
             .insert("glazing_construction".into(), json!(key));
@@ -1413,10 +1656,17 @@ pub(super) fn conservatory_roof(
     gables: &[(&El, Kind, P, P)],
     placed: &mut BTreeSet<String>,
 ) -> Option<Value> {
+    // The conservatory: its walls' tag (a roof part's planes carry the part they roof).
+    let front = gables.iter().find_map(|(w, ..)| {
+        tag(w)
+            .filter(|t| t.role == "front-wall")
+            .map(|t| (*w, t.id))
+    });
     let Some(first) = planes.first() else {
+        // On the front wall, which holds the conservatory's fields and opens its part editor.
         ctx.errors.push(error(
             "CONSERVATORY",
-            "/Zone".into(),
+            front.map_or_else(|| "/Zone".into(), |(w, _)| w.path()),
             format!("Conservatory '{part}' has no roof drawn over it. Draw its roof."),
         ));
         return None;
@@ -1439,27 +1689,22 @@ pub(super) fn conservatory_roof(
         let mut shade = json!({});
         shading::close(ctx, w, &mut shade);
         if shade.as_object().is_some_and(|o| !o.is_empty()) {
-            ctx.errors.push(error("CONSERVATORY", w.path(), format!("Rooflight '{}' of conservatory '{part}' states close shading. An existing building's conservatory roof takes none: remove it.", w.name)));
+            ctx.errors.push(error("CONSERVATORY", w.path(), format!("Rooflight '{}' of conservatory '{part}' states close shading. An existing building's conservatory roof takes none. Remove the close shading.", w.name)));
         }
     }
-    // The conservatory: its walls' tag (a roof part's planes carry the part they roof).
-    let front = gables.iter().find_map(|(w, ..)| {
-        tag(w)
-            .filter(|t| t.role == "front-wall")
-            .map(|t| (*w, t.id))
-    });
     let Some((front, id)) = front else {
-        ctx.errors.push(error("CONSERVATORY", first.path(), format!("Conservatory '{part}' has lost its front wall. Place the conservatory again from its host wall.")));
+        ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("CONSERVATORY", first.path(), format!("Conservatory '{part}' has lost its front wall. Place the conservatory again from its host wall."))));
         return None;
     };
     // Its roof glazing is drawn from the stated share: a missing share is the one fault to name.
-    let fraction = stated_roof_fraction(ctx, els, first, id)?;
+    // Named on the front wall, which holds the conservatory's fields, as its other faults are.
+    let fraction = stated_roof_fraction(ctx, els, front, id)?;
     if lights.is_empty() {
         // method-note: epc-shapes-not-taken
-        ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("CONSERVATORY", first.path(), format!("The roof of conservatory '{part}' has no glazing to take the glazing construction from. Choose Place again on the conservatory."))));
+        ctx.errors.push(with_fix(IssueFix::PlaceAgain, error("CONSERVATORY", first.path(), format!("The roof of conservatory '{part}' has no glazing to take the glazing construction from. Place '{part}' again."))));
         return None;
     }
-    let (window_type, _) = glazing(ctx, &lights, None, first)?;
+    let window_type = glazing(ctx, &lights, None, first)?;
     let mut measured = sloped_measurements(ctx, planes)?;
     // Derived from the model: a plane's area is exported net of its glazing, so the drawn plane
     // is that area plus the glazing's.
@@ -1472,7 +1717,7 @@ pub(super) fn conservatory_roof(
         m.area += glazed_area(ctx, &hosted)?;
     }
     let area: f64 = measured.iter().map(|m| m.area).sum();
-    let key = ctx.construction("window", &lights, &[]);
+    let key = window_construction(ctx, &lights, true);
     let mut roof = ctx.with_age_band(
         planes,
         json!({"glazing_fraction": fraction, "window_type": window_type, "glazing_construction": key}),
@@ -1490,19 +1735,15 @@ pub(super) fn conservatory_roof(
         return Some(roof);
     }
     // Sides from the planes' own orientations, as for a loft roof.
-    let mut sides: Vec<f64> = Vec::new();
-    for m in &measured {
-        if !sides.iter().any(|s| bearing_gap(*s, m.orientation) < 45.0) {
-            sides.push(m.orientation);
-        }
-    }
-    let main = &measured[largest(&measured)];
+    let sides = slope_sides(measured.iter().map(|m| m.orientation));
+    let i = largest(&measured);
+    let main = &measured[i];
     // DESNZ-defined: one, or two opposite, slopes. Ours (owner decision, 22 Nov): any other roof is
     // entered as two when a plane faces away from the largest, else as one slope facing down the
     // planes' area-weighted downslope direction, with a notice.
     let opposite = measured
         .iter()
-        .any(|m| bearing_gap(m.orientation, main.orientation) > 135.0);
+        .any(|m| bearing_gap(m.orientation, main.orientation) > slope_away());
     let pitch_type = if opposite { "dual" } else { "mono" };
     let facing = if opposite {
         main.orientation
@@ -1513,21 +1754,24 @@ pub(super) fn conservatory_roof(
         });
         east.atan2(north).to_degrees().rem_euclid(360.0)
     };
-    let (slope_orientation, u) = slope(top_ring, facing, orient);
+    // HEMIE's slope orientation is the ring's; the gables are found square to the ridge as drawn,
+    // the largest plane's own rectangle (as for a room in the roof).
+    let (slope_orientation, _) = slope(top_ring, facing, orient);
+    let (_, u) = slope(&planes[i].pts, facing, orient);
     // ours, as for loft roofs: the area-weighted mean pitch.
     let pitch = measured.iter().map(|m| m.area * m.pitch).sum::<f64>() / area;
     let taken = matches!(sides.as_slice(), [_])
-        || matches!(sides.as_slice(), [a, b] if bearing_gap(*a, *b) > 135.0);
+        || matches!(sides.as_slice(), [a, b] if bearing_gap(*a, *b) > slope_away());
     if !taken {
         // method-note: epc-roof-dual-pitch
         let form = if opposite {
-            "two opposite slopes (dual pitch)".to_string()
+            "a dual pitch roof".to_string()
         } else {
-            format!("one slope facing {}", compass(facing))
+            format!("a mono pitch roof facing {}", compass(facing))
         };
-        ctx.notices.push(notice(&first.path(), format!("Conservatory '{part}': roof of {} slopes entered as {form}, at their area-weighted mean pitch {pitch:.1}° (approximation).", planes.len())));
+        ctx.notices.push(notice(&first.path(), format!("Conservatory '{part}': HEM:EPC takes the roof of {} slopes as {form}, at {pitch:.1}°, the average pitch of its slopes, weighted by area.", planes.len())));
     }
-    rectangularity_notice(ctx, part, top_ring);
+    rectangularity_notice(ctx, part, &first.path(), top_ring);
     // Derived from the model: an exposed gable is a profiled external wall across the ridge at
     // that end; left and right face the slope orientation.
     let centre = centroid(top_ring);
@@ -1536,18 +1780,18 @@ pub(super) fn conservatory_roof(
         gables.iter().any(|(w, kind, a, b)| {
             *kind == Kind::External
                 && w.has_profile()
-                && cross(unit(sub(*b, *a)), u).abs() < 0.5
+                && across_ridge(*a, *b, u)
                 && dot(sub(mid(*a, *b), centre), toward) > 0.0
         })
     };
     roof["roof_type"] = json!("Conservatory Pitched");
     roof["pitch_type"] = json!(pitch_type);
     roof["slope_orientation"] = json!(slope_orientation);
-    // DESNZ-defined: a blank pitch is 20°. The editor draws a blank pitch at 20° and leaves it
+    // HEMIE's blank pitch (`engine_facts` `conservatory_pitch`, 20°). The editor draws a blank pitch at 20° and leaves it
     // out (a roof part's `pitch_choice`; `roofPitch` on a conservatory saved before roofs were
     // roof parts); a chosen pitch, or planes re-pitched by hand, are sent.
     let roof_part = planes.iter().any(|p| roof_part_of(p) == Some(id));
-    let typed = (pitch - CONSERVATORY_DEFAULT_PITCH).abs() > 0.5
+    let typed = (pitch - crate::engine_facts::defaults().conservatory_pitch).abs() > 0.5
         || if roof_part {
             planes.iter().any(|p| {
                 p.get("hemie_bundle")
@@ -1566,7 +1810,7 @@ pub(super) fn conservatory_roof(
     // HEMIE builds an exposed gable of a conservatory roof as wholly glazed, with no input for
     // its glazing; the drawing's gable glazing does not reach it.
     if left || right {
-        ctx.notices.push(notice("/Zone", format!("Conservatory '{part}': the existing-building EPC treats the triangle of each exposed gable above the eaves as fully glazed, whatever is drawn there.")));
+        ctx.notices.push(notice(&front.path(), format!("Conservatory '{part}': HEM:EPC treats the triangle of each exposed gable above the eaves as fully glazed, whatever is drawn there.")));
     }
     Some(roof)
 }
@@ -1575,27 +1819,34 @@ pub(super) fn conservatory_roof(
 // Box in the roof
 
 /// DESNZ-defined: a box-shaped room set within a pitched roof is not covered. Ours: how
-/// a box room is recognised, a top floor standing clear of the outline below under an unheated
-/// pitched roof.
+/// a box room is recognised, a top floor standing clear of the walls below (it may touch them at
+/// a corner, but no wall of it lies along one) under an unheated pitched roof.
 pub(super) fn box_in_roof(
     ctx: &mut Ctx,
     rings: &[Vec<P>],
     top_walls: &[&El],
     planes: &[&El],
 ) -> bool {
-    let [.., lower, top] = rings else {
+    // The top storey, and the nearest storey with walls under it (a floor between may have none).
+    let Some((top, below)) = rings.split_last() else {
         return false;
     };
-    let clear = top
-        .iter()
-        .all(|p| inside(*p, lower) && boundary_dist(*p, lower) > TOL);
+    let Some(lower) = below.iter().rev().find(|r| !r.is_empty()) else {
+        return false;
+    };
+    let along = |(a, b): (P, P)| {
+        [a, mid(a, b), b]
+            .iter()
+            .all(|p| boundary_dist(*p, lower) <= GEOMETRY.outline_tol_m)
+    };
+    let clear = top.iter().all(|p| inside_or_on(*p, lower)) && !edges(top).any(along);
     let under_roof = planes.iter().any(|p| {
         p.num("pitch").is_some_and(|x| x > 0.0)
             && p.flag("is_unheated_pitched_roof")
-            && inside_or_on(centroid(top), &p.pts)
+            && inside_or_on(inner_point(top), &p.pts)
     });
     if clear && under_roof {
-        ctx.errors.push(error("ROOF", top_walls[0].path(), format!("The top floor ({}) is a box room in the roof: a room inside a pitched roof, clear of the walls below. The existing-building EPC does not take a box room in the roof yet.", quoted(&top_walls.iter().map(|w| w.name).collect::<Vec<_>>()))));
+        ctx.errors.push(error("BOX_ROOM", top_walls[0].path(), format!("The top floor ({}) is a box room in the roof: a room inside a pitched roof, clear of the walls below. HEM:EPC does not take a box room in the roof yet.", quoted(&top_walls.iter().map(|w| w.name).collect::<Vec<_>>()))));
     }
     clear && under_roof
 }
@@ -1693,6 +1944,15 @@ mod tests {
         assert!(notices.iter().any(|n| n
             .message
             .starts_with("Bay roof 'Bay roof' states no insulation thickness")));
+        // One not known is as built: there is nothing to say.
+        let unknown = bay_house(&[]).replace(
+            "IsExistingBuilding,TRUE",
+            "IsExistingBuilding,TRUE\nHEMIE_construction_mini_flat_roof,\"{\"\"insulation_location\"\":\"\"unknown\"\"}\"",
+        );
+        let (as_built, errors, said) = run(&unknown);
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert_eq!(as_built, model);
+        assert!(!said.iter().any(|n| n.message.starts_with("Bay roof")));
         // A thickness with no location is still no insulation to HEMIE, so it stops.
         let thick = bay_house(&[]).replace(
             "IsExistingBuilding,TRUE",
@@ -1702,7 +1962,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.path.ends_with("/Bay roof")
+                .any(|e| e.path.ends_with("/Bay roof/insulation_location")
                     && e.message.contains("no insulation location")),
             "{errors:#?}"
         );
@@ -1738,6 +1998,29 @@ mod tests {
         // HEMIE adds the bay's footprint itself: the main floor stays the drawn outline, and the
         // dwelling's ground floor total includes the bay floor.
         assert_eq!(main["floor"]["total_area"], 49.02, "{}", main["floor"]);
+    }
+
+    #[test]
+    fn a_bay_roof_with_0_mm_stated_takes_the_no_insulation_u_value() {
+        // The bay roof's construction (thickness, U-value) for its fabric default.
+        let bay_roof = |setting: &str| {
+            let text = bay_house(&[]).replace(
+                "IsExistingBuilding,TRUE",
+                &format!(
+                    "IsExistingBuilding,TRUE\nHEMIE_construction_mini_flat_roof,\"{setting}\""
+                ),
+            );
+            let (model, errors, _) = run(&text);
+            assert!(errors.is_empty(), "{errors:#?}");
+            let c = &model["Zone"]["constructions"]["mini_flat_roof"];
+            (c["insulation_thickness"].clone(), c["u_value"].clone())
+        };
+        assert_eq!(
+            bay_roof(r#"{""insulation_thickness"":0}"#),
+            (Value::Null, json!(2.3))
+        );
+        // No thickness keeps HEMIE's own value for a bay roof.
+        assert_eq!(bay_roof("{}"), (Value::Null, Value::Null));
     }
 
     /// `text` with the element `name`'s pitch (the fifth column of its row) set to `pitch`.
@@ -1879,7 +2162,7 @@ mod tests {
                 false,
             ),
             (
-                "a cheek wall with no part",
+                "a lower part's roof's cheek wall (no part)",
                 with_row(
                     house(gable_roof()),
                     tagged(
@@ -1888,7 +2171,7 @@ mod tests {
                     ),
                 ),
                 "Cheek",
-                true,
+                false,
             ),
             (
                 "a gable under a vaulted roof part",
@@ -2052,6 +2335,199 @@ mod tests {
             .collect();
         assert_eq!(with_bay.len(), 1, "{walls:#?}");
         with_bay[0]["bay_window"].clone()
+    }
+
+    /// What HEM:EPC gets for a bay's walls, through the whole conversion, and what the editor hears: its host wall's
+    /// construction, whatever type, layers or age band the bay states, unless it states a U-value, resistance or heat
+    /// capacity; then its own, over the row. The row is the main part's (limestone, 0.45, 487500).
+    #[test]
+    fn a_bay_takes_its_host_walls_construction_unless_it_states_a_u_value_or_heat_capacity() {
+        let main = json!({});
+        let extension = json!({"wall_construction_type": "cavity", "age_band": "K"});
+        let with_u = json!({"wall_construction_type": "cavity", "u_value": 0.6});
+        let limestone = |u: Value, k: Value| ("limestone", u, k);
+        let cavity = |u: Value, k: Value| ("cavity", u, k);
+        let layers = json!([{"material": "Brick", "thickness_mm": 215}]);
+        let not_read = [
+            json!({}),
+            json!({"wall_construction_type": "cavity"}),
+            json!({"wall_construction_type": "limestone"}),
+            json!({"wall_layers": layers}),
+            json!({"age_band": "K"}),
+        ];
+        // The host, the bay's walls; the type, U-value and heat capacity HEM:EPC gets; whether they are its host's.
+        let mut cases = Vec::new();
+        for own in not_read {
+            for (host, gets) in [
+                (&main, limestone(json!(0.45), json!(487500.0))),
+                (&extension, cavity(Value::Null, Value::Null)),
+                (&with_u, cavity(json!(0.6), Value::Null)),
+            ] {
+                cases.push((host, own.clone(), gets, true));
+            }
+        }
+        let k = json!({"areal_heat_capacity": 60000});
+        let typed_k = json!({"areal_heat_capacity": 60000, "wall_construction_type": "cavity"});
+        for host in [&main, &extension, &with_u] {
+            cases.extend([
+                (
+                    host,
+                    json!({"u_value": 0.3}),
+                    limestone(json!(0.3), json!(487500.0)),
+                    false,
+                ),
+                (
+                    host,
+                    k.clone(),
+                    limestone(json!(0.45), json!(60000.0)),
+                    false,
+                ),
+                (
+                    host,
+                    typed_k.clone(),
+                    cavity(Value::Null, json!(60000.0)),
+                    false,
+                ),
+            ]);
+        }
+        for (host, own, gets, of_host) in &cases {
+            let at = format!("bay {own} on {host}");
+            let text = bay_stating(host, own, 7);
+            let (c, own_key) = bay_construction(&text);
+            assert_eq!(own_key, !of_host, "{at}: {c}");
+            assert_eq!(
+                (
+                    c["wall_construction_type"].as_str().unwrap(),
+                    c["u_value"].clone(),
+                    c["areal_heat_capacity"].clone()
+                ),
+                *gets,
+                "{at}: {c}"
+            );
+            for wall in ["Bay W", "Bay S", "Bay E"] {
+                let said =
+                    &fabric_rows_of(&text, Value::Null)[&format!("/Zone/Z/BuildingElement/{wall}")];
+                assert_eq!(said.get("host").is_some(), *of_host, "{at}: {said}");
+                if *of_host {
+                    assert_eq!(said["host"], "W00", "{at}");
+                    for key in ["wall_construction_type", "u_value", "areal_heat_capacity"] {
+                        assert_eq!(said["takes"][key], c[key], "{at}, {key}: {said}");
+                    }
+                    assert!(said.get("band_only").is_none(), "{at}: {said}");
+                }
+            }
+        }
+    }
+
+    /// A file of version 6 with the same bays: it runs, and with what the open writes in it HEM:EPC gets what it got. A bay is
+    /// named only where its host's construction changes: the values an address start gave the host by mistake.
+    #[test]
+    fn an_open_keeps_what_hem_gets_for_a_bay_and_names_it_only_where_its_host_changes() {
+        let hosts = [
+            json!({}),
+            json!({"wall_construction_type": "cavity"}),
+            json!({"wall_construction_type": "cavity", "age_band": "K"}),
+        ];
+        let owns = [
+            json!({}),
+            json!({"wall_construction_type": "solid brick"}),
+            json!({"wall_layers": [{"material": "Brick", "thickness_mm": 215}]}),
+            json!({"age_band": "K"}),
+            json!({"u_value": 0.3}),
+            json!({"wall_construction_type": "solid brick", "u_value": 0.3}),
+            json!({"wall_construction_type": "solid brick", "areal_heat_capacity": 60000}),
+        ];
+        let stated = |v: &Value, said: &Value| {
+            let mut v = v.clone();
+            let own = said.pointer("/on_open/own").and_then(Value::as_object);
+            v.as_object_mut()
+                .unwrap()
+                .extend(own.cloned().unwrap_or_default());
+            v
+        };
+        for (host, own) in hosts.iter().flat_map(|h| owns.iter().map(move |o| (h, o))) {
+            let at = format!("bay {own} on {host}");
+            let old = bay_stating(host, own, 6);
+            let said = fabric_rows_of(&old, Value::Null);
+            let (of_host, of_bay) = (
+                &said["/Zone/Z/BuildingElement/W00"],
+                &said["/Zone/Z/BuildingElement/Bay S"],
+            );
+            assert_eq!(of_bay.pointer("/on_open/had"), None, "{at}: {of_bay}");
+            let new = bay_stating(&stated(host, of_host), &stated(own, of_bay), 7);
+            assert_eq!(bay_construction(&old), bay_construction(&new), "{at}");
+
+            let of_estimate = json!(["u_value", "areal_heat_capacity"]);
+            let said = fabric_rows_of(&old, of_estimate);
+            let open = &said["/Zone/Z/BuildingElement/Bay S"]["on_open"];
+            let follows = own
+                .get("u_value")
+                .or(own.get("areal_heat_capacity"))
+                .is_none();
+            if follows && *host != json!({}) {
+                let lost = json!({"own": {}, "states": {}, "had": {"u_value": 0.45, "areal_heat_capacity": 487500.0}, "has": {}});
+                assert_eq!(*open, lost, "{at}");
+            } else if follows {
+                assert_eq!(*open, Value::Null, "{at}");
+            }
+        }
+    }
+
+    /// The construction HEM:EPC gets for the bay of `text`, and whether it is the bay's own.
+    fn bay_construction(text: &str) -> (Value, bool) {
+        let (model, errors, _) = run(text);
+        assert_eq!(errors, Vec::<ValidationError>::new(), "{text}");
+        let walls = &model["Zone"]["building_parts"]["Main"]["walls"];
+        let wall = (walls.as_array().unwrap().iter())
+            .find(|w| w.get("bay_window").is_some())
+            .unwrap();
+        let own = wall["bay_window"].get("wall_construction");
+        let key = own.unwrap_or(&wall["construction"]).as_str().unwrap();
+        let mut c = model["Zone"]["constructions"][key].clone();
+        for value in c.as_object_mut().unwrap().values_mut() {
+            if let Some(number) = value.as_f64() {
+                *value = json!(number);
+            }
+        }
+        (c, own.is_some())
+    }
+
+    /// `bay_house` in a file of `version`, with the main part's external wall row, and what its host wall and each wall of the bay state.
+    fn bay_stating(host: &Value, own: &Value, version: u64) -> String {
+        let row = json!({"wall_construction_type": "limestone", "u_value": 0.45, "areal_heat_capacity": 487500});
+        let cell = |v: &Value| v.to_string().replace('"', "\"\"");
+        let fields = |v: &Value| cell(v).trim_matches(|c| c == '{' || c == '}').to_string();
+        let text = bay_house(&[]).replacen(
+            r#"HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}""#,
+            &format!(
+                "VulcanCsvVersion,{version}\nHEMIE_construction_external_wall,\"{}\"",
+                cell(&row)
+            ),
+            1,
+        );
+        let line = |l: &str| {
+            if l.starts_with("W00,") {
+                format!("{}\"{}\"", l, cell(host))
+            } else if l.starts_with("Bay ") && l.contains("-wall\"\"") && *own != json!({}) {
+                l.replacen(
+                    "\"{\"\"hemie_bundle",
+                    &format!("\"{{{},\"\"hemie_bundle", fields(own)),
+                    1,
+                )
+            } else {
+                l.to_string()
+            }
+        };
+        text.lines().map(line).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The editor's answer for a model file, by element path. `not_of_row`: the Metadata row an open sends.
+    fn fabric_rows_of(text: &str, not_of_row: Value) -> Value {
+        let rows = crate::parser::CSVParser::new().parse_csv(text).unwrap();
+        let mut rows = json!(rows);
+        let metadata = rows["Metadata"].as_array_mut().unwrap();
+        metadata.push(json!({"Field": "NotOfRow", "Value": not_of_row}));
+        serde_json::from_str(&fabric_row::fabric_rows_json(&rows.to_string()).unwrap()).unwrap()
     }
 
     /// A flat drawn on its own floor (F3) with a bay: the bay finds its host storey by the part's
@@ -2514,9 +2990,10 @@ mod tests {
                 drawn: true
             })
         );
+        // Its lost-wall error is on a member (`part_path`).
         let ctx_errors = vec![error(
             "CONSERVATORY",
-            "/Zone".into(),
+            part_path(&els, "conservatory-1"),
             "Conservatory 'Conservatory 1' has lost a wall or its floor.".into(),
         )];
         assert_eq!(
@@ -2553,7 +3030,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lower_bays_tagged_roof_under_a_bay_above_stops_with_its_fix() {
+    fn a_lower_bays_roof_outside_the_bay_above_is_its_roof_with_a_notice() {
         // The bay stacked on the first floor (bay-2 on W10); the roof part drawn over the lower bay.
         let upper = |role: &str| {
             bay(role)
@@ -2577,6 +3054,16 @@ mod tests {
             wall("Bay S1", 1, [5.3, -0.6], [6.7, -0.6], 2.8).replace(",,\"", ",W10,\"")
                 + upper("front-wall").as_str(),
             wall("Bay E1", 1, [6.7, -0.6], [7.0, 0.0], 2.8) + upper("right-wall").as_str(),
+            opening(
+                "Bay window 1",
+                "Bay S1",
+                1,
+                [5.4, -0.6],
+                [6.6, -0.6],
+                1.2,
+                1.3,
+                SECTIONS,
+            ),
             roof,
         ];
         let csv = bay_house(&[])
@@ -2590,14 +3077,22 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let (_, errors, _) = run(&csv);
-        assert!(
-            errors.iter().any(
-                |e| e.message.starts_with("Roof 'Bay 1 roof' is over the bay")
-                    && e.message.contains("which has a bay above it")
-            ),
-            "{errors:#?}"
-        );
+        let (model, errors, notices) = run(&csv);
+        assert_eq!(errors, Vec::<ValidationError>::new());
+        let walls = model["Zone"]["building_parts"]["Main"]["walls"]
+            .as_array()
+            .unwrap();
+        let lower = walls
+            .iter()
+            .find(|w| w["storey_index"] == 0 && w.get("bay_window").is_some())
+            .unwrap();
+        assert_eq!(lower["bay_window"]["roof_construction"], "mini_flat_roof");
+        let roofs: Vec<_> = notices
+            .iter()
+            .filter(|n| n.message.contains("roof 'Bay 1 roof' goes in"))
+            .map(|n| n.message.as_str())
+            .collect();
+        assert_eq!(roofs, ["Bay 'Bay W', 'Bay S', 'Bay E': roof 'Bay 1 roof' goes in as a roof over the whole bay, also where the bay above covers it (approximation)."]);
     }
 
     /// The bay house with its bay a bow of 5 facets, each side facet with a 0.3 × 1.2 m window
@@ -2738,7 +3233,7 @@ mod tests {
             .join("\n");
         let (_, errors, _) = run(&text);
         let messages: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
-        assert_eq!(messages, vec!["Bay windows 'Bow window 0' and 'Bow window 1' on one side of the bow differ in more than their size. Give them the same fabric, opening type and vents."]);
+        assert_eq!(messages, vec!["Bay windows 'Bow window 0' and 'Bow window 1' on one side of the bow differ in opening type. HEM:EPC takes one for the two bay sides. Choose the right opening type on the window that differs. Vulcan then gives the other windows the same."]);
     }
 
     #[test]
@@ -2775,7 +3270,9 @@ mod tests {
         let (_, errors, _) = run(&bay_house(&sides));
         assert_eq!(errors.len(), 1, "{errors:#?}");
         assert!(
-            errors[0].message.contains("differ in more than their size")
+            errors[0]
+                .message
+                .contains("differ in opening type. HEM:EPC takes one for the two bay sides")
                 && errors[0].message.contains("'Side W'")
                 && errors[0].message.contains("'Side E'"),
             "{}",
@@ -2887,8 +3384,9 @@ mod tests {
     }
 
     /// The same for a dormer's cheek windows, and a vent in a room-in-the-roof gable window.
-    #[test]
-    fn vented_dormer_side_windows_and_gable_windows_trace_to_their_rows() {
+    /// A flat dormer on Roof S of a room in the roof: front window DW, cheek windows DL and DR, and
+    /// gable window GW in the room's west gable.
+    fn dormer_and_gable_windows() -> Vec<String> {
         let dormer = |role: &str| {
             format!(
                 r#""{{""dormer_bundle"":{{""bundle_id"":""d1"",""role"":""{role}"",""host_element_name"":""Roof S"",""window_name"":""DW"",""parameters"":{{""dormerType"":""flat"",""frontWallHeight"":1.2}}}}}}""#
@@ -2896,7 +3394,7 @@ mod tests {
         };
         let mut exposed = heated_roof();
         exposed.push(format!(
-            r#"D front,Z,BuildingElementOpaque,2.4,90,2,1.2,180,6.0,FALSE,FALSE,,"3,1,2|5,1,2",{}"#,
+            r#"D front,Z,BuildingElementOpaque,2.4,90,2,1.2,180,6.0,FALSE,FALSE,Roof S,"3,1,2|5,1,2",{}"#,
             dormer("front-wall-anchor")
         ));
         exposed.push(format!(
@@ -2947,6 +3445,12 @@ mod tests {
             0.8,
             SECTIONS,
         ));
+        exposed
+    }
+
+    #[test]
+    fn vented_dormer_side_windows_and_gable_windows_trace_to_their_rows() {
+        let exposed = dormer_and_gable_windows();
         // Cheek windows that differ only in size: one window of their mean area, with a notice.
         let mut resized = exposed.clone();
         let dr = resized.iter().position(|l| l.starts_with("DR,")).unwrap();
@@ -2998,6 +3502,273 @@ mod tests {
             "{vents:#?}"
         );
         assert_eq!(model.pointer(&at("VG")), Some(&json!({"area": 30.0})));
+    }
+
+    /// HEMIE stops on glazing with a U- and a g-value but neither a frame material nor a frame area
+    /// fraction (`window.py` `_external_window_building_element`), so the conversion asks for one.
+    #[test]
+    fn conservatory_glazing_with_u_and_g_needs_a_frame() {
+        let house = conservatory_house("non-separated", &[0, 1]);
+        let (row, stated) = (
+            r#""frame_material"":""wood"""#,
+            r#""{""u_value"":1.4,""g_value"":0.5,"#,
+        );
+        assert!(house.contains(row));
+        let asks = |extra: &str| {
+            let text: String = house
+                .replace(&format!(r#","{row}"#), "")
+                .replace(&format!(r#""{row},"#), "")
+                .lines()
+                .map(|l| match l.contains(",Z,BuildingElementTransparent,") {
+                    true => l.replacen("\"{", &format!("{stated}{extra}"), 1) + "\n",
+                    false => l.to_string() + "\n",
+                })
+                .collect();
+            assert!(!text.contains("frame_material"), "{text}");
+            let (_, errors) = run_derived(&text);
+            errors
+                .iter()
+                .any(|e| format!("{e:?}").contains("states no frame material"))
+        };
+        assert!(asks(""));
+        assert!(!asks(r#"""frame_area_fraction"":0.3,"#));
+    }
+
+    /// Wherever HEMIE takes a window's g-value and frame area fraction, its blank fields show them with
+    /// their source: a wall's, a roof's, a dormer's and a bay's window, and a conservatory's glazing
+    /// (`glazed_model`). A stated value shows no default, and a window in a party or sheltered wall
+    /// has none (`window.py` `_party_window_building_element`, `_sheltered_window_building_element`).
+    #[test]
+    fn each_window_hemie_takes_a_g_value_of_shows_it_and_no_other_does() {
+        let with = |text: &str, stated: &str| -> String {
+            text.replace(
+                r#"""frame_material"":""wood"""#,
+                r#"""frame_material"":""wood or PVC"""#,
+            )
+            .lines()
+            .map(|l| match l.contains(",Z,BuildingElementTransparent,") {
+                true => l.replacen("\"{", &format!("\"{{{stated}"), 1) + "\n",
+                false => l.to_string() + "\n",
+            })
+            .collect()
+        };
+        // Each window's defaults for the two fields, by its name, and the conversion's errors.
+        let given = |text: &str, stated: bool| {
+            let (derived, errors) = run_derived(text);
+            assert!(errors.is_empty(), "{errors:#?}");
+            let mut found: Vec<(String, String, Value, String)> = derived
+                .into_iter()
+                .filter(|d| ["g_value", "frame_area_fraction"].contains(&d.field.as_str()))
+                .filter(|d| d.stated == stated)
+                .map(|d| {
+                    let name = d.path.trim_start_matches("/Window Elements/").to_string();
+                    (name, d.field, d.value, d.from.unwrap_or_default())
+                })
+                .collect();
+            found.sort_by_key(|(name, field, ..)| (name.clone(), field.clone()));
+            found
+        };
+        let shown = |text: &str| given(text, false);
+        let sections = r#"{""window_sections"":[{""window_type"":""closed"",""width_fraction"":0.4},{""window_type"":""full opening""}]}"#;
+        let wall_window = |extra: &str| {
+            let mut exposed = box_walls(&BOX, &[0, 1]);
+            exposed.extend(gable_roof());
+            exposed.push(opening(
+                "Win",
+                "W01",
+                0,
+                [8.0, 2.0],
+                [8.0, 3.0],
+                1.0,
+                1.2,
+                extra,
+            ));
+            csv(&settings(), &exposed, &ground(&BOX))
+        };
+        let sides = [
+            opening(
+                "Side W",
+                "Bay W",
+                0,
+                [5.1, -0.2],
+                [5.2, -0.4],
+                0.3,
+                1.3,
+                SECTIONS,
+            ),
+            opening(
+                "Side E",
+                "Bay E",
+                0,
+                [6.8, -0.4],
+                [6.9, -0.2],
+                0.3,
+                1.3,
+                SECTIONS,
+            ),
+        ];
+        let mut in_roof = dormer_and_gable_windows();
+        in_roof.push(
+            opening(
+                "RL",
+                "Roof N",
+                2,
+                [3.0, 4.0],
+                [4.0, 4.0],
+                1.0,
+                1.0,
+                SECTIONS,
+            )
+            .replace(",1,90,", ",1,40,"),
+        );
+        let conservatory = conservatory_house("non-separated", &[0, 1]);
+        for (text, windows) in [
+            (wall_window(SECTIONS), vec!["Win"]),
+            (wall_window(sections), vec!["Win"]),
+            (bay_house(&sides), vec!["Bay window", "Side E", "Side W"]),
+            (room_in_roof(in_roof), vec!["DL", "DR", "DW", "GW", "RL"]),
+            (
+                conservatory.clone(),
+                vec!["CW E", "CW N", "CW W", "Rooflight"],
+            ),
+        ] {
+            let of = |field: &str, value: f64, from: &str| {
+                let row = |w: &&str| {
+                    (
+                        w.to_string(),
+                        field.to_string(),
+                        json!(value),
+                        from.to_string(),
+                    )
+                };
+                windows.iter().map(row).collect::<Vec<_>>()
+            };
+            let frame = of("frame_area_fraction", 0.3, "the frame material");
+            let glass = of("g_value", 0.76, "the glazing type");
+            let both: Vec<_> = frame
+                .iter()
+                .zip(&glass)
+                .flat_map(|(f, g)| [f.clone(), g.clone()])
+                .collect();
+            assert_eq!(shown(&with(&text, "")), both);
+            assert_eq!(shown(&with(&text, r#"""g_value"":0.5,"#)), frame);
+            // A stated one is what the chip goes back from: its source's value, for the editor alone.
+            assert_eq!(given(&with(&text, r#"""g_value"":0.5,"#), true), glass);
+            assert_eq!(
+                shown(&with(&text, r#"""frame_area_fraction"":0.2,"#)),
+                glass
+            );
+        }
+        // A conservatory's party wall: its glazing has none, and the others keep theirs.
+        let party = conservatory.replace(
+            "C E,Z,BuildingElementOpaque",
+            "C E,Z,BuildingElementPartyWall",
+        );
+        let named: BTreeSet<String> = shown(&with(&party, ""))
+            .into_iter()
+            .map(|(name, ..)| name)
+            .collect();
+        assert_eq!(
+            named.into_iter().collect::<Vec<_>>(),
+            ["CW N", "CW W", "Rooflight"]
+        );
+        let external = "W01,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,\"8,0,0|8,6,0\",";
+        for (ty, extra) in [
+            ("PartyWall", ""),
+            (
+                "AdjacentUnconditionedSpace_Simple",
+                r#""{""adjacent_space_type"":""garage"",""wall_construction_type"":""cavity""}""#,
+            ),
+        ] {
+            let text = wall_window(SECTIONS);
+            assert!(text.contains(external), "{text}");
+            let row =
+                external.replace("BuildingElementOpaque", &format!("BuildingElement{ty}")) + extra;
+            assert_eq!(shown(&with(&text.replace(external, &row), "")), [], "{ty}");
+        }
+    }
+
+    /// HEMIE uses a window's heat capacity and mass distribution only in a party or sheltered wall
+    /// (`window.py`), so a value stated on any other glazing changes nothing: the converted model is the
+    /// same, and values that differ, or that no field takes, stop no run.
+    #[test]
+    fn a_heat_capacity_stated_on_a_window_in_an_external_element_is_not_read() {
+        let sides = [
+            ("Side W", "Bay W", [5.1, -0.2], [5.2, -0.4]),
+            ("Side E", "Bay E", [6.8, -0.4], [6.9, -0.2]),
+        ]
+        .map(|(name, host, a, b)| opening(name, host, 0, a, b, 0.3, 1.3, SECTIONS));
+        let conservatory = conservatory_house("non-separated", &[0, 1]);
+        let party = conservatory.replace(
+            "C E,Z,BuildingElementOpaque",
+            "C E,Z,BuildingElementPartyWall",
+        );
+        // Each window states its own value: a number, a number as text, a word.
+        let stating = |text: &str, only: &str| -> String {
+            let mut n = 0;
+            text.lines()
+                .map(|l| {
+                    if !l.contains(",Z,BuildingElementTransparent,") || !l.starts_with(only) {
+                        return format!("{l}\n");
+                    }
+                    n += 1;
+                    let value = [r#"41000"#, r#"""heavy"""#, r#"""52000"""#][n % 3];
+                    let class = [r#"""E"""#, r#"""no class"""#, r#"""I"""#][n % 3];
+                    l.replacen(
+                        "\"{",
+                        &format!(r#""{{""areal_heat_capacity"":{value},""mass_distribution_class"":{class},"#),
+                        1,
+                    ) + "\n"
+                })
+                .collect()
+        };
+        for text in [
+            bay_house(&sides),
+            room_in_roof(dormer_and_gable_windows()),
+            conservatory.clone(),
+        ] {
+            let plain = run(&text);
+            assert!(plain.1.is_empty(), "{:#?}", plain.1);
+            let stated = run(&stating(&text, ""));
+            assert!(stated.1.is_empty(), "{:#?}", stated.1);
+            assert_eq!(stated.0, plain.0);
+            // Each stated value has one notice, on its window, and no other notice changes. (The two runs
+            // had the same notices while nothing told the assessor that the value counts for nothing.)
+            let (unused, others): (Vec<_>, Vec<_>) = stated
+                .2
+                .into_iter()
+                .partition(|n| n.code == crate::target_mappings::TARGET_UNUSED_INPUT);
+            assert_eq!(format!("{others:?}"), format!("{:?}", plain.2));
+            let mut paths: Vec<&str> = unused.iter().map(|n| n.path.as_str()).collect();
+            paths.sort_unstable();
+            let mut expected: Vec<String> = text
+                .lines()
+                .filter(|l| l.contains(",Z,BuildingElementTransparent,"))
+                .flat_map(|l| {
+                    let name = l.split(',').next().unwrap();
+                    ["areal_heat_capacity", "mass_distribution_class"]
+                        .map(|field| format!("/Zone/Z/BuildingElement/{name}/{field}"))
+                })
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(paths, expected);
+            assert!(!plain
+                .2
+                .iter()
+                .any(|n| n.code == crate::target_mappings::TARGET_UNUSED_INPUT));
+        }
+        // In a party wall HEMIE reads both, so a value that it cannot take still stops the run there.
+        let (_, errors, notices) = run(&stating(&party, "CW E"));
+        assert!(!notices
+            .iter()
+            .any(|n| n.code == crate::target_mappings::TARGET_UNUSED_INPUT));
+        let paths: Vec<&str> = errors.iter().map(|e| e.path.as_str()).collect();
+        assert!(
+            paths
+                .iter()
+                .any(|p| p.ends_with("CW E/areal_heat_capacity")),
+            "{errors:#?}"
+        );
     }
 
     #[test]
@@ -3054,6 +3825,23 @@ mod tests {
 
     /// A box with a lean-to conservatory bundle on its north wall, W02, which stays one wall.
     /// `levels` are the box's storeys; its loft roof sits on the top one.
+    /// A conservatory with a type HEM:EPC does not take is asked for it by the part editor's one
+    /// control, not by the type's code values.
+    #[test]
+    fn a_conservatory_with_an_unknown_type_names_the_control_that_sets_it() {
+        let (_, errors, _) = run(&conservatory_house("open", &[0, 1]));
+        let typed: Vec<&str> = errors
+            .iter()
+            .filter(|e| e.message.contains("states the type"))
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(
+            typed,
+            ["Conservatory 'Conservatory 1' states the type 'open', which HEM:EPC does not take. Set conservatory 'Conservatory 1' as heated and open."],
+            "{errors:#?}"
+        );
+    }
+
     fn conservatory_house(status: &str, levels: &[i64]) -> String {
         let c = |role: &str| cell(conservatory(role, status));
         let glazing = |role: &str| conservatory(role, status);
@@ -3150,6 +3938,70 @@ mod tests {
         row.replacen(",0,1,FALSE,", &format!(",0,{height},FALSE,"), 1)
     }
 
+    /// A storey drawn over a conservatory with a floor of no walls between them is a part of its
+    /// own, stacked over the conservatory, and is not a conservatory (nor named as one). An upper
+    /// storey that overhangs the conservatory with no floor between is refused, as before.
+    #[test]
+    fn a_storey_over_a_conservatory_is_not_a_conservatory() {
+        let over: [P; 4] = [[2.0, 6.0], [6.0, 6.0], [6.0, 9.0], [2.0, 9.0]];
+        let rows: Vec<String> = box_walls(&over, &[2])
+            .into_iter()
+            .chain([
+                plane("Over floor", 2, &over, 180.0, 0.0, false),
+                plane("Over roof", 3, &over, 0.0, 0.0, false),
+            ])
+            .collect();
+        let with = |rows: &[String]| {
+            conservatory_house("non-separated", &[0, 1]).replacen(
+                &format!("Exposed Elements\n{HEADER}\n"),
+                &format!("Exposed Elements\n{HEADER}\n{}\n", rows.join("\n")),
+                1,
+            )
+        };
+        let (model, errors, _) = run(&with(&rows));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let parts = model["Zone"]["building_parts"].as_object().unwrap();
+        let conservatories: Vec<&String> = parts
+            .iter()
+            .filter(|(_, p)| p.get("is_non_separated_conservatory").is_some())
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(conservatories.len(), 1, "{parts:#?}");
+        let stacked: Vec<&Value> = parts
+            .values()
+            .filter(|p| p.get("base_height").is_some())
+            .collect();
+        assert_eq!(stacked.len(), 1, "{parts:#?}");
+        assert_eq!(stacked[0]["base_height"], 5.6);
+        assert!(stacked[0].get("is_non_separated_conservatory").is_none());
+        // F2 drawn over the house and the conservatory, with no floor between: as before, the
+        // conservatory has two storeys.
+        let overhang: [P; 8] = [
+            [0.0, 0.0],
+            [8.0, 0.0],
+            [8.0, 6.0],
+            [6.0, 6.0],
+            [6.0, 9.0],
+            [2.0, 9.0],
+            [2.0, 6.0],
+            [0.0, 6.0],
+        ];
+        let house = conservatory_house("non-separated", &[0]);
+        let rows = box_walls(&overhang, &[1]);
+        let text = house.replacen(
+            &format!("Exposed Elements\n{HEADER}\n"),
+            &format!("Exposed Elements\n{HEADER}\n{}\n", rows.join("\n")),
+            1,
+        );
+        let (_, errors, _) = run(&text);
+        assert!(
+            errors.iter().any(|e| e
+                .message
+                .contains("has 2 storeys. A conservatory is a single storey")),
+            "{errors:#?}"
+        );
+    }
+
     /// A building part's name is its key in the model: a conservatory named as the main part, or as
     /// another conservatory, is refused with one message naming both, not written over the other.
     #[test]
@@ -3187,22 +4039,15 @@ mod tests {
                 heights: Vec::new(),
                 ceilings: Vec::new(),
                 floor_over: Vec::new(),
+                under_room: Vec::new(),
+                stepped: Vec::new(),
                 column: 0,
                 beside_room: false,
+                over_gap: false,
+                drawn_base: None,
             };
             let model = Value::Null;
-            let mut ctx = Ctx {
-                settings: Settings {
-                    csv: &rows,
-                    missing: BTreeMap::new(),
-                },
-                constructions: Constructions::default(),
-                errors: Vec::new(),
-                notices: Vec::new(),
-                model: &model,
-                building_parts: Vec::new(),
-                derived: Vec::new(),
-            };
+            let mut ctx = Ctx::new(&model, &rows);
             let named = conservatories(&mut ctx, &els, &[part(0.0), part(10.0), part(20.0)]);
             let messages: Vec<String> = ctx.errors.into_iter().map(|e| e.message).collect();
             (named, messages)
@@ -3213,7 +4058,7 @@ mod tests {
         );
         assert_eq!(
             refusals(["Main", "Conservatory 2"]).1,
-            ["Conservatory 'Main' on wall 'Wall (S)' has the name of the main building part. Give it another name."]
+            ["Conservatory 'Main' on wall 'Wall (S)' has the name of the main building part. Give the conservatory another name."]
         );
         assert_eq!(
             refusals(["", "c-1"]).1,
@@ -3422,7 +4267,7 @@ mod tests {
         assert_eq!(
             count(
                 &high,
-                "has a dwarf wall of 2.5 m. Give it from 0 m to below its eaves height (2.4 m)."
+                "has a dwarf wall of 2.5 m. Give the dwarf wall a height from 0 m to below the eaves height (2.4 m)."
             ),
             1
         );
@@ -3461,7 +4306,8 @@ mod tests {
             r#"{""dwarfWallHeight"":0.7,""roofGlazingFraction"":0.3}"#,
         )
         .replace(r#"""host_wall"":""W02"""#, r#"""host_wall"":""Gone"""#);
-        let (derived, errors) = run_derived(&house);
+        let (mut derived, errors) = run_derived(&house);
+        derived.retain(|d| d.path.starts_with("/Zone/"));
         assert!(
             !errors.iter().any(|e| e.message.contains("eaves")),
             "{errors:#?}"
@@ -3494,7 +4340,83 @@ mod tests {
         assert!(
             errors.iter().any(|e| e
                 .message
-                .contains(r#"opens as 'closed', 'half opening top'"#)),
+                .contains(r#"opens as 'Does not open', 'Hinged, top half only'"#)),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn conservatory_rooflights_that_differ_in_security_risk_still_run() {
+        // HEMIE enters a conservatory roof's glazing as no security risk, whatever is stated
+        // (roof.py ConservatoryFlatRoof/ConservatoryPitchedRoof glazed_model): a mix is no fault.
+        let house = conservatory_house("non-separated", &[0, 1]).replace(
+            "\n\nGround Elements",
+            &format!(
+                "\n{}\n{}\n\nGround Elements",
+                opening(
+                    "Risk light",
+                    "C roof",
+                    1,
+                    [3.0, 8.0],
+                    [4.0, 8.0],
+                    1.0,
+                    0.5,
+                    r#"{""security_risk"":true}"#
+                ),
+                opening(
+                    "Safe light",
+                    "C roof",
+                    1,
+                    [4.0, 8.0],
+                    [5.0, 8.0],
+                    1.0,
+                    0.5,
+                    r#"{""security_risk"":false}"#
+                )
+            ),
+        );
+        let (model, errors, _) = run(&house);
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert!(conservatory_part(&model)["roof"]
+            .get("is_security_risk")
+            .is_none());
+    }
+
+    #[test]
+    fn conservatory_rooflights_that_differ_in_opening_type_stop_with_the_named_fix() {
+        let light = |name: &str, x: f64, opens: &str| {
+            opening(
+                name,
+                "C roof",
+                1,
+                [x, 8.0],
+                [x + 1.0, 8.0],
+                1.0,
+                0.5,
+                &format!(r#"{{""window_sections"":[{{""window_type"":""{opens}""}}]}}"#),
+            )
+        };
+        let house = |second: &str| {
+            conservatory_house("non-separated", &[0, 1]).replace(
+                "\n\nGround Elements",
+                &format!(
+                    "\n{}\n{}\n\nGround Elements",
+                    light("Light A", 3.0, "closed"),
+                    light("Light B", 4.0, second)
+                ),
+            )
+        };
+        let (_, errors, _) = run(&house("top third opening"));
+        assert!(
+            errors.iter().any(|e| e.message.contains("'Light A', 'Light B'")
+                && e.message.contains("opens as 'Does not open', 'Hinged, top third only'.")
+                && e.message.ends_with("Choose the right opening type on the window that differs. Vulcan then gives the other windows the same.")),
+            "{errors:#?}"
+        );
+        // The fix: the same opening type on both.
+        let (_, errors, _) = run(&house("closed"));
+        assert!(
+            !errors.iter().any(|e| e.message.contains("opening type")),
             "{errors:#?}"
         );
     }
@@ -3509,11 +4431,23 @@ mod tests {
             r#"{""wallHeight"":2.4,""dwarfWallHeight"":0.6}"#,
         );
         let (_, errors, _) = run(&house);
+        // One fault, named on the front wall, which holds the field (the editor shows it there once).
+        let share: Vec<_> = errors
+            .iter()
+            .filter(|e| e.message.contains("states no roof glazed share"))
+            .collect();
+        assert_eq!(share.len(), 1, "{errors:#?}");
         assert!(
-            errors
-                .iter()
-                .any(|e| e.message.contains("states no roof glazing fraction")),
-            "{errors:#?}"
+            share[0]
+                .message
+                .ends_with("Give 'Conservatory 1' a roof glazed share."),
+            "{}",
+            share[0].message
+        );
+        assert!(
+            share[0].path.ends_with("/C N/roofGlazingFraction"),
+            "{}",
+            share[0].path
         );
     }
 
@@ -3576,7 +4510,131 @@ mod tests {
     }
 
     #[test]
-    fn a_dual_pitch_conservatory_roof_has_its_front_gable() {
+    fn conservatory_wall_glazing_that_differs_in_security_risk_stops_until_it_is_the_same() {
+        // The assessor chose the front wall glazing's security risk, and a second glazing on that
+        // wall, as a file saved with one can hold, has `second` chosen.
+        let with_second = |second: bool| -> String {
+            let risk = |l: &str, name: &str, risk: bool| {
+                l.replacen("CW N,", &format!("{name},"), 1).replacen(
+                    r#"{""hemie_bundle"""#,
+                    &format!(r#"{{""security_risk"":{risk},""_security_risk_chosen"":true,""hemie_bundle"""#),
+                    1,
+                )
+            };
+            conservatory_house("non-separated", &[0, 1])
+                .lines()
+                .flat_map(|l| {
+                    if l.starts_with("CW N,") {
+                        vec![risk(l, "CW N", true), risk(l, "CW N2", second)]
+                    } else {
+                        vec![l.to_string()]
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let (_, errors, _) = run(&with_second(false));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.ends_with("Choose the right security risk on the window that differs. Vulcan then gives the other windows the same.")),
+            "{errors:#?}"
+        );
+        // The fix: the same security risk on both.
+        let (model, errors, _) = run(&with_second(true));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert!(conservatory_part(&model)["walls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["is_security_risk"] == true));
+    }
+
+    #[test]
+    fn windows_in_a_roof_take_no_security_risk_unless_the_assessor_chose_one() {
+        // A dormer's window, a room in the roof's gable window and a roof window are in the roof:
+        // No, as HEMIE takes a window in a roof, and the editor shows it as the default.
+        let risks = |model: &Value| {
+            let mut found = Vec::new();
+            fn walk(v: &Value, found: &mut Vec<Value>) {
+                match v {
+                    Value::Object(m) => {
+                        if let Some(r) = m.get("is_security_risk") {
+                            found.push(r.clone());
+                        }
+                        m.values().for_each(|x| walk(x, found));
+                    }
+                    Value::Array(a) => a.iter().for_each(|x| walk(x, found)),
+                    _ => {}
+                }
+            }
+            walk(&model["Zone"]["building_parts"]["Main"]["roof"], &mut found);
+            found
+        };
+        let mut windows = dormer_and_gable_windows();
+        // A roof window in the room's north slope.
+        windows.push(r#"RL,Z,BuildingElementTransparent,1,40,1,1,0,6,FALSE,FALSE,Roof N,"3,4,2|4,4,2","{""window_sections"":[{""window_type"":""full opening""}]}""#.to_string());
+        let text = room_in_roof(windows);
+        let (model, errors, _) = run(&text);
+        assert!(errors.is_empty(), "{errors:#?}");
+        let sent = risks(&model);
+        assert!(
+            !sent.is_empty() && sent.iter().all(|r| r == false),
+            "{sent:?}"
+        );
+        let (derived, _) = run_derived(&text);
+        for name in ["DW", "GW", "RL"] {
+            let d = derived
+                .iter()
+                .find(|d| {
+                    d.path == format!("/Window Elements/{name}") && d.field == "security_risk"
+                })
+                .unwrap_or_else(|| panic!("{name}: {derived:#?}"));
+            assert_eq!(
+                (&d.value, d.from.as_deref()),
+                (&json!(false), Some("a window in a roof")),
+                "{name}"
+            );
+        }
+        // The assessor's choice wins.
+        let chosen: Vec<String> = dormer_and_gable_windows()
+            .into_iter()
+            .map(|l| {
+                if l.starts_with("GW,") {
+                    l.replacen(
+                        r#"{""window_sections"""#,
+                        r#"{""security_risk"":true,""_security_risk_chosen"":true,""window_sections"""#,
+                        1,
+                    )
+                } else {
+                    l
+                }
+            })
+            .collect();
+        let (model, errors, _) = run(&room_in_roof(chosen));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert!(risks(&model).contains(&json!(true)));
+    }
+
+    #[test]
+    fn conservatory_wall_glazing_on_the_ground_floor_is_a_security_risk() {
+        // No choice: the glazing is on the building's ground floor, so each wall takes Yes.
+        let (model, errors, _) = run(&conservatory_house("non-separated", &[0, 1]));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let walls = conservatory_part(&model)["walls"].as_array().unwrap();
+        let risks: Vec<&Value> = walls
+            .iter()
+            .filter_map(|w| w.get("is_security_risk"))
+            .collect();
+        assert!(
+            !risks.is_empty() && risks.iter().all(|r| **r == true),
+            "{walls:#?}"
+        );
+    }
+
+    /// The fixture conservatory under a dual pitch roof whose ridge runs north from the house, its
+    /// front (north) wall the profiled gable.
+    fn dual_conservatory_house() -> String {
         let roof_cell = cell(conservatory("roof", "non-separated"));
         let lean_to = plane(
             "C roof",
@@ -3609,7 +4667,7 @@ mod tests {
         .map(|p| p.replacen(",10,", ",7,", 1) + roof_cell.as_str())
         .join("\n");
         let glazing = conservatory("roof-glazing", "non-separated");
-        let house = conservatory_house("non-separated", &[0, 1])
+        conservatory_house("non-separated", &[0, 1])
             .replace(&lean_to, &dual)
             .replace(
                 &opening("Rooflight", "C roof", 1, [3.0, 7.0], [5.0, 7.0], 2.0, 1.5, &glazing),
@@ -3623,8 +4681,12 @@ mod tests {
             .replace(
                 r#"{""hemie_bundle"":{""kind"":""conservatory"",""bundle_id"":""conservatory-1"",""role"":""front-wall"""#,
                 r#"{""geometry_face"":{""top_profile"":[{""h"":2.4},{""h"":3.1},{""h"":2.4}]},""hemie_bundle"":{""kind"":""conservatory"",""bundle_id"":""conservatory-1"",""role"":""front-wall"""#,
-            );
-        let (model, errors, notices) = run(&house);
+            )
+    }
+
+    #[test]
+    fn a_dual_pitch_conservatory_roof_has_its_front_gable() {
+        let (model, errors, notices) = run(&dual_conservatory_house());
         assert!(errors.is_empty(), "{errors:#?}");
         let roof = &conservatory_part(&model)["roof"];
         assert_eq!(roof["pitch_type"], "dual", "{roof}");
@@ -3635,6 +4697,37 @@ mod tests {
             "{roof}"
         );
         assert!(notices.iter().any(|n| n.message.contains("fully glazed")));
+    }
+
+    /// The gable is found square to the ridge as drawn: on a plan whose minimum rectangle is
+    /// turned 45° from the ridge (a parallelogram), the front wall is still the exposed gable.
+    #[test]
+    fn a_conservatory_on_a_plan_turned_from_its_ridge_keeps_its_front_gable() {
+        let house = [
+            ("2,6,0|6,6,0|6,9,0|2,9,0", "2,6,0|6,6,0|9,9,0|5,9,0"),
+            ("6,6,0|6,9,0", "6,6,0|9,9,0"),
+            ("6,9,0|2,9,0", "9,9,0|5,9,0"),
+            ("2,9,0|2,6,0", "5,9,0|2,6,0"),
+            ("6,7,0|6,8,0", "7,7,0|8,8,0"),
+            ("5,9,0|3,9,0", "8,9,0|6,9,0"),
+            ("2,8,0|2,7,0", "4,8,0|3,7,0"),
+            // The roof runs past the walls, to cover all of the plan.
+            ("2,9,1|2,6,1|4,6,1|4,9,1", "2,9,1|2,6,1|5.5,6,1|5.5,9,1"),
+            ("6,6,1|6,9,1|4,9,1|4,6,1", "9,6,1|9,9,1|5.5,9,1|5.5,6,1"),
+        ]
+        .iter()
+        .fold(dual_conservatory_house(), |h, (from, to)| {
+            assert_eq!(h.matches(from).count(), 1, "{from}");
+            h.replace(from, to)
+        });
+        let (model, errors, _) = run(&house);
+        assert!(errors.is_empty(), "{errors:#?}");
+        let roof = &conservatory_part(&model)["roof"];
+        assert_eq!(roof["pitch_type"], "dual", "{roof}");
+        assert_ne!(
+            roof["is_external_left_gable_wall"], roof["is_external_right_gable_wall"],
+            "{roof}"
+        );
     }
 
     /// A roof part member over conservatory-1 (the editor's roof owner tags each slope and its glazing with the part).
@@ -3722,7 +4815,7 @@ mod tests {
         assert_eq!(roof["pitch_type"], "mono", "{roof}");
         // Drawn at the default 20° with no pitch chosen: none is sent.
         assert!(roof.get("pitch").is_none(), "{roof}");
-        assert!(notices.iter().any(|n| n.message == "Conservatory 'Conservatory 1': roof of 3 slopes entered as one slope facing north, at their area-weighted mean pitch 20.0° (approximation)."), "{notices:#?}");
+        assert!(notices.iter().any(|n| n.message == "Conservatory 'Conservatory 1': HEM:EPC takes the roof of 3 slopes as a mono pitch roof facing north, at 20.0°, the average pitch of its slopes, weighted by area."), "{notices:#?}");
         // Its two larger slopes face each other: two opposite slopes, a chosen pitch sent.
         let dual = roof_part_planes(&[
             ("R E", east, 6.0, 25.0, 90.0),
@@ -3744,7 +4837,7 @@ mod tests {
         assert!(
             notices.iter().any(|n| n
                 .message
-                .contains("roof of 3 slopes entered as two opposite slopes (dual pitch)")),
+                .contains("takes the roof of 3 slopes as a dual pitch roof")),
             "{notices:#?}"
         );
     }
@@ -3764,8 +4857,13 @@ mod tests {
         let roof = &conservatory_part(&model)["roof"];
         assert_eq!(roof["roof_type"], "Conservatory Pitched", "{roof}");
         assert_eq!(roof["pitch_type"], "dual", "{roof}");
+        // The conservatory's 20° is not averaged into the house roof's 40°.
+        let main = &model["Zone"]["building_parts"]["Main"]["roof"];
+        assert_eq!(main["custom_pitch"], 40.0, "{main}");
         assert!(
-            notices.iter().any(|n| n.message == "Main: roof pitch 40.0°, the area-weighted mean of 'Roof S' 40° over 10 m², 'Roof N' 40° over 10 m²."),
+            !notices.iter().any(|n| n
+                .message
+                .contains("'Main': HEM:EPC takes one pitch for the roof")),
             "{notices:#?}"
         );
     }
@@ -3814,7 +4912,7 @@ mod tests {
         assert!(
             notices.iter().any(|n| n.code == crate::target_mappings::TARGET_ELEMENT_OMITTED
                 && n.message
-                    == "Vulcan does not enter 'Bay 1 roof front slope over the loft' in the model. It is the part of the bay roof over the loft, behind the house wall. The loft ceiling under it is entered."),
+                    == "Vulcan does not enter 'Bay 1 roof front slope over the loft' in the model. It is the part of the roof over the loft, behind the house wall. The loft ceiling under it is entered."),
             "{notices:#?}"
         );
         assert!(!serde_json::to_string(&model)
@@ -3826,7 +4924,7 @@ mod tests {
     fn an_approximated_mono_conservatory_roof_faces_its_planes_weighted_downslope() {
         // An east hip, the largest plane with the rooflight, and the north slope in two pieces:
         // three planes in two directions, none facing away from the largest.
-        let north_a: &[P] = &[[2.0, 9.0], [4.0, 9.0], [4.0, 7.0]];
+        let north_a: &[P] = &[[2.0, 9.0], [4.0, 9.0], [4.0, 6.0], [2.0, 6.0]];
         let north_b: &[P] = &[[4.0, 9.0], [6.0, 9.0], [4.0, 7.0]];
         let east: &[P] = &[[6.0, 6.0], [6.0, 9.0], [4.0, 7.0], [4.0, 6.0]];
         let (model, errors, notices) = run(&roof_part_planes(&[
@@ -3839,7 +4937,7 @@ mod tests {
         assert_eq!(roof["pitch_type"], "mono", "{roof}");
         // Down the area-weighted sum of the downslopes (north-east), not the largest plane's
         // east; the notice counts the planes, not their two directions.
-        assert!(notices.iter().any(|n| n.message == "Conservatory 'Conservatory 1': roof of 3 slopes entered as one slope facing north-east, at their area-weighted mean pitch 20.0° (approximation)."), "{notices:#?}");
+        assert!(notices.iter().any(|n| n.message == "Conservatory 'Conservatory 1': HEM:EPC takes the roof of 3 slopes as a mono pitch roof facing north-east, at 20.0°, the average pitch of its slopes, weighted by area."), "{notices:#?}");
     }
 
     #[test]
@@ -3859,9 +4957,11 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let (_, errors, _) = run(&none);
+        // On the front wall, which opens the part editor that holds Add roof: not on the zone.
         assert!(
             errors.iter().any(|e| e.message
-                == "Conservatory 'Conservatory 1' has no roof drawn over it. Draw its roof."),
+                == "Conservatory 'Conservatory 1' has no roof drawn over it. Draw its roof."
+                && e.path.ends_with("/C N")),
             "{errors:#?}"
         );
     }
@@ -3942,9 +5042,50 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.message.contains("does not state what unheated space")),
+                .any(|e| e.message.contains("does not state what unheated space")
+                    && e.path.ends_with("/unheated_space_type")),
             "{errors:#?}"
         );
+    }
+
+    /// The strip of the host wall behind an unheated conservatory is the same wall, so it keeps the
+    /// wall's edited layers.
+    #[test]
+    fn a_wall_with_edited_layers_keeps_them_behind_an_unheated_conservatory() {
+        let layers = json!([{"material": "Brick", "thickness_mm": 225}]);
+        let sheltered =
+            r#"HEMIE_construction_sheltered_wall,"{""wall_construction_type"":""cavity""}""#;
+        let house = conservatory_house("unheated", &[0])
+            .replace(
+                r#""conservatory_type"":""unheated"""#,
+                r#""conservatory_type"":""unheated"",""adjacent_space_type"":""garage"""#,
+            )
+            .replacen("Postcode,", &format!("{sheltered}\nPostcode,"), 1);
+        let extra = json!({ "wall_layers": layers })
+            .to_string()
+            .replace('"', "\"\"");
+        // Every wall of the house has them, the conservatory's host included.
+        let house: Vec<String> = house
+            .lines()
+            .map(|line| {
+                if line.starts_with("W0") {
+                    line.replacen("\",", &format!("\",\"{extra}\""), 1)
+                } else {
+                    line.into()
+                }
+            })
+            .collect();
+        let (model, errors, _) = run(&house.join("\n"));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let strip = model["Zone"]["building_parts"]["Main"]["walls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["wall_type"] == "sheltered")
+            .unwrap();
+        let construction = &model["Zone"]["constructions"][strip["construction"].as_str().unwrap()];
+        assert_eq!(construction["construction_type"], "sheltered_wall");
+        assert_eq!(construction["layers"], layers);
     }
 
     #[test]
@@ -3953,6 +5094,26 @@ mod tests {
         let mut exposed = box_walls(&BOX, &[0, 1]);
         exposed
             .extend((0..4).map(|i| wall(&format!("Box{i}"), 2, inner[i], inner[(i + 1) % 4], 2.2)));
+        exposed.extend(gable_roof());
+        let (_, errors, _) = run(&csv(SETTINGS, &exposed, &ground(&BOX)));
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(
+            errors[0].message.contains("box room in the roof"),
+            "{}",
+            errors[0].message
+        );
+        // Touching the walls below at a corner only, it is still a box room.
+        let touching: [P; 4] = [[0.0, 3.0], [3.0, 1.0], [6.0, 3.0], [3.0, 5.0]];
+        let mut exposed = box_walls(&BOX, &[0, 1]);
+        exposed.extend((0..4).map(|i| {
+            wall(
+                &format!("Box{i}"),
+                2,
+                touching[i],
+                touching[(i + 1) % 4],
+                2.2,
+            )
+        }));
         exposed.extend(gable_roof());
         let (_, errors, _) = run(&csv(SETTINGS, &exposed, &ground(&BOX)));
         assert_eq!(errors.len(), 1, "{errors:#?}");
@@ -3975,7 +5136,7 @@ mod tests {
     #[test]
     fn a_flat_dormer_bundle_is_a_flat_dormer_with_no_pitch() {
         let mut exposed = heated_roof();
-        exposed.push(r#"D front,Z,BuildingElementOpaque,2.4,90,2,1.2,180,6.0,FALSE,FALSE,,"3,1,2|5,1,2","{""dormer_bundle"":{""role"":""front-wall-anchor"",""host_element_name"":""Roof S"",""window_name"":""DW"",""parameters"":{""dormerType"":""flat"",""frontWallHeight"":1.2}}}""#.to_string());
+        exposed.push(r#"D front,Z,BuildingElementOpaque,2.4,90,2,1.2,180,6.0,FALSE,FALSE,Roof S,"3,1,2|5,1,2","{""dormer_bundle"":{""role"":""front-wall-anchor"",""host_element_name"":""Roof S"",""window_name"":""DW"",""parameters"":{""dormerType"":""flat"",""frontWallHeight"":1.2}}}""#.to_string());
         exposed.push(opening(
             "DW",
             "D front",
@@ -4022,11 +5183,75 @@ mod tests {
         assert!(banded, "{room:#}");
     }
 
+    /// A dormer drawn starting below the base of its roof slope starts at the base, with a
+    /// notice: HEM:EPC measures it up from there, and the start sets only its heights.
+    #[test]
+    fn a_dormer_below_its_slope_base_starts_at_the_base() {
+        let mut exposed = heated_roof();
+        exposed.push(r#"D front,Z,BuildingElementOpaque,2.4,90,2,1.2,180,5.0,FALSE,FALSE,Roof S,"3,1,2|5,1,2","{""dormer_bundle"":{""role"":""front-wall-anchor"",""host_element_name"":""Roof S"",""window_name"":""DW"",""parameters"":{""dormerType"":""flat"",""frontWallHeight"":1.2}}}""#.to_string());
+        exposed.push(opening(
+            "DW",
+            "D front",
+            2,
+            [3.5, 1.0],
+            [4.5, 1.0],
+            1.0,
+            1.0,
+            SECTIONS,
+        ));
+        let (model, errors, notices) = run(&room_in_roof(exposed));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let room = &model["Zone"]["building_parts"]["Main"]["roof"];
+        let dormer = [
+            "dormers_in_slope_orientation",
+            "dormers_opposite_slope_orientation",
+        ]
+        .iter()
+        .flat_map(|k| room[*k].as_array().unwrap())
+        .next()
+        .unwrap();
+        assert_eq!(dormer["dormer_base_height"], 0.0);
+        assert!(
+            notices.iter().any(|n| n.message
+                == "Dormer 'D front' starts 0.60 m below the base of roof 'Roof S'. HEM:EPC measures a dormer up from the base of its roof slope, so Vulcan enters it at the base of the slope."),
+            "{notices:#?}"
+        );
+    }
+
+    /// A dormer shape the editor does not offer (an imported or hand-edited file) stops, naming
+    /// the shapes the dormer editor offers.
+    #[test]
+    fn a_dormer_of_a_shape_vulcan_does_not_know_stops_and_names_the_shapes() {
+        let mut exposed = heated_roof();
+        exposed.push(r#"D front,Z,BuildingElementOpaque,2.4,90,2,1.2,180,6.0,FALSE,FALSE,Roof S,"3,1,2|5,1,2","{""dormer_bundle"":{""role"":""front-wall-anchor"",""host_element_name"":""Roof S"",""window_name"":""DW"",""parameters"":{""dormerType"":""eyebrow"",""frontWallHeight"":1.2}}}""#.to_string());
+        exposed.push(opening(
+            "DW",
+            "D front",
+            2,
+            [3.5, 1.0],
+            [4.5, 1.0],
+            1.0,
+            1.0,
+            SECTIONS,
+        ));
+        let (_, errors, _) = run(&room_in_roof(exposed));
+        let messages: Vec<&str> = errors
+            .iter()
+            .filter(|e| e.path.ends_with("/D front/dormer_shape"))
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            ["Dormer 'D front' has shape 'eyebrow', which Vulcan does not know. Choose its Dormer shape: Flat, Mono, Dual or Hip."],
+            "{errors:#?}"
+        );
+    }
+
     #[test]
     fn a_dormer_pitch_is_sent_only_when_stated() {
         let dormer = |parameters: &str| {
             let mut exposed = heated_roof();
-            exposed.push(format!(r#"D front,Z,BuildingElementOpaque,2.4,90,2,1.2,180,6.0,FALSE,FALSE,,"3,1,2|5,1,2","{{""dormer_bundle"":{{""role"":""front-wall-anchor"",""host_element_name"":""Roof S"",""window_name"":""DW"",""parameters"":{{""dormerType"":""mono-pitch"",""frontWallHeight"":1.2{parameters}}}}}}}""#));
+            exposed.push(format!(r#"D front,Z,BuildingElementOpaque,2.4,90,2,1.2,180,6.0,FALSE,FALSE,Roof S,"3,1,2|5,1,2","{{""dormer_bundle"":{{""role"":""front-wall-anchor"",""host_element_name"":""Roof S"",""window_name"":""DW"",""parameters"":{{""dormerType"":""mono-pitch"",""frontWallHeight"":1.2{parameters}}}}}}}""#));
             exposed.push(opening(
                 "DW",
                 "D front",
@@ -4182,7 +5407,9 @@ mod tests {
             "W02",
             r#"{""dwarfWallHeight"":0.7,""roofGlazingFraction"":0.3}"#,
         );
-        let (derived, errors) = run_derived(&blank);
+        let (mut derived, errors) = run_derived(&blank);
+        // The element defaults: the envelope area is always reported.
+        derived.retain(|d| d.path.starts_with("/Zone/"));
         assert!(errors.is_empty(), "{errors:#?}");
         assert_eq!(derived.len(), 1, "{derived:#?}");
         assert_eq!(derived[0].field, "eavesHeight");
@@ -4190,11 +5417,12 @@ mod tests {
         assert!(derived[0].path.ends_with("/C N"), "{}", derived[0].path);
         assert_eq!(wall_fractions(&blank), [0.75, 0.75, 0.75]);
         // Stated: no default is reported.
-        let (derived, _) = run_derived(&with_parameters(
+        let (mut derived, _) = run_derived(&with_parameters(
             &house,
             "W02",
             r#"{""wallHeight"":2.4,""dwarfWallHeight"":0.6,""roofGlazingFraction"":0.3}"#,
         ));
+        derived.retain(|d| d.path.starts_with("/Zone/"));
         assert!(derived.is_empty(), "{derived:#?}");
         let (model, errors, _) = run(&with_parameters(
             &house,
@@ -4226,23 +5454,20 @@ mod tests {
     }
 
     #[test]
-    fn a_top_bay_whose_editor_chose_no_roof_stops() {
+    fn a_top_bay_with_no_roof_goes_in_with_none() {
         let roofless: String = bay_house(&[])
             .lines()
             .filter(|line| !line.starts_with("Bay roof,"))
             .collect::<Vec<_>>()
             .join("\n");
-        let (_, errors, _) = run(&with_parameters(
+        let (model, errors, _) = run(&with_parameters(
             &roofless,
             "W00",
             r#"{""openingWidth"":2}"#,
         ));
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.message.contains("has no roof. Add its roof on the bay.")),
-            "{errors:#?}"
-        );
+        // HEMIE takes a bay with no roof; the editor asks for the roof (`hemieBundleMissing`).
+        assert_eq!(errors, Vec::<ValidationError>::new());
+        assert!(bay_window_of(&model).get("roof_construction").is_none());
         // A roof chosen as none, saved before the roof was derived, is entered with none.
         let (_, errors, _) = run(&with_parameters(&roofless, "W00", r#"{""roof"":""none""}"#));
         assert!(errors.is_empty(), "{errors:#?}");
@@ -4280,7 +5505,7 @@ mod tests {
         let (_, errors, notices) = run(&house);
         assert!(
             errors.iter().any(|e| e.path.ends_with("/Garden")
-                && e.message.contains("delete the door")
+                && e.message.contains("Delete the door.")
                 && e.fix == Some(IssueFix::Delete)),
             "{errors:#?}"
         );
@@ -4320,17 +5545,16 @@ mod tests {
             1.0,
             SECTIONS,
         )];
-        assert_eq!(
-            fix_of(&bay_house(&front), "Give the bay front exactly one window"),
-            Some(IssueFix::Delete)
-        );
+        // Two front windows that differ only in size go in as one (`a_bay_fronts_windows_go_in_as_one`).
+        let (_, errors, _) = run(&bay_house(&front));
+        assert_eq!(errors, Vec::<ValidationError>::new());
         // No front window: the bay's own window is placed again from its parameters.
         let bare = bay_house(&[])
             .lines()
             .filter(|l| !l.starts_with("Bay window,"))
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(fix_of(&bare, "has 0 windows"), Some(IssueFix::PlaceAgain));
+        assert_eq!(fix_of(&bare, "has no window"), Some(IssueFix::PlaceAgain));
         let side = ["Side 1", "Side 2"].map(|name| {
             opening(
                 name,
@@ -4346,6 +5570,314 @@ mod tests {
         assert_eq!(
             fix_of(&bay_house(&side), "Give each bay side wall one window"),
             Some(IssueFix::Delete)
+        );
+    }
+
+    /// A bay drawn into the storey (sides and front inside its host wall) stops: HEMIE's bay
+    /// projects out from the wall.
+    #[test]
+    fn a_bay_pointing_into_the_storey_stops_and_is_named() {
+        let inward = bay_house(&[]).replace(",-0.6", ",0.6");
+        assert_ne!(inward, bay_house(&[]));
+        let (_, errors, _) = run(&inward);
+        let messages: Vec<&str> = errors
+            .iter()
+            .filter(|e| e.code == "E_EPC_HEMIE_BAY")
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            ["The bay walls 'Bay W', 'Bay S', 'Bay E' point into the storey. Draw the bay outside its wall."],
+            "{errors:#?}"
+        );
+    }
+
+    /// A bay whose ends lie on two building parts' walls (the host wall runs under two parts)
+    /// stops: HEMIE puts a bay on one wall of one part.
+    #[test]
+    fn a_bay_across_two_building_parts_stops_and_is_named() {
+        // The upper storey covers x 0 to 6 only, so the ground storey splits into two parts at
+        // x = 6, inside the bay's opening (x 5 to 7).
+        let text = bay_house(&[]);
+        let upper: Vec<String> = box_walls(&[[0.0, 0.0], [6.0, 0.0], [6.0, 6.0], [0.0, 6.0]], &[1]);
+        let mut lines: Vec<String> = text
+            .lines()
+            .filter(|l| !l.starts_with("W1"))
+            .map(str::to_string)
+            .collect();
+        let at = lines.iter().position(|l| l.starts_with("W00,")).unwrap();
+        for (i, w) in upper.into_iter().enumerate() {
+            lines.insert(at + i, w);
+        }
+        let (_, errors, _) = run(&lines.join("\n"));
+        let messages: Vec<&str> = errors
+            .iter()
+            .filter(|e| e.code == "E_EPC_HEMIE_BAY")
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            ["The bay walls 'Bay W', 'Bay S', 'Bay E' are not on the wall 'W00' of one building part. Move the bay so that the whole bay is on the wall of one building part."],
+            "{errors:#?}"
+        );
+    }
+
+    /// The bay front's windows go in as HEMIE's one front window of their total area, with a
+    /// notice; windows that differ in more than size stop, naming them and what differs.
+    #[test]
+    fn a_bay_fronts_windows_go_in_as_one() {
+        let hand = |extra: &str| {
+            opening(
+                "Hand",
+                "Bay S",
+                0,
+                [5.4, -0.6],
+                [5.9, -0.6],
+                0.5,
+                1.0,
+                extra,
+            )
+        };
+        let (model, errors, notices) = run(&bay_house(&[hand(SECTIONS)]));
+        assert_eq!(errors, Vec::<ValidationError>::new());
+        let front = &bay_window_of(&model)["front_window"];
+        // 1.2 × 1.3 + 0.5 × 1.0 = 2.06 m² over their widths together, 1.7 m.
+        assert!(
+            (front["width"].as_f64().unwrap() - 1.7).abs() < 1e-9,
+            "{front:#}"
+        );
+        assert!(
+            (front["height"].as_f64().unwrap() * 1.7 - 2.06).abs() < 1e-9,
+            "{front:#}"
+        );
+        let merged: Vec<_> = notices
+            .iter()
+            .filter(|n| n.message.contains("front windows"))
+            .map(|n| n.message.as_str())
+            .collect();
+        assert_eq!(merged, ["Bay 'Bay W', 'Bay S', 'Bay E': front windows 'Bay window', 'Hand' go in as one window of their total area, 1.70 × 1.21 m (approximation)."]);
+        let other = r#"{""window_sections"":[{""window_type"":""fixed""}]}"#;
+        let (_, errors, _) = run(&bay_house(&[hand(other)]));
+        let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages, ["Bay front windows 'Bay window' and 'Hand' differ in opening type. HEM:EPC takes one for the bay front. Choose the right opening type on the window that differs. Vulcan then gives the other windows the same."]);
+    }
+
+    /// Bay front windows whose U-values differ go in as one window with their area-weighted
+    /// U-value (owner decision, 10 Dec), with a notice; one stating no U-value still stops.
+    #[test]
+    fn bay_front_windows_with_different_u_values_go_in_area_weighted() {
+        let with_u = |extra: &str, u: f64| {
+            extra.replace(
+                r#"""full opening""}]}"#,
+                &format!(r#"""full opening""}}],""u_value"":{u}}}"#),
+            )
+        };
+        let hand = opening(
+            "Hand",
+            "Bay S",
+            0,
+            [5.4, -0.6],
+            [5.9, -0.6],
+            0.5,
+            1.0,
+            &with_u(SECTIONS, 2.8),
+        );
+        let stated: String = bay_house(std::slice::from_ref(&hand))
+            .lines()
+            .map(|l| {
+                if l.starts_with("Bay window,") {
+                    with_u(l, 1.4)
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (model, errors, notices) = run(&stated);
+        assert_eq!(errors, Vec::<ValidationError>::new());
+        let key = bay_window_of(&model)["front_window"]["construction"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // (1.56 m² × 1.4 + 0.5 m² × 2.8) / 2.06 m².
+        let u = model["Zone"]["constructions"][&key]["u_value"]
+            .as_f64()
+            .unwrap();
+        assert!((u - (1.56 * 1.4 + 0.5 * 2.8) / 2.06).abs() < 1e-9, "{u}");
+        assert!(
+            notices.iter().any(|n| n.message
+                == "Vulcan enters 'Bay window' and 'Hand' with one U-value, 1.74 W/m²K, their mean weighted by area (U 1.4, U 2.8; approximation)."),
+            "{notices:#?}"
+        );
+        // A window with no width: no weight is guessed; the refusal names the missing width,
+        // not the U-values, which are there.
+        let no_size = stated.replacen(
+            "Hand,Z,BuildingElementTransparent,1,90,0.5,",
+            "Hand,Z,BuildingElementTransparent,1,90,,",
+            1,
+        );
+        assert_ne!(no_size, stated);
+        let (_, errors, notices) = run(&no_size);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message == "'Hand' has no width. Enter the width on the element."),
+            "{errors:#?}"
+        );
+        assert!(
+            !errors.iter().any(|e| e.message.contains("U-value")),
+            "{errors:#?}"
+        );
+        assert!(
+            !notices
+                .iter()
+                .any(|n| n.message.contains("with one U-value")),
+            "{notices:#?}"
+        );
+        // One window stating no U-value: there is no U to weight, so it stops, naming both and
+        // the fix the assessor can make (not "draw them as separate elements": a bay cannot).
+        let (_, errors, _) = run(&bay_house(&[hand]));
+        assert!(
+            errors.iter().any(|e| e.message.contains("their U-values or resistances differ")
+                && e.message.ends_with("Give each a U-value or a resistance, and Vulcan enters their area-weighted U-value.")),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn bay_walls_with_different_u_values_go_in_weighted_by_net_area() {
+        let with_u = |csv: &str, name: &str, u: f64| -> String {
+            csv.lines()
+                .map(|l| {
+                    if l.starts_with(&format!("{name},")) {
+                        l.replacen(
+                            r#"{""hemie_bundle"""#,
+                            &format!(r#"{{""u_value"":{u},""hemie_bundle"""#),
+                            1,
+                        )
+                    } else {
+                        l.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let base = bay_house(&[]).replacen(
+            "Bay S,Z,BuildingElementOpaque,1,",
+            "Bay S,Z,BuildingElementOpaque,2,",
+            1,
+        );
+        let stated = with_u(
+            &with_u(&with_u(&base, "Bay W", 0.3), "Bay S", 0.6),
+            "Bay E",
+            0.3,
+        );
+        let (model, errors, notices) = run(&stated);
+        assert_eq!(errors, Vec::<ValidationError>::new());
+        let key = bay_window_of(&model)["wall_construction"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // (1 m² × 0.3 + 2 m² × 0.6 + 1 m² × 0.3) / 4 m².
+        let u = model["Zone"]["constructions"][&key]["u_value"]
+            .as_f64()
+            .unwrap();
+        assert!((u - 0.45).abs() < 1e-9, "{u}");
+        assert!(
+            notices.iter().any(|n| n.message
+                == "Vulcan enters 'Bay W', 'Bay S' and 'Bay E' with one U-value, 0.45 W/m²K, their mean weighted by area (U 0.3, U 0.6; approximation)."),
+            "{notices:#?}"
+        );
+        // A wall with no area: refused by name, not weighted.
+        let no_size = stated.replacen(
+            "Bay S,Z,BuildingElementOpaque,2,",
+            "Bay S,Z,BuildingElementOpaque,,",
+            1,
+        );
+        let (_, errors, _) = run(&no_size);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message == "'Bay S' has no area. Enter the area on the element."),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn bay_front_windows_with_different_g_values_name_the_fix() {
+        let with_g = |extra: &str, g: f64| {
+            extra.replace(
+                r#"""full opening""}]}"#,
+                &format!(r#"""full opening""}}],""u_value"":1.4,""g_value"":{g}}}"#),
+            )
+        };
+        let hand = opening(
+            "Hand",
+            "Bay S",
+            0,
+            [5.4, -0.6],
+            [5.9, -0.6],
+            0.5,
+            1.0,
+            &with_g(SECTIONS, 0.5),
+        );
+        let stated: String = bay_house(&[hand])
+            .lines()
+            .map(|l| {
+                if l.starts_with("Bay window,") {
+                    with_g(l, 0.63)
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (_, errors, _) = run(&stated);
+        let message = errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .find(|m| m.contains("but they state different values"))
+            .unwrap_or_else(|| panic!("{errors:#?}"));
+        assert!(message.contains("'Bay window', 'Hand'"), "{message}");
+        assert!(
+            message.ends_with(". Give these elements the same g-value."),
+            "{message}"
+        );
+    }
+
+    /// Bay windows with no width or height are refused by name, not merged as zero.
+    #[test]
+    fn bay_windows_with_no_size_are_refused() {
+        let differ = |a: &str, b: &str, _: &Differences| format!("{a} {b}");
+        for (second, expected) in [
+            (
+                json!({"height": 1.0}),
+                "Bay window 'B' has no width. Enter its width.",
+            ),
+            (
+                json!({"width": 1.0, "height": 0.0}),
+                "Bay window 'B' has no height. Enter its height.",
+            ),
+        ] {
+            let Err(e) = merged_window(vec![json!({"width": 1.0, "height": 1.0}), second]) else {
+                panic!("merged a window with no size");
+            };
+            assert_eq!(e.message(&["A", "B"], differ), expected);
+        }
+    }
+
+    #[test]
+    fn a_conservatory_floor_of_another_type_is_refused_on_its_floor_type() {
+        let house = conservatory_house("non-separated", &[0, 1]);
+        let other = house.replacen(",12,Slab_no_edge_insulation,", ",12,Heated_basement,", 1);
+        assert_ne!(other, house);
+        let (_, errors, _) = run(&other);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.path.ends_with("/C floor/floor_type")
+                    && e.message.contains("is not a slab or suspended floor")),
+            "{errors:#?}"
         );
     }
 
@@ -4368,7 +5900,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.message.contains("states no roof glazing fraction")),
+                .any(|e| e.message.contains("states no roof glazed share")),
             "{errors:#?}"
         );
     }
@@ -4435,14 +5967,240 @@ mod tests {
         let (model, errors, _) = run(&house);
         assert!(errors.is_empty(), "{errors:#?}");
         // One HEMIE wall carries the bay, its opening the full 2 m, as on the unsplit wall. The
-        // strip is left to HEMIE's subtraction, so nothing is taken out twice.
-        assert_eq!(bay_walls(&model), bay_walls(&whole));
-        // The host piece runs on across the opening (0 to 7 m), and HEMIE takes the opening by
-        // the bay height out of it, once; the piece after it (7 to 8 m) is a wall of its own.
+        // strip is left to HEMIE's subtraction, so nothing is taken out twice. The pieces agree,
+        // so they are one wall (0 to 8 m) again: the same walls, in the same order, as unsplit.
+        let main = |m: &Value| m["Zone"]["building_parts"]["Main"].clone();
+        assert_eq!(main(&model), main(&whole));
+
+        // A piece that differs (here its age band) stays a wall of its own (7 to 8 m).
+        let differs = house.replacen(
+            r#"""piece"":""end""}"#,
+            r#"""piece"":""end""},""age_band"":""F"""#,
+            1,
+        );
+        let (model, errors, _) = run(&differs);
+        assert!(errors.is_empty(), "{errors:#?}");
         let ring = model["Zone"]["building_parts"]["Main"]["storeys"][0]["floorplan"]
             .as_str()
             .unwrap();
         assert_eq!(ring, "LINEARRING (0 0, 7 0, 8 0, 8 6, 0 6, 0 0)");
+    }
+
+    /// HEMIE takes a bay's opening (its width by the bay height) out of its host wall, with the
+    /// wall's windows and doors, so the check that the wall is not negative counts it and names it.
+    #[test]
+    fn the_wall_area_check_counts_and_names_a_bay_opening() {
+        let (whole, errors, _) = run(&bay_house(&[]));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let main = &whole["Zone"]["building_parts"]["Main"];
+        let ceiling = main["storeys"][0]["ceiling_height"].as_f64().unwrap();
+        let bay = &bay_walls(&whole)[0];
+        let bay_area =
+            bay["full_opening_width"].as_f64().unwrap() * bay["bay_height"].as_f64().unwrap();
+        // The wall's front door.
+        let host = main["walls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w.get("bay_window").is_some())
+            .unwrap();
+        let drawn: f64 = ["windows", "doors"]
+            .iter()
+            .flat_map(|k| host[*k].as_array().into_iter().flatten())
+            .map(|o| o["width"].as_f64().unwrap() * o["height"].as_f64().unwrap())
+            .sum();
+        // A window that fits the 8 m wall with the door, but not beside the bay's opening too.
+        let height = 2.0;
+        let width = ((8.0 * ceiling - drawn - bay_area) / height * 100.0).ceil() / 100.0 + 0.1;
+        assert!(drawn + width * height < 8.0 * ceiling, "{width}");
+        let wide = opening(
+            "Wide",
+            "W00",
+            0,
+            [0.5, 0.0],
+            [4.5, 0.0],
+            width,
+            height,
+            SECTIONS,
+        );
+        let (_, errors, _) = run(&bay_house(&[wide]));
+        let found: Vec<&str> = errors
+            .iter()
+            .filter(|e| e.code == "E_EPC_HEMIE_OPENING")
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(found.len(), 1, "{errors:#?}");
+        assert!(
+            found[0].starts_with(
+                "The openings 'Wide', 'Front' and the bay 'Bay W', 'Bay S', 'Bay E' take "
+            ),
+            "{}",
+            found[0]
+        );
+    }
+
+    /// A bay's windows sit in walls the bay's height, from its host wall's base: one too tall for
+    /// that goes in at the tallest height the bay takes, wider, with a notice naming it.
+    #[test]
+    fn a_bay_window_too_tall_for_the_bay_is_entered_at_the_tallest_height() {
+        let drawn = opening(
+            "Bay window",
+            "Bay S",
+            0,
+            [5.4, -0.6],
+            [6.6, -0.6],
+            1.2,
+            1.3,
+            SECTIONS,
+        );
+        let tall = opening(
+            "Bay window",
+            "Bay S",
+            0,
+            [5.4, -0.6],
+            [6.6, -0.6],
+            1.2,
+            2.6,
+            SECTIONS,
+        );
+        // With no width to widen it, the error is on the drawn window's width.
+        let narrow = tall.replacen(",90,1.2,2.6,", ",90,,2.6,", 1);
+        assert_ne!(narrow, tall);
+        let (_, errors, _) = run(&bay_house(&[]).replacen(&drawn, &narrow, 1));
+        assert!(
+            errors.iter().any(|e| e.path.ends_with("/Bay window/width")),
+            "{errors:#?}"
+        );
+        let (model, errors, notices) = run(&bay_house(&[]).replacen(&drawn, &tall, 1));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let found: Vec<_> = notices
+            .iter()
+            .filter(|n| n.path.ends_with("/Bay window"))
+            .collect();
+        assert_eq!(found.len(), 1, "{notices:#?}");
+        assert!(
+            found[0].message.starts_with("HEM:EPC puts the top of each window 0.25 m under its ceiling, so bay window 'Bay window' in the bay 'Bay W', 'Bay S', 'Bay E', 2.60 m tall, would start below the ground. Vulcan enters it "),
+            "{}",
+            found[0].message
+        );
+        // The same area, at the tallest height the bay takes.
+        let bay = model["Zone"]["building_parts"]["Main"]["walls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|w| w.get("bay_window"))
+            .unwrap();
+        let front = &bay["front_window"];
+        let (w, h) = (
+            front["width"].as_f64().unwrap(),
+            front["height"].as_f64().unwrap(),
+        );
+        assert!(h < 2.6 && (w * h - 1.2 * 2.6).abs() < 1e-9, "{front:#}");
+    }
+
+    /// A window on the far piece of a split host goes on the joined wall, with the other openings
+    /// and vents of both pieces, and the walls after it keep their place.
+    #[test]
+    fn a_split_hosts_far_piece_brings_its_openings_to_the_joined_wall() {
+        let far = opening(
+            "Far window",
+            "W00 (2)",
+            0,
+            [7.2, 0.0],
+            [7.8, 0.0],
+            0.6,
+            1.0,
+            SECTIONS,
+        );
+        let house = split_host(
+            &bay_house(&[far]),
+            "W00",
+            "bay-1",
+            &[
+                ("W00", [0.0, 0.0], [7.0, 0.0], 0.0, 2.8, "start"),
+                ("W00 (2)", [7.0, 0.0], [8.0, 0.0], 0.0, 2.8, "end"),
+            ],
+        );
+        let (model, errors, _) = run(&house);
+        assert!(errors.is_empty(), "{errors:#?}");
+        let main = &model["Zone"]["building_parts"]["Main"];
+        assert_eq!(
+            main["storeys"][0]["floorplan"],
+            "LINEARRING (0 0, 8 0, 8 6, 0 6, 0 0)"
+        );
+        let walls = main["walls"].as_array().unwrap();
+        let front = &walls[0];
+        assert!(front.get("bay_window").is_some(), "{front:#}");
+        assert_eq!(front["windows"].as_array().unwrap().len(), 1, "{front:#}");
+        let indices: Vec<u64> = walls
+            .iter()
+            .filter(|w| w["storey_index"] == 0)
+            .map(|w| w["floorplan_index"].as_u64().unwrap())
+            .collect();
+        assert_eq!(indices, [0, 1, 2, 3]);
+    }
+
+    /// The joined wall keeps the host piece's identity when the host piece comes second round the
+    /// floor plan, and when it is drawn against the plan's direction: its bay's windows are still
+    /// checked, and the joined wall is named for it.
+    #[test]
+    fn a_split_host_second_round_the_plan_keeps_its_bay() {
+        let drawn = opening(
+            "Bay window",
+            "Bay S",
+            0,
+            [5.4, -0.6],
+            [6.6, -0.6],
+            1.2,
+            1.3,
+            SECTIONS,
+        );
+        let tall = opening(
+            "Bay window",
+            "Bay S",
+            0,
+            [5.4, -0.6],
+            [6.6, -0.6],
+            1.2,
+            2.6,
+            SECTIONS,
+        );
+        for host in [([7.0, 0.0], [8.0, 0.0]), ([8.0, 0.0], [7.0, 0.0])] {
+            let house = split_host(
+                &bay_house(&[]).replacen(&drawn, &tall, 1),
+                "W00",
+                "bay-1",
+                &[
+                    ("W00", host.0, host.1, 0.0, 2.8, "end"),
+                    ("W00 (2)", [0.0, 0.0], [5.0, 0.0], 0.0, 2.8, "start"),
+                ],
+            );
+            let (_, errors, notices) = run(&house);
+            assert!(errors.is_empty(), "{host:?} {errors:#?}");
+            let found: Vec<_> = notices
+                .iter()
+                .filter(|n| {
+                    n.message
+                        .contains("bay window 'Bay window' in the bay 'Bay W', 'Bay S', 'Bay E'")
+                })
+                .collect();
+            assert_eq!(found.len(), 1, "{host:?} {notices:#?}");
+            let (model, errors, _) = run(&split_host(
+                &bay_house(&[]),
+                "W00",
+                "bay-1",
+                &[
+                    ("W00", host.0, host.1, 0.0, 2.8, "end"),
+                    ("W00 (2)", [0.0, 0.0], [5.0, 0.0], 0.0, 2.8, "start"),
+                ],
+            ));
+            assert!(errors.is_empty(), "{host:?} {errors:#?}");
+            assert_eq!(
+                model["Zone"]["building_parts"]["Main"]["storeys"][0]["floorplan"],
+                "LINEARRING (0 0, 8 0, 8 6, 0 6, 0 0)"
+            );
+            assert_eq!(bay_walls(&model).len(), 1);
+        }
     }
 
     #[test]
@@ -4507,15 +6265,261 @@ mod tests {
             let bays = bay_walls(&model);
             assert_eq!(bays.len(), 1, "{height}");
             assert!((bays[0]["full_opening_width"].as_f64().unwrap() - 2.4).abs() < 1e-9);
-            // The host piece runs on across the opening to its far end (0.80 + 2.40 m from the
-            // corner); the strip is HEMIE's subtraction, not a wall of its own.
+            // The host piece runs on across the opening and joins the piece beyond it: one wall,
+            // as drawn. The strip is HEMIE's subtraction, not a wall of its own.
             let ring = model["Zone"]["building_parts"]["Main"]["storeys"][0]["floorplan"]
                 .as_str()
                 .unwrap();
-            assert!(ring.contains("-3.14 -4.66"), "{ring}");
+            assert!(!ring.contains("-3.14 -4.66"), "{ring}");
             assert!(!ring.contains("-5.54 -4.66"), "{ring}");
             // A bungalow bay is the top bay: it takes its wall height.
             assert!((bays[0]["bay_height"].as_f64().unwrap() - height).abs() < 1e-9);
+        }
+    }
+
+    const HIGH_WINDOW: &str = include_str!("../tests/fixtures/conservatory_walls/high_window.csv");
+    const WHOLE_WALL: &str = include_str!("../tests/fixtures/conservatory_walls/whole_wall.csv");
+    const TWO_STOREYS: &str = include_str!("../tests/fixtures/conservatory_walls/two_storeys.csv");
+    const TWO_ON_ONE_LINE: &str =
+        include_str!("../tests/fixtures/conservatory_walls/two_on_one_line.csv");
+    const TALL_LEAN_TO: &str =
+        include_str!("../tests/fixtures/conservatory_walls/tall_lean_to.csv");
+
+    /// The main part's south walls on its lowest storey (y = -4.66), each with its length, and that storey's outline.
+    fn south_walls(model: &Value) -> (Vec<(f64, Value)>, Vec<P>) {
+        let main = &model["Zone"]["building_parts"]["Main"];
+        let ring =
+            super::super::linear_ring(main["storeys"][0]["floorplan"].as_str().unwrap()).unwrap();
+        let south = |i: usize| (ring[i][1] + 4.66).abs() < 1e-4;
+        let walls = (main["walls"].as_array().unwrap().iter())
+            .filter(|w| w["storey_index"] == 0)
+            .map(|w| (w["floorplan_index"].as_u64().unwrap() as usize, w.clone()))
+            .filter(|(i, _)| south(*i) && south((i + 1) % ring.len()))
+            .map(|(i, w)| (dist(ring[i], ring[(i + 1) % ring.len()]), w))
+            .collect();
+        (walls, ring)
+    }
+
+    /// The outside wall above a conservatory open to the home is a wall of its own area at the storey's ceiling height,
+    /// on part of the edge the two share: its area over that height is its length. By hand, on the 11.08 m south wall:
+    #[test]
+    fn the_wall_over_a_conservatory_is_a_wall_on_part_of_the_shared_edge() {
+        let window = |name: &str, from: f64| {
+            let row = HIGH_WINDOW
+                .lines()
+                .find(|l| l.starts_with("High window,"))
+                .unwrap();
+            row.replace("High window,", &format!("{name},"))
+                .replace("-3.340,", &format!("{from},"))
+                .replace("-2.340,", &format!("{},", from + 1.0))
+        };
+        let glazing = "Conservatory 1 front glazing,";
+        let whole_with_windows = WHOLE_WALL.replacen(
+            glazing,
+            &format!(
+                "{}\n{}\n{glazing}",
+                window("One", -3.34),
+                window("Two", 1.0)
+            ),
+            1,
+        );
+        for (name, csv, beside, over, windows) in [
+            // 3 m × (2.4 - 2.0) m = 1.2 m² at 2.4 m, with a window wider than its 0.5 m of wall.
+            ("3 m", HIGH_WINDOW, vec![2.0, 6.08], vec![0.5], 1),
+            // 11.08 m × 0.4 m = 4.432 m² at 2.4 m. No wall is left beside it.
+            ("whole", WHOLE_WALL, vec![], vec![1.8467], 0),
+            (
+                "whole, windows",
+                &whole_with_windows,
+                vec![],
+                vec![1.8467],
+                2,
+            ),
+            // 2.75 m walls with a floor over them: a 2.5 m ceiling, and 3 m × (2.5 - 2.1) m = 1.2 m² under it.
+            ("two storeys", TWO_STOREYS, vec![2.0, 6.08], vec![0.48], 0),
+            // 2.0 m and 2.1 m eaves: 3 × 0.4 and 3 × 0.3 m² at 2.4 m.
+            (
+                "two",
+                TWO_ON_ONE_LINE,
+                vec![1.0, 1.54, 1.0, 1.54],
+                vec![0.5, 0.375],
+                0,
+            ),
+            // The roof meets the 5 m wall at 2.1 + 2 tan 20° = 2.828 m: 3 m × 2.172 m = 6.516 m² at 5 m.
+            ("lean-to", TALL_LEAN_TO, vec![2.0, 6.08], vec![1.3032], 0),
+        ] {
+            let (model, errors, notices) = run(&editor_fixture(csv));
+            assert!(errors.is_empty(), "{name}: {errors:#?}");
+            let (walls, ring) = south_walls(&model);
+            let mut lengths: Vec<f64> = walls.iter().map(|(l, _)| *l).collect();
+            let mut expected: Vec<f64> = beside.iter().chain(&over).copied().collect();
+            lengths.sort_by(f64::total_cmp);
+            expected.sort_by(f64::total_cmp);
+            assert_eq!(lengths.len(), expected.len(), "{name}: {lengths:?}");
+            for (is, want) in lengths.iter().zip(&expected) {
+                assert!((is - want).abs() < 1e-3, "{name}: {lengths:?} {expected:?}");
+            }
+            // The strip's windows are in it.
+            let placed: usize = walls
+                .iter()
+                .filter(|(l, _)| over.iter().any(|o| (l - o).abs() < 1e-3))
+                .map(|(_, w)| w["windows"].as_array().unwrap().len())
+                .sum();
+            assert_eq!(placed, windows, "{name}");
+            // The home's floor area stays: 11.08 m × 7.12 m.
+            assert!((signed_area(&ring) - 78.8896).abs() < 1e-3, "{name}");
+            assert!(
+                !notices
+                    .iter()
+                    .any(|n| n.message.contains("not counted") || n.message.contains("beside it")),
+                "{name}: {notices:#?}"
+            );
+        }
+    }
+
+    /// The air test divides by HEMIE's envelope area, which counts the wall over the conservatory. By hand, 2.4 m walls and
+    /// 2.0 m eaves: 3 m: 33.4 × 2.4 + 1.2 + 7 × 2.0 + 2 × (78.89 + 6.0) = 265.14; whole: 25.32 × 2.4 + 4.43 + 15.08 × 2.0
+    /// + 2 × (78.89 + 22.16) = 297.46.
+    #[test]
+    fn the_wall_over_a_conservatory_is_in_the_air_test_area() {
+        for (csv, by_hand) in [(HIGH_WINDOW, 265.14), (WHOLE_WALL, 297.46)] {
+            let (model, errors, _) = run(&editor_fixture(csv));
+            assert!(errors.is_empty(), "{errors:#?}");
+            let zone = model["Zone"].as_object().unwrap();
+            let area = super::super::envelope::envelope_area(zone, false).unwrap();
+            assert!((area - by_hand).abs() < 0.02, "{area} {by_hand}");
+        }
+    }
+
+    /// HEMIE counts the wall over the conservatory in the ground floor's exposed perimeter, so a floor that states no
+    /// U-value goes with the one HEMIE works out for the outside walls at its edge. By hand, 78.89 m² with 33.4 m or
+    /// 25.32 m of wall 0.415 m thick (U 0.18), and 100 mm at 0.035 W/mK (age band K): B' = 4.724 or 6.231 m.
+    /// Slab: d_t = 0.415 + 1.5 × (0.17 + 2.857) = 4.956. U = 1.5 / (0.457 B' + d_t) = 0.2108 where d_t ≥ B', else
+    /// 3 / (πB' + d_t) × ln(πB'/d_t + 1) = 0.1956.
+    /// Suspended, 33.4 m: d_g = 0.733, U_g = 3 / 15.574 × ln(21.25) = 0.5887, U_x = (0.108 + 1.0875) / 4.724 = 0.2531,
+    /// U = 1 / (1/0.8418 + 0.2 + 2.857 + 0.212) = 0.2244.
+    #[test]
+    fn a_floor_beside_a_wall_over_a_conservatory_keeps_its_own_u_value() {
+        for (csv, slab, suspended) in [(HIGH_WINDOW, 0.2108, 0.2244), (WHOLE_WALL, 0.1956, 0.2112)]
+        {
+            let without_u = csv.replace(
+                r#"""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,"#,
+                "",
+            );
+            let void = without_u.replace("Slab_no_edge_insulation", "Suspended_floor");
+            // A floor that states its U-value keeps it.
+            for (csv, by_hand) in [(csv, 0.13), (&without_u, slab), (&void, suspended)] {
+                let (model, errors, _) = run(&editor_fixture(csv));
+                assert!(errors.is_empty(), "{errors:#?}");
+                let zone = &model["Zone"];
+                let main = &zone["building_parts"]["Main"]["floor"]["construction"];
+                let u = zone["constructions"][main.as_str().unwrap()]["u_value"].as_f64();
+                assert!((u.unwrap() - by_hand).abs() < 1e-4, "{u:?} {by_hand}");
+                // No floor's construction is left that no part has.
+                let parts = zone["building_parts"].as_object().unwrap();
+                let used: BTreeSet<&str> = parts
+                    .values()
+                    .filter_map(|part| part["floor"]["construction"].as_str())
+                    .collect();
+                let floors: BTreeSet<&str> = (zone["constructions"].as_object().unwrap().iter())
+                    .filter(|(_, c)| c["construction_type"].as_str().unwrap().contains("floor"))
+                    .map(|(key, _)| key.as_str())
+                    .collect();
+                assert_eq!(used, floors);
+            }
+        }
+    }
+
+    /// The wall over a conservatory is no edge of the floor: with party walls on the other sides, the floor has no
+    /// outside wall and the message says so. It gave a floor "too small", with 0.00 m of outside wall.
+    #[test]
+    fn a_floor_with_only_the_wall_over_a_conservatory_has_no_outside_wall() {
+        let mut csv = WHOLE_WALL.to_string();
+        for side in ["E", "N", "W"] {
+            let wall = format!("\nWall ({side}),Zone 1,");
+            csv = csv.replace(
+                &format!("{wall}BuildingElementOpaque"),
+                &format!("{wall}BuildingElementPartyWall"),
+            );
+        }
+        let (_, errors, _) = run(&editor_fixture(&csv));
+        let says = |words: &str| errors.iter().filter(|e| e.message.contains(words)).count();
+        assert_eq!(
+            (says("has no outside wall around it"), says("too small")),
+            (1, 0),
+            "{errors:#?}"
+        );
+    }
+
+    /// A door in the wall over a conservatory (onto its roof or a balcony) goes to HEMIE in that wall: 3 m × 2.172 m =
+    /// 6.516 m² of wall in a 5 m storey, 1.3032 m long.
+    #[test]
+    fn a_door_in_the_wall_over_a_conservatory_is_in_that_wall() {
+        let door = "Roof Door,Zone 1,BuildingElementOpaque,1.52,90,0.8,1.9,180,2.9,FALSE,TRUE,Wall (S) over the conservatory,\"-3.300,-4.660,0.000|-2.500,-4.660,0.000\",\"{\"\"solar_absorption_coeff\"\":0.6,\"\"u_value\"\":1.4,\"\"colour\"\":\"\"Intermediate\"\"}\"\nFront Door,";
+        let (model, errors, _) = run(&editor_fixture(&TALL_LEAN_TO.replacen(
+            "Front Door,",
+            door,
+            1,
+        )));
+        assert!(errors.is_empty(), "{errors:#?}");
+        let (walls, _) = south_walls(&model);
+        for (length, wall) in &walls {
+            let doors = wall["doors"].as_array().map_or(0, Vec::len);
+            let over = (length - 1.3032).abs() < 1e-3;
+            assert_eq!(doors, usize::from(over), "{length}: {wall:#}");
+        }
+    }
+
+    /// An existing building takes no drawn thermal bridge: HEMIE gives the whole dwelling one, by its age band. So a
+    /// bridge drawn on the wall over a conservatory changes nothing.
+    #[test]
+    fn a_thermal_bridge_on_the_wall_over_a_conservatory_changes_nothing() {
+        let table = "\nThermal Bridging Elements,,,,,,,,,\nName,Zone,Type,heat_transfer_coeff,length,linear_thermal_transmittance,parent_element,coords,extra_json\nTB E4,Zone 1,ThermalBridgeLinear,,3,0.3,Wall (S) over the conservatory,\"-4.340,-4.660,0.000|-1.340,-4.660,0.000\",\"{\"\"junction_type\"\":\"\"E4\"\"}\"\n";
+        let csv = editor_fixture(HIGH_WINDOW);
+        let (model, errors, _) = run(&format!("{csv}{table}"));
+        assert!(errors.is_empty(), "{errors:#?}");
+        assert_eq!(model["Zone"], run(&csv).0["Zone"]);
+    }
+
+    /// Openings larger than the wall over the conservatory are refused with its own size.
+    #[test]
+    fn a_window_too_large_for_the_wall_over_a_conservatory_is_refused() {
+        let (_, errors, _) = run(&editor_fixture(&HIGH_WINDOW.replace(
+            "High window,Zone 1,BuildingElementTransparent,0.3,90,1,0.3,",
+            "High window,Zone 1,BuildingElementTransparent,1.3,90,2.6,0.5,",
+        )));
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(errors[0].message.starts_with("The openings 'High window' take 1.30 m² of wall 'Wall (S) over the conservatory', more than the 1.20 m² of wall HEM:EPC takes there (0.50 m long by the 2.4 m ceiling height)."), "{errors:#?}");
+    }
+
+    /// A fan or an air vent in the wall over a part goes to HEMIE in that wall: over a conservatory its own, over a bay
+    /// the wall that the bay stands on.
+    #[test]
+    fn a_fan_or_vent_in_the_wall_over_a_part_goes_to_hemie() {
+        let low_bay =
+            include_str!("../../../apps/cli/src/__tests__/fixtures/bungalow_low_box_bay.csv");
+        for (csv, strip, x, holds) in [
+            (HIGH_WINDOW, "Wall (S) over the conservatory", -2.0, 0.5),
+            (low_bay, "Wall (S) over the bay (2)", -4.0, 11.08),
+        ] {
+            let fans = format!("Fan,MechanicalVentilation,,,,{strip},,2.2,,180,90,Intermittent MEV,\"{x},-4.660,0.000\",\nVent,Vents,,,,{strip},,2.2,50,180,90,,\"{x},-4.660,0.000\",\nBackground Vent 1,Vents,");
+            let (model, errors, _) = run(&editor_fixture(&csv.replacen(
+                "Background Vent 1,Vents,",
+                &fans,
+                1,
+            )));
+            assert!(errors.is_empty(), "{errors:#?}");
+            let (walls, _) = south_walls(&model);
+            let (_, wall) = walls
+                .iter()
+                .find(|(l, _)| (l - holds).abs() < 1e-3)
+                .unwrap();
+            assert!(wall["mechanical_vents"].get("Fan").is_some(), "{wall:#}");
+            assert_eq!(
+                wall["passive_vents"].as_array().unwrap().len(),
+                1,
+                "{wall:#}"
+            );
         }
     }
 

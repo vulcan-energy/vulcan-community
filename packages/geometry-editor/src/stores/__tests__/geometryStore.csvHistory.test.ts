@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { BuildingElementOpaque } from '../../geometry/types';
 import { createGeometryStore } from '../geometryStore';
 import { GEOMETRY_DIRTY_RECHECK_DEBOUNCE_MS, HISTORY_CAPTURE_QUIET_MS } from '../geometryStore/slices/historySlice';
 
@@ -99,13 +100,13 @@ describe('CSV document history', () => {
   it('restores the orientation offset and the element orientations it rewrote together', () => {
     const store = loadedStore();
     const wallId = idOf(store, 'Living wall');
-    const orientation = store.getState().elementsById[wallId]!.orientation360;
+    const orientation = (store.getState().elementsById[wallId] as BuildingElementOpaque).orientation360;
     store.getState().setGlobalOrientationOffset(30);
     settle();
-    expect(store.getState().elementsById[wallId]!.orientation360).not.toBe(orientation);
+    expect((store.getState().elementsById[wallId] as BuildingElementOpaque).orientation360).not.toBe(orientation);
     store.getState().undo();
     expect(store.getState().globalOrientationOffset).toBe(0);
-    expect(store.getState().elementsById[wallId]!.orientation360).toBe(orientation);
+    expect((store.getState().elementsById[wallId] as BuildingElementOpaque).orientation360).toBe(orientation);
   });
 
   it('brings back a deleted zone with its elements and space labels', () => {
@@ -253,15 +254,17 @@ describe('CSV document history', () => {
 
   it('turns keystrokes inside the quiet window into one step', () => {
     const store = loadedStore();
-    for (const value of ['1', '11', '110']) {
-      store.getState().setComplianceSettings({ ColdWaterSource: value });
+    const before = store.getState().complianceSettings.GroundFloorArea;
+    for (const value of [1, 11, 110]) {
+      store.getState().setComplianceSettings({ GroundFloorArea: value });
       // Longer than the dirty debounce, shorter than the capture window: one step, not three.
       vi.advanceTimersByTime(GEOMETRY_DIRTY_RECHECK_DEBOUNCE_MS + 50);
     }
     settle();
     expect(store.getState().history).toHaveLength(2);
     store.getState().undo();
-    expect(store.getState().complianceSettings.ColdWaterSource).not.toBe('11');
+    // One undo takes all three keystrokes back.
+    expect(store.getState().complianceSettings.GroundFloorArea).toBe(before);
   });
 
   it('does not leave currentFloorId dangling after undoing a new document\'s first wall', () => {
@@ -290,6 +293,56 @@ describe('CSV document history', () => {
     store.getState().undo();
     expect(store.getState().spaceLabelIds).toEqual([labelId]);
     expect(store.getState().spaceLabellerSelectedLabelId).toBe(labelId);
+  });
+
+  it('never brings back a selected element beside a selected label, in any order of undo and redo', () => {
+    const store = loadedStore();
+    const labelId = store.getState().spaceLabelIds[0]!;
+    const { zoneId } = store.getState().spaceLabelsById[labelId]!;
+    const elementId = store.getState().elementIds[0]!;
+    const both: string[] = [];
+    store.subscribe((state) => {
+      const element = state.selectedElementIds.length > 0 || (state.selection && state.selection.type !== 'zone');
+      if (state.spaceLabellerSelectedLabelId && element) both.push(JSON.stringify([state.selection, state.selectedElementIds]));
+    });
+    store.getState().setSelectedElementIds([elementId]);
+    store.getState().setSelection({ type: 'element', id: elementId });
+    store.getState().updateElement(elementId, { name: 'First' } as never);
+    settle();
+    store.getState().openSpaceLabeller(zoneId);
+    store.getState().setSpaceLabellerSelectedLabelId(labelId);
+    store.getState().updateSpaceLabel(labelId, { room_type: 'kitchen' });
+    settle();
+    store.getState().undo();
+    // The label edited is still selected; the step before it had the element.
+    expect(store.getState()).toMatchObject({ spaceLabellerSelectedLabelId: labelId, selectedElementIds: [], selection: null });
+    store.getState().undo();
+    expect(store.getState()).toMatchObject({ spaceLabellerSelectedLabelId: null, selectedElementIds: [elementId] });
+    store.getState().redo();
+    store.getState().selectAllElements();
+    expect(store.getState().spaceLabellerSelectedLabelId).toBeNull();
+    // A host writes through setState, not an action.
+    store.setState({ spaceLabellerSelectedLabelId: labelId });
+    expect(store.getState().selectedElementIds).toEqual([]);
+    store.setState({ selection: { type: 'element', id: elementId } });
+    expect(store.getState().spaceLabellerSelectedLabelId).toBeNull();
+    expect(both).toEqual([]);
+  });
+
+  it('Undo of a new label leaves no label selected, and the Space Labeller on another zone shows no label of the last', () => {
+    const store = loadedStore();
+    const { zoneId, coordinates } = store.getState().spaceLabelsById[store.getState().spaceLabelIds[0]!]!;
+    store.getState().openSpaceLabeller(zoneId);
+    const added = store.getState().addSpaceLabel({ zoneId, coordinates } as never)!;
+    store.getState().setSpaceLabellerSelectedLabelId(added);
+    settle();
+    store.getState().openSpaceLabeller('another-zone');
+    expect(store.getState()).toMatchObject({ spaceLabellerSelectedLabelId: null, spaceLabellerShownLabel: null });
+    store.getState().openSpaceLabeller(zoneId);
+    store.getState().setSpaceLabellerSelectedLabelId(added);
+    store.getState().undo();
+    expect(store.getState().spaceLabelsById[added]).toBeUndefined();
+    expect(store.getState().spaceLabellerSelectedLabelId).toBeNull();
   });
 
   it('keeps thermal-bridge host links on reused ids across undo and redo', () => {
@@ -334,7 +387,7 @@ describe('CSV document history', () => {
   });
 
   describe('writeAs', () => {
-    const coldWater = (store: Store, value: string) => store.getState().setComplianceSettings({ ColdWaterSource: value });
+    const coldWater = (store: Store, value: 'mains water' | 'header tank') => store.getState().setComplianceSettings({ ColdWaterSource: value });
 
     it('a default or derived write on a clean model keeps it clean and adds no step', () => {
       for (const intent of ['default', 'derived'] as const) {

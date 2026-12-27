@@ -3,6 +3,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { parseCsvToGeometry } from '../parseCsvToGeometry';
+import type { ContextShading } from '../../types';
 
 describe('parseCsvToGeometry — Context Shading CSV', () => {
   it('parses app export layout (Name, ContextShading, shading_type, …)', () => {
@@ -16,16 +17,16 @@ MyShade,ContextShading,obstacle,10,20,30,5.5,Wall1,"0,0,0|1,0,0|1,1,0|0,1,0","{"
 `.trim();
 
     const { elements } = parseCsvToGeometry(csv);
-    const cs = elements.find((e) => e.type === 'ContextShading');
+    const cs = elements.find((e): e is ContextShading => e.type === 'ContextShading')!;
     expect(cs).toBeDefined();
-    expect((cs as any).shading_type).toBe('obstacle');
-    expect((cs as any).start_angle).toBe(10);
-    expect((cs as any).end_angle).toBe(20);
-    expect((cs as any).distance).toBe(30);
-    expect((cs as any).height).toBe(5.5);
-    expect((cs as any).parent_element).toBe('Wall1');
-    expect((cs as any).coordinates?.length).toBeGreaterThanOrEqual(3);
-    expect((cs as any).extra_json?.development_context_shading).toEqual({ version: 1 });
+    expect(cs.shading_type).toBe('obstacle');
+    expect(cs.start_angle).toBe(10);
+    expect(cs.end_angle).toBe(20);
+    expect(cs.distance).toBe(30);
+    expect(cs.height).toBe(5.5);
+    expect(cs.parent_element).toBe('Wall1');
+    expect(cs.coordinates?.length).toBeGreaterThanOrEqual(3);
+    expect(cs.extra_json?.development_context_shading).toEqual({ version: 1 });
   });
 
   it('parses rows with empty angle cells and leaves an element-type shading_type blank', () => {
@@ -39,14 +40,14 @@ X,ContextShading,ContextShading,,27,154,5.89,Floor,"0,0,0|1,0,0|1,1,0|0,1,0"
 `.trim();
 
     const { elements } = parseCsvToGeometry(csv);
-    const cs = elements.find((e) => e.type === 'ContextShading');
+    const cs = elements.find((e): e is ContextShading => e.type === 'ContextShading')!;
     // ContextShading is the element type, not a shading kind: it stays blank and blocks, as in the converter.
-    expect((cs as any).shading_type).toBeUndefined();
-    expect((cs as any).start_angle).toBeUndefined();
-    expect((cs as any).end_angle).toBe(27);
-    expect((cs as any).distance).toBe(154);
-    expect((cs as any).height).toBe(5.89);
-    expect((cs as any).parent_element).toBe('Floor');
+    expect(cs.shading_type).toBeUndefined();
+    expect(cs.start_angle).toBeUndefined();
+    expect(cs.end_angle).toBe(27);
+    expect(cs.distance).toBe(154);
+    expect(cs.height).toBe(5.89);
+    expect(cs.parent_element).toBe('Floor');
   });
 
   it('parses legacy spaced angle headers used by older saved files', () => {
@@ -60,14 +61,14 @@ OldShade,obstacle,299,336,5.94,2,GroundFloor,"-6.659,-5.269,0.000|-6.789,-10.727
 `.trim();
 
     const { elements } = parseCsvToGeometry(csv);
-    const cs = elements.find((e) => e.type === 'ContextShading');
+    const cs = elements.find((e): e is ContextShading => e.type === 'ContextShading')!;
     expect(cs).toBeDefined();
-    expect((cs as any).shading_type).toBe('obstacle');
-    expect((cs as any).start_angle).toBe(299);
-    expect((cs as any).end_angle).toBe(336);
-    expect((cs as any).distance).toBe(5.94);
-    expect((cs as any).parent_element).toBe('GroundFloor');
-    expect((cs as any).coordinates?.length).toBe(4);
+    expect(cs.shading_type).toBe('obstacle');
+    expect(cs.start_angle).toBe(299);
+    expect(cs.end_angle).toBe(336);
+    expect(cs.distance).toBe(5.94);
+    expect(cs.parent_element).toBe('GroundFloor');
+    expect(cs.coordinates?.length).toBe(4);
   });
 
   it('expands a single-point coords cell into a quad', () => {
@@ -81,9 +82,9 @@ T0,ContextShading,obstacle,30,45,20,5,,,"15.000,10.000,0.000"
 `.trim();
 
     const { elements } = parseCsvToGeometry(csv);
-    const cs = elements.find((e) => e.type === 'ContextShading');
+    const cs = elements.find((e): e is ContextShading => e.type === 'ContextShading')!;
     expect(cs).toBeDefined();
-    expect((cs as any).height).toBe(5);
-    expect((cs as any).coordinates?.length).toBeGreaterThanOrEqual(1);
+    expect(cs.height).toBe(5);
+    expect(cs.coordinates?.length).toBeGreaterThanOrEqual(1);
   });
 });

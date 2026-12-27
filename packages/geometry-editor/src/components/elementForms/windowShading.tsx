@@ -133,6 +133,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
       elementIds,
       elementsById,
       fieldUnit,
+      fieldId,
       renderFieldLabel,
       registerBaseFieldRefs,
       getFieldValidationIssue,
@@ -148,9 +149,10 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
 
     return (
       <>
-        {renderFieldLabel('Linked window:', elementType)}
+        {renderFieldLabel(fieldId('parent_element'), 'Linked window:', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['parentElement', 'parent_element', 'linked_window'])}>
           <StandardDropdown
+            id={fieldId('parent_element')}
             value={linkedWindow}
             onChange={(value) => {
               setLinkedWindow(value);
@@ -162,7 +164,7 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
                 try {
                   const current = getElementById(selection.id);
                   // Only project when subtype is constrained (NOT 'object')
-                  if (current && current.type === 'WindowShading' && (current as any).shading_type !== 'object') {
+                  if (current && current.type === 'WindowShading' && current.shading_type !== 'object') {
                     const parent = elementIds
                       .map(id => elementsById[id])
                       .find(el => el && el.type === 'BuildingElementTransparent' && el.name === value);
@@ -187,9 +189,10 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
             size="md"
           />
         </div>
-        {renderFieldLabel('Shading type:', elementType)}
+        {renderFieldLabel(fieldId('shading_type'), 'Shading type:', elementType, 'shading_type')}
         <div className="element-input" ref={registerBaseFieldRefs(['shadingType', 'shading_type'])}>
           <StandardDropdown
+            id={fieldId('shading_type')}
             value={shadingType}
             onChange={(value) => {
               const nextShadingType = value as typeof shadingType;
@@ -199,22 +202,22 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
               try {
                 if (selection && selection.type === 'element') {
                   const el = getElementById(selection.id);
-                  if (el && el.type === 'WindowShading' && (el as any).parent_element && nextShadingType && nextShadingType !== 'object') {
+                  if (el && el.type === 'WindowShading' && el.parent_element && nextShadingType && nextShadingType !== 'object') {
                     const parent = elementIds
                       .map(id => elementsById[id])
-                      .find(e => e && e.type === 'BuildingElementTransparent' && e.name === (el as any).parent_element);
+                      .find(e => e && e.type === 'BuildingElementTransparent' && e.name === el.parent_element);
                     if (parent && parent.coordinates && parent.coordinates.length === 2 && el.coordinates && el.coordinates.length >= 1) {
                       const p = el.coordinates[0];
                       const [A,B] = parent.coordinates as Array<{x:number,y:number,z:number}>;
                       const proj = projectWindowShadingPointToSegment(p, A, B);
-                      updateElement(selection.id, { coordinates: [proj], shading_type: nextShadingType as any });
+                      updateElement(selection.id, { coordinates: [proj], shading_type: nextShadingType });
                       return;
                     }
                   }
                 }
               } catch { /* swallow: best-effort */ }
               if (selection && selection.type === 'element') {
-                updateElement(selection.id, { shading_type: nextShadingType || undefined as any });
+                updateElement(selection.id, { shading_type: nextShadingType || undefined });
               }
             }}
             options={[
@@ -230,9 +233,10 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
         {shadingType === '' ? null : shadingType === 'object' ? (
           // An existing building's conversion reads the obstacle's kind alone: no size is asked.
           closeShadingExisting ? null : <>
-            {renderFieldLabel('Height (m):', elementType)}
+            {renderFieldLabel(fieldId('height'), 'Height (m):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('height')}>
               <StandardInput
+                id={fieldId('height')}
                 {...numericInputProps(heightInput)}
                 unit={fieldUnit('height')}
                 required
@@ -240,9 +244,10 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
                 size="md"
               />
             </div>
-            {renderFieldLabel('Distance (m):', elementType)}
+            {renderFieldLabel(fieldId('distance'), 'Distance (m):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('distance')}>
               <StandardInput
+                id={fieldId('distance')}
                 {...numericInputProps(distanceInput)}
                 unit={fieldUnit('distance')}
                 required
@@ -252,9 +257,10 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
               />
               <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('distance', distanceInput.value)} issue={getFieldValidationIssue('distance', distanceInput.value) || undefined} />
             </div>
-            {renderFieldLabel('Transparency:', elementType)}
+            {renderFieldLabel(fieldId('transparency'), 'Transparency:', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('transparency')}>
               <StandardInput
+                id={fieldId('transparency')}
                 {...numericInputProps(transparencyInput)}
                 unit={fieldUnit('transparency')}
                 required
@@ -266,9 +272,10 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
           </>
         ) : (
           <>
-            {renderFieldLabel('Depth (m):', elementType)}
+            {renderFieldLabel(fieldId('depth'), 'Depth (m):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('depth')}>
               <StandardInput
+                id={fieldId('depth')}
                 {...numericInputProps(depthInput)}
                 unit={fieldUnit('depth')}
                 required
@@ -277,9 +284,10 @@ export const windowShadingFormModule: ElementFormModule<WindowShadingFormState> 
               />
               <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('windowShadingDepth', depthInput.value)} issue={getFieldValidationIssue('windowShadingDepth', depthInput.value) || undefined} />
             </div>
-            {renderFieldLabel('Distance (m):', elementType)}
+            {renderFieldLabel(fieldId('distance'), 'Distance (m):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('distance')}>
               <StandardInput
+                id={fieldId('distance')}
                 {...numericInputProps(distanceInput)}
                 unit={fieldUnit('distance')}
                 required

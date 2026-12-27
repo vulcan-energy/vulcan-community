@@ -51,7 +51,7 @@ export class BrowserDirectoryWorkspaceError extends Error {
   }
 }
 
-export type BrowserDirectoryWorkspaceCreateIdKind =
+type BrowserDirectoryWorkspaceCreateIdKind =
   | 'workspace'
   | GeometryWorkspaceProviderIdKind;
 
@@ -69,7 +69,7 @@ export interface BrowserDirectoryWorkspaceHandleStore {
   clear(): Promise<void>;
 }
 
-export type BrowserDirectoryWorkspaceBinding = Readonly<{
+type BrowserDirectoryWorkspaceBinding = Readonly<{
   directoryName: string;
   workspaceId: string;
 }>;
@@ -122,16 +122,16 @@ export type BrowserDirectoryWorkspacePermissionRequired = Readonly<{
   directoryName: string;
 }>;
 
-export type BrowserDirectoryWorkspaceRestoreResult =
+type BrowserDirectoryWorkspaceRestoreResult =
   | BrowserDirectoryWorkspaceConnected
   | BrowserDirectoryWorkspaceNotRemembered
   | BrowserDirectoryWorkspacePermissionRequired;
 
-export type BrowserDirectoryWorkspaceChooseResult =
+type BrowserDirectoryWorkspaceChooseResult =
   | BrowserDirectoryWorkspaceConnected
   | BrowserDirectoryWorkspaceCancelled;
 
-export type BrowserDirectoryWorkspaceCapabilities = Readonly<{
+type BrowserDirectoryWorkspaceCapabilities = Readonly<{
   choose: boolean;
   restore: boolean;
 }>;
@@ -155,7 +155,7 @@ export type BrowserDirectoryWorkspacePermission =
   | 'user-initiated'
   | 'background';
 
-export type BrowserDirectoryWorkspacePermissionDescriptor = Readonly<{
+type BrowserDirectoryWorkspacePermissionDescriptor = Readonly<{
   mode: 'readwrite';
 }>;
 

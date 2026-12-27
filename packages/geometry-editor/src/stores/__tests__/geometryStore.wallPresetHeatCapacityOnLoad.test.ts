@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createGeometryStore } from '../geometryStore';
 import { canonicalGeometrySchemaPort } from '../../lib/geometrySchemaPort';
 import { parseCsvToGeometry } from '../../geometry/io/parseCsvToGeometry';
-import { clearOldWallPresetHeatCapacity, holdsOldWallPresetHeatCapacity } from '../../geometry/io/csvSemanticMigration';
+import { wallPresetHeatCapacityOnOpen, holdsOldWallPresetHeatCapacity } from '../../geometry/io/csvSemanticMigration';
 import { arealHeatCapacityJPerM2KFromBand } from '../../lib/assemblyCalculator';
 import { registerFakeAssemblyFabric } from '../../lib/__tests__/fakeAssemblyFabric';
 
@@ -17,6 +17,7 @@ const preset = (capacity: unknown) => ({ mass_distribution_class: 'IE', areal_he
 const wall = (name: string, x: number, extra: Record<string, unknown>) =>
   `${name},Zone 1,BuildingElementOpaque,9.6,90,4,2.4,180,0,FALSE,FALSE,,"${x},0,0|${x + 4},0,0",${cell(extra)}`;
 const csv = (pin: string, walls: string[]) => `Metadata,,
+Ventilation_terrain_class,Suburban
 GlobalOrientationOffset,0,
 VulcanCsvVersion,4
 ${pin}
@@ -124,13 +125,18 @@ describe.each([
     const byName = Object.fromEntries(Object.values(store.getState().elementsById).map((e) => [e.name, e.extra_json as Record<string, unknown>]));
     expect(byName['Preset wall']!.areal_heat_capacity).toBe(cleared);
     expect(byName['Preset wall edited']!.areal_heat_capacity).toBe(pin ? 110000 : 'Medium');
-    const notice = store.getState().lateLoadNotice ?? '';
+    // The host lists each late notice (warnings, then the open's notice): the notice is the one Vulcan leads.
+    const items = (store.getState().lateLoadNotice ?? '').split('\n\n').filter((item) => item.startsWith('Vulcan '));
+    expect(items).toHaveLength(1);
+    const notice = items[0]!;
     // The applied version shows as saved: the notice says what Vulcan did and asks for no save. On
     // FHS the older version then takes the template's class it ran with, as an open does.
     if (pin) {
-      expect(notice).toBe(`Vulcan updated 2 values in this version of the model.\n${line('Preset wall')}\n${line('Preset wall text')}`);
+      expect(notice).toMatch(/^Vulcan updated \d+ values in this version of the model\.\n/);
+      expect(notice).toContain(line('Preset wall'));
+      expect(notice).toContain(line('Preset wall text'));
     } else {
-      expect(notice).toMatch(/^Vulcan wrote in \d+ values the model ran with before Vulcan asked for them in this version of the model\.\n/);
+      expect(notice).toMatch(/^Vulcan updated \d+ values, and wrote in \d+ values the model ran with before Vulcan asked for them in this version of the model\.\n/);
       expect(notice).toContain('Preset wall, Preset wall text: colour Intermediate, heat capacity Medium');
     }
     expect(notice.split('Standard External Wall preset').length - 1).toBe(pin ? 2 : 0);
@@ -169,7 +175,7 @@ it('FHS: clears the class an open and save fitted to the preset\'s value, and th
   expect(byName['Typed wall']!.areal_heat_capacity).toBe('Very light');
   // The write-in line names the cleared walls; the Typed wall keeps its class.
   expect(notice).toContain('Saved wall, Switched wall: colour Intermediate, heat capacity Medium');
-  expect(notice).toContain('Typed wall: colour Intermediate\n');
+  expect(notice).toContain('Typed wall: colour Intermediate.\n');
   expect(notice).not.toContain('Standard External Wall preset');
 });
 
@@ -185,7 +191,7 @@ it('keeps a heat capacity that the wall\'s build-up wrote, and clears a preset v
   expect(holdsOldWallPresetHeatCapacity(applied)).toBe(false);
   expect(holdsOldWallPresetHeatCapacity(setAside)).toBe(false);
   expect(holdsOldWallPresetHeatCapacity(stale)).toBe(true);
-  const result = clearOldWallPresetHeatCapacity([
+  const result = wallPresetHeatCapacityOnOpen([
     { id: 'a', name: 'Layered wall', extra_json: applied }, { id: 'b', name: 'Overridden wall', extra_json: setAside }, { id: 'c', name: 'Stale wall', extra_json: stale },
   ] as never);
   expect(Object.keys(result.changed)).toEqual(['c']);

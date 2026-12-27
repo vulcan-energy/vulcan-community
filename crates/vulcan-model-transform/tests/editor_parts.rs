@@ -250,7 +250,41 @@ fn a_conservatorys_kept_internal_wall_is_thermal_mass_off_the_existing_building(
         .into_iter()
         .filter(|n| !notices(&without).contains(n))
         .collect();
-    assert_eq!(added, ["The existing-building EPC does not use the internal wall. It sets the internal wall mass from the floor area."]);
+    assert_eq!(added, ["HEM:EPC does not use the internal wall. It sets the internal wall mass from the floor area."]);
+}
+
+/// A conservatory open to the home with 2.0 m eaves on the bungalow's 2.4 m south wall, as the editor saves it: over its
+/// 3 m, the outside wall above the eaves is 3 × 0.4 less a 1 × 0.3 m window, and the internal wall is 3 × 2.0. One across
+/// the whole 11.08 m wall leaves 11.08 × 0.4 outside.
+#[test]
+fn the_wall_above_a_conservatory_open_to_the_home_is_an_outside_wall_off_the_existing_building() {
+    for (fixture, above, inside) in [("high_window", 0.9, 6.0), ("whole_wall", 4.43, 22.16)] {
+        let csv = read(&format!("tests/fixtures/conservatory_walls/{fixture}.csv"));
+        let new_build = csv.replace("IsExistingBuilding,TRUE", "IsExistingBuilding,FALSE");
+        for (target, output) in [("FHS", fhs(csv)), ("EPC new build", epc(new_build))] {
+            // The editor's tags of a part, and the thermal bridge lines it holds in one, stay out of HEM's input.
+            let said = serde_json::to_string(&output).unwrap();
+            for tag in ["hemie_bundle", "hemie_host_split"] {
+                assert!(!said.contains(tag), "{fixture} {target}: {tag}");
+            }
+            let elements = elements(&output);
+            for member in ["Conservatory 1 internal wall", "Wall (S)"] {
+                assert_eq!(
+                    member_errors(&output, member),
+                    Vec::<String>::new(),
+                    "{fixture} {target}"
+                );
+            }
+            let strip = &elements["Wall (S) over the conservatory"];
+            assert_eq!(strip["type"], "BuildingElementOpaque", "{fixture} {target}");
+            let area = strip["area"].as_f64().unwrap();
+            assert!((area - above).abs() < 0.006, "{fixture} {target}: {area}");
+            assert_eq!(
+                elements["Conservatory 1 internal wall"]["area"], inside,
+                "{fixture} {target}"
+            );
+        }
+    }
 }
 
 /// The flat dormer the dormer tool placed on the vaulted bungalow roof (pitch 30°): a front wall,
@@ -363,11 +397,7 @@ fn a_conservatory_roof_part_takes_the_hemie_form_on_an_existing_building() {
             .schema_omissions
             .iter()
             .map(|n| n.message.as_str())
-            .filter(|m| {
-                m.contains("entered as")
-                    && m.contains("(approximation)")
-                    && m.starts_with("Conservatory")
-            })
+            .filter(|m| m.starts_with("Conservatory") && m.contains("HEM:EPC takes the roof of"))
             .collect();
         // One slope, two opposite or flat: as drawn. Any other: the nearest, said once.
         let taken = matches!((shape, roof), ("rectangle", "lean_to" | "dual" | "flat"));
@@ -668,8 +698,9 @@ fn a_low_bay_floor_that_stays_apart_loses_the_strip_over_its_opening() {
     for (target, output) in [("FHS", fhs(csv.clone())), ("EPC new build", epc(csv))] {
         let els = elements(&output);
         assert!(els.contains_key("Bay 1 floor"), "{target}");
-        assert_eq!(els["Floor"]["perimeter"], 34.0, "{target}");
-        assert_eq!(els["Bay 1 floor"]["perimeter"], 4.0, "{target}");
+        // HEM takes the whole floor's exposed perimeter on each: 34 + 4.
+        assert_eq!(els["Floor"]["perimeter"], 38.0, "{target}");
+        assert_eq!(els["Bay 1 floor"]["perimeter"], 38.0, "{target}");
     }
 }
 
@@ -719,7 +750,7 @@ fn a_typed_perimeter_or_total_area_on_a_joined_floor_is_kept_with_a_notice() {
         );
         assert_eq!(
             notices_on(&output, "Floor"),
-            ["Bay floor 'Bay 1 floor' is part of 'Floor'. 'Floor' has a typed exposed perimeter, so 'Floor' keeps its exposed perimeter of 34 m. Make sure it includes the exposed edges of the bay floor."],
+            ["Bay floor 'Bay 1 floor' is part of 'Floor'. 'Floor' has a typed exposed perimeter, so 'Floor' keeps its exposed perimeter of 34 m. Make sure the exposed perimeter of 'Floor' includes the exposed edges of the bay floor."],
             "{target}"
         );
     }
@@ -984,7 +1015,7 @@ fn a_bay_roof_over_a_cold_loft_enters_its_wall_to_the_loft_and_not_its_pieces_ov
             ["left side", "front", "right side"]
                 .map(|side| (
                     "TARGET_ELEMENT_OMITTED",
-                    format!("Vulcan does not enter 'Bay 1 roof {side} slope over the loft' in the model. It is the part of the bay roof over the loft, behind the house wall. The loft ceiling under it is entered.")
+                    format!("Vulcan does not enter 'Bay 1 roof {side} slope over the loft' in the model. It is the part of the roof over the loft, behind the house wall. The loft ceiling under it is entered.")
                 ))
                 .iter()
                 .map(|(c, m)| (*c, m.as_str()))
@@ -1278,7 +1309,7 @@ fn an_existing_building_names_the_conservatory_as_the_editor_and_keeps_its_syste
         .map(|e| e.message.as_str())
         .collect();
     assert!(
-        messages.contains(&"Conservatory 'Conservatory 1' states no roof glazing fraction. Give one on the conservatory."),
+        messages.contains(&"Conservatory 'Conservatory 1' states no roof glazed share. Give 'Conservatory 1' a roof glazed share."),
         "{messages:#?}"
     );
     assert!(
@@ -1385,35 +1416,51 @@ fn a_split_ground_floor_takes_the_whole_floors_u() {
             }
             let perimeters: Vec<f64> = pieces.values().map(|p| p[2]).collect();
             let total_areas: Vec<f64> = pieces.values().map(|p| p[1]).collect();
-            if case.starts_with("one") {
-                // Conservatory 1 floor, Floor: each its own total area, as before.
-                assert_eq!(perimeters, [9.0, 33.4], "{case}");
-                assert_eq!(total_areas, [9.0, 78.89], "{case}");
-            } else {
-                // Conservatory 1 floor, Floor A, Floor B: across zones, the storey's total area.
-                assert_eq!(perimeters, [9.0, 17.8, 15.6], "{case}");
-                assert_eq!(total_areas, [87.89; 3], "{case}");
-            }
+            // In one zone or more, each piece is sent the whole floor's total area and
+            // exposed perimeter, as HEM defines both.
+            assert!(
+                perimeters.iter().all(|p| (p - 42.4).abs() < 1e-9),
+                "{case}: {perimeters:?}"
+            );
+            assert!(
+                total_areas.iter().all(|a| *a == 87.89),
+                "{case}: {total_areas:?}"
+            );
         }
     }
 }
 
-/// A total area typed on some pieces of a storey's ground floor but not on others gives the pieces
-/// different U-values: the converter says so on each piece without one.
+/// A total area typed on one piece of a storey's ground floor is the whole floor's: the other
+/// pieces take it too, with no notice. Two different typed areas are named, as HEM gets two.
 #[test]
-fn a_total_area_typed_on_part_of_a_floor_is_named() {
-    let csv = read("tests/fixtures/conservatory_roofs/rectangle_dual.csv")
+fn a_total_area_typed_on_part_of_a_floor_is_the_floors() {
+    let base = read("tests/fixtures/conservatory_roofs/rectangle_dual.csv")
         .replace("IsExistingBuilding,TRUE", "IsExistingBuilding,FALSE")
         .replace(r#"""u_value"":0.13,"#, "")
         .replace(
             "Floor,Zone 1,BuildingElementGround,78.89,,",
             "Floor,Zone 1,BuildingElementGround,78.89,120,",
         );
-    let output = epc(csv);
-    let notices = notices_on(&output, "Conservatory 1 floor");
+    let output = epc(base.clone());
+    for name in ["Floor", "Conservatory 1 floor"] {
+        assert_eq!(elements(&output)[name]["total_area"], 120.0, "{name}");
+        assert!(notices_on(&output, name).is_empty(), "{name}");
+    }
+    let conservatory_row = base
+        .lines()
+        .find(|line| line.starts_with("Conservatory 1 floor,"))
+        .expect("conservatory floor row")
+        .to_string();
+    let mut cells: Vec<&str> = conservatory_row.splitn(6, ',').collect();
+    cells[4] = "100";
+    let output = epc(base.replace(&conservatory_row, &cells.join(",")));
     assert_eq!(
-        notices,
-        ["'Conservatory 1 floor' has no total area typed, but 'Floor' on the same storey has one, so their U-values are worked out from different floor areas. Type the same total area on each, or none."],
+        elements(&output)["Conservatory 1 floor"]["total_area"],
+        100.0
+    );
+    assert_eq!(
+        notices_on(&output, "Conservatory 1 floor"),
+        ["'Conservatory 1 floor' and 'Floor' are parts of one ground floor but have different total areas typed. Vulcan uses the total area of 'Floor' for the parts with no total area typed. Enter the same total area on each part, or enter the total area on one part only."],
     );
 }
 
@@ -1507,5 +1554,136 @@ fn an_existing_buildings_layered_floor_takes_the_whole_floors_u() {
     assert!(
         us.iter().any(|u| (u - 0.5862).abs() < 1e-4),
         "the layered floor's U: {us:?}"
+    );
+}
+
+/// The editor's lean-to room in the roof (`rooms_per_part/extension_room.csv`): the extension's
+/// roof part, Use set to Room in roof, one slope up to the house wall `Up N` it abuts. FHS takes
+/// the room's walls as drawn and adds nothing on the abutted side, where `Up N` stays the house's
+/// external wall. HEM:EPC needs a back wall on a room that slopes one way: the house's heated
+/// storey is behind it, so Vulcan enters a solid party wall there, with a notice (the HEMIE form
+/// itself: `hemie_parts` `a_room_on_an_extension_is_the_extensions`).
+#[test]
+fn an_editors_lean_to_room_in_the_roof_converts_on_fhs_and_hem_epc() {
+    let csv = read("tests/fixtures/rooms_per_part/extension_room.csv");
+    let room = |e: &&vulcan_model_transform::ValidationError| {
+        e.path.contains("Roof 2") || e.code.contains("ROOF")
+    };
+    let output = fhs(csv.clone());
+    let errors: Vec<_> = output
+        .validation
+        .errors
+        .iter()
+        .filter(room)
+        .filter(|e| !e.message.contains("heat capacity per area"))
+        .collect();
+    assert!(errors.is_empty(), "FHS: {errors:#?}");
+    let els = output.model["Zone"]["Z"]["BuildingElement"]
+        .as_object()
+        .unwrap();
+    let room_walls: Vec<&str> = els
+        .keys()
+        .filter(|k| k.starts_with("Roof 2 "))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        room_walls,
+        [
+            "Roof 2 Ext N knee wall",
+            "Roof 2 Ext E gable",
+            "Roof 2 Ext W gable"
+        ]
+    );
+    assert_eq!(els["Up N"]["type"], "BuildingElementOpaque");
+    // The room covers 4 x 2.4 = 9.6 of this wall's 22.4 m².
+    let area = els["Up N"]["area"].as_f64().unwrap();
+    assert!((area - 12.8).abs() < 0.01, "{area}");
+    let output = epc(csv);
+    let errors: Vec<_> = output.validation.errors.iter().filter(room).collect();
+    assert!(errors.is_empty(), "HEM:EPC: {errors:#?}");
+    assert!(
+        output.schema_omissions.iter().any(|n| n.message
+            == "Room in the roof: the house's heated storey is behind the high side, so Vulcan enters a solid party wall there, which loses no heat."),
+        "{:#?}",
+        output.schema_omissions
+    );
+}
+
+/// A bungalow with a lower extension (walls 2.1 m against the house's 2.4 m), each with the roof
+/// the Roof tool fits to its own part; the extension roof runs on into the house roof over its
+/// loft, as the editor saves it (extensionOwnRoof.test.ts writes the file). FHS takes the slopes
+/// as drawn, with no wall between the two lofts; the HEM:EPC existing building takes two building parts,
+/// each with its own pitched roof.
+#[test]
+fn a_lower_extension_with_its_own_fitted_roof_converts_on_fhs_and_hem_epc() {
+    let csv = read("../../apps/cli/src/__tests__/fixtures/bungalow_lower_extension.csv");
+    let fhs = fhs(csv.clone());
+    let roof_errors = |output: &TransformOutput| -> Vec<String> {
+        output
+            .validation
+            .errors
+            .iter()
+            // Fabric values the user enters on each element are not this test's (the fixture leaves them blank).
+            .filter(|e| e.code != "E_REQUIRED_INPUT")
+            .filter(|e| {
+                e.path.contains("Roof ") || e.path.contains("Ext") || e.code.starts_with("E_ROOF")
+            })
+            .map(|e| format!("{} {}: {}", e.code, e.path, e.message))
+            .collect()
+    };
+    assert_eq!(roof_errors(&fhs), Vec::<String>::new(), "FHS");
+    let els = elements(&fhs);
+    for name in ["Roof 1 Wall (S) slope", "Roof 2 Ext N slope"] {
+        assert_eq!(els[name]["type"], "BuildingElementOpaque", "FHS: {name}");
+    }
+    // Both roofs are over lofts: no wall stands between them.
+    assert!(!els.contains_key("Roof 2 wall to the loft"), "FHS");
+    // The run-on over the house loft is loft, not heated envelope.
+    assert!(!els.contains_key("Roof 2 Ext E slope over the loft"), "FHS");
+    let epc = epc(csv);
+    assert_eq!(roof_errors(&epc), Vec::<String>::new(), "EPC");
+    let parts = epc.model["Zone"]["building_parts"]
+        .as_object()
+        .expect("building parts");
+    let roofs: Vec<(String, Value)> = parts
+        .iter()
+        .map(|(name, part)| (name.clone(), part["roof"]["roof_type"].clone()))
+        .collect();
+    assert_eq!(roofs.len(), 2, "{roofs:?}");
+    assert!(
+        roofs
+            .iter()
+            .all(|(_, t)| t.as_str().is_some_and(|t| t.contains("Pitched"))),
+        "{roofs:?}"
+    );
+}
+
+/// The editor's house with a lean-to under one fitted roof with a vaulted ceiling
+/// (`rooms_per_part/lower_slope_beside_vaulted.csv`): on FHS the wall between the house's slope and
+/// the lean-to's lower slope ('Roof 1 Ext 5 wall') is an ordinary external wall, entered as drawn,
+/// with the fabric of the storey wall it continues. HEM:EPC leaves it out (`hemie_parts.rs`
+/// `a_wall_above_a_lower_slope_is_left_out_with_its_area`).
+#[test]
+fn a_wall_above_a_lower_slope_is_an_external_wall_on_fhs() {
+    let csv = read("tests/fixtures/rooms_per_part/lower_slope_beside_vaulted.csv")
+        .replace("IsExistingBuilding,TRUE", "IsExistingBuilding,FALSE");
+    let output = fhs(csv);
+    let wall = &output.model["Zone"]["Z"]["BuildingElement"]["Roof 1 Ext 5 wall"];
+    assert_eq!(
+        (
+            &wall["type"],
+            &wall["area"],
+            &wall["pitch"],
+            &wall["orientation360"],
+            &wall["u_value"]
+        ),
+        (
+            &serde_json::json!("BuildingElementOpaque"),
+            &serde_json::json!(13.86),
+            &serde_json::json!(90),
+            &serde_json::json!(180),
+            &serde_json::json!(0.18)
+        ),
+        "{wall:#}"
     );
 }

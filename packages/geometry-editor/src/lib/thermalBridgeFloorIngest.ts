@@ -113,5 +113,5 @@ export function resolveThermalBridgeHostFloorId(tb: Element, allElements: Elemen
 export function ingestThermalBridgeLinearPostParse(tb: ThermalBridgeLinear, _allElements: Element[]): void {
   void _allElements;
   const len = syncThermalBridgeLinearLengthFromCoordinates(tb);
-  if (len > 0) (tb as any).length = len;
+  if (len > 0) tb.length = len;
 }

@@ -80,9 +80,9 @@ function ControlledHarness({
 }: {
   useFHSSchema: boolean;
   initialExtraJson: Record<string, unknown>;
-  onChange: (data: { type: string; extra_json: Record<string, unknown> }) => void;
+  onChange: (data: { type: 'ElectricBattery'; extra_json: Record<string, unknown> }) => void;
 }) {
-  const [currentData, setCurrentData] = React.useState<{ type: string; extra_json: Record<string, unknown> }>({
+  const [currentData, setCurrentData] = React.useState<{ type: 'ElectricBattery'; extra_json: Record<string, unknown> }>({
     type: 'ElectricBattery',
     extra_json: initialExtraJson,
   });
@@ -91,7 +91,7 @@ function ControlledHarness({
       elementType="ElectricBattery"
       currentData={currentData}
       onChange={(next) => {
-        const record = next as { type: string; extra_json: Record<string, unknown> };
+        const record = next as { type: 'ElectricBattery'; extra_json: Record<string, unknown> };
         onChange(record);
         setCurrentData(record);
       }}
@@ -194,9 +194,8 @@ describe('AdvancedFieldsEditor: ElectricBattery direct-render (R4.2 spike / R4.3
     fireEvent.change(batteryAgeInput, { target: { value: '-5' } });
     expect(hasVisibleInlineError(container)).toBe(true);
 
-    // grid_charging_possible: toggling the checkbox fires onChange with the boolean.
-    const gridCharging = within(fieldRow(container, 'grid_charging_possible')).getByRole('checkbox');
-    fireEvent.click(gridCharging);
+    // grid_charging_possible (required, no default): Yes fires onChange with the boolean.
+    fireEvent.click(within(fieldRow(container, 'grid_charging_possible')).getByRole('button', { name: 'Yes' }));
     await waitFor(() =>
       expect(onChange).toHaveBeenLastCalledWith(
         expect.objectContaining({ extra_json: expect.objectContaining({ grid_charging_possible: true }) }),
@@ -242,9 +241,9 @@ describe('AdvancedFieldsEditor: ElectricBattery direct-render (R4.2 spike / R4.3
     expect(CORE_ADVANCED_FIELD_KEYS.map((key) => fieldLabelText(fieldRow(container, key)))).toEqual(([
       'Battery Age',
       'Grid Charging Possible',
-      'Maximum Charge Rate One Way Trip',
-      'Maximum Discharge Rate One Way Trip',
-      'Minimum Charge Rate One Way Trip',
+      'Maximum charge rate',
+      'Maximum discharge rate',
+      'Minimum charge rate',
     ]).map(sentenceCaseLabel));
 
     const batteryAgeInput = within(fieldRow(container, 'battery_age')).getByRole('textbox');
@@ -262,8 +261,7 @@ describe('AdvancedFieldsEditor: ElectricBattery direct-render (R4.2 spike / R4.3
       }),
     );
 
-    const gridCharging = within(fieldRow(container, 'grid_charging_possible')).getByRole('checkbox');
-    fireEvent.click(gridCharging);
+    fireEvent.click(within(fieldRow(container, 'grid_charging_possible')).getByRole('button', { name: 'No' }));
     await waitFor(() => expect(onChange.mock.calls.length).toBeGreaterThanOrEqual(2));
     expect(onChange.mock.calls[onChange.mock.calls.length - 1][0]).toEqual({
       type: 'ElectricBattery',
@@ -317,9 +315,9 @@ describe('AdvancedFieldsEditor: ElectricBattery direct-render (R4.2 spike / R4.3
     ];
     expect(fieldKeys(container)).toEqual(orderedKeys);
     expect(orderedKeys.map((key) => fieldLabelText(fieldRow(container, key)))).toEqual(([
-      'Minimum Charge Rate One Way Trip',
-      'Maximum Charge Rate One Way Trip',
-      'Maximum Discharge Rate One Way Trip',
+      'Minimum charge rate',
+      'Maximum charge rate',
+      'Maximum discharge rate',
     ]).map(sentenceCaseLabel));
 
     // minimum_charge_rate_one_way_trip: schema declares `minimum: 0` (not exclusive).

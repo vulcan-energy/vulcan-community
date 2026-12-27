@@ -300,10 +300,10 @@ export const WindowTreatmentFields: React.FC<WindowTreatmentFieldsProps> = ({
               <div style={{ margin: ROW(compact) }}>
                 <StandardInput
                   label={inlineLabelRow(
-                    <ResolvedFieldLabel presentation={transmittancePresentation} useFHSSchema={schemaMode === 'fhs'} />,
+                    <ResolvedFieldLabel presentation={transmittancePresentation} />,
                     '0–1. Higher = more sun gets in.',
                   )}
-                  title="Fraction of solar heat that still enters the zone when closed (0–1)."
+                  hint="Fraction of solar heat that still enters the zone when closed (0–1)."
                   type="number"
                   unit={fieldUnitForAdornment(transmittancePresentation)}
                   size="md"
@@ -317,8 +317,8 @@ export const WindowTreatmentFields: React.FC<WindowTreatmentFieldsProps> = ({
 
           <div style={{ margin: ROW(compact) }}>
             <StandardInput
-              label={<ResolvedFieldLabel presentation={deltaRPresentation} useFHSSchema={schemaMode === 'fhs'} />}
-              title="Added thermal resistance of the fabric and air gap, in m²·K/W."
+              label={<ResolvedFieldLabel presentation={deltaRPresentation} />}
+              hint="Added thermal resistance of the fabric and air gap, in m²·K/W."
               type="number"
               unit={fieldUnitForAdornment(deltaRPresentation)}
               size="md"

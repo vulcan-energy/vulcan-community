@@ -73,6 +73,9 @@ from earlier private Vulcan development.
 
 ### Fixed
 
+- Save ends for a HEM:FHS model, with its preflight result. It waited without end in every
+  build before, because the preflight's worker threads could not start. The preflight now
+  needs no worker threads, so a deployment needs no cross-origin isolation headers for it.
 - A blank CSV `pitch` no longer inherits the defaults template's pitch, which made
   internal walls horizontal. A two-point base line is a vertical wall (90), a ground
   element a floor (180), and any other blank-pitch row fails with E061 (#171).

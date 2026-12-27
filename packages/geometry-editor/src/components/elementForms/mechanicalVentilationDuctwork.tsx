@@ -89,13 +89,15 @@ export const mechanicalVentilationDuctworkFormModule: ElementFormModule<Mechanic
       commitExistingElementDraft,
       registerBaseFieldRefs,
       renderFieldLabel,
+      fieldId,
     } = ctx;
 
     return (
       <>
-        {renderFieldLabel('MVHR unit:', elementType, 'parent_element')}
+        {renderFieldLabel(fieldId('parent_element'), 'MVHR unit:', elementType, 'parent_element')}
         <div className="element-input" ref={registerBaseFieldRefs('parent_element')}>
           <ParentElementDropdown
+            id={fieldId('parent_element')}
             value={parentElement}
             onChange={(value) => {
               setParentElement(value);
@@ -110,9 +112,10 @@ export const mechanicalVentilationDuctworkFormModule: ElementFormModule<Mechanic
             selfId={selection?.type === 'element' ? selection.id : undefined}
           />
         </div>
-        {renderFieldLabel('Duct Type:', elementType)}
+        {renderFieldLabel(fieldId('duct_type'), 'Duct type:', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['ductType', 'duct_type'])}>
           <StandardDropdown
+            id={fieldId('duct_type')}
             value={ductType}
             onChange={(value) => {
               const nextValue = value as ElementOfType<'MechanicalVentilationDuctwork'>['duct_type'];

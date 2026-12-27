@@ -53,36 +53,36 @@ export class PortableGeometryDocumentFileSystemError extends Error {
   }
 }
 
-export type PortableGeometryDocumentFileBinding = Readonly<{
+type PortableGeometryDocumentFileBinding = Readonly<{
   fileName: string;
 }>;
 
-export type PortableGeometryDocumentFileSystemCancelled = Readonly<{
+type PortableGeometryDocumentFileSystemCancelled = Readonly<{
   status: 'cancelled';
 }>;
 
-export type PortableGeometryDocumentFileSystemOpened = Readonly<{
+type PortableGeometryDocumentFileSystemOpened = Readonly<{
   status: 'opened';
   binding: PortableGeometryDocumentFileBinding;
   document: PortableGeometryDocument;
 }>;
 
-export type PortableGeometryDocumentFileSystemSaved = Readonly<{
+type PortableGeometryDocumentFileSystemSaved = Readonly<{
   status: 'saved';
   binding: PortableGeometryDocumentFileBinding;
   includedSourceFileIds: readonly string[];
 }>;
 
-export type PortableGeometryDocumentFileSystemCapabilities = Readonly<{
+type PortableGeometryDocumentFileSystemCapabilities = Readonly<{
   open: boolean;
   saveAs: boolean;
 }>;
 
-export type PortableGeometryDocumentFileSystemPermission =
+type PortableGeometryDocumentFileSystemPermission =
   | 'user-initiated'
   | 'background';
 
-export type PortableGeometryDocumentFileSystemSaveOptions = Readonly<{
+type PortableGeometryDocumentFileSystemSaveOptions = Readonly<{
   permission: PortableGeometryDocumentFileSystemPermission;
   includeSourceFileIds?: readonly string[];
 }>;

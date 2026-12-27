@@ -33,6 +33,11 @@ export function readAuthoredUnheatedPitchedRoofCeilingElevationM(
   return value !== null && value >= 0 ? roundToTwoDecimals(value) : null;
 }
 
+/** The stored value as written, a number below 0 m included, so its field shows what validation refuses. */
+export function readStoredUnheatedPitchedRoofCeilingElevationM(roof: BuildingElementOpaque): number | null {
+  return readFiniteNumber(readRecord(roof.extra_json)[UNHEATED_PITCHED_ROOF_CEILING_ELEVATION_KEY]);
+}
+
 export function mergeUnheatedPitchedRoofCeilingElevationExtraJson(
   existingExtraJson: unknown,
   value: number | '',

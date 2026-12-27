@@ -37,7 +37,7 @@ function deferred<T>(): Deferred<T> {
 
 function sourceFixture(
   overrides: Partial<IfcImportSource> = {},
-): IfcImportSource & Readonly<{ readBytes: ReturnType<typeof vi.fn> }> {
+): IfcImportSource {
   const bytes = textBytes('ISO-10303-21;\nLOCAL_IFC_MODEL_BYTES\nEND-ISO-10303-21;');
   return {
     fileName: 'House.ifc',
@@ -333,7 +333,7 @@ describe('local IFC import adapter', () => {
 
     let oversizedCloneAttempts = 0;
     class OversizedIfcBytes extends Uint8Array {
-      override [Symbol.iterator](): Uint8ArrayIterator<number> {
+      override [Symbol.iterator](): ArrayIterator<number> {
         oversizedCloneAttempts += 1;
         throw new Error('oversized source must not be cloned');
       }
@@ -547,18 +547,13 @@ describe('local IFC import adapter', () => {
     });
 
     const sourceCause = new Error('source file name accessor failed');
-    const hostileSource = Object.defineProperty(
-      {
-        byteLength: 3,
-        readBytes: vi.fn(async () => textBytes('IFC')),
+    const hostileSource: IfcImportSource = {
+      byteLength: 3,
+      readBytes: vi.fn(async () => textBytes('IFC')),
+      get fileName(): string {
+        throw sourceCause;
       },
-      'fileName',
-      {
-        get() {
-          throw sourceCause;
-        },
-      },
-    ) as IfcImportSource;
+    };
     await expect(
       adapter.importDocument(requestFixture(hostileSource)),
     ).rejects.toMatchObject({

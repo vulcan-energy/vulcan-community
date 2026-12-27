@@ -59,7 +59,20 @@ describe('WallShapeRows', () => {
     expect(lastFace(onCommit).top_profile).toEqual([{ t: 0, h: 2.5 }, { t: 0.5, h: 3 }, { t: 1, h: 2.5 }]);
   });
 
-  it('seeds a custom bottom from the roof line and shows Re-fit when the roof moves', () => {
+  it('keeps each row\'s typed text on its own point when a middle point goes', () => {
+    render(<Harness roof={{ current: null }} onCommit={vi.fn()} />);
+    fireEvent.click(edge('top').getByRole('button', { name: 'Custom' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add point' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Add point' }));
+    // Text that is not a number stays in its field and is not stored.
+    fireEvent.change(screen.getByLabelText('Top point 3 height above base (m)'), { target: { value: 'x' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove top point 2' }));
+    expect((screen.getByLabelText('Top point 2 height above base (m)') as HTMLInputElement).value).toBe('x');
+    expect((screen.getByLabelText('Top point 3 height above base (m)') as HTMLInputElement).value).not.toBe('x');
+  });
+
+  it('seeds a custom bottom from the roof line and shows Refit when the roof moves', () => {
     const onCommit = vi.fn();
     const roof = { current: [{ t: 0, h: 0 }, { t: 1, h: 1 }] as ProfilePoint[] | null };
     const { rerender } = render(<Harness roof={roof} onCommit={onCommit} />);
@@ -72,7 +85,7 @@ describe('WallShapeRows', () => {
     roof.current = [{ t: 0, h: 0 }, { t: 1, h: 1.4 }];
     rerender(<Harness roof={roof} onCommit={onCommit} />);
     expect(screen.getByText('Roof changed')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Re-fit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refit' }));
     expect(lastFace(onCommit).bottom_profile).toEqual(roof.current);
     expect(screen.queryByText('Roof changed')).toBeNull();
 
@@ -112,7 +125,7 @@ describe('WallShapeRows', () => {
   });
 
   it('draws a window as a window in its wall: legend Window, Wall and Sill, never Base', () => {
-    const host = { widthM: 4, offsetM: 1, baseM: 1, top: [{ t: 0, h: 2.5 }, { t: 1, h: 2.5 }], bottom: [{ t: 0, h: 0 }, { t: 1, h: 0 }] };
+    const host = { widthM: 4, offsetM: 1, baseM: 1, reversed: false, top: [{ t: 0, h: 2.5 }, { t: 1, h: 2.5 }], bottom: [{ t: 0, h: 0 }, { t: 1, h: 0 }] };
     render(
       <WallShapeRows widthM={1.2} face={null} height={1.3} roofModes={false} fitRoof={() => null} onCommit={vi.fn()}
         opening={{ label: 'Window', baseLabel: 'Sill', host }}>
@@ -173,7 +186,7 @@ describe('WallShapeRows', () => {
 
     expect(screen.getByRole('alert').textContent).toBe('Top must be above bottom (at 4.00 m). Raise the top or lower the bottom there.');
     expect(onCommit).not.toHaveBeenCalled();
-    expect(edge('bottom').getByRole('button', { name: 'On roof' })).toHaveProperty('title', 'No pitched roof is under this wall between its base and its top. Pick Custom to set the bottom by hand.');
+    expect(edge('bottom').getByRole('button', { name: 'On roof' })).toHaveAccessibleDescription('No pitched roof is under this wall between its base and its top. Pick Custom to set the bottom by hand.');
   });
 
   it('follows a face replaced outside the rows (undo), never writing a stale Under roof', () => {

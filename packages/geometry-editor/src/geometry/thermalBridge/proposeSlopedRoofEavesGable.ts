@@ -17,7 +17,7 @@
  * - **2-point** sloped roof: **eaves only** (the drawn segment = eaves line; no gable from geometry).
  */
 import type { StackFloor } from '../../lib/elementCanvasFloor';
-import { isSlopedPitchedRoofElementForEavesGable } from '../../lib/roofElement';
+import { isColdRoofPlane, isRoofPlane, isSlopedPitchedRoofElementForEavesGable } from '../../lib/roofElement';
 export { isSlopedPitchedRoofElementForEavesGable } from '../../lib/roofElement';
 import { elementBaseElevationMForTb } from '../../lib/geometry3dMapper';
 import { computeSlopedPolygonInwardNormal2D } from '../../lib/geometry3dSloped';
@@ -31,13 +31,10 @@ import type { BuildingElementOpaque, Element } from '../types';
 import { roundToTwoDecimals } from '../constants';
 import type { FacadeOpeningTbProposal } from './proposeFacadeOpenings';
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
-import { dist2XY, zonesCompatible } from './proposeAdjacentWallJunction';
-import { overlapEndpointsOnRoofPlanEdgeForPartyWall } from './partyWallRoofOverlap';
-import { isPartyWallVerticalEnvelopeLine } from './proposePartyWallToExternalE18';
+import { dist2XY } from './proposeAdjacentWallJunction';
 import type { MultiPolygon } from 'polygon-clipping';
 import { deriveRoofCutout, modelMayHaveRoofCutouts } from '../../lib/roofCutouts';
 import { isPointInPolygon2D } from '../../lib/pointInPolygon';
-import { FACADE_PROPOSAL_SUBSTANTIAL_OVERLAP_FRAC } from './thermalBridgeTolerances';
 import { openHostSpans, partOfRoof } from '../../lib/hemieBundles';
 import { normalizeStoreyIndex } from '../../lib/elementCanvasFloor';
 
@@ -46,8 +43,8 @@ const GABLE_PERP_COS = 0.2;
 /** Plan edge **parallel** to eaves (low edge) — typical **ridge** line in a simple gable. */
 const RIDGE_PARALLEL_COS = 0.85;
 
-function eavesGableJunctionCodes(o: BuildingElementOpaque): { eaves: 'E10' | 'E11'; gable: 'E12' | 'E13' } {
-  const cold = !!(o as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof;
+function eavesGableJunctionCodes(o: BuildingElementOpaque, elements: readonly Element[]): { eaves: 'E10' | 'E11'; gable: 'E12' | 'E13' } {
+  const cold = isColdRoofPlane(o, elements);
   if (cold) {
     return { eaves: 'E10', gable: 'E12' };
   }
@@ -59,8 +56,8 @@ function eavesGableJunctionCodes(o: BuildingElementOpaque): { eaves: 'E10' | 'E1
  * cold loft (`is_unheated_pitched_roof`) → **R5** (ridge / inverted-ceiling row family); warm roof → **R4**
  * (vaulted-ceiling ridge row). Table 3.7 ψ may match; assessors override when the detail does not follow this split.
  */
-function defaultRidgeCodeForRoof(o: BuildingElementOpaque): 'R4' | 'R5' {
-  const cold = !!(o as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof;
+function defaultRidgeCodeForRoof(o: BuildingElementOpaque, elements: readonly Element[]): 'R4' | 'R5' {
+  const cold = isColdRoofPlane(o, elements);
   return cold ? 'R5' : 'R4';
 }
 
@@ -131,8 +128,8 @@ function pushEavesGableProposals(
   const c = o.coordinates;
   if (!c || c.length < 2) return;
   if (!isSlopedPitchedRoofElementForEavesGable(o)) return;
-  const { eaves, gable } = eavesGableJunctionCodes(o);
-  const cold = !!(o as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof;
+  const { eaves, gable } = eavesGableJunctionCodes(o, elements);
+  const cold = isColdRoofPlane(o, elements);
   const zB = cold
     ? getUnheatedPitchedRoofCeilingElevationM(o, elements, floors).value
     : zEavesM(o, floors);
@@ -271,7 +268,7 @@ function pushEavesGableProposals(
         { x: p0.x, y: p0.y, z: zR0 },
         { x: p1.x, y: p1.y, z: zR1 },
       ] as const;
-      const junctionCode = defaultRidgeCodeForRoof(o);
+      const junctionCode = defaultRidgeCodeForRoof(o, elements);
       const alt = junctionCode === 'R4' ? 'R5' : 'R4';
       out.push({
         proposalId: `${o.id}:ridge:${i}`,
@@ -369,7 +366,7 @@ function pushEavesGableProposals(
       { x: p1.x, y: p1.y, z: zR1 },
     ] as const;
     const rLen3d = computeThermalBridgeLinearRunLengthM([...ridgeCoords]);
-    const junctionCode = defaultRidgeCodeForRoof(o);
+    const junctionCode = defaultRidgeCodeForRoof(o, elements);
     const alt = junctionCode === 'R4' ? 'R5' : 'R4';
     out.push({
       proposalId: `${o.id}:ridge:${i}`,
@@ -518,7 +515,7 @@ export function edgeOutsideOpenSpans(
  * A bay's or conservatory's own roof is not cut: its edge along the opening meets the host wall,
  * which `applyBundleJunctionRules` decides (R8, E24, or nothing when level with the host's head).
  */
-export function cutRoofEdgesOverOpenSpans(proposals: FacadeOpeningTbProposal[], elements: Element[]): FacadeOpeningTbProposal[] {
+function cutRoofEdgesOverOpenSpans(proposals: FacadeOpeningTbProposal[], elements: Element[]): FacadeOpeningTbProposal[] {
   const spans = openHostSpans(elements);
   if (!spans.length) return proposals;
   const levelById = new Map(elements.flatMap((e) => (isPartRoof(e) ? [] : [[e.id, normalizeStoreyIndex(e.coordinates?.[0]?.z)] as const])));
@@ -552,30 +549,9 @@ export function proposeSlopedRoofEavesGableThermalBridges(
   const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const out: FacadeOpeningTbProposal[] = [];
   for (const el of elements) {
-    if (el.type !== 'BuildingElementOpaque' || el.isPlaceholder) continue;
+    if (!isRoofPlane(el) || el.isPlaceholder) continue;
     const o = el as BuildingElementOpaque;
     pushEavesGableProposals(o, floors, elements, out, globalOrientationOffset);
   }
-  // A roof edge on a party wall is P4/P5 (BR 497 §4.1.3/§4.1.6), not an eaves or gable to outside.
-  // Party walls may be split along the edge, so measure the plan length they cover together.
-  // ponytail: drops the whole edge when party walls cover most of it; trim the remainder if a
-  // party wall ever covers only part of a gable.
-  const partyWalls = elements.filter(isPartyWallVerticalEnvelopeLine);
-  return cutRoofEdgesOverOpenSpans(trimRoofEdgesInsideCutouts(out, elements, floors ?? [], globalOrientationOffset), elements).filter((p) => {
-    const [a, b] = p.coordinates;
-    const spans = partyWalls
-      .flatMap((pw) => {
-        if (!zonesCompatible(p.zoneId, pw.zoneId)) return [];
-        const hit = overlapEndpointsOnRoofPlanEdgeForPartyWall(a!, b!, pw);
-        return hit ? [hit.ovl] : [];
-      })
-      .sort((m, n) => m.tLo - n.tLo);
-    let covered = 0;
-    let end = -Infinity;
-    for (const { tLo, tHi } of spans) {
-      covered += Math.max(0, tHi - Math.max(tLo, end));
-      end = Math.max(end, tHi);
-    }
-    return covered < FACADE_PROPOSAL_SUBSTANTIAL_OVERLAP_FRAC * dist2XY(a!, b!);
-  });
+  return cutRoofEdgesOverOpenSpans(trimRoofEdgesInsideCutouts(out, elements, floors ?? [], globalOrientationOffset), elements);
 }

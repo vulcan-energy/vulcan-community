@@ -13,6 +13,7 @@ import {
   configureGeometrySchemaAssetSource,
   createGeometryStore,
 } from '../../../packages/geometry-editor/src';
+import { PageDialogs } from '../../../packages/geometry-editor/src/components/PageDialogs';
 import { CommunityGeometryEditorApp } from './CommunityGeometryEditorApp';
 import {
   applyCommunityEditorAppearance,
@@ -68,5 +69,9 @@ if (rootElement === null) {
 }
 
 createRoot(rootElement).render(
-  <CommunityGeometryEditorApp runtime={runtime} store={store} />,
+  <>
+    <CommunityGeometryEditorApp runtime={runtime} store={store} />
+    {/* The editor's questions (`ask`): one host for the page. */}
+    <PageDialogs />
+  </>,
 );

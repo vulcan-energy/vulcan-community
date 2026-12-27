@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import polygonClipping, { type MultiPolygon, type Pair, type Polygon, type Ring } from 'polygon-clipping';
+import type { MultiPolygon, Pair, Polygon, Ring } from 'polygon-clipping';
+import { robustClipping } from './fitRoof';
 import type { Element } from '../geometry/types';
 import { roundToTwoDecimals } from '../geometry/constants';
 import { orientation360SlopedFromFirstEdge } from './openingSegmentOutward';
@@ -37,6 +38,33 @@ export function calculatePolygonArea(coords: Array<{x: number, y: number, z: num
     area -= coords[j].x * coords[i].y;
   }
   return Math.abs(area) / 2;
+}
+
+/** How far a corner may be from the line of an edge and still be on it: each is saved to the millimetre. */
+const ON_EDGE_TOL_M = 0.001;
+
+/**
+ * Whether `next` is `ring` with corners added on its straight edges and nothing moved: the same shape, so nothing that is
+ * worked out from it changes. Not where the added corners change the area as saved.
+ */
+export function onlyAddsCorners(ring: readonly { x: number; y: number; z: number }[], next: readonly { x: number; y: number; z: number }[]): boolean {
+  if (ring.length < 3 || next.length <= ring.length) return false;
+  let at = 0;
+  for (const [i, a] of ring.entries()) {
+    const b = ring[(i + 1) % ring.length]!;
+    const same = (p: typeof a | undefined, q: typeof a) => p?.x === q.x && p.y === q.y && p.z === q.z;
+    if (!same(next[at], a)) return false;
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    let along = 0;
+    for (at += 1; at < next.length && !(i + 1 < ring.length && same(next[at], b)); at += 1) {
+      const p = next[at]!;
+      const t = ((b.x - a.x) * (p.x - a.x) + (b.y - a.y) * (p.y - a.y)) / length;
+      const off = Math.abs((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / length;
+      if (!(t > along && t < length && off <= ON_EDGE_TOL_M && p.z === a.z)) return false;
+      along = t;
+    }
+  }
+  return at === next.length && roundToTwoDecimals(calculatePolygonArea([...next])) === roundToTwoDecimals(calculatePolygonArea([...ring]));
 }
 
 /**
@@ -180,7 +208,7 @@ export function syncPolygonElement(
 }
 
 /**
- * Union of ground-floor polygons for "Merge Floors".
+ * Union of ground-floor polygons for "Merge floors".
  *
  * The result must be a single closed ring with no holes, because `BuildingElementGround`
  * stores exactly one `coordinates` array. Anything else (rooms that do not touch, a union
@@ -206,16 +234,12 @@ export function unionPolygons(
   const z = usable[0][0]?.z ?? 0;
   const rings: Ring[] = usable.map((polygon) => polygon.map((point) => [point.x, point.y] as Pair));
 
-  let merged: MultiPolygon;
-  try {
-    merged = polygonClipping.union(
-      [rings[0]] as Polygon,
-      ...rings.slice(1).map((ring) => [ring] as Polygon),
-    );
-  } catch (error) {
-    console.warn('[polygonSync] Room union failed; leaving the rooms unmerged', error);
-    return null;
-  }
+  // A union polygon-clipping cannot make throws `ClippingFailed`: the caller tells the user (`clipOr`).
+  const merged: MultiPolygon = robustClipping(
+    'union',
+    [rings[0]] as Polygon,
+    ...rings.slice(1).map((ring) => [ring] as Polygon),
+  );
 
   // More than one polygon means the rooms are disjoint; more than one ring means a hole.
   if (merged.length !== 1) return null;

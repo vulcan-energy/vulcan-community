@@ -170,7 +170,7 @@ export function tryAxisAlignedRightAngleSnap(
 
 /**
  * Convenience: neighbour discovery + right-angle snap.
- * `positionMatchTol` should be a few × snap_m so shared vertices on other elements are found during drag.
+ * `positionMatchTol` should be a few × the canvas snap tolerance (CANVAS_TOLERANCES.snapTol) so shared vertices on other elements are found during drag.
  */
 export function tryAxisAlignedRightAngleSnapForVertex(
   b: PointXY,

@@ -8,9 +8,13 @@
  * invalid one stays here with its message and is not committed.
  */
 import React, { useState } from 'react';
+import { wallShapeCommit, type WallShapeCommit } from '../lib/wallShapePatch';
 import type { ReactNode } from 'react';
 import { CompactSegmentedControl } from './WindowDetailControls';
 import { StandardInput } from './StandardInput';
+import { FieldLabelWords } from './FieldSource';
+import { FieldHelpWords } from './ResolvedFieldLabel';
+import { resolveFieldPresentation } from '../lib/fieldPresentation';
 import { numericInputProps, useNumericDraftInput } from './numericDraftInput';
 import {
   interpolateProfileHeight,
@@ -23,13 +27,14 @@ import {
   type ProfilePoint,
 } from '../lib/profileLineFace';
 import { isRoofSnapshotStale, type WallRoofEdge } from '../lib/wallEdgeFromRoofs';
+import { useRowKeys } from '../hooks/useRowKeys';
+import { Tooltip } from './Tooltip';
 
 type EdgeMode = 'flat' | 'roof' | 'custom';
 type Edge = 'top' | 'bottom';
 type Profiles = { top: ProfilePoint[]; bottom: ProfilePoint[] };
 
-/** What the wall should store: no face and a plain height, or a profiled face. */
-export type WallShapeCommit = { flatHeight: number } | { face: ProfileLineFace };
+export type { WallShapeCommit };
 
 export type WallShapeRowsProps = {
   widthM: number;
@@ -39,6 +44,8 @@ export type WallShapeRowsProps = {
   height: number;
   /** The existing Height input, used as Top › Flat while the wall has no face. */
   children: ReactNode;
+  /** The Height input's id: the Top row's label names it while it shows. */
+  heightFieldId?: string;
   /** False for windows: Top and Bottom are Flat | Custom. */
   roofModes: boolean;
   /** Fits an edge to the roofs over/under the wall; `limit` is the other edge. */
@@ -50,6 +57,8 @@ export type WallShapeRowsProps = {
   onCommit: (next: WallShapeCommit) => void;
   /** A window or door: the sketch names it and its base line, and draws it in its wall, if it has one. */
   opening?: OpeningSketch;
+  /** The element's kind: the Top and Bottom labels open its help (`_vulcan_ui_shape_top`, `_vulcan_ui_shape_bottom`). */
+  elementType?: string;
 };
 
 /** What the sketch calls a window or door and its base line, and the wall it sits in (null: none). */
@@ -63,21 +72,6 @@ function initialMode(face: ProfileLineFace | null, edge: Edge): EdgeMode {
   if (face[`${edge}_mode`] === 'roof') return 'roof';
   const profile = face[`${edge}_profile`];
   return isFlatProfile(profile, edge === 'bottom' ? 0 : undefined) ? 'flat' : 'custom';
-}
-
-function toCommit(p: Profiles, modes: Record<Edge, EdgeMode>): WallShapeCommit {
-  if (modes.top !== 'roof' && modes.bottom !== 'roof' && isFlatProfile(p.top) && isFlatProfile(p.bottom, 0)) {
-    return { flatHeight: p.top[0].h };
-  }
-  return {
-    face: {
-      kind: 'profiled-line-face',
-      top_profile: p.top,
-      bottom_profile: p.bottom,
-      ...(modes.top === 'roof' ? { top_mode: 'roof' as const } : {}),
-      ...(modes.bottom === 'roof' ? { bottom_mode: 'roof' as const } : {}),
-    },
-  };
 }
 
 function PointInput({ value, onValue, label }: { value: number; onValue: (v: number) => void; label: string }) {
@@ -103,6 +97,7 @@ function PointsTable({ edge, profile, widthM, onChange, onHover }: {
   onChange: (next: ProfilePoint[]) => void;
   onHover: (index: number | null) => void;
 }) {
+  const rowKeys = useRowKeys(profile.length);
   const set = (i: number, point: ProfilePoint) => onChange(profile.map((p, j) => (j === i ? point : p)));
   const addPoint = () => {
     // Split the longest gap on the current line, so the shape does not change.
@@ -111,6 +106,7 @@ function PointsTable({ edge, profile, widthM, onChange, onHover }: {
       if (profile[i + 1].t - profile[i].t > profile[gap + 1].t - profile[gap].t) gap = i;
     }
     const t = (profile[gap].t + profile[gap + 1].t) / 2;
+    rowKeys.added(gap + 1);
     onChange([...profile.slice(0, gap + 1), { t, h: round2(interpolateProfileHeight(profile, t)) }, ...profile.slice(gap + 1)]);
   };
   const name = edge === 'top' ? 'Top' : 'Bottom';
@@ -123,7 +119,8 @@ function PointsTable({ edge, profile, widthM, onChange, onHover }: {
         const end = i === 0 || i === profile.length - 1;
         return (
           <div
-            key={i}
+            role="presentation"
+            key={rowKeys.keys[i]}
             className="wall-shape-points-row"
             data-testid={`wall-shape-${edge}-point-${i}`}
             onMouseEnter={() => onHover(i)}
@@ -144,15 +141,20 @@ function PointsTable({ edge, profile, widthM, onChange, onHover }: {
               label={`${name} point ${i + 1} height above base (m)`}
             />
             {end ? <span /> : (
+              <Tooltip tier="hint">
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
                 aria-label={`Remove ${name.toLowerCase()} point ${i + 1}`}
-                title="Remove this point"
-                onClick={() => { onHover(null); onChange(profile.filter((_, j) => j !== i)); }}
+                onClick={() => {
+                  onHover(null);
+                  rowKeys.removed(i);
+                  onChange(profile.filter((_, j) => j !== i));
+                }}
               >
                 ×
               </button>
+              </Tooltip>
             )}
           </div>
         );
@@ -233,7 +235,7 @@ function Sketch({ profiles, widthM, roofLines, invalid, highlight, opening }: {
   );
 }
 
-function EdgeRow({ edge, mode, roofModes, hasRoof, roofEndsAtM, onPick, rowRef, children, base = 'base' }: {
+function EdgeRow({ edge, mode, roofModes, hasRoof, roofEndsAtM, onPick, rowRef, children, controlId, base = 'base', elementType }: {
   edge: Edge;
   /** What the heights are above: a window's sill, else the base. */
   base?: string;
@@ -244,6 +246,9 @@ function EdgeRow({ edge, mode, roofModes, hasRoof, roofEndsAtM, onPick, rowRef, 
   onPick: (edge: Edge, mode: EdgeMode) => void;
   rowRef?: (node: HTMLDivElement | null) => void;
   children: ReactNode;
+  /** The id of the input in the row the label names, if any (the edge choice has its own name). */
+  controlId?: string;
+  elementType?: string;
 }) {
   const options: Array<{ value: EdgeMode; label: string; disabled?: boolean; title?: string }> = [
     { value: 'flat', label: 'Flat' },
@@ -259,9 +264,13 @@ function EdgeRow({ edge, mode, roofModes, hasRoof, roofEndsAtM, onPick, rowRef, 
     }] : []),
     { value: 'custom', label: 'Custom' },
   ];
+  const label = <FieldHelpWords presentation={resolveFieldPresentation({ mode: 'fhs', propertyKey: `_vulcan_ui_shape_${edge}`, elementType })}
+    words={`${edge === 'top' ? 'Top' : 'Bottom'} (m above ${base})`} />;
   return (
     <>
-      <div className="element-label">{`${edge === 'top' ? 'Top' : 'Bottom'} (m above ${base})`}</div>
+      <div className="element-label">
+        {controlId ? <FieldLabelWords htmlFor={controlId}>{label}</FieldLabelWords> : label}
+      </div>
       <div className="element-input wall-shape-edge" data-testid={`wall-shape-${edge}`} ref={rowRef}>
         <CompactSegmentedControl
           value={mode}
@@ -280,12 +289,14 @@ export function WallShapeRows({
   face,
   height,
   children: heightField,
+  heightFieldId,
   roofModes,
   fitRoof,
   roofEndsAtM,
   topRef,
   onCommit,
   opening,
+  elementType,
 }: WallShapeRowsProps) {
   const stored: Profiles = { top: face?.top_profile ?? flat(height), bottom: face?.bottom_profile ?? flat(0) };
   // Modes and an invalid draft belong to the stored face they were made against. Undo/redo or an
@@ -324,8 +335,8 @@ export function WallShapeRows({
       return;
     }
     setPending(null);
-    const commit = toCommit(next, nextModes);
-    if (JSON.stringify(commit) !== JSON.stringify(toCommit(stored, { top: initialMode(face, 'top'), bottom: initialMode(face, 'bottom') }))) {
+    const commit = wallShapeCommit(next, nextModes);
+    if (JSON.stringify(commit) !== JSON.stringify(wallShapeCommit(stored, { top: initialMode(face, 'top'), bottom: initialMode(face, 'bottom') }))) {
       onCommit(commit);
     }
   };
@@ -396,10 +407,11 @@ export function WallShapeRows({
           {roofLines.length > 0 ? <span><i className="wall-shape-legend-roof" />Roof surface</span> : null}
         </div>
       </div>
-      <EdgeRow edge="top" mode={modes.top} roofModes={roofModes} hasRoof={!!freshTop} roofEndsAtM={roofEndsAtM} onPick={pick} rowRef={topRef} base={opening?.baseLabel.toLowerCase()}>
+      <EdgeRow edge="top" mode={modes.top} roofModes={roofModes} hasRoof={!!freshTop} roofEndsAtM={roofEndsAtM} onPick={pick} rowRef={topRef} base={opening?.baseLabel.toLowerCase()} elementType={elementType}
+        controlId={heightField && topBody === heightField ? heightFieldId : undefined}>
         {topBody}
       </EdgeRow>
-      <EdgeRow edge="bottom" mode={modes.bottom} roofModes={roofModes} hasRoof={!!freshBottom} onPick={pick} base={opening?.baseLabel.toLowerCase()}>
+      <EdgeRow edge="bottom" mode={modes.bottom} roofModes={roofModes} hasRoof={!!freshBottom} onPick={pick} base={opening?.baseLabel.toLowerCase()} elementType={elementType}>
         {bottomBody}
       </EdgeRow>
       {staleEdges.length > 0 ? (
@@ -411,7 +423,7 @@ export function WallShapeRows({
             onClick={refit}
             disabled={!staleEdges.some((edge) => (edge === 'top' ? freshTop : freshBottom))}
           >
-            Re-fit
+            Refit
           </button>
         </div>
       ) : null}

@@ -51,7 +51,11 @@ pub fn convert_geometry_csv_request(request_json: &str) -> String {
             "ok": true,
             "json": output.model,
             "validation": output.validation,
+            // The conversion's warnings: what it did with an input, for the editor's warnings.
+            "notices": output.schema_omissions,
             "version_metadata": output.version_metadata,
+            // The joins among previewed nearby objects that clear HEM:EPC's sky check.
+            "shading_joins": output.shading_joins,
         })
         .to_string(),
         Err(error) => {
@@ -157,6 +161,22 @@ fn format_hem_error_report(error: &HemError) -> String {
     }
 }
 
+/// The choices HEM:EPC cannot run that need no product data, for a new build or an existing
+/// building (`vulcan_model_transform::unsupported::fixed_choices`): the command line's check reads
+/// them as the editor's refused choices. JSON list.
+#[wasm_bindgen]
+pub fn epc_fixed_choices(existing: bool) -> String {
+    json!(vulcan_model_transform::unsupported::fixed_choices(existing)).to_string()
+}
+
+/// The System defaults that need only a system's type
+/// (`vulcan_model_transform::system_field_defaults`), for the editor to show before a check has
+/// run. JSON list.
+#[wasm_bindgen]
+pub fn system_field_defaults(epc: bool) -> String {
+    vulcan_model_transform::system_field_defaults(epc)
+}
+
 /// The built-in fabric presets, the values a preset sets per construction type and each value's
 /// name (`vulcan_model_transform::fabric_presets`), for the editor's Fabric tab. JSON.
 #[wasm_bindgen]
@@ -220,10 +240,69 @@ pub fn ground_floor_u_value(
     ))
 }
 
-/// FHS preprocessing uses Rayon in browser builds. Hosts must await this before
-/// calling `validate_fhs_preflight`; conversion itself does not require it.
-#[cfg(target_arch = "wasm32")]
+/// The open area of a part that opens, from Approved Document O Tables D1 to D9
+/// (`vulcan_model_transform::window_open_area::window_open_area_json`): `{"style", "angle",
+/// "width_m", "height_m"}` in, `{"area_m2", "table"}` or `{"none": <why>}` out. The editor and
+/// overheating read it; an error when the input is not a JSON object.
 #[wasm_bindgen]
-pub fn initialize_rayon_thread_pool(num_threads: usize) -> js_sys::Promise {
-    wasm_bindgen_rayon::init_thread_pool(num_threads)
+pub fn window_open_area(input_json: &str) -> Result<String, JsValue> {
+    vulcan_model_transform::window_open_area::window_open_area_json(input_json)
+        .map_err(|e| JsValue::from_str(&format!("window_open_area: {e}")))
+}
+
+/// Whether a kept open area is the width × free area height an earlier Vulcan wrote
+/// (`vulcan_model_transform::window_open_area::window_old_rule_open_area_json`): `{"area",
+/// "free_area_height", "height", "widths": [...]}` in, `{"old_rule": bool}` out. The editor's open
+/// notice and overheating read it; an error when the input is not a JSON object.
+#[wasm_bindgen]
+pub fn window_old_rule_open_area(input_json: &str) -> Result<String, JsValue> {
+    vulcan_model_transform::window_open_area::window_old_rule_open_area_json(input_json)
+        .map_err(|e| JsValue::from_str(&format!("window_old_rule_open_area: {e}")))
+}
+
+/// The mid height of the part that opens
+/// (`vulcan_model_transform::window_open_area::window_mid_height_json`): `{"base_m", "height_m",
+/// "part", "free_m", "pitch"}` in, the mid height or `null` out. An error when the input is not a
+/// JSON object or names an unknown part.
+#[wasm_bindgen]
+pub fn window_mid_height(input_json: &str) -> Result<String, JsValue> {
+    vulcan_model_transform::window_open_area::window_mid_height_json(input_json)
+        .map_err(|e| JsValue::from_str(&format!("window_mid_height: {e}")))
+}
+
+/// The rooms in the roof of a drawn model (`vulcan_model_transform::rooms_in_roof_json`), by the
+/// rule the HEM:EPC conversion uses, for the editor's floor zones, constructions and roof parts: a
+/// JSON list of elements in, JSON `{"rooms", "level"}` out. An error when the input is not such a list.
+#[wasm_bindgen]
+pub fn rooms_in_roof(elements_json: &str) -> Result<String, JsValue> {
+    vulcan_model_transform::rooms_in_roof_json(elements_json)
+        .map_err(|e| JsValue::from_str(&format!("rooms_in_roof: {e}")))
+}
+
+/// The errors the HEM:EPC conversion's room in the roof rule gives a drawn model
+/// (`vulcan_model_transform::room_in_roof_errors_json`), for the editor's roof fixes: its element rows by
+/// section in, a JSON list of `{"code", "path", "message"}` out. An error when the input is not such a map.
+#[wasm_bindgen]
+pub fn room_in_roof_errors(rows_json: &str) -> Result<String, JsValue> {
+    vulcan_model_transform::room_in_roof_errors_json(rows_json)
+        .map_err(|e| JsValue::from_str(&format!("room_in_roof_errors: {e}")))
+}
+
+/// The canvas floor that is the building's ground floor (`vulcan_model_transform::ground_floor_json`), for the editor's
+/// floor labels and the windows' security risk on open: the model's rows by section and, where the target finds the
+/// storey by it, the ventilation zone base height (m) in, JSON `{"ground", "released"}` out. An error when the input is not such a map.
+#[wasm_bindgen]
+pub fn ground_floor(rows_json: &str, base_height: Option<f64>) -> Result<String, JsValue> {
+    vulcan_model_transform::ground_floor_json(rows_json, base_height)
+        .map_err(|e| JsValue::from_str(&format!("ground_floor: {e}")))
+}
+
+/// What each element of a drawn model takes from its Fabric tab row (`vulcan_model_transform::fabric_rows_json`), as the
+/// HEM:EPC conversion takes it, for the editor's panel, the rows' counts and the open step: the model's rows by section
+/// in, a JSON map from element path to `{"construction_type", "takes", "other_band"?}` or null out. An error when the
+/// input is not such a map.
+#[wasm_bindgen]
+pub fn fabric_rows(rows_json: &str) -> Result<String, JsValue> {
+    vulcan_model_transform::fabric_rows_json(rows_json)
+        .map_err(|e| JsValue::from_str(&format!("fabric_rows: {e}")))
 }

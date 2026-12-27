@@ -47,7 +47,7 @@ type CanvasInteractionTarget = {
 
 const CANVAS_INTERACTION_SESSION_ATTR = '__vulcanCanvasInteractionSession';
 
-export type CanvasInteractionPreviewBackend =
+type CanvasInteractionPreviewBackend =
   | ActiveDragPreviewBackend
   | {
       mode: 'signalOnly';

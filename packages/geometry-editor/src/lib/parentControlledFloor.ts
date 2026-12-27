@@ -78,10 +78,9 @@ export function isElementFloorControlledByParent(
   return getFloorControlParentElement(element, elementsById) !== null;
 }
 
+/** Ducts and terminals: their z is a height in metres (`physicalZUsesFloorId`), so the host's floor does not set it. */
 export function preservesCoordinateZForParentControlledFloor(element: Element | undefined): boolean {
   return !!element && (
-    element.type === 'Vents' ||
-    element.type === 'MechanicalVentilation' ||
     element.type === 'MechanicalVentilationDuctwork' ||
     element.type === 'MechanicalVentilationTerminal'
   );
@@ -94,4 +93,16 @@ export function getParentControlledFloorZ(
 ): number | undefined {
   const parent = getFloorControlParentElement(element, elementsById);
   return parent ? getElementCanvasFloorZValue(parent, floors) : undefined;
+}
+
+/** `element`'s points on its host's storey, or undefined when it has no host or is there already. For a type whose z is its storey. */
+export function hostStoreyCoordinates(
+  element: Element,
+  elementsById: Record<string, Element>,
+  floors?: Pick<Floor, 'id' | 'zIndex'>[],
+): NonNullable<Element['coordinates']> | undefined {
+  const storey = getParentControlledFloorZ(element, elementsById, floors);
+  const points = element.coordinates;
+  if (storey === undefined || !points?.length || Math.floor(points[0]!.z ?? 0) === storey) return undefined;
+  return points.map((point) => ({ ...point, z: storey }));
 }

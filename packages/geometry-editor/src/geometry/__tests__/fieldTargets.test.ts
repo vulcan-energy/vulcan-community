@@ -33,7 +33,7 @@ describe('FIELD_TARGETS', () => {
   it('labels FHS fabric and window targets as the element editor does', () => {
     expect(getFieldTargetById('u_value_opaque')?.label).toBe('U-Value');
     expect(getFieldTargetById('u_value_window')?.label).toBe('U-Value');
-    expect(getFieldTargetById('g_value')?.label).toBe('G-Value');
+    expect(getFieldTargetById('g_value')?.label).toBe('g-value');
     expect(getFieldTargetById('frame_area_fraction')?.label).toBe('Frame area fraction');
     expect(getFieldTargetById('free_area_height')?.label).toBe('Free area height');
     expect(getFieldTargetById('max_window_open_area')?.label).toBe('Open area');

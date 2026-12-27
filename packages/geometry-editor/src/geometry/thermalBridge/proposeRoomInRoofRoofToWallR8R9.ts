@@ -24,6 +24,7 @@
  * edge where an adjacent vertical meets the roof; same **plan edge** can conceptually coincide with
  * an eaves/gable proposal only if the model duplicates geometry — assessors should avoid counting twice.
  */
+import { isColdRoofPlane, isRoofPlane } from '../../lib/roofElement';
 import type { StackFloor } from '../../lib/elementCanvasFloor';
 import type { Floor } from '../../geometry/types';
 import type {
@@ -80,8 +81,7 @@ function isVerticalOpaqueWallForRoofR89(w: BuildingElementOpaque): boolean {
   if (typeof pitch === 'number' && Number.isFinite(pitch) && !isVerticalPitch(pitch)) return false;
   const planLen = Math.hypot(c[1]!.x - c[0]!.x, c[1]!.y - c[0]!.y);
   if (planLen < MIN_WALL_PLAN_LEN_XY_M) return false;
-  const h = typeof w.height === 'number' && w.height > 0 ? w.height : 0;
-  if (h <= 0) return false;
+  if (typeof w.height !== 'number' || !(w.height > 0)) return false;
   if (isDormerOpaqueWallForRoofR89(w) && hasDormerHostRoofName(w)) return false;
   return isExternalLineWall(w as Element) || isDormerOpaqueWallForRoofR89(w);
 }
@@ -100,8 +100,8 @@ function pointOnSegmentAtT(
   return { x: Wa.x + ux * t, y: Wa.y + uy * t };
 }
 
-function junctionR8OrR9ForRoof(roof: BuildingElementOpaque): 'R8' | 'R9' {
-  const cold = !!(roof as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof;
+function junctionR8OrR9ForRoof(roof: BuildingElementOpaque, elements: readonly Element[]): 'R8' | 'R9' {
+  const cold = isColdRoofPlane(roof, elements);
   return cold ? 'R9' : 'R8';
 }
 
@@ -133,8 +133,8 @@ export function proposeRoomInRoofRoofToWallR8R9ThermalBridges(
 ): FacadeOpeningTbProposal[] {
   const floors = withEffectiveStoreyHeights(rawFloors, elements);
   const roofs = elements.filter((e): e is BuildingElementOpaque => {
-    if (e.type !== 'BuildingElementOpaque' || e.isPlaceholder) return false;
-    return isSlopedPitchedRoofElementForEavesGable(e);
+    if (!isRoofPlane(e) || e.isPlaceholder) return false;
+    return isSlopedPitchedRoofElementForEavesGable(e as BuildingElementOpaque);
   });
 
   const adjacents = elements.filter(
@@ -155,8 +155,8 @@ export function proposeRoomInRoofRoofToWallR8R9ThermalBridges(
     const inward = inwardNormal2DForSlopedRoof(roof, globalOrientationOffset);
     if (!inward) continue;
 
-    const junctionCode = junctionR8OrR9ForRoof(roof);
-    const cold = !!(roof as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof;
+    const junctionCode = junctionR8OrR9ForRoof(roof, elements);
+    const cold = isColdRoofPlane(roof, elements);
     const coldBoundaryZM = cold ? coldPitchedRoofBoundaryZM(roof, elements, floors) : null;
     const roofSurfaceExt = opaqueEnvelopeVerticalExtentM(roof, floors);
     const roofExt = coldBoundaryZM === null

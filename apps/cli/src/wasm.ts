@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Loads the Community model WASM (scripts/build-model-wasm.sh) under Node. Node has no
-// workers, so the rayon thread pool is never initialised: FHS preflight runs on this thread.
+// Loads the Community model WASM (scripts/build-model-wasm.sh) under Node.
 
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -19,11 +18,9 @@ export function modelWasmAvailable(): boolean {
 export async function loadModelWasm() {
   if (!modelWasmAvailable()) {
     throw new Error(
-      `Community model WASM not found at ${WASM_URL.pathname}. Run scripts/build-model-wasm.sh, then rebuild the CLI.`,
+      `Community model WASM not found at ${WASM_URL.pathname}. The npm package does not include it: use Vulcan, or build the CLI from its source (https://github.com/vulcan-energy/vulcan-community#run-locally). In a source build, run scripts/build-model-wasm.sh, then rebuild the CLI.`,
     );
   }
-  // The glue's rayon worker helper listens on `self` when it loads; Node has none.
-  (globalThis as { self?: unknown }).self ??= new EventTarget();
   // vite.config.ts rewrites this import to ./vulcan_model_wasm.js in the bundle.
   const wasm = await import('../../geometry-editor/src/generated/model-wasm/vulcan_model_wasm.js');
   wasm.initSync({ module: readFileSync(WASM_URL) });

@@ -14,8 +14,14 @@ import {
   resolveFabricArealHeatCapacityForElement,
 } from '../assemblyCalculator';
 import type { AssemblyLayer, AssemblyLayerSolid } from '../assemblyTypes';
+import fabricValues from '../../../../../crates/vulcan-model-transform/src/fabric_values.json';
 
 describe('assemblyCalculator — hem_engine parity', () => {
+  it('R_SE is 1/(h_ce + h_re) of the fabric table, not the ground floor 0.04', () => {
+    const { h_ce, h_re } = fabricValues.surface_coefficients;
+    expect(R_SE).toBe(1 / (h_ce + h_re));
+  });
+
   it('convertUvalueToResistance matches hem_engine test (u=2, pitch=40)', () => {
     expect(convertUvalueToResistance(2, 40)).toBeCloseTo(0.35985829616804244, 12);
   });

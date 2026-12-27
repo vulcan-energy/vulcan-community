@@ -4,11 +4,12 @@
 import { calculatePolygonArea } from './polygonSync';
 import { roundToTwoDecimals } from '../geometry/constants';
 import type { SpaceLabel, Zone } from '../geometry/types';
-import { restOfDwellingArea } from './zoneDerivation';
+import { LABEL_AREA_SOURCE, restOfDwellingArea } from './zoneDerivation';
+import { roomTypeLabel } from './spaceLabelNaming';
 import { analyzeSpaceLabelGeometry,
   isMaterialTreatedAreaDifference, type SpaceLabelGeometryAnalysis } from './spaceLabelGeometry';
 
-export type LivingBucket = 'living' | 'rest' | 'none';
+type LivingBucket = 'living' | 'rest' | 'none';
 
 export const SPACE_LABEL_OPEN_TO_LIVING_ROOM_KEY = 'open_to_living_room';
 
@@ -98,10 +99,9 @@ export const DEFAULT_SPACE_LABEL_ROOM_REGISTRY: Record<string, SpaceLabelRoomRul
     livingBucket: 'rest',
     increments: { NumberOfHabitableRooms: 1 },
   },
-  // TM59:2026 §3.7.1: "Studio apartments are assumed to have two people living in one space – a combined bedroom,
-  // small kitchen and working and living area" (TM59:2017 Table 2: "2 people at all times"). It is the dwelling's
-  // living room and its kitchen. NumberOfBedrooms counts "the
-  // rooms that contain a permanent bed" (schemaDescriptionOverrides 'Global:NumberOfBedrooms'); the studio holds the
+  // TM59 (2017 and 2026) takes a studio as one space where two people sleep, cook, work and live, occupied at all
+  // hours. It is the dwelling's living room and its kitchen. NumberOfBedrooms counts each room
+  // with a fixed bed (schemaDescriptionOverrides 'Global:NumberOfBedrooms'); the studio holds the
   // bed, so it is one bedroom. HEM FHS has no zero-bedroom case: calc_n_occupants fails on 0.
   studio: {
     excludeFromFloorArea: false,
@@ -125,13 +125,26 @@ export const DEFAULT_SPACE_LABEL_ROOM_REGISTRY: Record<string, SpaceLabelRoomRul
 };
 
 /** Unknown non-empty slugs: area counts; no automatic dwelling increments (validation warns). */
-export const FALLBACK_UNKNOWN_ROOM_RULE: SpaceLabelRoomRule = {
+const FALLBACK_UNKNOWN_ROOM_RULE: SpaceLabelRoomRule = {
   excludeFromFloorArea: false,
   livingBucket: 'rest',
   increments: {},
 };
 
-export function normaliseRoomTypeSlug(raw: string): string {
+/**
+ * The fix for a room count the space labels give: the room types that add to it, from the registry
+ * ("Label a space as a kitchen, bathroom or studio."). Null for a field no room type counts.
+ */
+export function roomCountLabelFix(field: string | undefined): string | null {
+  const types = Object.entries(DEFAULT_SPACE_LABEL_ROOM_REGISTRY)
+    .filter(([, rule]) => field && (rule.increments as Record<string, number | undefined>)[field])
+    .map(([type]) => (type === 'wc' ? 'WC' : roomTypeLabel(type).toLowerCase()));
+  if (types.length === 0) return null;
+  const list = types.length > 1 ? `${types.slice(0, -1).join(', ')} or ${types[types.length - 1]}` : types[0];
+  return `Label a space as a ${list}.`;
+}
+
+function normaliseRoomTypeSlug(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, '_');
 }
 
@@ -179,7 +192,7 @@ export type DwellingCountField =
   | 'NumberOfHabitableRooms';
 
 /** Stable iteration order for dwelling count fields (CSV / compliance). */
-export const DWELLING_COUNT_FIELDS: DwellingCountField[] = [
+const DWELLING_COUNT_FIELDS: DwellingCountField[] = [
   'NumberOfBedrooms',
   'NumberOfWetRooms',
   'NumberOfHabitableRooms',
@@ -290,12 +303,8 @@ export function getDwellingCountSpaceLabelMismatchState(
   return { hasLabelledFootprintsInPrimary: hasLabelledFootprints, mismatches };
 }
 
-export function formatDwellingCountMismatchWarnings(mismatches: DwellingCountMismatch[]): string[] {
-  return mismatches.map((m) => {
-    const short = DWELLING_COUNT_FIELD_LABELS[m.field];
-    return `${short}: entered ${m.stored}, space labels ${m.derived} — use “Use space labels” to sync.`;
-  });
-}
+export const dwellingCountMismatchWarning = ({ field, stored, derived }: DwellingCountMismatch): string =>
+  `${DWELLING_COUNT_FIELD_LABELS[field]}: entered ${stored}, the space labels give ${derived}. Select "${USE_SPACE_LABELS_EVERY_COUNT}" to set every count from the space labels.`;
 
 export type SpaceLabelAggregate = {
   totalFloorAreaM2: number;
@@ -387,8 +396,16 @@ export function getTreatedFloorAreaLabelMismatch(
   return isMaterialTreatedAreaDifference(difference, labelsM2) ? { storedM2: zone.floorArea || 0, labelsM2 } : null;
 }
 
+/** The button, in the zone editor and the run lists, that takes the values the space labels give; a typed count stays. */
+export const USE_SPACE_LABELS = 'Use the space labels';
+/** Global Settings' room count button: every count, typed ones too, takes what the space labels give. */
+export const USE_SPACE_LABELS_EVERY_COUNT = 'Use the space labels for every count';
+
+/** The field key of the check that the zone's treated floor area disagrees with its space labels. */
+export const TREATED_FLOOR_AREA_FIELD = 'treatedFloorArea';
+
 export function formatTreatedFloorAreaMismatch(mismatch: { storedM2: number; labelsM2: number }): string {
-  return `The model uses a treated floor area of ${mismatch.storedM2.toFixed(1)} m², but the space labels give ${mismatch.labelsM2.toFixed(1)} m². Select "Use space labels" on the zone to update it.`;
+  return `The zone's treated floor area is ${mismatch.storedM2.toFixed(1)} m², but the space labels give ${mismatch.labelsM2.toFixed(1)} m². Select "${USE_SPACE_LABELS}" to use their area.`;
 }
 
 export type ComplianceSettingsShape = Partial<{
@@ -433,30 +450,33 @@ export function followingDwellingCountsPatch(
   return patch;
 }
 
+/**
+ * Whether `floorArea`, marked as typed in a file an earlier Vulcan saved, is one its space labels gave: that Vulcan marked
+ * every area the labels gave as typed, so it stayed when the floor under a label changed. It is the labels' when it is the
+ * area they give now, that area without the labels with no room type (left out before 2 Dec 2026), or the area of their
+ * outlines whole, before a floor was cut under them.
+ */
+export function isLabelsFloorArea(floorArea: number, labels: SpaceLabel[], zoneId: string, geometryAnalysis?: SpaceLabelGeometryAnalysis): boolean {
+  const now = aggregateSpaceLabelsForZone(labels, zoneId, DEFAULT_SPACE_LABEL_ROOM_REGISTRY, geometryAnalysis);
+  if (now.totalFloorAreaM2 <= 0) return false;
+  const whole = aggregateSpaceLabelsForZone(labels, zoneId);
+  return [now, whole].flatMap((agg) => [agg.totalFloorAreaM2, roundToTwoDecimals(agg.totalFloorAreaM2 - agg.untypedAreaM2)])
+    .some((area) => area > 0 && Math.abs(floorArea - area) <= FLOOR_AREA_MATCH_EPSILON_M2);
+}
+
 /** Shared with ioSlice.ts's CSV-vs-geometry override reconstruction so the two stay aligned. */
 export const FLOOR_AREA_MATCH_EPSILON_M2 = 0.005;
 
 /**
  * Apply Space label metrics to the primary (first non-placeholder) zone and its living-room split.
- * Sets floor area driven by labels so geometry derivation does not overwrite until user clears override behaviour.
- * The zone's volume is not the labels': the caller derives it after (deriveZoneProperties, its one owner).
- *
- * `preserveManualFloorAreaOverride`: import-only escape hatch (see stores/geometryStore/slices/ioSlice.ts
- * `loadFromCSV`). CSV-vs-geometry reconstruction (which runs before this) can mark the primary zone's
- * floor area as a genuine user override; without this flag, a hand-typed floor area that happens to
- * differ from the label aggregate would be silently replaced by that aggregate on every import even
- * though the user never touched a label. When set, and the primary zone is already flagged as a user
- * override with a floor area that does not match the label aggregate, the floor area is left
- * alone (the aggregate is still recorded in `_derivedFloorArea` / `_areaSource` for the reset button).
- * In-session label edits (stores/geometryStore.ts `syncDerivedValuesFromSpaceLabels`) never pass this —
- * there, editing a label IS the user's intent, so the aggregate should always win, matching prior
- * behaviour exactly.
+ * An area the assessor typed (`_floorAreaUserOverride`) stays: the labels' own area is then in `_derivedFloorArea`, for
+ * Use the space labels. An area the labels give is never marked as typed, so it follows the drawing and the labels.
+ * The zone's volume is not the labels': zonesFromDrawing derives it after.
  */
 export function applySpaceLabelsToZonesAndCompliance(
   zones: Zone[],
   labels: SpaceLabel[],
   geometryAnalysis?: SpaceLabelGeometryAnalysis,
-  options?: { preserveManualFloorAreaOverride?: boolean },
 ): { zones: Zone[]; compliancePatch: ComplianceSettingsShape } {
   const primary = zones.find((z) => !z.isPlaceholder);
   const compliancePatch: ComplianceSettingsShape = {};
@@ -479,45 +499,19 @@ export function applySpaceLabelsToZonesAndCompliance(
     Object.assign(compliancePatch, fullDwellingCountsCompliancePatch(counts.dwellingCounts));
   }
 
-  // Before 2 Dec 2026 the labels left out a label with no room type, and saved the area they gave
-  // as the zone's own: an area equal to that is the labels', not typed, and open corrects it.
-  const legacyLabelsM2 = roundToTwoDecimals(agg.totalFloorAreaM2 - agg.untypedAreaM2);
-  const keepManualFloorAreaOverride =
-    options?.preserveManualFloorAreaOverride === true &&
-    hasFloor &&
-    primary._floorAreaUserOverride === true &&
-    Math.abs((primary.floorArea || 0) - agg.totalFloorAreaM2) > FLOOR_AREA_MATCH_EPSILON_M2 &&
-    !(agg.untypedAreaM2 > 0 && Math.abs((primary.floorArea || 0) - legacyLabelsM2) <= FLOOR_AREA_MATCH_EPSILON_M2);
-
   // The labels give the living room area only when a label is a living room. Otherwise the stored area stays:
   // the assessor's (the zone asks for it while the labels do not give it). A label edit that stops the labels
-  // giving it clears it (`livingAreaAfterLabelEdit`).
+  // giving it clears it (`labelsStopGivingLivingArea`).
   const livingArea = agg.livingLabelled ? agg.livingAreaM2 : primary.livingroom_area;
-  const updatedPrimary: Zone = {
+  const floorArea = primary._floorAreaUserOverride ? primary.floorArea : agg.totalFloorAreaM2;
+  const updatedPrimary: Zone = hasFloor ? {
     ...primary,
-    ...(hasFloor
-      ? {
-          ...(keepManualFloorAreaOverride
-            ? {}
-            : {
-                floorArea: agg.totalFloorAreaM2,
-              }),
-          _derivedFloorArea: agg.totalFloorAreaM2,
-          _areaSource: 'Space labels',
-          _floorAreaUserOverride: true,
-        }
-      : {}),
-    // The FHS split areas follow the same keep decision as the floor area: validateZone requires
-    // living + rest to sum to floorArea, so rewriting the splits from the aggregate while
-    // preserving a hand-typed floor area would manufacture a hard FHS issue at import and
-    // discard CSV-carried split corrections.
-    ...(hasFloor && !keepManualFloorAreaOverride
-      ? {
-          livingroom_area: livingArea,
-          restofdwelling_area: restOfDwellingArea(agg.totalFloorAreaM2, livingArea),
-        }
-      : {}),
-  };
+    floorArea,
+    _derivedFloorArea: agg.totalFloorAreaM2,
+    _areaSource: LABEL_AREA_SOURCE,
+    livingroom_area: livingArea,
+    restofdwelling_area: restOfDwellingArea(floorArea, livingArea),
+  } : primary;
 
   return {
     zones: zones.map((z) => (z.id === primary.id ? updatedPrimary : z)),

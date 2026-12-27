@@ -1,0 +1,11 @@
+/* SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* Reload and the host's action (a send to support) side by side under the reason; the send's confirm takes its place. */
+.model-rules-gate__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+}

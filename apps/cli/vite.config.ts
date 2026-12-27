@@ -4,28 +4,28 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
+import { headerlessLicence } from '../../scripts/headerless-paths.mjs';
 
 /** Upstream MIT data the CLI embeds, with its upstream licence notice preserved. */
 const UPSTREAM_DATA_NOTICES: Record<string, { name: string; licence: string }> = {
   'data/schemas/core-input.schema.json': { name: 'Home Energy Model (HEM) input schema', licence: 'hem_engine_upstream/LICENSE.md' },
   'data/schemas/input_fhs.schema.json': { name: 'HEM Future Homes Standard wrapper input schema', licence: 'LICENSES/MIT-HEM-FHS-wrapper.txt' },
   'data/schemas/hem_epc_orchestrator_input.schema.json': { name: 'HEM:EPC Orchestrator input schema', licence: 'LICENSES/MIT-HEM-EPC-Orchestrator.txt' },
+  'data/engine-facts/': { name: 'HEM:EPC engine values', licence: 'LICENSES/MIT-HEM-EPC-Orchestrator.txt' },
   'data/hem_database/1.0.0a10/': { name: 'HEM Database client product data', licence: 'LICENSES/MIT-HEM-Database-Client.txt' },
+};
+/** Code another package bundles under its own licence, by its path in that package. */
+const VENDORED_IN_PACKAGES: Record<string, { name: string; licence: string; spdx: string }> = {
+  'three/src/extras/lib/earcut.js': { name: 'earcut 3.0.2 (mapbox/earcut), in three', licence: 'LICENSES/ISC-earcut.txt', spdx: 'ISC' },
 };
 /** The notice key of an upstream data file: its exact path, or its directory key ending in /. */
 const upstreamDataKey = (path: string): string | undefined =>
   UPSTREAM_DATA_NOTICES[path] ? path : Object.keys(UPSTREAM_DATA_NOTICES).find((key) => key.endsWith('/') && path.startsWith(key));
 const REPO_ROOT = resolve(__dirname, '../..');
 
-/** Header-less first-party (AGPL) files the CLI bundles. Source files carry their own SPDX header. */
-const FIRST_PARTY_DATA = new Set([
-  'data/defaults/defaults_template.json',
-  'data/defaults/defaults_template_epc.json',
-  'crates/vulcan-model-transform/src/template_classes.json',
-  'apps/cli/package.json',
-]);
+/** Ours (AGPL): named AGPL in the licensing list of header-less files, or an AGPL SPDX header. */
 const isFirstParty = (path: string): boolean =>
-  FIRST_PARTY_DATA.has(path) || readFileSync(join(REPO_ROOT, path), 'utf8').includes('SPDX-License-Identifier: AGPL-3.0-only');
+  headerlessLicence(path) === 'AGPL-3.0-only' || readFileSync(join(REPO_ROOT, path), 'utf8').includes('SPDX-License-Identifier: AGPL-3.0-only');
 
 /**
  * THIRD_PARTY_NOTICES.md for what Rollup actually bundled into cli.js (npm packages and
@@ -44,6 +44,8 @@ function thirdPartyNotices(): Plugin {
           const match = /^(.*\/node_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(id.replace(/\\/g, '/'));
           if (match) {
             packages.set(match[2]!, match[1]!);
+            const vendored = Object.keys(VENDORED_IN_PACKAGES).find((path) => id.replace(/\\/g, '/').endsWith(`/node_modules/${path}`));
+            if (vendored) upstream.add(vendored);
             continue;
           }
           const relative = id.replace(/\?.*$/, '').replace(/\\/g, '/').replace(`${REPO_ROOT.replace(/\\/g, '/')}/`, '');
@@ -65,8 +67,9 @@ function thirdPartyNotices(): Plugin {
         return `## ${name} ${manifest.version ?? ''} (${manifest.license ?? 'see licence'})\n\n${readFileSync(join(root, licenceFile), 'utf8').trim()}\n`;
       });
       const upstreamSections = [...upstream].sort().map((file) => {
-        const { name, licence } = UPSTREAM_DATA_NOTICES[file]!;
-        return `## ${name} (${file}, MIT)\n\n${readFileSync(join(REPO_ROOT, licence), 'utf8').trim()}\n`;
+        const vendored = VENDORED_IN_PACKAGES[file];
+        const { name, licence } = vendored ?? UPSTREAM_DATA_NOTICES[file]!;
+        return `## ${name} (${file}, ${vendored?.spdx ?? 'MIT'})\n\n${readFileSync(join(REPO_ROOT, licence), 'utf8').trim()}\n`;
       });
       this.emitFile({
         type: 'asset',

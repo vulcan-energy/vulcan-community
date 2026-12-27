@@ -414,7 +414,7 @@ const SUBTYPE_FIELD: Partial<Record<Element['type'], string>> = {
  * The subtype the element's editor passes to the defaults lookup. A duct has none: its editor
  * reads the first template duct that has the field, whatever its `duct_type`.
  */
-export function elementSubtype(element: Element): string | undefined {
+function elementSubtype(element: Element): string | undefined {
   const field = SUBTYPE_FIELD[element.type];
   const value = field ? (element as unknown as Record<string, unknown>)[field] : undefined;
   if (element.type === 'MechanicalVentilation') return normalizeMechanicalVentilationVentType(value);
@@ -430,9 +430,13 @@ const PAIRED_FIELD: Readonly<Record<string, string>> = {
   colour: 'solar_absorption_coeff', solar_absorption_coeff: 'colour',
 };
 const elementStates = (element: Element, key: string) => {
-  const value = (element as unknown as Record<string, unknown>)[key] ?? (element.extra_json as Record<string, unknown> | undefined)?.[key];
+  const value = (element.extra_json as Record<string, unknown> | undefined)?.[key];
   return value !== undefined && value !== null && value !== '';
 };
+
+/** A window's U- and g-value that its preset holds: each a line in its form (UI conventions §3), whether the window follows it or states its own. */
+export const presetGlazingLines = (preset: FabricPresetSource | undefined): readonly ('u_value' | 'g_value')[] =>
+  (['u_value', 'g_value'] as const).filter((key) => typeof preset?.values[key] === 'number');
 
 /** The values the element's preset gives its fields, for `resolveFieldSource`; undefined when it gives none. */
 export function fabricPresetSourceFor(element: Element, preset: FabricPreset | null): FabricPresetSource | undefined {

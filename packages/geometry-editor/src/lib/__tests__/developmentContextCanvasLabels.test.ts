@@ -13,6 +13,15 @@ import {
 
 const metadata: ParsedCsvMetadata = {
   globalOrientationOffset: 0,
+  vulcanCsvVersion: 6, vulcanWriter: 0,
+  designFactsStated: true,
+  typedHeightIsCeiling: true,
+  hostDocumentMetadata: {},
+  droppedValues: [],
+  removedRows: [],
+  removedBridgeRows: [],
+  namedRows: [],
+  developmentLeftOutStems: [],
   guideOverlay: null,
   guideOverlayByFloor: {},
   guideOverlaySourceByFloor: {},

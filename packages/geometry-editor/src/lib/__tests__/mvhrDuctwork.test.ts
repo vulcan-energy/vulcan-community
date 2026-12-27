@@ -25,6 +25,7 @@ import {
   planPrimaryPipework,
   planPrimaryPipeworkByPair,
   primaryPipeRunGap,
+  primaryPipeJoinsPlant,
   terminalConnectsToDuctEndpoint,
 } from '../mvhrDuctwork';
 import { getMvhrDuctRoleStyle, MVHR_DUCT_ROLE_STYLES } from '../mvhrRoles';
@@ -214,6 +215,12 @@ describe('storey-index points in metres', () => {
   });
 });
 
+/** A planned draft's points: the planners never write CSV text. */
+const coords = (d: ElementDraft) => {
+  if (typeof d.coordinates === 'string') throw new Error(`planned draft with CSV coordinates: ${d.coordinates}`);
+  return d.coordinates;
+};
+
 describe('planAutoDucts', () => {
   const floors = [
     { id: 'f0', name: '0', zIndex: 0, height: 2.5, isRoofSpace: false },
@@ -241,7 +248,7 @@ describe('planAutoDucts', () => {
   ];
   const p = (x: number, y: number, z = 0) => ({ x, y, z });
   const segs = (drafts: ElementDraft[], role: string) =>
-    drafts.filter((d) => d.duct_type === role).map((d) => d.coordinates);
+    drafts.filter((d) => d.duct_type === role).map(coords);
   const asElements = (drafts: ElementDraft[]) =>
     drafts.map((d, i) => ({ ...d, id: `p${i}`, name: `P${i}` }) as Element);
   const overlaps = (els: Element[]) =>
@@ -442,7 +449,7 @@ describe('planPrimaryPipework', () => {
     const drafts = planPrimaryPipework(run, floors);
     const external = legs(drafts).filter(([location]) => location === 'external');
     expect(external).toEqual([['external', 1, 'f0', [p(2, 9), p(2, 8)]]]);
-    expect(drafts.every((d) => d.coordinates[0]!.x === d.coordinates[1]!.x || d.coordinates[0]!.y === d.coordinates[1]!.y)).toBe(true);
+    expect(drafts.map(coords).every((c) => c[0]!.x === c[1]!.x || c[0]!.y === c[1]!.y)).toBe(true);
     expect(primaryPipeRunGap(pipes(drafts)[0]!, [...run, ...pipes(drafts)], floors)).toBeNull();
   });
 
@@ -492,6 +499,15 @@ describe('planPrimaryPipework', () => {
     expect(drawnPipeDefaults([p(11, 2), p(14, 2)], [ground])).toEqual({ pipework_type: 'primary', location: 'external' });
     // No footprint: the location is not known, so the pipe asks for it.
     expect(drawnPipeDefaults([p(2, 2), p(6, 2)], [])).toEqual({ pipework_type: 'primary' });
+  });
+
+  it('says whether a primary pipe\'s run joins the heat source and the cylinder, so a stated length keeps its ends there', () => {
+    const drafts = planPrimaryPipework([ground, heatPump, cylinder()], floors);
+    const all = [ground, heatPump, cylinder(), ...pipes(drafts)];
+    expect(primaryPipeJoinsPlant(pipes(drafts)[0]!, all, floors)).toBe(true);
+    // A run that misses the cylinder does not.
+    const partial = [ground, heatPump, cylinder(), ...pipes(drafts).slice(0, 2)];
+    expect(primaryPipeJoinsPlant(pipes(drafts)[0]!, partial, floors)).toBe(false);
   });
 
   it('warns on a run that misses its cylinder, marking the free end nearest it', () => {

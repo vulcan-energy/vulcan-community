@@ -39,6 +39,97 @@
     "Wall (S)": false,
     "Wall (W)": false
   },
+  "apps/cli/src/__tests__/fixtures/estimated-conservatory-bungalow-converts.csv": {
+    "Party Wall 0-2": false,
+    "Wall 0-0": false,
+    "Wall 0-1": false,
+    "Wall 0-3": false
+  },
+  "apps/cli/src/__tests__/fixtures/estimated-conservatory-converts.csv": {
+    "Party Wall 0-2": true,
+    "Party Wall 1-6": false,
+    "Wall 0-0": true,
+    "Wall 0-1": true,
+    "Wall 0-3": true,
+    "Wall 1-4": false,
+    "Wall 1-5": false,
+    "Wall 1-7": false,
+    "Wall 1-8": false
+  },
+  "apps/cli/src/__tests__/fixtures/estimated-conservatory-party-converts.csv": {
+    "Party Wall 0-2": true,
+    "Party Wall 1-7": false,
+    "Wall 0-0": true,
+    "Wall 0-1": true,
+    "Wall 0-3": true,
+    "Wall 1-4": false,
+    "Wall 1-5": false,
+    "Wall 1-6": false,
+    "Wall 1-8": false
+  },
+  "apps/cli/src/__tests__/fixtures/estimated-lean-to-room-left-out-deep.csv": {
+    "Extension 1 Wall 0-7": false,
+    "Extension 1 Wall 0-8": false,
+    "Extension 1 Wall 0-9": false,
+    "Party Wall 0-2": true,
+    "Party Wall 1-5": false,
+    "Wall 0-0": true,
+    "Wall 0-1": true,
+    "Wall 1-3": false,
+    "Wall 1-4": false,
+    "Wall 1-6": false
+  },
+  "apps/cli/src/__tests__/fixtures/estimated-lean-to-room-left-out-main-room.csv": {
+    "Extension 1 Wall 0-10": false,
+    "Extension 1 Wall 0-11": false,
+    "Extension 1 Wall 0-9": false,
+    "Party Wall 0-2": true,
+    "Party Wall 1-6": false,
+    "Wall 0-0": true,
+    "Wall 0-1": true,
+    "Wall 0-3": true,
+    "Wall 1-4": false,
+    "Wall 1-5": false,
+    "Wall 1-7": false,
+    "Wall 1-8": false
+  },
+  "apps/cli/src/__tests__/fixtures/estimated-lean-to-room-left-out.csv": {
+    "Extension 1 Wall 0-10": false,
+    "Extension 1 Wall 0-11": false,
+    "Extension 1 Wall 0-9": false,
+    "Party Wall 0-2": true,
+    "Party Wall 1-6": false,
+    "Wall 0-0": true,
+    "Wall 0-1": true,
+    "Wall 0-3": true,
+    "Wall 1-4": false,
+    "Wall 1-5": false,
+    "Wall 1-7": false,
+    "Wall 1-8": false
+  },
+  "apps/cli/src/__tests__/fixtures/estimated-lean-to-room-main-room-over-all.csv": {
+    "Extension 1 Wall 0-7": false,
+    "Extension 1 Wall 0-8": false,
+    "Extension 1 Wall 0-9": false,
+    "Party Wall 0-2": true,
+    "Party Wall 1-5": false,
+    "Wall 0-0": true,
+    "Wall 0-1": true,
+    "Wall 1-3": false,
+    "Wall 1-4": false,
+    "Wall 1-6": false
+  },
+  "apps/cli/src/__tests__/fixtures/estimated-stepped-flush-party-converts.csv": {
+    "Extension 1 Wall 0-6": false,
+    "Party Extension 1 Wall 0-7": false,
+    "Party Extension 1 Wall 0-8": false,
+    "Party Wall 0-0": false,
+    "Party Wall 0-3": false,
+    "Wall 0-1": false,
+    "Wall 0-2": false,
+    "Wall 0-4": false,
+    "Wall 0-5": false
+  },
   "crates/vulcan-model-transform/tests/fixtures/hemie_rear_extension.csv": {
     "Ext E": false,
     "Ext N": false,
@@ -63,6 +154,26 @@
     "Up S": false,
     "Up W": false,
     "West": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/hemie_room_over_garage.csv": {
+    "Main E": false,
+    "Main N": false,
+    "Main S": false,
+    "Main W": false,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/hemie_set_in_room_sliver_eaves.csv": {
+    "Party Wall 0-2": true,
+    "Party Wall 1-6": true,
+    "Wall 0-0": true,
+    "Wall 0-1": true,
+    "Wall 0-3": true,
+    "Wall 1-4": false,
+    "Wall 1-5": true,
+    "Wall 1-7": true
   },
   "crates/vulcan-model-transform/tests/fixtures/bay_roofs/bow_hipped.csv": {
     "Wall (E)": false,
@@ -220,6 +331,12 @@
     "Wall (S)": false,
     "Wall (W)": false
   },
+  "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/t_shape_lean_to_step_walls.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
   "crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/victorian_hipped.csv": {
     "Wall (E)": false,
     "Wall (N)": false,
@@ -250,6 +367,16 @@
     "Wall (W) 1": true
   },
   "crates/vulcan-model-transform/tests/fixtures/epc_full_input/existing/elec_boiler_product.csv": {
+    "Party Wall (E)": true,
+    "Party Wall (E) 1": false,
+    "Wall (N)": true,
+    "Wall (N) 1": false,
+    "Wall (S)": true,
+    "Wall (S) 1": false,
+    "Wall (W)": true,
+    "Wall (W) 1": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/epc_full_input/existing/front_slope_rear_flat_roof.csv": {
     "Party Wall (E)": true,
     "Party Wall (E) 1": false,
     "Wall (N)": true,
@@ -329,6 +456,18 @@
     "Wall (S)": true,
     "Wall (W)": true
   },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_length.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_length_floors.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false
+  },
   "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_two_floors_under_room.csv": {
     "Wall (E)": true,
     "Wall (N)": true,
@@ -337,6 +476,38 @@
     "Wall (S)": true,
     "Wall (W)": true
   },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_whole.csv": {
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (S)": true,
+    "Wall (W)": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_wing.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false,
+    "Wing (E)": true,
+    "Wing (N)": true,
+    "Wing (W)": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_wing_floors.csv": {
+    "Wall (E)": false,
+    "Wall (N)": false,
+    "Wall (S)": false,
+    "Wall (W)": false,
+    "Wing (E)": true,
+    "Wing (N)": true,
+    "Wing (W)": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/full_height_room_on_part_of_a_storey.csv": {
+    "Beside E": false,
+    "Beside N": false,
+    "Beside S": false,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true
+  },
   "crates/vulcan-model-transform/tests/fixtures/floor_over/ground_floor_flat.csv": {
     "Party Wall": false,
     "Wall (E)": false,
@@ -344,6 +515,30 @@
     "Wall (S)": false,
     "Wall (S) 1": false,
     "Wall (W)": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/room_beside_a_hipped_wing.csv": {
+    "W0": true,
+    "W1": true,
+    "W2": false,
+    "W3": false,
+    "W4": true,
+    "W5": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/room_over_a_wing.csv": {
+    "W0": true,
+    "W1": true,
+    "W2": true,
+    "W3": true,
+    "W4": false,
+    "W5": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/room_with_no_gable.csv": {
+    "W0": true,
+    "W1": true,
+    "W2": true,
+    "W3": true,
+    "W4": true,
+    "W5": true
   },
   "crates/vulcan-model-transform/tests/fixtures/floor_over/semi_room_in_roof.csv": {
     "Party Wall (E)": true,
@@ -381,6 +576,496 @@
     "Wall (S) passage": false,
     "Wall (W)": true,
     "Wall (W) F1": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/extension_room.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_gables.csv": {
+    "W00": true,
+    "W01": true,
+    "W02": true,
+    "W03": true,
+    "W04": true,
+    "W05": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_gables_turned.csv": {
+    "W00": true,
+    "W01": true,
+    "W02": true,
+    "W03": true,
+    "W04": true,
+    "W05": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_half_hips.csv": {
+    "W0": true,
+    "W1": true,
+    "W2": true,
+    "W3": true,
+    "W4": true,
+    "W5": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_hipped.csv": {
+    "W00": true,
+    "W01": true,
+    "W02": true,
+    "W03": true,
+    "W04": true,
+    "W05": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_hipped_turned.csv": {
+    "W00": true,
+    "W01": true,
+    "W02": true,
+    "W03": true,
+    "W04": true,
+    "W05": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_unequal_gables.csv": {
+    "W00": true,
+    "W01": true,
+    "W02": true,
+    "W03": true,
+    "W04": true,
+    "W05": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_unequal_gables_turned.csv": {
+    "W00": true,
+    "W01": true,
+    "W02": true,
+    "W03": true,
+    "W04": true,
+    "W05": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_against_a_gable.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_alone.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext S": true,
+    "Ext W": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_around_the_corner.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext S": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_flat_ceiling.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_hip_ends.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_hip_ends_meeting.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_length_past_the_step.csv": {
+    "G0": true,
+    "G1": true,
+    "G2": true,
+    "G3": true,
+    "G4": false,
+    "G5": true,
+    "Up0": false,
+    "Up1": false,
+    "Up2": false,
+    "Up3": false,
+    "Up4": false,
+    "Up5": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_length_short_of_the_step.csv": {
+    "G0": true,
+    "G1": true,
+    "G2": true,
+    "G3": true,
+    "G4": false,
+    "G5": true,
+    "Up0": false,
+    "Up1": false,
+    "Up2": false,
+    "Up3": false,
+    "Up4": false,
+    "Up5": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_part_turned_30.csv": {
+    "East": true,
+    "Front": true,
+    "Part A": true,
+    "Part End": true,
+    "Rear": true,
+    "West": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_part_turned_30_at_23_degrees.csv": {
+    "East": true,
+    "Front": true,
+    "Part A": true,
+    "Part End": true,
+    "Rear": true,
+    "West": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_part_turned_45_at_23_degrees.csv": {
+    "East": true,
+    "Front": true,
+    "Part A": true,
+    "Part End": true,
+    "Rear": true,
+    "West": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_past_the_house.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext S": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_recess_in_the_house.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N0": true,
+    "Main S": true,
+    "Main W": true,
+    "Main X": true,
+    "Up E": false,
+    "Up N0": false,
+    "Up N1": false,
+    "Up N2": false,
+    "Up N3": false,
+    "Up N4": false,
+    "Up N5": false,
+    "Up N6": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_set_in.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_short_eaves_step.csv": {
+    "Ext E": true,
+    "Ext N1": true,
+    "Ext N2": true,
+    "Ext S": true,
+    "Ext St": true,
+    "Ext W": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_skewed_high_side.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext S": true,
+    "Ext W": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_step_200_mm.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up N 2": false,
+    "Up S": false,
+    "Up W": false,
+    "Up W 2": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_step_500_mm.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up N 2": false,
+    "Up S": false,
+    "Up W": false,
+    "Up W 2": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_stepped_eaves.csv": {
+    "Ext 0": true,
+    "Ext 1": true,
+    "Ext 2": true,
+    "Ext 3": true,
+    "Ext 4": true,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_stepped_eaves_loft.csv": {
+    "Ext 0": false,
+    "Ext 1": false,
+    "Ext 2": false,
+    "Ext 3": false,
+    "Ext 4": false,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_three_depths.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N0": true,
+    "Main N1": true,
+    "Main N2": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N0": false,
+    "Up N1": false,
+    "Up N2": false,
+    "Up N3": false,
+    "Up N4": false,
+    "Up N5": false,
+    "Up N6": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_two_piece_end.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext S": true,
+    "Ext W1": true,
+    "Ext W2": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_two_steps_at_229_degrees.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N0": true,
+    "Main N1": true,
+    "Main N2": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": false,
+    "Up N0": false,
+    "Up N1": false,
+    "Up N2": false,
+    "Up N3": false,
+    "Up N4": false,
+    "Up N5": false,
+    "Up N6": false,
+    "Up S": false,
+    "Up W": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lower_slope_beside_room.csv": {
+    "Ext 1": true,
+    "Ext 2": true,
+    "Ext 3": true,
+    "Ext 4": true,
+    "Ext 5": true,
+    "Ext 6": true,
+    "Ext 7": true,
+    "Ext 8": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lower_slope_beside_vaulted.csv": {
+    "Ext 1": false,
+    "Ext 2": false,
+    "Ext 3": false,
+    "Ext 4": false,
+    "Ext 5": false,
+    "Ext 6": false,
+    "Ext 7": false,
+    "Ext 8": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/main_and_extension_rooms.csv": {
+    "Ext E": true,
+    "Ext N": true,
+    "Ext W": true,
+    "Main E": true,
+    "Main N": true,
+    "Main S": true,
+    "Main W": true,
+    "Up E": true,
+    "Up N": true,
+    "Up S": true,
+    "Up W": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/room_jogged_party_end.csv": {
+    "W0": true,
+    "W1": true,
+    "W2": true,
+    "W3": true,
+    "W4": true,
+    "W5": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/room_skewed_party_end.csv": {
+    "Ext E": true,
+    "Ext W": true,
+    "P N": true,
+    "P S1": true,
+    "P S2": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_gables_hip_end.csv": {
+    "W00": true,
+    "W01": true,
+    "W02": true,
+    "W03": true,
+    "W04": true,
+    "W05": true,
+    "W06": true,
+    "W07": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_gables_one_wing.csv": {
+    "W00": false,
+    "W01": false,
+    "W02": false,
+    "W03": false,
+    "W04": false,
+    "W05": false,
+    "W06": true,
+    "W07": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_hipped.csv": {
+    "W00": true,
+    "W01": true,
+    "W02": true,
+    "W03": true,
+    "W04": true,
+    "W05": true,
+    "W06": true,
+    "W07": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_hipped_turned.csv": {
+    "W00": true,
+    "W01": true,
+    "W02": true,
+    "W03": true,
+    "W04": true,
+    "W05": true,
+    "W06": true,
+    "W07": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_one_wing_hipped.csv": {
+    "W00": false,
+    "W01": false,
+    "W02": false,
+    "W03": false,
+    "W04": false,
+    "W05": false,
+    "W06": true,
+    "W07": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_one_wing_hipped_turned.csv": {
+    "W00": false,
+    "W01": true,
+    "W02": true,
+    "W03": false,
+    "W04": false,
+    "W05": false,
+    "W06": false,
+    "W07": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_party_stem_end.csv": {
+    "W0": true,
+    "W1": true,
+    "W2": true,
+    "W3": true,
+    "W4": true,
+    "W5": true,
+    "W6": true,
+    "W7": true
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_three_gables.csv": {
+    "W00": true,
+    "W01": true,
+    "W02": true,
+    "W03": true,
+    "W04": true,
+    "W05": true,
+    "W06": true,
+    "W07": true
   },
   "crates/vulcan-model-transform/tests/fixtures/saved_bays/box_low_flat.csv": {
     "Wall (E)": false,
