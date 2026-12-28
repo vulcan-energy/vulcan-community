@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// The npm package holds no model WASM: thermal-bridges runs on a model that needs no converter rule, and on one that
+// A source build can have no model WASM: thermal-bridges runs on a model that needs no converter rule, and on one that
 // does it stops with what to run.
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';

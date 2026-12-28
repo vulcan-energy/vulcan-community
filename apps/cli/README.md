@@ -15,19 +15,16 @@ npx @vulcan-energy/community-cli thermal-bridges house.csv --summary
 
 | Command | What it does |
 | --- | --- |
-| `check <csv>` | Validate a geometry CSV with the editor's checks: elements, zones, missing elements and Part F findings. It checks against the schema of the CSV's target (`--profile` overrides it). It does not check for missing inputs that the run needs. Use `convert` or `preflight` to check for these. `--fail-on=none\|critical\|warning` sets the exit code. Source build only; see below. |
+| `check <csv>` | Validate a geometry CSV with the editor's checks: elements, zones, missing elements and Part F findings. It checks against the schema of the CSV's target (`--profile` overrides it). It does not check for missing inputs that the run needs. Use `convert` or `preflight` to check for these. `--fail-on=none\|critical\|warning` sets the exit code. |
 | `thermal-bridges <csv>` | Propose a linear thermal bridge for each junction, with Table 3.7 default psi values (`--csv-section` for a pasteable section). |
 | `thermal-bridges <csv> --validate` | Validate the CSV's thermal-bridge rows (`--with-auto` adds the proposals). |
-| `convert <csv>` | Convert a geometry CSV to HEM input JSON. Source build only; see below. |
-| `preflight <csv\|json>` | Future Homes Standard ingest and Part F preflight, without a simulation. Not a compliance result. Source build only, as `convert`. |
+| `convert <csv>` | Convert a geometry CSV to HEM input JSON. |
+| `preflight <csv\|json>` | Future Homes Standard ingest and Part F preflight, without a simulation. Not a compliance result. |
 | `sizing <model.json> --design-heat-loss <file>` | Size the heat sources and space heating of a preprocessed HEM core model against its static design heat loss. |
 | `version` | Version and legal notices. |
 
-The npm package runs `thermal-bridges`, `sizing` and `version`. It does not ship the
-Community model WASM, so `check`, `convert`, `preflight`, and `thermal-bridges` on a model with a sloped roof, need the CLI built from source
-([Run locally](https://github.com/vulcan-energy/vulcan-community#run-locally)). Given a CSV,
-`convert` and `preflight` first read the defaults file its `DefaultsPath` names, relative to the current directory, and
-stop with "Defaults file not found" if it is missing; `--defaults <file>` overrides it.
+Given a CSV, `convert` and `preflight` first read the defaults file its `DefaultsPath` names, relative to the
+current directory, and stop with "Defaults file not found" if it is missing; `--defaults <file>` overrides it.
 
 The CSV's target is its `TargetBundleId`: a HEM:EPC 0.13.2 pin is `--profile epc`, and a HEM:FHS 1.0.0a7 pin is FHS.
 A CSV with no pin is FHS, or Core when it has `ComplianceValidationEnabled,FALSE`. On another pin, `check` stops unless
@@ -107,5 +104,6 @@ Geometry CSVs come from the Vulcan Community editor.
 
 Licensed under AGPL-3.0-only with the Vulcan Origin Terms; see `LICENSE`, `NOTICE`,
 `ATTRIBUTION.md`, `ADDITIONAL_TERMS.md` and `TRADEMARKS.md`. Third-party material bundled in
-`dist/cli.js` is listed with its licences in `dist/THIRD_PARTY_NOTICES.md`. Source:
+`dist/cli.js` is listed with its licences in `dist/THIRD_PARTY_NOTICES.md`, and the Rust crates in the
+model WASM in `dist/THIRD_PARTY_RUST_CRATES.md`. Source:
 <https://github.com/vulcan-energy/vulcan-community>.

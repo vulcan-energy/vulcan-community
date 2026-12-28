@@ -19,7 +19,7 @@ for command_name in cargo grep node rustc rustup wasm-pack; do
 done
 
 # The pinned Rust toolchain. -Z build-std needs a nightly. Keep it equal to
-# toolchain: in .github/workflows/wasm-build.yml.
+# toolchain: in .github/workflows/wasm-build.yml and npm-publish.yml.
 wasm_toolchain="nightly-2026-05-22"
 # Check before selecting it, so rustup cannot auto-install a toolchain without rust-src.
 if ! rustup component list --toolchain "$wasm_toolchain" --installed 2>/dev/null | grep -qx "rust-src" || \
