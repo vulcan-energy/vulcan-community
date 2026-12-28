@@ -147,9 +147,8 @@ describe('buildSystemAdvancedUischema', () => {
       const out: typeof ui.elements = [];
       for (const e of els) {
         out.push(e);
-        if (Array.isArray((e as { elements?: unknown[] }).elements)) {
-          out.push(...walk((e as { elements: typeof ui.elements }).elements));
-        }
+        const children = (e as { elements?: typeof ui.elements }).elements;
+        if (Array.isArray(children)) out.push(...walk(children));
       }
       return out;
     };

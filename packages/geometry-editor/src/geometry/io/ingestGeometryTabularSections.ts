@@ -3,7 +3,7 @@
 
 import { plainMessageError } from '../../lib/jsonTypes';
 import { roundToTwoDecimals } from '../constants';
-import { openNoticeLeftOut, openNoticeLine } from '../../lib/openNoticeLine';
+import { openNoticeLeftOut, openNoticeLine, openNoticeNotNeeded } from '../../lib/openNoticeLine';
 import { getElementTypeBaseName } from '../../lib/displayNames';
 import { generateUniqueElementName } from '../../lib/elementAutoNaming';
 import { spaceLabelStorey } from '../../lib/storeySemantics';
@@ -44,18 +44,23 @@ import type { CsvRow, CsvSection } from './csvSectionRows';
 import { wallFootFromExportedBaseHeight } from '../../lib/profileLineFace';
 import {
   decodePromotedExtraJsonFields,
+  ELEMENT_SECTIONS,
+  extraColumnsOnOpen,
+  type ExtraColumnFate,
   NUMBER_CELL,
   parseContextShadingPartsCell,
   readCoordsCell,
   validateGeometrySectionHeaders,
 } from './geometryCsvLayouts';
+import { GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR } from '../../lib/overrideProvenance';
 import {
   applyMechanicalVentilationCsvPositionColumns,
   normalizeMechanicalVentilationExtraJson,
   normalizeMechanicalVentilationVentType,
 } from '../../lib/mechanicalVentilationBranches';
 
-const generateId = () => Math.random().toString(36).substr(2, 9);
+// A letter first: an object lists an id of digits only before every other, whatever was added first.
+const generateId = () => `e${Math.random().toString(36).slice(2, 11)}`;
 
 
 /** The row's points; a cell with a point that is not three numbers gives none and is kept as typed (`nonNumericCells`). */
@@ -293,6 +298,8 @@ export const namedRowLine = (row: NamedRow, name: string): string =>
  * new one is named (its type's name, made unique among `taken`: the zone names for a zone, every element
  * section's names for an element, as elements are looked up by name across sections). Returns the name,
  * or undefined for a row with a name or a spacer row.
+ * It runs in the parse, not as an open fix (OPEN_FIXES): the editor now refuses a blank name, so no state an edit
+ * makes is changed, and the parse cannot look elements up by a blank name for any writer.
  */
 function nameBlankRow(taken: Set<string>, d: Record<string, string>, base: string): string | undefined {
   if (V(d, 'Name') || Object.values(d).every((cell) => !cell?.trim())) return undefined;
@@ -326,11 +333,21 @@ function findOverflowCoordsCell(
   return '';
 }
 
+/**
+ * A column an element row adds that open keeps in its extra_json until the pinned target's schema says whether the
+ * element's type takes it (elementColumnsOnOpen in ioSlice). `id` and `name` are the element's as the row gave them;
+ * `before` is the extra_json value the column replaced; `opened` is the extra_json value open left, when the check
+ * waits for the schema (a value changed since then is not put back).
+ */
+export type ElementColumnToCheck = { id: string; name: string; column: string; value: string; before?: { value: unknown }; opened?: { value: unknown } };
+/** An ElementColumnToCheck with the element the row gave: its id is final once the open has assigned ids. */
+export type IngestedElementColumn = Omit<ElementColumnToCheck, 'id' | 'name' | 'opened'> & { element: Element };
+
 export function ingestGeometryTabularSections(
   sections: CsvSection[],
   parseExtraJson: (jsonString: string, elementName?: string) => Record<string, unknown> | undefined,
   globalOrientationOffset: number,
-): { zones: Zone[]; elements: Element[]; spaceLabels: SpaceLabel[]; leftOut: string[]; removed: string[]; named: NamedRow[] } {
+): { zones: Zone[]; elements: Element[]; spaceLabels: SpaceLabel[]; leftOut: string[]; removed: string[]; named: NamedRow[]; elementColumns: IngestedElementColumn[] } {
   /** Open-notice lines for the label outlines Vulcan cannot read (openNoticeLeftOut). */
   const leftOut: string[] = [];
   /** Open-notice lines for the rows of a section Vulcan no longer has (REMOVED_SECTIONS): open removes them. */
@@ -347,6 +364,39 @@ export function ingestGeometryTabularSections(
   const newElements: Element[] = [];
   const newSpaceLabels: SpaceLabel[] = [];
 
+  /** A row's cells in columns Vulcan does not write: kept in its extra_json, or listed by column (extraColumnsOnOpen). */
+  const extraColumns = new Map<string, { section: string; column: string; fate: ExtraColumnFate; rows: Array<{ name: string; value: string }> }>();
+  const elementColumns: IngestedElementColumn[] = [];
+  /** Returns the columns an element row keeps, for elementColumns once its element is made. */
+  const keepExtraColumns = (sectionName: string, d: CsvRow['data'], rowName: string) => {
+    const { extraJson, kept, dropped } = extraColumnsOnOpen(sectionName, d);
+    if (extraJson !== undefined) d.extra_json = extraJson;
+    for (const { column, value, fate } of dropped) {
+      const key = `${sectionName}\0${column}\0${fate}`;
+      const entry = extraColumns.get(key) ?? { section: sectionName, column, fate, rows: [] };
+      entry.rows.push({ name: rowName, value });
+      extraColumns.set(key, entry);
+    }
+    return ELEMENT_SECTIONS.has(sectionName) ? kept : [];
+  };
+  /**
+   * A retired or placement column changes nothing, so it is an update, one line per column. A value the save deletes
+   * has its own line, so the save's count of deleted values stays right.
+   */
+  const listExtraColumns = () => {
+    for (const { section, column, fate, rows } of extraColumns.values()) {
+      const why = fate === 'retired' ? 'Vulcan no longer uses this column'
+        : fate === 'placement' ? 'Vulcan takes this value from the drawing'
+        : 'Vulcan has no field for this column';
+      const values = new Set(rows.map((row) => row.value));
+      const line = fate === 'placement' ? openNoticeNotNeeded : openNoticeLeftOut;
+      const lines = fate === 'lost' || rows.length === 1
+        ? rows.map(({ name, value }) => line({ what: `${name}: the ${column} column`, before: value, why }))
+        : [line({ what: `The ${column} column in ${section}, ${rows.length} rows`, before: values.size === 1 ? rows[0]!.value : undefined, why })];
+      (fate === 'lost' ? leftOut : removed).push(...lines);
+    }
+  };
+
   const resolveZones = () => {
     for (const section of sections) {
       if (section.name !== 'Zone') continue;
@@ -362,11 +412,13 @@ export function ingestGeometryTabularSections(
         const zoneName = V(d, 'Name');
         assertRowKeys(section, d, zoneNameToId);
         if (!zoneName) continue;
+        keepExtraColumns(section.name, d, zoneName);
         rowText = {};
         const floorArea = num(d, 'floor_area');
         const volume = num(d, 'volume');
         const height = num(d, 'height');
-        const simplifiedThermalBridging = V(d, 'simplified thermal bridging') === 'TRUE';
+        // TRUE in any case, as the converter reads it (vulcan-csv-codec parser.rs); any other value is No.
+        const simplifiedThermalBridging = V(d, 'simplified thermal bridging').toUpperCase() === 'TRUE';
         const livingroomArea =
           V(d, 'livingroom_area') !== '' ? num(d, 'livingroom_area') : undefined;
         const restOfDwellingArea =
@@ -403,6 +455,7 @@ export function ingestGeometryTabularSections(
         const d = row.data;
         const slName = V(d, 'Name');
         if (slName === 'Name' || Object.values(d).every((cell) => !cell?.trim())) continue;
+        keepExtraColumns(section.name, d, slName);
         const zoneName = V(d, 'Zone');
         const zoneId = zoneNameToId[zoneName] ?? '';
         rowText = {};
@@ -465,6 +518,7 @@ export function ingestGeometryTabularSections(
       const name = V(d, 'Name');
       assertRowKeys(section, d, zoneNameToId);
       if (!name) continue;
+      const keptColumns = keepExtraColumns(section.name, d, name);
       rowText = {};
       const elementCount = newElements.length;
 
@@ -570,7 +624,17 @@ export function ingestGeometryTabularSections(
                 coordinates: parseOptionalCoordsColumn(V(d, 'coords')),
                 ...groundViewerBaseHeightPatch(d),
                 extra_json: parseExtraJson(V(d, 'extra_json'), V(d, 'Name')),
+                // The total area is typed exactly when its cell is not blank, as the converter reads
+                // it, whatever the file's provenance row or marker. A blank one takes the automatic
+                // value (`parseCsvToGeometry`), and a stray marker is dropped.
+                [GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag]: totalArea !== undefined,
               };
+              if (totalArea === undefined && groundElement.extra_json
+                && GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.key in groundElement.extra_json) {
+                const rest = { ...groundElement.extra_json };
+                delete rest[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.key];
+                groundElement.extra_json = rest;
+              }
               newElements.push(groundElement);
               break;
             }
@@ -792,9 +856,12 @@ export function ingestGeometryTabularSections(
             const parsedExtraJson = parseExtraJson(V(d, 'extra_json'), V(d, 'Name')) || {};
             const extraJson = { ...(parsedExtraJson as Record<string, unknown>) };
             // grid_charging_possible stays as typed: the converter drops it for a target without it.
-            delete extraJson.threshold_charges;
-            delete extraJson.threshold_prices;
-            delete extraJson.tariff;
+            // No target takes these on a battery: open removes each one and lists it, so save and the converter never see it.
+            for (const [field, label] of [['threshold_charges', 'charge thresholds'], ['threshold_prices', 'price thresholds'], ['tariff', 'tariff']] as const) {
+              if (!(field in extraJson)) continue;
+              leftOut.push(openNoticeLeftOut({ what: `${V(d, 'Name')}: ${label}`, before: JSON.stringify(extraJson[field]), why: 'a battery has no such input' }));
+              delete extraJson[field];
+            }
             const { promotedFields, advancedExtraJson } = decodePromotedExtraJsonFields(
               'ElectricBattery',
               extraJson,
@@ -992,10 +1059,12 @@ export function ingestGeometryTabularSections(
       }
       const nonNumericCells = takeRowText();
       if (nonNumericCells && newElements.length > elementCount) newElements[newElements.length - 1].nonNumericCells = nonNumericCells;
+      if (newElements.length > elementCount) elementColumns.push(...keptColumns.map((column) => ({ ...column, element: newElements[newElements.length - 1]! })));
       // The line is made where the row becomes an element: a row no element comes from gets none.
       if (givenName && newElements.length > elementCount) named.push({ what: rowWithNoName(section), zone: V(d, 'Zone'), name: givenName });
     }
   }
 
-  return { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut, removed, named };
+  listExtraColumns();
+  return { zones: newZones, elements: newElements, spaceLabels: newSpaceLabels, leftOut, removed, named, elementColumns };
 }

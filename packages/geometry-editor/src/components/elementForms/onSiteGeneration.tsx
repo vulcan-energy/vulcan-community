@@ -26,7 +26,7 @@
 // and nothing else depends on these functions' identity.
 
 import { resolveFieldLabelContent } from '../../lib/schemaDescriptionOverrides';
-import { useEffect } from 'react';
+import { useEffect, useEffectEvent } from 'react';
 import type { ReactNode } from 'react';
 import type { Element } from '../../geometry/types';
 import { roundToTwoDecimals, pitchFacing } from '../../geometry/constants';
@@ -38,10 +38,12 @@ import {
 } from '../../lib/pvPanelFootprint';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
-import { DerivedSource, SourceNote } from '../FieldSource';
+import { DerivedSource, FieldLabelRow, FieldLabelWords, SourceNote } from '../FieldSource';
 import { StandardDropdown } from '../StandardDropdown';
 import { dereferenceSchemaNodeInRoot } from '../../lib/subschemaCache';
 import { readRecord } from '../../lib/jsonTypes';
+import { inverterChoice, SHARED_INVERTER, SHARED_PREFIX, sharedInverterOptions, withInverterChoice } from '../../lib/pvInverter';
+import { offSources, PV_SHADING_OFF } from '../../lib/pvCloseShading';
 import { rowDerivedDefaults } from '../../lib/systemSchemaFlatten';
 import { encodePointerToken } from '../../lib/schemaRefResolver';
 import {
@@ -53,9 +55,15 @@ import type { ElementFormModule, ElementFormMore, ElementFormRenderCtx, ElementF
 import { compassPoint } from '../../lib/parentOrientation';
 import { useKeyedState } from '../../hooks/useKeyedState';
 
-function roundToInt(value: number): number {
-  return Math.round(value ?? 0);
+/** The array's extra_json with the walls of one close shading item turned off or on; the key goes when none is off. */
+export function withPvShadingOff(extra: Record<string, unknown>, walls: string[], off: boolean): Record<string, unknown> {
+  const others = offSources(extra).filter((name) => !walls.includes(name));
+  const next = off ? [...others, ...walls] : others;
+  return { ...extra, [PV_SHADING_OFF]: next.length ? next : undefined };
 }
+
+const PV_SHADING_KIND = { sidefinleft: 'left side', sidefinright: 'right side', obstacle: 'in front' } as const;
+const lessSun = (shaded: number) => `${shaded < 0.005 ? 'under 1' : Math.round(shaded * 100)}% less sun`;
 
 export interface OnSiteGenerationFormState {
   peakPowerInput: ReturnType<typeof useDecimalInput>;
@@ -90,46 +98,9 @@ const PV_INVERTERS = [
   { value: 'optimised_inverter|outside', label: 'Optimised, outside' },
 ];
 
-/** An array on another PV array's inverter names it here (several faces on one inverter). */
-const SHARED_INVERTER = 'inverter_shared_with';
-const SHARED_PREFIX = 'same:';
-/** The inverter fields an array on another array's inverter does not state. */
-const OWN_INVERTER_KEYS = ['inverter_type', 'inverter_is_inside', 'inverter_peak_power_ac', 'inverter_peak_power_dc', SHARED_INVERTER];
-
-/** The inverter choice the PV states: blank when it states neither its type nor where it is. */
-export function inverterChoice(extra: Readonly<Record<string, unknown>>): string {
-  if (typeof extra[SHARED_INVERTER] === 'string') return `${SHARED_PREFIX}${extra[SHARED_INVERTER]}`;
-  if (extra.inverter_type === undefined && extra.inverter_is_inside === undefined) return '';
-  return `${extra.inverter_type === 'optimised_inverter' ? 'optimised_inverter' : 'string_inverter'}|${extra.inverter_is_inside === false ? 'outside' : 'inside'}`;
-}
-
-/** The PV's data with this inverter choice; blank removes both fields for the defaults. */
-export function withInverterChoice(extra: Readonly<Record<string, unknown>>, choice: string): Record<string, unknown> {
-  const shared = choice.startsWith(SHARED_PREFIX);
-  const drop = shared ? OWN_INVERTER_KEYS : ['inverter_type', 'inverter_is_inside', SHARED_INVERTER];
-  const rest = Object.fromEntries(Object.entries(extra).filter(([key]) => !drop.includes(key)));
-  if (shared) return { ...rest, [SHARED_INVERTER]: choice.slice(SHARED_PREFIX.length) };
-  if (!choice) return rest;
-  const [type, place] = choice.split('|');
-  return { ...rest, inverter_type: type, inverter_is_inside: place === 'inside' };
-}
-
 /** The PV's data with its own inverter again: a new build then states its inverter fields. */
 function withoutSharedInverter(extra: Readonly<Record<string, unknown>>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(extra).filter(([key]) => key !== SHARED_INVERTER));
-}
-
-/**
- * "Same inverter as …" for each other PV array with its own inverter, and for the array this one
- * names when that is no longer one (renamed or removed), so the choice can be changed.
- */
-export function sharedInverterOptions(name: string, arrays: readonly Element[], current?: unknown): { value: string; label: string }[] {
-  const options = arrays.flatMap((array) => array.type === 'OnSiteGeneration' && (array as { generation_type?: string }).generation_type === 'PhotovoltaicSystem'
-    && array.name !== name && typeof readRecord(array.extra_json)[SHARED_INVERTER] !== 'string'
-    ? [{ value: `${SHARED_PREFIX}${array.name}`, label: `Same inverter as ${array.name}` }] : []);
-  return typeof current === 'string' && !options.some((option) => option.value === `${SHARED_PREFIX}${current}`)
-    ? [...options, { value: `${SHARED_PREFIX}${current}`, label: `Same inverter as ${current} (not a PV array with its own inverter)` }]
-    : options;
 }
 
 const VENTILATION_STRATEGY_LABELS: Record<string, string> = {
@@ -173,6 +144,9 @@ function useFormState(ctx: ElementFormStateCtx): OnSiteGenerationFormState {
       ctx.commitExistingElementDraft({ orientation360: value } as Partial<Element>);
       return;
     }
+    // The field shows the bearing to 2 decimals: the shown value, committed again, must not turn the panel to it.
+    const shown = ctx.getCurrentOrientation(el);
+    if (shown !== undefined && roundToTwoDecimals(shown) === roundToTwoDecimals(value)) return;
     const pitch = (el as { pitch?: number }).pitch ?? 0;
     const coords = el.coordinates || [];
     // Manual orientation edits on a hosted panel must mark the field as overridden so the
@@ -211,7 +185,7 @@ function useFormState(ctx: ElementFormStateCtx): OnSiteGenerationFormState {
     if (!ctx.selection?.id || (ctx.selection.type !== 'element' && ctx.selection.type !== 'global')) {
       return;
     }
-    const el = ctx.getElementById(ctx.selection.id) as any;
+    const el = ctx.getElementById(ctx.selection.id);
     if (!el || el.type !== 'OnSiteGeneration') {
       ctx.updateElement(ctx.selection.id, { [field]: value } as Partial<Element>);
       return;
@@ -286,13 +260,13 @@ function useFormState(ctx: ElementFormStateCtx): OnSiteGenerationFormState {
   // For OnSiteGeneration we also re-sync pitch and base_height because the store hook may patch
   // them when the panel moves to a different position on the host roof; without this the input
   // value stays stale and the Reset button keeps reappearing on every drag.
-  useEffect(() => {
+  const syncOnSiteInputsFromStore = useEffectEvent(() => {
     if (!ctx.selection?.id || (ctx.selection.type !== 'element' && ctx.selection.type !== 'global')) return;
     const el = ctx.getElementById(ctx.selection.id);
     if (!el) return;
     if (el.type === 'OnSiteGeneration') {
       const current = ctx.getCurrentOrientation(el);
-      const o = current === undefined ? '' : roundToInt(current);
+      const o = current === undefined ? '' : roundToTwoDecimals(current);
       onSiteOrientationInput.syncValue(o);
       const p = (el as { pitch?: number }).pitch;
       if (typeof p === 'number' && Number.isFinite(p)) {
@@ -311,7 +285,9 @@ function useFormState(ctx: ElementFormStateCtx): OnSiteGenerationFormState {
         onSiteHeightInput.syncValue(roundToTwoDecimals(h));
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally only when selection or element version changes
+  });
+  useEffect(() => {
+    syncOnSiteInputsFromStore();
   }, [ctx.selection?.id, ctx.selection?.type, ctx.selectedElementV]);
 
   const [hostFieldEditing, setHostFieldEditing] = useKeyedState<'pitch' | 'orientation360' | null>(ctx.selection?.id ?? '', null);
@@ -336,6 +312,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
     const {
       elementType,
       fieldUnit,
+      fieldId,
       renderFieldLabel,
       renderFieldLabelWithComparisonIndicator,
       registerBaseFieldRefs,
@@ -373,6 +350,32 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
     const onThisInverter = pvElement ? pvArrays.flatMap((array) => (readRecord(array.extra_json)[SHARED_INVERTER] === pvElement.name ? [array.name] : [])) : [];
     const sharedInverterNote = onThisInverter.length ? <div className="field-source-note">Also the inverter of {onThisInverter.join(', ')}</div> : null;
     const dwellingShare = pvExtra.dwelling_share;
+    // The close shading the drawn walls give the array (`pv_shading.rs`), each with Turn off. An existing building on
+    // HEM:EPC sends none (method note epc-pv-shading): its form (`existingPv`) lists none.
+    const shadingItems = pvElement ? ctx.pvShading(pvElement.id) : [];
+    const off = offSources(pvExtra);
+    const closeShading = pvElement && shadingItems.length ? (
+      <>
+        <div className="element-label"><FieldLabelRow label="Close shading" labelExtra={<SourceNote>from the drawing</SourceNote>} /></div>
+        {/* `pv_shading.rs` derive keeps the item that keeps off the most sun of each kind, and the turned-off ones. */}
+        <div className="element-editor-note">The walls that shade the panel most</div>
+        {shadingItems.map(({ item, walls }) => {
+          const isOff = walls.every((name) => off.includes(name));
+          const label = walls.join(' and ');
+          // A drawing changed since the check: the figures are for the older drawing, so only the walls show.
+          const figure = ctx.pvShadingStale ? [] : [lessSun(item.shaded)];
+          const words = [...figure, ...(isOff ? ['off'] : [])].join(', ');
+          return (
+            <div key={item.source + item.shading.type} className="element-editor-note" data-pv-shading-item>
+              {label}, {PV_SHADING_KIND[item.shading.type]}{words ? `: ${words}` : ''}{' '}
+              <button type="button" className="field-source-note__link" aria-label={`${isOff ? 'Turn on' : 'Turn off'} ${label}`} onClick={() => updateElement(pvElement.id, { extra_json: withPvShadingOff(pvExtra, walls, !isOff) } as Partial<Element>)}>
+                {isOff ? 'Turn on' : 'Turn off'}
+              </button>
+            </div>
+          );
+        })}
+      </>
+    ) : null;
     // A blank peak power, as the converter derives it from the drawn array (`epc_mappings.rs`).
     const newBuildPeakDefault = pvElement
       ? rowDerivedDefaults(ctx.derivedDefaults, `/OnSiteGeneration/${encodePointerToken(pvElement.name)}`)?.peak_power as number | undefined
@@ -399,7 +402,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
     /** Rebuild plan footprint from the bottom edge using current width/height fields */
     const resetOnSiteDimensions = () => {
       if (!selection?.id || (selection.type !== 'element' && selection.type !== 'global')) return;
-      const el = getElementById(selection.id) as any;
+      const el = getElementById(selection.id);
       if (!el || el.type !== 'OnSiteGeneration' || !el.coordinates || el.coordinates.length < 2) return;
       const A = el.coordinates[0];
       const B = el.coordinates[1];
@@ -443,7 +446,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
     /** Swap width ↔ height and flip which module side runs along the bottom edge */
     const switchOnSiteOrientation = () => {
       if (!selection?.id || (selection.type !== 'element' && selection.type !== 'global')) return;
-      const el = getElementById(selection.id) as any;
+      const el = getElementById(selection.id);
       if (!el || el.type !== 'OnSiteGeneration' || !el.coordinates || el.coordinates.length < 2) return;
       const A = el.coordinates[0];
       const B = el.coordinates[1];
@@ -560,6 +563,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
     const pitchInput = (autoFocus = false) => (
       <>
         <StandardInput
+          id={fieldId('pitch')}
           {...numericInputProps(onSitePitchInput)}
           autoFocus={autoFocus}
           unit={fieldUnit('pitch')}
@@ -580,6 +584,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
     const orientationInput = (autoFocus = false) => (
       <>
         <StandardInput
+          id={fieldId('orientation360')}
           {...numericInputProps(onSiteOrientationInput)}
           autoFocus={autoFocus}
           unit={fieldUnit('orientation360')}
@@ -591,18 +596,19 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
       </>
     );
     const useOrientation = (derived: number) => {
-      onSiteOrientationInput.setValue(Math.round(derived));
+      onSiteOrientationInput.setValue(roundToTwoDecimals(derived));
       resetOnSiteOrientationToHost(derived);
     };
     const baseHeightRows = (
       <>
-        {renderFieldLabel(`${resolveFieldLabelContent('base_height')} (m):`, elementType, 'base_height')}
+        {renderFieldLabel(fieldId('base_height'), `${resolveFieldLabelContent('base_height')} (m):`, elementType, 'base_height')}
         <div ref={registerBaseFieldRefs('base_height')}>
           {renderHostResetRow(
             'base_height',
             ' m',
             <>
               <StandardInput
+                id={fieldId('base_height')}
                 {...numericInputProps(onSiteBaseHeightInput)}
                 unit={fieldUnit('base_height')}
                 variant="ghost"
@@ -625,16 +631,17 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
     );
     const footprintDisabled = (() => {
       if (!selection?.id) return true;
-      const el = getElementById(selection.id) as any;
+      const el = getElementById(selection.id);
       if (!el || el.type !== 'OnSiteGeneration' || !el.coordinates || el.coordinates.length < 2) return true;
       const [p0, p1] = el.coordinates;
       return Math.hypot(p1.x - p0.x, p1.y - p0.y) < 1e-4;
     })();
     const sizeRows = (
       <>
-        {renderFieldLabel('Width (m):', elementType)}
+        {renderFieldLabel(fieldId('width'), 'Width (m):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs('width')}>
           <StandardInput
+            id={fieldId('width')}
             {...numericInputProps(onSiteWidthInput)}
             unit={fieldUnit('width')}
             variant="ghost"
@@ -648,9 +655,10 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
             {selectedPvDimensionNotes.width}
           </div>
         ) : null}
-        {renderFieldLabel('Height (m):', elementType)}
+        {renderFieldLabel(fieldId('height'), 'Height (m):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs('height')}>
           <StandardInput
+            id={fieldId('height')}
             {...numericInputProps(onSiteHeightInput)}
             unit={fieldUnit('height')}
             variant="ghost"
@@ -685,34 +693,36 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
       const followsHost = (key: 'pitch' | 'orientation360', value: number | '') =>
         typeof derived?.[key] === 'number' && typeof value === 'number' && Math.abs(value - derived[key]!) <= 0.5 && state.hostFieldEditing !== key;
       const hostLink = onSiteHostDerivation ? (
-        <span className="field-source-note">from <button type="button" className="field-source-note__link" onClick={() => setSelection({ type: 'element', id: onSiteHostDerivation.hostId })}>{onSiteHostDerivation.hostName}</button></span>
+        <SourceNote link={onSiteHostDerivation.hostName} onGo={() => setSelection({ type: 'element', id: onSiteHostDerivation.hostId })}
+          title={`Select ${onSiteHostDerivation.hostName}`} lightIds={[onSiteHostDerivation.hostId]}>from</SourceNote>
       ) : null;
       const hostField = (key: 'pitch' | 'orientation360', label: string, value: number | '', text: string, input: (autoFocus: boolean) => ReactNode, onUse: (derived: number) => void) => (
         <div ref={registerBaseFieldRefs(key)} style={{ minWidth: 0 }}>
-          <div className="element-label" style={{ display: 'flex', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>{label}{followsHost(key, value) ? hostLink : null}</div>
+          {/* The label names the input; the Edit button in its place says its own value and source. */}
+          {followsHost(key, value) ? renderFieldLabel({ group: fieldId(key) }, label, elementType, key, hostLink) : renderFieldLabel(fieldId(key), label, elementType, key)}
           {followsHost(key, value)
             // As tall as an input, so a value beside one being edited sits on its line.
-            ? <button type="button" className="field-source-note__link" style={{ textDecoration: 'none', fontSize: 'var(--font-size-sm, 13px)', color: 'var(--text-primary)', minHeight: 'var(--form-input-height)', display: 'flex', alignItems: 'center' }} aria-label={`${label} ${text}, from ${onSiteHostDerivation?.hostName ?? 'the roof'}. Edit`} title="Edit" onClick={() => state.setHostFieldEditing(key)}>{text}</button>
+            ? <button type="button" className="field-source-note__link" style={{ textDecoration: 'none', fontSize: 'var(--font-size-sm, 13px)', color: 'var(--text-primary)', minHeight: 'var(--form-input-height)', display: 'flex', alignItems: 'center' }} aria-label={`${label} ${text}, from ${onSiteHostDerivation?.hostName ?? 'the roof'}. Edit`} onClick={() => state.setHostFieldEditing(key)}>{text}</button>
             : renderHostResetRow(key, '°', input(state.hostFieldEditing === key), value, (next) => { state.setHostFieldEditing(null); onUse(next); })}
         </div>
       );
       const inverter = inverterChoice(pvExtra);
       const orientation = onSiteOrientationInput.value;
       // Blank, the run sizes the array from the drawn area, or by its panel count.
-      const peakPowerLabel = renderFieldLabel('Peak power', elementType, 'peak_power', peakPowerInput.value !== '' ? undefined
+      const peakPowerLabel = renderFieldLabel(fieldId('peak_power'), 'Peak power', elementType, 'peak_power', peakPowerInput.value !== '' ? undefined
         : <SourceNote>{panelCount === undefined ? 'from the drawing' : 'from the panel count'}</SourceNote>);
-      const inverterLabel = renderFieldLabel('Inverter', elementType, 'inverter_type');
+      const inverterLabel = renderFieldLabel(fieldId('inverter_shared_with'), 'Inverter', elementType, 'inverter_type');
       return {
         main: (
           <>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+            <div data-message-row style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
               <div>
-                <div className="element-label">Panels</div>
+                {renderFieldLabel(fieldId('panel_count'), 'Panels', elementType, 'panel_count')}
                 <div className="element-input">
                   {/* Blank, the drawn area gives the array size; a count replaces it (`hemie_systems.rs`). */}
                   <StandardInput
+                    id={fieldId('panel_count')}
                     type="number"
-                    aria-label="Panels"
                     value={panelCount === undefined ? '' : String(panelCount)}
                     placeholder="Not stated"
                     onChange={(e) => {
@@ -726,10 +736,10 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
                 </div>
               </div>
               <div>
-                <div className="element-label">Mounting</div>
+                {renderFieldLabel(fieldId('mounting_type'), 'Mounting', elementType, 'mounting_type')}
                 <div className="element-input" ref={registerBaseFieldRefs('mounting_type')}>
                   <StandardDropdown
-                    aria-label="Mounting"
+                    id={fieldId('mounting_type')}
                     value={typeof pvExtra.mounting_type === 'string' ? pvExtra.mounting_type : ''}
                     onChange={(value) => patchPvExtra('mounting_type', value || undefined)}
                     options={PV_MOUNTING_TYPES}
@@ -740,15 +750,15 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
                 </div>
               </div>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+            <div data-message-row style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
               {hostField('pitch', 'Pitch', onSitePitchInput.value, typeof onSitePitchInput.value === 'number' ? `${Math.round(onSitePitchInput.value * 10) / 10}°` : '', pitchInput, usePitch)}
               {hostField('orientation360', 'Faces', orientation, typeof orientation === 'number' ? `${compassPoint(orientation)} · ${orientation}°` : '', orientationInput, useOrientation)}
             </div>
             {peakPowerLabel}
             <div className="element-input" ref={registerBaseFieldRef('peak_power')}>
               <StandardInput
+                id={fieldId('peak_power')}
                 {...numericInputProps(peakPowerInput)}
-                aria-label="Peak power"
                 placeholder="—"
                 unit="kWp"
                 variant="ghost"
@@ -762,7 +772,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
             {inverterLabel}
             <div className="element-input" ref={registerBaseFieldRefs('inverter_shared_with')}>
               <StandardDropdown
-                aria-label="Inverter"
+                id={fieldId('inverter_shared_with')}
                 value={inverter}
                 onChange={(value) => updateElement(pvElement.id, { extra_json: withInverterChoice(pvExtra, value || '') } as Partial<Element>)}
                 options={[...PV_INVERTERS, ...sharedChoices]}
@@ -790,12 +800,12 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
     return {
       main: (
         <>
-          {renderFieldLabelWithComparisonIndicator('Peak Power (kWp):', elementType, globalComparisonFieldIndicators.peak_power, 'peak_power')}
+          {renderFieldLabelWithComparisonIndicator(fieldId('peak_power'), 'Peak power (kWp):', elementType, globalComparisonFieldIndicators.peak_power, 'peak_power')}
           {newBuildPeakDefault !== undefined && peakPowerInput.value === '' ? <SourceNote>default</SourceNote> : null}
           <div className="element-input" ref={registerBaseFieldRef('peak_power')}>
             <StandardInput
+              id={fieldId('peak_power')}
               {...numericInputProps(peakPowerInput)}
-              aria-label="Peak power"
               placeholder={newBuildPeakDefault === undefined ? undefined : String(newBuildPeakDefault)}
               unit={fieldUnit('peak_power')}
               variant="ghost"
@@ -804,11 +814,11 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
             />
             <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('peak_power', peakPowerInput.value)} issue={getFieldValidationIssue('peak_power', peakPowerInput.value) || undefined} />
           </div>
-          {renderFieldLabel('Pitch (degrees):', elementType, 'pitch')}
+          {renderFieldLabel(fieldId('pitch'), 'Pitch (degrees):', elementType, 'pitch')}
           <div ref={registerBaseFieldRefs('pitch')}>
             {renderHostResetRow('pitch', '°', pitchInput(), onSitePitchInput.value, usePitch)}
           </div>
-          {renderFieldLabel('Orientation (degrees):', elementType, 'orientation360')}
+          {renderFieldLabel(fieldId('orientation360'), 'Orientation (degrees):', elementType, 'orientation360')}
           <div ref={registerBaseFieldRefs('orientation360')}>
             {renderHostResetRow('orientation360', '°', orientationInput(), onSiteOrientationInput.value, useOrientation)}
           </div>
@@ -816,10 +826,10 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
             {sharedInverterNote}
           {hemDatabaseProducts && pvElement && sharedChoices.length > 0 ? (
             <>
-              <div className="element-label">Inverter</div>
+              <div className="element-label"><FieldLabelWords htmlFor={fieldId('inverter_shared_with')}>Inverter</FieldLabelWords></div>
               <div className="element-input" ref={registerBaseFieldRefs('inverter_shared_with')}>
                 <StandardDropdown
-                  aria-label="Inverter"
+                  id={fieldId('inverter_shared_with')}
                   value={inverterChoice(pvExtra).startsWith(SHARED_PREFIX) ? inverterChoice(pvExtra) : ''}
                   onChange={(value) => updateElement(pvElement.id, { extra_json: value ? withInverterChoice(pvExtra, value) : withoutSharedInverter(pvExtra) } as Partial<Element>)}
                   options={[{ value: '', label: 'Its own' }, ...sharedChoices]}
@@ -834,9 +844,10 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
           {/* A products target's PV root has no such field, and the panel needs one: it is stated here. */}
           {hemDatabaseProducts && state.ventilationStrategies.length > 0 && pvElement ? (
             <>
-              <div className="element-label">Panel ventilation</div>
+              <div className="element-label"><FieldLabelWords htmlFor={fieldId('ventilation_strategy')}>Panel ventilation</FieldLabelWords></div>
               <div className="element-input">
                 <StandardDropdown
+                  id={fieldId('ventilation_strategy')}
                   value={typeof ventilationStrategy === 'string' ? ventilationStrategy : ''}
                   onChange={(value) => updateElement(pvElement.id, { extra_json: { ...readRecord(pvElement.extra_json), ventilation_strategy: value || undefined } } as Partial<Element>)}
                   options={state.ventilationStrategies.map((value) => ({ value, label: VENTILATION_STRATEGY_LABELS[value] ?? value }))}
@@ -847,6 +858,7 @@ function pvView(state: OnSiteGenerationFormState, ctx: ElementFormRenderCtx): { 
               </div>
             </>
           ) : null}
+          {closeShading}
           {footprintButtons}
         </>
       ),
@@ -869,7 +881,7 @@ export const onSiteGenerationFormModule: ElementFormModule<OnSiteGenerationFormS
         ? element.pitch
         : (element.pitch ?? '');
     const current = state.getCurrentOrientation(element);
-    const orientation = current === undefined ? '' : roundToInt(current);
+    const orientation = current === undefined ? '' : roundToTwoDecimals(current);
     const baseHeight =
       'base_height' in element && typeof element.base_height === 'number'
         ? roundToTwoDecimals(element.base_height)

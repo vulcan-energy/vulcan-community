@@ -137,6 +137,7 @@
 //    reach a new party wall.
 // Preserved verbatim in reset() below; not fixed speculatively.
 
+import { DOOR_HOST_TYPES } from '../../lib/snapUtils';
 import { readFiniteNumber } from '../../lib/jsonTypes';
 import { storeyBaseWithout } from '../../lib/zoneDerivation';
 import { resolveFieldLabelContent } from '../../lib/schemaDescriptionOverrides';
@@ -384,6 +385,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
       getElementById,
       updateElement,
       commitExistingElementDraft,
+      fieldId,
       renderFieldLabel,
       renderFieldLabelWithComparisonIndicator,
       registerBaseFieldRefs,
@@ -419,11 +421,21 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
     const partDrawn = isPartDrawnWall(selectedElement);
     const partyWallCavityType =
       typeof currentExtra.party_wall_cavity_type === 'string' ? currentExtra.party_wall_cavity_type : '';
+    // A blank cavity takes the fabric preset's: shown, never written (UI conventions §2).
+    const presetCavity = state.partyWallPresetSource?.values.party_wall_cavity_type;
+    const presetCavityType = typeof presetCavity === 'string' ? presetCavity : '';
+    const presetCavityLabel = state.partyWallCavityFields.options.find((option) => option.value === presetCavityType)?.label;
+    const cavityRuns = partyWallCavityType || presetCavityType;
     const partyWallLiningType =
       typeof currentExtra.party_wall_lining_type === 'string' ? currentExtra.party_wall_lining_type : '';
-    // Under construction bands a blank cavity comes from the age band, so the lining shows for it too.
+    // The preset's lining, while the wall follows the preset's cavity too.
+    const presetLining = state.partyWallPresetSource?.values.party_wall_lining_type;
+    const presetLiningType = !partyWallCavityType && typeof presetLining === 'string' ? presetLining : '';
+    const presetLiningLabel = PARTY_WALL_LINING_OPTIONS.find((option) => option.value === presetLiningType)?.label;
+    // Under construction bands a blank cavity comes from the age band, so the lining shows for it too. A lining the
+    // wall states shows whatever its cavity: the run refuses one its cavity takes none of, and the assessor clears it here.
     const showPartyWallLining =
-      elementType === 'BuildingElementPartyWall' && partyWallTakesLining(partyWallCavityType, state.constructionBands);
+      elementType === 'BuildingElementPartyWall' && (partyWallTakesLining(cavityRuns, state.constructionBands) || partyWallLiningType !== '');
     const showPartyWallCavityResistance =
       elementType === 'BuildingElementPartyWall' &&
       state.partyWallCavityFields.supportsResistance && partyWallCavityType === 'defined_resistance';
@@ -436,11 +448,12 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
           })
         )}
         {renderFieldLabel(
+          fieldId('_base_height'),
           `${resolveFieldLabelContent('base_height')}:`,
           elementType,
           '_base_height',
           partDrawn ? <SourceNote>{PART_DRAWN_SOURCE}</SourceNote> : <DerivedSource
-            derived={derivedBaseHeight > 0 ? derivedBaseHeight : null}
+            derived={derivedBaseHeight}
             current={state.adjacentViewerBaseHeightInput.value}
             tolerance={0.01}
             info={<SourceNote>from the floor</SourceNote>}
@@ -461,16 +474,17 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
           style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }}
           ref={registerBaseFieldRefs('_base_height')}
         >
-          {partDrawn ? <Readout value={state.adjacentViewerBaseHeightInput.value} unit={fieldUnit('_base_height')} label="Base height" /> : <StandardInput
+          {partDrawn ? <Readout value={state.adjacentViewerBaseHeightInput.value} unit={fieldUnit('_base_height')} id={fieldId('_base_height')} /> : <StandardInput
+            id={fieldId('_base_height')}
             {...numericInputProps(state.adjacentViewerBaseHeightInput)}
             unit={fieldUnit('_base_height')}
             variant="ghost"
             size="md"
-            className={derivedBaseHeight > 0 && !isOverridden(derivedBaseHeight, state.adjacentViewerBaseHeightInput.value, 0.01) ? 'flex-1 field-value--source' : 'flex-1'}
-            placeholder={derivedBaseHeight > 0 ? String(derivedBaseHeight) : undefined}
+            className={derivedBaseHeight !== null && !isOverridden(derivedBaseHeight, state.adjacentViewerBaseHeightInput.value, 0.01) ? 'flex-1 field-value--source' : 'flex-1'}
+            placeholder={derivedBaseHeight !== null ? String(derivedBaseHeight) : undefined}
           />}
           <div className="field-source-note">
-            Used for the 3D view only
+            {selectedShape !== 'polygon' && DOOR_HOST_TYPES.has(elementType) ? 'The 3D view and new openings use it' : 'Used for the 3D view only'}
           </div>
         </div>
         {(() => {
@@ -499,13 +513,13 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
           if (areaRepeatsSize(selectedElement, selectedShape) && !showInternalSurfaceDoubling) return null;
           return (
             <>
-              {renderFieldLabelWithComparisonIndicator('Area (m²):', elementType, comparisonFieldIndicators.area, 'area', <SourceNote>from the drawing</SourceNote>)}
+              {renderFieldLabelWithComparisonIndicator(fieldId('area'), 'Area (m²):', elementType, comparisonFieldIndicators.area, 'area', <SourceNote>from the drawing</SourceNote>)}
               <div
                 className="element-input"
                 style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }}
                 ref={registerBaseFieldRef('area')}
               >
-                <Readout value={formatToTwoDecimals(shownArea)} unit={fieldUnit('area')} label="Area" />
+                <Readout value={formatToTwoDecimals(shownArea)} unit={fieldUnit('area')} id={fieldId('area')} />
                 {showInternalSurfaceDoubling && (
                   <div className="field-source-note">
                     Doubled: both sides of the internal element
@@ -531,10 +545,22 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
         {elementType === 'BuildingElementPartyWall' && (
           <>
             {/* The cavity type first: its U-value and resistance follow from it. */}
-            {renderFieldLabel('Party Wall Cavity Type:', elementType, 'party_wall_cavity_type',
-              state.constructionBands && !partyWallCavityType ? <SourceNote>from the age band</SourceNote> : undefined)}
+            {renderFieldLabel(fieldId('party_wall_cavity_type'), 'Party wall cavity type:', elementType, 'party_wall_cavity_type',
+              state.constructionBands && !partyWallCavityType ? <SourceNote>from the age band</SourceNote>
+                : state.partyWallPresetSource && presetCavityType ? <PresetSourceTag preset={state.partyWallPresetSource} value={presetCavityType} own={partyWallCavityType}
+                  shown={presetCavityLabel ?? presetCavityType} fieldLabel="Party wall cavity type"
+                  onUse={() => {
+                    if (selection?.type !== 'element') return;
+                    const nextExtra: Record<string, unknown> = { ...currentExtra };
+                    delete nextExtra.party_wall_cavity_type;
+                    if (!partyWallTakesLining(presetCavityType, state.constructionBands)) delete nextExtra.party_wall_lining_type;
+                    delete nextExtra.thermal_resistance_cavity;
+                    state.partyWallCavityResistanceInput.setValue('');
+                    updateElement(selection.id, { extra_json: nextExtra } as Partial<Element>);
+                  }} /> : undefined)}
             <div className="element-input" ref={registerBaseFieldRefs('party_wall_cavity_type')}>
               <StandardDropdown
+                id={fieldId('party_wall_cavity_type')}
                 value={partyWallCavityType}
                 onChange={(value) => {
                   if (selection?.type !== 'element') return;
@@ -542,7 +568,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
                     ...currentExtra,
                     party_wall_cavity_type: value || undefined,
                   };
-                  if (!partyWallTakesLining(value, state.constructionBands)) {
+                  if (!partyWallTakesLining(value || presetCavityType, state.constructionBands)) {
                     delete nextExtra.party_wall_lining_type;
                   }
                   if (value !== 'defined_resistance') {
@@ -557,17 +583,26 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
                   : state.partyWallCavityFields.options}
                 disabled={state.partyWallCavityFields.options.length === 0}
                 error={partyWallCavityType && !state.partyWallCavityFields.options.some(option => option.value === partyWallCavityType) ? 'Choose a cavity type supported by this model.' : undefined}
-                placeholder="Choose"
+                placeholder={presetCavityLabel ?? 'Choose'}
                 variant="ghost"
                 size="md"
               />
             </div>
             {showPartyWallLining && (
               <>
-                {renderFieldLabel('Party Wall Lining Type:', elementType, 'party_wall_lining_type',
-                  state.constructionBands && !partyWallLiningType ? <SourceNote>default</SourceNote> : undefined)}
+                {renderFieldLabel(fieldId('party_wall_lining_type'), 'Party wall lining type:', elementType, 'party_wall_lining_type',
+                  state.constructionBands && !partyWallLiningType ? <SourceNote>default</SourceNote>
+                    : state.partyWallPresetSource && presetLiningType ? <PresetSourceTag preset={state.partyWallPresetSource} value={presetLiningType} own={partyWallLiningType}
+                      shown={presetLiningLabel ?? presetLiningType} fieldLabel="Party wall lining type"
+                      onUse={() => {
+                        if (selection?.type !== 'element') return;
+                        const nextExtra: Record<string, unknown> = { ...currentExtra };
+                        delete nextExtra.party_wall_lining_type;
+                        updateElement(selection.id, { extra_json: nextExtra } as Partial<Element>);
+                      }} /> : undefined)}
                 <div className="element-input" ref={registerBaseFieldRefs('party_wall_lining_type')}>
                   <StandardDropdown
+                    id={fieldId('party_wall_lining_type')}
                     value={partyWallLiningType}
                     onChange={(value) => {
                       if (selection?.type !== 'element') return;
@@ -580,7 +615,7 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
                       } as Partial<Element>);
                     }}
                     options={[
-                      { value: '', label: state.constructionBands ? 'Wet plaster' : 'Not stated' },
+                      { value: '', label: state.constructionBands ? 'Wet plaster' : presetLiningLabel ?? 'Not stated' },
                       ...PARTY_WALL_LINING_OPTIONS,
                     ]}
                     variant="ghost"
@@ -591,9 +626,10 @@ export const adjacentLikeElementFormModule: ElementFormModule<AdjacentLikeElemen
             )}
             {showPartyWallCavityResistance && (
               <>
-                {renderFieldLabel('Cavity Resistance (m²K/W):', elementType, 'thermal_resistance_cavity')}
+                {renderFieldLabel(fieldId('thermal_resistance_cavity'), 'Cavity resistance (m²K/W):', elementType, 'thermal_resistance_cavity')}
                 <div className="element-input" ref={registerBaseFieldRefs('thermal_resistance_cavity')}>
                   <StandardInput
+                    id={fieldId('thermal_resistance_cavity')}
                     {...numericInputProps(state.partyWallCavityResistanceInput)}
                     unit={fieldUnit('thermal_resistance_cavity')}
                     variant="ghost"

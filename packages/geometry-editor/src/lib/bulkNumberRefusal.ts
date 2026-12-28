@@ -5,16 +5,17 @@ import { targetSchemaMode, type GeometrySchemaPort } from '../../../geometry-edi
 import type { Element } from '../geometry/types';
 import type { ValidationResult } from '../geometry/validation/types';
 import { getElementTypeDisplayName } from './displayNames';
+import { atMostMessage } from './rangeMessage';
 import { resolveFieldLabelContent } from './schemaDescriptionOverrides';
 
 /** Vulcan's own limits for a bulk number whose element schema does not list the field it changes. */
 export type BulkNumberBounds = { min?: number; max?: number; exclusiveMin?: boolean };
 
-const boundsError = (value: number, { min, max, exclusiveMin }: BulkNumberBounds): string | undefined => {
+const boundsError = (key: string, value: number, { min, max, exclusiveMin }: BulkNumberBounds): string | undefined => {
   if (min !== undefined && (exclusiveMin ? value <= min : value < min)) {
     return `Enter a value of ${exclusiveMin ? 'more than' : 'at least'} ${min}.`;
   }
-  if (max !== undefined && value > max) return `Enter a value of at most ${max}.`;
+  if (max !== undefined && value > max) return atMostMessage(key, max);
   return undefined;
 };
 
@@ -48,7 +49,7 @@ function elementRefusal(
       port.getSchemaSubtypeForElementData(after.type, after as unknown as Record<string, unknown>))?.properties)
     : {};
   if (listed[key] !== undefined) return undefined;
-  const error = boundsError(value, bounds);
+  const error = boundsError(key, value, bounds);
   return error ? `${resolveFieldLabelContent(key, undefined, after.type)} — ${error}` : undefined;
 }
 

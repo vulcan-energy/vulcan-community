@@ -25,6 +25,7 @@ type CommunityModelValidationError = Readonly<{
   message: string;
   schema_path?: string;
   keyword?: string;
+  row_path?: string;
 }>;
 
 type CommunityModelPreflightError = Readonly<{
@@ -120,6 +121,7 @@ function schemaItems(
     code: error.code,
     schemaPath: error.schema_path,
     keyword: error.keyword,
+    ...(error.row_path ? { rowPath: error.row_path } : {}),
   }));
 }
 

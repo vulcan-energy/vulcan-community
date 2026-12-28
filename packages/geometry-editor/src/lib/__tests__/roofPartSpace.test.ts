@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import type { Element } from '../../geometry/types';
 import { createGeometryStore } from '../../stores/geometryStore';
 import { calculateSuggestedVentilationHeight, deriveZoneProperties } from '../zoneDerivation';
-import { roofPartSpaces } from '../roofPartSpace';
+import { pointInsidePolygon, roofPartSpaces } from '../roofPartSpace';
 import { validateZone } from '../../geometry/validation/validateZone';
 import { getHemieBundle } from '../hemieBundles';
 import { drawRoofPart, roofParameters, type RoofParameters } from '../roofPart';
@@ -64,7 +64,8 @@ describe('a roof part adds its heated space to the zone', () => {
       const state = store.getState();
       const elements = Object.values(state.elementsById) as Element[];
       const derived = deriveZoneProperties({ ...zone, _floorAreaUserOverride: false, _heightUserOverride: false }, elements, state.floors);
-      expect(derived.height).toBe(2.4);
+      // The mean height of the drawing: 336.13 m³ over 157.78 m².
+      expect([derived.height, derived._storeyHeight]).toEqual([2.13, 2.4]);
       expect(derived.volume).toBeCloseTo(336.1, 0);
       expect(calculateSuggestedVentilationHeight(elements, state.floors)).toBe(4.8);
     }
@@ -108,7 +109,7 @@ describe('a roof part adds its heated space to the zone', () => {
     // The file holds 78.89 m², 189.34 m³ and a ventilation zone height of 2.4 m.
     const { store } = load('rir_gable');
     const csv = store.getState().generateCSV({ allowUnresolvedMigration: true });
-    expect(csv).toContain('Zone 1,Zone,336.13,157.78,2.4,');
+    expect(csv).toContain('Zone 1,Zone,336.13,157.78,2.13,');
     expect(csv).toContain('AirPermeability_ventilation_zone_height,4.8,');
     expect(csv).not.toContain('_floor_area_user_override');
   });
@@ -119,11 +120,11 @@ describe('a roof part adds its heated space to the zone', () => {
     const loaded = store.getState().loadFromCSV(readFileSync(join(import.meta.dirname, '../../geometry/__fixtures__/roofs', 'bungalow_rir_gable.csv'), 'utf8'));
     const zone = store.getState().zones[0]!;
     expect([zone.floorArea, zone.livingroom_area, zone.restofdwelling_area]).toEqual([157.78, 50, 107.78]);
-    expect(validateZone(zone, { complianceValidationEnabled: true, primaryFhsZoneId: zone.id, simplifiedThermalBridgingOffered: true, constructionBands: false }).issues.map((i) => i.message)).toEqual([]);
+    expect(validateZone(zone, { floors: [], complianceValidationEnabled: true, primaryFhsZoneId: zone.id, simplifiedThermalBridgingOffered: true, constructionBands: false }).issues.map((i) => i.message)).toEqual([]);
     // The opening notice names the changed value; the converter sends it as HEM:EPC's
     // restofdwelling_area, living and rest together the dwelling's floor area.
     expect(JSON.stringify(loaded.notices)).toContain('107.78');
-    expect(store.getState().generateCSV({ allowUnresolvedMigration: true })).toContain('Zone 1,Zone,336.13,157.78,2.4,TRUE,50,107.78');
+    expect(store.getState().generateCSV({ allowUnresolvedMigration: true })).toContain('Zone 1,Zone,336.13,157.78,2.13,TRUE,50,107.78');
   });
 
   it('a loft adds nothing', () => {
@@ -132,13 +133,14 @@ describe('a roof part adds its heated space to the zone', () => {
     expect(derived.volume).toBeCloseTo(STOREY_VOLUME, 2);
   });
 
-  it('the ventilation zone height counts the room in the roof: storey 2.4 m plus the room’s 2.4 m', () => {
+  it('the ventilation zone height goes to the top of the heated space: the room’s 2.4 m over the storey’s, or the vault’s ridge', () => {
     for (const model of ['rir_gable', 'rir_gable_floor', 'rir_setin', 'rir_hip']) {
       const { elements, state } = load(model);
       expect(calculateSuggestedVentilationHeight(elements, state.floors), model).toBe(4.8);
     }
     const { elements, state } = load('vault');
-    expect(calculateSuggestedVentilationHeight(elements, state.floors)).toBe(2.4);
+    // 2.4 m walls and half of 7.12 m at 30°: 2.4 + 3.56 × tan 30° = 4.455 m.
+    expect(calculateSuggestedVentilationHeight(elements, state.floors)).toBe(4.46);
   });
 
   it('a lower extension beside the bungalow stands at its own walls, with or without a floor drawn in the room', () => {
@@ -232,5 +234,20 @@ describe('the 3D view’s loft ceilings under a roof part', () => {
 
   it('a mansard loft: every slope over the storey’s ceiling, 2.4 m', () => {
     expect(new Set(Object.values(ceilings('mansard')))).toEqual(new Set([2.4]));
+  });
+});
+
+// Values three's ShapeUtils.triangulateShape gave before the ear clipping replaced it: a roof
+// part's saved `at` keeps its wing.
+describe('pointInsidePolygon', () => {
+  it('an L-shaped plan, whose centroid is in the notch: the largest triangle’s centroid', () => {
+    const L = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 2 }, { x: 2, y: 2 }, { x: 2, y: 10 }, { x: 0, y: 10 }];
+    expect(pointInsidePolygon(L)).toEqual({ x: 0.6666666666666666, y: 6.666666666666667 });
+  });
+
+  it('a U-shaped plan with equal triangles: the one three chose', () => {
+    const U = [{ x: 0, y: 0 }, { x: 11.5, y: 0 }, { x: 11.5, y: 10.2 }, { x: 9.2, y: 10.2 }, { x: 9.2, y: 1.8 },
+      { x: 2.3, y: 1.8 }, { x: 2.3, y: 10.2 }, { x: 0, y: 10.2 }];
+    expect(pointInsidePolygon(U)).toEqual({ x: 10.733333333333334, y: 6.8 });
   });
 });

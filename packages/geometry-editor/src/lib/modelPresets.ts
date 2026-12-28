@@ -2,12 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { Element } from '../geometry/types';
-import { fieldLabel } from './fieldPresentation';
-import { PRESET_FIELDS, presetKindOf, presetValues, type PresetField, type PresetKind } from './elementPresetFields';
-import { FABRIC_PRESET_VERSION, PRESET_ID_KEY, type FabricPreset, type FabricRow, type TypePreset } from './fabricPreset';
-import { openAreaOf } from './windowOpenings';
+import type { GeometryStoreApi } from '../stores/geometryStore';
+import { changeWithUndo, type UndoToastPlace } from './undoToast';
+import { sentenceCaseLabel } from './fieldPresentation';
+import { resolveFieldLabelContent } from './schemaDescriptionOverrides';
+import { PARTY_WALL_LINING_CAVITY_TYPES } from './assemblyMaterialFabric';
+import { ASSEMBLY_SET_ASIDE_KEY, layersWrote, setAsideAssemblyEnvelope } from './assemblyAppliedUi';
+import { elementAssemblyFabric, type AssemblyFabric } from './assemblyFabric';
+import { NO_ASSEMBLY_FABRIC_CALCULATOR } from './multiSelectAssemblyApply';
+import { PRESET_FIELDS, presetKindOf, presetParts, presetValues, type PresetField, type PresetKind } from './elementPresetFields';
+import { FABRIC_PRESET_VERSION, fabricPresetProblem, PRESET_ID_KEY, type FabricPreset, type FabricRow, type TypePreset } from './fabricPreset';
+import { buildWindowOpeningFieldPatch, isPhysicalPart, openAreaIsOldRule, windowOpeningChoice, type WindowOpeningSource } from './windowOpenings';
+import { OPENING_STYLE_KEY } from './windowOpenArea';
 import { roundToTwoDecimals } from '../geometry/constants';
 import { openingKind } from './windowCarry';
+import { openNoticeLeftOut } from './openNoticeLine';
 
 /**
  * The dwelling's presets, as the Fabric tab and the element editor's chooser use them: each
@@ -62,8 +71,11 @@ const withVersion = (preset: FabricPreset): FabricPreset => {
 const start = (preset: FabricPreset | null, base: PresetBase): FabricPreset => preset ?? { ...base, values: {} };
 
 /** The model's preset with one preset's values replaced. An empty first preset leaves the type out. */
-export function withPresetValues(preset: FabricPreset | null, base: PresetBase, row: FabricRow, id: string | null, values: Readonly<Record<string, unknown>>): FabricPreset {
+export function withPresetValues(preset: FabricPreset | null, base: PresetBase, row: FabricRow, id: string | null, given: Readonly<Record<string, unknown>>): FabricPreset {
   const current = start(preset, base);
+  // A lining goes with a cavity that takes one (the converter refuses it otherwise): a change of cavity drops it.
+  const values = { ...given };
+  if (!takesLining(values)) delete values.party_wall_lining_type;
   if (id === null) {
     const rows = { ...current.values } as Record<string, unknown>;
     if (Object.keys(values).length) rows[row] = { ...values };
@@ -112,31 +124,51 @@ export function newPresetName(row: FabricRow, taken: readonly string[]): string 
 /** Where the element editor names a preset field for its own context (a window's sill). Every other label is the field's. */
 const EDITOR_LABELS: Readonly<Record<string, string>> = {
   base_height: 'Sill',
+  // The window form's words: HEM:EPC's sections are its Opening type; a window's one opening and its parts.
+  window_sections: 'Opening type',
+  _vulcan_ui_opening_part: 'Part that opens',
+  _vulcan_overheating_opening_style: 'How it opens',
+  _vulcan_overheating_opening_angle: 'Opens to',
+  _vulcan_width_fraction: 'Part width',
+  window_part_list: 'Parts that open',
   shading: 'Attached shading',
   thermal_resistance_construction: 'Thermal resistance',
 };
 
-/** A preset field's label, the element editor's. */
-export const presetFieldLabel = (key: string): string => EDITOR_LABELS[key] ?? fieldLabel(key);
+/** A party wall preset's cavity takes a lining: unfilled, or filled and unsealed. */
+const takesLining = (values: Readonly<Record<string, unknown>>) => PARTY_WALL_LINING_CAVITY_TYPES.has(String(values.party_wall_cavity_type ?? ''));
+
+/** A field's label in the element editor: its editor word (a window's Sill), else the field label for its kind. */
+export const editorFieldLabel = (key: string, elementType?: string): string =>
+  EDITOR_LABELS[key] ?? sentenceCaseLabel(resolveFieldLabelContent(key, undefined, elementType));
+
+/** A preset field's label, the element editor's. A party wall's resistance is to its cavity: its form's label. */
+export const presetFieldLabel = (key: string, kind?: PresetKind): string => (kind === 'party_wall' && key === 'thermal_resistance_construction'
+  ? sentenceCaseLabel(resolveFieldLabelContent(key, undefined, 'BuildingElementPartyWall'))
+  : editorFieldLabel(key));
 
 /** A label inside a sentence: "the U-value", "the colour". */
-export const fieldWords = (key: string): string => {
-  const label = presetFieldLabel(key);
+export const fieldWords = (key: string, kind?: PresetKind): string => {
+  const label = presetFieldLabel(key, kind);
   return /^[A-Z]-/.test(label) ? label : `${label[0]!.toLowerCase()}${label.slice(1)}`;
 };
 
 /**
  * The fields a preset of `kind` can hold, in the editor's order: those elements follow, and those
  * an element takes once (the build-up stands for its id). The colour stands for the solar
- * absorption, which it sets; a thermal resistance shows only where a preset states one.
+ * absorption, which it sets; a thermal resistance shows only where a preset states one in place of
+ * its U-value. A party wall, which holds no U-value of that kind, shows its construction resistance.
  */
 export function presetFieldsOf(kind: PresetKind, values: Readonly<Record<string, unknown>> = {}): { followed: PresetField[]; copied: PresetField[] } {
   const fields = PRESET_FIELDS[kind];
   const statesR = stated(values.thermal_resistance_construction) && !stated(values.u_value);
+  const lined = takesLining(values);
+  const rInPlaceOfU = fields.some((field) => field.key === 'u_value');
   return {
     followed: fields.filter((field) => field.follow
       && field.key !== 'solar_absorption_coeff'
-      && (field.key !== 'thermal_resistance_construction' || statesR)
+      && (field.key !== 'party_wall_lining_type' || lined)
+      && (field.key !== 'thermal_resistance_construction' || statesR || !rInPlaceOfU)
       && !(field.key === 'u_value' && statesR)),
     copied: fields.filter((field) => !field.follow),
   };
@@ -153,7 +185,7 @@ export function heldSummary(kind: PresetKind, entry: Pick<PresetEntry, 'values' 
     ...copied.flatMap((field) => (stated(entry.copied?.[field.key]) ? [field.key] : [])),
   ];
   if (held.every((key) => keyValues.includes(key))) return null;
-  return `Holds ${held.map(fieldWords).join(', ')}`;
+  return `Holds ${held.map((key) => fieldWords(key, kind)).join(', ')}`;
 }
 
 // ── Elements ────────────────────────────────────────────────────────────────────────────────
@@ -162,7 +194,7 @@ const stated = (value: unknown) => value !== undefined && value !== null && valu
 const extraOf = (element: Element) => (element.extra_json ?? {}) as Record<string, unknown>;
 
 /** An element's value for a field, where it stores it (a CSV column or `extra_json`). */
-export function elementFieldValue(element: Element, field: Pick<PresetField, 'key' | 'at'>): unknown {
+function elementFieldValue(element: Element, field: Pick<PresetField, 'key' | 'at'>): unknown {
   const value = field.at === 'column' ? (element as unknown as Record<string, unknown>)[field.key] : extraOf(element)[field.key];
   return stated(value) ? value : undefined;
 }
@@ -175,22 +207,43 @@ const PAIRED: Readonly<Record<string, readonly string[]>> = {
   thermal_resistance_construction: ['u_value', 'thermal_resistance_construction'],
 };
 
-/** The followed values the element states itself, by key: its own values. */
-export function ownFollowedValues(element: Element, kind: PresetKind): Record<string, unknown> {
+/**
+ * The followed values the element holds, by key. A window's parts list counts only when it
+ * lists parts that open (`isPhysicalPart`): the one-entry airflow list every single opening writes is not a parts list,
+ * and does not keep a preset's off (the converter's `follow`).
+ */
+function heldFollowedValues(element: Element, kind: PresetKind): Record<string, unknown> {
   return Object.fromEntries(PRESET_FIELDS[kind].flatMap((field) => {
     const value = field.follow ? elementFieldValue(element, field) : undefined;
+    if (field.key === 'window_part_list' && !(Array.isArray(value) && value.some(isPhysicalPart))) return [];
     return value === undefined ? [] : [[field.key, value]];
   }));
 }
 
+/** The followed values the element states itself, by key: its own values. A value its layers wrote is the layers'. */
+export function ownFollowedValues(element: Element, kind: PresetKind): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(heldFollowedValues(element, kind)).filter(([key]) => !layersWrote(extraOf(element), key)));
+}
+
 /**
- * What a preset gives the element for each value it states itself: a type's first preset leaves
+ * The own values that a preset now gives in the element's place: `values`, without a U-value or resistance typed over
+ * layers set aside. To clear that one takes the layers away (`clearOwnPatch`), so it stays, the same as the preset's.
+ * An element with layers keeps every value: its layers keep the preset's heat capacity off, and go when a mass class does.
+ */
+export function keysMovedToPreset(element: Element, values: Readonly<Record<string, unknown>>): string[] {
+  if (extraOf(element).vulcan_assembly_v1) return [];
+  const hasLayersAside = setAsideAssemblyEnvelope(element.extra_json) !== null;
+  return Object.keys(values).filter((key) => !(hasLayersAside && PAIRED.u_value!.includes(key)));
+}
+
+/**
+ * What a preset gives the element for each value it has: a type's first preset leaves
  * each value it does not state to the defaults file (`fromFile`). What its own values override.
  */
 export function presetGives(entry: PresetEntry, element: Element, kind: PresetKind, fromFile: (key: string) => unknown): Record<string, unknown> {
   if (entry.id !== null) return { ...entry.values };
   return {
-    ...Object.fromEntries(Object.keys(ownFollowedValues(element, kind)).flatMap((key) => {
+    ...Object.fromEntries(Object.keys(valuesForPreset(element, kind)).flatMap((key) => {
       const value = fromFile(key);
       return value === undefined ? [] : [[key, value]];
     })),
@@ -233,18 +286,53 @@ export function clearOwnPatch(element: Element, kind: PresetKind, keys: readonly
       extraChanged = true;
     }
   }
+  // Layers under a cleared U-value go too: else they come back, and the element takes them, not the preset's U-value.
+  if (extraChanged && PAIRED.u_value!.some((key) => cleared.has(key))) delete extra[ASSEMBLY_SET_ASIDE_KEY];
   if (extraChanged) patch.extra_json = extra;
-  // An open area the editor worked out from the free area height goes with it: else it would keep
-  // the window's old opening, and the run would never take the preset's (`give_open_area`).
-  if (cleared.has('free_area_height') && derivedOpenArea(element)) patch.max_window_open_area = undefined;
+  // An open area an earlier Vulcan worked out from the free area height goes with it: else the window would keep its
+  // old opening, and never take the preset's.
+  if (cleared.has('free_area_height') && openAreaIsOldRuleOn(element)) patch.max_window_open_area = undefined;
   return patch as Partial<Element>;
 }
 
-/** True when the window's stated open area is its width times its own free area height (`openAreaOf`). */
-export function derivedOpenArea(element: Element): boolean {
+/** True when the window's own open area is the one an earlier Vulcan wrote from its own free area height (`openAreaIsOldRule`). */
+export function openAreaIsOldRuleOn(element: Element): boolean {
   const { width, height, free_area_height: free, max_window_open_area: open } = element as unknown as Record<string, unknown>;
-  if (typeof open !== 'number' || typeof free !== 'number' || typeof width !== 'number') return false;
-  return Math.abs(openAreaOf(width, typeof height === 'number' ? height : free, free) - open) <= 0.005;
+  const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+  return openAreaIsOldRule(number(open), windowOpeningChoice(element as unknown as WindowOpeningSource),
+    { width: number(width), height: number(height), freeHeight: number(free) });
+}
+
+/**
+ * A window that follows a preset which says how it opens, but whose own open area is the one an earlier Vulcan wrote
+ * as width × free area height (`openAreaIsOldRuleOn`): the old value goes, so the run takes the Approved Document O
+ * value, as choosing the preset does (`choosePresetPatch`). This catches a preset that got How it opens after the
+ * window chose it. `followedById` is each element as it runs (`followedElementsById`). One line per window, for the
+ * open notice; a window that states How it opens itself, or a typed open area, stays.
+ */
+export function oldRuleUnderPresetStyle(
+  elementsById: Readonly<Record<string, Element>>,
+  followedById: Readonly<Record<string, Element>>,
+): { lines: string[]; changed: Record<string, Element> } {
+  const lines: string[] = [];
+  const changed: Record<string, Element> = {};
+  for (const element of Object.values(elementsById)) {
+    if (element.type !== 'BuildingElementTransparent') continue;
+    const own = extraOf(element);
+    const followed = followedById[element.id];
+    const followedStyle = followed && followed !== element ? extraOf(followed)[OPENING_STYLE_KEY] : undefined;
+    if (OPENING_STYLE_KEY in own || typeof followedStyle !== 'string' || !openAreaIsOldRuleOn(element)) continue;
+    const open = (element as { max_window_open_area?: number }).max_window_open_area!;
+    const { extra_json: extra, ...columns } = buildWindowOpeningFieldPatch(element as unknown as WindowOpeningSource, 'max_window_open_area', '');
+    const blanked = Object.fromEntries(Object.entries(columns).map(([key, value]) => [key, value === '' ? undefined : value]));
+    changed[element.id] = { ...element, ...blanked, ...(extra ? { extra_json: extra } : {}) } as Element;
+    lines.push(openNoticeLeftOut({
+      what: `${element.name} open area`,
+      before: `${open} m²`,
+      why: 'its preset says how it opens, so Vulcan takes the open area from Approved Document O',
+    }));
+  }
+  return { lines, changed };
 }
 
 /**
@@ -277,7 +365,16 @@ export function choosePresetPatch(element: Element, entry: PresetEntry, placeSil
     const height = Number(patch.height ?? (element as { height?: unknown }).height);
     if (width > 0 && height > 0) patch.area = roundToTwoDecimals(width * height);
   }
-  patch.extra_json = extra;
+  // A preset that says how the window opens clears an open area the old width × free area height rule wrote, as
+  // choosing How it opens does (`buildOpeningChoicePatch`): the table value runs.
+  let extraOut: Record<string, unknown> = extra;
+  if (kind === 'window' && typeof entry.values[OPENING_STYLE_KEY] === 'string' && !(OPENING_STYLE_KEY in extra) && openAreaIsOldRuleOn(element)) {
+    const cleared = buildWindowOpeningFieldPatch({ ...(element as unknown as WindowOpeningSource), extra_json: extra }, 'max_window_open_area', '');
+    const { extra_json: clearedExtra, ...columns } = cleared;
+    Object.assign(patch, columns);
+    if (clearedExtra) extraOut = clearedExtra as Record<string, unknown>;
+  }
+  patch.extra_json = extraOut;
   return { patch: patch as Partial<Element>, copied };
 }
 
@@ -340,16 +437,39 @@ export function drawnPresetPatch(entry: PresetEntry, opening: 'window' | 'roofli
   return { ...copied, extra_json: { ...buildUp, ...(patch.extra_json as Record<string, unknown>) } };
 }
 
+const givenWord = (kind: PresetKind) => (kind === 'party_wall' || kind === 'ground_floor' ? 'resistance' : 'U-value');
+/** Why an element's layers give no preset its U-value; undefined when they do, or with no layers. */
+export function layersProblem(element: Element, kind: PresetKind): string | undefined {
+  const result = elementAssemblyFabric(element);
+  return !extraOf(element).vulcan_assembly_v1 || result?.fabric ? undefined
+    : `the layers of ${element.name} give no ${givenWord(kind)}. ${(result?.errors[0] ?? NO_ASSEMBLY_FABRIC_CALCULATOR).replace(/\.$/, '')}`;
+}
+/** Said when a preset takes its values from an element with layers. */
+export const layersStayWords = (element: Element, kind: PresetKind): string =>
+  (extraOf(element).vulcan_assembly_v1 ? ` The preset holds the ${givenWord(kind)}, not the layers.` : '');
+
+/** What an element's layers give, as a preset of its kind states it: a U-value, or a party wall's or ground floor's resistance. */
+const layersGive = (kind: PresetKind, { u_value, thermal_resistance_construction }: AssemblyFabric): Record<string, unknown> => (
+  kind === 'party_wall' ? { thermal_resistance_construction }
+    : kind === 'ground_floor' ? { thermal_resistance_floor_construction: thermal_resistance_construction } : { u_value });
+
+/** The element's values that its preset takes on Save as preset and Update: its own, and what its layers wrote and give. */
+export function valuesForPreset(element: Element, kind: PresetKind): Record<string, unknown> {
+  const fabric = elementAssemblyFabric(element)?.fabric;
+  return { ...heldFollowedValues(element, kind), ...(fabric && layersGive(kind, fabric)) };
+}
+
 /**
  * A new preset of the element's kind from the element: the values it follows (`followed`, what
- * its preset gives it) and its own, and, copied once, a window's size, sill (`sill`, above its own
- * wall) and shading or a door's height. A colour stands for the solar absorption it sets.
+ * its preset gives it) and those it holds, and, copied once, a window's size, sill (`sill`, above its own
+ * wall) and shading or a door's height. A colour stands for the solar absorption it sets. Layers stay the element's:
+ * the preset states the value they give (`layersGive`).
  */
 export function presetFromElement(element: Element, kind: PresetKind, name: string, id: string, followed: Readonly<Record<string, unknown>>, sill?: number): TypePreset {
   const base = { ...followed };
   if (stated(base.colour)) delete base.solar_absorption_coeff;
   if (stated(base.u_value)) delete base.thermal_resistance_construction;
-  const values = withOwnValues(base, ownFollowedValues(element, kind));
+  const values = withOwnValues(base, valuesForPreset(element, kind));
   const source = kind === 'window' ? { ...element, base_height: sill } : element;
   const { fields, extra } = presetValues(kind, source as unknown as Record<string, unknown>);
   const copied: Record<string, unknown> = {};
@@ -361,18 +481,37 @@ export function presetFromElement(element: Element, kind: PresetKind, name: stri
   }
   // The stored form of a followed extra value (a mass distribution class by its code, say).
   for (const field of PRESET_FIELDS[kind]) {
+    // A window's parts list is its own only when it lists parts (`heldFollowedValues`), never its airflow list.
+    if (field.key === 'window_part_list') continue;
     if (field.follow && field.at === 'extra' && field.key in extra && field.key in values) values[field.key] = extra[field.key];
   }
+  // A preset's parts hold no mid height: the drawing places each part on every window that takes them.
+  if (Array.isArray(values.window_part_list)) values.window_part_list = presetParts(values.window_part_list) ?? values.window_part_list;
   return {
-    id, row: kind as FabricRow, name, values,
+    id, row: kind as FabricRow, name, values: holdableValues(kind as FabricRow, values),
     ...(Object.keys(copied).length ? { copied } : {}),
   };
+}
+
+/**
+ * The values a preset of `row` can hold, by the converter's check (`fabricPresetProblem`), each with
+ * those before it in the field order: a defined cavity resistance, say, stays the element's own.
+ */
+export function holdableValues(row: FabricRow, values: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const order = (PRESET_FIELDS[row as PresetKind] ?? []).map((field) => field.key);
+  const keys = Object.keys(values).sort((a, b) => (order.indexOf(a) + 1 || Infinity) - (order.indexOf(b) + 1 || Infinity));
+  const held: Record<string, unknown> = {};
+  for (const key of keys) {
+    const next = { ...held, [key]: values[key] };
+    if (!fabricPresetProblem({ name: 'Check', family: 'fhs', version: FABRIC_PRESET_VERSION, values: { [row]: next } })) held[key] = values[key];
+  }
+  return held;
 }
 
 // ── Words ───────────────────────────────────────────────────────────────────────────────────
 
 /** A value in a sentence: a number to 3 decimals, Yes or No, a list as "set". */
-export function valueWords(value: unknown): string {
+function valueWords(value: unknown): string {
   if (typeof value === 'number') return String(Math.round(value * 1000) / 1000);
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (Array.isArray(value) || (value && typeof value === 'object')) return 'set';
@@ -450,4 +589,22 @@ export function kindChangeMessage(moved: readonly { name: string; row: FabricRow
   return rows.length === 1
     ? `${moved.length} elements are now ${rowInfo(rows[0]!).plural}, so they use the first ${rowInfo(rows[0]!).one} preset.`
     : `${moved.length} elements changed kind, so each uses the first preset of its new kind.`;
+}
+
+/** The toast after "Use the first preset". */
+const USE_FIRST_PRESET = "The elements now use the first preset of their kind.";
+
+/**
+ * "Use the first preset": each element stops naming a preset (one the model does not have, or one for another kind,
+ * E073) and follows its kind's first preset, in one undo step. The Fabric tab's line and the run blocker's button.
+ */
+export function giveFirstPreset(store: GeometryStoreApi, elementIds: readonly string[], at: UndoToastPlace): void {
+  changeWithUndo(store, USE_FIRST_PRESET, () => elementIds.forEach((id) => {
+    const element = store.getState().elementsById[id];
+    // The callers pass ids of elements the model holds now: a missing one is a caller fault.
+    if (!element) throw new Error(`giveFirstPreset: no element ${id}`);
+    const extra = { ...(element.extra_json ?? {}) } as Record<string, unknown>;
+    delete extra[PRESET_ID_KEY];
+    store.getState().updateElement(id, { extra_json: extra } as Partial<Element>, true);
+  }), { at });
 }

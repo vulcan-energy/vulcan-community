@@ -24,5 +24,3 @@ wasm-bindgen = "0.2"
 # Select the browser entropy backend for both versions pulled by the pinned HEM/FHS graph.
 getrandom = { version = "0.3.3", features = ["wasm_js"], default-features = false }
 getrandom04 = { package = "getrandom", version = "0.4.2", features = ["wasm_js"], default-features = false }
-js-sys = "0.3"
-wasm-bindgen-rayon = { version = "1.3.0", default-features = false, features = ["no-bundler"] }

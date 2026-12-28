@@ -30,6 +30,12 @@ describe('PresetChooser keys', () => {
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
 
+  it('gives the whole preset name as the chooser hint, as its label may be cut short', () => {
+    render(<PresetChooser entries={[{ id: 'long', name: 'Double glazed timber frame wall 0.18' }]} currentId="long" kindWord="wall" onChoose={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Preset: Double glazed timber frame wall 0.18' }))
+      .toHaveAccessibleDescription('Double glazed timber frame wall 0.18');
+  });
+
   it('closes on Escape and gives the focus back to the chooser', async () => {
     const user = userEvent.setup();
     render(<PresetChooser entries={[{ id: null, name: 'Standard template' }]} currentId={null} kindWord="wall" onChoose={vi.fn()} onEdit={vi.fn()} />);
@@ -75,5 +81,28 @@ describe('PresetChooser for preset files', () => {
     expect(within(screen.getByRole('menu')).queryByRole('note')).toBeNull();
     expect(within(screen.getByRole('menu')).getByRole('separator')).toBeInTheDocument();
     expect(screen.getByRole('menuitemradio', { name: /Typical 415 W panel/ })).toHaveTextContent('Library');
+  });
+});
+
+describe('PresetChooser edit pencil', () => {
+  const entries = [{ id: null, name: 'Standard template' }, { id: 'tc', name: 'Timber-clad wall' }];
+
+  it('opens the chosen preset in the editor, named for the preset, without opening the menu', async () => {
+    const user = userEvent.setup();
+    const onEdit = vi.fn();
+    render(<PresetChooser entries={entries} currentId="tc" kindWord="wall" onChoose={vi.fn()} onEdit={onEdit} />);
+    await user.click(screen.getByRole('button', { name: 'Edit preset Timber-clad wall' }));
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('is absent where there is no editor row (None (manual)), for several elements and in the Draw toolbar', () => {
+    const none = [{ id: null, name: 'None (manual)' }];
+    const { rerender } = render(<PresetChooser entries={none} currentId={null} kindWord="solar panel" onChoose={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: /^Edit preset/ })).not.toBeInTheDocument();
+    rerender(<PresetChooser entries={entries} currentId="tc" kindWord="wall" onChoose={vi.fn()} onEdit={vi.fn()} mixed={2} />);
+    expect(screen.queryByRole('button', { name: /^Edit preset/ })).not.toBeInTheDocument();
+    rerender(<PresetChooser entries={entries} currentId="tc" kindWord="wall" onChoose={vi.fn()} onEdit={vi.fn()} editLabel="Edit presets…" />);
+    expect(screen.queryByRole('button', { name: /^Edit preset/ })).not.toBeInTheDocument();
   });
 });

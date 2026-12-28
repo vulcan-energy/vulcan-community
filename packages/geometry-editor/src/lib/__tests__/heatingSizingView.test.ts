@@ -119,6 +119,12 @@ describe('heatSourceView', () => {
     expect(v.pill).toEqual({ label: 'Too big', tone: 'warning' });
     expect(v.sentence).toBe('It will switch on and off all year.');
   });
+  it('too big with one size to choose from: information, not a warning, and the reason', () => {
+    const v = hsv(heatSourceView(src({ kind: 'Boiler', verdict: 'too-big', designLossKw: 2, minKw: 3, oneSize: true }), conditions));
+    expect(v.pill).toEqual({ label: 'Too big', tone: 'neutral' });
+    expect(v.bar.tone).toBe('info');
+    expect(v.sentence).toBe('It will switch on and off all year. HEM:EPC has one size for this boiler.');
+  });
   it('no minimum: the label drops the minimum; the segment starts at zero', () => {
     const v = hsv(heatSourceView(src({ minKw: null }), conditions));
     expect(plain(v.bar.segLabel)).toBe('6.5 kW on the design day');

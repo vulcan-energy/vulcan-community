@@ -10,6 +10,7 @@ import type { GeometrySchemaMode, GeometrySchemaPort } from '../../../geometry-e
 import { dereferenceSchemaNodeInRoot } from './subschemaCache';
 import type { BundledAssemblyLibrary } from './assemblyLibrary';
 import type { AssemblyElementMode, MaterialRow } from './assemblyTypes';
+import { isOwnMaterialId } from './assemblyUserLibrary';
 import { resolveFieldLabelContent } from './schemaDescriptionOverrides';
 
 /** Categories omitted for vertical / pitched opaque fabric (not ground-floor). */
@@ -76,7 +77,7 @@ export function applyHeatedAdjacentHalfToArealJPerM2K(
   return arealJPerM2K;
 }
 
-export function readVulcanUiPartyElementFromExtraJson(extra_json: unknown): boolean {
+function readVulcanUiPartyElementFromExtraJson(extra_json: unknown): boolean {
   if (!extra_json || typeof extra_json !== 'object' || Array.isArray(extra_json)) return false;
   return (extra_json as Record<string, unknown>)[VULCAN_UI_PARTY_ELEMENT_KEY] === true;
 }
@@ -93,7 +94,7 @@ export function materialSelectableInAssemblyCalculator(
   elementMode: AssemblyElementMode,
   m: MaterialRow,
 ): boolean {
-  if (m.id.startsWith('user:mat:')) return true;
+  if (isOwnMaterialId(m.id)) return true;
   const cat = m.category ?? 'uncategorized';
   if (elementMode === 'BuildingElementGround') {
     if (GROUND_EXCLUDED_MATERIAL_CATEGORIES.has(cat)) return false;
@@ -108,11 +109,32 @@ export function materialSelectableInAssemblyCalculator(
   return true;
 }
 
-function materialOption(m: MaterialRow): { value: string; label: string; description: string } {
+/**
+ * What the trade calls a material that the library names another way, by its name: a workspace keeps its own copy of
+ * the library. Only names for the same material: XPS is not EPS, so it finds nothing where the library has none.
+ */
+const TRADE_NAMES: readonly (readonly [name: RegExp, words: string])[] = [
+  [/polyisocyanurate/i, 'PIR'],
+  [/polyurethane/i, 'PUR'],
+  [/expanded polystyrene/i, 'EPS'],
+  // Not "Dense Eps Slab Insulation (styrofoam)": Styrofoam is a brand of extruded polystyrene.
+  [/^eps\b/i, 'expanded polystyrene'],
+  [/^mineral (wool|fibre)\b/i, 'mineral wool rockwool stone wool'],
+  [/^glass-?(wool|fibre)/i, 'mineral wool glass wool fibreglass'],
+  [/plaster board/i, 'plasterboard'],
+];
+
+/** The assessor's own materials, apart from the library's: one can have the name of the material that it started from. */
+const OWN_SECTION = 'yours';
+
+type MaterialOption = { value: string; label: string; description: string; searchText: string };
+
+function materialOption(m: MaterialRow): MaterialOption {
   return {
     value: m.id,
     label: m.name,
     description: `λ ${m.lambda_W_mK} W/m·K${m.density_kg_m3 != null ? ` · ρ ${m.density_kg_m3} kg/m³` : ''}`,
+    searchText: TRADE_NAMES.flatMap(([name, words]) => (name.test(m.name) ? [words] : [])).join(' '),
   };
 }
 
@@ -125,25 +147,22 @@ export function buildAssemblyMaterialPickerSections(
   library: BundledAssemblyLibrary,
   elementMode: AssemblyElementMode,
   legacySolidMaterialId: string | undefined,
-): { title: string; options: { value: string; label: string; description: string }[] }[] {
+): { title: string; options: MaterialOption[] }[] {
   const order = library.materialCategories;
-  const labelById = new Map(order.map((c) => [c.id, c.label]));
+  const labelById = new Map([...order.map((c) => [c.id, c.label] as const), [OWN_SECTION, 'Yours'] as const]);
 
   const selectable = (m: MaterialRow) => materialSelectableInAssemblyCalculator(elementMode, m);
 
   const byCat = new Map<string, MaterialRow[]>();
   for (const m of library.materialsById.values()) {
     if (!selectable(m)) continue;
-    const cid = m.category ?? 'uncategorized';
+    const cid = isOwnMaterialId(m.id) ? OWN_SECTION : m.category ?? 'uncategorized';
     if (!byCat.has(cid)) byCat.set(cid, []);
     byCat.get(cid)!.push(m);
   }
 
   const seen = new Set<string>();
-  const sections: {
-    title: string;
-    options: { value: string; label: string; description: string }[];
-  }[] = [];
+  const sections: { title: string; options: MaterialOption[] }[] = [];
 
   const legacy =
     legacySolidMaterialId && library.materialsById.has(legacySolidMaterialId)
@@ -205,7 +224,8 @@ export function partyWallFabricPatch(key: PartyWallFabricField['key'], value: nu
 }
 
 
-const PARTY_WALL_CAVITY_OPTIONS = [
+/** The party wall cavity types, as the form lists them. */
+export const PARTY_WALL_CAVITY_OPTIONS = [
   { value: 'solid', label: 'Solid' },
   { value: 'unfilled_unsealed', label: 'Unfilled, unsealed' },
   { value: 'unfilled_sealed', label: 'Unfilled, sealed' },
@@ -213,6 +233,9 @@ const PARTY_WALL_CAVITY_OPTIONS = [
   { value: 'filled_unsealed', label: 'Filled, unsealed' },
   { value: 'defined_resistance', label: 'Defined resistance' },
 ];
+
+/** The cavity types a party wall preset offers: every target takes them. Not a defined resistance, which needs the cavity's own resistance. */
+export const PARTY_WALL_PRESET_CAVITY_OPTIONS = PARTY_WALL_CAVITY_OPTIONS.filter((option) => option.value !== 'defined_resistance');
 
 /** The cavity types whose party wall takes a lining (the schema's conditional requirement). */
 export const PARTY_WALL_LINING_CAVITY_TYPES: ReadonlySet<string> = new Set(['unfilled_unsealed', 'unfilled_sealed', 'filled_unsealed']);

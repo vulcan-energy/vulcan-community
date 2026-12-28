@@ -4,7 +4,7 @@
 import type { Element } from '../geometry/types';
 import { getElementShape } from './shapeUtils';
 
-export const ELEMENT_CATEGORY_GHOST_STORAGE_KEY = 'hem:elementCategoryGhost';
+const ELEMENT_CATEGORY_GHOST_STORAGE_KEY = 'hem:elementCategoryGhost';
 /** Multiplier applied to canvas/3D opacity for “hidden” categories (0 = fully invisible, still non-interactive). */
 export const CATEGORY_GHOST_OPACITY_FACTOR = 0 as const;
 
@@ -14,7 +14,8 @@ export type ElementCategoryGhostKey =
   | 'ductwork'
   | 'pipework'
   | 'slopedRoofs'
-  | 'vents';
+  | 'vents'
+  | 'externalShading';
 
 /**
  * `true` means: elements in that category are fully hidden on 2D/3D (opacity 0, non-interactive);
@@ -29,6 +30,7 @@ export const ELEMENT_CATEGORY_GHOST_DEFAULTS: ElementCategoryGhostState = {
   pipework: false,
   slopedRoofs: false,
   vents: false,
+  externalShading: false,
 };
 
 export const ELEMENT_CATEGORY_GHOST_OPTIONS: Array<{ key: ElementCategoryGhostKey; label: string }> = [
@@ -37,7 +39,8 @@ export const ELEMENT_CATEGORY_GHOST_OPTIONS: Array<{ key: ElementCategoryGhostKe
   { key: 'ductwork', label: 'Ductwork' },
   { key: 'pipework', label: 'Pipework' },
   { key: 'slopedRoofs', label: 'Sloped roofs' },
-  { key: 'vents', label: 'Vents' },
+  { key: 'vents', label: 'Air vents' },
+  { key: 'externalShading', label: 'External shading' },
 ];
 
 export function loadElementCategoryGhostState(): ElementCategoryGhostState {
@@ -92,6 +95,9 @@ export function elementIsCategoryGhost(element: Element, state: ElementCategoryG
     return true;
   }
   if (state.vents && element.type === 'Vents') {
+    return true;
+  }
+  if (state.externalShading && element.type === 'ContextShading') {
     return true;
   }
   return false;

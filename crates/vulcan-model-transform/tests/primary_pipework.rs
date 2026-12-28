@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Primary pipework has two sources: a cylinder's own `primary_pipework` on its Systems row, and
-//! drawn primary Water Pipework rows. Authored data is never replaced or removed silently.
+//! drawn primary Water Pipework rows. Authored data is never replaced or removed silently. Each rule
+//! holds for both stores that HEM reads it on: a storage tank and a smart hot water tank.
 
 use serde_json::{json, Value};
 use vulcan_model_transform::{
@@ -97,7 +98,20 @@ fn profiles() -> [(ModelProfile, ConversionProfile, &'static str, &'static str);
     ]
 }
 
+/// Each target's conversion of the CSV with its cylinder as a storage tank, then as a smart hot water tank.
 fn convert_all(csv: &str) -> Vec<(String, TransformOutput)> {
+    let smart = csv.replace("StorageTank", "SmartHotWaterTank");
+    [("StorageTank", csv), ("SmartHotWaterTank", smart.as_str())]
+        .into_iter()
+        .flat_map(|(tank, csv)| {
+            convert(csv)
+                .into_iter()
+                .map(move |(label, output)| (format!("{tank} {label}"), output))
+        })
+        .collect()
+}
+
+fn convert(csv: &str) -> Vec<(String, TransformOutput)> {
     profiles()
         .into_iter()
         .map(|(profile, conversion_profile, version, schema)| {
@@ -157,9 +171,15 @@ fn authored_and_drawn_primary_pipework_that_differ_fail_naming_both() {
             .find(|e| e.code == "E067")
             .unwrap_or_else(|| panic!("{label}: no E067 in {:?}", codes(&output)));
         assert_eq!(error.path, PATH, "{label}");
-        for name in ["hw cylinder", "Tank", "Riser"] {
+        // Named by their rows, not the cylinder's model key.
+        for name in ["'Tank'", "'Riser'"] {
             assert!(error.message.contains(name), "{label}: {}", error.message);
         }
+        assert!(
+            !error.message.contains("hw cylinder"),
+            "{label}: {}",
+            error.message
+        );
         // The authored value is not replaced by the drawn one.
         assert_eq!(lengths(&output), Some(vec![AUTHORED_LENGTH]), "{label}");
     }
@@ -290,5 +310,87 @@ fn a_hidden_preset_copy_on_a_heat_source_rows_cylinder_gives_way_to_drawn_rows()
         assert_eq!(lengths(&output), Some(vec![DRAWN_LENGTH]), "{label}");
         assert!(!codes(&output).contains(&"E067".into()), "{label}");
         assert!(notice(&output).is_some(), "{label}");
+    }
+}
+
+/// Hand-written Core data can hold two tanks: each takes the drawn pipes, whatever its type.
+#[test]
+fn a_cylinder_and_a_smart_tank_both_take_the_drawn_rows() {
+    let one = csv(None, Some("presets"), "", Some(DRAWN_LENGTH));
+    let row = one.lines().find(|line| line.starts_with("Tank,")).unwrap();
+    let second = row
+        .replacen("Tank,", "Smart,", 1)
+        .replace("hw cylinder", "smart")
+        .replace("StorageTank", "SmartHotWaterTank");
+    let both = convert(&one.replace(row, &format!("{row}\n{second}")));
+    for (label, output) in both {
+        // HEM:FHS takes the source named `hw cylinder` alone, and names the other.
+        if label.starts_with("Fhs") {
+            assert_eq!(lengths(&output), Some(vec![DRAWN_LENGTH]), "{label}");
+            assert!(
+                output
+                    .schema_omissions
+                    .iter()
+                    .any(|n| n.path == "/HotWaterSource/smart"),
+                "{label}: {:?}",
+                output.schema_omissions
+            );
+            continue;
+        }
+        for name in ["hw cylinder", "smart"] {
+            assert_eq!(
+                output.model["HotWaterSource"][name]["primary_pipework"][0]["length"], DRAWN_LENGTH,
+                "{label} {name}"
+            );
+        }
+    }
+}
+
+/// HEM:EPC, new and existing: the drawn pipes reach the tank as drawn, and no default pipe or notice does.
+#[test]
+fn epc_sends_the_drawn_pipes_to_a_cylinder_and_a_smart_tank_alike() {
+    let read = |path: &str| {
+        std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    };
+    let product_data: std::collections::BTreeMap<String, String> = std::fs::read_dir(format!(
+        "{}/../../data/hem_database/1.0.0a10",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+    .map(|entry| {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        (name, std::fs::read_to_string(&path).unwrap())
+    })
+    .collect();
+    for fixture in [
+        "new_build/house_two_storey_wwhrs",
+        "existing/elec_boiler_product",
+    ] {
+        let csv = read(&format!("tests/fixtures/epc_full_input/{fixture}.csv"));
+        for tank in ["StorageTank", "SmartHotWaterTank"] {
+            let output = transform_geometry_csv(TransformRequest {
+                csv: csv.replace("StorageTank", tank),
+                schema_json: read("../../data/schemas/hem_epc_orchestrator_input.schema.json"),
+                defaults_json: read("../../data/defaults/defaults_template_epc.json"),
+                profile: ModelProfile::Epc,
+                conversion_profile: ConversionProfile::EpcFullInputV1,
+                product_data: product_data.clone(),
+                version_metadata: VersionMetadata {
+                    hem_core_version: "2.0.0a4".into(),
+                    wrapper_version: Some("0.13.2".into()),
+                },
+            })
+            .expect("conversion returns a model");
+            let label = format!("{fixture} {tank}");
+            assert_eq!(lengths(&output), Some(vec![5.08, 1.04]), "{label}");
+            assert!(
+                !output
+                    .schema_omissions
+                    .iter()
+                    .any(|n| n.message.contains("no primary pipework is drawn")),
+                "{label}"
+            );
+        }
     }
 }

@@ -1,8 +1,8 @@
 {
-  "about": "Two rules the converter owns and the geometry editor restates, by case. total_area is what HEM is sent for each ground floor when none is typed: builder.rs automatic_ground_total_areas and groundFloorArea.ts deriveAutomaticGroundTotalAreas. u_basis is the total area and exposed perimeter the floor calculation takes for its U-value: builder.rs ground_u_bases and groundFloorArea.ts deriveGroundUValueBases. A row's storey is its floor_id, else the whole metres of its first point's z. A drawn basement, and the floor of a part the model does not enter (a separated or unheated conservatory, or one with no type), is no part of a storey's floor.",
+  "about": "One rule the converter owns and the geometry editor restates, by case. whole_floor is the total area and exposed perimeter HEM is sent for each ground floor, and its U-value takes: builder.rs ground_u_bases and groundFloorArea.ts deriveGroundUValueBases (deriveAutomaticGroundTotalAreas gives the same total area for a storey with none typed). A typed total area is the storey's: the storey's other pieces take it, the one on the largest piece when two differ. A row's storey is its floor_id, else the whole metres of its first point's z. A basement, drawn or typed on its row with no points, and the floor of a part the model does not enter (a separated or unheated conservatory, or one with no type), is no part of a storey's floor.",
   "cases": [
     {
-      "id": "one zone: each floor its own total area, the storey's for the U",
+      "id": "one zone: each floor the storey's",
       "rows": [
         {
           "name": "ground 0a",
@@ -19,11 +19,7 @@
           "perimeter": 9.5
         }
       ],
-      "expected": {
-        "ground 0a": 20,
-        "ground 0b": 22.37
-      },
-      "u_basis": {
+      "whole_floor": {
         "ground 0a": [
           42.37,
           22.5
@@ -59,12 +55,7 @@
           "perimeter": 8
         }
       ],
-      "expected": {
-        "living ground": 42.37,
-        "kitchen ground": 42.37,
-        "upper ground": 31
-      },
-      "u_basis": {
+      "whole_floor": {
         "living ground": [
           42.37,
           26
@@ -104,12 +95,7 @@
           "perimeter": 14
         }
       ],
-      "expected": {
-        "a": 40.5,
-        "b": 40.5,
-        "c": 12
-      },
-      "u_basis": {
+      "whole_floor": {
         "a": [
           40.5,
           23
@@ -144,10 +130,19 @@
           "area": 2
         }
       ],
-      "expected": {
-        "a": 40,
-        "b": 40,
-        "c": 40
+      "whole_floor": {
+        "a": [
+          40,
+          0
+        ],
+        "b": [
+          40,
+          0
+        ],
+        "c": [
+          40,
+          0
+        ]
       }
     },
     {
@@ -166,9 +161,15 @@
           "area": 8
         }
       ],
-      "expected": {
-        "a": 38,
-        "b": 38
+      "whole_floor": {
+        "a": [
+          38,
+          0
+        ],
+        "b": [
+          38,
+          0
+        ]
       }
     },
     {
@@ -189,11 +190,7 @@
           "perimeter": 6.2
         }
       ],
-      "expected": {
-        "a": 20.01,
-        "b": 20.01
-      },
-      "u_basis": {
+      "whole_floor": {
         "a": [
           20.01,
           12.3
@@ -222,11 +219,7 @@
           "perimeter": 9
         }
       ],
-      "expected": {
-        "Floor": 78.89,
-        "Conservatory 1 floor": 9
-      },
-      "u_basis": {
+      "whole_floor": {
         "Floor": [
           87.89,
           42.4
@@ -238,7 +231,7 @@
       }
     },
     {
-      "id": "a typed total area is the floor's for its own U",
+      "id": "a typed total area is the floor's",
       "rows": [
         {
           "name": "a",
@@ -256,17 +249,13 @@
           "perimeter": 8
         }
       ],
-      "expected": {
-        "a": 30,
-        "b": 10
-      },
-      "u_basis": {
+      "whole_floor": {
         "a": [
           120,
           24
         ],
         "b": [
-          40,
+          120,
           24
         ]
       }
@@ -290,11 +279,7 @@
           "floor_type": "Heated_basement"
         }
       ],
-      "expected": {
-        "slab": 30,
-        "basement": 20
-      },
-      "u_basis": {
+      "whole_floor": {
         "slab": [
           30,
           16
@@ -302,6 +287,35 @@
         "basement": [
           20,
           0
+        ]
+      }
+    },
+    {
+      "id": "a basement typed with no points takes its own",
+      "rows": [
+        {
+          "name": "slab",
+          "zone": "Living",
+          "z": 0,
+          "area": 30,
+          "perimeter": 16
+        },
+        {
+          "name": "basement",
+          "zone": "Living",
+          "area": 48,
+          "perimeter": 28,
+          "floor_type": "Heated_basement"
+        }
+      ],
+      "whole_floor": {
+        "slab": [
+          30,
+          16
+        ],
+        "basement": [
+          48,
+          28
         ]
       }
     },
@@ -337,12 +351,7 @@
           }
         }
       ],
-      "expected": {
-        "Floor": 78.89,
-        "Conservatory 1 floor": 9,
-        "Bay 1 floor": 6
-      },
-      "u_basis": {
+      "whole_floor": {
         "Floor": [
           84.89,
           40.4
@@ -378,11 +387,7 @@
           }
         }
       ],
-      "expected": {
-        "Floor": 40,
-        "Conservatory 1 floor": 9
-      },
-      "u_basis": {
+      "whole_floor": {
         "Floor": [
           40,
           26
@@ -390,6 +395,90 @@
         "Conservatory 1 floor": [
           9,
           9
+        ]
+      }
+    },
+    {
+      "id": "two typed total areas: each keeps its own, the others take the largest piece's",
+      "rows": [
+        {
+          "name": "a",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 30,
+          "perimeter": 16,
+          "typed_total_area": 120
+        },
+        {
+          "name": "b",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 10,
+          "perimeter": 8,
+          "typed_total_area": 100
+        },
+        {
+          "name": "c",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 5,
+          "perimeter": 2
+        }
+      ],
+      "whole_floor": {
+        "a": [
+          120,
+          26
+        ],
+        "b": [
+          100,
+          26
+        ],
+        "c": [
+          120,
+          26
+        ]
+      }
+    },
+    {
+      "id": "two typed total areas: the largest piece's, whatever the row order",
+      "rows": [
+        {
+          "name": "small",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 10,
+          "perimeter": 8,
+          "typed_total_area": 100
+        },
+        {
+          "name": "large",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 30,
+          "perimeter": 16,
+          "typed_total_area": 120
+        },
+        {
+          "name": "untyped",
+          "zone": "Living",
+          "floor_id": "floor-0",
+          "area": 5,
+          "perimeter": 2
+        }
+      ],
+      "whole_floor": {
+        "small": [
+          100,
+          26
+        ],
+        "large": [
+          120,
+          26
+        ],
+        "untyped": [
+          120,
+          26
         ]
       }
     }

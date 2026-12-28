@@ -76,6 +76,8 @@ fn a_fan_that_states_no_performance_is_named_not_given_the_template_unit() {
     assert!(unit.get("design_outdoor_air_flow_rate").is_none(), "{unit}");
 }
 
+/// A heat pump circuit with no controller takes the notional dwelling's class 2 weather compensation, but not its
+/// temperatures (owner, 17 Dec): the assessor enters each one, as for a stated class 2.
 #[test]
 fn a_circuit_names_its_design_flow_temperature_and_takes_the_notional_method_values() {
     let output = fhs(&sample_without(
@@ -105,13 +107,18 @@ fn a_circuit_names_its_design_flow_temperature_and_takes_the_notional_method_val
     );
     assert_eq!(
         model.pointer(&format!("{circuit}/ecodesign_controller")),
-        Some(&serde_json::json!({
-            "ecodesign_control_class": 2,
-            "min_outdoor_temp": 0.0,
-            "max_outdoor_temp": 20.0,
-            "min_flow_temp": 21.0,
-        }))
+        Some(&serde_json::json!({"ecodesign_control_class": 2}))
     );
+    for field in ["min_flow_temp", "max_outdoor_temp", "min_outdoor_temp"] {
+        let at: Vec<_> = output
+            .validation
+            .errors
+            .iter()
+            .filter(|e| e.path == format!("{circuit}/ecodesign_controller/{field}"))
+            .collect();
+        assert_eq!(at.len(), 1, "{field}: {:#?}", output.validation.errors);
+        assert_eq!(at[0].code, "E_REQUIRED_INPUT");
+    }
     // Stated, the heat source's flow limit stays the circuit's own.
     assert_eq!(
         model.pointer(&format!("{circuit}/HeatSource/temp_flow_limit_upper")),
@@ -129,7 +136,13 @@ fn a_circuit_names_its_design_flow_temperature_and_takes_the_notional_method_val
         "{shown:?}"
     );
     assert!(
-        shown.contains(&format!("{circuit}/ecodesign_controller/min_flow_temp")),
+        shown.contains(&format!(
+            "{circuit}/ecodesign_controller/ecodesign_control_class"
+        )),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|field| field.ends_with("_temp")),
         "{shown:?}"
     );
 }
@@ -207,7 +220,15 @@ fn a_circuit_runs_at_a_fixed_flow_rate_with_its_heat_sources_values() {
     assert_eq!(circuit_value(&hp, "design_flow_rate"), Some(json!(12.0)));
     assert_eq!(circuit_value(&hp, "temp_diff_emit_dsgn"), Some(json!(5.0)));
     assert!(circuit_value(&hp, "min_flow_rate").is_none());
-    assert_eq!(circuit_errors(&hp), Vec::<String>::new());
+    // Its class 2 weather compensation asks for each temperature.
+    assert_eq!(
+        circuit_errors(&hp),
+        [
+            "/SpaceHeatSystem/Zone 1 circuit/ecodesign_controller/min_flow_temp",
+            "/SpaceHeatSystem/Zone 1 circuit/ecodesign_controller/max_outdoor_temp",
+            "/SpaceHeatSystem/Zone 1 circuit/ecodesign_controller/min_outdoor_temp",
+        ]
+    );
     // A heat interface unit: the notional dwelling's HIU circuit.
     let hiu = circuit_on("HIU");
     assert_eq!(circuit_value(&hiu, "design_flow_rate"), Some(json!(8.0)));
@@ -245,6 +266,113 @@ fn a_circuit_on_a_source_with_no_sourced_values_names_them() {
             "/SpaceHeatSystem/Zone 1 circuit/design_flow_rate",
         ]
     );
+}
+
+/// The sample's circuit on a source of this type, with this ecodesign controller.
+fn circuit_with_controller(source_type: &str, controller: &str) -> TransformOutput {
+    const STATED: &str = r#"""ecodesign_controller"":{""ecodesign_control_class"":2,""min_outdoor_temp"":-4,""max_outdoor_temp"":20,""min_flow_temp"":30}"#;
+    let sample = sample_without("", &[]);
+    assert!(sample.contains(STATED));
+    fhs(&sample
+        .replacen(
+            STATED,
+            &format!(
+                r#"""ecodesign_controller"":{}"#,
+                controller.replace('"', "\"\"")
+            ),
+            1,
+        )
+        .replacen(
+            r#"""type"":""HeatPump"""#,
+            &format!(r#"""type"":""{source_type}"""#),
+            1,
+        ))
+}
+
+#[test]
+fn weather_compensation_names_the_temperatures_it_lacks() {
+    const AT: &str = "/SpaceHeatSystem/Zone 1 circuit/ecodesign_controller";
+    // The engine reads all three for classes II, III, VI and VII, and stops the run without one.
+    for class in [2, 3, 6, 7] {
+        let blank = circuit_with_controller(
+            "Boiler",
+            &format!(r#"{{"ecodesign_control_class":{class}}}"#),
+        );
+        assert_eq!(
+            circuit_errors(&blank),
+            [
+                format!("{AT}/min_flow_temp"),
+                format!("{AT}/max_outdoor_temp"),
+                format!("{AT}/min_outdoor_temp"),
+            ],
+            "class {class}"
+        );
+        // The fix each message names.
+        let fixed = circuit_with_controller(
+            "Boiler",
+            &format!(
+                r#"{{"ecodesign_control_class":{class},"min_flow_temp":30,"max_outdoor_temp":20,"min_outdoor_temp":-4}}"#
+            ),
+        );
+        assert_eq!(circuit_errors(&fixed), Vec::<String>::new());
+    }
+    let message = circuit_with_controller(
+        "Boiler",
+        r#"{"ecodesign_control_class":2,"max_outdoor_temp":20,"min_outdoor_temp":-4}"#,
+    )
+    .validation
+    .errors
+    .into_iter()
+    .find(|e| e.path == format!("{AT}/min_flow_temp"))
+    .expect("the blank")
+    .message;
+    assert_eq!(message, "Heating circuit 'Zone 1 circuit' has weather compensation and no lowest flow temperature. Enter the lowest flow temperature on the circuit, or choose ecodesign control class I, IV, V or VIII.");
+    // Without weather compensation there is nothing to enter.
+    for class in [1, 4, 5, 8] {
+        let output = circuit_with_controller(
+            "Boiler",
+            &format!(r#"{{"ecodesign_control_class":{class}}}"#),
+        );
+        assert_eq!(
+            circuit_errors(&output),
+            Vec::<String>::new(),
+            "class {class}"
+        );
+    }
+}
+
+#[test]
+fn a_heat_pump_circuit_with_weather_compensation_names_the_temperatures_it_lacks() {
+    const AT: &str = "/SpaceHeatSystem/Zone 1 circuit/ecodesign_controller";
+    // Class II is what a heat pump circuit with no controller takes; a circuit that states it states its curve too.
+    for class in [2, 3, 6, 7] {
+        let output = circuit_with_controller(
+            "HeatPump",
+            &format!(r#"{{"ecodesign_control_class":{class},"min_flow_temp":35}}"#),
+        );
+        assert_eq!(
+            circuit_errors(&output),
+            [
+                format!("{AT}/max_outdoor_temp"),
+                format!("{AT}/min_outdoor_temp"),
+            ],
+            "class {class}"
+        );
+        assert!(!output.derived_defaults.iter().any(|d| d.path == AT));
+        let fixed = circuit_with_controller(
+            "HeatPump",
+            &format!(
+                r#"{{"ecodesign_control_class":{class},"min_flow_temp":35,"max_outdoor_temp":18,"min_outdoor_temp":-3}}"#
+            ),
+        );
+        assert_eq!(circuit_errors(&fixed), Vec::<String>::new());
+        assert_eq!(
+            circuit_value(&fixed, "ecodesign_controller"),
+            Some(
+                serde_json::json!({"ecodesign_control_class": class, "min_flow_temp": 35, "max_outdoor_temp": 18, "min_outdoor_temp": -3})
+            )
+        );
+    }
 }
 
 /// The sample with its primary pipe `Pipe` stating these values in place of its own.
@@ -482,9 +610,9 @@ fn a_saved_radiator_written_in_on_open_converts_as_the_last_release() {
     );
 }
 
-/// The docs site's working example, as open writes in the template values it ran with
-/// (geometry-editor `savedCsvOnOpen`): it converts with no errors on the HEM:FHS schema this crate
-/// holds, and its fan has the specific fan power release b6e69aa05 gave it.
+/// The docs site's working example, as open writes in the template values it ran with and its
+/// Suburban terrain (geometry-editor `savedCsvOnOpen`): it converts with no errors on the HEM:FHS
+/// schema this crate holds, and its fan has the specific fan power release b6e69aa05 gave it.
 #[test]
 fn the_working_example_written_in_on_open_converts_as_the_last_release() {
     let output = transform_geometry_csv(TransformRequest {
@@ -508,4 +636,47 @@ fn the_working_example_written_in_on_open_converts_as_the_last_release() {
     let fan = &output.model["InfiltrationVentilation"]["MechanicalVentilation"]["Intermittent MEV"];
     assert_eq!(fan["SFP"], 1.5);
     assert_eq!(fan["design_outdoor_air_flow_rate"], 270);
+}
+
+/// A circuit with no emitters is asked for emitters alone: never for the thermal mass only
+/// radiators give it, with or without another circuit's emitters in the model.
+#[test]
+fn a_circuit_with_no_emitters_is_not_asked_for_a_thermal_mass() {
+    let sample = sample_without("Zone 1 circuit", &[r#"""emitters"":[],"#]);
+    let bare: String = sample
+        .lines()
+        .filter(|line| !line.contains(",WetEmitter,"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let second: String = sample
+        .lines()
+        .flat_map(|line| {
+            let copy = line
+                .starts_with("Zone 1 circuit,")
+                .then(|| line.replace("Zone 1 circuit", "Zone 1 spare"));
+            [Some(line.to_string()), copy].into_iter().flatten()
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    for (csv, circuit) in [(bare, "Zone 1 circuit"), (second, "Zone 1 spare")] {
+        let output = fhs(&csv);
+        let path = format!("/SpaceHeatSystem/{circuit}");
+        let asked: Vec<_> = output
+            .validation
+            .errors
+            .iter()
+            .filter(|e| e.path.starts_with(&path))
+            .map(|e| e.code.as_str())
+            .collect();
+        assert_eq!(
+            asked,
+            ["E059"],
+            "{circuit}: {:#?}",
+            output.validation.errors
+        );
+        assert!(!output
+            .schema_omissions
+            .iter()
+            .any(|n| n.path.contains("thermal_mass")));
+    }
 }

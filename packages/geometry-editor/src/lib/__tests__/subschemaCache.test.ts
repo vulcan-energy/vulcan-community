@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { getDereferencedByPointer, getDereferencedSubschema } from '../subschemaCache';
+import { asSchemaNode } from '../schemaTypes';
 
 const coreSchemaPath = join(import.meta.dirname, '../../../../../hem_engine_upstream/schemas/core-input.schema.json');
 const fhsSchemaPath = join(import.meta.dirname, '../../../../../hem_fhs_upstream/schema/input_fhs.schema.json');
@@ -14,17 +15,17 @@ describe('subschema dereference cache', () => {
     const core = JSON.parse(readFileSync(coreSchemaPath, 'utf8'));
     const fhs = JSON.parse(readFileSync(fhsSchemaPath, 'utf8'));
 
-    const coreSpaceHeat = await getDereferencedByPointer(core, '#/properties/SpaceHeatSystem') as any;
+    const coreSpaceHeat = asSchemaNode(await getDereferencedByPointer(core, '#/properties/SpaceHeatSystem'))!;
     expect(coreSpaceHeat.anyOf).toBeDefined();
 
-    const fhsSpaceHeat = await getDereferencedByPointer(fhs, '#/properties/SpaceHeatSystem') as any;
+    const fhsSpaceHeat = asSchemaNode(await getDereferencedByPointer(fhs, '#/properties/SpaceHeatSystem'))!;
     expect(fhsSpaceHeat.anyOf).toBeUndefined();
     expect(fhsSpaceHeat.additionalProperties).toBeDefined();
 
-    const coreEvents = await getDereferencedSubschema('events', core, 'Events') as any;
+    const coreEvents = asSchemaNode(await getDereferencedSubschema('events', core, 'Events'))!;
     expect(coreEvents.properties?.Shower).toBeDefined();
 
-    const fhsEvents = await getDereferencedSubschema('events', fhs, 'Events') as any;
+    const fhsEvents = asSchemaNode(await getDereferencedSubschema('events', fhs, 'Events'))!;
     expect(fhsEvents.properties?.Shower).toBeUndefined();
     expect(fhsEvents.type).toBe('object');
   });

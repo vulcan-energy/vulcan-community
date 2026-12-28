@@ -19,7 +19,8 @@
   flex-shrink: 0;
 }
 
-/* Message on the left, its action on the right; a long notice wraps and scrolls. */
+/* Message on the left, its action on the right. A long notice wraps, and its message scrolls inside
+   the panel's padding: the panel keeps its height (the room left on the canvas) and its action. */
 .undo-toast {
   display: flex;
   align-items: flex-start;
@@ -28,12 +29,18 @@
   font-size: var(--font-size-xs);
   color: var(--text-overlay-primary);
   white-space: pre-line;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .undo-toast-message {
   min-width: 0;
   padding-top: 4px;
+}
+
+.undo-toast .undo-toast-message {
+  align-self: stretch;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* On its own, where the editor goes: a canvas panel like the editor, over the Elements panel and
@@ -46,13 +53,44 @@
   padding: 10px 12px;
 }
 
-/* In an open editor: its first row, ruled off like the panel's title bar, clear of the move handle. */
+/* In an open editor: over the form's foot, above its buttons. It takes no room, so the fields keep their place as it
+   comes and goes; open in full it grows upwards. */
 .undo-toast--in-editor {
-  flex-shrink: 0;
+  position: absolute;
+  right: 12px;
+  bottom: 56px;
+  left: 12px;
+  z-index: 4;
+  box-sizing: border-box;
   max-height: 35%;
-  margin: 0 0 10px;
-  padding: 0 24px 8px 0;
-  border-bottom: 1px solid var(--surface-control-active);
+  padding: 4px 4px 4px 10px;
+  border: 1px solid var(--surface-control-active);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+}
+
+/* In an open editor a notice is one line, so it covers little of the form; a click opens it. */
+.undo-toast-line {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.undo-toast-line[aria-expanded="true"] {
+  white-space: pre-line;
+}
+
+.undo-toast--in-editor:has(> .undo-toast-line) {
+  align-items: center;
 }
 
 /* A failed file write: the message in the error colour, with Try again. */

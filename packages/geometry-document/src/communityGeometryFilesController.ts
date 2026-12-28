@@ -77,20 +77,20 @@ export class CommunityGeometryFilesControllerError extends Error {
   }
 }
 
-export type CommunityGeometryFilesVisibleErrorSource =
+type CommunityGeometryFilesVisibleErrorSource =
   | 'controller'
   | 'workspace-access'
   | 'workspace-provider'
   | 'document-coordinator';
 
-export type CommunityGeometryFilesVisibleError = Readonly<{
+type CommunityGeometryFilesVisibleError = Readonly<{
   source: CommunityGeometryFilesVisibleErrorSource;
   code: string;
   message: string;
   operation: CommunityGeometryFilesOperation;
 }>;
 
-export type CommunityGeometryFilesWorkspace =
+type CommunityGeometryFilesWorkspace =
   | Readonly<{ status: 'disconnected'; canChoose: boolean }>
   | Readonly<{
       status: 'restoring';
@@ -108,7 +108,7 @@ export type CommunityGeometryFilesWorkspace =
       directoryName: string;
     }>;
 
-export type CommunityGeometryFilesActiveConflict =
+type CommunityGeometryFilesActiveConflict =
   | Readonly<{
       kind: 'changed';
       documentId: string;
@@ -141,15 +141,15 @@ export type CommunityGeometryFilesSnapshot = Readonly<{
   activeConflict: CommunityGeometryFilesActiveConflict | null;
 }>;
 
-export type CommunityGeometryFilesCompleted = Readonly<{
+type CommunityGeometryFilesCompleted = Readonly<{
   status: 'completed';
 }>;
 
-export type CommunityGeometryFilesCancelled = Readonly<{
+type CommunityGeometryFilesCancelled = Readonly<{
   status: 'cancelled';
 }>;
 
-export type CommunityGeometryFilesSuperseded = Readonly<{
+type CommunityGeometryFilesSuperseded = Readonly<{
   status: 'superseded';
 }>;
 
@@ -158,17 +158,17 @@ export type CommunityGeometryFilesResult =
   | CommunityGeometryFilesCancelled
   | CommunityGeometryFilesSuperseded;
 
-export type CommunityGeometryDocumentReference = Readonly<{
+type CommunityGeometryDocumentReference = Readonly<{
   id: string;
   storageVersion: string;
 }>;
 
-export type CommunityGeometryProjectReference = Readonly<{
+type CommunityGeometryProjectReference = Readonly<{
   id: string;
   storageVersion: string;
 }>;
 
-export type CommunityGeometryFilesDirtyOptions = Readonly<{
+type CommunityGeometryFilesDirtyOptions = Readonly<{
   dirtyDecision?: GeometryDocumentDirtyDecision;
 }>;
 

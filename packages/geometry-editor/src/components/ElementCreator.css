@@ -30,6 +30,12 @@
   margin-bottom: 24px;
 }
 
+/* A host's fields inside the form are rows of it: the space after them is a row's, not a form's. */
+.element-editor-stack .element-form-grid,
+.multi-select-panel__body .element-form-grid {
+  margin-bottom: 6px;
+}
+
 .element-label {
   font-size: var(--font-size-xs);
   color: var(--text-primary);
@@ -104,6 +110,11 @@
   margin-top: var(--spacing-lg);
   padding-top: var(--spacing-lg);
   border-top: 1px solid var(--border-subtle);
+}
+
+/* With nothing in it, a group has no divider. Its kept-values line is something. */
+.advanced-fields-full-width:has(> .element-editor-fieldset:empty:only-child) {
+  display: none;
 }
 
 .space-heat-emitter-dropdown__container {
@@ -326,7 +337,7 @@
 }
 
 /* "Height 1.3 m · Apply to the 2 other windows like this one [Apply]", above the footer buttons. */
-.window-apply-line {
+.apply-line {
   display: flex;
   align-items: center;
   justify-content: space-between;

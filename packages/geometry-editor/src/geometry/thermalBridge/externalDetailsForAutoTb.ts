@@ -52,7 +52,7 @@ export function externalDetailAutoTbGroupKey(source: string, profileId: string, 
   return `${source}::${profileId}::${junctionCode}`;
 }
 
-export function externalDetailThermalBridgeSourceExtraJsonForCandidate(
+function externalDetailThermalBridgeSourceExtraJsonForCandidate(
   selected: ExternalConstructionDetailCandidate | undefined,
 ): Record<string, unknown> | undefined {
   if (!selected) return undefined;

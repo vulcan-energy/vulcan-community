@@ -7,7 +7,7 @@ origin notice described in `ATTRIBUTION.md`.
 Agents working in this tree must also obey the following rules:
 
 - Treat `PATH_RIGHTS.md` and each file's SPDX header as the path policy. A file
-  with no header and no named exception in `scripts/validate-licensing.mjs` is excluded.
+  with no header and no named exception in `scripts/headerless-paths.mjs` is excluded.
 - Do not change a file's licence from its approved SPDX header or `PATH_RIGHTS.md` entry.
 - Do not move code between Apache-2.0, AGPL-3.0-only, CC BY 4.0 or
   upstream-licensed paths without explicit owner approval and provenance evidence.

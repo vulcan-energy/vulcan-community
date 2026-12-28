@@ -6,6 +6,7 @@ import { withHostFindings, type HostValidationFindings, type ValidationIssue, ty
 import {
   aggregateSpaceLabelsForZone,
   formatTreatedFloorAreaMismatch,
+  TREATED_FLOOR_AREA_FIELD,
   getTreatedFloorAreaLabelMismatch,
   isLivingRoomSpaceLabel,
   isSpaceLabelOpenToLivingRoom,
@@ -20,12 +21,13 @@ import {
 import type { Element } from '../types';
 import { elementFloorIndex, getTreatedFloorElements, isVerticalLineWall, treatedFloorAreaByLevel } from '../../lib/zoneDerivation';
 import { fhsFloorCodeForCanvasFloor } from '../../lib/storeySemantics';
+import { fingerprintInferenceWallSet } from '../../lib/spaceInference/inferSpacesFromWalls';
 
 export type SpaceLabelValidationContext = {
   zones: Zone[];
   elementsById?: Record<string, Element>;
-  spaceInferenceWallPrintByZone?: Record<string, string>;
-  complianceValidationEnabled?: boolean;
+  /** With `elementsById`, the walls an edited inferred label is checked against (`fingerprintInferenceWallSet`). */
+  floors?: Array<{ zIndex: number }>;
   /** Issues the host adds for a task the user chose to run. */
   hostFindings?: HostValidationFindings | null;
 };
@@ -113,7 +115,7 @@ function isAdjacentToLivingRoom(label: SpaceLabel, labels: SpaceLabel[]): boolea
 export function getOpenToLivingRoomAdjacencyWarning(label: SpaceLabel, labels: SpaceLabel[]): string | null {
   if (!isSpaceLabelOpenToLivingRoom(label)) return null;
   if (isAdjacentToLivingRoom(label, labels)) return null;
-  return `Space label "${label.name}": marked open to living room but is not adjacent to a living room space.`;
+  return `Space label "${label.name}" is open to the living room but does not touch a living room space. Move the space label next to a living room space, or clear Open to living on the space label.`;
 }
 
 /**
@@ -140,6 +142,13 @@ export function validateSpaceLabels(
   const primaryZoneId = context.zones.find((z) => !z.isPlaceholder)?.id;
   const primaryZone = context.zones.find((z) => !z.isPlaceholder);
   const elements = Object.values(context.elementsById ?? {}).filter(Boolean);
+  // The walls as they are now, by zone, as the room finder prints them (syncInferredSpaceLabelsForZone).
+  const wallPrints = new Map<string, string>();
+  const currentWallPrint = (zoneId: string): string => {
+    if (!context.floors || !context.elementsById) return '';
+    if (!wallPrints.has(zoneId)) wallPrints.set(zoneId, fingerprintInferenceWallSet(elements, zoneId, context.floors));
+    return wallPrints.get(zoneId)!;
+  };
   const primaryLabels = spaceLabelIds
     .map((id) => spaceLabelsById[id])
     .filter((label): label is SpaceLabel => !!label && (!primaryZoneId || label.zoneId === primaryZoneId));
@@ -171,20 +180,20 @@ export function validateSpaceLabels(
 
     const coords = label.coordinates;
     if (!coords || coords.length < 3) {
-      warnings.push(warn(`Space label "${label.name}": footprint needs at least three vertices.`, id));
+      warnings.push(warn(`Space label "${label.name}" has fewer than three corners. Redraw the space label.`, id));
       continue;
     }
 
     const area = spaceLabelPlanAreaM2(label);
     if (area <= 0) {
-      warnings.push(warn(`Space label "${label.name}": footprint has no plan area.`, id));
+      warnings.push(warn(`Space label "${label.name}" has no plan area. Redraw the space label.`, id));
     }
 
     const { known } = resolveRoomTypeRule(rt);
     if (!known) {
       warnings.push(
         warn(
-          `Space label "${label.name}": unknown room_type "${rt}" — area counts toward rest; add a registry mapping if this should drive dwelling counts.`,
+          `Space label "${label.name}" has a room type Vulcan does not know ("${rt}"), so its area counts as the rest of the dwelling. Choose a room type for the space label.`,
           id,
         ),
       );
@@ -198,7 +207,7 @@ export function validateSpaceLabels(
     if (primaryZoneId && label.zoneId !== primaryZoneId) {
       warnings.push(
         warn(
-          `Space label "${label.name}" is not on the primary thermal zone — metrics sync uses primary-zone labels only.`,
+          `Space label "${label.name}" is not on the primary thermal zone, so Vulcan does not count its area. Move the space label onto the primary thermal zone.`,
           id,
         ),
       );
@@ -208,11 +217,11 @@ export function validateSpaceLabels(
     const inferredPrint = typeof label.extra_json?.inference_wall_print === 'string'
       ? label.extra_json.inference_wall_print
       : '';
-    const currentPrint = context.spaceInferenceWallPrintByZone?.[label.zoneId] ?? '';
-    if (source === 'edited_inferred' && inferredPrint && currentPrint && inferredPrint !== currentPrint) {
+    const currentPrint = source === 'edited_inferred' && inferredPrint ? currentWallPrint(label.zoneId) : '';
+    if (currentPrint && inferredPrint !== currentPrint) {
       warnings.push(
         warn(
-          `Space label "${label.name}": walls changed since this inferred room was edited; keep it if intentional, or refresh inferred rooms.`,
+          `The walls changed after you edited room "${label.name}". Use Refresh footprints to update the room.`,
           id,
         ),
       );
@@ -259,15 +268,17 @@ export function validateSpaceLabels(
       const unlabelledM2 = floorM2 - labelledM2;
       if (unlabelledM2 > UNLABELLED_FLOOR_WARNING_MIN_M2 && unlabelledM2 / floorM2 > UNLABELLED_FLOOR_WARNING_RATIO) {
         warnings.push(warn(
-          `${unlabelledM2.toFixed(1)} m² of the floor on ${fhsFloorCodeForCanvasFloor(level)} has no space label, so it is not in the treated floor area. Label it, or leave it if it is not part of the dwelling.`,
+          `${unlabelledM2.toFixed(1)} m² of the floor on ${fhsFloorCodeForCanvasFloor(level)} has no space label, so it is not in the treated floor area. Label that area, unless the area is not part of the dwelling.`,
         ));
       }
     }
   }
 
-  if (context.complianceValidationEnabled && primaryZone) {
+  // The zone's area is the treated floor area on every target (vulcan-model-transform `build_zone_structure`:
+  // Core's zone area, FHS and HEM:EPC's living room and rest of dwelling areas), so the check runs on every target.
+  if (primaryZone) {
     const mismatch = getTreatedFloorAreaLabelMismatch(primaryZone, primaryLabels, geometryAnalysis);
-    if (mismatch) issues.push(warn(formatTreatedFloorAreaMismatch(mismatch)));
+    if (mismatch) issues.push({ ...warn(formatTreatedFloorAreaMismatch(mismatch)), fieldKey: TREATED_FLOOR_AREA_FIELD });
   }
 
   const host = context.hostFindings;

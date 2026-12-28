@@ -11,7 +11,7 @@ import type { GeometrySchemaPort } from '../../../geometry-editor-host/src/schem
  * This is intentionally narrow: it only exists to select the correct subschema
  * (e.g. BuildingElementGround floor_type discriminator) for numeric typing.
  */
-export function getSubtypeForStrictestTyping(element: Element): string | undefined {
+function getSubtypeForStrictestTyping(element: Element): string | undefined {
   if (element.type === 'BuildingElementGround') return element.floor_type;
   if (element.type === 'MechanicalVentilation') return element.vent_type;
   if (element.type === 'WetEmitter') return element.subcategory;
@@ -19,7 +19,7 @@ export function getSubtypeForStrictestTyping(element: Element): string | undefin
   return undefined;
 }
 
-export function coerceIntegerLike(v: unknown): unknown {
+function coerceIntegerLike(v: unknown): unknown {
   if (v === null || v === undefined || v === '') return v;
   if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
   if (typeof v === 'string') {
@@ -44,7 +44,6 @@ export function coerceElementToStrictestNumericTyping(
   }
   const subtype = getSubtypeForStrictestTyping(element);
   const intKeys = schemaPort.getStrictestIntegerKeysForElementType(element.type, subtype);
-  if (intKeys.size === 0) return element;
 
   const elementRecord = element as unknown as Record<string, unknown>;
   for (const key of intKeys) {

@@ -14,15 +14,6 @@ import { toFhsMassDistributionClass } from './assemblyMassHeuristic';
 import { shouldUseHeatedAdjacentHalfConstructionFabric } from './assemblyMaterialFabric';
 import type { AssemblyElementMode, VulcanAssemblyV1Envelope } from './assemblyTypes';
 
-/** Short labels aligned with HEM-TP-07 / BS EN ISO 52016-1 mass distribution classes. */
-export const MASS_CLASS_MEANINGS: Record<'D' | 'I' | 'E' | 'IE' | 'M', string> = {
-  I: 'Mass mainly on the room side (e.g. external insulation).',
-  E: 'Mass mainly on the external side (e.g. internal insulation).',
-  IE: 'Mass on both sides of the insulation (e.g. filled cavity).',
-  D: 'Evenly distributed or negligible mass (e.g. uninsulated solid, lightweight).',
-  M: 'Mass near the middle (insulation both sides of the structural leaf).',
-};
-
 /** Short option labels for the `MassDistributionClass` values, which do not fit a dropdown. */
 export const MASS_CLASS_LABELS: Record<FhsMassDistributionClass, string> = {
   'I: Mass concentrated at internal side': 'I: Internal side',
@@ -30,15 +21,6 @@ export const MASS_CLASS_LABELS: Record<FhsMassDistributionClass, string> = {
   'IE: Mass divided over internal and external side': 'IE: Both sides',
   'D: Mass equally distributed': 'D: Evenly spread',
   'M: Mass concentrated inside': 'M: Middle',
-};
-
-/** TP-07-style commentary keyed by the exact FHS `MassDistributionClass` string. */
-export const FHS_MASS_CLASS_COMMENTARY: Record<FhsMassDistributionClass, string> = {
-  'I: Mass concentrated at internal side': MASS_CLASS_MEANINGS.I,
-  'E: Mass concentrated at external side': MASS_CLASS_MEANINGS.E,
-  'IE: Mass divided over internal and external side': MASS_CLASS_MEANINGS.IE,
-  'D: Mass equally distributed': MASS_CLASS_MEANINGS.D,
-  'M: Mass concentrated inside': MASS_CLASS_MEANINGS.M,
 };
 
 export function parseVulcanAssemblyV1FromExtraJson(extra: unknown): VulcanAssemblyV1Envelope | null {
@@ -117,14 +99,16 @@ function sameFabricValue(field: string, a: unknown, b: unknown): boolean {
  * these go too: left behind, a value the layers derived would read as typed.
  */
 export function layerWrittenFields(extra: Readonly<Record<string, unknown>>): string[] {
-  const envelope = (extra.vulcan_assembly_v1 ?? extra[ASSEMBLY_SET_ASIDE_KEY]) as Record<string, unknown> | undefined;
-  if (!envelope || typeof envelope !== 'object') return [];
-  const written: [string, unknown][] = [
-    ['areal_heat_capacity', envelope.arealHeatCapacityWrittenToElement_J_m2K],
-    ['mass_distribution_class', envelope.massDistributionClass],
-  ];
-  return written.filter(([field, value]) => value !== undefined && extra[field] !== undefined && sameFabricValue(field, extra[field], value))
-    .map(([field]) => field);
+  const applied = { ...extra, vulcan_assembly_v1: extra.vulcan_assembly_v1 ?? extra[ASSEMBLY_SET_ASIDE_KEY] };
+  return [...givenOnlyFields].filter((field) => layersWrote(applied, field));
+}
+
+/** Whether the applied layers wrote the element's value of `field`: it is the layers', not a typed one, and to clear it sets the layers aside. */
+export function layersWrote(extra: Readonly<Record<string, unknown>>, field: string): boolean {
+  const envelope = extra.vulcan_assembly_v1;
+  if (!envelope || typeof envelope !== 'object') return false;
+  const value = ASSEMBLY_FABRIC_FIELDS[field]?.(envelope as Record<string, unknown>);
+  return value !== undefined && sameFabricValue(field, extra[field], value);
 }
 
 /**
@@ -154,7 +138,7 @@ const TYPED_FABRIC_KEYS = ['u_value', 'thermal_resistance_construction', 'u_valu
 export function typedFabricOverride(element: { type?: string; extra_json?: unknown }): boolean {
   if (element.type === 'BuildingElementGround' || parseVulcanAssemblyV1FromExtraJson(element.extra_json)) return false;
   const extra = (element.extra_json ?? {}) as Record<string, unknown>;
-  return TYPED_FABRIC_KEYS.some((key) => comparableFabricValue(key, extra[key] ?? (element as Record<string, unknown>)[key]) !== undefined);
+  return TYPED_FABRIC_KEYS.some((key) => comparableFabricValue(key, extra[key]) !== undefined);
 }
 
 /** The layers an override set aside, when the element has no applied ones. */
@@ -207,10 +191,10 @@ const BLANK_RESTORES = new Set(['u_value', 'thermal_resistance_construction']);
 
 /**
  * An edit to an element whose layers are set aside. A row edit (new set-aside layers) moves
- * every value that still held the old layers' value. Otherwise, a U-value or resistance cleared
- * brings the layers back, with every value they give, whatever the other fields say (the typed U and
- * resistance go: the layers derive them). A heat capacity or mass class put back does so only when
- * the U-value and resistance are already blank.
+ * every value that still held the old layers' value. Otherwise, only a stated U-value or resistance
+ * cleared brings the layers back, with every value they give (the layers derive U and R). Layers a
+ * switch of method set aside, with U and R blank, stay aside on any other edit: the method control
+ * brings them back.
  */
 function editWithLayersSetAside(
   elementType: string,
@@ -218,8 +202,10 @@ function editWithLayersSetAside(
   nextExtra: Record<string, unknown>,
   arealHeatCapacity: ArealHeatCapacityInput,
 ): Record<string, unknown> {
-  // An existing wall's rows set aside under a typed U come back once the U and resistance are blank.
-  if (nextExtra[WALL_LAYERS_SET_ASIDE_KEY] !== undefined && !nextExtra.vulcan_assembly_v1
+  const uCleared = [...BLANK_RESTORES].some((field) => comparableFabricValue(field, prev[field]) !== undefined
+    && comparableFabricValue(field, nextExtra[field]) === undefined);
+  // An existing wall's rows set aside under a typed U come back once the U and resistance are cleared.
+  if (uCleared && nextExtra[WALL_LAYERS_SET_ASIDE_KEY] !== undefined && !nextExtra.vulcan_assembly_v1
     && [...BLANK_RESTORES].every((field) => comparableFabricValue(field, nextExtra[field]) === undefined)) {
     const back: Record<string, unknown> = { ...nextExtra, wall_layers: nextExtra[WALL_LAYERS_SET_ASIDE_KEY] };
     delete back[WALL_LAYERS_SET_ASIDE_KEY];
@@ -242,10 +228,8 @@ function editWithLayersSetAside(
     || (BLANK_RESTORES.has(field) && comparableFabricValue(field, nextExtra[field]) === undefined);
   const edited = [...new Set([...Object.keys(sources), ...BLANK_RESTORES])]
     .filter((field) => !sameFabricValue(field, prev[field], nextExtra[field]));
-  // A U or R reset decides alone. A heat capacity or mass class back at the layers' value restores
-  // them only once the U-value and resistance follow the layers too: otherwise it sets that field.
-  const reset = edited.length > 0 && edited.every(atLayers)
-    && (edited.some((field) => BLANK_RESTORES.has(field)) || [...BLANK_RESTORES].every(atLayers));
+  // Only a stated U or R cleared brings them back; a heat capacity or mass class back at the layers' value sets that field.
+  const reset = uCleared && edited.every(atLayers);
   if (!reset) return nextExtra;
   const rest: Record<string, unknown> = { ...nextExtra, ...sources, vulcan_assembly_v1: nextExtra[ASSEMBLY_SET_ASIDE_KEY] };
   delete rest[ASSEMBLY_SET_ASIDE_KEY];

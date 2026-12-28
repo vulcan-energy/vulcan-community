@@ -34,6 +34,7 @@ export const ModalHeader: React.FC<ModalHeaderProps> = ({
         <input
           id={titleId}
           className="modal-title-input"
+          aria-label="Title"
           value={title}
           onChange={(e) => onTitleChange?.(e.target.value)}
         />
@@ -46,7 +47,7 @@ export const ModalHeader: React.FC<ModalHeaderProps> = ({
       <div className="modal-header-trailing">
         {headerActions}
         {onClose && (
-          <button className="modal-close-button" onClick={onClose} aria-label="Close modal">
+          <button type="button" className="modal-close-button" onClick={onClose} aria-label="Close modal">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
               <line x1="18" y1="6" x2="6" y2="18" stroke="currentColor" strokeWidth="2"/>
               <line x1="6" y1="6" x2="18" y2="18" stroke="currentColor" strokeWidth="2"/>

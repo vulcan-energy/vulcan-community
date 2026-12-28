@@ -3,19 +3,28 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { createGeometryStore } from '../../stores/geometryStore';
+import { setFabricPresetRules } from '../fabricPreset';
+import { fakeFabricPresetRules } from './fakeFabricPresets';
 import { networkPoint3 } from '../elementCanvasFloor';
+import { exposedOpaqueCsvBaseHeight } from '../elementArea';
 import type { Element, Floor } from '../../geometry/types';
 import {
+  placeWallsWithoutBase,
+  storeyWallFoot,
   calculateDerivedHeight,
   calculateSuggestedVentilationHeight,
   calculateBaseHeightPatchForFloorStackChange,
+  cascadeFloorStackChange,
   getCumulativeBaseHeightsByFloorId,
   getStrictStoreyHeight,
+  storeyCeilingHeight,
   getMaxLineWallHeightOnFloor,
   calculateSharedGroundElementArea,
   withEffectiveStoreyHeights,
   deriveZoneProperties,
+  clipToConvex,
 } from '../zoneDerivation';
+import polygonClipping, { type MultiPolygon, type Pair, type Polygon } from 'polygon-clipping';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -180,6 +189,38 @@ describe('getStrictStoreyHeight source resolution', () => {
     expect(getStrictStoreyHeight({ ...upperFloor, height: 3.1 }, [])).toBe(0);
     expect(getStrictStoreyHeight({ ...upperFloor, height: 3.1, heightUserOverride: true }, [])).toBe(3.1);
     expect(getStrictStoreyHeight(lowerFloor, [lowerWall])).toBe(2.4);
+  });
+
+  it('a top storey with walls at two heights takes the height most of their length stands at, as its ceiling height does', () => {
+    const floor = { id: 'floor-0', name: 'Ground', zIndex: 0, height: 0, isRoofSpace: false };
+    const at = (name: string, a: [number, number], b: [number, number], height: number) => ({
+      id: name, name, type: 'BuildingElementOpaque', height, pitch: 90, parent_element: null,
+      coordinates: [{ x: a[0], y: a[1], z: 0 }, { x: b[0], y: b[1], z: 0 }],
+    }) as unknown as Element;
+    const walls = [at('Front', [0, 0], [8, 0], 2.4), at('East', [8, 0], [8, 5], 3), at('Rear', [8, 5], [0, 5], 2.4), at('West', [0, 5], [0, 0], 3)];
+    expect(getStrictStoreyHeight(floor, walls)).toBe(2.4);
+    expect(storeyCeilingHeight(0, [floor], walls)).toBe(2.4);
+  });
+
+  it('a file saved before override markers with its zone height from the tallest wall opens with that height derived, not typed', () => {
+    const store = createGeometryStore();
+    store.getState().addZone({ name: 'Zone 1', floorArea: 40, height: 3, volume: 120 });
+    const zoneId = store.getState().zones[0]!.id;
+    const at = (name: string, a: [number, number], b: [number, number], height: number) => ({
+      name, type: 'BuildingElementOpaque', zoneId, height, width: Math.hypot(b[0] - a[0], b[1] - a[1]), pitch: 90, base_height: 0, parent_element: null,
+      coordinates: [{ x: a[0], y: a[1], z: 0 }, { x: b[0], y: b[1], z: 0 }],
+    });
+    store.getState().addElements([at('Front', [0, 0], [8, 0], 2.4), at('East', [8, 0], [8, 5], 3), at('Rear', [8, 5], [0, 5], 2.4), at('West', [0, 5], [0, 0], 3)] as never);
+    // As a Vulcan before override markers saved it: no file version rows, and the zone height its tallest wall gave.
+    const csv = store.getState().generateCSV()
+      .replace(/^(VulcanCsvVersion|ProvenanceMarkers|VulcanWriter),.*\r?\n/gm, '')
+      .replace(/^(Zone 1,Zone,)[^,]*,([^,]*),[^,]*,/m, (_m, head: string, area: string) => `${head}120,${area},3,`);
+    expect(csv).toMatch(/^Zone 1,Zone,120,[^,]*,3,/m);
+    const opened = createGeometryStore();
+    opened.getState().loadFromCSV(csv);
+    const zone = opened.getState().zones[0]!;
+    expect(zone._heightUserOverride).not.toBe(true);
+    expect(zone.height).toBe(2.4);
   });
 
   it('keeps an upper base unresolved when an intervening floor has no strict height', () => {
@@ -483,6 +524,88 @@ describe('storey base changes: each source and each storey rule', () => {
   });
 });
 
+describe('a storey that first stands on walls in the change', () => {
+  it('stays where its new walls stand, so what was on it keeps its place', () => {
+    // A room in the roof drawn on open: the storey had no walls and stood on the tallest wall below
+    // (3.23 m); its new knee and gable walls stand there too, while the storey below now takes its
+    // height from the walls under the room (2.51 m). A panel on the storey stays at 3.23 m.
+    const oldFloors = [
+      { id: 'f0', name: '0', zIndex: 0, height: 3.08, isRoofSpace: false, wallBase: 0.15 },
+      { id: 'f1', name: '1', zIndex: 1, height: 3.08, isRoofSpace: true, wallBase: undefined },
+    ];
+    const newFloors = [
+      { ...oldFloors[0]!, height: 2.51 },
+      { ...oldFloors[1]!, wallBase: 3.23 },
+    ];
+    const panel = { id: 'pv', name: 'PV 1', type: 'OnSiteGeneration', base_height: 3.23,
+      coordinates: [{ x: 0, y: 0, z: 1 }, { x: 4, y: 0, z: 1 }, { x: 4, y: 3, z: 1 }] } as unknown as Element;
+    expect(cascadeFloorStackChange(oldFloors, newFloors, [panel], new Set([1]))).toEqual([]);
+    // Walls moved onto the storey (not new in the change) carry it with the stack below, and what is on it.
+    expect(cascadeFloorStackChange(oldFloors, newFloors, [panel])).toEqual([{ elementId: 'pv', patch: { base_height: 2.66 } }]);
+  });
+
+  it('stays where its new walls stand when they stand off where the storey stood, so what was on it keeps its place', () => {
+    // A room in the roof beside an extension 2 cm taller than its eaves: the storey stood on the
+    // extension's walls (3.23 m), and its new knee walls stand on the eaves (3.21 m). A roof plane the
+    // same change drew on the storey stays where the draw put it.
+    const oldFloors = [
+      { id: 'f0', name: '0', zIndex: 0, height: 3.08, isRoofSpace: false, wallBase: 0.15 },
+      { id: 'f1', name: '1', zIndex: 1, height: 3.08, isRoofSpace: true, wallBase: undefined },
+    ];
+    const newFloors = [{ ...oldFloors[0]!, height: 3.06 }, { ...oldFloors[1]!, wallBase: 3.21 }];
+    const plane = { id: 'roof', name: 'Roof 1', type: 'BuildingElementOpaque', pitch: 30, base_height: 3.22,
+      coordinates: [{ x: 0, y: 0, z: 1 }, { x: 4, y: 0, z: 1 }, { x: 4, y: 3, z: 1 }] } as unknown as Element;
+    expect(cascadeFloorStackChange(oldFloors, newFloors, [plane], new Set([1]))).toEqual([]);
+  });
+
+  it('moves what is on a storey above it with the move its new walls make', () => {
+    // The first walls on storey 1 stand at 2.5 m, not on the 3.0 m walls below: the roof space above
+    // it, with no walls of its own, comes down with them, and its roof plane goes from 5.4 m to 4.9 m.
+    const oldFloors = [
+      { id: 'f0', name: '0', zIndex: 0, height: 3, isRoofSpace: false, wallBase: 0 },
+      { id: 'f1', name: '1', zIndex: 1, height: 2.4, isRoofSpace: false, wallBase: undefined },
+      { id: 'f2', name: '2', zIndex: 2, height: 2.3, isRoofSpace: true, wallBase: undefined },
+    ];
+    const newFloors = [oldFloors[0]!, { ...oldFloors[1]!, wallBase: 2.5 }, oldFloors[2]!];
+    const plane = { id: 'roof', name: 'Roof 1', type: 'BuildingElementOpaque', pitch: 30, base_height: 5.4,
+      coordinates: [{ x: 0, y: 0, z: 2 }, { x: 4, y: 0, z: 2 }, { x: 4, y: 3, z: 2 }] } as unknown as Element;
+    expect(cascadeFloorStackChange(oldFloors, newFloors, [plane], new Set([1]))).toEqual([{ elementId: 'roof', patch: { base_height: 4.9 } }]);
+  });
+
+  it('in the editor: the first walls drawn on an upper storey, off the stack, move nothing already on it', () => {
+    // A split-level house: the front half's walls 2.5 m, the rear half's 3.0 m. The storey above has
+    // no walls yet and stands on the tallest, at 3.0 m, with a panel the assessor set there. The first
+    // walls drawn on it stand over the front half at 3.0 m, as typed, 0.5 m above the walls under them.
+    // The storey below now takes its height from the walls under them (2.5 m), but the panel stays at
+    // 3.0 m: the assessor put it there, and nothing they drew asks to move it. (Before the fix it
+    // went down to 2.5 m with that height.)
+    setFabricPresetRules(fakeFabricPresetRules);
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Zone 1', floorArea: 60, height: 2.5, volume: 150 });
+    const zoneId = store.getState().zones[0]!.id;
+    store.getState().addFloor('0', 0, false, 0);
+    store.getState().addFloor('1', 0, false, 1);
+    const line = (name: string, a: [number, number], b: [number, number], z: number, height: number, base: number) => ({
+      name, type: 'BuildingElementOpaque', zoneId, parent_element: null, coordinates: [{ x: a[0], y: a[1], z }, { x: b[0], y: b[1], z }],
+      width: Math.hypot(b[0] - a[0], b[1] - a[1]), height, area: 1, pitch: 90, orientation360: 0, base_height: base,
+    });
+    store.getState().addElements([
+      line('Front', [0, 0], [6, 0], 0, 2.5, 0), line('Front E', [6, 0], [6, 5], 0, 2.5, 0), line('Front W', [0, 5], [0, 0], 0, 2.5, 0),
+      line('Rear E', [6, 5], [6, 10], 0, 3, 0), line('Rear', [6, 10], [0, 10], 0, 3, 0), line('Rear W', [0, 10], [0, 5], 0, 3, 0),
+      { name: 'PV 1', type: 'OnSiteGeneration', generation_type: 'PhotovoltaicSystem', zoneId, parent_element: null,
+        coordinates: [{ x: 1, y: 1, z: 1 }, { x: 5, y: 1, z: 1 }, { x: 5, y: 4, z: 1 }, { x: 1, y: 4, z: 1 }], width: 4, height: 3, pitch: 30, orientation360: 180, base_height: 3 },
+    ] as never);
+    const at = (name: string) => Object.values(store.getState().elementsById).find((e) => e.name === name) as unknown as { base_height: number; height: number };
+    store.getState().addElements([
+      line('Upper E', [6, 0], [6, 5], 1, 2.4, 3), line('Upper N', [6, 5], [0, 5], 1, 2.4, 3), line('Upper W', [0, 5], [0, 0], 1, 2.4, 3), line('Upper S', [0, 0], [6, 0], 1, 2.4, 3),
+    ] as never);
+    expect(at('PV 1').base_height).toBe(3);
+    expect(['Upper E', 'Upper N'].map((name) => at(name).base_height)).toEqual([3, 3]);
+    expect(['Front', 'Rear'].map((name) => at(name).height)).toEqual([2.5, 3]);
+    setFabricPresetRules(null);
+  });
+});
+
 describe('calculateDerivedHeight area weighting', () => {
   const square = (id: string, side: number, z: number) => ({
     id, name: id, type: 'BuildingElementGround', zoneId: 'z',
@@ -641,7 +764,7 @@ describe('a storey whose parts stand at different heights', () => {
   } as Element);
   const ring = (z: number, pts: P[], heights: number[]) =>
     pts.map((p, i) => wall(z, p, pts[(i + 1) % pts.length]!, heights[i]!));
-  const floors: Floor[] = [0, 1].map((zIndex) => ({ id: `f${zIndex}`, name: `F${zIndex}`, zIndex, height: 0 }));
+  const floors: Floor[] = [0, 1].map((zIndex) => ({ id: `f${zIndex}`, name: `F${zIndex}`, zIndex, height: 0, isRoofSpace: false }));
   const house: P[] = [[0, 0], [8, 0], [8, 6], [0, 6]];
   const outline: P[] = [[0, 0], [8, 0], [8, 6], [4, 6], [4, 9], [0, 9]];
   const model = (extensionHeight: number) => [
@@ -716,6 +839,29 @@ describe('a storey whose parts stand at different heights', () => {
     expectVolume(bungalow(3), 60, 151.2);
   });
 
+  // A heated basement under the house, its south and west walls taken down to it (base -1.9, height 4.3, as Use leaves
+  // them) and its other walls on the storey's base: the air down to the basement floor counts once, whether or not a
+  // storey stands above.
+  const onBasement = (z: number, a: P, b: P) => ({ ...wall(z, a, b, 4.3), base_height: -1.9 } as Element);
+  const partBasement = (storeys: 1 | 2) => [
+    onBasement(0, [0, 0], [8, 0]), { ...wall(0, [8, 0], [8, 6], 2.4), base_height: 0 } as Element,
+    { ...wall(0, [8, 6], [4, 6], 2.4), base_height: 0 } as Element, onBasement(0, [0, 6], [0, 0]),
+    ...extensionWalls(2.2).map((w) => ({ ...w, base_height: 0 } as Element)),
+    { ...polygon('BuildingElementGround', 0, house), floor_type: 'Heated_basement', depth_basement_floor: 1.9 } as Element,
+    polygon('BuildingElementGround', 0, extension),
+    ...(storeys === 2 ? [...ring(1, house, [2.4, 2.4, 2.4, 2.4]), polygon('BuildingElementAdjacentConditionedSpace', 1, house)] : []),
+  ];
+
+  it('takes a part basement beside a single-storey extension at the depth to its floor, once', () => {
+    // By hand 48 x (2.4 + 1.9) + 12 x 2.2 = 232.8 m³ (before: the 4.3 m walls weighted in, 215.6 m³).
+    expectVolume(partBasement(1), 60, 232.8);
+  });
+
+  it('takes a part basement under a two-storey house at the depth to its floor, once', () => {
+    // By hand 48 x (2.4 + 1.9) + 12 x 2.2 + 48 x 2.4 = 348 m³ (before: the depth left out, 256.8 m³).
+    expectVolume(partBasement(2), 108, 348);
+  });
+
   it.each([1, 4])('corrects the volume a CSV version %i file saved with the extension at the storey height, and says so on open', (version) => {
     const wallRow = (name: string, height: number, a: P, b: P) =>
       `${name},Z,BuildingElementOpaque,${height * Math.hypot(b[0] - a[0], b[1] - a[1])},90,${Math.hypot(b[0] - a[0], b[1] - a[1])},${height},${(Math.atan2(b[1] - a[1], a[0] - b[0]) * 180 / Math.PI + 360) % 360},0,FALSE,FALSE,,"${a[0]},${a[1]},0|${b[0]},${b[1]},0",`;
@@ -739,7 +885,7 @@ describe('a storey whose parts stand at different heights', () => {
     const opened = store.getState().loadFromCSV(csv(2.4, 144));
     const zone = store.getState().zones.find((candidate) => !candidate.isPlaceholder)!;
     expect([zone.height, zone.volume, zone._heightUserOverride === true]).toEqual([2.36, 141.6, false]);
-    expect(opened.notices.join('\n')).toContain('Z volume changed from 144 to 141.6, because its floor area and the mean height of its drawing give it\nZ height changed from 2.4 to 2.36, because the floors and storey heights of its drawing give it');
+    expect(opened.notices.join('\n')).toContain('Z volume changed from 144 to 141.6, because its floor area and the mean height of its drawing give it.\nZ height changed from 2.4 to 2.36, because the floors and storey heights of its drawing give it.');
     // A height the user typed stays.
     if (version >= 3) {
       store.getState().loadFromCSV(csv(2.4, 144, true));
@@ -876,9 +1022,109 @@ describe('a storey whose parts stand at different heights', () => {
     const store = createGeometryStore();
     const opened = store.getState().loadFromCSV(csv);
     expect(store.getState().zones.find((candidate) => !candidate.isPlaceholder)!.volume).toBe(217.05);
-    expect(opened.notices.join('\n')).toContain('Zone 1 volume changed from 215.26 to 217.05, because its floor area and the mean height of its drawing give it\nZone 1 height changed from 2.4 to 2.42, because the floors and storey heights of its drawing give it');
+    expect(opened.notices.join('\n')).toContain('Zone 1 volume changed from 215.26 to 217.05, because its floor area and the mean height of its drawing give it.\nZone 1 height changed from 2.4 to 2.42, because the floors and storey heights of its drawing give it.');
     // A height the user typed stays.
     store.getState().loadFromCSV(csv.replace('VulcanCsvVersion,1,', 'VulcanCsvVersion,1,\n_height_user_override,Zone 1,TRUE'));
     expect(store.getState().zones.find((candidate) => !candidate.isPlaceholder)!.volume).toBe(215.26);
+  });
+});
+
+describe('a wall with no stored base', () => {
+  const floors = [
+    { id: 'fb', name: 'Basement', zIndex: -1, height: 2.4, isRoofSpace: false },
+    { id: 'f0', name: 'Ground', zIndex: 0, height: 2.5, isRoofSpace: false },
+    { id: 'f1', name: 'First', zIndex: 1, height: 2.5, isRoofSpace: false },
+  ] as Floor[];
+  const wall = (z: number, base?: number, extra: Record<string, unknown> = {}) => ({
+    id: `w${z}${base ?? ''}${extra.is_external_door ? 'd' : ''}`, name: `W${z}`, zoneId: 'z', type: 'BuildingElementOpaque', pitch: 90,
+    height: z < 0 ? 2.4 : 2.5, width: 4, ...(base === undefined ? {} : { base_height: base }), ...extra,
+    coordinates: [{ x: 0, y: 0, z }, { x: 4, y: 0, z }],
+  }) as unknown as Element;
+  // The ground storey's walls give it a height, so the storeys over and under it resolve.
+  const ground = wall(0, 0);
+  const base = (el: Element | undefined) => (el as { base_height?: number } | undefined)?.base_height;
+
+  it("stands at its storey's base, below ground too; its stored base wins", () => {
+    const footOf = storeyWallFoot(floors, [ground, wall(1), wall(-1)]);
+    expect(footOf(wall(1))).toBe(2.5);
+    expect(footOf(wall(-1))).toBe(-2.4);
+    expect(footOf(wall(1, 0.4))).toBe(0.4);
+  });
+
+  it('stands nowhere, not at 0, on a storey the stack cannot resolve or that is not in it', () => {
+    // No wall and no typed height on the ground storey: nothing says where the first floor stands.
+    const footOf = storeyWallFoot(floors, [wall(1)]);
+    expect(footOf(wall(1))).toBeUndefined();
+    expect(storeyWallFoot(floors, [ground])(wall(3))).toBeUndefined();
+  });
+
+  it('takes that base on open, a door too; one the stack cannot resolve stays blank, and is saved blank, not at 0', () => {
+    const door = wall(1, undefined, { is_external_door: true });
+    const [, up, down, upDoor] = placeWallsWithoutBase(floors, [ground, wall(1), wall(-1), door]);
+    expect([base(up), base(down), base(upDoor)]).toEqual([2.5, -2.4, 2.5]);
+    const [off] = placeWallsWithoutBase(floors, [wall(1)]);
+    expect(base(off)).toBeUndefined();
+    expect(exposedOpaqueCsvBaseHeight(off as never)).toBeUndefined();
+  });
+});
+
+describe('clipToConvex', () => {
+  const area = (m: MultiPolygon) => m.reduce((sum, poly) => sum + poly.reduce((a, ring, i) => {
+    const s = Math.abs(ring.reduce((t, p, k) => { const q = ring[(k + 1) % ring.length]!; return t + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+    return a + (i === 0 ? s : -s);
+  }, 0), 0);
+  // An L storey with a stair hole, and a convex footprint over part of it, at a bearing.
+  const turned = (deg: number) => {
+    const t = (deg * Math.PI) / 180;
+    return ([x, y]: Pair): Pair => [Math.round((x * Math.cos(t) - y * Math.sin(t)) * 1000) / 1000, Math.round((x * Math.sin(t) + y * Math.cos(t)) * 1000) / 1000];
+  };
+
+  it.each([0, 23, 90])('gives the area polygon-clipping gives where it works (plan at %s°)', (deg) => {
+    const turn = turned(deg);
+    const storey: Polygon = [
+      ([[0, 0], [8, 0], [8, 8], [5, 8], [5, 5], [0, 5]] as Pair[]).map(turn),
+      ([[1, 1], [2, 1], [2, 2], [1, 2]] as Pair[]).map(turn),
+    ];
+    for (const hull of [[[0.5, 0.5], [6, 0.5], [7, 4], [1.5, 6]], [[3, -1], [9, -1], [9, 9], [3, 9]], [[-1, -1], [10, -1], [10, 10], [-1, 10]]] as Pair[][]) {
+      const footprint = hull.map(turn);
+      expect(area(clipToConvex(storey, footprint))).toBeCloseTo(area(polygonClipping.intersection(storey, [footprint])), 6);
+    }
+  });
+
+  it('makes no floor of a sliver along the footprint\'s edge', () => {
+    expect(clipToConvex([[[0, 0], [8, 0], [8, 5], [0, 5]]], [[8 - 1e-6, -1], [12, -1], [12, 6], [8 - 1e-6, 6]])).toEqual([]);
+  });
+});
+
+describe('a zone whose walls are all deleted', () => {
+  it('loses the area and volume its drawing gave, and keeps an area typed with no drawing', () => {
+    vi.useFakeTimers();
+    try {
+      const store = createGeometryStore({ defaultDefaultsPath: null });
+      const f0 = store.getState().addFloor('Ground', 2.5, false, 0);
+      store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 2.5 });
+      const zoneId = store.getState().zones[0]!.id;
+      const corners = [[0, 0], [10, 0], [10, 5], [0, 5]];
+      store.getState().addElements(corners.map(([x, y], i) => {
+        const [nx, ny] = corners[(i + 1) % 4]!;
+        return { type: 'BuildingElementOpaque', name: `W${i}`, zoneId, floorId: f0, height: 2.5, pitch: 90, parent_element: null,
+          width: Math.hypot(nx! - x!, ny! - y!), area: 2.5 * Math.hypot(nx! - x!, ny! - y!), coordinates: [{ x, y, z: 0 }, { x: nx, y: ny, z: 0 }] };
+      }).concat([{ type: 'BuildingElementGround', name: 'Floor', zoneId, floorId: f0, pitch: 180, area: 50, parent_element: null,
+        coordinates: corners.map(([x, y]) => ({ x, y, z: 0 })) } as never]) as never);
+      vi.runAllTimers();
+      expect(store.getState().zones[0]!.floorArea).toBe(50);
+      store.getState().removeElements(Object.keys(store.getState().elementsById));
+      vi.runAllTimers();
+      expect(store.getState().zones[0]).toMatchObject({ floorArea: 0, volume: undefined });
+
+      const typed = createGeometryStore({ defaultDefaultsPath: null });
+      typed.getState().addZone({ name: 'Zone 1', floorArea: 40, height: 3, volume: 120 });
+      typed.getState().addElements([{ type: 'ThermalBridgePoint', name: 'TBP', zoneId: typed.getState().zones[0]!.id, heat_transfer_coeff: 0.1, coordinates: [{ x: 1, y: 1, z: 0 }] }] as never);
+      typed.getState().removeElements(Object.keys(typed.getState().elementsById));
+      vi.runAllTimers();
+      expect(typed.getState().zones[0]).toMatchObject({ floorArea: 40, volume: 120 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

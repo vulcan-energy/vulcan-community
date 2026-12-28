@@ -30,7 +30,7 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type Mock } from 'vitest';
 import coreSchema from '../../../../../data/schemas/core-input.schema.json';
 import fhsSchema from '../../../../../data/schemas/input_fhs.schema.json';
 import {
@@ -41,11 +41,11 @@ import {
 import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-host/src/editorServicePorts';
 import { unavailableGeometryWorkspaceResourcePort } from '../../../../geometry-editor-host/src/workspaceResourcePort';
 import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
-import type { Element, SystemSubcategory } from '../../geometry/types';
+import type { BuildingElementTransparent, Element, SystemSubcategory } from '../../geometry/types';
 import { circuitsWithoutRadiators, pruneCircuitThermalMass } from '../systemEditorUtils';
 import { AdvancedFieldsEditor, applyEcodesignControlClassEnum } from '../AdvancedFieldsEditor';
 import { pickerOwnsProductId } from '../systemEditorUtils';
-import { derivedFieldDefaults, systemFieldDefaults } from '../../lib/systemSchemaFlatten';
+import { derivedFieldDefaults } from '../../lib/systemSchemaFlatten';
 import {
   DirectAdvancedFields,
   DirectSpecFields,
@@ -89,6 +89,7 @@ function ControlledHarness({
   initialCurrentData,
   onChange,
   arealHeatCapacityBands,
+  thermalMethod,
 }: {
   elementType: string;
   subtype?: string;
@@ -96,6 +97,7 @@ function ControlledHarness({
   initialCurrentData: Record<string, unknown>;
   onChange: (data: Record<string, unknown>) => void;
   arealHeatCapacityBands?: readonly string[];
+  thermalMethod?: 'calculation';
 }) {
   const [currentData, setCurrentData] = React.useState<Record<string, unknown>>(initialCurrentData);
   return (
@@ -111,6 +113,7 @@ function ControlledHarness({
       collapsible={false}
       useFHSSchema={useFHSSchema}
       arealHeatCapacityBands={arealHeatCapacityBands}
+      thermalMethod={thermalMethod}
     />
   );
 }
@@ -121,9 +124,14 @@ type MountArgs = {
   useFHSSchema: boolean;
   extraJson: Record<string, unknown>;
   currentDataExtra?: Record<string, unknown>;
-  onChange?: ReturnType<typeof vi.fn>;
+  onChange?: Mock;
   schemaPort?: typeof canonicalGeometrySchemaPort;
   arealHeatCapacityBands?: readonly string[];
+  thermalMethod?: 'calculation';
+  /** Other elements of the model, in the store. */
+  elements?: readonly Element[];
+  /** The model's defaults (its energy supplies), in the store. */
+  defaultsJson?: Record<string, unknown>;
 };
 
 function renderEditor({
@@ -135,8 +143,13 @@ function renderEditor({
   onChange = vi.fn(),
   schemaPort = canonicalGeometrySchemaPort,
   arealHeatCapacityBands,
+  thermalMethod,
+  elements = [],
+  defaultsJson,
 }: MountArgs) {
   const store = createGeometryStore({ defaultDefaultsPath: null });
+  if (elements.length) store.setState({ elementsById: Object.fromEntries(elements.map((e) => [e.id, e])) } as never);
+  if (defaultsJson) store.setState({ defaultsJson } as never);
   const utils = render(
     <GeometryEditorServicePortsProvider
       schemaPort={schemaPort}
@@ -150,6 +163,7 @@ function renderEditor({
           initialCurrentData={{ type: elementType, ...currentDataExtra, extra_json: extraJson }}
           onChange={onChange}
           arealHeatCapacityBands={arealHeatCapacityBands}
+          thermalMethod={thermalMethod}
         />
       </GeometryStoreProvider>
     </GeometryEditorServicePortsProvider>,
@@ -157,14 +171,19 @@ function renderEditor({
   return { onChange, ...utils };
 }
 
+/** A field's own name: a cylinder heater's row key is its whole path (`fieldRowKey`), its name the last part. */
+const leafKey = (el: { getAttribute(name: string): string | null }) => el.getAttribute('data-field-key')!.split('/').at(-1)!;
+
+function fieldRows(container: HTMLElement, key: string): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>('[data-field-key]')).filter((el) => leafKey(el) === key);
+}
+
 function fieldKeys(container: HTMLElement): string[] {
-  return Array.from(container.querySelectorAll('[data-field-key]')).map(
-    (el) => el.getAttribute('data-field-key') as string,
-  );
+  return Array.from(container.querySelectorAll('[data-field-key]')).map(leafKey);
 }
 
 function fieldRow(container: HTMLElement, key: string): HTMLElement {
-  const row = container.querySelector<HTMLElement>(`[data-field-key="${key}"]`);
+  const [row] = fieldRows(container, key);
   if (!row) throw new Error(`field row not found for key: ${key}`);
   return row;
 }
@@ -176,7 +195,7 @@ function fieldRow(container: HTMLElement, key: string): HTMLElement {
  * by the plant-key label prefix instead.
  */
 function fieldRowByLabel(container: HTMLElement, key: string, labelSubstring: string): HTMLElement {
-  const rows = Array.from(container.querySelectorAll<HTMLElement>(`[data-field-key="${key}"]`));
+  const rows = fieldRows(container, key);
   const match = rows.find((r) => fieldLabelText(r).includes(labelSubstring));
   if (!match) {
     throw new Error(`no row for key="${key}" with label containing "${labelSubstring}"`);
@@ -192,6 +211,7 @@ function fieldLabelText(row: HTMLElement): string {
 type InputSignature =
   | { kind: 'select' }
   | { kind: 'checkbox' }
+  | { kind: 'yesno' }
   | { kind: 'textbox'; min: string | null; exclusiveMinimum: string | null }
   | { kind: 'other'; tag: string };
 
@@ -200,6 +220,7 @@ function inputSignatureForRow(row: HTMLElement): InputSignature {
   if (select) return { kind: 'select' };
   const checkbox = row.querySelector('input[type="checkbox"]');
   if (checkbox) return { kind: 'checkbox' };
+  if (row.querySelector('[role="group"] button[aria-pressed]')) return { kind: 'yesno' };
   const textbox = row.querySelector('input');
   if (textbox) {
     return {
@@ -221,6 +242,8 @@ function row(key: string, label: string, sig: InputSignature): ExpectedRow {
 
 const SELECT: InputSignature = { kind: 'select' };
 const CHECKBOX: InputSignature = { kind: 'checkbox' };
+// A required Yes/No with no default (`BooleanControl`).
+const YESNO: InputSignature = { kind: 'yesno' };
 function TEXT(min: string | null, exclusiveMinimum: string | null = null): InputSignature {
   return { kind: 'textbox', min, exclusiveMinimum };
 }
@@ -241,7 +264,7 @@ function assertDirectCharacterization(args: MountArgs, expectedRows: ExpectedRow
     expect(container.querySelector('[data-testid="direct-advanced-fields"]')).not.toBeNull();
   }
   const rowEls = Array.from(container.querySelectorAll<HTMLElement>('[data-field-key]'));
-  expect(rowEls.map((el) => el.getAttribute('data-field-key'))).toEqual(expectedRows.map((r) => r.key));
+  expect(rowEls.map(leafKey)).toEqual(expectedRows.map((r) => r.key));
   rowEls.forEach((el, i) => {
     // Labels show in sentence case; the captured rows keep the label the lookup reads.
     expect(fieldLabelText(el)).toEqual(sentenceCaseLabel(expectedRows[i].label));
@@ -872,7 +895,7 @@ function renderedRowLine(row: HTMLElement): string {
     input?.getAttribute('min') ?? '-',
     input?.getAttribute('max') ?? '-',
     input?.getAttribute('placeholder') ?? '-',
-    row.children[0]?.children[0]?.children[0]?.querySelector('.tooltip-container') ? 'tip' : 'no-tip',
+    row.children[0]?.children[0]?.children[0]?.querySelector('.help-trigger') ? 'tip' : 'no-tip',
   ].join(' | ');
 }
 
@@ -884,6 +907,7 @@ function renderedRowLine(row: HTMLElement): string {
 function renderedControlKind(row: HTMLElement): string {
   if (row.querySelector('select')) return 'select';
   if (row.querySelector('input[type="checkbox"]')) return 'checkbox';
+  if (row.querySelector('[role="group"] button[aria-pressed]')) return 'yesno';
   if (row.querySelector('input')) return 'textbox';
   return `other:${row.firstElementChild?.tagName ?? 'unknown'}`;
 }
@@ -978,13 +1002,13 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'areal_heat_capacity | Heat capacity per area | textbox | 0 | - | - | tip',
     'mass_distribution_class | Mass distribution | select | - | - | - | tip',
     'u_value | U-value | textbox | 0 | - | - | tip',
-    'thermal_resistance_construction | Construction thermal resistance | textbox | 0 | - | - | tip',
+    'thermal_resistance_construction | R-value | textbox | 0 | - | - | tip',
     'solar_absorption_coeff | Solar absorption coefficient | textbox | 0 | 1 | - | tip',
   ],
   'core/BuildingElementTransparent [every subtype]': [
-    'treatment | Blinds / curtains | other:DIV | - | - | - | no-tip',
+    'treatment | Blinds / curtains | yesno | - | - | - | tip',
     'u_value | U-value | textbox | 0 | - | - | tip',
-    'g_value | G-value | textbox | 0 | 1 | - | tip',
+    'g_value | g-value | textbox | 0 | 1 | - | tip',
     'window_part_list | Window part list | other:DIV | - | - | - | no-tip',
   ],
   'core/BuildingElementGround [Exposed_floor Heated_basement ceiling door fancoil floor radiator roof ufh wall]': [
@@ -1037,13 +1061,13 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'areal_heat_capacity | Heat capacity per area | textbox | 0 | - | - | tip',
     'mass_distribution_class | Mass distribution | select | - | - | - | tip',
     'u_value | U-value | textbox | 0 | - | - | tip',
-    'thermal_resistance_construction | Construction thermal resistance | textbox | 0 | - | - | tip',
+    'thermal_resistance_construction | R-value | textbox | 0 | - | - | tip',
   ],
   'core/BuildingElementAdjacentUnconditionedSpace_Simple [every subtype]': [
     'areal_heat_capacity | Heat capacity per area | textbox | 0 | - | - | tip',
     'mass_distribution_class | Mass distribution | select | - | - | - | tip',
     'u_value | U-value | textbox | 0 | - | - | tip',
-    'thermal_resistance_construction | Construction thermal resistance | textbox | 0 | - | - | tip',
+    'thermal_resistance_construction | R-value | textbox | 0 | - | - | tip',
     'thermal_resistance_unconditioned_space | Unheated space thermal resistance | textbox | 0 | - | - | tip',
   ],
   'core/BuildingElementPartyWall [every subtype]': [
@@ -1115,25 +1139,25 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
   ],
   'core/OnSiteGeneration [every subtype]': [
     'EnergySupply | Energy supply | textbox | - | - | - | tip',
-    'inverter_is_inside | Inverter inside the thermal envelope | checkbox | - | - | - | tip',
-    'inverter_peak_power_ac | Inverter peak power AC | textbox | 0 | - | - | tip',
-    'inverter_peak_power_dc | Inverter peak power DC | textbox | 0 | - | - | tip',
+    'inverter_is_inside | Inverter inside the thermal envelope | yesno | - | - | - | tip',
+    'inverter_peak_power_ac | Inverter peak output power | textbox | 0 | - | - | tip',
+    'inverter_peak_power_dc | Inverter peak input power | textbox | 0 | - | - | tip',
     'inverter_type | Inverter type | select | - | - | - | tip',
   ],
   'core/ElectricBattery [every subtype]': [
     'battery_age | Battery age | textbox | 0 | - | - | tip',
-    'grid_charging_possible | Grid charging possible | checkbox | - | - | - | tip',
-    'maximum_charge_rate_one_way_trip | Maximum charge rate one way trip | textbox | 0 | - | - | tip',
-    'maximum_discharge_rate_one_way_trip | Maximum discharge rate one way trip | textbox | 0 | - | - | tip',
-    'minimum_charge_rate_one_way_trip | Minimum charge rate one way trip | textbox | 0 | - | - | tip',
+    'grid_charging_possible | Grid charging possible | yesno | - | - | - | tip',
+    'maximum_charge_rate_one_way_trip | Maximum charge rate | textbox | 0 | - | - | tip',
+    'maximum_discharge_rate_one_way_trip | Maximum discharge rate | textbox | 0 | - | - | tip',
+    'minimum_charge_rate_one_way_trip | Minimum charge rate | textbox | 0 | - | - | tip',
   ],
   'core/System:HeatSourceWet': [
     'boiler_location | boiler · Boiler location | select | - | - | - | tip',
     'efficiency_full_load | boiler · Efficiency full load | textbox | 0 | 1 | - | tip',
     'efficiency_part_load | boiler · Efficiency part load | textbox | 0 | 1.12 | - | tip',
     'electricity_circ_pump | boiler · Circulation pump power | textbox | 0 | - | - | tip',
-    'electricity_full_load | boiler · Electricity full load | textbox | 0 | - | - | tip',
-    'electricity_part_load | boiler · Electricity part load | textbox | 0 | - | - | tip',
+    'electricity_full_load | boiler · Electricity at full load | textbox | 0 | - | - | tip',
+    'electricity_part_load | boiler · Electricity at part load | textbox | 0 | - | - | tip',
     'electricity_standby | boiler · Standby power | textbox | 0 | - | - | tip',
     'EnergySupply | boiler · Energy supply | textbox | - | - | - | tip',
     'EnergySupply_aux | boiler · Auxiliary energy supply | textbox | - | - | - | tip',
@@ -1143,35 +1167,35 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'eahp_mixed_max_temp | hp · Highest outdoor temperature for mixed operation | textbox | -273.15 | - | - | tip',
     'eahp_mixed_min_temp | hp · Lowest mixed air temperature | textbox | -273.15 | - | - | tip',
     'EnergySupply | hp · Energy supply | textbox | - | - | - | tip',
-    'EnergySupply_heat_network | hp · Energy supply heat network | textbox | - | - | - | tip',
+    'EnergySupply_heat_network | hp · Heat network energy supply | textbox | - | - | - | tip',
     'min_modulation_rate_20 | hp · Minimum modulation rate at 20 °C flow temperature | textbox | 0 | 1 | - | tip',
     'min_modulation_rate_35 | hp · Minimum modulation rate at 35 °C flow temperature | textbox | 0 | 1 | - | tip',
     'min_modulation_rate_55 | hp · Minimum modulation rate at 55 °C flow temperature | textbox | 0 | 1 | - | tip',
     'min_temp_diff_flow_return_for_hp_to_operate | hp · Minimum flow-return temperature difference | textbox | 0 | - | - | tip',
-    'modulating_control | hp · Modulating control | checkbox | - | - | - | tip',
-    'power_crankcase_heater | hp · Power crankcase heater | textbox | 0 | - | - | tip',
+    'modulating_control | hp · Modulating control | yesno | - | - | - | tip',
+    'power_crankcase_heater | hp · Crankcase heater power | textbox | 0 | - | - | tip',
     'power_heating_circ_pump | hp · Heating circuit pump power | textbox | 0 | - | - | tip',
-    'power_heating_warm_air_fan | hp · Power heating warm air fan | textbox | 0 | - | - | tip',
-    'power_max_backup | hp · Power max backup | textbox | 0 | - | - | tip',
-    'power_off | hp · Power off | textbox | 0 | - | - | tip',
+    'power_heating_warm_air_fan | hp · Warm air fan power | textbox | 0 | - | - | tip',
+    'power_max_backup | hp · Backup heater maximum power | textbox | 0 | - | - | tip',
+    'power_off | hp · Power when off | textbox | 0 | - | - | tip',
     'power_source_circ_pump | hp · Source circuit pump power | textbox | 0 | - | - | tip',
-    'power_standby | hp · Power standby | textbox | 0 | - | - | tip',
+    'power_standby | hp · Standby power | textbox | 0 | - | - | tip',
     'sink_type | hp · Sink type | select | - | - | - | tip',
     'source_type | hp · Source type | select | - | - | - | tip',
     'temp_distribution_heat_network | hp · Heat network distribution temperature | textbox | 0 | - | - | tip',
     'temp_lower_operating_limit | hp · Lowest operating temperature | textbox | -273.15 | - | - | tip',
     'temp_return_feed_max | hp · Highest return temperature | textbox | 0 | - | - | tip',
-    'time_constant_onoff_operation | hp · Time constant on/Off operation | textbox | 0 | - | - | tip',
+    'time_constant_onoff_operation | hp · On/off time constant | textbox | 0 | - | - | tip',
     'time_delay_backup | hp · Time delay backup | textbox | 0 | - | - | tip',
-    'var_flow_temp_ctrl_during_test | hp · Variable flow temperature control in the test | checkbox | - | - | - | tip',
+    'var_flow_temp_ctrl_during_test | hp · Variable flow temperature control in the test | yesno | - | - | - | tip',
   ],
   'core/System:HotWaterSource': [
     'ColdWaterSource | Cold water source | textbox | - | - | - | tip',
     'daily_HW_usage | Daily hot water use | textbox | 0 | - | - | tip',
-    'HeatSourceWet | Heat source wet | textbox | - | - | - | tip',
+    'HeatSourceWet | Heat source | select | - | - | - | tip',
     'rejected_energy_1 | Rejected energy proportion r1 | textbox | 0 | - | - | tip',
     'rejected_factor_3 | Rejected energy factor F3 | textbox | - | - | - | tip',
-    'separate_DHW_tests | Separate DHW tests | select | - | - | - | tip',
+    'separate_DHW_tests | Separate hot water tests | select | - | - | - | tip',
     'setpoint_temp | Setpoint temp | textbox | 0 | 100 | - | tip',
     'storage_loss_factor_1 | Storage loss factor F1 | textbox | 0 | - | - | tip',
     'storage_loss_factor_2 | Storage loss factor F2 | textbox | 0 | - | - | tip',
@@ -1183,20 +1207,20 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'Shower | Shower | textbox | - | - | {} | tip',
   ],
   'core/System:InfiltrationVentilation': [
-    'ach_max_static_calcs | ACH maximum static calcs | textbox | 0 | - | - | tip',
-    'ach_min_static_calcs | ACH minimum static calcs | textbox | 0 | - | - | tip',
+    'ach_max_static_calcs | Highest air changes per hour for the heat loss calculation | textbox | 0 | - | - | tip',
+    'ach_min_static_calcs | Lowest air changes per hour for the heat loss calculation | textbox | 0 | - | - | tip',
     'altitude | Altitude | textbox | - | - | - | tip',
     'Control_VentAdjustMax | Control vent adjust max | textbox | - | - | - | no-tip',
     'Control_VentAdjustMin | Control vent adjust min | textbox | - | - | - | no-tip',
     'Control_WindowAdjust | Control window adjust | textbox | - | - | - | no-tip',
-    'cross_vent_possible | Cross vent possible | checkbox | - | - | - | no-tip',
+    'cross_vent_possible | Cross vent possible | yesno | - | - | - | no-tip',
     'env_area | Leaks · Envelope area | textbox | 0 | - | - | tip',
     'test_pressure | Leaks · Test pressure | textbox | 0 | - | - | tip',
     'test_result | Leaks · Test result | textbox | 0 | - | - | tip',
     'ventilation_zone_height | Leaks · Ventilation zone height | textbox | 0 | - | - | tip',
     'MechanicalVentilation | Mechanical ventilation | textbox | - | - | {} | tip',
     'shield_class | Shield class | select | - | - | - | tip',
-    'terrain_class | Terrain class | select | - | - | - | tip',
+    'terrain_class | Terrain class | select | - | - | - | no-tip',
     'vent_opening_ratio_init | Vent opening ratio init | textbox | 0 | 1 | - | tip',
     'ventilation_zone_base_height | Ventilation zone base height | textbox | - | - | - | tip',
     'Vents | Vents | textbox | - | - | {} | tip',
@@ -1206,7 +1230,7 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'cooling_capacity | Cooling capacity | textbox | 0 | - | - | tip',
     'efficiency | Efficiency | textbox | 0 | - | - | tip',
     'EnergySupply | Energy supply | textbox | - | - | - | tip',
-    'frac_convective | Frac convective | textbox | 0 | 1 | - | tip',
+    'frac_convective | Convective fraction | textbox | 0 | 1 | - | tip',
   ],
   'core/System:SpaceHeatSystem': [
     'Control | Control | textbox | - | - | - | tip',
@@ -1214,19 +1238,19 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'ecodesign_control_class | Ecodesign control class | select | - | - | - | tip',
     'pipework | Pipework | textbox | - | - | [{"external_diameter_mm":1,"insulation_thermal_conductivity":1,"insulation_thickness_mm":0,"internal_diameter_mm":1,"length":1,"location":"internal","pipe_contents":"water","surface_reflectivity":false}] | no-tip',
     'temp_diff_emit_dsgn | Design temperature drop | textbox | 0 | - | - | tip',
-    'variable_flow | Variable flow | checkbox | - | - | - | tip',
+    'variable_flow | Variable flow | yesno | - | - | - | tip',
   ],
   'fhs/BuildingElementOpaque [every subtype]': [
-    'thermal_resistance_construction | Construction thermal resistance | textbox | 0.01 | 50 | - | tip',
+    'thermal_resistance_construction | R-value | textbox | 0.01 | 50 | - | tip',
     'u_value | U-value | textbox | 0.01 | 10 | - | tip',
     'colour | Colour | select | - | - | - | tip',
     'areal_heat_capacity | Heat capacity per area | select | - | - | - | tip',
     'mass_distribution_class | Mass distribution | select | - | - | - | tip',
   ],
   'fhs/BuildingElementTransparent [every subtype]': [
-    'treatment | Blinds / curtains | other:DIV | - | - | - | no-tip',
+    'treatment | Blinds / curtains | yesno | - | - | - | tip',
     'u_value | U-value | textbox | 0.01 | 10 | - | tip',
-    'g_value | G-value | textbox | 0 | 1 | - | tip',
+    'g_value | g-value | textbox | 0 | 1 | - | tip',
     'window_part_list | Window part list | other:DIV | - | - | - | no-tip',
   ],
   'fhs/BuildingElementGround [- Exposed_floor Slab_no_edge_insulation ceiling door fancoil floor radiator roof ufh wall]': [
@@ -1276,13 +1300,13 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'height_basement_walls | Basement wall height above ground | textbox | - | - | - | tip',
   ],
   'fhs/BuildingElementAdjacentConditionedSpace [every subtype]': [
-    'thermal_resistance_construction | Construction thermal resistance | textbox | 0.01 | 50 | - | tip',
+    'thermal_resistance_construction | R-value | textbox | 0.01 | 50 | - | tip',
     'u_value | U-value | textbox | 0.01 | 10 | - | tip',
     'areal_heat_capacity | Heat capacity per area | select | - | - | - | tip',
     'mass_distribution_class | Mass distribution | select | - | - | - | tip',
   ],
   'fhs/BuildingElementAdjacentUnconditionedSpace_Simple [every subtype]': [
-    'thermal_resistance_construction | Construction thermal resistance | textbox | 0.01 | 50 | - | tip',
+    'thermal_resistance_construction | R-value | textbox | 0.01 | 50 | - | tip',
     'u_value | U-value | textbox | 0.01 | 10 | - | tip',
     'areal_heat_capacity | Heat capacity per area | select | - | - | - | tip',
     'mass_distribution_class | Mass distribution | select | - | - | - | tip',
@@ -1344,78 +1368,78 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'ventilation_strategy | Ventilation strategy | select | - | - | - | tip',
     'EnergySupply | Energy supply | textbox | - | - | - | tip',
     'shading | Shading | textbox | - | - | [{"type":null,"distance":0}] | tip',
-    'inverter_peak_power_dc | Inverter peak power DC | textbox | 0 | - | - | tip',
-    'inverter_peak_power_ac | Inverter peak power AC | textbox | 0 | - | - | tip',
-    'inverter_is_inside | Inverter inside the thermal envelope | checkbox | - | - | - | tip',
+    'inverter_peak_power_dc | Inverter peak input power | textbox | 0 | - | - | tip',
+    'inverter_peak_power_ac | Inverter peak output power | textbox | 0 | - | - | tip',
+    'inverter_is_inside | Inverter inside the thermal envelope | yesno | - | - | - | tip',
     'inverter_type | Inverter type | select | - | - | - | tip',
   ],
   'fhs/ElectricBattery [every subtype]': [
-    'minimum_charge_rate_one_way_trip | Minimum charge rate one way trip | textbox | 0 | - | - | tip',
-    'maximum_charge_rate_one_way_trip | Maximum charge rate one way trip | textbox | 0 | - | - | tip',
-    'maximum_discharge_rate_one_way_trip | Maximum discharge rate one way trip | textbox | 0 | - | - | tip',
+    'minimum_charge_rate_one_way_trip | Minimum charge rate | textbox | 0 | - | - | tip',
+    'maximum_charge_rate_one_way_trip | Maximum charge rate | textbox | 0 | - | - | tip',
+    'maximum_discharge_rate_one_way_trip | Maximum discharge rate | textbox | 0 | - | - | tip',
   ],
   'fhs/System:HeatSourceWet': [
-    'boiler_location | boiler · Boiler location | select | - | - | - | tip',
+    'boiler_location | boiler · Boiler location | select | - | - | - | no-tip',
     'efficiency_full_load | boiler · Efficiency full load | textbox | 0.1 | 1 | - | tip',
     'efficiency_part_load | boiler · Efficiency part load | textbox | 0.1 | 1.12 | - | tip',
     'electricity_circ_pump | boiler · Circulation pump power | textbox | 0.001 | 1 | - | tip',
-    'electricity_full_load | boiler · Electricity full load | textbox | 0 | 1 | - | tip',
-    'electricity_part_load | boiler · Electricity part load | textbox | 0 | 1 | - | tip',
+    'electricity_full_load | boiler · Electricity at full load | textbox | 0 | 1 | - | tip',
+    'electricity_part_load | boiler · Electricity at part load | textbox | 0 | 1 | - | tip',
     'electricity_standby | boiler · Standby power | textbox | 0 | 0.1 | - | tip',
     'EnergySupply | boiler · Energy supply | textbox | - | - | - | tip',
-    'EnergySupply_aux | boiler · Auxiliary energy supply | textbox | - | - | - | no-tip',
-    'is_heat_network | boiler · Heat network | checkbox | - | - | - | tip',
+    'EnergySupply_aux | boiler · Auxiliary energy supply | textbox | - | - | - | tip',
+    'is_heat_network | boiler · Heat network | yesno | - | - | - | tip',
     'modulation_load | boiler · Modulation load | textbox | 0.1 | 1 | - | tip',
     'rated_power | boiler · Rated power | textbox | 0 | - | - | tip',
-    'backup_ctrl_type | hp · Backup heater control | select | - | - | - | tip',
+    'backup_ctrl_type | hp · Backup heater control | select | - | - | - | no-tip',
     'EnergySupply | hp · Energy supply | textbox | - | - | - | tip',
-    'is_heat_network | hp · Heat network | checkbox | - | - | - | tip',
+    'is_heat_network | hp · Heat network | yesno | - | - | - | tip',
     'min_modulation_rate_20 | hp · Minimum modulation rate at 20 °C flow temperature | textbox | 0 | 1 | - | tip',
     'min_modulation_rate_35 | hp · Minimum modulation rate at 35 °C flow temperature | textbox | 0 | 1 | - | tip',
     'min_modulation_rate_55 | hp · Minimum modulation rate at 55 °C flow temperature | textbox | 0 | 1 | - | tip',
     'min_temp_diff_flow_return_for_hp_to_operate | hp · Minimum flow-return temperature difference | textbox | 0 | 50 | - | tip',
-    'modulating_control | hp · Modulating control | checkbox | - | - | - | no-tip',
-    'power_crankcase_heater | hp · Power crankcase heater | textbox | 0 | - | - | tip',
+    'modulating_control | hp · Modulating control | yesno | - | - | - | no-tip',
+    'power_crankcase_heater | hp · Crankcase heater power | textbox | 0 | - | - | tip',
     'power_heating_circ_pump | hp · Heating circuit pump power | textbox | 0 | 1 | - | tip',
-    'power_heating_warm_air_fan | hp · Power heating warm air fan | textbox | 0 | - | - | tip',
-    'power_max_backup | hp · Power max backup | textbox | 0 | - | - | no-tip',
-    'power_off | hp · Power off | textbox | 0 | - | - | tip',
+    'power_heating_warm_air_fan | hp · Warm air fan power | textbox | 0 | - | - | tip',
+    'power_max_backup | hp · Backup heater maximum power | textbox | 0 | - | - | tip',
+    'power_off | hp · Power when off | textbox | 0 | - | - | tip',
     'power_source_circ_pump | hp · Source circuit pump power | textbox | 0 | 1 | - | tip',
-    'power_standby | hp · Power standby | textbox | 0 | - | - | tip',
-    'sink_type | hp · Sink type | select | - | - | - | tip',
-    'source_type | hp · Source type | select | - | - | - | tip',
+    'power_standby | hp · Standby power | textbox | 0 | - | - | tip',
+    'sink_type | hp · Sink type | select | - | - | - | no-tip',
+    'source_type | hp · Source type | select | - | - | - | no-tip',
     'temp_lower_operating_limit | hp · Lowest operating temperature | textbox | -30 | 0 | - | tip',
     'temp_return_feed_max | hp · Highest return temperature | textbox | 4 | 80 | - | tip',
-    'time_constant_onoff_operation | hp · Time constant on/Off operation | textbox | 0 | - | - | no-tip',
-    'var_flow_temp_ctrl_during_test | hp · Variable flow temperature control in the test | checkbox | - | - | - | no-tip',
+    'time_constant_onoff_operation | hp · On/off time constant | textbox | 0 | - | - | no-tip',
+    'var_flow_temp_ctrl_during_test | hp · Variable flow temperature control in the test | yesno | - | - | - | no-tip',
   ],
   'fhs/System:HotWaterSource': [
     // No heat source in the model: a plain text box with no picker (it once carried an empty
     // `oneOf`, an invalid schema, and showed a literal "null" placeholder).
-    'HeatSourceWet | Heat source wet | textbox | - | - | - | tip',
+    'HeatSourceWet | Heat source | select | - | - | - | tip',
     'rejected_energy_1 | Rejected energy proportion r1 | textbox | 0 | - | - | tip',
     'rejected_factor_3 | Rejected energy factor F3 | textbox | 0 | - | - | tip',
-    'separate_DHW_tests | Separate DHW tests | select | - | - | - | tip',
+    'separate_DHW_tests | Separate hot water tests | select | - | - | - | tip',
     'storage_loss_factor_1 | Storage loss factor F1 | textbox | 0 | - | - | tip',
     'storage_loss_factor_2 | Storage loss factor F2 | textbox | 0 | - | - | tip',
   ],
   'fhs/System:HotWaterDemand': [
     'Bath | Bath | textbox | - | - | {} | tip',
-    'Other | Other | textbox | - | - | {} | no-tip',
-    'Shower | Shower | textbox | - | - | {} | no-tip',
+    'Other | Other | textbox | - | - | {} | tip',
+    'Shower | Shower | textbox | - | - | {} | tip',
   ],
   'fhs/System:InfiltrationVentilation': [
-    'ach_max_static_calcs | ACH max static calcs | textbox | 0 | - | - | tip',
-    'ach_min_static_calcs | ACH min static calcs | textbox | 0 | - | - | tip',
+    'ach_max_static_calcs | Highest air changes per hour for the heat loss calculation | textbox | 0 | - | - | tip',
+    'ach_min_static_calcs | Lowest air changes per hour for the heat loss calculation | textbox | 0 | - | - | tip',
     'altitude | Altitude | textbox | -150 | 7200 | - | tip',
     'env_area | Leaks · Envelope area | textbox | 5 | 72000 | - | tip',
-    'test_pressure | Leaks · Test pressure | select | - | - | - | tip',
+    'test_pressure | Leaks · Test pressure | select | - | - | - | no-tip',
     'test_result | Leaks · Test result | textbox | 0 | - | - | no-tip',
     'ventilation_zone_height | Leaks · Ventilation zone height | textbox | 1 | 120 | - | tip',
     'MechanicalVentilation | Mechanical ventilation | textbox | - | - | {} | no-tip',
-    'noise_nuisance | Noise nuisance | checkbox | - | - | - | no-tip',
-    'shield_class | Shield class | select | - | - | - | tip',
-    'terrain_class | Terrain class | select | - | - | - | tip',
+    'noise_nuisance | Noise nuisance | yesno | - | - | - | no-tip',
+    'shield_class | Shield class | select | - | - | - | no-tip',
+    'terrain_class | Terrain class | select | - | - | - | no-tip',
     'ventilation_zone_base_height | Ventilation zone base height | textbox | -150 | 750 | - | tip',
     'Vents | Vents | textbox | - | - | {} | no-tip',
   ],
@@ -1424,7 +1448,7 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'cooling_capacity | Cooling capacity | textbox | 0 | - | - | tip',
     'efficiency | Efficiency | textbox | 0 | 25 | - | tip',
     'EnergySupply | Energy supply | textbox | - | - | - | tip',
-    'frac_convective | Frac convective | textbox | 0 | 1 | - | tip',
+    'frac_convective | Convective fraction | textbox | 0 | 1 | - | tip',
     'temp_setback | Setback temperature | textbox | - | - | - | tip',
   ],
   'fhs/System:SpaceHeatSystem': [
@@ -1432,7 +1456,7 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'design_flow_temp | Design flow temperature | textbox | 20 | 120 | - | tip',
     'ecodesign_control_class | Ecodesign control class | select | - | - | - | tip',
     'temp_diff_emit_dsgn | Design temperature drop | textbox | 0 | 70 | - | tip',
-    'variable_flow | Variable flow | checkbox | - | - | - | no-tip',
+    'variable_flow | Variable flow | yesno | - | - | - | no-tip',
   ],
 };
 
@@ -1538,6 +1562,20 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
     expect(within(rows[0]!).queryByRole('button', { name: /use the layers/i })).toBeNull();
   });
 
+  it('areal heat capacity as the layers\' read-only result names its unit once', () => {
+    const layers = { schemaVersion: 1, assemblyId: 'a', appliedAt: 't', thermalResistanceConstruction_m2K_W: 3, arealHeatCapacityWrittenToElement_J_m2K: 279000 };
+    const { container } = renderEditor({
+      elementType: 'BuildingElementOpaque',
+      subtype: 'wall',
+      useFHSSchema: false,
+      thermalMethod: 'calculation',
+      extraJson: { areal_heat_capacity: 279000, vulcan_assembly_v1: layers },
+      arealHeatCapacityBands: ['Very light', 'Light', 'Medium'],
+      schemaPort: { ...canonicalGeometrySchemaPort, targetRules: () => ({ arealHeatCapacity: { classes: 'full_depth', numberTypes: 'all' } }) },
+    });
+    expect(container.querySelector('[data-field-key="areal_heat_capacity"] output')?.textContent).toMatch(/279 kJ\/m²·K$/);
+  });
+
   it('config 2 -- BuildingElementOpaque, wall, Core and FHS + interaction characterization (number-entry / unset)', async () => {
     const coreExtraJson = {
       u_value: 1.2,
@@ -1573,7 +1611,7 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
         // which declares the same fields as plain `{type:'number'}`, has always
         // rendered them (see this test's own FHS half below, TEXT('0.01')).
         row('u_value', 'U-Value', TEXT('0', '0')),
-        row('thermal_resistance_construction', 'Construction thermal resistance', TEXT('0', '0')),
+        row('thermal_resistance_construction', 'R-value', TEXT('0', '0')),
         row('solar_absorption_coeff', 'Solar absorption coefficient', TEXT('0')),
       ],
     );
@@ -1646,7 +1684,7 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
         },
       },
       [
-        row('thermal_resistance_construction', 'Construction thermal resistance', TEXT('0.01')),
+        row('thermal_resistance_construction', 'R-value', TEXT('0.01')),
         row('u_value', 'U-Value', TEXT('0.01')),
         row('colour', 'Colour', SELECT),
         row('areal_heat_capacity', 'Heat capacity per area', SELECT),
@@ -1673,12 +1711,14 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
         onChange: vi.fn(),
       },
       [
-        row('treatment', 'Blinds / curtains', OTHER('DIV')),
+        row('treatment', 'Blinds / curtains', YESNO),
         row('u_value', 'U-Value', TEXT('0.01')),
-        row('g_value', 'G-Value', TEXT('0')),
-        row('window_part_list', 'Window Part List', TEXT(null)),
+        row('g_value', 'g-value', TEXT('0')),
+        // No window is selected, so there is no base height to set the parts above.
+        row('window_part_list', 'Window Part List', OTHER('DIV')),
       ],
     );
+    expect(fieldRow(container, 'window_part_list').textContent).toContain("Enter the window's Sill and Height to set its parts.");
 
     // window_part_list: an explicit, readable marker that the control which rendered
     // is WindowPartListControl (a composite row, not a select/checkbox/plain textbox).
@@ -1739,6 +1779,34 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
     expect(fieldRow(container, 'volume').closest('details')).toBeNull();
   });
 
+  it("shows what feeds a cylinder only when the model has a pre-heated water source: that source, as a readout with its source", () => {
+    const cylinder = { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', volume: 150, ColdWaterSource: 'mains water',
+      HeatSource: { immersion: { type: 'ImmersionHeater', power: 3, EnergySupply: 'mains elec', heater_position: 0.1, thermostat_position: 0.33 } } } } };
+    const preHeat = { id: 'preheat', type: 'System', name: 'Preheat', subcategory: 'PreHeatedWaterSource', extra_json: { PreHeatedWaterSource: { 'preheated tank': { type: 'StorageTank' } } } } as unknown as Element;
+    const without = renderEditor({ elementType: 'System', subtype: 'HotWaterSource', useFHSSchema: true, extraJson: cylinder });
+    expect(fieldKeys(without.container)).not.toContain('ColdWaterSource');
+    without.unmount();
+    const { container, onChange } = renderEditor({ elementType: 'System', subtype: 'HotWaterSource', useFHSSchema: true, extraJson: cylinder, elements: [preHeat] });
+    const row = fieldRow(container, 'ColdWaterSource');
+    expect(fieldLabelText(row)).toContain('Water from');
+    expect(row.querySelector('select, input')).toBeNull();
+    expect(row.querySelector('output')?.textContent).toBe('preheated tank');
+    expect(row.textContent).toContain('the only pre-heated water source');
+    // Shown, never written: the cylinder keeps what it states.
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('offers a PV diverter on an immersion heater on HEM:FHS, and on no other heater', () => {
+    const heater = (source: Record<string, unknown>) => renderEditor({ elementType: 'System', subtype: 'HotWaterSource', useFHSSchema: true,
+      extraJson: { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', volume: 150, HeatSource: { heater: source } } } } });
+    const { container, onChange, unmount } = heater({ type: 'ImmersionHeater', power: 3 });
+    expect(fieldLabelText(fieldRow(container, 'pv_diverter'))).toContain('PV diverter');
+    fireEvent.click(within(fieldRow(container, 'pv_diverter')).getByRole('checkbox'));
+    expect(onChange.mock.lastCall?.[0].extra_json.HotWaterSource['hw cylinder'].HeatSource.heater.pv_diverter).toBe(true);
+    unmount();
+    expect(fieldKeys(heater({ type: 'HeatSourceWet', name: 'hp' }).container)).not.toContain('pv_diverter');
+  });
+
   it('builds a pre-heated water source form from the target schema', () => {
     // a9's form: an explicit type, whose branch gives the tank's fields, and a required start temperature.
     const a9Shaped = structuredClone(fhsSchema) as { properties: Record<string, unknown> };
@@ -1788,10 +1856,11 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
       }
       fireEvent.change(screen.getByRole('combobox', { name: 'Heater to add to preheated tank' }), { target: { value: '__dhw_immersion__' } });
       fireEvent.click(screen.getByRole('button', { name: 'Add' }));
-      // The JSON target_contracts.rs `fhs_pre_heated_water_source_feeds_the_cylinder` converts to a valid a9 input.
+      // With its power and position typed, the JSON target_contracts.rs `fhs_pre_heated_water_source_feeds_the_cylinder`
+      // converts to a valid a9 input; the converter fills the only electricity supply (`fill_single_candidates`).
       await waitFor(() => expect(last()).toEqual({ PreHeatedWaterSource: { 'preheated tank': {
         type: 'StorageTank', volume: 150, daily_losses: 1.5, init_temp: 20,
-        HeatSource: { immersion: { type: 'ImmersionHeater', power: 3, EnergySupply: 'mains elec', heater_position: 0.1, thermostat_position: 0.33 } },
+        HeatSource: { immersion: { type: 'ImmersionHeater' } },
       } } }));
     } finally {
       __setFHSSchemaObjectForTests(fhsSchema as never);
@@ -1825,6 +1894,8 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
     const mvhrRows = [
       row('design_zone_cooling_covered_by_mech_vent', 'Design cooling load met by the ventilation', TEXT(null)),
       row('design_zone_heating_covered_by_mech_vent', 'Design heating load met by the ventilation', TEXT(null)),
+      // An MVHR's supply is its own field: the converter fills the only electricity supply.
+      row('EnergySupply', 'Energy Supply', TEXT(null)),
       row('design_outdoor_air_flow_rate', 'Design Outdoor Air Flow Rate', TEXT('0', '0')),
       row('SFP_in_use_factor', 'SFP In-Use Factor', TEXT('1')),
     ];
@@ -1996,6 +2067,7 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
       },
       [
         row('Control', 'Control', TEXT(null)),
+        row('EnergySupply', 'Energy Supply', TEXT(null)),
         row('SFP', 'SFP', TEXT('0', '0')),
         row('SFP_in_use_factor', 'SFP In-Use Factor', TEXT('1')),
         row('design_outdoor_air_flow_rate', 'Design Outdoor Air Flow Rate', TEXT('0', '0')),
@@ -2172,6 +2244,73 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
     expect(row.textContent).toContain('from the thermal bridges');
   });
 
+  it("shows a fan's and a PV array's only electricity supply with its source", () => {
+    for (const [elementType, path] of [['MechanicalVentilation', '/InfiltrationVentilation/MechanicalVentilation/Fan'], ['OnSiteGeneration', '/OnSiteGeneration/Fan']] as const) {
+      const store = createGeometryStore({ defaultDefaultsPath: null });
+      store.setState({ targetValidation: { hemVersion: 'v', items: [], systemDefaults: { weatherCurves: [], derived: [
+        { path, field: 'EnergySupply', value: 'mains elec', from: 'from the only electricity supply' },
+      ] } } } as never);
+      const { container } = render(
+        <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+          <GeometryStoreProvider store={store}>
+            <ControlledHarness elementType={elementType} useFHSSchema={false} onChange={vi.fn()}
+              initialCurrentData={{ type: elementType, name: 'Fan', vent_type: 'Intermittent MEV', extra_json: {} }} />
+          </GeometryStoreProvider>
+        </GeometryEditorServicePortsProvider>,
+      );
+      expect(fieldRow(container, 'EnergySupply').textContent, elementType).toContain('from the only electricity supply');
+      cleanup();
+    }
+  });
+
+  it("shows an existing extract fan's assumed power with its source, and does not ask for it", () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.setState({ targetValidation: { hemVersion: 'v', items: [], systemDefaults: { weatherCurves: [], derived: [
+      { path: '/InfiltrationVentilation/MechanicalVentilation/Fan', field: 'SFP', value: 0.5, from: 'assumed, from Approved Document L Table 5.6' },
+    ] } } } as never);
+    const { container } = render(
+      <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <GeometryStoreProvider store={store}>
+          <ControlledHarness elementType="MechanicalVentilation" useFHSSchema={false} onChange={vi.fn()}
+            initialCurrentData={{ type: 'MechanicalVentilation', name: 'Fan', vent_type: 'Intermittent MEV', extra_json: { vent_type: 'Intermittent MEV' } }} />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>,
+    );
+    const row = fieldRow(container, 'SFP');
+    expect(row.querySelector('input')?.getAttribute('placeholder')).toMatch(/^0\.5/);
+    expect(row.textContent).toContain('assumed, from Approved Document L Table 5.6');
+    expect(row.textContent).not.toMatch(/required/i);
+  });
+
+  // A free-text supply on HEM:FHS took any name, and a typo ran into the converter's reference error.
+  it("picks a fan's energy supply from the model's supplies on HEM:FHS too", () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.setState({ defaultsJson: { EnergySupply: { 'mains elec': { fuel: 'electricity' }, 'mains gas': { fuel: 'mains_gas' } } } } as never);
+    const { container } = render(
+      <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <GeometryStoreProvider store={store}>
+          <ControlledHarness elementType="MechanicalVentilation" useFHSSchema onChange={vi.fn()}
+            initialCurrentData={{ type: 'MechanicalVentilation', name: 'Fan', vent_type: 'Intermittent MEV', extra_json: { vent_type: 'Intermittent MEV' } }} />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>,
+    );
+    const options = [...fieldRow(container, 'EnergySupply').querySelectorAll('option')].map((option) => option.value).filter(Boolean);
+    expect(options).toEqual(['mains elec']);
+  });
+
+  it("picks a cylinder heater's energy supply from the model's electricity supplies on HEM:FHS", () => {
+    const { container } = renderEditor({
+      elementType: 'System', subtype: 'HotWaterSource', useFHSSchema: true,
+      defaultsJson: { EnergySupply: { 'mains elec': { fuel: 'electricity' }, 'mains gas': { fuel: 'mains_gas' } } },
+      extraJson: { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', volume: 150, HeatSource: { hwo_hp: { type: 'HeatPump_HWOnly' } } } } },
+    });
+    const supply = fieldRows(container, 'EnergySupply');
+    expect(supply.length).toBeGreaterThan(0);
+    for (const row of supply) {
+      expect([...row.querySelectorAll('option')].map((option) => option.value).filter(Boolean)).toEqual(['mains elec']);
+    }
+  });
+
   it("names the default as the source of a ground floor psi in a zone with simplified thermal bridging", () => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     store.setState({ zones: [{ id: 'z1', name: 'Zone 1', simplifiedThermalBridging: true }],
@@ -2214,8 +2353,76 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
         </GeometryStoreProvider>
       </GeometryEditorServicePortsProvider>,
     );
-    const placeholders = Array.from(container.querySelectorAll<HTMLElement>('[data-field-key="temp_flow_limit_upper"] input')).map((input) => input.getAttribute('placeholder'));
+    const placeholders = fieldRows(container, 'temp_flow_limit_upper').flatMap((row) => [...row.querySelectorAll('input')]).map((input) => input.getAttribute('placeholder'));
     expect(placeholders).toEqual(['60', null]);
+  });
+
+  // An existing building's row with two cylinders: HEMIE gives the size category and install year only to the
+  // tank that states no size and no losses, so the sized tank's blank fields take no default. The list is the
+  // converter's for this row (`an_existing_buildings_tank_and_boiler_defaults_are_on_the_derived_list`).
+  it("shows an existing building's tank defaults on the tank that takes them, not on another tank in the row", () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const tankSchema = { type: 'object', properties: { tank_volume_category: { type: 'string' }, installation_year: { type: 'string' } } };
+    const data = { HotWaterSource: {
+      sized: { type: 'StorageTank', volume: 150, daily_losses: 1.2 },
+      loft: { type: 'StorageTank' },
+    } };
+    const scope = (tank: string, field: string) => `#/properties/HotWaterSource/properties/${tank}/properties/${field}`;
+    const { container } = render(
+      <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <GeometryStoreProvider store={store}>
+          <DirectAdvancedFields
+            schema={{ type: 'object', properties: { HotWaterSource: { type: 'object', properties: { sized: tankSchema, loft: tankSchema } } } }}
+            data={data}
+            layout={{ type: 'VerticalLayout', elements: ['sized', 'loft'].flatMap((tank) => [{ type: 'Control', scope: scope(tank, 'tank_volume_category') }, { type: 'Control', scope: scope(tank, 'installation_year') }]) }}
+            config={{ advancedEditor: true, elementType: 'System', defaultProducts: derivedFieldDefaults([
+              { path: '/HotWaterSource/loft', field: 'tank_volume_category', value: 'Inaccessible' },
+              { path: '/HotWaterSource/loft', field: 'installation_year', value: 'unknown' },
+            ]) }}
+            onDataChange={vi.fn()}
+          />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>,
+    );
+    const placeholders = (key: string) => fieldRows(container, key).flatMap((row) => [...row.querySelectorAll('input')]).map((input) => input.getAttribute('placeholder'));
+    expect(placeholders('tank_volume_category')).toEqual([null, 'Inaccessible']);
+    expect(placeholders('installation_year')).toEqual([null, 'unknown']);
+  });
+
+  // An existing building's blank heater positions take HEMIE's 0.2 in a cylinder and in a smart tank alike, and
+  // a direct electric boiler with no product its manufacture year "unknown": each shows on its own field, from the
+  // converter's lists (`an_existing_buildings_heater_positions_are_on_the_derived_list`, `an_existing_buildings_tank_and_boiler_defaults_are_on_the_derived_list`).
+  it("shows an existing building's heater positions and boiler year from the converter's list", () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const heater = { type: 'object', properties: { heater_position: { type: 'number' } } };
+    const plant = (heaters: string[]) => ({ type: 'object', properties: { HeatSource: { type: 'object', properties: Object.fromEntries(heaters.map((h) => [h, heater])) } } });
+    const boiler = { type: 'object', properties: { manufacture_year: { type: 'string' } } };
+    const scope = (...path: string[]) => `#/properties/${path.join('/properties/')}`;
+    const { container } = render(
+      <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <GeometryStoreProvider store={store}>
+          <DirectAdvancedFields
+            schema={{ type: 'object', properties: { HotWaterSource: { type: 'object', properties: { cyl: plant(['immersion', 'coil']), smart: plant(['hp']) } },
+              HeatSourceWet: { type: 'object', properties: { picked: boiler, unpicked: boiler } } } }}
+            data={{ HotWaterSource: { cyl: { HeatSource: { immersion: {}, coil: { heater_position: 0.6 } } }, smart: { HeatSource: { hp: {} } } },
+              HeatSourceWet: { picked: { product_id: 1 }, unpicked: {} } }}
+            layout={{ type: 'VerticalLayout', elements: [
+              ...[['cyl', 'immersion'], ['cyl', 'coil'], ['smart', 'hp']].map(([tank, h]) => ({ type: 'Control' as const, scope: scope('HotWaterSource', tank, 'HeatSource', h, 'heater_position') })),
+              ...['picked', 'unpicked'].map((b) => ({ type: 'Control' as const, scope: scope('HeatSourceWet', b, 'manufacture_year') })),
+            ] }}
+            config={{ advancedEditor: true, elementType: 'System', defaultProducts: derivedFieldDefaults([
+              { path: '/HotWaterSource/cyl/HeatSource/immersion', field: 'heater_position', value: 0.2 },
+              { path: '/HotWaterSource/smart/HeatSource/hp', field: 'heater_position', value: 0.2 },
+              { path: '/HeatSourceWet/unpicked', field: 'manufacture_year', value: 'unknown' },
+            ]) }}
+            onDataChange={vi.fn()}
+          />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>,
+    );
+    const placeholders = (key: string) => fieldRows(container, key).flatMap((row) => [...row.querySelectorAll('input')]).map((input) => input.getAttribute('placeholder'));
+    expect(placeholders('heater_position')).toEqual(['0.2', null, '0.2']);
+    expect(placeholders('manufacture_year')).toEqual([null, 'unknown']);
   });
 
   it('config 6 -- WetEmitter, radiator, FHS: per_metre and lumped thermal-mode pruning direct-render characterization', () => {
@@ -2307,9 +2514,9 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
       { elementType: 'OnSiteGeneration', useFHSSchema: false, extraJson: {} },
       [
         row('EnergySupply', 'Energy Supply', TEXT(null)),
-        row('inverter_is_inside', 'Inverter inside the thermal envelope', CHECKBOX),
-        row('inverter_peak_power_ac', 'Inverter Peak Power AC', TEXT('0', '0')),
-        row('inverter_peak_power_dc', 'Inverter Peak Power DC', TEXT('0', '0')),
+        row('inverter_is_inside', 'Inverter inside the thermal envelope', YESNO),
+        row('inverter_peak_power_ac', 'Inverter peak output power', TEXT('0', '0')),
+        row('inverter_peak_power_dc', 'Inverter peak input power', TEXT('0', '0')),
         row('inverter_type', 'Inverter Type', SELECT),
       ],
     );
@@ -2335,9 +2542,9 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
         row('ventilation_strategy', 'Ventilation Strategy', SELECT),
         row('EnergySupply', 'Energy Supply', TEXT(null)),
         row('shading', 'Shading', TEXT(null)),
-        row('inverter_peak_power_dc', 'Inverter Peak Power DC', TEXT('0', '0')),
-        row('inverter_peak_power_ac', 'Inverter Peak Power AC', TEXT('0', '0')),
-        row('inverter_is_inside', 'Inverter inside the thermal envelope', CHECKBOX),
+        row('inverter_peak_power_dc', 'Inverter peak input power', TEXT('0', '0')),
+        row('inverter_peak_power_ac', 'Inverter peak output power', TEXT('0', '0')),
+        row('inverter_is_inside', 'Inverter inside the thermal envelope', YESNO),
         row('inverter_type', 'Inverter Type', SELECT),
       ],
     );
@@ -2391,7 +2598,7 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
       row('max_flow_rate', 'Maximum flow rate', TEXT('0', '0')),
       row('min_flow_rate', 'Minimum flow rate', TEXT('0', '0')),
       row('temp_diff_emit_dsgn', 'Design temperature drop', TEXT('0', '0')),
-      row('variable_flow', 'Variable flow', CHECKBOX),
+      row('variable_flow', 'Variable flow', YESNO),
       row('bypass_fraction_recirculated', 'Return water recirculated', TEXT('0')),
       row('max_outdoor_temp', 'Outdoor temperature for the lowest flow', TEXT('10')),
       row('min_flow_temp', 'Lowest flow temperature', TEXT('20')),
@@ -2496,14 +2703,14 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
         extraJson: { SpaceHeatSystem: twoPlants },
       },
       [
-        row('frac_convective', 'Living warm air · Frac Convective', TEXT('0.1')),
+        row('frac_convective', 'Living warm air · Convective fraction', TEXT('0.1')),
         row('temp_diff_emit_dsgn', 'Living warm air · Design temperature drop', TEXT(null)),
         row('design_flow_temp', 'Zone 1 circuit · Design flow temperature', TEXT('20')),
         row('ecodesign_control_class', 'Zone 1 circuit · Ecodesign control class', SELECT),
         row('max_flow_rate', 'Zone 1 circuit · Maximum flow rate', TEXT('0', '0')),
         row('min_flow_rate', 'Zone 1 circuit · Minimum flow rate', TEXT('0', '0')),
         row('temp_diff_emit_dsgn', 'Zone 1 circuit · Design temperature drop', TEXT('0', '0')),
-        row('variable_flow', 'Zone 1 circuit · Variable flow', CHECKBOX),
+        row('variable_flow', 'Zone 1 circuit · Variable flow', YESNO),
         row('temp_flow_limit_upper', 'Living warm air · Upper flow temperature limit', TEXT('0', '0')),
         row('bypass_fraction_recirculated', 'Zone 1 circuit · Return water recirculated', TEXT('0')),
         row('max_outdoor_temp', 'Zone 1 circuit · Outdoor temperature for the lowest flow', TEXT('10')),
@@ -2564,8 +2771,8 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
         row('max_flow_rate', 'Kitchen/Diner rads · Maximum flow rate', TEXT('0', '0')),
         row('min_flow_rate', 'Kitchen/Diner rads · Minimum flow rate', TEXT('0', '0')),
         row('temp_diff_emit_dsgn', 'Kitchen/Diner rads · Design temperature drop', TEXT('0', '0')),
-        row('variable_flow', 'Kitchen/Diner rads · Variable flow', CHECKBOX),
-        row('frac_convective', 'Zone 1.5 circuit · Frac Convective', TEXT('0.1')),
+        row('variable_flow', 'Kitchen/Diner rads · Variable flow', YESNO),
+        row('frac_convective', 'Zone 1.5 circuit · Convective fraction', TEXT('0.1')),
         row('temp_diff_emit_dsgn', 'Zone 1.5 circuit · Design temperature drop', TEXT(null)),
         row('bypass_fraction_recirculated', 'Kitchen/Diner rads · Return water recirculated', TEXT('0')),
         row('max_outdoor_temp', 'Kitchen/Diner rads · Outdoor temperature for the lowest flow', TEXT('10')),
@@ -2593,7 +2800,7 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
       'Kitchen/Diner rads · Variable flow',
     );
     expect(fieldLabelText(fieldRowByLabel(container, 'frac_convective', 'Zone 1.5 circuit'))).toBe(
-      'Zone 1.5 circuit · Frac convective',
+      'Zone 1.5 circuit · Convective fraction',
     );
 
     // Edit round-trip #1: a NESTED field (HeatSource.temp_flow_limit_upper, hoisted)
@@ -2674,7 +2881,7 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
       [
         row('daily_losses', 'Standing heat loss', TEXT('0.001')),
         row('heater_position', 'Heater Position', TEXT('0')),
-        row('name', 'Heat source', TEXT(null)),
+        row('name', 'Heat source', SELECT),
         row('temp_flow_limit_upper', 'Upper flow temperature limit', TEXT('0', '0')),
         row('thermostat_position', 'Thermostat Position', TEXT('0')),
         row('init_temp', 'Starting temperature', TEXT('1')),
@@ -2732,13 +2939,8 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
     });
 
     it('R4.3b bugfix (adversarial review round 2): empty-alternatives string properties fall through to a free-text input, not a zero-option dropdown', () => {
-      // REACHABLE state, not synthetic-only: `lib/systemHotWaterAdvancedSchema.ts`'s
-      // `inlineHotWaterSourceHeatSourceWetEnumOnHotWaterSubschema` manufactures
-      // exactly `HeatSourceWet: {type:'string', oneOf: []}` on an FHS
-      // CombiBoiler/HIU/HeatBattery `hw cylinder` whenever the project has ZERO wet
-      // heat-source plants defined yet -- its own hint text asks the user to type a
-      // name ("No heat sources defined yet. Add a heat source, then link it
-      // here."). The shared
+      // A link field (`links_to`, `linkChoices`) is the exception: it is a list also with no names
+      // (AdvancedFieldsEditor.onlyHeatSource.test.tsx). The shared
       // `schemaHasEnum`/`schemaHasConstAlternatives` predicates WERE vacuously true on
       // an empty array, which was harmless under R4.3's type-first `pickDirectControl`
       // order but would route this straight to a ZERO-OPTION EnumControl dropdown
@@ -2759,8 +2961,6 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
       const zeroNamesSchema = {
         type: 'object',
         properties: {
-          // `oneOf: []` -- the exact manufactured shape from
-          // inlineHotWaterSourceHeatSourceWetEnumOnHotWaterSubschema.
           HeatSourceWet: { type: 'string', oneOf: [], title: 'Heat source (wet)' },
           // `enum: []` -- cheap sibling case for the same guard, same failure mode.
           empty_enum_field: { type: 'string', enum: [], title: 'Empty Enum Field' },
@@ -2846,7 +3046,7 @@ function renderDirectSpecFields(props: {
   data: Record<string, unknown>;
   spec: DirectSpecNode;
   config?: Record<string, unknown>;
-  onDataChange?: ReturnType<typeof vi.fn>;
+  onDataChange?: Mock;
 }) {
   const onDataChange = props.onDataChange ?? vi.fn();
   const store = createGeometryStore({ defaultDefaultsPath: null });
@@ -3237,6 +3437,33 @@ describe('GroupAccordion (R4.5): plain collapsible chrome extracted from the ret
     expect(container.querySelector('button')).toBeNull();
     expect(container.textContent).not.toContain('Add field');
   });
+
+  it('opens on the first click of its title, which focuses the title before the browser toggles it', () => {
+    const { container } = render(<GroupAccordion label="More"><div data-testid="accordion-child">child</div></GroupAccordion>);
+    const details = container.querySelector('details') as HTMLDetailsElement;
+    // Chrome focuses the summary on mousedown, then toggles the details on click.
+    fireEvent.focus(container.querySelector('summary')!);
+    details.open = !details.open;
+    fireEvent(details, new Event('toggle'));
+    expect(details.open).toBe(true);
+    expect(container.querySelector('[data-testid="accordion-child"]')).not.toBeNull();
+  });
+
+  it('a reveal opens it and it stays open when the reveal ends, also for a row with no control; the user closes it; the next reveal opens it', () => {
+    const ui = (reveal: string) => <GroupAccordion label="More" reveal={reveal}><div data-testid="accordion-child">text only</div></GroupAccordion>;
+    const { container, rerender } = render(ui(''));
+    const details = container.querySelector('details') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    rerender(ui('row:1'));
+    expect(details.open).toBe(true);
+    rerender(ui(''));
+    expect(details.open).toBe(true);
+    details.open = false;
+    fireEvent(details, new Event('toggle'));
+    expect(details.open).toBe(false);
+    rerender(ui('row:2'));
+    expect(details.open).toBe(true);
+  });
 });
 
 /**
@@ -3261,7 +3488,7 @@ describe('WindowPartListControl interactions (ported from the deleted web regist
     ventilationZoneBaseHeightM = 0,
   }: {
     data: unknown;
-    handleChange: ReturnType<typeof vi.fn>;
+    handleChange: Mock;
     baseHeightM: number;
     heightM: number;
     ventilationZoneBaseHeightM?: number;
@@ -3329,7 +3556,7 @@ describe('WindowPartListControl interactions (ported from the deleted web regist
         // singleton `useGeometryStore.setState`.
         selection: { type: 'element', id: 'window-1' },
         elementsById: {
-          'window-1': { ...(store.getState().elementsById['window-1'] as Element), base_height: 1.2 },
+          'window-1': { ...(store.getState().elementsById['window-1'] as BuildingElementTransparent), base_height: 1.2 },
         },
       });
     });
@@ -3557,9 +3784,9 @@ describe('EPC system pickers and defaults', () => {
     const noRule = [{ row: 'Boiler', rule: 'no rule', candidates: [] }];
     expect(pickerOwnsProductId(withPicker, 'Boiler')).toBe(true);
     expect(pickerOwnsProductId(noRule, 'Boiler')).toBe(false);
-    expect(pickerOwnsProductId([{ rule: 'pick', candidates: [] }], undefined)).toBe(false);
+    expect(pickerOwnsProductId([{ rule: 'pick' }], undefined)).toBe(false);
     // A boiler with no fuel yet has no products to list: its message asks for the fuel, not a typed id.
-    expect(pickerOwnsProductId([{ row: 'Boiler', rule: 'pick', candidates: [] }], 'Boiler')).toBe(true);
+    expect(pickerOwnsProductId([{ row: 'Boiler', rule: 'pick' }], 'Boiler')).toBe(true);
   });
 
   it('offers the target curves and the model supplies, and drops fields nothing reads', () => {
@@ -3595,19 +3822,9 @@ describe('EPC system pickers and defaults', () => {
     expect(out.properties.EnergySupply.oneOf).toEqual([{ const: 'mains elec', title: 'Mains electricity' }]);
   });
 
-  it('keys derived values by their field path, and gives the existing-building defaults', () => {
-    const extra = { SpaceHeatSystem: { 'Heating circuit': { type: 'WetDistribution' } }, HeatSourceWet: { feed: { type: 'DirectFeed' } } };
+  it('keys derived values by their field path', () => {
     expect(derivedFieldDefaults([{ path: '/SpaceHeatSystem/Heating circuit', field: 'design_flow_temp', value: 55 }]))
       .toEqual({ '/SpaceHeatSystem/Heating circuit/design_flow_temp': 55 });
-    expect(systemFieldDefaults(extra, true)).toEqual({ power_max: 15, bypass_fraction_recirculated: 0 });
-    expect(systemFieldDefaults(extra, false)).toEqual({ bypass_fraction_recirculated: 0 });
-  });
-
-  it("gives an existing building's blank heater position the default, and a new build none", () => {
-    const tank = (heater: Record<string, unknown>) => ({ HotWaterSource: { cyl: { type: 'StorageTank', volume: 150, HeatSource: { heater } } } });
-    expect(systemFieldDefaults(tank({ type: 'ImmersionHeater', power: 3 }), true)).toMatchObject({ heater_position: 0.2 });
-    expect(systemFieldDefaults(tank({ type: 'HeatSourceWet', name: 'boiler' }), true)).toMatchObject({ heater_position: 0.2 });
-    expect(systemFieldDefaults(tank({ type: 'ImmersionHeater', power: 3 }), false)).not.toHaveProperty('heater_position');
   });
 });
 

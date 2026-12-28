@@ -33,6 +33,10 @@ unchanged from the HEM EPC Orchestrator and Energy Performance Certificate
 wrapper reference repositories, under their MIT licences. Crown copyright.
 See the LICENCE.txt files in that folder.
 
+The values in data/engine-facts/ are the answers of HEM Core and HEMIE, the
+engine code HEM:EPC uses, under their MIT licences. Crown copyright. Each file
+names the engine revisions it comes from.
+
 Contains public sector information licensed under the Open Government Licence
 v3.0. See LICENSES/OGL-UK-3.0.txt.
 

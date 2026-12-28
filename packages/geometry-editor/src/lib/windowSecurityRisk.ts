@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { Element, Floor } from '../geometry/types';
+import type { TargetSystemDefaults } from '../types/buildErrors';
 import { WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR } from './overrideProvenance';
+import { encodePointerToken } from './schemaRefResolver';
 
-export function windowSecurityRiskDefaultForStorey(storey: number | undefined): boolean {
-  return storey === 0;
-}
-
+/** The window's storey (canvas floor), by its points, else its floor. */
 export function resolveElementStorey(
   element: Pick<Element, 'coordinates' | 'floorId'>,
   floors: Pick<Floor, 'id' | 'zIndex'>[] = [],
@@ -33,84 +32,80 @@ function readExtraJson(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function withAutomaticSecurityRisk(
+/**
+ * The security risk that the converter gives a window nobody chose one for (`storey_security_risk`): Yes on the building's ground floor
+ * (`ground`, `groundFloors`) or below it.
+ */
+export const storeySecurityRisk = (element: Pick<Element, 'coordinates' | 'floorId'>, floors: Pick<Floor, 'id' | 'zIndex'>[], ground: number): boolean =>
+  (resolveElementStorey(element, floors) ?? Infinity) <= ground;
+
+/**
+ * Whether the user chose a window's security risk, from its typed flag and its saved marker: the flag,
+ * else the marker while no flag is typed (a typed false is a reset to the default).
+ */
+export function securityRiskChosen(flag: unknown, marker: unknown): boolean {
+  const { positiveSense } = WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR;
+  return flag === positiveSense || (flag === undefined && marker === positiveSense);
+}
+
+/** `securityRiskChosen` for a window element. */
+export function isSecurityRiskChosen(element: Element): boolean {
+  return securityRiskChosen(element[WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.flag], readExtraJson(element.extra_json)[WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.key]);
+}
+
+/** The mark of an earlier editor. It went on values that nobody picked too, so it shows no choice. */
+export const OLD_SECURITY_RISK_MARK = '_window_security_risk_user_override';
+
+/** A window's extra_json, or a dormer's window values, with no security risk unless `chosen`, and with no old mark; `extra` itself when it has neither. */
+export function withoutUnchosenRisk<T extends Readonly<Record<string, unknown>>>(extra: T, chosen: boolean): T {
+  const gone = [OLD_SECURITY_RISK_MARK, ...(chosen ? [] : [WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.key, 'security_risk'])].filter((key) => extra[key] !== undefined);
+  return gone.length ? Object.fromEntries(Object.entries(extra).filter(([key]) => !gone.includes(key))) as T : extra;
+}
+
+/**
+ * The element with no security risk of its own, unless the assessor chose one: the converter then gives it (`targetSecurityRisk`).
+ * A choice is only what its writer marks as one (the field, one window or several; a dormer's; a copy or carry of a chosen
+ * one): a value alone is never read as a choice.
+ */
+export function withoutUnchosenSecurityRisk(element: Element): Element {
+  if (element.type !== 'BuildingElementTransparent') return element;
+  const extra = readExtraJson(element.extra_json);
+  const kept = withoutUnchosenRisk(extra, isSecurityRiskChosen(element));
+  return kept === extra ? element : { ...element, extra_json: kept };
+}
+
+/** A window's fields that follow something else while blank, or while not chosen. */
+export type WindowSourceField = 'u_value' | 'g_value' | 'frame_area_fraction' | 'security_risk';
+/** A value a window takes, and what gives it ("the glazing type"); no `from` is the target's default. */
+export type WindowSource<F extends WindowSourceField = WindowSourceField> = Readonly<{ value: F extends 'security_risk' ? boolean : number; from?: string }>;
+
+/**
+ * The value a window takes for `field` when it states none, and what gives it, as the converter works it out
+ * (`hemie.rs` `window_construction`, `hemie_security.rs`): for the blank field, and for the chip that goes back to it when
+ * the window states its own. The one owner, on one window or several. Undefined where the run takes none, such as the
+ * g-value of a window in a party wall.
+ */
+export function windowSourceValue<F extends WindowSourceField>(
+  derived: TargetSystemDefaults['derived'] | undefined,
   element: Element,
-  extraJson: Record<string, unknown>,
-  value: boolean,
-): Element {
-  return {
-    ...element,
-    extra_json: { ...extraJson, security_risk: value },
-  };
+  field: F,
+): WindowSource<F> | undefined {
+  const path = `/Window Elements/${encodePointerToken(element.name)}`;
+  const found = derived?.find((d) => d.path === path && d.field === field);
+  return typeof found?.value === (field === 'security_risk' ? 'boolean' : 'number') ? { value: found!.value, from: found!.from } as WindowSource<F> : undefined;
 }
 
-function withManualSecurityRisk(
+/** The security risk the target derives for a window the user has not chosen (`hemie_security.rs`), with its source. */
+export function targetSecurityRisk(
+  derived: TargetSystemDefaults['derived'] | undefined,
   element: Element,
-  extraJson: Record<string, unknown>,
-): Element {
-  return {
-    ...element,
-    _windowSecurityRiskUserOverride: WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.positiveSense,
-    extra_json: extraJson,
-  };
+): WindowSource<'security_risk'> | undefined {
+  return isSecurityRiskChosen(element) ? undefined : windowSourceValue(derived, element, 'security_risk');
 }
 
-export function windowSecurityRiskDefaultForElement(
-  element: Pick<Element, 'coordinates' | 'floorId'> | undefined,
-  floors: Pick<Floor, 'id' | 'zIndex'>[] = [],
-): boolean {
-  return windowSecurityRiskDefaultForStorey(element ? resolveElementStorey(element, floors) : undefined);
-}
-
-export function syncWindowSecurityRiskForStorey(
-  nextElement: Element,
-  previousElement: Element | undefined,
-  floors: Pick<Floor, 'id' | 'zIndex'>[] = [],
-): Element {
-  if (nextElement.type !== 'BuildingElementTransparent') return nextElement;
-
-  const nextStorey = resolveElementStorey(nextElement, floors);
-  const nextDefault = windowSecurityRiskDefaultForStorey(nextStorey);
-  const nextExtra = readExtraJson(nextElement.extra_json);
-  const hasNextValue = Object.prototype.hasOwnProperty.call(nextExtra, 'security_risk');
-  const nextOverride = nextElement[WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.flag];
-  const nextMarker = nextExtra[WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.key] === WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.positiveSense;
-
-  // A typed false flag is an explicit reset-to-auto. A legacy/persisted positive marker remains
-  // authoritative only while the typed flag is absent; this lets a reset remove a stale marker
-  // on the next export without allowing it to re-enable the override in-session.
-  if (nextOverride === WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.positiveSense || (nextOverride === undefined && nextMarker)) {
-    return nextElement;
-  }
-
-  if (!previousElement || previousElement.type !== 'BuildingElementTransparent') {
-    if (hasNextValue && nextOverride !== false) return withManualSecurityRisk(nextElement, nextExtra);
-    return withAutomaticSecurityRisk(nextElement, nextExtra, nextDefault);
-  }
-
-  const prevStorey = resolveElementStorey(previousElement, floors);
-  const prevDefault = windowSecurityRiskDefaultForStorey(prevStorey);
-  const prevExtra = readExtraJson(previousElement.extra_json);
-  const prevValue = prevExtra.security_risk;
-
-  if (nextOverride === false) {
-    return withAutomaticSecurityRisk(nextElement, nextExtra, nextDefault);
-  }
-
-  if (hasNextValue && nextExtra.security_risk !== prevValue) {
-    return withManualSecurityRisk(nextElement, nextExtra);
-  }
-
-  const previousOverride =
-    previousElement[WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.flag];
-  if (previousOverride === WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.positiveSense) return nextElement;
-  if (previousOverride === false) return withAutomaticSecurityRisk(nextElement, nextExtra, nextDefault);
-
-  const prevValueWasAuto =
-    !Object.prototype.hasOwnProperty.call(prevExtra, 'security_risk') ||
-    prevValue === prevDefault;
-
-  if (!prevValueWasAuto) return withManualSecurityRisk(nextElement, nextExtra);
-
-  return withAutomaticSecurityRisk(nextElement, nextExtra, nextDefault);
+/** The security risk a window shows, and the run takes: the target's value for one not chosen, else the stored value. */
+export function shownSecurityRisk(element: Element, target: Readonly<{ value: boolean }> | undefined): boolean | undefined {
+  if (target) return target.value;
+  const stored = readExtraJson(element.extra_json).security_risk;
+  return typeof stored === 'boolean' ? stored : undefined;
 }

@@ -74,12 +74,12 @@
   box-shadow: 0 0 0 var(--focus-ring-width) var(--focus-ring-color);
 }
 
-.standard-dropdown:hover:not(:focus):not(:disabled) {
-  border-color: var(--border-medium);
+.standard-dropdown:hover:not(:focus):not(:disabled, [aria-disabled="true"]) {
+  border-color: var(--text-secondary);
   background-color: var(--hover-bg);
 }
 
-.standard-dropdown:disabled {
+.standard-dropdown:is(:disabled, [aria-disabled="true"]) {
   background-color: var(--bg-secondary);
   color: var(--text-muted);
   cursor: not-allowed;
@@ -95,14 +95,14 @@
 /* Ghost variant - transparent with rounded border */
 .standard-dropdown-ghost {
   background-color: transparent;
-  border: var(--border-width-thin) solid var(--border-subtle);
+  border: var(--border-width-thin) solid var(--border-control);
   border-radius: var(--form-input-radius);
   padding: var(--spacing-sm) var(--spacing-lg);
   padding-right: var(--spacing-xxxl);
 }
 
-.standard-dropdown-ghost:hover:not(:focus):not(:disabled) {
-  border-color: var(--border-medium);
+.standard-dropdown-ghost:hover:not(:focus):not(:disabled, [aria-disabled="true"]) {
+  border-color: var(--text-secondary);
   background-color: var(--hover-bg);
 }
 
@@ -139,7 +139,7 @@
   border-color: var(--validation-error-text);
 }
 
-.standard-dropdown-error:hover:not(:focus):not(:disabled) {
+.standard-dropdown-error:hover:not(:focus):not(:disabled, [aria-disabled="true"]) {
   border-color: var(--validation-error-text);
 }
 
@@ -156,7 +156,7 @@
 }
 
 .standard-dropdown-warning,
-.standard-dropdown-warning:hover:not(:focus):not(:disabled),
+.standard-dropdown-warning:hover:not(:focus):not(:disabled, [aria-disabled="true"]),
 .standard-dropdown-warning:focus {
   border-color: var(--validation-warning-text);
 }
@@ -181,7 +181,7 @@
   padding: var(--spacing-sm);
 }
 
-.standard-dropdown option:disabled {
+.standard-dropdown option:is(:disabled, [aria-disabled="true"]) {
   color: var(--text-muted);
   font-style: italic;
 }
@@ -238,7 +238,7 @@
 }
 
 .standard-dropdown-quiet:hover:not(.standard-dropdown-quiet--disabled) {
-  border-color: var(--border-medium);
+  border-color: var(--text-secondary);
   background-color: var(--hover-bg);
 }
 

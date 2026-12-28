@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { PanelTitleHelp } from '../Tooltip';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SpaceLabel } from '../../geometry/types';
 import { getOpenToLivingRoomAdjacencyWarning } from '../../geometry/validation/validateSpaceLabels';
@@ -13,9 +14,11 @@ import {
 } from '../../lib/spaceLabelDerivation';
 import { useGeometryStore } from '../../stores/geometryStore';
 import type { GeometrySpaceLabelFieldsContribution } from '../../../../geometry-editor-host/src/inspectorContributions';
+import { SPACE_LABEL_ROOM_TYPE_ATTR, SPACE_LABEL_ROW_ATTR } from '../../lib/canvasGeometryKeyboardPolicy';
 import { StandardDropdown } from '../StandardDropdown';
 import { roomTypeLabel } from '../../lib/spaceLabelNaming';
 import { ValidationPill } from '../ValidationIndicator';
+import { Tooltip } from '../Tooltip';
 
 const ROOM_TYPE_OPTIONS = [{ value: '', label: roomTypeLabel('') }, ...Object.keys(DEFAULT_SPACE_LABEL_ROOM_REGISTRY)
   .map((value) => ({ value, label: roomTypeLabel(value) })).sort((a, b) => a.label.localeCompare(b.label))];
@@ -76,21 +79,20 @@ export const SpaceLabellerPanel: React.FC<SpaceLabellerPanelProps> = ({
 
   const [footprintNotice, setFootprintNotice] = useState<string | null>(null);
 
-  // Spaces inferred from the walls are the editor's write: opening the labeller or moving a wall
-  // neither dirties the model nor adds an undo step of its own. A sync that clears a room type or
-  // drops a space changes what the user entered: that is the user's write (dirty, undoable).
-  const syncInferredSpaces = useCallback((): ReturnType<typeof syncInferredSpaceLabelsForZone> => {
+  // Spaces found again after a wall edit are the editor's write: they join the edit's undo step. A sync
+  // that clears a room type or drops a space changes what the user entered: that is the user's write
+  // (unsaved, undoable). So is a change when the labeller opens: opening a view never changes the model
+  // silently (the sync writes nothing while the walls are those the labels were found from).
+  const syncInferredSpaces = useCallback((opening = false): ReturnType<typeof syncInferredSpaceLabelsForZone> => {
     const plan = syncInferredSpaceLabelsForZone(zoneId, { dryRun: true });
     const discards = plan.changed && (plan.roomTypesCleared > 0 || plan.footprintCount < plan.previousCount);
-    return writeAs(discards ? 'user' : 'derived', () => syncInferredSpaceLabelsForZone(zoneId));
+    return writeAs(opening || discards ? 'user' : 'derived', () => syncInferredSpaceLabelsForZone(zoneId));
   }, [zoneId, syncInferredSpaceLabelsForZone, writeAs]);
 
   useLayoutEffect(() => {
-    const r = syncInferredSpaces();
+    const r = syncInferredSpaces(true);
     if (r.changed && r.previousCount === 0 && r.footprintCount > 0) {
-      // The layout effect synchronizes the external geometry store before paint; this notice
-      // records the result of that one-time zone transition for the user.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the notice reports the result of the store write this layout effect makes before paint; render cannot make that write.
       setFootprintNotice('Spaces inferred from walls — assign room types where needed.');
     } else if (r.changed && r.roomTypesCleared > 0) {
       setFootprintNotice(`Wall layout changed — re-check room types (${r.roomTypesCleared} unassigned).`);
@@ -143,42 +145,44 @@ export const SpaceLabellerPanel: React.FC<SpaceLabellerPanelProps> = ({
 
   return (
     <div className="space-labeller-panel">
-      <span className="controls-label" style={{ marginBottom: 6 }}>
-        SPACE LABELLER
-      </span>
+      <h2 className="controls-label" style={{ marginBottom: 6 }}>
+        <PanelTitleHelp id="space-labeller" title="Space Labeller" />
+      </h2>
 
       <div className="space-labeller-panel__zone-draw-row">
         <span className="space-labeller-panel__zone-name" title={zone?.name}>
           {zone?.name ?? 'Zone'}
         </span>
-        <button
-          type="button"
-          className="btn btn-nav btn-small"
-          title="Re-run wall-to-space inference (same as automatic updates)"
-          onClick={() => {
-            const r = syncInferredSpaceLabelsForZone(zoneId, { force: true });
-            if (r.changed || r.roomTypesCleared > 0) {
-              setFootprintNotice(
-                r.roomTypesCleared > 0
-                  ? `Footprints refreshed — re-check room types (${r.roomTypesCleared} unassigned).`
-                  : 'Footprints refreshed from walls.',
-              );
-            }
-          }}
-        >
-          Refresh footprints
-        </button>
-        <button
-          type="button"
-          className="btn btn-nav btn-small"
-          title={isDrawingFootprint ? 'Cancel drawing room footprint' : 'Draw a manual room footprint'}
-          onClick={() => {
-            if (isDrawingFootprint) onCancelDrawFootprint?.();
-            else onStartDrawFootprint?.();
-          }}
-        >
-          {isDrawingFootprint ? 'Cancel draw' : 'Draw room'}
-        </button>
+        <Tooltip tier="hint" text="Find the room footprints from the walls again, as the automatic update does.">
+          <button
+            type="button"
+            className="btn btn-nav btn-small"
+            onClick={() => {
+              const r = syncInferredSpaceLabelsForZone(zoneId, { force: true });
+              if (r.changed || r.roomTypesCleared > 0) {
+                setFootprintNotice(
+                  r.roomTypesCleared > 0
+                    ? `Footprints refreshed — re-check room types (${r.roomTypesCleared} unassigned).`
+                    : 'Footprints refreshed from walls.',
+                );
+              }
+            }}
+          >
+            Refresh footprints
+          </button>
+        </Tooltip>
+        <Tooltip tier="hint" text={isDrawingFootprint ? 'Cancel drawing room footprint' : 'Draw a manual room footprint'}>
+          <button
+            type="button"
+            className="btn btn-nav btn-small"
+            onClick={() => {
+              if (isDrawingFootprint) onCancelDrawFootprint?.();
+              else onStartDrawFootprint?.();
+            }}
+          >
+            {isDrawingFootprint ? 'Cancel draw' : 'Draw room'}
+          </button>
+        </Tooltip>
       </div>
 
       {HostHeader ? <div className="space-labeller-panel__header-host"><HostHeader /></div> : null}
@@ -273,7 +277,7 @@ function SpaceLabelCompactRow({
   const removeSpaceLabel = useGeometryStore((s) => s.removeSpaceLabel);
   const spaceLabellerSelectedLabelId = useGeometryStore((s) => s.spaceLabellerSelectedLabelId);
   const setSpaceLabellerSelectedLabelId = useGeometryStore((s) => s.setSpaceLabellerSelectedLabelId);
-  const focusField = useGeometryStore((s) => (s.spaceLabellerSelectedLabelId === label.id ? s.spaceLabellerFocusField : null));
+  const shown = useGeometryStore((s) => (s.spaceLabellerShownLabel?.labelId === label.id ? s.spaceLabellerShownLabel : null));
   const roomTypeSelectRef = useRef<HTMLSelectElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   const isRowSelected = spaceLabellerSelectedLabelId === label.id;
@@ -297,16 +301,16 @@ function SpaceLabelCompactRow({
   });
   const HostFields = spaceLabelFields?.render;
 
-  // A selection made elsewhere (for example on the plan) brings its row into view, and its field
-  // when one is named. Host fields mark their control's wrapper with data-host-field-key.
+  // A selection made elsewhere (for example on the plan), or a room link, brings its row into view,
+  // and its field when one is named. Host fields mark their control's wrapper with data-host-field-key.
   useLayoutEffect(() => {
-    if (!isRowSelected) return;
+    if (!shown) return;
     rowRef.current?.scrollIntoView?.({ block: 'nearest' });
-    if (focusField) {
-      rowRef.current?.querySelector<HTMLElement>(`[data-host-field-key="${CSS.escape(focusField.fieldKey)}"]`)
+    if (shown.fieldKey) {
+      rowRef.current?.querySelector<HTMLElement>(`[data-host-field-key="${CSS.escape(shown.fieldKey)}"]`)
         ?.querySelector<HTMLElement>('input, select, textarea')?.focus();
     }
-  }, [isRowSelected, focusField]);
+  }, [shown]);
 
   useLayoutEffect(() => {
     if (!expandForRoomTypeId || expandForRoomTypeId !== label.id) return;
@@ -317,22 +321,26 @@ function SpaceLabelCompactRow({
   return (
     <div
       ref={rowRef}
+      {...{ [SPACE_LABEL_ROW_ATTR]: label.id }}
       className={`space-labeller-panel__row${isRowSelected ? ' space-labeller-panel__row--selected' : ''}`}
     >
-      <button
-        type="button"
-        className="space-labeller-panel__row-id"
-        title="Click to highlight on plan · Double-click to centre and switch floor"
-        onClick={() => setSpaceLabellerSelectedLabelId(label.id)}
-        onDoubleClick={(e) => {
-          e.preventDefault();
-          onCenterFootprintForLabel?.(label.id);
-        }}
-      >
-        {displayIndex}
-      </button>
+      <Tooltip tier="hint" text="Click to show it on the plan. Double-click to centre it and go to its floor.">
+        <button
+          type="button"
+          className="space-labeller-panel__row-id"
+          onClick={() => setSpaceLabellerSelectedLabelId(label.id)}
+          onDoubleClick={(e) => {
+            e.preventDefault();
+            onCenterFootprintForLabel?.(label.id);
+          }}
+        >
+          {displayIndex}
+        </button>
+      </Tooltip>
       <div
+        role="presentation"
         className="space-labeller-panel__row-type"
+        {...{ [SPACE_LABEL_ROOM_TYPE_ATTR]: label.id }}
         onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
@@ -351,23 +359,25 @@ function SpaceLabelCompactRow({
           checked={isOpenToLiving}
           onChange={setOpenToLivingRoom}
           label={<span>Open to living</span>}
-          title="Tick when no door separates this space from the living room. Its area then counts as living area."
+          hint="Tick when no door separates this space from the living room. Its area then counts as living area."
         />
       ) : null}
-      <button
-        type="button"
-        className="space-labeller-panel__icon-btn"
-        title="Remove space"
-        aria-label={`Remove space ${displayIndex}`}
-        onClick={(e) => {
-          e.stopPropagation();
-          removeSpaceLabel(label.id);
-        }}
-      >
-        <DeleteSpaceIcon />
-      </button>
+      <Tooltip tier="hint">
+        <button
+          type="button"
+          className="space-labeller-panel__icon-btn"
+          aria-label={`Remove space ${displayIndex}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            removeSpaceLabel(label.id);
+          }}
+        >
+          <DeleteSpaceIcon />
+        </button>
+      </Tooltip>
       {HostFields ? (
         <div
+          role="presentation"
           className="space-labeller-panel__row-host"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
@@ -377,9 +387,9 @@ function SpaceLabelCompactRow({
       ) : null}
       {warnings && warnings.length > 0 ? (
         <div className="space-labeller-panel__row-warning">
-          {warnings.map((message, i) => (
+          {warnings.map((message) => (
             <ValidationPill
-              key={`${label.id}-warning-${i}`}
+              key={message}
               message={message}
               variant="warning"
             />
@@ -394,30 +404,34 @@ function SpaceLabelCompactRow({
  * A tick on a space's row that marks a fact about the room (Open to living, and the host's room facts such as Ceiling
  * fan), with any field the fact opens beside it. A click on it never reaches the row.
  */
-export function SpaceRowToggle({ checked, onChange, label, title, ariaLabel, fieldKey, children }: {
+export function SpaceRowToggle({ checked, onChange, label, hint, ariaLabel, fieldKey, children }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
   /** The words beside the tick. */
   label: React.ReactNode;
-  title?: string;
+  /** The tick's hint on hover and focus. */
+  hint?: string;
   ariaLabel?: string;
   /** Names the toggle for a validation row that focuses it (data-host-field-key). */
   fieldKey?: string;
   children?: React.ReactNode;
 }) {
   // The fields it opens sit outside the <label>, so a click on their unit or gap never unticks it.
+  // The hint is the tick's: the fields beside it have their own.
   return (
     <span
+      role="presentation"
       data-host-field-key={fieldKey}
       className={`space-labeller-panel__living-toggle${checked ? ' space-labeller-panel__living-toggle--on' : ''}`}
-      title={title}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
-      <label className="space-labeller-panel__toggle-label">
-        <input type="checkbox" aria-label={ariaLabel} checked={checked} onChange={(e) => onChange(e.target.checked)} />
-        {label}
-      </label>
+      <Tooltip tier="hint" text={hint ?? null}>
+        <label className="space-labeller-panel__toggle-label">
+          <input type="checkbox" aria-label={ariaLabel} checked={checked} onChange={(e) => onChange(e.target.checked)} />
+          {label}
+        </label>
+      </Tooltip>
       {children}
     </span>
   );

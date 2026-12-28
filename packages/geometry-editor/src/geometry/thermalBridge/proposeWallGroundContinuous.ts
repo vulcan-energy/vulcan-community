@@ -29,7 +29,6 @@ import type {
   Element,
 } from '../types';
 import {
-  adjacentConditionedFloorPolygonEdgesXY,
   findLinkedAdjacentConditionedFloorForLineElement,
   findLinkedGroundSlabForLineElement,
   nonBasementGroundSurfaceElevationM,
@@ -47,21 +46,7 @@ const MIN_SEGMENT_M = 0.05;
 /** Opening foot must lie within this perpendicular distance (m) of the wall’s infinite line to subtract. */
 export const FOOT_ON_WALL_PERP_TOL_M = 0.12;
 
-export { GROUND_SLAB_PERIM_LINK_TOL_M, groundSlabPolygonEdgesXY } from '../../lib/suspendedFloorGeometry';
-
-const MIN_WALL_LEN_XY_FOR_SLAB_EDGE_M = 0.05;
-
-/**
- * Plan boundary edges for a horizontal (`pitch` 0°) conditioned floor polygon — same footprint idea as
- * {@link groundSlabPolygonEdgesXY} but for `BuildingElementAdjacentConditionedSpace` intermediate slabs.
- */
-export function adjacentConditionedHorizontalFloorPolygonEdgesXY(
-  el: BuildingElementAdjacentConditionedSpace,
-): Array<[[number, number], [number, number]]> {
-  return adjacentConditionedFloorPolygonEdgesXY(el).filter(
-    ([[ax, ay], [bx, by]]) => Math.hypot(bx - ax, by - ay) >= MIN_WALL_LEN_XY_FOR_SLAB_EDGE_M,
-  );
-}
+export { groundSlabPolygonEdgesXY } from '../../lib/suspendedFloorGeometry';
 
 export function wallHasPositiveFabricExtent(w: HeatLossLineWall): boolean {
   const h = w.height;
@@ -137,7 +122,7 @@ function groundContactElevationMForLinkedSlab(
 }
 
 /** Target elevation for the ground E5 junction: floor slab, or linked local ground surface when authored. */
-export function groundContactElevationTargetMForContinuousTb(
+function groundContactElevationTargetMForContinuousTb(
   w: HeatLossLineWall,
   elements?: Element[],
   floors?: StackFloor[],

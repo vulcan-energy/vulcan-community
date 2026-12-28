@@ -18,13 +18,13 @@ const MIN_BELOW = 260;
  */
 export function placeBelowAnchor(
   rect: AnchorRect,
-  { width, gap = 8, align = 'left', viewport = { width: window.innerWidth, height: window.innerHeight } }:
-    { width: number; gap?: number; align?: 'left' | 'right'; viewport?: Readonly<{ width: number; height: number }> },
+  { width, gap = 8, align = 'left', viewport = { width: window.innerWidth, height: window.innerHeight }, minTop = MARGIN }:
+    { width: number; gap?: number; align?: 'left' | 'right'; viewport?: Readonly<{ width: number; height: number }>; /** The highest it may reach: a host's header sits above the canvas. */ minTop?: number },
 ): PopoverPlacement {
   const preferred = align === 'right' ? rect.right - width : rect.left;
   const left = Math.max(MARGIN, Math.min(preferred, viewport.width - width - MARGIN));
   const below = viewport.height - rect.bottom - gap - MARGIN;
-  const above = rect.top - gap - MARGIN;
+  const above = rect.top - gap - Math.max(MARGIN, minTop);
   return below < MIN_BELOW && above > below
     ? { left, bottom: viewport.height - rect.top + gap, maxHeight: Math.max(0, above) }
     : { left, top: rect.bottom + gap, maxHeight: Math.max(0, below) };

@@ -30,6 +30,8 @@ import {
 import { getJunctionContract } from './junctionContractRegistry';
 import {
   bestPlanEdgeMatchForLinearTb,
+  missingHostsMessage,
+  missingSourceHostNames,
   planCoordinatesForHostElement,
   readThermalBridgeSourceWallIds,
   resolveHostElementForLinearTb,
@@ -69,6 +71,8 @@ export type LinearThermalBridgeIssueCategory =
 export type LinearThermalBridgeIssueKind =
   | 'orphan_unresolved_parent'
   | 'orphan_e16e17_incomplete_walls'
+  /** No parent, and every element its `thermal_bridge_source` joins is gone. */
+  | 'orphan_source_hosts_missing'
   | 'mismatch_e16e17_corner_plan'
   | 'mismatch_junction_parent_host_pattern'
   | 'mismatch_basement_e22_elevation'
@@ -77,7 +81,7 @@ export type LinearThermalBridgeIssueKind =
   | 'overlap_duplicate_colinear_segment'
   | 'mismatch_unknown_junction_type';
 
-export type LinearThermalBridgeIssueSeverity = 'error' | 'warning';
+type LinearThermalBridgeIssueSeverity = 'error' | 'warning';
 
 export interface LinearThermalBridgeIssue {
   elementId: string;
@@ -99,6 +103,7 @@ export function categoryForLinearThermalBridgeIssueKind(kind: LinearThermalBridg
     case 'orphan_unresolved_parent':
       return 'reference_unresolved';
     case 'orphan_e16e17_incomplete_walls':
+    case 'orphan_source_hosts_missing':
       return 'association_invalid';
     case 'mismatch_e16e17_corner_plan':
       return 'multi_host_geometry';
@@ -183,6 +188,7 @@ export function findLinearThermalBridgeIssues(
     const ex = extraRecord(tb);
     const jt = junctionTypeFromExtra(ex);
     const junctionContract = jt ? getJunctionContract(jt) : undefined;
+    const cornerRules = junctionContract?.validation.usesDualWallCornerRules === true;
     const srcWallIds = readThermalBridgeSourceWallIds(ex);
     if (jt && !JUNCTION_SET.has(jt)) {
       out.push(
@@ -216,12 +222,30 @@ export function findLinearThermalBridgeIssues(
         continue;
       }
       resolvedHost = host;
+    } else if (
+      !cornerRules &&
+      [srcWallIds.a, srcWallIds.b].some(Boolean) &&
+      ![srcWallIds.a, srcWallIds.b].some((id) => id && byId[id])
+    ) {
+      // No parent, and every element it joins is gone (an open removes the E1-E4 case,
+      // dropDeletedThermalBridgeHosts; a corner has its own check below).
+      out.push(
+        linearThermalBridgeIssue({
+          elementId: tb.id,
+          name: tb.name || tb.id,
+          junctionType: jt,
+          kind: 'orphan_source_hosts_missing',
+          message: `${missingHostsMessage('thermal bridge', missingSourceHostNames(ex, byId))} Delete it, or draw what it joins again.`,
+          severity: 'warning',
+        }),
+      );
+      continue;
     }
 
     if (
       resolvedHost &&
       junctionContract &&
-      !junctionContract.validation.usesDualWallCornerRules
+      !cornerRules
     ) {
       const pattern = junctionContract.proposerHostPattern;
       if (pattern !== 'general_linear_tb' && pattern !== 'external_wall_corner_two_opaque') {
@@ -259,8 +283,22 @@ export function findLinearThermalBridgeIssues(
       }
     }
 
-    if (junctionContract?.validation.usesDualWallCornerRules) {
+    if (cornerRules) {
       const { a, b } = srcWallIds;
+      const missingHosts = missingSourceHostNames(ex, byId);
+      if (missingHosts.length > 0) {
+        out.push(
+          linearThermalBridgeIssue({
+            elementId: tb.id,
+            name: tb.name || tb.id,
+            junctionType: jt,
+            kind: 'orphan_e16e17_incomplete_walls',
+            message: missingHostsMessage('corner thermal bridge', missingHosts),
+            severity: 'warning',
+          }),
+        );
+        continue;
+      }
       if (!a || !b) {
         out.push(
           linearThermalBridgeIssue({
@@ -268,21 +306,7 @@ export function findLinearThermalBridgeIssues(
             name: tb.name || tb.id,
             junctionType: jt,
             kind: 'orphan_e16e17_incomplete_walls',
-            message: 'Corner TB needs links to its two host walls. Rebind hosts from geometry or recreate the corner TB.',
-            severity: 'warning',
-          }),
-        );
-        continue;
-      }
-      if (!byId[a] || !byId[b]) {
-        const missing = [!byId[a] ? a : '', !byId[b] ? b : ''].filter(Boolean).join(', ');
-        out.push(
-          linearThermalBridgeIssue({
-            elementId: tb.id,
-            name: tb.name || tb.id,
-            junctionType: jt,
-            kind: 'orphan_e16e17_incomplete_walls',
-            message: `Corner TB points to wall links that are not present in this loaded model: ${missing}. Rebind hosts from geometry or recreate the corner TB.`,
+            message: 'This corner thermal bridge is not linked to its two walls.',
             severity: 'warning',
           }),
         );
@@ -331,7 +355,7 @@ export function findLinearThermalBridgeIssues(
             name: tb.name || tb.id,
             junctionType: jt,
             kind: 'orphan_segment_far_from_host',
-            message: `TB midline is ${dist.toFixed(2)} m from the nearest plan edge of the parent (${edgeMatch.spanM.toFixed(3)} m span) — check coordinates or parent.`,
+            message: `The line is ${dist.toFixed(2)} m from the nearest edge of its element. Move the line onto the edge, or link it to the correct element.`,
             severity: 'warning',
           }),
         );

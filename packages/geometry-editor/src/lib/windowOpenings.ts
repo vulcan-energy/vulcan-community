@@ -9,6 +9,19 @@ import type { Element, WindowShading } from '../geometry/types';
 import { roundFloatNoise, roundToTwoDecimals } from '../geometry/constants';
 import { unwrapNullableSchema } from './schemaShape';
 import { dereferenceSchemaNodeInRoot } from './subschemaCache';
+import { openNoticeToCheck } from './openNoticeLine';
+import {
+  OPENING_ANGLE_KEY,
+  OPENING_STYLE_KEY,
+  OPENING_STYLES,
+  WIDTH_FRACTION_KEY,
+  isHingedStyle,
+  isOldRuleOpenArea,
+  tableOpenArea,
+  type NoTableOpenArea,
+  type OpeningStyle,
+  type TableOpenArea,
+} from './windowOpenArea';
 
 export type WindowOpeningField = 'free_area_height' | 'mid_height' | 'max_window_open_area';
 export type WindowOpeningRow = Partial<Record<WindowOpeningField, number>>;
@@ -26,18 +39,6 @@ export type WindowOpenings =
       reason: 'incomplete_parts' | 'conflicting_heights' | 'unsupported_list';
       partIssues: string[];
     };
-
-/**
- * A window's max open area from its size, the one rule for every window: width × free-area height
- * (no more than the height), with the width to 2 decimals as the save writes it, rounded down to
- * 3 decimals. So it is never more than the window (width × height) the conversion is given, which
- * HEM refuses ("The open area is greater than the window area").
- */
-export function openAreaOf(width: number, height: number, freeAreaHeight = height): number {
-  if (![width, height, freeAreaHeight].every(Number.isFinite) || width <= 0 || freeAreaHeight <= 0) return 0;
-  const open = height > 0 ? Math.min(freeAreaHeight, height) : freeAreaHeight;
-  return Math.floor(roundToTwoDecimals(width) * open * 1000 + 1e-6) / 1000;
-}
 
 export type WindowOpeningSource = Readonly<Record<string, unknown>>;
 export type WindowOpeningPatch = Partial<Record<WindowOpeningField, number | ''>> & {
@@ -100,11 +101,17 @@ function isConsistentLegacy(parts: unknown): parts is unknown[] {
 const isLegacyDivisions = (parts: unknown): boolean =>
   Array.isArray(parts) && parts.length > 0 && parts.every((part) => legacyHeight(part) !== undefined);
 
-/** Ordered list of the opening fields a value does not usably supply. HEM requires mid height > 0. */
-function missingFields(row: WindowOpeningRow): WindowOpeningField[] {
+/**
+ * Ordered list of the opening fields a value does not usably supply. HEM requires mid height > 0. A blank open area
+ * with How it opens chosen is the converter's to work out (Approved Document O), so it is not missing; a blank mid
+ * height is the converter's too (from the drawing and the part that opens).
+ */
+function missingFields(row: WindowOpeningRow, choice: OpeningChoice): WindowOpeningField[] {
   return OPENING_FIELDS.filter((key) => {
     const value = row[key];
-    return value === undefined || (key === 'mid_height' && value <= 0);
+    if (key === 'mid_height') return value !== undefined && value <= 0;
+    if (key === 'max_window_open_area' && value === undefined) return !choice.style;
+    return value === undefined;
   });
 }
 
@@ -115,6 +122,13 @@ function partRow(part: Record<string, unknown>): WindowOpeningRow {
     if (value !== undefined) row[key] = value;
   }
   return row;
+}
+
+/** A row with the open area the run takes for a blank one: the table value, when the tables give one. */
+function withTableArea(row: WindowOpeningRow, choice: OpeningChoice, windowWidth: number | undefined, parts: number): WindowOpeningRow {
+  if (row.max_window_open_area !== undefined || !choice.style) return row;
+  const table = openingTableArea(choice, { windowWidth, freeHeight: row.free_area_height, parts });
+  return table && 'areaM2' in table ? { ...row, max_window_open_area: table.areaM2 } : row;
 }
 
 function joinLabels(labels: string[]): string {
@@ -137,27 +151,44 @@ function classifyColumns(
   // The converter closes any window with area 0. Older saves wrote 0 automatically while the
   // free height was still blank, so that pair asks for input instead of reading as fixed glazing.
   if (opening.max_window_open_area === 0 && opening.free_area_height !== undefined) return { kind: 'closed' };
-  const missing = missingFields(opening);
+  const choice = windowOpeningChoice(row);
+  const missing = missingFields(opening, choice);
   return missing.length > 0
     ? { kind: 'needs_input', missing, row: opening }
-    : { kind: 'rows', source, rows: [opening] };
+    : { kind: 'rows', source, rows: [withTableArea(opening, choice, finite(row.width), 1)] };
 }
 
+const partMissing = (part: unknown) => missingFields(partRow(part as Record<string, unknown>), openingChoiceOf(part));
+
+/** The fields each of a window's parts lacks, by the part's position. */
+export function missingPartFields(row: WindowOpeningSource): Array<{ index: number; field: WindowOpeningField; value: unknown }> {
+  const parts = sourceField(row, 'window_part_list');
+  return !Array.isArray(parts) ? [] : parts.flatMap((part, index) => partMissing(part).map((field) => ({ index, field, value: part[field] })));
+}
+
+/**
+ * What the converter does with the window's openings. A row's open area is the run's: the stated one, else the
+ * Approved Document O value for the opening's choice (`openingTableArea`) when the tables give one. Read a value the
+ * window states itself with `statedOpeningValues`.
+ */
 export function classifyWindowOpenings(row: WindowOpeningSource): WindowOpenings {
   const parts = sourceField(row, 'window_part_list');
   if (parts === undefined) return classifyColumns(row, columnNumber(row, 'mid_height'), 'columns');
   if (!Array.isArray(parts)) return { kind: 'repair', reason: 'unsupported_list', partIssues: [] };
   if (parts.length === 0) return { kind: 'closed' };
 
-  const hasEveryPartField = (part: unknown) => isRecord(part) && missingFields(partRow(part)).length === 0;
-  if (parts.every(hasEveryPartField)) {
-    return { kind: 'rows', source: 'parts', rows: parts.map((part) => partRow(part as Record<string, unknown>)) };
+  if (parts.every((part) => isRecord(part) && partMissing(part).length === 0)) {
+    return {
+      kind: 'rows',
+      source: 'parts',
+      rows: parts.map((part) => withTableArea(partRow(part as Record<string, unknown>), openingChoiceOf(part), finite(row.width), parts.length)),
+    };
   }
   if (isConsistentLegacy(parts)) return classifyColumns(row, legacyHeight(parts[0]), 'legacy');
   if (isLegacyDivisions(parts)) return { kind: 'repair', reason: 'conflicting_heights', partIssues: [] };
   if (parts.every(hasOnlyPartFields)) {
     const partIssues = parts.flatMap((part, index) => {
-      const missing = missingFields(partRow(part));
+      const missing = partMissing(part);
       return missing.length === 0
         ? []
         : [`Part ${index + 1} needs ${joinLabels(missing.map((key) => PART_FIELD_LABELS[key]))}`];
@@ -169,7 +200,80 @@ export function classifyWindowOpenings(row: WindowOpeningSource): WindowOpenings
 
 /** Which part of a single-opening window opens. Editor-only: the converter drops `_` keys. */
 export type WindowOpeningPart = 'whole' | 'top' | 'bottom';
+
+/** The parts of a window that can open, as the window form and a part's row name them. */
+export const WINDOW_OPENING_PART_OPTIONS: Array<{ value: WindowOpeningPart; label: string }> = [
+  { value: 'whole', label: 'Whole' },
+  { value: 'top', label: 'Top' },
+  { value: 'bottom', label: 'Bottom' },
+];
+/** Part that opens on a target that takes a window with no part that opens. */
+export const WINDOW_OPENING_CHOICES: Array<{ value: WindowOpeningPart | 'fixed'; label: string }> = [...WINDOW_OPENING_PART_OPTIONS, { value: 'fixed', label: 'Fixed' }];
 export const WINDOW_OPENING_PART_KEY = '_vulcan_ui_opening_part';
+
+/** What the assessor chose for one opening: the part that opens, how it opens, how far, and its share of the window width. */
+export type OpeningChoice = Readonly<{ part: WindowOpeningPart; style?: OpeningStyle; angle?: number; share?: number }>;
+
+/** The keys of an opening's choice: on the window for its one opening, on each part for itself. */
+export const OPENING_CHOICE_KEYS: readonly string[] = [WINDOW_OPENING_PART_KEY, OPENING_STYLE_KEY, OPENING_ANGLE_KEY, WIDTH_FRACTION_KEY];
+
+/** The one reader of an opening's choice: from a window's `extra_json` (its one opening) or from a part. */
+export function openingChoiceOf(holder: unknown): OpeningChoice {
+  const record = isRecord(holder) ? holder : {};
+  const part = record[WINDOW_OPENING_PART_KEY];
+  const style = record[OPENING_STYLE_KEY];
+  const angle = finite(record[OPENING_ANGLE_KEY]);
+  const share = finite(record[WIDTH_FRACTION_KEY]);
+  return {
+    part: part === 'top' || part === 'bottom' ? part : 'whole',
+    ...(OPENING_STYLES.some((option) => option.value === style) ? { style: style as OpeningStyle } : {}),
+    ...(angle === undefined ? {} : { angle }),
+    ...(share === undefined ? {} : { share }),
+  };
+}
+
+/** The choice of a window's one opening. */
+export const windowOpeningChoice = (row: WindowOpeningSource): OpeningChoice => openingChoiceOf(row.extra_json);
+
+/** An opening's width in metres: its share of the window width (blank: the equal share of `parts`), to 2 decimals. */
+export function openingWidth(choice: OpeningChoice, windowWidth: number | undefined, parts = 1): number | undefined {
+  if (windowWidth === undefined || !Number.isFinite(windowWidth) || windowWidth <= 0) return undefined;
+  return roundToTwoDecimals((choice.share ?? 1 / Math.max(parts, 1)) * windowWidth);
+}
+
+/**
+ * The open area Approved Document O gives an opening (`tableOpenArea`), from its choice, its width (its share of the
+ * window width) and its free area height. Null when the host has not registered the rule. Every editor reader of the
+ * table value calls this.
+ */
+export function openingTableArea(
+  choice: OpeningChoice,
+  { windowWidth, freeHeight, parts = 1 }: { windowWidth: number | undefined; freeHeight: number | undefined; parts?: number },
+): TableOpenArea | NoTableOpenArea | null {
+  return tableOpenArea({
+    style: choice.style,
+    angle: choice.style && isHingedStyle(choice.style) ? choice.angle : undefined,
+    widthM: openingWidth(choice, windowWidth, parts),
+    heightM: freeHeight,
+  });
+}
+
+/**
+ * True when a stated open area is the one an earlier Vulcan wrote as width × free area height (the converter's check,
+ * `isOldRuleOpenArea`) and the opening states no How it opens: the open fix lists it, and choosing How it opens clears
+ * it so the table value runs. A part is checked against its own width and the whole window's (`windowWidth`): "Add
+ * opening" once copied the window's value into part 1.
+ */
+export function openAreaIsOldRule(
+  open: number | undefined,
+  choice: OpeningChoice,
+  { width, height, freeHeight, windowWidth }: { width: number | undefined; height: number | undefined; freeHeight: number | undefined; windowWidth?: number },
+): boolean {
+  if (choice.style || open === undefined || freeHeight === undefined) return false;
+  const widthsM = [width, windowWidth].filter((value): value is number => value !== undefined && value > 0);
+  if (!widthsM.length) return false;
+  return isOldRuleOpenArea({ areaM2: open, freeM: freeHeight, heightM: height, widthsM });
+}
 
 /** True when the window has one opening: no list, or a list of one entry. */
 export function windowHasSingleOpening(row: WindowOpeningSource): boolean {
@@ -190,6 +294,53 @@ export function windowOpeningFreeHeight(row: WindowOpeningSource): number | unde
     ? finite((parts[0] as Record<string, unknown>).free_area_height)
     : columnNumber(row, 'free_area_height');
 }
+
+/**
+ * The values a window's one opening states itself, where the converter reads them: one physical part's, else the
+ * columns (with a consistent legacy list's mid height). Never the table value the run works out for a blank open area.
+ */
+export function statedOpeningValues(row: WindowOpeningSource): WindowOpeningRow {
+  const parts = sourceField(row, 'window_part_list');
+  if (Array.isArray(parts) && parts.length === 1 && isPhysicalPart(parts[0])) return partRow(parts[0] as Record<string, unknown>);
+  const mid = isConsistentLegacy(parts) ? legacyHeight(parts[0]) : columnNumber(row, 'mid_height');
+  return partRow({
+    free_area_height: columnNumber(row, 'free_area_height'),
+    mid_height: mid,
+    max_window_open_area: columnNumber(row, 'max_window_open_area'),
+  });
+}
+
+/**
+ * The open notice's lines for saved open areas to check, one per window: an opening with no How it opens whose open
+ * area is the one an earlier Vulcan wrote (`openAreaIsOldRule`). The value stays and the run still goes, with the
+ * converter's warning, until How it opens is chosen. A typed value is not listed. Not on a target with construction
+ * bands (HEM:EPC's existing buildings take no open area).
+ */
+export function openAreasToCheck(elements: readonly Element[]): string[] {
+  return elements.flatMap((element) => {
+    if (element?.type !== 'BuildingElementTransparent') return [];
+    const row = element as unknown as WindowOpeningSource;
+    const [width, height] = [finite(row.width), finite(row.height)];
+    const parts = sourceField(row, 'window_part_list');
+    const openings: { area?: number; choice: OpeningChoice; width?: number; free?: number }[] = windowOpeningsUseTable(row)
+      ? (parts as unknown[]).map((part) => {
+        const choice = openingChoiceOf(part);
+        return { area: finite(readRecord(part).max_window_open_area), choice, width: openingWidth(choice, width, (parts as unknown[]).length), free: finite(readRecord(part).free_area_height) };
+      })
+      : [{ area: statedOpeningValues(row).max_window_open_area, choice: windowOpeningChoice(row), width, free: statedOpeningValues(row).free_area_height }];
+    const old = openings.filter((opening) => openAreaIsOldRule(opening.area, opening.choice, { width: opening.width, height, freeHeight: opening.free, windowWidth: width }));
+    if (!old.length) return [];
+    return [openNoticeToCheck({
+      what: `${element.name} open area`,
+      value: `${old.map((opening) => formatArea(opening.area!)).join(', ')} m²`,
+      action: 'choose how it opens',
+      why: 'Vulcan now takes the open area from Approved Document O',
+    })];
+  });
+}
+
+const readRecord = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
+const formatArea = (value: number) => String(Math.round(value * 100) / 100);
 
 /** `extra_json` stating the part; Whole removes the key, so the window is as it was. */
 export function withWindowOpeningPart(row: WindowOpeningSource, part: WindowOpeningPart): Record<string, unknown> {
@@ -301,6 +452,16 @@ export function buildRemainingOpeningPatch(
   return patch;
 }
 
+/** How many parts the window's part list holds, read where the classifier reads it (a direct field, else `extra_json`). */
+export function windowPartCount(row: WindowOpeningSource): number {
+  const parts = sourceField(row, 'window_part_list');
+  return Array.isArray(parts) ? parts.length : 0;
+}
+
+/** What Convert to a single opening keeps and removes, as its control and its fix's notice say it. */
+export const singleOpeningNote = (partCount: number): string =>
+  `Part 1 becomes the whole window opening.${partCount > 1 ? ` ${partCount - 1} other ${partCount === 2 ? 'part is' : 'parts are'} removed.` : ''}`;
+
 /** Keep part 1 for physical parts; for legacy divisions keep the window's mid height. */
 export function buildConvertToSingleOpeningPatch(row: WindowOpeningSource): WindowOpeningPatch {
   const parts = sourceField(row, 'window_part_list');
@@ -360,19 +521,53 @@ export function buildAddWindowOpeningPatch(row: WindowOpeningSource, openingKeys
     };
   }
   const parts = sourceField(row, 'window_part_list');
-  const first = openings.kind === 'rows'
-    ? openings.rows[0]
-    : openings.kind === 'needs_input'
-      ? openings.row
-      : Array.isArray(parts) && parts.length === 1 && hasOnlyPartFields(parts[0]) ? partRow(parts[0]) : {};
+  // What the window states itself: a table value the run works out stays the converter's to work out for part 1.
+  const first = openings.kind !== 'repair'
+    ? statedOpeningValues(row)
+    : Array.isArray(parts) && parts.length === 1 && hasOnlyPartFields(parts[0]) ? partRow(parts[0]) : {};
   const extra: Record<string, unknown> = { ...(isRecord(row.extra_json) ? row.extra_json : {}) };
   const moved: Record<string, unknown> = {};
-  for (const key of [WINDOW_OPENING_PART_KEY, ...openingKeys]) {
+  for (const key of new Set([...OPENING_CHOICE_KEYS, ...openingKeys])) {
     if (!(key in extra)) continue;
     moved[key] = extra[key];
     delete extra[key];
   }
   return { extra_json: { ...extra, window_part_list: [{ ...first, ...moved }, {}] } };
+}
+
+/**
+ * Sets one key of a window's one-opening choice (`OPENING_CHOICE_KEYS`; undefined takes it out, so a preset's shows
+ * again). Choosing How it opens also clears an open area an earlier Vulcan wrote as width × free area height
+ * (`openAreaIsOldRule`), in the same patch, so the table value runs. A typed open area stays.
+ */
+export function buildOpeningChoicePatch(row: WindowOpeningSource, key: string, value: unknown): WindowOpeningPatch {
+  const stated = statedOpeningValues(row);
+  const oldRule = key === OPENING_STYLE_KEY && value !== undefined && openAreaIsOldRule(stated.max_window_open_area, windowOpeningChoice(row),
+    { width: finite(row.width), height: finite(row.height), freeHeight: stated.free_area_height });
+  const cleared: WindowOpeningPatch = oldRule ? buildWindowOpeningFieldPatch(row, 'max_window_open_area', '') : {};
+  const extra = { ...(cleared.extra_json ?? (isRecord(row.extra_json) ? row.extra_json : {})) };
+  if (value === undefined) delete extra[key];
+  else extra[key] = value;
+  return { ...cleared, extra_json: extra };
+}
+
+/**
+ * A part of a window with several openings, with How it opens set (undefined takes it out). As on a window with one
+ * opening (`buildOpeningChoicePatch`), choosing it also clears an open area an earlier Vulcan wrote as width × free area
+ * height, against the part's width or the whole window's, so the table value runs. A typed open area stays.
+ */
+export function partWithOpeningStyle(
+  part: unknown,
+  style: OpeningStyle | undefined,
+  { partWidth, windowWidth, height }: { partWidth: number | undefined; windowWidth: number | undefined; height: number | undefined },
+): Record<string, unknown> {
+  const row: Record<string, unknown> = isRecord(part) ? { ...part } : {};
+  const oldRule = style !== undefined && openAreaIsOldRule(finite(row.max_window_open_area), openingChoiceOf(row),
+    { width: partWidth, height, freeHeight: finite(row.free_area_height), windowWidth });
+  if (oldRule) delete row.max_window_open_area;
+  if (style === undefined) delete row[OPENING_STYLE_KEY];
+  else row[OPENING_STYLE_KEY] = style;
+  return row;
 }
 
 /** A list that still follows the window's mid height keeps following it. */
@@ -406,10 +601,9 @@ export function windowPartsCopyBlocked(row: WindowOpeningSource, physical: boole
   return physical === false && openings.kind === 'rows' && openings.source === 'parts';
 }
 
-/** The values a copied a8/a9 single opening runs with. Blocked sources have none. */
+/** The values a copied a8/a9 single opening states (a table value is the target window's own to work out). Blocked sources have none. */
 export function windowPartsCopyColumns(row: WindowOpeningSource): WindowOpeningRow {
-  const openings = classifyWindowOpenings(row);
-  return openings.kind === 'rows' ? openings.rows[0] : {};
+  return classifyWindowOpenings(row).kind === 'rows' ? statedOpeningValues(row) : {};
 }
 
 /** Moves every physical part with its window. A list the update already moved must not reach here. */
@@ -452,15 +646,16 @@ export const CLOSE_SHADING_KINDS: readonly { kind: CloseShadingKind; drawn: stri
 ];
 
 /** A window input the target takes on each window, beyond the drawing. */
-export type WindowTargetInput = 'opening_type' | CloseShadingKind;
+export type WindowTargetInput = 'opening' | 'opening_type' | CloseShadingKind;
 
 /**
  * The window inputs the target takes, in form order: the window form and multi-select both offer
  * exactly these, so a new per-window input is added here once. Under construction bands (an
- * existing building on HEM:EPC), the opening type and each close-shading category.
+ * existing building on HEM:EPC), the opening type and each close-shading category; else How it
+ * opens and Opens to (`opening`), which give the open area from Approved Document O.
  */
 export function windowTargetInputs(constructionBands: boolean): readonly WindowTargetInput[] {
-  return constructionBands ? ['opening_type', ...CLOSE_SHADING_KINDS.map(({ kind }) => kind)] : [];
+  return constructionBands ? ['opening_type', ...CLOSE_SHADING_KINDS.map(({ kind }) => kind)] : ['opening'];
 }
 
 /** Overhangs smaller than this are small canopies or verandas, larger ones large canopies. */

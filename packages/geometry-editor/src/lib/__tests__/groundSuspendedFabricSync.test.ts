@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Element } from '../../geometry/types';
+import type { BuildingElementGround, BuildingElementOpaque, Element } from '../../geometry/types';
+import { elementFixture } from './elementFixture';
+
 import {
   applyGroundThicknessWallsManualTracking,
   applySuspendedThermalTransmWallsManualTracking,
@@ -20,7 +22,6 @@ import {
   totalSolidAssemblyThicknessMFromLayers,
   usesGroundThermalTransmWallsAutofill,
 } from '../groundSuspendedFabricSync';
-import { computeWeightedThermalTransmWallsFromZoneExternalWalls } from '../suspendedFloorThermalTransmWallsAutofill';
 import { GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR } from '../overrideProvenance';
 import {
   __resetDefaultsCacheForTests,
@@ -70,7 +71,7 @@ describe('totalSolidAssemblyThicknessMFromLayers', () => {
           surface_emissivity: 'high',
         },
         { kind: 'solid', materialId: 'm2', thickness_m: 0.09 },
-      ] as any),
+      ]),
     ).toBeCloseTo(0.24, 6);
   });
 });
@@ -78,7 +79,7 @@ describe('totalSolidAssemblyThicknessMFromLayers', () => {
 describe('computeWeightedExternalWallAssemblyThicknessM', () => {
   it('returns area-weighted mean assembly thickness for vertical opaque walls in the zone', () => {
     const zoneId = 'z1';
-    const wallA: Element = {
+    const wallA: Element = elementFixture({
       id: 'w1',
       type: 'BuildingElementOpaque',
       zoneId,
@@ -90,8 +91,8 @@ describe('computeWeightedExternalWallAssemblyThicknessM', () => {
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.3 }]),
       },
-    } as any;
-    const wallB: Element = {
+    });
+    const wallB: Element = elementFixture({
       id: 'w2',
       type: 'BuildingElementOpaque',
       zoneId,
@@ -104,9 +105,10 @@ describe('computeWeightedExternalWallAssemblyThicknessM', () => {
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.5 }]),
       },
-    } as any;
+    });
     // At 88° the converter counts the element a roof, so it is not one of the floor's walls.
-    const roof = { ...wallB, id: 'r1', pitch: 88, extra_json: { vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.9 }]) } } as any;
+    // wallB is built as an opaque wall above.
+    const roof = elementFixture({ ...(wallB as BuildingElementOpaque), id: 'r1', pitch: 88, extra_json: { vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.9 }]) } });
     const t = computeWeightedExternalWallAssemblyThicknessM({ w1: wallA, w2: wallB, r1: roof }, [], zoneId);
     expect(t).toBeCloseTo((0.3 * 10 + 0.5 * 30) / 40, 2);
   });
@@ -114,7 +116,7 @@ describe('computeWeightedExternalWallAssemblyThicknessM', () => {
 
 describe('assemblyTotalThicknessMFromOpaqueElement', () => {
   it('returns null when no snapshot layers', () => {
-    const el = { type: 'BuildingElementOpaque', extra_json: {} } as any;
+    const el = elementFixture({ type: 'BuildingElementOpaque', extra_json: {} });
     expect(assemblyTotalThicknessMFromOpaqueElement(el)).toBeNull();
   });
 });
@@ -198,7 +200,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       },
     });
     const zoneId = 'z1';
-    const wall: Element = {
+    const wall: Element = elementFixture({
       id: 'w1',
       type: 'BuildingElementOpaque',
       zoneId,
@@ -210,8 +212,8 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
         { x: 0, y: 0, z: 0 },
         { x: 5, y: 0, z: 0 },
       ],
-    } as any;
-    const ground: Element = {
+    });
+    const ground: Element = elementFixture({
       id: 'g1',
       type: 'BuildingElementGround',
       zoneId,
@@ -224,7 +226,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
         { x: 5, y: 4, z: 0 },
         { x: 0, y: 4, z: 0 },
       ],
-    } as any;
+    });
     const updateElement = vi.fn();
 
     syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, [], updateElement, defaultsLookup);
@@ -239,7 +241,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
 
   it('updates thermal_transm_walls when wall U changes and manual is not set', () => {
     const zoneId = 'z1';
-    const wall: Element = {
+    const wall: Element = elementFixture({
       id: 'w1',
       type: 'BuildingElementOpaque',
       zoneId,
@@ -247,13 +249,13 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       pitch: 90,
       area: 20,
       height: 4,
-      u_value: 0.5,
       coordinates: [
         { x: 0, y: 0, z: 0 },
         { x: 5, y: 0, z: 0 },
       ],
-    } as any;
-    const ground: Element = {
+      extra_json: { u_value: 0.5 },
+    });
+    const ground: Element = elementFixture({
       id: 'g1',
       type: 'BuildingElementGround',
       zoneId,
@@ -266,7 +268,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
         { x: 5, y: 4, z: 0 },
         { x: 0, y: 4, z: 0 },
       ],
-    } as any;
+    });
     const map = { w1: wall, g1: ground };
     const updateElement = vi.fn();
     syncSuspendedGroundFabricFromWalls(map, [], updateElement);
@@ -280,7 +282,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
 
   it('does not overwrite thermal_transm_walls when manual flag is set', () => {
     const zoneId = 'z1';
-    const wall: Element = {
+    const wall: Element = elementFixture({
       id: 'w1',
       type: 'BuildingElementOpaque',
       zoneId,
@@ -289,15 +291,15 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       width: 20,
       height: 1,
       coordinates: [],
-      u_value: 0.9,
-    } as any;
-    const ground: Element = {
+      extra_json: { u_value: 0.9 },
+    });
+    const ground: Element = elementFixture({
       id: 'g1',
       type: 'BuildingElementGround',
       zoneId,
       floor_type: 'Suspended_floor',
       extra_json: { thermal_transm_walls: 0.11, [THERMAL_TRANSM_WALLS_MANUAL_KEY]: true },
-    } as any;
+    });
     const updateElement = vi.fn();
     syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, [], updateElement);
     expect(updateElement).not.toHaveBeenCalled();
@@ -305,7 +307,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
 
   it('updates thermal_transm_walls for unheated basements from adjacent wall U', () => {
     const zoneId = 'z1';
-    const wall: Element = {
+    const wall: Element = elementFixture({
       id: 'w1',
       type: 'BuildingElementOpaque',
       zoneId,
@@ -313,13 +315,13 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       pitch: 90,
       area: 20,
       height: 4,
-      u_value: 0.42,
       coordinates: [
         { x: 0, y: 0, z: 0 },
         { x: 5, y: 0, z: 0 },
       ],
-    } as any;
-    const ground: Element = {
+      extra_json: { u_value: 0.42 },
+    });
+    const ground: Element = elementFixture({
       id: 'g1',
       type: 'BuildingElementGround',
       zoneId,
@@ -332,7 +334,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
         { x: 5, y: 4, z: 0 },
         { x: 0, y: 4, z: 0 },
       ],
-    } as any;
+    });
     const updateElement = vi.fn();
     syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, [], updateElement);
     expect(updateElement).toHaveBeenCalledWith(
@@ -345,7 +347,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
 
   it('updates thickness_walls from assemblies when thickness manual is not set', () => {
     const zoneId = 'z1';
-    const wall: Element = {
+    const wall: Element = elementFixture({
       id: 'w1',
       type: 'BuildingElementOpaque',
       zoneId,
@@ -354,32 +356,32 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       width: 10,
       height: 1,
       coordinates: [],
-      u_value: 0.4,
       extra_json: {
+        u_value: 0.4,
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.44 }]),
       },
-    } as any;
-    const ground: Element = {
+    });
+    const ground: Element = elementFixture({
       id: 'g1',
       type: 'BuildingElementGround',
       zoneId,
       floor_type: 'Suspended_floor',
       thickness_walls: 0.1,
       extra_json: { thermal_transm_walls: 0.4 },
-    } as any;
+    });
     const updateElement = vi.fn();
     syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, [], updateElement);
     expect(updateElement).toHaveBeenCalled();
-    const patch = updateElement.mock.calls[0][1] as any;
+    const patch: Partial<BuildingElementGround> = updateElement.mock.calls[0][1];
     expect(patch.thickness_walls).toBeCloseTo(0.44, 2);
-    expect(thicknessWallsManualFlag(patch.extra_json)).toBe(false);
-    const u = computeWeightedThermalTransmWallsFromZoneExternalWalls({ w1: wall, g1: ground }, [], zoneId);
-    expect(patch.extra_json.thermal_transm_walls).toBe(u);
+    expect(thicknessWallsManualFlag(patch.extra_json!)).toBe(false);
+    // One external wall with a stored U of 0.4, so the weighted U is 0.4.
+    expect(patch.extra_json!.thermal_transm_walls).toBe(0.4);
   });
 
   it('updates thickness_walls for slab ground without syncing thermal_transm_walls', () => {
     const zoneId = 'z1';
-    const wall: Element = {
+    const wall: Element = elementFixture({
       id: 'w1',
       type: 'BuildingElementOpaque',
       zoneId,
@@ -388,30 +390,30 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       width: 10,
       height: 1,
       coordinates: [],
-      u_value: 0.4,
       extra_json: {
+        u_value: 0.4,
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.33 }]),
       },
-    } as any;
-    const ground: Element = {
+    });
+    const ground: Element = elementFixture({
       id: 'g1',
       type: 'BuildingElementGround',
       zoneId,
       floor_type: 'Slab_no_edge_insulation',
       thickness_walls: 0.05,
       extra_json: {},
-    } as any;
+    });
     const updateElement = vi.fn();
     syncSuspendedGroundFabricFromWalls({ w1: wall, g1: ground }, [], updateElement);
     expect(updateElement).toHaveBeenCalledTimes(1);
-    const patch = updateElement.mock.calls[0][1] as any;
+    const patch: Partial<BuildingElementGround> = updateElement.mock.calls[0][1];
     expect(patch.thickness_walls).toBeCloseTo(0.33, 2);
     expect(patch.extra_json).not.toHaveProperty('thermal_transm_walls');
   });
 
   it('returns source details for weighted wall thickness autofill', () => {
     const zoneId = 'z1';
-    const wallA: Element = {
+    const wallA: Element = elementFixture({
       id: 'w1',
       name: 'Wall A',
       type: 'BuildingElementOpaque',
@@ -424,8 +426,8 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.3 }]),
       },
-    } as any;
-    const wallB: Element = {
+    });
+    const wallB: Element = elementFixture({
       id: 'w2',
       name: 'Wall B',
       type: 'BuildingElementOpaque',
@@ -438,7 +440,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.5 }]),
       },
-    } as any;
+    });
 
     const result = computeWeightedExternalWallAssemblyThicknessDetails({ w1: wallA, w2: wallB }, [], zoneId);
     expect(result.valueM).toBeCloseTo(0.45, 2);
@@ -449,7 +451,7 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
 
   it('filters weighted wall thickness autofill to walls on the same storey as the ground element', () => {
     const zoneId = 'z1';
-    const wallA: Element = {
+    const wallA: Element = elementFixture({
       id: 'w1',
       name: 'Ground wall',
       type: 'BuildingElementOpaque',
@@ -463,8 +465,8 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.3 }]),
       },
-    } as any;
-    const wallB: Element = {
+    });
+    const wallB: Element = elementFixture({
       id: 'w2',
       name: 'Upper wall',
       type: 'BuildingElementOpaque',
@@ -478,15 +480,15 @@ describe('syncSuspendedGroundFabricFromWalls', () => {
       extra_json: {
         vulcan_assembly_v1: minimalVulcanAssemblyV1([{ kind: 'solid', materialId: 'm', thickness_m: 0.5 }]),
       },
-    } as any;
-    const ground: Element = {
+    });
+    const ground: Element = elementFixture({
       id: 'g1',
       type: 'BuildingElementGround',
       zoneId,
       floorId: '0',
       coordinates: [{ x: 0, y: 0, z: 0 }],
       floor_type: 'Suspended_floor',
-    } as any;
+    });
 
     expect(computeWeightedExternalWallAssemblyThicknessM({ w1: wallA, w2: wallB }, [], zoneId)).toBeCloseTo(0.45, 2);
     expect(computeWeightedExternalWallAssemblyThicknessForGroundElement({ w1: wallA, w2: wallB }, [], ground)).toBe(
@@ -522,7 +524,7 @@ describe('syncGroundExposedPerimetersFromWalls', () => {
       { x: 5, y: 4, z: 0 },
       { x: 0, y: 4, z: 0 },
     ],
-  } as any;
+  };
 
   const southWall: Element = {
     id: 'w1',
@@ -539,7 +541,7 @@ describe('syncGroundExposedPerimetersFromWalls', () => {
       { x: 0, y: 0, z: 0 },
       { x: 5, y: 0, z: 0 },
     ],
-  } as any;
+  };
 
   it('updates an auto-owned ground perimeter to the exposed wall-linked value', () => {
     const updateElement = vi.fn();
@@ -560,7 +562,7 @@ describe('syncGroundExposedPerimetersFromWalls', () => {
     expect(updateElement).not.toHaveBeenCalled();
   });
 
-  it('keeps separate objects on one storey at their own areas and preserves a manual cross-zone total', () => {
+  it('gives an automatic floor the storey\'s total area and keeps a typed one', () => {
     const sameStoreyGround = {
       ...ground,
       id: 'g2',
@@ -573,7 +575,7 @@ describe('syncGroundExposedPerimetersFromWalls', () => {
 
     syncGroundExposedPerimetersFromWalls({ g1: ground, g2: sameStoreyGround }, updateElement);
 
-    expect(updateElement).not.toHaveBeenCalledWith('g1', expect.objectContaining({ total_area: expect.anything() }));
+    expect(updateElement).toHaveBeenCalledWith('g1', expect.objectContaining({ total_area: 50 }));
     expect(updateElement).not.toHaveBeenCalledWith('g2', expect.objectContaining({ total_area: expect.anything() }));
   });
 
@@ -655,7 +657,7 @@ describe('syncGroundExposedPerimetersFromWalls', () => {
     expect(updateElement).toHaveBeenCalledWith('g1', { perimeter: 0 });
   });
 
-  it('keeps each object area and gives each its own perimeter, storing no U-value', () => {
+  it('gives each piece the storey\'s total area and its own exposed perimeter, storing no U-value', () => {
     const west = {
       ...ground,
       area: 20,
@@ -699,11 +701,12 @@ describe('syncGroundExposedPerimetersFromWalls', () => {
     const patches = new Map(updateElement.mock.calls.map(([id, patch]) => [id, patch as Record<string, unknown>]));
     const westPatch = patches.get('g1')!;
     const eastPatch = patches.get('g2')!;
-    expect(westPatch).not.toHaveProperty('total_area');
-    expect(eastPatch).not.toHaveProperty('total_area');
+    expect(westPatch.total_area).toBe(35.6);
+    expect(eastPatch.total_area).toBe(35.6);
+    // The stored perimeter is the piece's own exposed edges; the converter sums them.
     expect(westPatch.perimeter).toBe(14);
     expect(eastPatch.perimeter).toBe(11.8);
-    // The converter works each U-value out from its own perimeter (`ground_u_value.rs`).
+    // The converter works the U-value out from the whole floor (`derive_ground_u_values`).
     expect(westPatch).not.toHaveProperty('extra_json');
     expect(eastPatch).not.toHaveProperty('extra_json');
   });

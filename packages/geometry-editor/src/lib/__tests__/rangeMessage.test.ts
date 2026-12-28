@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { describe, expect, it } from 'vitest';
-import { inRange, numberProblem, rangeMessage } from '../rangeMessage';
+import { atMostMessage, inRange, numberProblem, rangeMessage } from '../rangeMessage';
 
 describe('rangeMessage', () => {
   it('states exactly the range inRange checks', () => {
@@ -12,6 +12,16 @@ describe('rangeMessage', () => {
     expect(rangeMessage('Efficiency', { min: 0, max: 1 })).toBe('Efficiency must be from 0 to 1.');
     expect(rangeMessage('Rooms', { min: 1 })).toBe('Rooms must be at least 1.');
     expect(rangeMessage('Pressure', { max: 100, maxExclusive: true, unit: 'Pa' })).toBe('Pressure must be less than 100 Pa.');
+  });
+});
+
+describe('atMostMessage', () => {
+  it('shows how to give a percentage only for a field that holds a share', () => {
+    expect(atMostMessage('g_value', 1)).toBe('Enter a value of at most 1. For 30%, enter 0.3.');
+    // A section's width is typed in %: 0.3 would mean 0.3%.
+    expect(atMostMessage('width_fraction', 1)).toBe('Enter a value of at most 1.');
+    // A pump's power in kW and a sensor's position in a tank have the same limit.
+    for (const key of ['electricity_circ_pump', 'heater_position', 'thermostat_position']) expect(atMostMessage(key, 1)).toBe('Enter a value of at most 1.');
   });
 });
 

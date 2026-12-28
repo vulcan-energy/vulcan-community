@@ -135,7 +135,8 @@ describe('cascadeHostedDescendantGeometry', () => {
       type: 'BuildingElementTransparent',
       coordinates: [{ x: 0, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }],
       parent_element: 'Wall',
-      u_value: 1.2,
+      width: 2, height: 1, area: 2,
+      extra_json: { u_value: 1.2 },
     } as Element;
     const shading = {
       id: 'shade',
@@ -148,7 +149,7 @@ describe('cascadeHostedDescendantGeometry', () => {
       _v: 7,
     } as Element;
     const previousElementsById = elementsById([window, shading]);
-    const nextWindow = { ...window, u_value: 0.9 } as Element;
+    const nextWindow = { ...window, extra_json: { u_value: 0.9 } } as Element;
 
     const result = cascadeHostedDescendantGeometry({
       previousElementsById,
@@ -385,12 +386,7 @@ describe('cascadeHostedDescendantGeometry', () => {
     // null. The grandchild shading is only reachable by traversing THROUGH that
     // window, so it must still be queued as a parent.
     //
-    // An explicit non-default security_risk is what makes this reproducible:
-    // syncWindowSecurityRiskForStorey returns the element untouched once the value
-    // is no longer 'auto' (storey 0 defaults to true), so extra_json keeps its
-    // reference and elementPatchChanged goes false. When the value IS auto, sync
-    // allocates a fresh extra_json and the reference inequality alone kept this
-    // chain alive — an accident, not a mechanism.
+    // The window's security risk is the assessor's, so the storey does not change it.
     const wall = {
       id: 'wall',
       name: 'Wall',
@@ -404,7 +400,8 @@ describe('cascadeHostedDescendantGeometry', () => {
       type: 'BuildingElementTransparent',
       coordinates: [{ x: 2, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
       parent_element: 'Wall',
-      extra_json: { security_risk: false },
+      width: 2, height: 1, area: 2,
+      extra_json: { security_risk: false }, _windowSecurityRiskUserOverride: true,
     } as Element;
     const shading = {
       id: 'shade',
@@ -434,7 +431,6 @@ describe('cascadeHostedDescendantGeometry', () => {
       previousElementsById,
       nextElementsById: { ...previousElementsById, wall: nextWall, window: nextWindow },
       changedElementIds: ['wall'],
-      floors: [{ id: '0', zIndex: 0 }],
     });
 
     // The same rigid rotation the window underwent: (x,y) -> (-y,x).
@@ -461,6 +457,7 @@ describe('cascadeHostedDescendantGeometry', () => {
       type: 'BuildingElementTransparent',
       coordinates: [{ x: 2, y: 0, z: 0 }, { x: 2.000001, y: 0, z: 0 }],
       parent_element: 'Wall',
+      width: 0.000001, height: 1, area: 0.000001,
       extra_json: { security_risk: false },
     } as Element;
     const shading = {
@@ -488,7 +485,6 @@ describe('cascadeHostedDescendantGeometry', () => {
       previousElementsById,
       nextElementsById: { ...previousElementsById, wall: nextWall, window: nextWindow },
       changedElementIds: ['wall'],
-      floors: [{ id: '0', zIndex: 0 }],
     });
 
     expect(result.elementsById.shade.coordinates).toEqual(shading.coordinates);
@@ -858,5 +854,53 @@ describe('hosted descendant translation cascade', () => {
 
     expect(result.changedElementIds).toEqual(new Set(['host']));
     expect(result.elementsById.child).toBe(child);
+  });
+});
+
+describe('thermal bridge lines follow their elements', () => {
+  const wall = (id: string, a: [number, number], b: [number, number]) =>
+    ({ id, name: id, type: 'BuildingElementOpaque', parent_element: null, coordinates: [{ x: a[0], y: a[1], z: 0 }, { x: b[0], y: b[1], z: 0 }] }) as Element;
+  const bridge = (id: string, a: [number, number, number], b: [number, number, number], source: object, length: number) =>
+    ({ id, name: id, type: 'ThermalBridgeLinear', parent_element: null, length, linear_thermal_transmittance: 0.1,
+      coordinates: [{ x: a[0], y: a[1], z: a[2] }, { x: b[0], y: b[1], z: b[2] }], extra_json: { thermal_bridge_source: source } }) as unknown as Element;
+  const a = wall('a', [0, 0], [4, 0]);
+  const b = wall('b', [4, 0], [4, 3]);
+  const lintelWindow = { ...wall('w', [1, 0], [2, 0]), type: 'BuildingElementTransparent', parent_element: 'a', width: 1, height: 1, area: 1 } as Element;
+  const model = elementsById([
+    a, b, lintelWindow,
+    bridge('corner', [4, 0, 0], [4, 0, 2.4], { host_wall_id: 'a', host_wall_b_id: 'b' }, 2.4),
+    bridge('floorEdge', [0, 0, 0], [4, 0, 0], { host_wall_id: 'a' }, 4),
+    bridge('part', [0, 0, 0], [2.5, 0, 0], { host_wall_id: 'a' }, 2.5),
+    bridge('lintel', [1, 0, 2], [2, 0, 2], { host_wall_id: 'a' }, 1),
+    bridge('typed', [0, 0, 0], [4, 0, 0], { host_wall_id: 'a' }, 9),
+    bridge('unlinked', [4, 0, 0], [4, 0, 2.4], {}, 2.4),
+  ]);
+  const move = (...walls: Element[]) => cascadeHostedDescendantGeometry({
+    previousElementsById: model,
+    nextElementsById: { ...model, ...elementsById(walls) },
+    changedElementIds: walls.map((w) => w.id),
+  }).elementsById;
+  const ends = (el: Element) => el.coordinates!.flatMap((p) => [p.x, p.y]);
+  const lengthOf = (el: Element) => (el as { length?: number }).length;
+
+  it('takes the corner, the floor edge and the lintel along when two walls get a new corner', () => {
+    const next = move(wall('a', [0, 0], [3, 4]), wall('b', [3, 4], [4, 3]));
+    expect(next.corner.coordinates).toEqual([{ x: 3, y: 4, z: 0 }, { x: 3, y: 4, z: 2.4 }]);
+    expect(lengthOf(next.corner)).toBe(2.4);
+    expect(ends(next.floorEdge)).toEqual([0, 0, 3, 4]);
+    expect(lengthOf(next.floorEdge)).toBe(5);
+    expect(ends(next.part)).toEqual([0, 0, expect.closeTo(1.875), expect.closeTo(2.5)]);
+    expect(ends(next.lintel)).toEqual(ends(next.w));
+    expect(lengthOf(next.lintel)).toBe(1);
+    expect(lengthOf(next.typed)).toBe(9);
+    expect(next.unlinked).toBe(model.unlinked);
+  });
+
+  it('leaves a line that is still on its wall, and every line when a wall only turns to face the other way', () => {
+    const longer = move(wall('a', [0, 0], [5, 0]), wall('b', [5, 0], [4, 3]));
+    expect(longer.part).toBe(model.part);
+    expect(ends(longer.corner)).toEqual([5, 0, 5, 0]);
+    const flipped = move(wall('a', [4, 0], [0, 0]));
+    for (const id of ['corner', 'floorEdge', 'part']) expect(flipped[id]).toBe(model[id]);
   });
 });

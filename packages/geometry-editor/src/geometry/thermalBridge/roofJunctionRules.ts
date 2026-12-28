@@ -26,10 +26,13 @@
  *   the wall carries on above the ceiling insulation (the high wall of a mono-pitch). A heated
  *   roof's raked edge over such a wall is a verge (E13).
  * - **Two flat roofs at one level meeting along an edge** are one deck: no roof edge there.
+ * - **The part of a roof edge that a party wall goes up to is P4 or P5** (BR 497 §4.1.3, §4.1.6), and the other roof rows
+ *   give way there. The rest of the edge is as it is with no party wall.
  * - **A roof against a higher wall** (the wall carries on above the roof edge, the roof on the
  *   wall's outer side) is E24 when the roof is insulated at ceiling level or flat, and R8 when it
  *   is insulated at rafter level. That row replaces the roof's own eaves, verge or ridge there.
  */
+import { isColdRoofPlane, isRoofPlane } from '../../lib/roofElement';
 import type { StackFloor } from '../../lib/elementCanvasFloor';
 import type { Floor } from '../../geometry/types';
 import { elementBaseElevationMForTb } from '../../lib/geometry3dMapper';
@@ -43,12 +46,14 @@ import { roundToTwoDecimals } from '../constants';
 import type { BuildingElementOpaque, Element } from '../types';
 import { isExternalLineWall } from './proposeExternalCorners';
 import {
+  ADJACENT_WALL_COINCIDENT_PERP_TOL_M,
   isAdjacentVerticalEnvelopeLine,
   planOverlapAdjacentOnWall,
   polygonOnWallOuterSide,
   zonesCompatible,
 } from './proposeAdjacentWallJunction';
 import type { FacadeOpeningTbProposal } from './proposeFacadeOpenings';
+import { wallPartsOfRoofEdge } from './partyWallRoofOverlap';
 import { isSlopedPitchedRoofElementForEavesGable } from './proposeSlopedRoofEavesGable';
 
 type P = FacadeOpeningTbProposal;
@@ -63,8 +68,8 @@ const SAME_LINE_FRAC = 0.5;
 
 const ROOF_EDGE_ROLES = new Set(['sloped_roof_eaves', 'sloped_roof_gable', 'sloped_roof_ridge', 'flat_roof_edge']);
 
-function isCold(roof: Element | undefined): boolean {
-  return !!(roof as { is_unheated_pitched_roof?: boolean } | undefined)?.is_unheated_pitched_roof;
+function isCold(roof: Element | undefined, elements: readonly Element[]): boolean {
+  return !!roof && isColdRoofPlane(roof, elements);
 }
 
 function isDormerMember(el: Element): boolean {
@@ -120,9 +125,9 @@ function roofSurfaceAt(roof: BuildingElementOpaque, p: XY, floors: StackFloor[],
   return elementBaseElevationMForTb(roof, floors);
 }
 
-function hipProposals(roofs: BuildingElementOpaque[], floors: StackFloor[], offset: number | undefined): P[] {
+function hipProposals(roofs: BuildingElementOpaque[], elements: readonly Element[], floors: StackFloor[], offset: number | undefined): P[] {
   const out: P[] = [];
-  const warm = roofs.filter((r) => isSlopedPitchedRoofElementForEavesGable(r) && !isCold(r) && !isDormerMember(r));
+  const warm = roofs.filter((r) => isSlopedPitchedRoofElementForEavesGable(r) && !isCold(r, elements) && !isDormerMember(r));
   for (let i = 0; i < warm.length; i++) {
     for (let j = i + 1; j < warm.length; j++) {
       const a = warm[i]!;
@@ -214,10 +219,10 @@ export function applyRoofJunctionRules(
   const loft = new Set(loftPieces.map((e) => e.id));
   if (loft.size) raw = raw.filter((p) => ![p.openingId, ...(p.hostElementIds ?? []), ...(p.roofAdjacentPairIds ?? [])].some((id) => loft.has(id)));
   const roofs = elements.filter((e): e is BuildingElementOpaque =>
-    e.type === 'BuildingElementOpaque' && !e.isPlaceholder && (e.coordinates?.length ?? 0) >= 3 && !loft.has(e.id) &&
-    (isSlopedPitchedRoofElementForEavesGable(e) || e.pitch === 0));
+    isRoofPlane(e) && !e.isPlaceholder && (e.coordinates?.length ?? 0) >= 3 && !loft.has(e.id) &&
+    (isSlopedPitchedRoofElementForEavesGable(e as BuildingElementOpaque) || (e as BuildingElementOpaque).pitch === 0));
   const sloped = roofs.filter((r) => isSlopedPitchedRoofElementForEavesGable(r));
-  const coldSloped = sloped.filter(isCold);
+  const coldSloped = sloped.filter((r) => isCold(r, elements));
 
   const otherPlaneHasEdge = (roofId: string, p: P, among: BuildingElementOpaque[]) =>
     among.some((r) => r.id !== roofId && zonesCompatible(r.zoneId, p.zoneId) &&
@@ -246,7 +251,7 @@ export function applyRoofJunctionRules(
       drop.add(p.proposalId);
       continue;
     }
-    if (p.edgeRole === 'sloped_roof_eaves' && roof && !isCold(roof)) {
+    if (p.edgeRole === 'sloped_roof_eaves' && roof && !isCold(roof, elements)) {
       // A heated slope that starts on top of a knee wall to the eaves void: roof to wall (R8).
       const [a, b] = p.coordinates as [XYZ, XYZ];
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -262,11 +267,11 @@ export function applyRoofJunctionRules(
       }
     }
     // A cold plane's low edge on another plane: the flat-ceiling line or a mansard break.
-    if (p.edgeRole === 'sloped_roof_eaves' && isCold(roof) && otherPlaneHasEdge(p.openingId, p, sloped)) {
+    if (p.edgeRole === 'sloped_roof_eaves' && isCold(roof, elements) && otherPlaneHasEdge(p.openingId, p, sloped)) {
       drop.add(p.proposalId);
       continue;
     }
-    if (p.edgeRole === 'sloped_roof_ridge' && roof && !isCold(roof) && otherPlaneHasEdge(p.openingId, p, coldSloped)) {
+    if (p.edgeRole === 'sloped_roof_ridge' && roof && !isCold(roof, elements) && otherPlaneHasEdge(p.openingId, p, coldSloped)) {
       replaced.set(p.proposalId, withCode(p, 'R6', p.edgeRole,
         `R6 flat ceiling: the heated slope "${roof.name}" meets the flat ceiling under a cold roof plane`));
     }
@@ -284,7 +289,7 @@ export function applyRoofJunctionRules(
       rowLiesOn(q, a, b));
 
     if (wall.type === 'BuildingElementAdjacentUnconditionedSpace_Simple' && isAdjacentVerticalEnvelopeLine(wall)) {
-      if (!isCold(roof)) {
+      if (!isCold(roof, elements)) {
         // Knee wall top under a heated slope: R8, not an eaves.
         for (const q of sameRoofEdgeRows()) if (q.edgeRole === 'sloped_roof_eaves') drop.add(q.proposalId);
         continue;
@@ -308,20 +313,20 @@ export function applyRoofJunctionRules(
     // its run-on, a wall "On roof") is roof to wall (R8/R9) whichever side the roof is on: it is no
     // gable under the roof's edge. On a cold roof the rules below stay as they were.
     const foot = lineFaceEdgesAtPoint(wall as never, mid).bottom;
-    if (!isCold(roof) && foot > WALL_ABOVE_ROOF_M
+    if (!isCold(roof, elements) && foot > WALL_ABOVE_ROOF_M
       && Math.abs(elementBaseElevationMForTb(wall, effectiveFloors) + foot - roofSurfaceAt(roof, mid, effectiveFloors, globalOrientationOffset)) <= WALL_ABOVE_ROOF_M) continue;
     const wallAbove = wallTopAt(wall, mid, effectiveFloors) >
       roofSurfaceAt(roof, mid, effectiveFloors, globalOrientationOffset) + WALL_ABOVE_ROOF_M;
     if (wallAbove && polygonOnWallOuterSide(roof, wall)) {
       // A lower roof against a higher wall.
       for (const q of sameRoofEdgeRows()) drop.add(q.proposalId);
-      if (isCold(roof)) {
+      if (isCold(roof, elements)) {
         replaced.set(p.proposalId, withCode(p, 'E24', p.edgeRole,
           `E24: "${roof.name}" (insulated at ceiling level) runs into the higher wall "${wall.name}"`));
       }
       continue;
     }
-    if (isCold(roof)) {
+    if (isCold(roof, elements)) {
       // The external wall carries on above the ceiling insulation: the gable detail.
       replaced.set(p.proposalId, withCode(p, 'E12', 'sloped_roof_gable',
         `E12: the cold loft ceiling under "${roof.name}" meets "${wall.name}", which carries on above the insulation`));
@@ -364,7 +369,7 @@ export function applyRoofJunctionRules(
   }
   let rows = [
     ...raw.flatMap((p) => (drop.has(p.proposalId) ? [] : [replaced.get(p.proposalId) ?? p])),
-    ...hipProposals(roofs, effectiveFloors, globalOrientationOffset),
+    ...hipProposals(roofs, elements, effectiveFloors, globalOrientationOffset),
     ...valleys,
   ];
   for (const { roof, wall, a, b } of against) {
@@ -391,11 +396,18 @@ export function applyRoofJunctionRules(
       hostElementIds: [roof.id, wall.id],
     });
   }
-  return rows;
+  return rows.flatMap((p) => {
+    const roof = byId.get(p.roofAdjacentPairIds?.[0] ?? p.openingId);
+    if (!roof || !ROOF_EDGE_ROLES.has(p.edgeRole)) return [p];
+    // A party wall that is drawn this much short of the corner goes to it.
+    return wallPartsOfRoofEdge(roof as BuildingElementOpaque, p.coordinates[0]!, p.coordinates[1]!, elements, effectiveFloors, globalOrientationOffset)
+      .filter(({ wall }) => wall.type === 'BuildingElementPartyWall')
+      .reduce((rest, { a, b }) => rest.flatMap((q) => cutSpan(q, a, b, ADJACENT_WALL_COINCIDENT_PERP_TOL_M)), [p]);
+  });
 }
 
-/** Row p less the plan span a→b where it runs along it; p unchanged when it does not. */
-function cutSpan(p: P, a: XY, b: XY): P[] {
+/** Row p less the plan span a→b where it runs along it; p unchanged when it does not. A shorter rest than `minLenM` goes too. */
+function cutSpan(p: P, a: XY, b: XY, minLenM = MIN_LEN_M): P[] {
   const [p0, p1] = p.coordinates as [XYZ, XYZ];
   const L = Math.hypot(p1.x - p0.x, p1.y - p0.y);
   if (L < MIN_LEN_M) return [p];
@@ -407,7 +419,7 @@ function cutSpan(p: P, a: XY, b: XY): P[] {
     z: roundToTwoDecimals(p0.z + ((p1.z - p0.z) * t) / L),
   });
   return ([[0, ov.tLo], [ov.tHi, L]] as Array<[number, number]>)
-    .flatMap(([t0, t1], k): P[] => (t1 - t0 < MIN_LEN_M ? [] : [{
+    .flatMap(([t0, t1], k): P[] => (t1 - t0 < minLenM ? [] : [{
       ...p,
       proposalId: `${p.proposalId}:part${k}`,
       suggestedLengthM: roundToTwoDecimals((p.suggestedLengthM * (t1 - t0)) / L),

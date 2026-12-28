@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { GLOBAL_SETTINGS_CHOICES } from './globalSettingsFormRows';
+
 /** Combi-only DHW test / loss fields on `HotWaterSource['hw cylinder']` (FHS `input_fhs` / ecaas). */
 export const COMBI_BOILER_HW_CYLINDER_EXTRA_KEYS = [
   'rejected_energy_1',
@@ -9,8 +11,6 @@ export const COMBI_BOILER_HW_CYLINDER_EXTRA_KEYS = [
   'storage_loss_factor_1',
   'storage_loss_factor_2',
 ] as const;
-
-const HW_CYL = 'hw cylinder' as const;
 
 type UnknownRec = Record<string, unknown>;
 
@@ -27,118 +27,80 @@ function isRecord(x: unknown): x is UnknownRec {
   return x != null && typeof x === 'object' && !Array.isArray(x);
 }
 
+/** Drops `keys` from a schema node's properties and required list. */
+function dropKeys(node: UnknownRec, keys: readonly string[]): void {
+  const props = node.properties as UnknownRec;
+  for (const key of keys) delete props[key];
+  if (Array.isArray(node.required)) node.required = (node.required as string[]).filter((r) => !keys.includes(r));
+}
+
 /**
- * JsonForms/flattening can leave properties from multiple `allOf` branches in one object.
- * Remove keys that are only valid for `CombiBoiler` when the instance is another `hw cylinder` `type`
- * (e.g. `StorageTank`), and drop a stray top-level `HeatSourceWet` string for `StorageTank` (cylinder
- * links wet plants via `HeatSource`, not a top-level string on the tank object).
+ * JsonForms/flattening can leave properties from multiple `allOf` branches in one object. For each hot water system,
+ * whatever the user named it ('hw cylinder' in shipped files, 'Hot water' in the editor): drop its primary pipework (the
+ * drawn Water Pipework rows author it), the keys only valid for `CombiBoiler` when it is another type (e.g.
+ * `StorageTank`), and a stray top-level `HeatSourceWet` string on a `StorageTank` (a cylinder links wet plants via
+ * `HeatSource`, not a top-level string on the tank object).
  */
 export function pruneHotWaterSourceHwCylinderSchemaForInstance(
   subschema: Record<string, unknown> | null | undefined,
   extraJson: unknown,
 ): Record<string, unknown> | null | undefined {
   if (!subschema || !isRecord(subschema)) return subschema;
-
-  const hwRaw = isRecord(extraJson) ? extraJson.HotWaterSource : undefined;
-  const hw = isRecord(hwRaw) ? hwRaw : null;
-  const cylRaw = hw != null ? hw[HW_CYL] : undefined;
-  const inst = isRecord(cylRaw) ? cylRaw : null;
-  const hwType = typeof inst?.type === 'string' ? inst.type : undefined;
-  if (!hwType) return subschema;
+  const hw = isRecord(extraJson) && isRecord(extraJson.HotWaterSource) ? extraJson.HotWaterSource : null;
+  const typed = Object.entries(hw ?? {}).flatMap(([name, source]) => (isRecord(source) && typeof source.type === 'string' ? [[name, source.type] as const] : []));
+  if (!typed.length) return subschema;
 
   const out = cloneSubschema(subschema);
-  if (!isRecord(out.properties)) return out;
-
-  const pRoot = out.properties;
-  if (!isRecord(pRoot.HotWaterSource) || !isRecord((pRoot.HotWaterSource as UnknownRec).properties)) {
-    return out;
+  const pHw = isRecord(out.properties) ? out.properties.HotWaterSource : undefined;
+  if (!isRecord(pHw) || !isRecord(pHw.properties)) return out;
+  for (const [name, hwType] of typed) {
+    const node = (pHw.properties as UnknownRec)[name];
+    if (!isRecord(node) || !isRecord(node.properties)) continue;
+    dropKeys(node, ['primary_pipework']);
+    if (hwType === 'CombiBoiler') continue;
+    dropKeys(node, COMBI_BOILER_HW_CYLINDER_EXTRA_KEYS);
+    if (hwType === 'StorageTank') dropKeys(node, ['HeatSourceWet']);
   }
-  const pHw = pRoot.HotWaterSource as UnknownRec;
-  const pInner = pHw.properties as UnknownRec;
-  if (!isRecord(pInner[HW_CYL]) || !isRecord((pInner[HW_CYL] as UnknownRec).properties)) {
-    return out;
-  }
-
-  const node = pInner[HW_CYL] as UnknownRec;
-  const props = node.properties as UnknownRec;
-  // Authored via geometry `WaterPipework` (and merge), not in this Advanced view.
-  if ('primary_pipework' in props) {
-    delete props.primary_pipework;
-    if (Array.isArray(node.required)) {
-      node.required = (node.required as string[]).filter((r) => r !== 'primary_pipework');
-    }
-  }
-  if (hwType === 'CombiBoiler') {
-    return out;
-  }
-
-  for (const k of COMBI_BOILER_HW_CYLINDER_EXTRA_KEYS) {
-    delete props[k];
-  }
-  if (Array.isArray(node.required)) {
-    node.required = (node.required as string[]).filter(
-      (r) => !COMBI_BOILER_HW_CYLINDER_EXTRA_KEYS.includes(r as (typeof COMBI_BOILER_HW_CYLINDER_EXTRA_KEYS)[number]),
-    );
-  }
-  if (hwType === 'StorageTank' && 'HeatSourceWet' in props) {
-    delete props.HeatSourceWet;
-    if (Array.isArray(node.required)) {
-      node.required = (node.required as string[]).filter((r) => r !== 'HeatSourceWet');
-    }
-  }
-
   return out;
 }
 
 /**
- * FHS: `CombiBoiler` / `HIU` / `HeatBattery` use `HotWaterSource[hw cylinder].HeatSourceWet` as a
- * `referenceTo` a dwelling `HeatSourceWet` key — restrict the Advanced field to names that exist.
+ * The link of a combi boiler, heat interface unit, heat battery or thermal store (`HotWaterSource.<hw>.HeatSourceWet`)
+ * picks one of the model's heat sources. Each hot water system, whatever the user named it ('hw cylinder' in shipped
+ * files, 'Hot water' in the editor).
  */
 export function inlineHotWaterSourceHeatSourceWetEnumOnHotWaterSubschema(
   subschema: Record<string, unknown>,
-  options: {
-    definedNames: string[];
-    currentCombiLink?: string | null;
-    labels?: Record<string, string>;
-  },
+  options: { definedNames: readonly string[]; labels?: Record<string, string> },
 ): void {
-  const { definedNames, currentCombiLink, labels = {} } = options;
   if (!isRecord(subschema.properties)) return;
   const hw = (subschema.properties as UnknownRec).HotWaterSource;
   if (!isRecord(hw) || !isRecord(hw.properties)) return;
-  // Each hot water system, whatever the user named it ('hw cylinder' in shipped files, 'Hot water' in the editor).
-  for (const cyl of Object.values(hw.properties)) {
-    if (!isRecord(cyl) || !isRecord(cyl.properties)) continue;
-    const hswField = cyl.properties.HeatSourceWet;
-    if (!isRecord(hswField) || hswField.type !== 'string') continue;
-    if (hswField.const) continue;
-    const names = new Set(definedNames.map((s) => s.trim()).filter(Boolean));
-    const cur = typeof currentCombiLink === 'string' ? currentCombiLink.trim() : '';
-    const currentIsDefined = cur ? names.has(cur) : false;
-    if (cur) {
-      names.add(cur);
-    }
-    const enumList = Array.from(names).sort();
-    const baseDesc = typeof hswField.description === 'string' ? hswField.description.trim() : '';
-    const hint
-      = enumList.length === 0
-        ? 'No heat sources defined yet. Add a heat source, then link it here.'
-        : 'Only names that already exist on a heat source in this project are allowed (plus the current value, if any). This link does not copy combi DHW test values; use the PCDB DHW action when linking to a PCDB combi boiler.';
-    const description = [baseDesc, hint].filter(Boolean).join(' ');
-
-    cyl.properties.HeatSourceWet = {
-      ...hswField,
-      ...nameChoices(enumList, (name) => labels[name] ?? (name === cur && !currentIsDefined ? `${name} (current, unresolved)` : name)),
-      description,
-    };
+  for (const source of Object.values(hw.properties)) {
+    if (!isRecord(source) || !isRecord(source.properties)) continue;
+    const field = source.properties.HeatSourceWet;
+    if (!isRecord(field) || field.type !== 'string' || field.const) continue;
+    source.properties.HeatSourceWet = { ...field, ...linkChoices('HeatSourceWet', options.definedNames, (name) => options.labels?.[name] ?? name), description: 'The heat source that heats this hot water.' };
   }
 }
 
+/** What a link field names: one of the model's heat sources or energy supplies. */
+export type LinkTarget = 'HeatSourceWet' | 'EnergySupply';
+
 /**
- * A field that picks one of the model's names: `oneOf` the names, or nothing while there are
- * none (an empty `oneOf` is not a valid schema, so the field could not be checked at all).
+ * A field that links to something the model holds: a list of its names, also while the model has none (`links_to`
+ * keeps it a list, never a text box: `EnumControl`). A stored name that is none of them stays out of the choices, so
+ * it is never valid; the list shows it as missing.
  */
-export function nameChoices(names: readonly string[], title: (name: string) => string = (name) => name): { oneOf?: { const: string; title: string }[] } {
+export function linkChoices(target: LinkTarget, names: readonly string[], title?: (name: string) => string): { links_to: LinkTarget; oneOf?: { const: string; title: string }[] } {
+  return { links_to: target, ...nameChoices(names, title) };
+}
+
+/**
+ * `oneOf` the names, or nothing while there are none (an empty `oneOf` is not a valid schema, so the field could not
+ * be checked at all).
+ */
+function nameChoices(names: readonly string[], title: (name: string) => string = (name) => name): { oneOf?: { const: string; title: string }[] } {
   return names.length ? { oneOf: names.map((name) => ({ const: name, title: title(name) })) } : {};
 }
 
@@ -152,7 +114,35 @@ export function inlineCylinderHeaterNameChoices(subschema: Record<string, unknow
     for (const heater of Object.values(heaters.properties)) {
       const fields = isRecord(heater) ? heater.properties : undefined;
       if (!isRecord(fields) || !isRecord(fields.name)) continue;
-      fields.name = { ...fields.name, ...nameChoices(names, (name) => labels[name] ?? name) };
+      fields.name = { ...fields.name, ...linkChoices('HeatSourceWet', names, (name) => labels[name] ?? name) };
     }
+  }
+}
+
+/**
+ * HEM:FHS: what feeds a tank cylinder, shown when the model has one pre-heated water source. The converter
+ * feeds the cylinder from the model's only pre-heated water source when the cylinder states the model's cold
+ * water source (a Global Settings value, `GLOBAL_SETTINGS_CHOICES`, which a cylinder preset writes) or none
+ * (vulcan-model-transform `apply_wrapper_cold_water_source`, pinned by `tests/pre_heated_water.rs`). FHS takes one
+ * cylinder and one pre-heated water source, and Vulcan refuses one that feeds no cylinder, so this is a readout,
+ * not a choice: the assessor uses the Global value by removing the pre-heated water source (the field's help).
+ * `fill` is true when the value is that one candidate rather than one the cylinder names. Undefined, and the
+ * field stays out, when the model has no pre-heated water source or more than one.
+ */
+export function cylinderWaterFrom(preHeatedNames: readonly string[], stated: unknown): { value: string; fill: boolean } | undefined {
+  const [only, ...more] = preHeatedNames;
+  if (only === undefined || more.length) return undefined;
+  const value = typeof stated === 'string' ? stated.trim() : '';
+  return !value || value in GLOBAL_SETTINGS_CHOICES.ColdWaterSource ? { value: only, fill: true } : { value, fill: false };
+}
+
+/** The cylinder's `ColdWaterSource` row as the readout's label row: "Water from", no schema reference. */
+export function titleCylinderWaterFrom(subschema: Record<string, unknown>): void {
+  const hw = isRecord(subschema.properties) ? subschema.properties.HotWaterSource : undefined;
+  if (!isRecord(hw) || !isRecord(hw.properties)) return;
+  for (const tank of Object.values(hw.properties)) {
+    if (!isRecord(tank) || !isRecord(tank.properties) || !isRecord(tank.properties.ColdWaterSource)) continue;
+    const { reference_to: _reference, oneOf: _choices, ...field } = tank.properties.ColdWaterSource;
+    tank.properties.ColdWaterSource = { ...field, type: 'string', title: 'Water from' };
   }
 }

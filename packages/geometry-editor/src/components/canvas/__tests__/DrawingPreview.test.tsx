@@ -15,7 +15,7 @@ vi.mock('react-konva', () => {
     <div data-testid="konva-line" data-points={JSON.stringify(points ?? [])} data-stroke={stroke ?? ''} />
   );
   const Circle = ({ fill }: { fill?: string }) => <div data-testid="konva-circle" data-fill={fill ?? ''} />;
-  const Rect = ({ fill, y }: { fill?: string; y?: number }) => <div data-testid="konva-rect" data-fill={fill ?? ''} data-y={y} />;
+  const Rect = ({ fill, x, y, width }: { fill?: string; x?: number; y?: number; width?: number }) => <div data-testid="konva-rect" data-fill={fill ?? ''} data-x={x} data-y={y} data-width={width} />;
   const Text = ({ text, fill }: { text?: string; fill?: string }) => (
     <div data-testid="konva-text" data-text={text ?? ''} data-fill={fill ?? ''} />
   );
@@ -61,13 +61,15 @@ function previewProps(overrides: Partial<DrawingPreviewProps> = {}): DrawingPrev
 
 describe('DrawingPreview', () => {
   it('uses a shared canvas palette without resolving CSS variables during live render', () => {
+    // DOM stubs: the render reads only these members of the style and the 2D context. The spy types
+    // getContext by its last overload, so the stub takes that return type.
     const getComputedStyleSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation(() => ({
       getPropertyValue: vi.fn(() => ''),
-    }) as any);
+    }) as unknown as CSSStyleDeclaration);
     const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       measureText: vi.fn(() => ({ width: 120 })),
       font: '',
-    } as any);
+    } as unknown as ReturnType<HTMLCanvasElement['getContext']>);
 
     try {
       render(<DrawingPreview {...previewProps()} />);
@@ -77,6 +79,58 @@ describe('DrawingPreview', () => {
       getComputedStyleSpy.mockRestore();
       getContextSpy.mockRestore();
     }
+  });
+});
+
+describe('the pointer message', () => {
+  const tooltipRect = (panel?: { x: number; y: number; width: number; height: number }) => {
+    const view = render(<DrawingPreview {...previewProps({ drawMode: 'none' as DrawMode, drawPoints: [], drawCursor: null,
+      drawingTooltip: { visible: true, text: "'Wall (W)' already holds a bay or conservatory: place it on another wall, or delete that part first.", position: { x: 760, y: 300 } },
+      panels: panel ? [panel] : [] })} />);
+    const rect = view.getAllByTestId('konva-rect').find((node) => node.getAttribute('data-fill') === sharedDrawingPalette.tooltipBg)!;
+    const box = { x: Number(rect.getAttribute('data-x')), width: Number(rect.getAttribute('data-width')) };
+    view.unmount();
+    return box;
+  };
+
+  it('stays inside the canvas below the page header, for every caller', () => {
+    const box = (position: { x: number; y: number }) => {
+      const view = render(<DrawingPreview {...previewProps({ drawMode: 'none' as DrawMode, drawPoints: [], drawCursor: null,
+        drawingTooltip: { visible: true, text: 'Nothing stands above East, so the room has no wall on that side. Set East to eaves, gable or half-hip.', position },
+        visibleCanvas: { top: 120, width: 1000, height: 700 } })} />);
+      const rect = view.getAllByTestId('konva-rect').find((node) => node.getAttribute('data-fill') === sharedDrawingPalette.tooltipBg)!;
+      const out = ['x', 'y', 'width', 'height'].map((k) => Number(rect.getAttribute(`data-${k}`)));
+      view.unmount();
+      return out;
+    };
+    // At a fixed corner under the header: moved down below it.
+    expect(box({ x: 40, y: 40 })[1]).toBe(120);
+    // At the right and bottom edges: moved in.
+    const [x, y, width, height] = box({ x: 990, y: 695 });
+    expect(x + width).toBeLessThanOrEqual(1000);
+    expect(y + height).toBeLessThanOrEqual(700);
+  });
+
+  // A bay refused at a wall near the top of the canvas: the message is under the File bar, below
+  // the page header, where neither side of the pointer is clear of it. It goes below the bar.
+  it('goes below a bar over the top of the canvas, inside the canvas', () => {
+    const view = render(<DrawingPreview {...previewProps({ drawMode: 'none' as DrawMode, drawPoints: [], drawCursor: null,
+      drawingTooltip: { visible: true, text: "'Wall (N)' is in the part of 'Wall (N)' the bay adjoins: move it or delete it first.", position: { x: 520, y: 140 } },
+      panels: [{ x: 12, y: 132, width: 690, height: 46 }, { x: 1008, y: 132, width: 420, height: 384 }],
+      visibleCanvas: { top: 120, width: 1440, height: 900 } })} />);
+    const rect = view.getAllByTestId('konva-rect').find((node) => node.getAttribute('data-fill') === sharedDrawingPalette.tooltipBg)!;
+    const [x, y, width] = ['x', 'y', 'width'].map((k) => Number(rect.getAttribute(`data-${k}`)));
+    view.unmount();
+    expect(y).toBeGreaterThanOrEqual(132 + 46);
+    expect(x + width).toBeLessThanOrEqual(1008);
+  });
+
+  it('goes left of the pointer where it would run under a side panel', () => {
+    expect(tooltipRect().x).toBe(760);
+    const left = tooltipRect({ x: 848, y: 150, width: 420, height: 400 });
+    expect(left.x + left.width).toBeLessThanOrEqual(760);
+    // A panel above or below its line leaves it where it is.
+    expect(tooltipRect({ x: 848, y: 500, width: 420, height: 100 }).x).toBe(760);
   });
 });
 

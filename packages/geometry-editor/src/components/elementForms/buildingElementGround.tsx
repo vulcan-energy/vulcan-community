@@ -37,8 +37,7 @@
 // (elementFieldPresentation's `floorType` prop, the orchestrator-owned
 // inline layers' floor type and pitch per decision 10, the
 // two elementSupportsGenericElevationControl call sites, and the layers' apply Ground
-// branch) reads floorType/thicknessWallsInput/
-// derivedGroundPerimeter. Rather than inventing a bridge for these, this
+// branch) reads floorType/thicknessWallsInput. Rather than inventing a bridge for these, this
 // module reuses the existing "read the module's own useFormState return
 // value directly from orchestrator code" precedent already established for
 // systemFormState.systemSubcategory / wetEmitterFormState.subcategory
@@ -68,10 +67,6 @@
 // ElementCreator.tsx import the same definition; see formPrimitives.ts's own
 // comment for the full writeup.
 //
-// hasReliableGroundExposedPerimeter: grep-verified its ElementCreator
-// definition had ZERO callers outside what moved here, so it DID move
-// (deleted from ElementCreator) rather than duplicate.
-//
 // selectedGroundElement/selectedGroundShape are local, Ground-narrowed
 // re-derivations of ElementCreator's own generic `selectedElement`/
 // `selectedShape` (used by every family, so they stay orchestrator-side) —
@@ -89,6 +84,7 @@
 // stored callbacks avoid a stale closure, but useFormState already reruns
 // with a fresh ctx every render, so ctx.elementsById is exactly as current.
 
+import { editorFieldLabel } from '../../lib/modelPresets';
 import { readFiniteNumber } from '../../lib/jsonTypes';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatSourceValue } from '../../lib/fieldSource';
@@ -97,6 +93,7 @@ import { calculatePolygonArea } from '../../lib/polygonSync';
 import { getElementShape } from '../../lib/shapeUtils';
 import {
   deriveAutomaticGroundTotalAreas,
+  groundPerimeterProblem,
   groundTotalAreaMismatch,
 } from '../../lib/groundFloorArea';
 import { GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR } from '../../lib/overrideProvenance';
@@ -114,13 +111,16 @@ import {
 } from '../../lib/groundFloor';
 import {
   computeGroundExposedPerimeterDetails,
-  type GroundExposedPerimeterDetails,
+  drawingGivesPerimeter,
 } from '../../lib/groundExposedPerimeter';
 import { groundFloorTypeSupportsViewerElevation } from '../../lib/groundFloorSubtype';
 import { bayFloorConstruction } from '../../lib/hemieBundles';
 import type { BuildingElementGround, Element } from '../../geometry/types';
 import { ResetFieldButton } from '../ResetFieldButton';
-import { Readout, SourceNote } from '../FieldSource';
+import { LitButton, Readout, SourceNote } from '../FieldSource';
+import { hemieConstructionType, statedBuildType } from '../../lib/hemieFabric';
+import { useTargetRules } from '../../hooks/useTargetRules';
+import { useGeometryStore } from '../../stores/geometryStore';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
@@ -148,15 +148,6 @@ type GroundFloorType =
 // INLINE_FIELD_NOTE_STYLE (now the field-source-note class): RESOLVED in slice-6 STAGE 6 — all four are now
 // imported from formPrimitives.ts (imported above) instead of duplicated
 // locally; see that file's own comment for the full writeup.
-
-// Moved verbatim from ElementCreator.tsx (grep-verified zero other callers).
-function hasReliableGroundExposedPerimeter(
-  details: GroundExposedPerimeterDetails | null | undefined,
-): boolean {
-  if (!details) return false;
-  if (details.valueM > 0) return true;
-  return details.shapePerimeterM > 0 && details.linkedBoundaryPerimeterM >= Math.max(0, details.shapePerimeterM - 0.05);
-}
 
 /** The walls a ground floor's wall thickness comes from, grouped by thickness, for the tag's tooltip: "Wall 1, Wall 2: 0.3 m". */
 const groundWallThicknessSourcesText = (sources: SuspendedWallThicknessAutofillResult['sources']) => {
@@ -189,8 +180,7 @@ export interface BuildingElementGroundFormState {
   derivedGroundEffectiveArea: number;
   autoDerivedTotalArea: number;
   groundTotalAreaManual: boolean;
-  derivedGroundPerimeter: number;
-  groundPerimeterDetails: GroundExposedPerimeterDetails | null;
+  groundPerimeterDetails: ReturnType<typeof computeGroundExposedPerimeterDetails> | null;
   groundPerimeterManual: boolean;
   groundPerimeterBreakdownText: string | null;
   resetGroundPerimeterToAuto: () => void;
@@ -203,18 +193,21 @@ export interface BuildingElementGroundFormState {
    * floor_type — same precedent as MechanicalVentilationTerminal's
    * getCurrentTerminal. */
   getPersistedFloorType: () => string | undefined;
+  /** HEM:EPC takes a park home's ground floor as a park home floor, whatever its floor type (`hemie.rs` floor). */
+  parkHomeFloor: boolean;
 }
 
 function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState {
+  const { selection, getElementById, selectedElementV, elementsById, floors, updateElement } = ctx;
   const [floorType, setFloorType] = useState<GroundFloorType>('');
 
   const isExistingElementSelection = (): boolean =>
-    !!ctx.selection && (ctx.selection.type === 'element' || ctx.selection.type === 'global');
+    !!selection && (selection.type === 'element' || selection.type === 'global');
 
   const commitGroundPerimeter = (value: number | '') => {
     if (!isExistingElementSelection()) return;
-    const currentSelection = ctx.selection as ElementFormSelection;
-    const element = ctx.getElementById(currentSelection.id);
+    const currentSelection = selection as ElementFormSelection;
+    const element = getElementById(currentSelection.id);
     if (!element || element.type !== 'BuildingElementGround') {
       ctx.commitExistingElementDraft({ perimeter: value } as Partial<Element>);
       return;
@@ -222,8 +215,8 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
 
     const extra = readExtraJsonRecord(element.extra_json);
     const nextExtra = { ...extra };
-    const autoDetails = computeGroundExposedPerimeterDetails(ctx.elementsById, element);
-    const autoValue = hasReliableGroundExposedPerimeter(autoDetails) ? autoDetails.valueM : null;
+    const autoDetails = computeGroundExposedPerimeterDetails(elementsById, element);
+    const autoValue = drawingGivesPerimeter(autoDetails) ? autoDetails.valueM : null;
 
     if (value === '') {
       delete nextExtra[GROUND_EXPOSED_PERIMETER_MANUAL_KEY];
@@ -248,11 +241,11 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
 
   const commitGroundTotalArea = (value: number | '') => {
     if (!isExistingElementSelection()) return;
-    const currentSelection = ctx.selection as ElementFormSelection;
-    const current = ctx.getElementById(currentSelection.id);
+    const currentSelection = selection as ElementFormSelection;
+    const current = getElementById(currentSelection.id);
     if (!current || current.type !== 'BuildingElementGround') return;
 
-    const grounds = Object.values(ctx.elementsById).filter((element): element is BuildingElementGround =>
+    const grounds = Object.values(elementsById).filter((element): element is BuildingElementGround =>
       element.type === 'BuildingElementGround' && !element.isPlaceholder,
     );
     const autoValue = deriveAutomaticGroundTotalAreas(grounds).get(current.id) ?? current.area;
@@ -277,10 +270,10 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
   const depthBasementFloorInput = useDecimalInput('', ctx.commitElementNumericField('depth_basement_floor'), { commitOnChange: true });
   const thicknessWallsInput = useDecimalInput('', ctx.commitElementNumericField('thickness_walls'), { commitOnChange: true });
   const groundLineHeightInput = useDecimalInput('', (value) => {
-    const element = ctx.selection?.type === 'element' ? ctx.getElementById(ctx.selection.id) : null;
+    const element = selection?.type === 'element' ? getElementById(selection.id) : null;
     if (!element || element.type !== 'BuildingElementGround') return;
     const extra = readExtraJsonRecord(element.extra_json);
-    ctx.updateElement(element.id, {
+    updateElement(element.id, {
       extra_json: {
         ...extra,
         [GROUND_LINE_HEIGHT_EXTRA_KEY]: typeof value === 'number' ? value : undefined,
@@ -296,16 +289,15 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
     thicknessWallsSetValueRef.current = thicknessWallsInput.syncValue;
   }, [thicknessWallsInput.syncValue]);
   useEffect(() => {
-    if (ctx.selection?.type !== 'element' || !ctx.selection.id) return;
-    const el = ctx.getElementById(ctx.selection.id);
+    if (selection?.type !== 'element' || !selection.id) return;
+    const el = getElementById(selection.id);
     if (!el || el.type !== 'BuildingElementGround') return;
     const tw =
       'thickness_walls' in el && typeof el.thickness_walls === 'number' && Number.isFinite(el.thickness_walls)
         ? roundToTwoDecimals(el.thickness_walls)
         : '';
     thicknessWallsSetValueRef.current(tw);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (see ElementCreator.tsx's elementFormStateCtx); depending on the whole object would defeat memoization for no benefit (same idiom as system.tsx/thermalBridgeLinear.tsx's ctx.* dep arrays).
-  }, [ctx.selection?.id, ctx.selection?.type, ctx.selectedElementV, ctx.getElementById]);
+  }, [selection?.id, selection?.type, selectedElementV, getElementById]);
 
   // The perimeter follows the walls in the store (`followGroundFabricOnEdit`): mirror it into the
   // field, as for `thickness_walls`, so a resized room shows its new perimeter at once.
@@ -314,12 +306,11 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
     perimeterSetValueRef.current = perimeterInput.syncValue;
   }, [perimeterInput.syncValue]);
   useEffect(() => {
-    if (ctx.selection?.type !== 'element' || !ctx.selection.id) return;
-    const el = ctx.getElementById(ctx.selection.id);
+    if (selection?.type !== 'element' || !selection.id) return;
+    const el = getElementById(selection.id);
     if (!el || el.type !== 'BuildingElementGround') return;
     perimeterSetValueRef.current(typeof el.perimeter === 'number' && Number.isFinite(el.perimeter) ? roundToTwoDecimals(el.perimeter) : '');
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (same idiom as the thickness_walls mirror above).
-  }, [ctx.selection?.id, ctx.selection?.type, ctx.selectedElementV, ctx.getElementById]);
+  }, [selection?.id, selection?.type, selectedElementV, getElementById]);
 
   // Split out of ElementCreator's combined widthInput/heightInput/areaInput
   // ref-updater effect (which also covers midHeightInput/maxWindowOpenAreaInput,
@@ -333,12 +324,11 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
   // Ground-narrowed re-derivation of ElementCreator's own generic
   // selectedElement/selectedShape — see module header note.
   const selectedGroundElement = useMemo((): BuildingElementGround | null => {
-    void ctx.selectedElementV;
-    if (!ctx.selection?.id) return null;
-    const el = ctx.getElementById(ctx.selection.id);
+    void selectedElementV;
+    if (!selection?.id) return null;
+    const el = getElementById(selection.id);
     return el && el.type === 'BuildingElementGround' ? el : null;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (see ElementCreator.tsx's elementFormStateCtx); depending on the whole object would defeat memoization for no benefit (same idiom as system.tsx/thermalBridgeLinear.tsx's ctx.* dep arrays).
-  }, [ctx.selection?.id, ctx.getElementById, ctx.selectedElementV]);
+  }, [selection?.id, getElementById, selectedElementV]);
 
   const selectedGroundShape = useMemo(() => {
     return selectedGroundElement ? getElementShape(selectedGroundElement) : null;
@@ -375,7 +365,7 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
   }, [selectedGroundElement, selectedGroundShape, derivedGroundArea]);
 
   const groundTotalsByElement = useMemo(() => {
-    const grounds = Object.values(ctx.elementsById).filter((element): element is BuildingElementGround =>
+    const grounds = Object.values(elementsById).filter((element): element is BuildingElementGround =>
       element.type === 'BuildingElementGround' && !element.isPlaceholder,
     );
     if (!selectedGroundElement) return deriveAutomaticGroundTotalAreas(grounds);
@@ -390,7 +380,7 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
       ...grounds,
       { ...selectedGroundElement, area: derivedGroundEffectiveArea },
     ]);
-  }, [ctx.elementsById, selectedGroundElement, derivedGroundEffectiveArea]);
+  }, [elementsById, selectedGroundElement, derivedGroundEffectiveArea]);
 
   const autoDerivedTotalArea = selectedGroundElement
     ? groundTotalsByElement.get(selectedGroundElement.id) ?? derivedGroundEffectiveArea
@@ -409,28 +399,10 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
     }
   }, [selectedGroundElement, groundTotalAreaManual, autoDerivedTotalArea]);
 
-  const derivedGroundShapePerimeter = useMemo((): number => {
-    if (!selectedGroundElement?.coordinates || selectedGroundElement.coordinates.length < 2) {
-      return 0;
-    }
-    if (selectedGroundShape === 'line' && selectedGroundElement.coordinates.length === 2) {
-      const [a, b] = selectedGroundElement.coordinates;
-      return roundToTwoDecimals(Math.hypot(b.x - a.x, b.y - a.y));
-    }
-    if (selectedGroundElement.coordinates.length < 3) return 0;
-    let perimeter = 0;
-    for (let i = 0; i < selectedGroundElement.coordinates.length; i++) {
-      const current = selectedGroundElement.coordinates[i];
-      const next = selectedGroundElement.coordinates[(i + 1) % selectedGroundElement.coordinates.length];
-      perimeter += Math.hypot(next.x - current.x, next.y - current.y);
-    }
-    return roundToTwoDecimals(perimeter);
-  }, [selectedGroundElement, selectedGroundShape]);
-
   const groundPerimeterDetails = useMemo(() => {
     if (!selectedGroundElement) return null;
-    return computeGroundExposedPerimeterDetails(ctx.elementsById, selectedGroundElement);
-  }, [selectedGroundElement, ctx.elementsById]);
+    return computeGroundExposedPerimeterDetails(elementsById, selectedGroundElement);
+  }, [selectedGroundElement, elementsById]);
 
   // Entered: marked so, or a stated value that differs from the drawing. Older files carry no
   // marker, so differing reads as entered and is never overwritten.
@@ -438,26 +410,9 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
     if (!selectedGroundElement) return false;
     if (groundExposedPerimeterManualFlag(readExtraJsonRecord(selectedGroundElement.extra_json))) return true;
     const stated = readFiniteNumber(selectedGroundElement.perimeter);
-    const drawing = groundDrawingPerimeter(ctx.elementsById, selectedGroundElement);
+    const drawing = groundDrawingPerimeter(elementsById, selectedGroundElement);
     return stated != null && drawing != null && Math.abs(stated - drawing) > 0.005;
-  }, [selectedGroundElement, ctx.elementsById]);
-
-  const derivedGroundPerimeter = useMemo((): number => {
-    if (!selectedGroundElement) return 0;
-    if (
-      groundPerimeterManual &&
-      typeof selectedGroundElement.perimeter === 'number' &&
-      Number.isFinite(selectedGroundElement.perimeter) &&
-      selectedGroundElement.perimeter >= 0
-    ) {
-      return roundToTwoDecimals(selectedGroundElement.perimeter);
-    }
-    const details = groundPerimeterDetails;
-    if (details && hasReliableGroundExposedPerimeter(details)) {
-      return details.valueM;
-    }
-    return derivedGroundShapePerimeter;
-  }, [selectedGroundElement, groundPerimeterManual, groundPerimeterDetails, derivedGroundShapePerimeter]);
+  }, [selectedGroundElement, elementsById]);
 
   const groundPerimeterBreakdownText = useMemo((): string | null => {
     if (!selectedGroundElement || !groundPerimeterDetails) return null;
@@ -472,7 +427,7 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
       .slice(0, 2)
       .map((run) => `${run.label}${run.reason ? ` (${run.reason})` : ''} ${formatConditionalDecimals(run.lengthM)} m`);
     const excludedText = excluded.length > 0 ? ` Left out: ${excluded.join(', ')}.` : '';
-    if (hasReliableGroundExposedPerimeter(groundPerimeterDetails)) {
+    if (drawingGivesPerimeter(groundPerimeterDetails)) {
       return exposed.length > 0 ? `From ${exposed.join(', ')}${exposedSuffix}.${excludedText}` : excludedText.trim() || null;
     }
     if (groundPerimeterDetails.linkedLineCount > 0 && excluded.length > 0) {
@@ -483,56 +438,58 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
 
   const resetGroundPerimeterToAuto = useCallback(() => {
     const details = groundPerimeterDetails;
-    if (!selectedGroundElement || !details || !hasReliableGroundExposedPerimeter(details)) {
+    if (!selectedGroundElement || !details || !drawingGivesPerimeter(details)) {
       return;
     }
     const extra = { ...readExtraJsonRecord(selectedGroundElement.extra_json) };
     delete extra[GROUND_EXPOSED_PERIMETER_MANUAL_KEY];
-    ctx.updateElement(selectedGroundElement.id, {
+    updateElement(selectedGroundElement.id, {
       perimeter: details.valueM,
       extra_json: extra,
     } as Partial<Element>);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (see ElementCreator.tsx's elementFormStateCtx); depending on the whole object would defeat memoization for no benefit (same idiom as system.tsx/thermalBridgeLinear.tsx's ctx.* dep arrays).
-  }, [selectedGroundElement, groundPerimeterDetails, ctx.updateElement]);
+  }, [selectedGroundElement, groundPerimeterDetails, updateElement]);
 
   // The wall-driven fields (perimeter, total area, U-value) and the suspended-floor defaults
   // follow edits in the store (`followGroundFabricOnEdit`), never selection.
 
   const resyncGroundThicknessWallsFromAssemblies = useCallback(() => {
-    if (ctx.selection?.type !== 'element') return;
-    const current = ctx.getElementById(ctx.selection.id);
+    if (selection?.type !== 'element') return;
+    const current = getElementById(selection.id);
     if (!current || current.type !== 'BuildingElementGround') return;
-    const th = computeWeightedExternalWallAssemblyThicknessForGroundElement(ctx.elementsById, ctx.floors, current);
+    const th = computeWeightedExternalWallAssemblyThicknessForGroundElement(elementsById, floors, current);
     if (th == null) return;
     const ex = readExtraJsonRecord(current.extra_json);
     const rest = { ...ex };
     delete rest[THICKNESS_WALLS_MANUAL_KEY];
-    ctx.updateElement(current.id, {
+    updateElement(current.id, {
       thickness_walls: th,
       extra_json: rest,
     } as Partial<Element>);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (see ElementCreator.tsx's elementFormStateCtx); depending on the whole object would defeat memoization for no benefit (same idiom as system.tsx/thermalBridgeLinear.tsx's ctx.* dep arrays).
-  }, [ctx.selection, ctx.getElementById, ctx.elementsById, ctx.floors, ctx.updateElement]);
+  }, [selection, getElementById, elementsById, floors, updateElement]);
 
   const groundWallThicknessAutofill = useMemo((): SuspendedWallThicknessAutofillResult => {
-    if (ctx.selection?.type !== 'element') return EMPTY_WALL_THICKNESS_AUTOFILL;
-    const current = ctx.getElementById(ctx.selection.id);
+    if (selection?.type !== 'element') return EMPTY_WALL_THICKNESS_AUTOFILL;
+    const current = getElementById(selection.id);
     if (!current || current.type !== 'BuildingElementGround') {
       return EMPTY_WALL_THICKNESS_AUTOFILL;
     }
-    return computeWeightedExternalWallAssemblyThicknessDetailsForGroundElement(ctx.elementsById, ctx.floors, current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (see ElementCreator.tsx's elementFormStateCtx); depending on the whole object would defeat memoization for no benefit (same idiom as system.tsx/thermalBridgeLinear.tsx's ctx.* dep arrays).
-  }, [ctx.selection, ctx.getElementById, ctx.elementsById, ctx.floors]);
+    return computeWeightedExternalWallAssemblyThicknessDetailsForGroundElement(elementsById, floors, current);
+  }, [selection, getElementById, elementsById, floors]);
 
   const liveThicknessWallsValue = thicknessWallsInput.value === '' ? null : thicknessWallsInput.value;
 
   const getPersistedFloorType = (): string | undefined => {
-    if (ctx.selection?.type !== 'element' && ctx.selection?.type !== 'global') return undefined;
-    const el = ctx.getElementById(ctx.selection.id);
+    if (selection?.type !== 'element' && selection?.type !== 'global') return undefined;
+    const el = getElementById(selection.id);
     return el && typeof (el as { floor_type?: string }).floor_type === 'string'
       ? (el as { floor_type: string }).floor_type
       : undefined;
   };
+
+  const { constructionBands } = useTargetRules();
+  const buildType = useGeometryStore((s) => statedBuildType(s.complianceSettings));
+  const parkHomeFloor = constructionBands && !!selectedGroundElement
+    && hemieConstructionType(selectedGroundElement, Object.values(elementsById), buildType) === 'park_home_floor';
 
   return {
     floorType,
@@ -550,7 +507,6 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
     autoDerivedTotalArea,
     groundTotalAreaManual,
     derivedGroundEffectiveArea,
-    derivedGroundPerimeter,
     groundPerimeterDetails,
     groundPerimeterManual,
     groundPerimeterBreakdownText,
@@ -560,6 +516,7 @@ function useFormState(ctx: ElementFormStateCtx): BuildingElementGroundFormState 
     liveThicknessWallsValue,
     selectedGroundShape,
     getPersistedFloorType,
+    parkHomeFloor,
   };
 }
 
@@ -613,7 +570,6 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
       groundPerimeterManual,
       groundPerimeterDetails,
       resetGroundPerimeterToAuto,
-      derivedGroundPerimeter,
       groundPerimeterBreakdownText,
       selectedGroundShape,
       groundLineHeightInput,
@@ -631,6 +587,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
       registerBaseFieldRef,
       registerBaseFieldRefs,
       fieldUnit,
+      fieldId,
       renderFieldLabel,
       renderFieldLabelWithComparisonIndicator,
       getFieldValidationIssue,
@@ -643,6 +600,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
     const selected = ctx.selection?.type === 'element' ? ctx.getElementById(ctx.selection.id) : undefined;
     const extendedType = selected && selected.type === 'BuildingElementGround' && !selected.floor_type
       ? bayFloorConstruction(selected, Object.values(ctx.elementsById)).floor_type : undefined;
+    const perimeterProblem = selected?.type === 'BuildingElementGround' ? groundPerimeterProblem(ctx.elementsById, selected) : undefined;
     const thicknessFollowsWalls =
       groundWallThicknessAutofill.valueM != null &&
       liveThicknessWallsValue != null &&
@@ -650,34 +608,32 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
 
     return (
       <>
-        {renderFieldLabel('Floor type:', elementType)}
+        {renderFieldLabel(fieldId('floor_type'), 'Floor type:', elementType, undefined, state.parkHomeFloor ? <SourceNote>from Built form</SourceNote> : undefined)}
         <div className="element-input" ref={registerBaseFieldRefs(['floorType', 'floor_type'])}>
-          <StandardDropdown
+          {state.parkHomeFloor ? <Readout value="Park home" id={fieldId('floor_type')} /> : <StandardDropdown
+            id={fieldId('floor_type')}
             value={floorType}
             onChange={(value) => {
               const nextValue = value as GroundFloorType;
               setFloorType(nextValue);
-              const patch = {
-                floor_type: nextValue || undefined,
-                ...(!groundFloorTypeSupportsViewerElevation(nextValue) ? { _base_height: undefined } : {}),
-              } as Partial<Element>;
               if (!groundFloorTypeSupportsViewerElevation(nextValue)) {
                 elementElevationInput.setValue('');
               }
-              commitExistingElementDraft(patch);
+              commitExistingElementDraft({ floor_type: nextValue || undefined } as Partial<Element>);
             }}
             options={Object.entries(GROUND_FLOOR_TYPE_LABELS).map(([value, label]) => ({ value, label }))}
             placeholder={extendedType ? `${(GROUND_FLOOR_TYPE_LABELS as Readonly<Record<string, string>>)[extendedType] ?? extendedType} (ground floor)` : undefined}
             variant="ghost"
             size="md"
-          />
+          />}
         </div>
         {/* Only show depth_basement_floor for Heated_basement and Unheated_basement */}
         {(floorType === 'Heated_basement' || floorType === 'Unheated_basement') && (
           <>
-        {renderFieldLabel('Basement floor depth (m):', elementType)}
+        {renderFieldLabel(fieldId('depth_basement_floor'), 'Basement floor depth (m):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['depthBasementFloor', 'depth_basement_floor'])}>
           <StandardInput
+            id={fieldId('depth_basement_floor')}
             {...numericInputProps(depthBasementFloorInput)}
             unit={fieldUnit('depth_basement_floor')}
             variant="ghost"
@@ -689,20 +645,21 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         {/* Where Total area is the same number (shown as its placeholder), the Area readout repeats it: shown only when it differs or the total is its own value. */}
         {(ctx.hidden('total_area') || groundTotalAreaManual
           || roundToTwoDecimals(autoDerivedTotalArea) !== roundToTwoDecimals(derivedGroundEffectiveArea)) && <>
-        {renderFieldLabelWithComparisonIndicator('Area (m²):', elementType, comparisonFieldIndicators.area, 'area', <SourceNote>from the drawing</SourceNote>)}
+        {renderFieldLabelWithComparisonIndicator(fieldId('area'), 'Area (m²):', elementType, comparisonFieldIndicators.area, 'area', <SourceNote>from the drawing</SourceNote>)}
         <div className="element-input" ref={registerBaseFieldRef('area')}>
-          <Readout value={formatToTwoDecimals(derivedGroundEffectiveArea)} unit={fieldUnit('area')} label="Area" />
+          <Readout value={formatToTwoDecimals(derivedGroundEffectiveArea)} unit={fieldUnit('area')} id={fieldId('area')} />
         </div>
         </>}
         {!ctx.hidden('total_area') && <>
         {renderFieldLabel(
+          fieldId('total_area'),
           'Total area (m²):',
           elementType,
           undefined,
           groundTotalAreaManual ? (
             <ResetFieldButton
               align="note"
-              title={`Use the drawing: ${formatConditionalDecimals(autoDerivedTotalArea)} m²`}
+              hint={`Use the drawing: ${formatConditionalDecimals(autoDerivedTotalArea)} m²`}
               ariaLabel={`Total area: use the drawing, ${formatConditionalDecimals(autoDerivedTotalArea)} m²`}
               label={`Use the drawing: ${formatConditionalDecimals(autoDerivedTotalArea)} m²`}
               onClick={() => {
@@ -718,6 +675,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         )}
         <div className="element-input" ref={registerBaseFieldRefs(['totalArea', 'total_area'])}>
           <StandardInput
+            id={fieldId('total_area')}
             {...numericInputProps(totalAreaInput)}
             unit={fieldUnit('total_area')}
             variant="ghost"
@@ -729,14 +687,15 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         </>}
         {!ctx.hidden('perimeter') && <>
         {renderFieldLabel(
-          'Exposed perimeter (m):',
+          fieldId('perimeter'),
+          `${editorFieldLabel('perimeter')} (m):`,
           elementType,
           undefined,
-          hasReliableGroundExposedPerimeter(groundPerimeterDetails) ? (
+          drawingGivesPerimeter(groundPerimeterDetails) ? (
             groundPerimeterManual ? (
               <ResetFieldButton
                 align="note"
-                title={`Use the drawing: ${formatConditionalDecimals(groundPerimeterDetails?.valueM ?? 0)} m`}
+                hint={`Use the drawing: ${formatConditionalDecimals(groundPerimeterDetails?.valueM ?? 0)} m`}
                 ariaLabel={`Exposed perimeter: use the drawing, ${formatConditionalDecimals(groundPerimeterDetails?.valueM ?? 0)} m`}
                 label={`Use the drawing: ${formatConditionalDecimals(groundPerimeterDetails?.valueM ?? 0)} m`}
                 onClick={resetGroundPerimeterToAuto}
@@ -746,13 +705,14 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         )}
         <div className="element-input" ref={registerBaseFieldRefs('perimeter')}>
           <StandardInput
+            id={fieldId('perimeter')}
             {...numericInputProps(perimeterInput)}
             unit={fieldUnit('perimeter')}
             variant="ghost"
             size="md"
-            className={!groundPerimeterManual && hasReliableGroundExposedPerimeter(groundPerimeterDetails) ? 'flex-1 field-value--source' : 'flex-1'}
+            className={!groundPerimeterManual && drawingGivesPerimeter(groundPerimeterDetails) ? 'flex-1 field-value--source' : 'flex-1'}
           />
-          <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('perimeter', derivedGroundPerimeter)} issue={getFieldValidationIssue('perimeter', derivedGroundPerimeter) || undefined} />
+          <FieldValidationIndicator hasIssue={!!perimeterProblem} issue={perimeterProblem} />
         </div>
         {groundPerimeterBreakdownText ? (
           <div className="field-source-note">
@@ -762,9 +722,10 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         </>}
         {selectedGroundShape === 'line' && (
           <>
-            {renderFieldLabel('Ground wall height (m):', elementType)}
+            {renderFieldLabel(fieldId('height'), 'Ground wall height (m):', elementType)}
             <div className="element-input">
               <StandardInput
+                id={fieldId('height')}
                 {...numericInputProps(groundLineHeightInput)}
                 unit={fieldUnit('height')}
                 variant="ghost"
@@ -775,25 +736,26 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
         )}
         {!ctx.hidden('thickness_walls') && <>
         {renderFieldLabel(
+          fieldId('thickness_walls'),
           'Wall thickness:',
           elementType,
-          undefined,
+          'thickness_walls',
           groundWallThicknessAutofill.valueM == null ? undefined : thicknessFollowsWalls ? (
             // The walls it comes from, each a link that selects it; their thicknesses are the hover text.
             <SourceNote title={groundWallThicknessSourcesText(groundWallThicknessAutofill.sources)}>
               from {groundWallThicknessAutofill.sources.length === 0 ? 'the wall assemblies' : groundWallThicknessAutofill.sources.map((source, index) => (
                 <Fragment key={source.elementId}>
                   {index > 0 ? ', ' : null}
-                  <button type="button" className="field-source-note__link" onClick={() => setSelection({ type: 'element', id: source.elementId })}>
+                  <LitButton className="field-source-note__link" lightIds={[source.elementId]} onClick={() => setSelection({ type: 'element', id: source.elementId })}>
                     {source.label}
-                  </button>
+                  </LitButton>
                 </Fragment>
               ))}
             </SourceNote>
           ) : (
             <ResetFieldButton
               align="note"
-              title={`Use the wall assemblies: ${groundWallThicknessAutofill.valueM} m (${groundWallThicknessSourcesText(groundWallThicknessAutofill.sources) ?? ''})`}
+              hint={`Use the wall assemblies: ${groundWallThicknessAutofill.valueM} m (${groundWallThicknessSourcesText(groundWallThicknessAutofill.sources) ?? ''})`}
               ariaLabel={`Wall thickness: use the wall assemblies, ${groundWallThicknessAutofill.valueM} m`}
               label={`Use the wall assemblies: ${groundWallThicknessAutofill.valueM} m`}
               onClick={resyncGroundThicknessWallsFromAssemblies}
@@ -811,6 +773,7 @@ export const buildingElementGroundFormModule: ElementFormModule<BuildingElementG
           }}
         >
           <StandardInput
+            id={fieldId('thickness_walls')}
             {...numericInputProps(thicknessWallsInput)}
             unit={fieldUnit('thickness_walls')}
             variant="ghost"

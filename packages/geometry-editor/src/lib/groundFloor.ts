@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import fabricValues from '../../../../crates/vulcan-model-transform/src/fabric_values.json';
+import modelFileWords from '../../../../crates/vulcan-model-transform/src/model_file_words.json';
 import { readFiniteNumber } from './jsonTypes';
 import type { TargetRules } from '../../../geometry-editor-host/src/schemaPort';
 
@@ -11,14 +13,12 @@ export type GroundFloorType =
   | 'Suspended_floor'
   | 'Unheated_basement';
 
-/** The one wording of each ground floor type: the form, the multi-select panel and the calculator all use it. */
-export const GROUND_FLOOR_TYPE_LABELS: Readonly<Record<GroundFloorType, string>> = {
-  Heated_basement: 'Heated basement',
-  Slab_no_edge_insulation: 'Ground floor, no edge insulation',
-  Slab_edge_insulation: 'Ground floor, edge insulated',
-  Suspended_floor: 'Suspended floor',
-  Unheated_basement: 'Unheated basement',
-};
+/**
+ * The one wording of each ground floor type: the form, the multi-select panel and the calculator all use it, and the
+ * converter's messages (`model_file_words.json`).
+ */
+export const GROUND_FLOOR_TYPE_LABELS: Readonly<Record<GroundFloorType, string>> =
+  Object.fromEntries(modelFileWords.ground_floor_type_labels) as Record<GroundFloorType, string>;
 
 export type WindShieldLocation = 'Sheltered' | 'Average' | 'Exposed';
 
@@ -40,8 +40,8 @@ export const DEFAULT_WIND_SPEED_MPS_GROUND_U = 5;
 /** Basement ventilation rate (ach) when no specific value is known: BS EN ISO 13370 §7.4, BR 443 §10.2. */
 export const DEFAULT_BASEMENT_VENTILATION_RATE_ACH = 0.3;
 
-/** Heat capacity of air in the BS EN ISO 13370 §7.4 ventilation term (0.33·n·V), Wh/(m³·K). */
-export const AIR_HEAT_CAPACITY_WH_PER_M3K = 0.33;
+/** Heat capacity of air in the BS EN ISO 13370 §7.4 ventilation term (0.33·n·V), Wh/(m³·K): `fabric_values.json`. */
+export const AIR_HEAT_CAPACITY_WH_PER_M3K = fabricValues.air_heat_capacity_wh_per_m3k;
 
 /** What the floor-calculation link says where the number is not available (no calculator in this host). */
 export const GROUND_U_DERIVED_TEXT = "Calculated from the floor's resistance and size (BR 443)";

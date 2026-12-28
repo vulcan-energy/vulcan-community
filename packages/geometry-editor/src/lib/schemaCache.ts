@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import hemieTables from '../../../../crates/vulcan-model-transform/src/hemie_tables.json';
 import { getAjvInstance, ensureRootSchema, resetGeometrySchemaValidators } from './ajvCache';
-import type { Range } from './rangeMessage';
+import { atMostMessage, type Range } from './rangeMessage';
 import { errorMessageFromUnknown, isRecord } from './jsonTypes';
 import { asSchemaNode, isSchemaNode, type SchemaNode } from './schemaTypes';
 import { resolveRefChain, resolveRefNode } from './schemaRefResolver';
@@ -12,6 +13,7 @@ import { dereferenceSchemaNodeInRoot, sharedDereferencedNodeInRoot } from './sub
 import { targetSchemaMode, type GeometrySchemaMode, type GeometrySchemaPort } from '../../../geometry-editor-host/src/schemaPort';
 import { excludedElementTypes, type UnsupportedChoice } from './unsupportedChoices';
 import { missingFieldKindOf, type MissingFieldKind } from './schemaDescriptionOverrides';
+import { enumOptionLabel } from './fieldPresentation';
 
 export type GeometrySchemaAssetSource = Readonly<{
   loadText(mode: GeometrySchemaMode): Promise<string>;
@@ -30,6 +32,16 @@ function publishSchemaChange(): void {
   schemaRevision += 1;
   for (const listener of schemaListeners) listener();
 }
+
+const schemaArrivals = new Set<(arrive: () => void) => void>();
+/** `run` wraps the moment a loaded schema comes into use: it calls `arrive`, and can read the model on each side of it. */
+export function aroundGeometrySchemaArrival(run: (arrive: () => void) => void): () => void {
+  schemaArrivals.add(run);
+  return () => { schemaArrivals.delete(run); };
+}
+const arriveSchema = (use: () => void): void => {
+  [...schemaArrivals].reduce<() => void>((inner, run) => () => run(inner), () => { use(); publishSchemaChange(); })();
+};
 
 /**
  * Registers the host-owned schema assets used by the canonical resolver.
@@ -136,18 +148,20 @@ export async function preloadSchema(): Promise<void> {
     preloadCoreSchemaPromise = loadSchemaText('core').then((txt) => {
         // A target change replaced this load; the caller joins the current one below.
         if (generation !== schemaAssetGeneration) return;
-        schemaText = txt;
-        schemaObj = asSchemaNode(JSON.parse(txt));
-        if (!schemaObj) {
+        const obj = asSchemaNode(JSON.parse(txt));
+        if (!obj) {
           throw new Error('Core geometry schema root must be an object');
         }
-        // Schema-driven coercion caches depend on schema contents; invalidate after (re)load.
-        try { strictestIntegerKeysCache.clear(); } catch { /* swallow: best-effort */ }
-        // Reset schema-derived node caches for core schema
-        compiledPropValidatorCore = new WeakMap();
-        normalizedSystemSubtypeNodesCore = new WeakMap();
-        schemaLoadFailures.core = false;
-        publishSchemaChange();
+        arriveSchema(() => {
+          schemaText = txt;
+          schemaObj = obj;
+          // Schema-driven coercion caches depend on schema contents; invalidate after (re)load.
+          try { strictestIntegerKeysCache.clear(); } catch { /* swallow: best-effort */ }
+          // Reset schema-derived node caches for core schema
+          compiledPropValidatorCore = new WeakMap();
+          normalizedSystemSubtypeNodesCore = new WeakMap();
+          schemaLoadFailures.core = false;
+        });
       }).catch((e) => {
         if (generation !== schemaAssetGeneration) return;
         schemaText = null;
@@ -164,7 +178,7 @@ export async function preloadSchema(): Promise<void> {
   return preloadCoreSchemaPromise.then(() => (schemaObj ? undefined : preloadSchema()));
 }
 
-export function getSchemaText(): string | null { return schemaText; }
+function getSchemaText(): string | null { return schemaText; }
 export function getSchemaObject(): SchemaNode | null { return schemaObj; }
 export function getSchemaObjectForMode(useFHSSchema: boolean): SchemaNode | null {
   return useFHSSchema ? getFHSSchemaObject() : getSchemaObject();
@@ -335,13 +349,14 @@ export async function preloadFHSSchema(): Promise<void> {
         if (generation !== schemaAssetGeneration) return;
         const obj = asSchemaNode(JSON.parse(txt));
         if (!obj || (!obj.$defs && !obj.properties)) throw new Error('FHS geometry schema is missing properties and $defs');
-        fhsSchemaText = txt;
-        fhsSchemaObj = obj;
-        strictestIntegerKeysCache.clear();
-        compiledPropValidatorFhs = new WeakMap();
-        normalizedSystemSubtypeNodesFhs = new WeakMap();
-        schemaLoadFailures.fhs = false;
-        publishSchemaChange();
+        arriveSchema(() => {
+          fhsSchemaText = txt;
+          fhsSchemaObj = obj;
+          strictestIntegerKeysCache.clear();
+          compiledPropValidatorFhs = new WeakMap();
+          normalizedSystemSubtypeNodesFhs = new WeakMap();
+          schemaLoadFailures.fhs = false;
+        });
       }).catch((e: unknown) => {
         if (generation !== schemaAssetGeneration) return;
         fhsSchemaText = null;
@@ -355,11 +370,11 @@ export async function preloadFHSSchema(): Promise<void> {
   return preloadFhsSchemaPromise.then(() => (fhsSchemaObj ? undefined : preloadFHSSchema()));
 }
 
-export function getFHSSchemaText(): string | null { return fhsSchemaText; }
+function getFHSSchemaText(): string | null { return fhsSchemaText; }
 export function getFHSSchemaObject(): SchemaNode | null { return fhsSchemaObj; }
 
-export function getCoreSchemaText(): string | null { return getSchemaText(); }
-export function getCoreSchemaObject(): SchemaNode | null { return getSchemaObject(); }
+function getCoreSchemaText(): string | null { return getSchemaText(); }
+function getCoreSchemaObject(): SchemaNode | null { return getSchemaObject(); }
 
 // Schema type definitions
 export type SchemaType = 'input_core' | 'input_fhs';
@@ -740,7 +755,7 @@ function resolveEpcMechanicalVentilationVariant(schema: SchemaNode, subtype: str
   const fan = defs?.MechanicalVentilationWithoutHeatRecovery;
   if (!subtype || !product || !mvhr || !fan) return null;
   // `vent_position` is read for a vent hosted in a wall, window or door (not a drawn MVHR terminal).
-  const position = { $ref: '#/$defs/VentPosition', description: 'Where in its host element the vent sits.' };
+  const position = { $ref: '#/$defs/VentPosition', description: 'Where in its host element this ventilation system sits.' };
   if (subtype === 'MVHR') {
     // No form edits the ductwork descriptor object. An existing building takes the target default; a new build's converter does not build it yet (open converter item), so it stays out of the required list.
     const properties = { ...(mvhr.properties as Record<string, SchemaNode>) };
@@ -763,7 +778,13 @@ function resolveEpcMechanicalVentilationVariant(schema: SchemaNode, subtype: str
       $defs: defs,
     };
   }
-  return { type: 'object', properties: { ...product.properties, vent_position: position }, required: (product.required ?? []).filter((key: string) => key !== AIR_FLOW), $defs: defs };
+  // The engine needs a decentralised fan's configuration and location, though its schema calls them optional; no other
+  // type takes them. The converter reads the same table (`check_ventilation_inputs`).
+  const { vent_type: decentralised, fields } = hemieTables.decentralised_fan;
+  const properties: Record<string, SchemaNode> = { ...product.properties, vent_position: position };
+  if (subtype !== decentralised) for (const field of fields) delete properties[field];
+  const required = (product.required ?? []).filter((key: string) => key !== AIR_FLOW);
+  return { type: 'object', properties, required: subtype === decentralised ? [...required, ...fields] : required, $defs: defs };
 }
 
 function resolveCoreMechanicalVentilationBaseSchema(schema: SchemaNode, schemaKey: string): SchemaNode | null {
@@ -2146,23 +2167,24 @@ const TYPE_WORDS: Readonly<Record<string, string>> = {
  * branch's type error only repeat the cause the other branches give. A branch of the value's own
  * type gives the cause (a number out of range): another branch's type error then says nothing more.
  */
-function readableSchemaErrors(errors: readonly { keyword: string; params: Record<string, unknown>; message?: string }[]): string[] {
+function readableSchemaErrors(key: string, errors: readonly { keyword: string; params: Record<string, unknown>; message?: string }[]): string[] {
   const causes = errors.filter((e) => !['anyOf', 'oneOf'].includes(e.keyword) && !(e.keyword === 'type' && e.params.type === 'null'));
   const own = causes.filter((e) => e.keyword !== 'type');
-  return [...new Set((own.length ? own : causes.length ? causes : errors).map(readableSchemaError))];
+  return [...new Set((own.length ? own : causes.length ? causes : errors).map((e) => readableSchemaError(key, e)))];
 }
 
 /** One schema error in words, with the fix: never the validator's own text. */
-function readableSchemaError(error: { keyword: string; params: Record<string, unknown>; message?: string }): string {
+function readableSchemaError(key: string, error: { keyword: string; params: Record<string, unknown>; message?: string }): string {
   const p = error.params;
   switch (error.keyword) {
     case 'additionalProperties': return `'${String(p.additionalProperty)}' is not an input here. Remove it.`;
     case 'required': return `'${String(p.missingProperty)}' is missing. Add it.`;
-    case 'enum': return `Choose one of: ${(p.allowedValues as unknown[]).map(String).join(', ')}.`;
+    case 'enum': return `Choose one of: ${(p.allowedValues as unknown[]).map((v) => enumOptionLabel(key, String(v))).join(', ')}.`;
     case 'unevaluatedProperties': return `'${String(p.unevaluatedProperty)}' is not an input here. Remove it.`;
     case 'type': return `Enter ${String(p.type).split(',').map((t) => TYPE_WORDS[t] ?? t).join(' or ')}.`;
     case 'minimum': case 'exclusiveMinimum': case 'maximum': case 'exclusiveMaximum': {
-      const words = { '>=': 'at least', '>': 'more than', '<=': 'at most', '<': 'less than' } as Record<string, string>;
+      if (p.comparison === '<=' && typeof p.limit === 'number') return atMostMessage(key, p.limit);
+      const words = { '>=': 'at least', '>': 'more than', '<': 'less than' } as Record<string, string>;
       return `Enter a value of ${words[String(p.comparison)] ?? String(p.comparison)} ${String(p.limit)}.`;
     }
     default: return error.message ? `This value is not accepted: it ${error.message}.` : 'This value is not accepted.';
@@ -2179,11 +2201,12 @@ function readableSchemaError(error: { keyword: string; params: Record<string, un
  */
 export function validateValueAgainstPropertyNode(
   rootSchema: SchemaNode,
-  propertySchema: SchemaNode,
+  declaredSchema: SchemaNode,
   elementType: string,
   key: string,
   value: unknown
 ): { valid: boolean; errors?: string[] } {
+  const propertySchema = TARGET_ROUNDED_KEYS.has(key) ? asNumberNode(declaredSchema) : declaredSchema;
   try {
     const ajv = getAjvInstance();
 
@@ -2243,7 +2266,7 @@ export function validateValueAgainstPropertyNode(
     }
     const ok = validate({ v: coercedValue });
     if (ok) return { valid: true };
-    const errs = readableSchemaErrors(validate.errors || []);
+    const errs = readableSchemaErrors(key, validate.errors || []);
     return { valid: false, errors: errs };
   } catch (e) {
     console.error('[schemaCache] Value check failed:', e);
@@ -2507,28 +2530,47 @@ function collectIntegerKeysFromSubschema(subschema: SchemaNode | null): Set<stri
   return out;
 }
 
+/**
+ * Integer in a target's schema, but a number in another's: the editor keeps the drawn value and
+ * the converter rounds it for the target that needs it (HEM:FHS `orientation360`, builder.rs
+ * `orientation_for_target`). The editor's coercion and its FHS value check leave these keys alone.
+ */
+const TARGET_ROUNDED_KEYS: ReadonlySet<string> = new Set(['orientation360']);
+
+const numberNodes = new WeakMap<SchemaNode, SchemaNode>();
+
+/** An integer node as a number node with the same limits (TARGET_ROUNDED_KEYS); one object per node, so its compiled check is kept. */
+function asNumberNode(node: SchemaNode): SchemaNode {
+  if (node.type !== 'integer') return node;
+  let relaxed = numberNodes.get(node);
+  if (!relaxed) {
+    relaxed = { ...node, type: 'number' };
+    numberNodes.set(node, relaxed);
+  }
+  return relaxed;
+}
+
 function fallbackIntegerKeys(elementType: string): Set<string> {
   // Fallback when schema isn't loaded (e.g. tests or early startup).
   // Keep this minimal and focused on known "integer-ish" fields that frequently cause UX issues.
   //
-  // `pitch` is deliberately NOT listed here for any element type: both Core and FHS schemas
-  // declare it `"type": "number"` (fractional degrees, e.g. 22.5°), and the FHS-only integer
-  // rounding lives at the correct layer — builder.rs's `coerce_building_element_value`
-  // (vulcan-model-transform), gated on `is_fhs_schema`. Forcing it to integer here overrode
+  // `pitch` is deliberately NOT listed here for any element type: every target's schema
+  // declares it `"type": "number"` (fractional degrees, e.g. 22.5°), and the converter sends it
+  // as it is. Forcing it to integer here overrode
   // both loaded schemas unconditionally (see the merge below) and silently rounded a typed
-  // 22.5° to 23° on every addElement/updateElement/CSV load. `orientation360` keeps its
-  // integer coercion: that one is deliberate and pinned by tests.
+  // 22.5° to 23° on every addElement/updateElement/CSV load. `orientation360` is not listed for
+  // the same reason (TARGET_ROUNDED_KEYS).
   const map: Record<string, string[]> = {
-    BuildingElementOpaque: ['orientation360'],
-    BuildingElementTransparent: ['orientation360'],
+    BuildingElementOpaque: [],
+    BuildingElementTransparent: [],
     BuildingElementGround: [],
     BuildingElementAdjacentConditionedSpace: [],
     BuildingElementAdjacentUnconditionedSpace_Simple: [],
     BuildingElementPartyWall: [],
     ContextShading: ['start_angle', 'end_angle'],
-    OnSiteGeneration: ['orientation360'],
+    OnSiteGeneration: [],
     Lighting: ['count'],
-    Vents: ['orientation360'],
+    Vents: [],
   };
   return new Set<string>(map[elementType] || []);
 }
@@ -2565,6 +2607,7 @@ export function getStrictestIntegerKeysForElementType(elementType: string, subty
 
   // Merge fallback as a safety net for partially-loaded schemas.
   for (const k of fallbackIntegerKeys(elementType)) out.add(k);
+  for (const k of TARGET_ROUNDED_KEYS) out.delete(k);
 
   strictestIntegerKeysCache.set(cacheKey, out);
   return out;
@@ -2580,6 +2623,17 @@ export function elementSchemaTakesField(port: GeometrySchemaPort, elementType: s
   if (port.availability !== 'available') return true;
   const properties = port.getElementSubschema(targetSchemaMode(port), elementType)?.properties;
   return !isRecord(properties) || Object.keys(properties).length === 0 || key in properties;
+}
+
+/**
+ * Whether the target the port follows takes a field on an element type, by its schema; undefined while that schema is
+ * not loaded. For a check that must not guess (open's element columns); elementSchemaTakesField answers yes instead.
+ */
+export function targetTakesElementField(port: GeometrySchemaPort, elementType: string, key: string): boolean | undefined {
+  const mode = targetSchemaMode(port);
+  if (!port.getRootSchema(mode)) return undefined;
+  const properties = port.getElementSubschema(mode, elementType)?.properties;
+  return isRecord(properties) && key in properties;
 }
 
 function schemaNodeAcceptsNumber(node: unknown, root: unknown): boolean {
@@ -2620,10 +2674,10 @@ export function elementTypeAvailability(
   return { available: false, reason: "The selected target's input has no section for this element type." };
 }
 
-/** Whether to offer a single simplified ψ total: the schema accepts one and the host declares no stricter contract. */
+/** Whether to offer a single simplified ψ total: the schema accepts one. */
 export function simplifiedThermalBridgingOffered(port: GeometrySchemaPort, mode: GeometrySchemaMode): boolean {
   if (port.availability !== 'available') return true;
-  return !port.requiresDetailedThermalBridges?.() && thermalBridgingAcceptsTotal(port.getRootSchema(mode));
+  return thermalBridgingAcceptsTotal(port.getRootSchema(mode));
 }
 
 /** False when the target's zone schema takes `ThermalBridging` only as records. No schema says nothing, so true. */
@@ -2751,6 +2805,7 @@ function declaredKind(root: SchemaNode, key: string): MissingFieldKind | null {
 export function missingFieldKindFor(key: string | undefined, mode: GeometrySchemaMode, fieldSchema?: unknown): MissingFieldKind {
   const root = getSchemaObjectForMode(mode === 'fhs');
   if (!root) return missingFieldKindOf(key, fieldSchema);
-  if (fieldSchema !== undefined) return nodeKind(root, fieldSchema) ?? 'value';
+  // A node with no kind (an object, a name) is asked as the form asks it: the field table says when from a list.
+  if (fieldSchema !== undefined) return nodeKind(root, fieldSchema) ?? missingFieldKindOf(key, undefined);
   return (key ? declaredKind(root, key) : null) ?? missingFieldKindOf(key, undefined);
 }

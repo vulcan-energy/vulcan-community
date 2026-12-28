@@ -5,6 +5,9 @@
  * Helpers for extra_json.geometry_face profiled-line-face (variable height along a line wall).
  */
 
+import { roundToTwoDecimals } from '../geometry/constants';
+import { openNoticeLine } from './openNoticeLine';
+
 export type ProfilePoint = { t: number; h: number };
 
 export function normalizeProfilePoints(raw: unknown): ProfilePoint[] | null {
@@ -63,6 +66,9 @@ export function interpolateProfileHeight(profile: ProfilePoint[], t: number): nu
   return profile[profile.length - 1].h;
 }
 
+/** The field key of a wall's or window's Shape rows: a message on the shape goes there, and the rows open. */
+export const WALL_SHAPE_FIELD = 'geometry_face';
+
 export type ProfileLineFace = {
   kind: 'profiled-line-face';
   top_profile: ProfilePoint[];
@@ -73,7 +79,7 @@ export type ProfileLineFace = {
 };
 
 /** Smallest gap allowed between the top and bottom edge of a wall face. */
-export const MIN_WALL_FACE_GAP_M = 0.01;
+const MIN_WALL_FACE_GAP_M = 0.01;
 
 /**
  * Reads `extra_json.geometry_face` as a profiled line face without sorting or repairing the
@@ -144,6 +150,22 @@ export function openingInHost(
   };
 }
 
+/**
+ * A profiled face's mean height: the area between its edges over t 0..1. Save writes it, rounded to the centimetre, in
+ * the height column, and a faced element holds that rounded value as its `height`; a reader that needs the step, apex
+ * or lowest point reads the profile.
+ */
+export function profiledFaceMeanHeight(top: ProfilePoint[], bottom: ProfilePoint[] = [{ t: 0, h: 0 }, { t: 1, h: 0 }]): number {
+  const t = wallFaceBreakpoints(top, bottom);
+  const polygon = [...t.map((x) => ({ t: x, h: interpolateProfileHeight(top, x) })), ...[...t].reverse().map((x) => ({ t: x, h: interpolateProfileHeight(bottom, x) }))];
+  let twice = 0;
+  for (let i = 0; i < polygon.length; i += 1) {
+    const [p, q] = [polygon[i]!, polygon[(i + 1) % polygon.length]!];
+    twice += p.t * q.h - q.t * p.h;
+  }
+  return Math.abs(twice / 2);
+}
+
 /** Every t where either edge bends. */
 export function wallFaceBreakpoints(top: ProfilePoint[], bottom: ProfilePoint[]): number[] {
   return Array.from(new Set([...top, ...bottom].map((p) => p.t))).sort((a, b) => a - b);
@@ -185,6 +207,66 @@ export function wallFaceProblem(
   return overlap[0] === overlap[1]
     ? `Top must be above bottom (at ${at(overlap[0])}). Raise the top or lower the bottom there.`
     : `Top must be above bottom (from ${at(overlap[0])} to ${at(overlap[1])}). Raise the top or lower the bottom there.`;
+}
+
+/**
+ * Profile points as Vulcan stores the edge it draws (a wall's top under a roof, a roof's gable):
+ * t to `digits` decimals, each after the one before, as {@link wallFaceProblem} asks. A point that
+ * rounds onto the next is dropped; one that rounds onto the one before moves one step on, and is
+ * dropped where that would reach the next point or pass the end.
+ */
+export function profileInOrder(points: ProfilePoint[], digits: number): ProfilePoint[] {
+  // In millimetres per metre of wall first, as each drawn edge was rounded before this owner, so
+  // a saved edge keeps its values to the bit (86.32 / 1000 is 0.8632; 86320 / 1e5 is not).
+  const k = 10 ** (digits - 3);
+  const round = (t: number) => Math.round(t * 1000 * k) / k / 1000;
+  const out: ProfilePoint[] = [];
+  points.forEach((q, i) => {
+    const prev = out[out.length - 1];
+    let t = round(q.t);
+    if (prev && t <= prev.t) t = round(prev.t + 10 ** -digits);
+    const next = i < points.length - 1 ? round(points[i + 1]!.t) : Infinity;
+    if (t > 1 || (i < points.length - 1 && t >= next)) return;
+    out.push({ t, h: q.h });
+  });
+  return out;
+}
+
+/**
+ * A vertical step in a wall edge runs over this much of the wall's length (t): every shape reader
+ * (area, 3D, exposed perimeter, validation, the converter) reads an edge as straight between
+ * points at distinct t, so two points at one t would lose the step. It takes no area that matters.
+ */
+export const VERTICAL_STEP_T = 1e-6;
+
+/**
+ * `geometry_face.set_by` on a storey wall whose top Vulcan steps up where a room in the roof is
+ * over part of it (`floorZoneWallShape`): Vulcan owns that shape and sets it again on each change.
+ * Nothing reads the step itself; a shape the user edits has no `set_by` (`readProfiledLineFace`
+ * does not carry it).
+ */
+export const FLOOR_ZONE_FACE = 'floor-zone';
+
+/** A storey wall's top that Vulcan stepped for the floor zone ({@link FLOOR_ZONE_FACE}). */
+export function isFloorZoneFace(el: { extra_json?: unknown }): boolean {
+  const extra = el.extra_json as { geometry_face?: { set_by?: unknown } } | undefined;
+  return extra?.geometry_face?.set_by === FLOOR_ZONE_FACE;
+}
+
+/**
+ * A top edge at `high` over `runs` (t, 0..1, in order and apart) and at `low` elsewhere, with a
+ * {@link VERTICAL_STEP_T} step at each change.
+ */
+export function steppedTop(runs: ReadonlyArray<readonly [number, number]>, low: number, high: number): ProfilePoint[] {
+  const round = (t: number) => Math.round(t * 1e6) / 1e6;
+  const changes = runs.flatMap(([a, b]) => [[round(a), high], [round(b), low]] as const).filter(([t]) => t > 0 && t < 1);
+  const points: ProfilePoint[] = [{ t: 0, h: runs[0]?.[0] === 0 ? high : low }];
+  for (const [t, h] of changes) {
+    const at = Math.min(t, round(1 - 2 * VERTICAL_STEP_T));
+    points.push({ t: at, h: points[points.length - 1]!.h }, { t: round(at + VERTICAL_STEP_T), h });
+  }
+  points.push({ t: 1, h: points[points.length - 1]!.h });
+  return points;
 }
 
 /** Two points at the same height: the shape a Flat edge stores. */
@@ -261,6 +343,7 @@ function readFaceEdges(el: LineFaceHost): { top: ProfilePoint[]; bottom: Profile
  */
 export function lineFaceEdgesAt(el: LineFaceHost, t: number): { bottom: number; top: number } {
   const face = readFaceEdges(el);
+  // eslint-disable-next-line no-restricted-syntax -- a plain element with no height spans no band above its foot: an empty band, not a height a reader takes as given
   if (!face) return { bottom: 0, top: typeof el.height === 'number' && el.height > 0 ? el.height : 0 };
   return { bottom: interpolateProfileHeight(face.bottom, t), top: interpolateProfileHeight(face.top, t) };
 }
@@ -270,6 +353,18 @@ export function lineFaceEnvelope(el: LineFaceHost): { bottom: number; top: numbe
   const face = readFaceEdges(el);
   if (!face) return lineFaceEdgesAt(el, 0);
   return { bottom: Math.min(...face.bottom.map((p) => p.h)), top: Math.max(...face.top.map((p) => p.h)) };
+}
+
+/** Lowest and highest top over the part t0..t1 of the element (t from coordinate 0); its height for a plain element. */
+export function lineFaceTopRange(el: LineFaceHost, t0: number, t1: number): { low: number; high: number } {
+  const face = readFaceEdges(el);
+  if (!face) {
+    const { top } = lineFaceEdgesAt(el, 0);
+    return { low: top, high: top };
+  }
+  const [lo, hi] = [Math.max(0, Math.min(t0, t1)), Math.min(1, Math.max(t0, t1))];
+  const tops = [interpolateProfileHeight(face.top, lo), interpolateProfileHeight(face.top, hi), ...face.top.filter((p) => p.t > lo && p.t < hi).map((p) => p.h)];
+  return { low: Math.min(...tops), high: Math.max(...tops) };
 }
 
 /**
@@ -320,6 +415,45 @@ export function lineFaceRunsAtHeight(
   return runs;
 }
 
+/** How far (m) an opening may stand outside its wall's face before it is out of it. */
+const OPENING_IN_FACE_TOL_M = 0.01;
+
+type FaceLine = LineFaceHost & { coordinates: ReadonlyArray<{ x: number; y: number }> };
+
+/**
+ * Whether line opening `opening` is inside the shape of line wall `wall`: between the wall's bottom and
+ * top edges, within 1 cm, at the opening's ends and at every bend of either face between them (both
+ * faces are straight between bends, so that covers the whole opening). `openingFoot` and `wallFoot`
+ * are the heights of their feet above the ground. A plain wall spans its foot to its height.
+ * Validation names an opening out of its wall's face with it (`openingOutsideWallFaceIssue`), and a
+ * roof's redraw keeps a window in its wall with it (`roofPart.ts` `fitsWall`).
+ */
+export function openingInWallFace(opening: FaceLine, wall: FaceLine, openingFoot: number, wallFoot: number): boolean {
+  if (opening.coordinates.length !== 2 || wall.coordinates.length !== 2) return false;
+  const a = opening.coordinates[0]!;
+  const b = opening.coordinates[1]!;
+  const wa = wall.coordinates[0]!;
+  const wb = wall.coordinates[1]!;
+  const openingLen2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
+  if (openingLen2 < 1e-12) return true;
+  const sOf = (p: { x: number; y: number }) => ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / openingLen2;
+  const wallFace = readFaceEdges(wall);
+  const openingFace = readFaceEdges(opening);
+  const samples = [
+    0,
+    1,
+    ...(wallFace ? wallFaceBreakpoints(wallFace.top, wallFace.bottom).map((t) => sOf({ x: wa.x + (wb.x - wa.x) * t, y: wa.y + (wb.y - wa.y) * t })) : []),
+    ...(openingFace ? wallFaceBreakpoints(openingFace.top, openingFace.bottom) : []),
+  ].filter((sample) => sample >= 0 && sample <= 1);
+  return samples.every((sample) => {
+    const p = { x: a.x + (b.x - a.x) * sample, y: a.y + (b.y - a.y) * sample };
+    const w = lineFaceEdgesAtPoint(wall, p);
+    const o = lineFaceEdgesAtPoint(opening, p);
+    return openingFoot + o.bottom >= wallFoot + w.bottom - OPENING_IN_FACE_TOL_M
+      && openingFoot + o.top <= wallFoot + w.top + OPENING_IN_FACE_TOL_M;
+  });
+}
+
 /** {@link lineFaceEdgesAt} at the plan point on the element's line nearest `p`. */
 export function lineFaceEdgesAtPoint(
   el: LineFaceHost & { coordinates: ReadonlyArray<{ x: number; y: number }> },
@@ -366,4 +500,32 @@ export function outlineSummary(face: ProfileLineFace | null): string {
   });
   const text = parts.join(' and ') || 'rectangle';
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * Opening a model: a writer before 6 saved a party or unheated-space gable at its apex, not at the mean height Save
+ * writes for every other shaped element. It takes its mean (`profiledFaceMeanHeight`); one notice line lists them all.
+ */
+export function faceHeightsOnOpen<T extends LineFaceHost & { id: string; name: string }>(elements: readonly T[]): { lines: string[]; changed: Record<string, T> } {
+  const changed: Record<string, T> = {};
+  const moves: string[] = [];
+  for (const el of elements) {
+    const face = readFaceEdges(el);
+    const raw = readProfiledLineFace(el.extra_json);
+    if (!face || !raw || wallFaceProblem(raw.top_profile, raw.bottom_profile, 1) || typeof el.height !== 'number') continue;
+    const mean = roundToTwoDecimals(profiledFaceMeanHeight(face.top, face.bottom));
+    if (mean <= 0 || el.height === mean) continue;
+    changed[el.id] = { ...el, height: mean };
+    moves.push(`${el.name} ${el.height} m to ${mean} m`);
+  }
+  if (!moves.length) return { lines: [], changed };
+  const one = moves.length === 1;
+  return {
+    lines: [openNoticeLine({
+      what: `The height of ${moves.length} ${one ? 'wall' : 'walls'} with a sloped or stepped top edge`,
+      after: `${one ? 'its' : 'their'} mean height (${moves.join(', ')})`,
+      why: 'Vulcan gives a wall with a sloped or stepped top edge its mean height',
+    })],
+    changed,
+  };
 }

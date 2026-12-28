@@ -3,11 +3,14 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { canonicalGeometrySchemaPort } from '../../lib/geometrySchemaPort';
 import { __setFHSSchemaObjectForTests, __setSchemaObjectForTests } from '../../lib/schemaCache';
 import { parseCsvSections } from '../../geometry/io/csvSectionRows';
 import { createGeometryStore } from '../geometryStore';
+import { CURRENT_VULCAN_WRITER, writerRow } from '../../geometry/io/openFixes';
 
 // Each row loads the sample with one change and states what the converter does with it: the
 // blocking issue the editor must show, or the cell the save must write. A regression here gives a
@@ -36,6 +39,8 @@ type Case = {
   blocks?: string[];
   /** Must not block on these. */
   allows?: string[];
+  /** Global Settings warnings (not blocking) whose message contains each text. */
+  warns?: string[];
   /** `section|row name|column` (or `Metadata|key`) → saved cell; null means the row is not written. */
   saves?: Record<string, string | null>;
   /** The load must stop with this message: the converter stops the whole conversion. */
@@ -86,9 +91,9 @@ const CASES: Case[] = [
   { name: 'EPC rows save as typed', requires: EPC_ROWS, edit: withMetadata(EPC_ROW_CELLS), defaults: true,
     allows: ['Electricity smart meter is not set', 'Has a dishwasher is not set', 'Cross ventilation possible is not set'],
     saves: Object.fromEntries(EPC_ROW_CELLS.map(([key, value]) => [`Metadata|${key}`, value])) },
-  // DESNZ requires the smart meter GUID when the dwelling has one; it saves as typed.
-  { name: 'a smart meter needs its GUID', requires: EPC_ROWS, edit: withMetadata(EPC_ROW_CELLS), defaults: true,
-    blocks: ['Smart meter GUID is not set'] },
+  // A smart meter with no GUID takes HEM:EPC's default GUID: a warning, not a block; a GUID saves as typed.
+  { name: 'a smart meter with no GUID takes the default', requires: EPC_ROWS, edit: withMetadata(EPC_ROW_CELLS), defaults: true,
+    allows: ['You did not enter a Smart meter GUID'], warns: ['You did not enter a Smart meter GUID'] },
   { name: 'a smart meter GUID saves as typed', requires: EPC_ROWS, defaults: true,
     edit: withMetadata([...EPC_ROW_CELLS, ['ElectricitySmartMeterGUID', '0123456789ABCDEF']]),
     allows: ['Smart meter GUID'], saves: { 'Metadata|ElectricitySmartMeterGUID': '0123456789ABCDEF' } },
@@ -174,10 +179,10 @@ const CASES: Case[] = [
   // With no Systems row and no defaults value, the converter has nothing: the row stays absent and
   // blocks where the target requires it, with what the labels or geometry show as a hint.
   { name: 'absent base height with no defaults value', defaults: true, edit: replace('Ventilation_ventilation_zone_base_height,0,,,,,,,,,,,,,\n', ''),
-    blocks: ['Ventilation zone base height (m) is not set. Enter it in Global Settings. The geometry gives 0.'], saves: { 'Metadata|Ventilation_ventilation_zone_base_height': null } },
+    blocks: ['Ventilation zone base height (m) is not set. Enter a value in Global Settings. The geometry gives 0.'], saves: { 'Metadata|Ventilation_ventilation_zone_base_height': null } },
   // FHS requires these only for a flat (the schema's `if build_type flat`): the converter blocks a flat without them.
   { name: 'a flat with no storeys in building', defaults: true, edit: replace('General_build_type,house,', 'General_build_type,flat,'),
-    blocks: ['Storeys in building is not set. Enter it in Global Settings.'], saves: { 'Metadata|General_storeys_in_building': null } },
+    blocks: ['Storeys in building is not set. Enter a value in Global Settings.'], saves: { 'Metadata|General_storeys_in_building': null } },
   { name: 'a flat with storeys in building', defaults: true,
     edit: replace('General_build_type,house,,,,,,,,,,,,,\n', 'General_build_type,flat,,,,,,,,,,,,,\nGeneral_storeys_in_building,4,,,,,,,,,,,,,\n'),
     allows: ['Storeys in building is not set'], saves: { 'Metadata|General_storeys_in_building': '4' } },
@@ -209,7 +214,8 @@ const CASES: Case[] = [
   // The converter reads the zone's living-room split whatever the switch says; the switch is saved as it was.
   { name: 'compliance validation off keeps the zone split', edit: replace('ComplianceValidationEnabled,TRUE,', 'ComplianceValidationEnabled,FALSE,'),
     saves: { 'Zone|Zone 1|livingroom_area': '12.78', 'Zone|Zone 1|restofdwelling_area': '58.21', 'Metadata|ComplianceValidationEnabled': 'FALSE' } },
-  // A second zone's rest-of-dwelling area is its floor area: the converter adds a blank as 0, so the notice names it.
+  // A second zone's rest-of-dwelling area is its floor area less its living room area: the editor derives it
+  // on load and the notice names it. The converter leaves a blank out, and validation asks for it.
   { name: 'a second zone with no split takes its floor area',
     edit: replace('simplified thermal bridging,livingroom_area,restofdwelling_area\nZone 1,Zone,198.77,70.99,2.8,FALSE,12.78,58.21\n',
       'simplified thermal bridging\nZone 1,Zone,198.77,70.99,2.8,FALSE\nZone 2,Zone,10,4,2.5,FALSE\n'),
@@ -233,9 +239,9 @@ const CASES: Case[] = [
   // A Metadata value the file gives is saved as given, whatever the geometry suggests.
   { name: 'build type house with no ground outline', saves: { 'Metadata|General_build_type': 'house' },
     edit: replace('Slab_no_edge_insulation,,0.2,,,"-29.700,-6.470,0.000|-25.700,-6.470,0.000|-25.700,2.430,0.000|-29.700,2.430,0.000"', 'Slab_no_edge_insulation,,0.2,,,""') },
-  // A Systems row with a blank extra_json adds nothing: the converter keeps the defaults' heat
-  // source. Any object there, editor markers only included, becomes an entry named after the row.
-  { name: 'heat source row with blank extra_json', saves: { 'Systems|Heat Pump|extra_json': '' },
+  // A heat source row with a blank extra_json is a heat source on screen, so it takes its entry when the model
+  // opens, by its name, and is asked for its type.
+  { name: 'heat source row with blank extra_json', saves: { 'Systems|Heat Pump|extra_json': '{"HeatSourceWet":{"Heat Pump":{}},"_name_auto_sync":false}' },
     edit: (csv) => csv.replace(/^(Heat Pump,Zone 1,System,HeatSourceWet,hp_large,,"[^"]*"),.*$/m, '$1,') },
   // A blank window mid_height stays blank: the converter then takes the air-flow height from the
   // window's extra_json or the defaults, not from the opening's centre.
@@ -261,7 +267,7 @@ const CASES: Case[] = [
   { name: 'a blank external door flag', edit: replace('90,4,2.8,180,0,FALSE,FALSE,,', '90,4,2.8,180,0,FALSE,,,'), noNotice: 'external door' },
   // The save writes no flow rate for a bath.
   { name: 'a bath with a flow rate', edit: replace('Bath,HotWaterDemand,Bath,,100,', 'Bath,HotWaterDemand,Bath,6,100,'),
-    notice: 'Bath flowrate (6) is left out, because Vulcan saves no flow rate for a bath' },
+    notice: 'Bath flow rate (6) is left out, because Vulcan saves no flow rate for a bath' },
   // A wall of height 0 takes its area from the drawing.
   { name: 'a drawn wall of height 0', edit: replace('Wall (S),Zone 1,BuildingElementOpaque,7.38,90,4,2.8,', 'Wall (S),Zone 1,BuildingElementOpaque,7.38,90,4,0,'),
     notice: 'Wall (S) area (7.38) is left out, because the drawing gives it' },
@@ -398,7 +404,8 @@ function load(c: Case) {
     const [key, value] = line.split(',');
     if (key && value !== undefined && !cells.has(`Metadata|${key}`)) cells.set(`Metadata|${key}`, value);
   }
-  return { issues, all, cells, notices: [...warnings, ...loadNotices, state.lateLoadNotice ?? ''].join(' '), state };
+  const settingsWarnings = state.unsetSettingsRows().filter((row) => row.severity === 'warning').map((row) => row.message);
+  return { issues, all, cells, settingsWarnings, notices: [...warnings, ...loadNotices, state.lateLoadNotice ?? ''].join(' '), state };
 }
 
 it.each(CASES)('$name', (c) => {
@@ -406,7 +413,8 @@ it.each(CASES)('$name', (c) => {
     expect(() => load(c)).toThrow(c.refuses);
     return;
   }
-  const { issues, all, cells, notices } = load(c);
+  const { issues, all, cells, settingsWarnings, notices } = load(c);
+  for (const text of c.warns ?? []) expect(settingsWarnings.some((m) => m.includes(text)), `warns ${text}`).toBe(true);
   if (c.notice) expect(notices).toContain(c.notice);
   if (c.noNotice) expect(notices).not.toContain(c.noNotice);
   for (const line of new Set(c.notices)) expect(notices.split(line).length - 1, line).toBe((c.notices ?? []).filter((l) => l === line).length);
@@ -530,7 +538,43 @@ it('a target switch drops the defaults values the target requires or rejects, un
   schemaArrives();
   for (const key of [...dropped, 'build_type', 'PartO_active_cooling_required', 'KitchenExtractorHoodExternal']) expect(settings()[key], key).toBeUndefined();
   expect(settings().Ventilation_terrain_class).toBe('Suburban');
-  expect(settings().storeys_in_dwelling).toBe(1);
+  // An empty model has no storeys: the drawing gives them, not the template's demo home.
+  expect(settings().storeys_in_dwelling).toBeUndefined();
+});
+
+// The template holds Open field, which nobody chose: a new model and a file this writer saved keep the row unset and
+// the save writes no row. HEM:FHS requires the row (the target's rules), and a Core model's converter gives Suburban.
+// An older writer's file ran with Suburban: open writes that in (suburbanTerrainOnOpen), never the template's.
+it('gives no new model and no opened file a terrain class the assessor did not choose, whenever the defaults load', () => {
+  const template = JSON.parse(fixture('data/defaults/defaults_template.json'));
+  expect(template.InfiltrationVentilation.terrain_class).toBe('OpenField');
+  const defaultsLoad = (store: ReturnType<typeof createGeometryStore>) => store.setState({ defaultsJson: template, defaultsLoading: false } as never);
+  const terrain = (store: ReturnType<typeof createGeometryStore>) => {
+    const settings = store.getState().complianceSettings;
+    return [settings.Ventilation_terrain_class, /^Ventilation_terrain_class/m.test(store.getState().generateCSV()),
+      store.getState().unsetSettingsRows().some((row) => row.key === 'Ventilation_terrain_class')];
+  };
+  const fresh = createGeometryStore({ defaultDefaultsPath: null });
+  defaultsLoad(fresh);
+  expect(fresh.getState().complianceSettings.Ventilation_altitude).toBe(30);
+  expect(terrain(fresh)).toEqual([undefined, false, false]);
+  fresh.getState().clearAll();
+  expect(terrain(fresh)).toEqual([undefined, false, false]);
+  const older = sample.replace(/^Ventilation_terrain_class,.*\n/m, '');
+  expect(older).not.toBe(sample);
+  const current = older.replace(/^(VulcanCsvVersion,[^\n]*\n)/m, `$1${writerRow(CURRENT_VULCAN_WRITER)}\n`);
+  for (const late of [false, true]) {
+    for (const [file, expected] of [[current, [undefined, false, false]], [older, ['Suburban', true, false]]] as const) {
+      const store = createGeometryStore({ defaultDefaultsPath: null });
+      if (!late) defaultsLoad(store);
+      const { notices } = store.getState().loadFromCSV(file);
+      if (late) defaultsLoad(store);
+      const notice = [...notices, store.getState().lateLoadNotice ?? ''].join('\n');
+      if (file === current) expect(notice).not.toContain('Terrain');
+      else expect(notice).toContain('Terrain class needs a check');
+      expect(terrain(store)).toEqual(expected);
+    }
+  }
 });
 
 // With the target's schema not yet loaded the defaults fill waits for it, so no value goes in unchecked.
@@ -542,12 +586,13 @@ it('fills from the defaults only once the target schema is known', () => {
     getRootSchema: () => root as never,
     subscribe: (listener) => { schemaArrives = listener; return () => {}; },
   } });
-  store.setState({ defaultsJson: { General: { build_type: 'house', storeys_in_dwelling: 1 } }, defaultsLoading: false } as never);
+  store.setState({ defaultsJson: { General: { build_type: 'house' }, PartO_active_cooling_required: false }, defaultsLoading: false } as never);
   expect(store.getState().complianceSettings.build_type).toBeUndefined();
-  root = { properties: { General: { properties: { build_type: { enum: ['detached', 'flat'] }, storeys_in_dwelling: { type: 'integer' } } } } };
+  expect(store.getState().complianceSettings.PartO_active_cooling_required).toBeUndefined();
+  root = { properties: { General: { properties: { build_type: { enum: ['detached', 'flat'] } } }, PartO_active_cooling_required: { type: 'boolean' } } };
   schemaArrives();
   expect(store.getState().complianceSettings.build_type).toBeUndefined();
-  expect(store.getState().complianceSettings.storeys_in_dwelling).toBe(1);
+  expect(store.getState().complianceSettings.PartO_active_cooling_required).toBe(false);
 });
 
 // HEM:EPC takes a built form as build_type; the editor holds only house or flat. A file's value is
@@ -663,6 +708,26 @@ it('stops following the schema port once disposed', () => {
   expect(listeners.size).toBe(1);
   store.getState().dispose();
   expect(listeners.size).toBe(0);
+});
+
+// Each save's check, each plan of the nearby preview and each estimate opens a model in a store of its own. A module
+// that kept one listener of it kept its whole model, for as long as the tab was open.
+it('a disposed store can be collected, with the model it opened', async () => {
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc') as () => void;
+  const used = () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+    store.getState().loadFromCSV(sample);
+    store.getState().generateCSV();
+    store.getState().dispose();
+    return new WeakRef(store.getState().elementsById);
+  };
+  const model = used();
+  // The open's own timers end first.
+  await vi.waitFor(() => {
+    collect();
+    expect(model.deref() === undefined).toBe(true);
+  }, { timeout: 5000 });
 });
 
 // A maisonette is a flat for the storey rows; a detached house is not. A schema that states the

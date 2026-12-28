@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import React, { useId } from 'react';
+import { Pencil } from 'lucide';
+import { LucideSvgIcon } from './LucideSvgIcon';
 import './StandardDropdown.css';
 import './FieldSource.css';
 import {
@@ -9,6 +11,11 @@ import {
   type StandardControlSize,
   type StandardControlVariant,
 } from './StandardControlShell';
+import { Tooltip } from './Tooltip';
+import { SET_ALL } from '../lib/bulkValues';
+
+/** What a list shows for a stored value none of its options offers. */
+const NOT_IN_LIST = 'Not in the list';
 
 interface StandardDropdownOption {
   value: string;
@@ -20,7 +27,7 @@ interface StandardDropdownOption {
   group?: string;
 }
 
-interface StandardDropdownProps {
+export interface StandardDropdownProps {
   value: string;
   onChange: (value: string) => void;
   options: readonly StandardDropdownOption[];
@@ -50,13 +57,23 @@ interface StandardDropdownProps {
   labelExtra?: React.ReactNode;
   id?: string;
   name?: string;
-  /** Tooltip on the list itself. */
-  title?: string;
+  /** The list's hint on hover and focus (`Tooltip tier="hint"`). */
+  hint?: string;
   /**
    * A quiet list (the element editor's header): its text alone, the width of the text, with no
    * border at rest and a box on hover and keyboard focus. The native list stays the control.
    */
   quiet?: boolean;
+  /**
+   * One row, changed in place (UI conventions §3): the label left, the value right with a pencil, the source under it.
+   * For a value the home already answers, or one nobody can see on site; the form opts in.
+   */
+  line?: boolean;
+  /**
+   * On a line whose elements differ: the button that opens their list ("2 values", `ValuesToggle`), in place of the
+   * value. The pencil beside it is then the control, which sets all.
+   */
+  values?: React.ReactNode;
   /** A quiet list's closed text in place of the chosen option's label: the floor code "F1" of "F1: Ground". */
   valueLabel?: string;
   'aria-label'?: string;
@@ -86,18 +103,23 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
   labelExtra,
   id,
   name,
-  title,
-  quiet = false,
+  hint,
+  quiet: givenQuiet = false,
+  line = false,
+  values,
   valueLabel,
   'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
 }) => {
   const generatedId = useId();
   const dropdownId = id ?? generatedId;
+  const quiet = givenQuiet || line;
+  // A line has no box round its source: the list reads it out after its name and value.
+  const sourceId = line && labelExtra ? `${dropdownId}-source` : undefined;
   const errorId = error ? `${dropdownId}-error` : undefined;
   const warningId = warning && !error ? `${dropdownId}-warning` : undefined;
   const helperTextId = helperText && !error ? `${dropdownId}-helper` : undefined;
-  const describedBy = [ariaDescribedBy, errorId, warningId, helperTextId].filter(Boolean).join(' ') || undefined;
+  const describedBy = [ariaDescribedBy, sourceId, errorId, warningId, helperTextId].filter(Boolean).join(' ') || undefined;
 
   /**
    * A non-empty `value` that matches no option MUST still be what the select
@@ -143,11 +165,11 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
   });
 
   const renderSelect = (controlDescribedBy: string | undefined) => (
+    <Tooltip tier="hint" text={values ? SET_ALL : hint ?? null}>
     <select
       ref={selectRef}
       id={dropdownId}
       name={name}
-      title={title}
       aria-label={ariaLabel}
       aria-describedby={controlDescribedBy}
       value={value}
@@ -161,18 +183,22 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
         : `standard-dropdown standard-dropdown-${size} ${variant === 'ghost' ? 'standard-dropdown-ghost' : ''} ${error || invalid ? 'standard-dropdown-error' : ''} ${warningId ? 'standard-dropdown-warning' : ''} ${showPlaceholder ? 'placeholder-shown' : ''}`}
     >
       {showPlaceholder && (
-        <option value="" disabled>
+        // A default shown in the closed list is one of its choices: the open list names it once.
+        <option value="" disabled hidden={options.some((option) => option.label === placeholder)}>
           {placeholder}
         </option>
       )}
+      {/* A stored value no option offers (a link to a removed system, an old code) is a model key, not words: it reads
+          as not in the list, and the field's message says what to choose. */}
       {valueUnmatched && (
         <option value={value} disabled>
-          {value} (not in list)
+          {NOT_IN_LIST}
         </option>
       )}
       {optionGroups.map(({ group, key, items }) =>
         group === undefined ? items : <optgroup key={key} label={group}>{items}</optgroup>)}
     </select>
+    </Tooltip>
   );
 
   // A quiet list: the text it shows, under the native list, which is transparent and covers it: the
@@ -180,29 +206,31 @@ export const StandardDropdown: React.FC<StandardDropdownProps> = ({
   const renderQuiet = (controlDescribedBy: string | undefined) => {
     const select = renderSelect(controlDescribedBy);
     return (
-      <span className={`standard-dropdown-quiet${error || invalid ? ' standard-dropdown-quiet--error' : ''}${disabled ? ' standard-dropdown-quiet--disabled' : ''}`}>
+      <span className={`standard-dropdown-quiet${line ? ' field-line__value' : ''}${values ? ' field-line__value--all' : ''}${error || invalid ? ' standard-dropdown-quiet--error' : ''}${disabled ? ' standard-dropdown-quiet--disabled' : ''}`}>
         <span className={`standard-dropdown-quiet__label${showPlaceholder ? ' placeholder-shown' : ''}`} aria-hidden="true">
-          {valueLabel ?? options.find((option) => option.value === value)?.label ?? (value || placeholder)}
+          {valueLabel ?? options.find((option) => option.value === value)?.label ?? (value ? NOT_IN_LIST : placeholder)}
         </span>
         {select}
+        {line && <LucideSvgIcon node={Pencil} size={12} className="field-line__pencil" />}
       </span>
     );
   };
 
   return (
-    <div className={`standard-dropdown-container ${inlineLabel ? 'standard-dropdown-container--inline' : ''} ${className}`}>
+    <div className={`standard-dropdown-container ${inlineLabel ? 'standard-dropdown-container--inline' : ''} ${line ? 'field-line' : ''} ${className}`}>
       {label && (labelExtra ? (
         <div className="field-label-row">
           <label htmlFor={dropdownId} className="standard-dropdown-label">
             {label}
           </label>
-          <span className="field-label-row__source">{labelExtra}</span>
+          <span className="field-label-row__source" id={sourceId}>{labelExtra}</span>
         </div>
       ) : (
         <label htmlFor={dropdownId} className="standard-dropdown-label">
           {label}
         </label>
       ))}
+      {values}
       <StandardControlShell
         unit={unit}
         size={size}

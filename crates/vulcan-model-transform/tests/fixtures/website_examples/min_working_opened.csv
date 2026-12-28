@@ -1,4 +1,6 @@
 Metadata,,,,,,,,,,,,,
+DesignFactsStated,TRUE
+Ventilation_terrain_class,Suburban
 Ventilation_altitude,30
 Ventilation_shield_class,Normal
 Ventilation_noise_nuisance,FALSE
@@ -45,9 +47,9 @@ Flat Roof,Zone 1,BuildingElementOpaque,78.89,0,8.88,8.88,0,2.4,FALSE,FALSE,,"-6.
 
 Window Elements,,,,,,,,,,,,,,
 Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json
-Window,Zone 1,BuildingElementTransparent,3.62,,3.02,1.2,0,0.2,Wall (N),0.1,1,0.8,1.2,"0.820,2.460,0.000|-2.200,2.460,0.000","{""u_value"":1.2,""g_value"":0.75,""security_risk"":false}"
-Window 1,Zone 1,BuildingElementTransparent,3.62,,3.02,1.2,270,0.2,Wall (W),0.1,1,0.8,1.2,"-6.340,0.610,0.000|-6.340,-2.410,0.000","{""u_value"":1.2,""g_value"":0.75,""security_risk"":false}"
-Window 1 1,Zone 1,BuildingElementTransparent,3.62,,3.02,1.2,180,0.2,Wall (S),0.1,1,0.8,1.2,"-1.910,-4.660,0.000|1.110,-4.660,0.000","{""u_value"":1.2,""g_value"":0.75,""security_risk"":false}"
+Window,Zone 1,BuildingElementTransparent,3.62,,3.02,1.2,0,0.2,Wall (N),0.1,1,0.8,1.2,"0.820,2.460,0.000|-2.200,2.460,0.000","{""u_value"":1.2,""g_value"":0.75}"
+Window 1,Zone 1,BuildingElementTransparent,3.62,,3.02,1.2,270,0.2,Wall (W),0.1,1,0.8,1.2,"-6.340,0.610,0.000|-6.340,-2.410,0.000","{""u_value"":1.2,""g_value"":0.75}"
+Window 1 1,Zone 1,BuildingElementTransparent,3.62,,3.02,1.2,180,0.2,Wall (S),0.1,1,0.8,1.2,"-1.910,-4.660,0.000|1.110,-4.660,0.000","{""u_value"":1.2,""g_value"":0.75}"
 
 Lighting,,,,,,,,,,,,,
 Name,Zone,efficacy,count,power,coords,extra_json

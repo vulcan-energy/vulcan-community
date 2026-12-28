@@ -23,13 +23,13 @@ export function schemaTypeList(schema: JsonRecord): string[] {
 }
 
 /** True only for a non-empty `enum` array. */
-export function schemaHasEnum(schema: unknown): boolean {
+function schemaHasEnum(schema: unknown): boolean {
   const values = readRecord(schema).enum;
   return Array.isArray(values) && values.length > 0;
 }
 
 /** True when the filtered, non-empty `oneOf`/`anyOf` alternatives all have `const`. */
-export function schemaHasConstAlternatives(schema: unknown, key: 'oneOf' | 'anyOf'): boolean {
+function schemaHasConstAlternatives(schema: unknown, key: 'oneOf' | 'anyOf'): boolean {
   const alts = schemaAlternatives(readRecord(schema), key);
   return !!alts && alts.length > 0 && alts.every((alt) => Object.prototype.hasOwnProperty.call(alt, 'const'));
 }

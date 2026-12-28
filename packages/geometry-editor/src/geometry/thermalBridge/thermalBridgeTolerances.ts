@@ -16,10 +16,10 @@ export const ADJACENT_WALL_COINCIDENT_PERP_TOL_M = 0.12;
 export const FAR_FROM_HOST_TOL_M = 0.35;
 
 /** Inventory: TB length vs matched edge span — absolute tolerance (m). */
-export const LENGTH_VS_SPAN_ABS_TOL_M = 0.08;
+const LENGTH_VS_SPAN_ABS_TOL_M = 0.08;
 
 /** Inventory: TB length vs matched edge span — relative tolerance. */
-export const LENGTH_VS_SPAN_REL_TOL = 0.02;
+const LENGTH_VS_SPAN_REL_TOL = 0.02;
 
 /** E16/E17: TB plan position vs intersection of the two host wall lines (m). */
 export const E16_E17_CORNER_PLAN_TOL_M = 0.18;

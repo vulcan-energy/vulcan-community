@@ -48,6 +48,12 @@ export const resolveGuideOverlaySourceForFloor = (
   floorZ: number,
 ): ResolvedGuideOverlay<GuideOverlaySource> => resolve(byFloor, floorZ);
 
+/** The source of a picture, whichever floor holds its record: a moved floor holds none of its own. */
+export const guideOverlaySourceOfPicture = (
+  byFloor: GuideOverlaySourceByFloor,
+  path: string,
+): GuideOverlaySource | undefined => Object.values(byFloor).find((source) => source.derived_overlay_path === path);
+
 const referencedPaths = (byFloor: Record<number, GuideOverlay>): Set<string> => {
   const out = new Set<string>();
   for (const k of Object.keys(byFloor)) {
@@ -68,13 +74,4 @@ export const nearestLowerFloorWithOverlayRecord = (
   const keys = numericFloorKeys(byFloor);
   const below = keys.filter((k) => k < floorZ).sort((a, b) => b - a)[0];
   return below === undefined ? null : below;
-};
-
-export const allOverlaySourcePaths = (byFloor: GuideOverlaySourceByFloor): string[] => {
-  const out = new Set<string>();
-  for (const k of Object.keys(byFloor)) {
-    const sp = byFloor[Number(k)]?.source_path;
-    if (sp) out.add(sp);
-  }
-  return Array.from(out);
 };

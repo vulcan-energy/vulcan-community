@@ -6,11 +6,11 @@
  * Enable in DevTools: localStorage.setItem('vulcan:debug-geometry-history', '1') then reload.
  * Disable: localStorage.removeItem('vulcan:debug-geometry-history')
  */
-export const GEOMETRY_HISTORY_DEBUG_STORAGE_KEY = 'vulcan:debug-geometry-history';
+const GEOMETRY_HISTORY_DEBUG_STORAGE_KEY = 'vulcan:debug-geometry-history';
 
 const PREFIX = '[GeometryHistory]';
 
-export function isGeometryHistoryDebugEnabled(): boolean {
+function isGeometryHistoryDebugEnabled(): boolean {
   try {
     if (typeof localStorage === 'undefined') {
       return false;

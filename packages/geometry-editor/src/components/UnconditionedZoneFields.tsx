@@ -8,6 +8,7 @@ import type { Element } from '../geometry/types';
 import { useGeometrySchemaPort } from '../../../geometry-editor-host/src/editorServicePorts';
 import { targetSchemaMode } from '../../../geometry-editor-host/src/schemaPort';
 import { readRecord } from '../lib/jsonTypes';
+import { atFieldPointers } from '../lib/systemSchemaFlatten';
 import { generateUniqueElementName } from '../lib/elementAutoNaming';
 import { useTargetRules } from '../hooks/useTargetRules';
 import {
@@ -18,11 +19,11 @@ import {
   shadingDef,
   takesUnconditionedZones,
   unconditionedZoneNames,
+  withUnconditionedZone,
   ZONE_UNCONDITIONED,
 } from '../lib/unconditionedZones';
-import { RU_CALCULATOR_STATE_KEY } from '../lib/unheatedSpaceRu';
 import { useGeometryStore } from '../stores/geometryStore';
-import { clearOfPoints } from '../lib/roofPart';
+import { besideOnStorey, clearOfPoints } from '../lib/roofPart';
 import { CompactSegmentedControl } from './WindowDetailControls';
 import { DirectAdvancedFields } from './DirectAdvancedFields';
 import { StandardDropdown } from './StandardDropdown';
@@ -33,7 +34,7 @@ const NEW_ZONE = '\u0000new-zone';
 const OPAQUE = 'BuildingElementZoneUnconditionedOpaque';
 const TRANSPARENT = 'BuildingElementZoneUnconditionedTransparent';
 // HEM's own values for a blank coefficient (BS EN ISO 52016-1 Tables B.5 and B.16, as the schema states).
-const ZONE_DEFAULTS = { coeff_ventilation_unconditioned_zone: 0.5, coeff_temp_limit_unconditioned_zone: 1 };
+const ZONE_DEFAULTS = atFieldPointers({ coeff_ventilation_unconditioned_zone: 0.5, coeff_temp_limit_unconditioned_zone: 1 });
 
 function useZoneTarget() {
   const schemaPort = useGeometrySchemaPort();
@@ -60,19 +61,14 @@ export function UnheatedSpaceFrom({ element, commit, editElement }: {
   if (!takes && zone === undefined) return null;
 
   const extra = readRecord(element.extra_json);
-  const link = (name: string) => {
-    const next: Record<string, unknown> = { ...extra, [ZONE_UNCONDITIONED]: name };
-    delete next.thermal_resistance_unconditioned_space;
-    delete next[RU_CALCULATOR_STATE_KEY];
-    commit(next);
-  };
+  const link = (name: string) => commit(withUnconditionedZone(extra, name));
   const addZone = () => {
     const systems = Object.values(elementsById).flatMap((e) => (e.type === 'System' ? [e.name] : []));
     const name = generateUniqueElementName('Unconditioned zone', [...systems, ...zones]);
     const anchor = element.coordinates?.[0] ?? { x: 0, y: 0, z: 0 };
     addElement({
       name, type: 'System', subcategory: ZONE_UNCONDITIONED, zoneId: element.zoneId, parent_element: null,
-      coordinates: [clearOfPoints(Object.values(elementsById), '', { x: anchor.x + 0.75, y: anchor.y + 0.75, z: anchor.z ?? 0 }, null)],
+      coordinates: [clearOfPoints(Object.values(elementsById), '', besideOnStorey(Object.values(elementsById), { ...anchor, z: anchor.z ?? 0 }, [{ x: 0.75, y: 0.75 }])[0]!, null)],
       extra_json: { [ZONE_UNCONDITIONED]: { [name]: { method: 'Calculated' } } },
     } as unknown as Omit<Element, 'id'>);
     link(name);

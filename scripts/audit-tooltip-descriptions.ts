@@ -26,6 +26,7 @@ import {
 import {
   collectVisibleModelAuthoringNumericFields,
   fieldPresentationGapDiagnostics,
+  missingDescriptionDiagnostics,
   MODEL_AUTHORING_FIELD_CONFIGURATIONS,
 } from '../packages/geometry-editor/src/lib/modelAuthoringFieldAudit';
 
@@ -57,6 +58,7 @@ async function main(): Promise<void> {
     configurations,
   );
   const gaps = fieldPresentationGapDiagnostics(fields);
+  const leafFields = collectVisibleModelAuthoringNumericFields(canonicalGeometrySchemaPort, configurations, 'leaf');
   const unitResolutionSources = Object.fromEntries(
     Array.from(fields.reduce((counts, { presentation }) => {
       const key = presentation.unit.status === 'resolved'
@@ -66,16 +68,7 @@ async function main(): Promise<void> {
       return counts;
     }, new Map<string, number>()).entries()).sort(([left], [right]) => left.localeCompare(right)),
   );
-  const missingDescriptions = fields
-    .filter(({ presentation }) => !presentation.description?.trim())
-    .map(({ configuration, propertyPath, presentation }) => [
-      `mode=${configuration.mode}`,
-      `type=${configuration.elementType}`,
-      `subtype=${configuration.subtype ?? '-'}`,
-      `path=${propertyPath}`,
-      `metadata=${presentation.overrideMetadata?.key ?? presentation.schemaInfo?.source ?? '-'}`,
-    ].join(' '))
-    .sort((a, b) => a.localeCompare(b));
+  const missingDescriptions = missingDescriptionDiagnostics(leafFields);
 
   if (process.argv.includes('--json')) {
     process.stdout.write(`${JSON.stringify({
@@ -97,7 +90,7 @@ async function main(): Promise<void> {
     ].join('\n'));
   }
 
-  if (gaps.length > 0) process.exitCode = 1;
+  if (gaps.length > 0 || missingDescriptions.length > 0) process.exitCode = 1;
 }
 
 main()

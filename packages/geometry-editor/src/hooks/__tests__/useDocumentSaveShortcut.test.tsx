@@ -83,6 +83,17 @@ function dispatchSaveShortcut(modifier: 'meta' | 'control'): KeyboardEvent {
 }
 
 describe('useDocumentSaveShortcut', () => {
+  it('ends the edit of the field in use before it saves, and leaves the field in use', () => {
+    const order: string[] = [];
+    render(<ShortcutOwner documentHost={documentHostHarness()} label="First" saveAction={() => order.push('save')} />);
+    const field = screen.getByLabelText('First input');
+    field.addEventListener('blur', () => order.push('field'));
+    field.focus();
+    dispatchSaveShortcut('meta');
+    expect(order).toEqual(['field', 'save']);
+    expect(document.activeElement).toBe(field);
+  });
+
   it('routes keyboard Save through the focused editor action so review is shared', () => {
     const firstHost = documentHostHarness();
     const secondHost = documentHostHarness();

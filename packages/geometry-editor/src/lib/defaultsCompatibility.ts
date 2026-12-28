@@ -112,7 +112,7 @@ export function inspectDefaultsCompatibility(
     for (const ventType of MECHANICAL_VENTILATION_TYPES) {
       if (!presentVentTypes.has(ventType)) {
         warnings.push(
-          `Missing MechanicalVentilation template for vent_type='${ventType}' (required for strict CSV merges)`,
+          `The defaults file has no mechanical ventilation preset for ${ventType}.`,
         );
       }
     }

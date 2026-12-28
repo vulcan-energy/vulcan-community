@@ -23,16 +23,19 @@ export function defaultsFileLabel(path: string): string {
 }
 
 /*
- * What a run says about the model's defaults file: what is wrong and the control that fixes it, never a file path
- * or a version code. Global Settings, Fabric offers "Use the <template>" when the model's file is not the one its
- * HEM version runs.
+ * What a run says about the model's defaults file: what is wrong and what to do, never a file path, a version code or
+ * a UI action (DESIGN_PRINCIPLES principle 6). Global Settings, Fabric offers "Use the <template>" when the model's
+ * file is not the one its HEM version runs; Workspace offers Restore sample library.
  */
-const templateButton = (standardPath: string) => `In Global Settings, Fabric, click Use the ${BUILT_IN_FABRIC_FILES[standardPath] ?? 'template'}.`;
-export const defaultsFileNotTargets = (standardPath: string) => `The defaults file is not the one this HEM version runs. ${templateButton(standardPath)}`;
-export const DEFAULTS_FILE_OLD_COPY = 'The defaults file is an old copy. In Workspace (profile menu), click Restore Sample Library.';
-/** A file the sample library ships comes back with Restore Sample Library; any other file is replaced by the template. */
+export const defaultsFileNotTargets = (standardPath: string) => {
+  const template = BUILT_IN_FABRIC_FILES[standardPath] ?? 'template';
+  return `This HEM version runs only with the ${template}, and the model uses another defaults file. Change it to the ${template} in Global Settings, Fabric.`;
+};
+const RESTORE_LIBRARY = 'Restore the sample library in Workspace (profile menu).';
+export const DEFAULTS_FILE_OLD_COPY = `The defaults file is an old copy. ${RESTORE_LIBRARY}`;
+/** A file the sample library ships comes back with Restore sample library; any other file is replaced by the template. */
 const restoreOrReplace = (path: string) => (BUILT_IN_FABRIC_FILES[path]
-  ? 'In Workspace (profile menu), click Restore Sample Library.'
+  ? RESTORE_LIBRARY
   : 'In Global Settings, Fabric, use the template this HEM version runs.');
 export const defaultsFileMissing = (path: string) => `The defaults file is missing. ${restoreOrReplace(path)}`;
 export const defaultsFileDamaged = (path: string) => `The defaults file is damaged. ${restoreOrReplace(path)}`;

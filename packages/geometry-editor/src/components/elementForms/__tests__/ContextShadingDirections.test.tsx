@@ -18,7 +18,7 @@ describe('Directions table', () => {
       <ContextShadingDirections
         rows={rows}
         editable={false}
-        issues={[null, { message: "Direction 264°–335°: distance is 0 m. The object touches or overlaps the dwelling's closest wall. HEM needs a distance above 0. Move it away from the wall.", variant: 'error' }]}
+        issues={[null, { message: "Direction 264°–335°: distance is 0 m. The object touches or overlaps the dwelling's closest wall. HEM needs a distance above 0. Move the object away from the wall.", variant: 'error' }]}
         hoveredIndex={null}
         onHover={vi.fn()}
       />,
@@ -29,7 +29,7 @@ describe('Directions table', () => {
     expect(screen.getByTestId('context-shading-direction-1')).toHaveTextContent('2643350.00');
     expect(first.querySelector('.field-validation-indicator')).toBeNull();
     expect(screen.getByTestId('context-shading-direction-1').querySelector('.field-validation-indicator'))
-      .toHaveAttribute('title', "Direction 264°–335°: distance is 0 m. The object touches or overlaps the dwelling's closest wall. HEM needs a distance above 0. Move it away from the wall.");
+      .toHaveAttribute('title', "Direction 264°–335°: distance is 0 m. The object touches or overlaps the dwelling's closest wall. HEM needs a distance above 0. Move the object away from the wall.");
   });
 
   it('reports the row under the pointer, and marks the hovered row', () => {
@@ -164,5 +164,10 @@ describe('editStoredRow', () => {
     // A gap is allowed, and so is a distance edit.
     expect(editStoredRow(row, 0, 'end_angle', 250)).toMatchObject({ end_angle: 335 });
     expect(editStoredRow(row, 0, 'distance', 2)).not.toBeNull();
+  });
+
+  it('opens each column\'s field help from its head, as a form label does', () => {
+    render(<ContextShadingDirections rows={rows} editable={false} issues={noIssues} hoveredIndex={null} onHover={vi.fn()} />);
+    for (const head of ['From (°)', 'To (°)', 'Distance (m)']) expect(screen.getByRole('button', { name: `Help: ${head}` }), head).toBeInTheDocument();
   });
 });

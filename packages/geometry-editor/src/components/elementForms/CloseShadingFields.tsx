@@ -5,6 +5,7 @@ import type { Element } from '../../geometry/types';
 import { useKeyedState } from '../../hooks/useKeyedState';
 import { CLOSE_SHADING_KINDS, closeShadingOptions, drawnCloseShading, type CloseShadingKind } from '../../lib/windowOpenings';
 import { StandardDropdown } from '../StandardDropdown';
+import { Tooltip } from '../Tooltip';
 
 /** The add buttons: a side fin adds both fins, as a fin is surveyed per side. */
 const ADD_GROUPS: readonly { label: string; kinds: readonly CloseShadingKind[] }[] = [
@@ -66,29 +67,31 @@ export function CloseShadingFields({ windowName, kinds, elementsById, updateElem
     const { kind, label, depth, stated } = shown[0]!;
     return <div style={{ display: 'contents' }}>
       <div className="element-label">{`Window ${label.toLowerCase()}`}</div>
-      <div className="element-input" style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-xs)' }}>
+      <div className="element-input" data-field-key={kind} style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-xs)' }}>
         <StandardDropdown aria-label={`${windowName} ${label.toLowerCase()}`} value={stated}
           placeholder={shown[0]!.drawnFeature ? `Drawn${depth === undefined ? '' : ` ${depth} m`}: choose what it is` : 'None'}
           options={closeShadingOptions(kind, depth)} onChange={(value) => write(kind, value)} variant="ghost" size="md"
-          title={optionTitle(kind, depth, stated)} />
-        {stated && <button type="button" className="btn btn-ghost btn-sm element-editor-input-action" onClick={() => write(kind, undefined)}
-          aria-label={`Clear the window ${label.toLowerCase()}`} title="Clear">✕</button>}
+          hint={optionTitle(kind, depth, stated)} />
+        {stated && <Tooltip tier="hint"><button type="button" className="btn btn-ghost btn-sm element-editor-input-action" onClick={() => write(kind, undefined)}
+          aria-label={`Clear the window ${label.toLowerCase()}`}>✕</button></Tooltip>}
       </div>
     </div>;
   }
   const fields = shown.map(({ kind, label, depth, drawnFeature, stated }) => (
-    <div key={kind} style={{ display: 'grid', gap: 4, minWidth: 0 }}>
+    <div key={kind} data-field-key={kind} style={{ display: 'grid', gap: 4, minWidth: 0 }}>
       <div className="element-label" style={{ margin: 0 }}>{label}</div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-xs)', minWidth: 0 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <StandardDropdown aria-label={`${windowName} ${label.toLowerCase()}`} value={stated}
             placeholder={drawnFeature ? `Drawn${depth === undefined ? '' : ` ${depth} m`}: choose what it is` : 'Choose'}
             options={closeShadingOptions(kind, depth)} onChange={(value) => write(kind, value)} variant="ghost" size="md"
-            title={optionTitle(kind, depth, stated)} />
+            hint={optionTitle(kind, depth, stated)} />
         </div>
         {(stated || !drawnFeature) && (
-          <button type="button" className="btn btn-ghost btn-sm element-editor-input-action" onClick={() => remove(kind)}
-            aria-label={`Remove the ${label.toLowerCase()}`} title={`Remove the ${label.toLowerCase()}`}>✕</button>
+          <Tooltip tier="hint">
+            <button type="button" className="btn btn-ghost btn-sm element-editor-input-action" onClick={() => remove(kind)}
+              aria-label={`Remove the ${label.toLowerCase()}`}>✕</button>
+          </Tooltip>
         )}
       </div>
       {drawnFeature && <div className="field-source-note">from the drawing</div>}
@@ -109,7 +112,7 @@ export function CloseShadingFields({ windowName, kinds, elementsById, updateElem
         </div>
       )}
       {shown.length > 0 && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>{fields}</div>
+        <div data-message-row style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>{fields}</div>
       )}
     </div>
   );

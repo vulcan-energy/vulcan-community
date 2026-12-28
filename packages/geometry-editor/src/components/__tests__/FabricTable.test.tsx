@@ -6,6 +6,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GeometryWorkspaceResourcePort } from "../../../../geometry-editor-host/src/index";
 import { FabricTable } from "../FabricTable";
+import { PageDialogs } from "../PageDialogs";
+import { currentUndoToast } from "../../lib/undoToast";
 import { FabricTabCloseContext } from "../fabricTabCloseContext";
 import { builtInFabricPresets, failFabricPresetRules, presetValueFor, setFabricPresetRules } from "../../lib/fabricPreset";
 import type { BundledAssemblyLibrary } from "../../lib/assemblyLibrary";
@@ -13,6 +15,7 @@ import { computePatchFromSavedAssembly } from "../../lib/multiSelectAssemblyAppl
 import { registerFakeAssemblyFabric } from "../../lib/__tests__/fakeAssemblyFabric";
 import { fakeFabricPresetRules, registerFakeFabricPresets, statedFabricPreset } from "../../lib/__tests__/fakeFabricPresets";
 import { createGeometryStore, GeometryStoreProvider } from "../../stores/geometryStore";
+import { asOlderWriter } from '../../lib/__tests__/olderWriter';
 
 registerFakeAssemblyFabric();
 registerFakeFabricPresets();
@@ -52,13 +55,13 @@ function resources(files: Record<string, string> = {}, overrides: Partial<Geomet
   };
 }
 
-function setup(elements: Record<string, unknown>, options: { defaultsJson?: unknown; family?: "fhs" | "epc"; port?: GeometryWorkspaceResourcePort; close?: () => void; fileLabel?: string; store?: ReturnType<typeof createGeometryStore> } = {}) {
+function setup(elements: Record<string, unknown>, options: { defaultsJson?: unknown; family?: "fhs" | "epc"; port?: GeometryWorkspaceResourcePort; close?: () => void; fileLabel?: string; store?: ReturnType<typeof createGeometryStore>; dialogs?: boolean } = {}) {
   const store = options.store ?? createGeometryStore({ defaultDefaultsPath: null });
   if (!options.store) {
     store.setState({
       elementsById: elements as never, elementIds: Object.keys(elements), defaultsJson: (options.defaultsJson ?? FABRIC_FILE) as never,
       // History entries are the saved CSV, so the fixture must be exportable.
-      zones: [{ id: "zone", name: "Zone", floorArea: 1, height: 2 }] as never, zoneIds: ["zone"],
+      zones: [{ id: "zone", name: "Zone", floorArea: 1, height: 2 }],
     });
   }
   const { container } = render(
@@ -66,6 +69,8 @@ function setup(elements: Record<string, unknown>, options: { defaultsJson?: unkn
       <FabricTabCloseContext value={options.close ?? null}>
         <FabricTable workspaceResourcePort={options.port ?? resources()} family={options.family ?? "fhs"} fileLabel={options.fileLabel ?? "Standard template"} />
       </FabricTabCloseContext>
+      {/* The page's questions (`dialogs`): Save fabric preset… asks for the name. */}
+      {options.dialogs ? <PageDialogs /> : null}
     </GeometryStoreProvider>,
   );
   const row = (key: string) => container.querySelector(`[data-fabric-row="${key}"]`) as HTMLElement;
@@ -80,6 +85,19 @@ afterEach(() => {
 });
 
 type User = ReturnType<typeof userEvent.setup>;
+/** Answers Save fabric preset…'s question with `name`. */
+async function nameIt(user: User, name: string) {
+  const dialog = await screen.findByRole("dialog", { name: "Save fabric preset" });
+  const field = within(dialog).getByRole("textbox", { name: "Name" });
+  await user.clear(field);
+  await user.type(field, `${name}{Enter}`);
+}
+/** Chooses `button` in the open question `title`. */
+async function answer(user: User, title: string, button: string) {
+  await user.click(within(await screen.findByRole("dialog", { name: title })).getByRole("button", { name: button }));
+}
+/** The Fabric tab's failure notice. */
+const refusal = () => currentUndoToast()?.error ? currentUndoToast()!.message : null;
 /** Add from library…, then one of its items. */
 async function pick(user: User, name: string | RegExp) {
   await user.click(screen.getByRole("button", { name: "Add from library…" }));
@@ -156,7 +174,7 @@ describe("FabricTable", () => {
       "Preset", "Used by", "U-value W/m²·K", "Build-up", "External walls", "Party walls", "Walls to unheated space", "Internal walls",
       "Roofs", "Ground floors", "Windows", "Doors",
     ]);
-    expect(row("wall")).toHaveTextContent(/^Standard template0/);
+    expect(row("wall")).toHaveTextContent(/^Standard templateThis preset gives no fabric values\. Enter them in this row, or click Add from library…0/);
     // The defaults file gives no fabric values (design facts): the cell is blank, to be stated.
     expect(cell("External walls U-value").value).toBe("");
     // A preset that states them shows them.
@@ -205,6 +223,36 @@ describe("FabricTable", () => {
     expect(store.getState().creationDefaultAssemblyIds.wall).toBeUndefined();
   });
 
+  it("gives a type's build-up to its walls with no fabric of their own too, in one undo step", async () => {
+    const user = userEvent.setup();
+    const board = { id: "board", name: "Board", shortName: "board", lambda_W_mK: 0.04, density_kg_m3: 500, specific_heat_J_kg_K: 1500 };
+    const sample = { id: "example.wall", name: "Sample wall", elementType: "wall", layers: [{ kind: "solid", materialId: "board", thickness_m: 0.2 }] };
+    const library = { materialsById: new Map([["board", board]]), cavityResistanceByType: new Map(), cavityRows: [], examples: [sample], materialCategories: [] } as unknown as BundledAssemblyLibrary;
+    // A new build's walls before any fabric (the EPC template gives none), and one with its own U-value.
+    const { store, row, extra } = setup({ a: wall("a", "Wall A"), b: wall("b", "Wall B"), c: wall("c", "Wall C", { u_value: 0.3 }) });
+    act(() => store.setState({ bundledAssemblyLibrary: library }));
+    await user.click(within(row("wall")).getByRole("button", { name: "Build-up, External walls" }));
+    await waitFor(() => expect(screen.getByRole("listbox").parentElement).toHaveStyle({ pointerEvents: "auto" }));
+    await user.click(screen.getByRole("option", { name: /Sample wall/ }));
+    expect(store.getState().creationDefaultAssemblyIds.wall).toBe("example.wall");
+    expect(extra("a").vulcan_assembly_v1).toBeTruthy();
+    expect(extra("b").vulcan_assembly_v1).toBeTruthy();
+    // A wall with fabric of its own keeps it.
+    expect(extra("c")).toEqual({ u_value: 0.3 });
+    expect(currentUndoToast()?.message).toBe("2 external walls with no fabric of their own take the build-up Sample wall.");
+    // The row says what holds the values now: the build-up, written into the walls.
+    expect(row("wall")).toHaveTextContent("This preset gives no fabric values. Its elements take their values from the build-up. Enter the other values in this row.");
+    expect(row("wall")).toHaveTextContent("3 · 2 with a build-up · 1 with own values");
+    // A saved wall that holds its build-up and a U-value of its own over it: it counts in both.
+    const a = store.getState().elementsById.a!;
+    act(() => store.setState({ elementsById: { ...store.getState().elementsById, a: { ...a, extra_json: { ...extra("a"), u_value: 0.15 } } } }));
+    expect(row("wall")).toHaveTextContent("3 · 2 with a build-up · 2 with own values");
+    act(() => store.setState({ elementsById: { ...store.getState().elementsById, a } }));
+    act(() => store.getState().undo());
+    expect(extra("a").vulcan_assembly_v1).toBeUndefined();
+    expect(store.getState().creationDefaultAssemblyIds.wall).toBeUndefined();
+  });
+
   it("gives a second preset of a kind its own build-up, which an element drawn with it takes", async () => {
     const user = userEvent.setup();
     const board = { id: "board", name: "Board", shortName: "board", lambda_W_mK: 0.04, density_kg_m3: 500, specific_heat_J_kg_K: 1500 };
@@ -229,10 +277,46 @@ describe("FabricTable", () => {
     expect(store.getState().fabricPreset?.presets?.[0]?.buildUp).toBeUndefined();
   });
 
+  it("gives another preset's build-up to its walls with no fabric, but not to walls whose preset gives a value it writes", async () => {
+    const user = userEvent.setup();
+    const board = { id: "board", name: "Board", shortName: "board", lambda_W_mK: 0.04, density_kg_m3: 500, specific_heat_J_kg_K: 1500 };
+    const sample = { id: "example.wall", name: "Sample wall", elementType: "wall", layers: [{ kind: "solid", materialId: "board", thickness_m: 0.2 }] };
+    const library = { materialsById: new Map([["board", board]]), cavityResistanceByType: new Map(), cavityRows: [], examples: [sample], materialCategories: [] } as unknown as BundledAssemblyLibrary;
+    const follows = (id: string) => ({ preset_id: id });
+    const { store, extra } = setup({ a: wall("a", "Wall A", follows("bare")), b: wall("b", "Wall B", follows("tc")), c: wall("c", "Wall C", follows("adl")) });
+    act(() => {
+      store.setState({ bundledAssemblyLibrary: library });
+      store.getState().setFabricPreset({ name: "Plot 7", family: "fhs", version: 3, values: {}, presets: [
+        { id: "bare", row: "wall", name: "Bare wall", values: {} },
+        { id: "tc", row: "wall", name: "Timber-clad wall", values: { areal_heat_capacity: 75000 } },
+        { id: "adl", row: "wall", name: "Limiting wall", values: { u_value: 0.26 } },
+      ] });
+    });
+    const pick = async (id: string, name: string) => {
+      const row = document.querySelector(`[data-fabric-preset="${id}"]`) as HTMLElement;
+      await user.click(within(row).getByRole("button", { name: `Build-up, ${name}` }));
+      await waitFor(() => expect(screen.getByRole("listbox").parentElement).toHaveStyle({ pointerEvents: "auto" }));
+      await user.click(screen.getByRole("option", { name: /Sample wall/ }));
+    };
+    await pick("bare", "Bare wall");
+    expect(extra("a").vulcan_assembly_v1).toBeTruthy();
+    expect(currentUndoToast()?.message).toMatch(/\. 1 external wall with no fabric of its own takes the build-up Sample wall\.$/);
+    act(() => store.getState().undo());
+    expect(extra("a").vulcan_assembly_v1).toBeUndefined();
+    expect(store.getState().fabricPreset?.presets?.[0]?.buildUp).toBeUndefined();
+    // The preset's own heat capacity stays in force: the wall takes nothing.
+    await pick("tc", "Timber-clad wall");
+    expect(extra("b").vulcan_assembly_v1).toBeUndefined();
+    expect(store.getState().fabricPreset?.presets?.[1]?.buildUp).toBe("example.wall");
+    // A limiting U-value (AD L 2026) stays in force too.
+    await pick("adl", "Limiting wall");
+    expect(extra("c").vulcan_assembly_v1).toBeUndefined();
+  });
+
   it("opens a model saved with the old Part L 2021 built-in as AD L 2026 limiting values, and says so", () => {
     const old = '{"name":"Part L 2021","family":"fhs","values":{"wall":{"u_value":0.26},"adjacent_wall":{"u_value":0.26},"roof":{"u_value":0.16},"door":{"u_value":1.6},"ground_floor":{"thermal_resistance_floor_construction":4.5},"window":{"u_value":1.6,"g_value":0.63}}}';
     const { store: first } = setup({ a: wall("a", "Wall A") });
-    const csv = first.getState().generateCSV({ allowUnresolvedMigration: true })
+    const csv = asOlderWriter(first.getState().generateCSV({ allowUnresolvedMigration: true }))
       .replace(/^(Metadata[^\n]*\n)/, `$1FabricPreset,"${old.replace(/"/g, '""')}",,,,,,,,,,,,,\n`);
     cleanup();
     const store = createGeometryStore({ defaultDefaultsPath: null });
@@ -275,11 +359,88 @@ describe("FabricTable", () => {
     const { store, row, cell } = setup({ p: party });
     await libraryMenu(user);
     const choice = screen.getByRole("menuitem", { name: "AD L 2026 limiting values" });
-    expect(choice).toHaveAttribute("title", "U-values at the limits in Approved Document L 2026 Volume 1, Table 3.1. The floor limit is U 0.18. Vulcan works out a floor's U-value from its layers and shape, so this preset gives the floor R 4.5 m²·K/W. Table 3.1 sets no g-value; Vulcan uses 0.63. For a rooflight at 2.2, choose the preset Rooflight on the rooflight.");
+    expect(choice).toHaveAccessibleDescription("U-values at the limits in Approved Document L 2026 Volume 1, Table 3.1. The floor limit is U 0.18. Vulcan works out a floor's U-value from its layers and shape, so this preset gives the floor R 4.5 m²·K/W. Table 3.1 sets no g-value; Vulcan uses 0.63. For a rooflight at 2.2, choose the preset Rooflight on the rooflight.");
     await user.click(choice);
     expect(cell("Party walls whole-wall U-value").value).toBe("0.2");
     expect(row("party_wall")).toHaveTextContent("AD L 2026 limiting values1");
     expect(store.getState().fabricPreset?.values.party_wall).toEqual({ u_value_whole_wall: 0.2 });
+  });
+
+  it("edits a party wall preset's heat capacity, mass distribution, construction resistance and cavity type, as an external wall's", async () => {
+    const user = userEvent.setup();
+    const party = { id: "p", name: "Party", type: "BuildingElementPartyWall", zoneId: "zone", pitch: 90, width: 4, height: 2, area: 8, coordinates: line, extra_json: {} };
+    const { store } = setup({ p: party });
+    await user.click(screen.getAllByRole("button", { name: "Standard template" })[1]!);
+    const open = screen.getByRole("region", { name: "Standard template, open" });
+    // The template fills none of them: each says Not stated until the user chooses it.
+    for (const label of ["Heat capacity per area", "Mass distribution", "Party wall cavity type"]) {
+      expect(within(open).getByLabelText(`Standard template ${label}`)).toHaveValue("");
+    }
+    expect(within(open).getByLabelText("Standard template Construction resistance")).toHaveAttribute("placeholder", "Not stated");
+    // A defined resistance needs the cavity's own resistance, which a preset does not hold.
+    expect(within(within(open).getByLabelText("Standard template Party wall cavity type")).queryByRole("option", { name: "Defined resistance" })).toBeNull();
+    await user.selectOptions(within(open).getByLabelText("Standard template Heat capacity per area"), "Medium");
+    await user.selectOptions(within(open).getByLabelText("Standard template Mass distribution"), "D: Mass equally distributed");
+    await user.selectOptions(within(open).getByLabelText("Standard template Party wall cavity type"), "filled_sealed");
+    await user.type(within(open).getByLabelText("Standard template Construction resistance"), "0.5{Enter}");
+    const values = { areal_heat_capacity: "Medium", mass_distribution_class: "D: Mass equally distributed", party_wall_cavity_type: "filled_sealed", thermal_resistance_construction: 0.5 };
+    expect(store.getState().fabricPreset?.values.party_wall).toEqual(values);
+    // The party wall follows them, and stores none.
+    expect(presetValueFor(store.getState().elementsById.p!, store.getState().fabricPreset)).toEqual(values);
+    expect(store.getState().elementsById.p!.extra_json).toEqual({});
+    // Save and open: the row comes back as written.
+    const csv = store.getState().generateCSV({ allowUnresolvedMigration: true });
+    const reloaded = createGeometryStore({ defaultDefaultsPath: null });
+    reloaded.getState().loadFromCSV(csv);
+    expect(reloaded.getState().fabricPreset?.values.party_wall).toEqual(values);
+    // A filled and sealed cavity takes no lining: the row offers none. An unfilled one does, in the form's words.
+    expect(within(open).queryByLabelText("Standard template Party wall lining type")).toBeNull();
+    await user.selectOptions(within(open).getByLabelText("Standard template Party wall cavity type"), "unfilled_unsealed");
+    const lining = within(open).getByLabelText("Standard template Party wall lining type");
+    expect(within(lining).getAllByRole("option").map((option) => option.textContent)).toEqual(["Not stated", "Wet plaster", "Dry lined"]);
+    await user.selectOptions(lining, "dry_lined");
+    expect(store.getState().fabricPreset?.values.party_wall).toMatchObject({ party_wall_cavity_type: "unfilled_unsealed", party_wall_lining_type: "dry_lined" });
+    // A cavity that takes no lining drops it.
+    await user.selectOptions(within(open).getByLabelText("Standard template Party wall cavity type"), "solid");
+    expect(store.getState().fabricPreset?.values.party_wall).not.toHaveProperty("party_wall_lining_type");
+  });
+
+  it.each([
+    ["party_wall", "BuildingElementPartyWall", 1],
+    ["adjacent_wall", "BuildingElementAdjacentUnconditionedSpace_Simple", 2],
+    ["internal_wall", "BuildingElementAdjacentConditionedSpace", 3],
+    ["ground_floor", "BuildingElementGround", 5],
+  ] as const)("offers a %s preset the heat capacity and mass distribution the external walls take", async (row, type, index) => {
+    const user = userEvent.setup();
+    const element = { id: "e", name: "E", type, zoneId: "zone", pitch: 90, width: 4, height: 2, area: 8, coordinates: line, extra_json: {} };
+    const { store } = setup({ e: element });
+    await user.click(screen.getAllByRole("button", { name: "Standard template" })[index]!);
+    const open = screen.getByRole("region", { name: "Standard template, open" });
+    await user.selectOptions(within(open).getByLabelText("Standard template Heat capacity per area"), "Heavy");
+    await user.selectOptions(within(open).getByLabelText("Standard template Mass distribution"), "I: Mass concentrated at internal side");
+    expect(store.getState().fabricPreset?.values[row]).toMatchObject({ areal_heat_capacity: "Heavy", mass_distribution_class: "I: Mass concentrated at internal side" });
+    // Only an internal wall's preset values are the whole construction's, where its own are for half of it.
+    const whole = within(open).queryByText("The U-value and the heat capacity number are for the whole wall, not for half of it.");
+    if (row === "internal_wall") expect(whole).toBeInTheDocument();
+    else expect(whole).toBeNull();
+  });
+
+  // Not repeated elsewhere: the other open tests cover a version 1-2 upgrade and an invalid row, not a valid version 3 row of the old form.
+  it("opens a model saved with a party wall, ground floor, internal wall and wall to unheated space row of the old form unchanged", () => {
+    const old = '{"version":3,"name":"Site","family":"fhs","values":{"party_wall":{"u_value_whole_wall":0.2},"ground_floor":{"thermal_resistance_floor_construction":4.5},"internal_wall":{"u_value":0.26},"adjacent_wall":{"u_value":0.26}}}';
+    const party = { id: "p", name: "Party", type: "BuildingElementPartyWall", zoneId: "zone", pitch: 90, width: 4, height: 2, area: 8, coordinates: line, extra_json: { areal_heat_capacity: "Heavy" } };
+    const { store: first } = setup({ p: party });
+    const csv = first.getState().generateCSV({ allowUnresolvedMigration: true })
+      .replace(/^(Metadata[^\n]*\n)/, `$1FabricPreset,"${old.replace(/"/g, '""')}",,,,,,,,,,,,,\n`);
+    cleanup();
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().loadFromCSV(csv);
+    expect(store.getState().fabricPreset).toEqual(JSON.parse(old));
+    const p = Object.values(store.getState().elementsById).find((element) => element.name === "Party")!;
+    // The party wall takes the whole-wall U-value only; its own heat capacity stays its own.
+    expect(presetValueFor(p, store.getState().fabricPreset)).toEqual({ u_value_whole_wall: 0.2 });
+    expect(store.getState().generateCSV({ allowUnresolvedMigration: true }).split("\n").filter((line) => line.startsWith("FabricPreset,")))
+      .toEqual(csv.split("\n").filter((line) => line.startsWith("FabricPreset,")));
   });
 
   it("lists each type's other presets under it, with the elements that use each one", async () => {
@@ -355,7 +516,6 @@ describe("FabricTable", () => {
 
   it("changes nothing when the chosen set has a preset of the same type and name as one of the model's", async () => {
     const user = userEvent.setup();
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
     const rooflight = { id: "r1", row: "window" as const, name: "Rooflight", values: { u_value: 2.2 } };
     const site = { name: "Site", family: "fhs", values: {}, version: 2, presets: [{ ...rooflight, id: "r2" }] };
     const port = resources({ "input/fabric_presets/site.json": JSON.stringify(site) });
@@ -364,7 +524,7 @@ describe("FabricTable", () => {
     act(() => store.getState().setFabricPreset(model));
     await waitFor(() => expect(port.list).toHaveBeenCalled());
     await pick(user, "Site");
-    expect(alert).toHaveBeenCalledWith("Not changed: this model and Site each have a preset named Rooflight for windows. Change the name in the preset file, then choose it again.");
+    expect(refusal()).toBe("Not changed: this model and Site each have a preset named Rooflight for windows. Change the name in the preset file, then choose it again.");
     expect(store.getState().fabricPreset).toEqual(model);
   });
 
@@ -385,11 +545,11 @@ describe("FabricTable", () => {
   it("saves the model's other presets with the fabric preset", async () => {
     const user = userEvent.setup();
     const port = resources();
-    vi.spyOn(window, "prompt").mockReturnValue("Site spec");
-    const { store } = setup({ a: wall("a", "Wall A") }, { port });
+    const { store } = setup({ a: wall("a", "Wall A") }, { port, dialogs: true });
     const rooflight = { id: "r1", row: "window" as const, name: "Rooflight", values: { u_value: 2.2 } };
     act(() => store.getState().setFabricPreset({ name: "Plot 7", family: "fhs", values: { wall: { u_value: 0.2 } }, version: 2, presets: [rooflight] }));
     await user.click(screen.getByRole("button", { name: "Save fabric preset…" }));
+    await nameIt(user, "Site spec");
     await waitFor(() => expect(port.writeText).toHaveBeenCalled());
     const saved = JSON.parse((vi.mocked(port.writeText).mock.calls[0] as unknown as [string, string])[1]);
     expect(saved).toMatchObject({ name: "Site spec", version: 3, presets: [rooflight] });
@@ -485,17 +645,29 @@ describe("FabricTable", () => {
     // The EPC template's elements have no U-value: elements must state their own.
     const epc = { Zone: { "zone 1": { BuildingElement: { "wall 0": { type: "BuildingElementOpaque", pitch: 90 } } } } };
     const { row, cell } = setup({ b: wall("b", "Wall B", { u_value: 0.3 }) }, { defaultsJson: epc, family: "epc" });
-    expect(row("wall")).toHaveTextContent(/^Standard template1 · 1 with own values/);
+    expect(row("wall")).toHaveTextContent(/^Standard templateThis preset gives no fabric values\. Enter them in this row, or click Add from library…1 · 1 with own values/);
     expect(cell("External walls U-value").value).toBe("");
     await user.click(screen.getByRole("button", { name: "Apply to all elements…" }));
     expect(screen.getByText("Every element already follows this table.")).toBeInTheDocument();
+  });
+
+  // F12: a new model's first presets named for the EPC template looked like presets with values.
+  it("says on a first preset with no key values that it gives none, and where to enter them", async () => {
+    const user = userEvent.setup();
+    const { row } = setup({}, { family: "epc", fileLabel: "EPC template" });
+    const NONE = "This preset gives no fabric values. Enter them in this row, or click Add from library…";
+    // The defaults file gives no fabric values (design facts): each kind's first preset gives none.
+    expect(row("wall")).toHaveTextContent(NONE);
+    expect(screen.getAllByText(NONE)).toHaveLength(8);
+    await pick(user, "FHS notional (walls, roofs, doors, windows)");
+    expect(row("wall")).not.toHaveTextContent(NONE);
   });
 
   it("offers HEM:EPC new build the FHS notional choice and the user's own presets, and saves the table as one", async () => {
     const user = userEvent.setup();
     const saved = { name: "Our EPC spec", family: "epc", values: { wall: { u_value: 0.2 } } };
     const port = resources({ "input/fabric_presets/our_epc_spec.json": JSON.stringify(saved), "input/fabric_presets/fhs.json": JSON.stringify({ ...saved, name: "FHS one", family: "fhs" }) });
-    const { store } = setup({}, { family: "epc", port });
+    const { store } = setup({}, { family: "epc", port, dialogs: true });
     await waitFor(() => expect(port.readText).toHaveBeenCalledWith("input/fabric_presets/our_epc_spec.json"));
     const menu = await libraryMenu(user);
     await waitFor(() => expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
@@ -504,8 +676,8 @@ describe("FabricTable", () => {
     expect(menu).toHaveTextContent("Our EPC specYoursRename✕");
 
     await user.click(within(menu).getByRole("menuitem", { name: "Our EPC spec" }));
-    vi.spyOn(window, "prompt").mockReturnValue("Copy");
     await user.click(screen.getByRole("button", { name: "Save fabric preset…" }));
+    await nameIt(user, "Copy");
     await waitFor(() => expect(port.writeText).toHaveBeenCalled());
     const [path, text] = vi.mocked(port.writeText).mock.calls[0] as unknown as [string, string];
     expect(path).toBe("input/fabric_presets/copy.json");
@@ -522,7 +694,7 @@ describe("FabricTable", () => {
     expect(cell("External walls U-value").value).toBe("");
     const menu = await libraryMenu(user);
     const notional = within(menu).getByRole("menuitem", { name: "FHS notional (walls, roofs, doors, windows)" });
-    expect(notional).toHaveAttribute("title", "Notional U-values for walls, roofs, doors and windows; window g-value from the template. Not notional: floors and ceilings next to unheated space and exposed floors take 0.18, rooflights 1.2.");
+    expect(notional).toHaveAccessibleDescription("Notional U-values for walls, roofs, doors and windows; window g-value from the template. Not notional: floors and ceilings next to unheated space and exposed floors take 0.18, rooflights 1.2.");
     await user.click(notional);
     expect(store.getState().fabricPreset).toMatchObject({ name: "FHS notional (walls, roofs, doors, windows)", family: "epc" });
     expect(cell("External walls U-value").value).toBe("0.18");
@@ -550,8 +722,8 @@ describe("FabricTable", () => {
       c: adjacent("c", "BuildingElementAdjacentConditionedSpace"),
       u: adjacent("u", "BuildingElementAdjacentUnconditionedSpace_Simple"),
     });
-    expect(row("adjacent_wall")).toHaveTextContent(/^Standard template1/);
-    expect(row("internal_wall")).toHaveTextContent(/^Standard template1/);
+    expect(row("adjacent_wall")).toHaveTextContent(/^Standard templateThis preset gives no fabric values\. Enter them in this row, or click Add from library…1/);
+    expect(row("internal_wall")).toHaveTextContent(/^Standard templateThis preset gives no fabric values\. Enter them in this row, or click Add from library…1/);
     await pick(user, "AD L 2026 limiting values");
     const { elementsById, fabricPreset } = store.getState();
     expect(presetValueFor(elementsById.c!, fabricPreset)).toEqual({ u_value: 0.26 });
@@ -619,13 +791,12 @@ describe("FabricTable", () => {
     const port = resources();
     const { store, cell } = setup({ a: wall("a", "Wall A") }, { port });
     await pick(user, "AD L 2026 limiting values");
-    const prompt = vi.spyOn(window, "prompt");
     await user.clear(cell("External walls U-value"));
     await user.type(cell("External walls U-value"), "0.2{Enter}");
     expect(store.getState().fabricPreset?.name).toBe("AD L 2026 limiting values");
     expect(store.getState().fabricPreset?.values.wall).toEqual({ u_value: 0.2 });
     expect(store.getState().fabricPreset?.values.roof).toEqual({ u_value: 0.16 });
-    expect(prompt).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(port.writeText).not.toHaveBeenCalled();
     expect(builtInFabricPresets().find((item) => item.name === "AD L 2026 limiting values")?.values.wall).toEqual({ u_value: 0.26 });
     // Picking it again takes the built-in's values.
@@ -652,12 +823,12 @@ describe("FabricTable", () => {
       writeText: vi.fn(async (path: string, text: string) => { files[path] = text; }),
       exists: vi.fn(async (path: string) => path in files),
     });
-    const { store, cell } = setup({ a: wall("a", "Wall A") }, { port });
+    const { store, cell } = setup({ a: wall("a", "Wall A") }, { port, dialogs: true });
     act(() => store.getState().setFabricPreset(statedFabricPreset()));
-    const prompt = vi.spyOn(window, "prompt").mockReturnValueOnce("Plot 7");
     await user.click(screen.getByRole("button", { name: "Save fabric preset…" }));
+    expect(within(await screen.findByRole("dialog", { name: "Save fabric preset" })).getByRole("textbox", { name: "Name" })).toHaveValue("Standard template copy");
+    await nameIt(user, "Plot 7");
     await waitFor(() => expect(files["input/fabric_presets/plot_7.json"]).toBeDefined());
-    expect(prompt).toHaveBeenCalledWith("Name of the fabric preset:", "Standard template copy");
     const saved = JSON.parse(files["input/fabric_presets/plot_7.json"]!);
     expect(saved.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(store.getState().fabricPreset).toMatchObject({ name: "Plot 7", id: saved.id });
@@ -666,10 +837,10 @@ describe("FabricTable", () => {
     await user.type(cell("External walls U-value"), "0.15{Enter}");
     expect(JSON.parse(files["input/fabric_presets/plot_7.json"]!).values.wall).toEqual({ u_value: 0.18 });
     // Saving under its own name replaces its file, with the same id.
-    prompt.mockReturnValueOnce("Plot 7");
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     await user.click(screen.getByRole("button", { name: "Save fabric preset…" }));
-    expect(prompt).toHaveBeenLastCalledWith("Name of the fabric preset:", "Plot 7");
+    expect(within(await screen.findByRole("dialog", { name: "Save fabric preset" })).getByRole("textbox", { name: "Name" })).toHaveValue("Plot 7");
+    await nameIt(user, "Plot 7");
+    await answer(user, "Replace preset", "Replace");
     await waitFor(() => expect(JSON.parse(files["input/fabric_presets/plot_7.json"]!).values.wall).toEqual({ u_value: 0.15 }));
     expect(JSON.parse(files["input/fabric_presets/plot_7.json"]!).id).toBe(saved.id);
   });
@@ -686,12 +857,12 @@ describe("FabricTable", () => {
   it("saves the preset's values in full after an edit of one of them", async () => {
     const user = userEvent.setup();
     const port = resources();
-    const { store, cell } = setup({ a: wall("a", "Wall A") }, { port });
+    const { store, cell } = setup({ a: wall("a", "Wall A") }, { port, dialogs: true });
     act(() => store.getState().setFabricPreset(statedFabricPreset()));
     await user.clear(cell("External walls U-value"));
     await user.type(cell("External walls U-value"), "0.15{Enter}");
-    vi.spyOn(window, "prompt").mockReturnValue("My spec");
     await user.click(screen.getByRole("button", { name: "Save fabric preset…" }));
+    await nameIt(user, "My spec");
     await waitFor(() => expect(port.writeText).toHaveBeenCalled());
     const saved = JSON.parse((vi.mocked(port.writeText).mock.calls[0] as unknown as [string, string])[1]);
     expect(saved.values).toMatchObject({ wall: { u_value: 0.15 }, roof: { u_value: 0.11 }, door: { u_value: 1 }, window: { u_value: 1.2, g_value: 0.75 } });
@@ -723,25 +894,23 @@ describe("FabricTable", () => {
 
   it("refuses a value out of range in a cell", async () => {
     const user = userEvent.setup();
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
     const port = resources({ "input/fabric_presets/ours.json": JSON.stringify({ name: "Ours", family: "fhs", values: { wall: { u_value: 0.2 } } }) });
     const { store, cell } = setup({}, { port });
     await waitFor(() => expect(port.readText).toHaveBeenCalledWith("input/fabric_presets/ours.json"));
     await pick(user, "Ours");
     await user.clear(cell("External walls U-value"));
     await user.type(cell("External walls U-value"), "12{Enter}");
-    expect(alert).toHaveBeenCalledWith("Not changed: the external wall U-value 12 is outside 0 to 10 W/m²·K.");
+    expect(refusal()).toBe("Not changed: the external wall U-value 12 is outside 0 to 10 W/m²·K.");
     expect(store.getState().fabricPreset?.values.wall).toEqual({ u_value: 0.2 });
     await waitFor(() => expect(cell("External walls U-value").value).toBe("0.2"));
   });
 
   it("refuses a value out of range in a cell of the file's own values, without calling them a preset", async () => {
     const user = userEvent.setup();
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
     const { cell } = setup({});
     await user.clear(cell("External walls U-value"));
     await user.type(cell("External walls U-value"), "12{Enter}");
-    expect(alert).toHaveBeenCalledWith("Not changed: the external wall U-value 12 is outside 0 to 10 W/m²·K.");
+    expect(refusal()).toBe("Not changed: the external wall U-value 12 is outside 0 to 10 W/m²·K.");
   });
 
   it("leaves a preset of the other family unused, and picking the defaults file removes it", async () => {
@@ -789,12 +958,11 @@ describe("FabricTable", () => {
     const user = userEvent.setup();
     const other = { name: "Plot 7-8", family: "fhs", values: { wall: { u_value: 0.2 } } };
     const port = resources({ "input/fabric_presets/plot_7_8.json": JSON.stringify(other) }, { exists: vi.fn(async (path: string) => path === "input/fabric_presets/plot_7_8.json") });
-    setup({}, { port });
+    setup({}, { port, dialogs: true });
     await waitFor(() => expect(port.readText).toHaveBeenCalledWith("input/fabric_presets/plot_7_8.json"));
-    vi.spyOn(window, "prompt").mockReturnValue("Plot 7/8");
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
     await user.click(screen.getByRole("button", { name: "Save fabric preset…" }));
-    await waitFor(() => expect(alert).toHaveBeenCalledWith('"Plot 7/8" is too close to the name of the preset "Plot 7-8". Choose another name.'));
+    await nameIt(user, "Plot 7/8");
+    await waitFor(() => expect(refusal()).toBe('"Plot 7/8" is too close to the name of the preset "Plot 7-8". Choose another name.'));
     expect(port.writeText).not.toHaveBeenCalled();
   });
 
@@ -802,14 +970,14 @@ describe("FabricTable", () => {
     const user = userEvent.setup();
     const ours = { name: "Ours", family: "fhs", values: { wall: { u_value: 0.2 } } };
     const port = resources({ "input/fabric_presets/ours copy.json": JSON.stringify(ours) });
-    setup({}, { port });
+    setup({}, { port, dialogs: true });
     await waitFor(() => expect(port.readText).toHaveBeenCalledWith("input/fabric_presets/ours copy.json"));
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
-    vi.spyOn(window, "prompt").mockReturnValueOnce("ad l 2026 limiting values").mockReturnValueOnce("OURS");
     await user.click(screen.getByRole("button", { name: "Save fabric preset…" }));
-    await waitFor(() => expect(alert).toHaveBeenCalledWith('"ad l 2026 limiting values" is a library preset. Choose another name.'));
+    await nameIt(user, "ad l 2026 limiting values");
+    await waitFor(() => expect(refusal()).toBe('"ad l 2026 limiting values" is a library preset. Choose another name.'));
     await user.click(screen.getByRole("button", { name: "Save fabric preset…" }));
-    await waitFor(() => expect(alert).toHaveBeenCalledWith('A preset named "OURS" already exists. Choose another name.'));
+    await nameIt(user, "OURS");
+    await waitFor(() => expect(refusal()).toBe('A preset named "OURS" already exists. Choose another name.'));
     expect(port.writeText).not.toHaveBeenCalled();
   });
 
@@ -860,7 +1028,7 @@ describe("FabricTable", () => {
       writeText: vi.fn(async (path: string, text: string) => { files[path] = text; }),
       removeFile: vi.fn(async (path: string) => { delete files[path]; }),
     });
-    const { store } = setup({}, { port });
+    const { store } = setup({}, { port, dialogs: true });
     await waitFor(() => expect(port.readText).toHaveBeenCalledWith("input/fabric_presets/ours.json"));
     await pick(user, "Ours");
     const sources = await libraryMenu(user);
@@ -877,9 +1045,9 @@ describe("FabricTable", () => {
 
     files["input/base_models/plot_1.csv"] = model({ ...ours, name: "Plot spec" });
     files["input/base_models/plot_2.csv"] = model({ ...ours, name: "Plot spec" });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     await user.click(await within(sources).findByRole("button", { name: "Delete Plot spec" }));
-    await waitFor(() => expect(confirm).toHaveBeenCalledWith('Delete the fabric preset "Plot spec"? 2 saved models use it. They keep their fabric values.'));
+    expect(await screen.findByRole("dialog", { name: "Delete fabric preset" })).toHaveTextContent('Delete the fabric preset "Plot spec"? 2 saved models use it. They keep their fabric values.');
+    await answer(user, "Delete fabric preset", "Delete");
     await waitFor(() => expect(files["input/fabric_presets/plot_spec.json"]).toBeUndefined());
   });
 
@@ -905,18 +1073,39 @@ describe("FabricTable", () => {
     const entry = store.getState().fabricPreset!.presets![0]!;
     expect(entry).toMatchObject({ row: "window", name: "Window 2", values: {}, file: "window_2.json" });
     const open = await screen.findByRole("region", { name: "Window 2, open" });
-    expect(within(open).getAllByText(/./, { selector: ".fabric-preset-field__label" }).map((label) => label.textContent)).toEqual([
-      "Name", "U-value", "G-value", "Free area height", "Frame area fraction", "Blinds / curtains", "Part that opens", "Width", "Height", "Sill", "Attached shading",
+    expect([...open.querySelectorAll(".fabric-preset-field__label")].map((label) => label.textContent)).toEqual([
+      "Name", "U-value", "g-value", "Free area height", "Frame area fraction", "Blinds / curtains", "Opening type", "Part that opens",
+      "How it opens", "Opens to", "Part width", "Parts that open", "Width", "Height", "Sill", "Attached shading",
     ]);
     expect(open).toHaveTextContent("Elements follow these");
     expect(open).toHaveTextContent("A value not stated is not in the preset: each element keeps its own value, or the default.");
     expect(open).toHaveTextContent("Copied when a window takes this preset");
     expect(within(open).getByLabelText("Window 2 U-value")).toHaveAttribute("placeholder", "Not stated");
+    // Each field has the element form's help and unit; the part's width shows in %, as there.
+    const fieldOf = (label: string) => [...open.querySelectorAll(".fabric-preset-field")].find((row) => row.querySelector(".fabric-preset-field__label")!.textContent === label)!;
+    for (const label of ["U-value", "g-value", "Free area height", "Frame area fraction", "Opening type", "Opens to", "Part width", "Sill"]) {
+      expect(fieldOf(label).querySelector(".help-trigger"), label).not.toBeNull();
+    }
+    expect(["U-value", "Free area height", "Opens to", "Part width"].map((label) => fieldOf(label).querySelector(".fabric-preset-field__unit")?.textContent)).toEqual(["W/m²·K", "m", "°", "%"]);
     await waitFor(() => expect(files["input/batch_parameters/element_presets/window_2.json"]).toBeDefined());
     expect(screen.getByRole("status")).toHaveTextContent("Added Window 2 to windows. Saved as window_2.json in your presets folder.");
 
+    // Out of range: the message gives the limit in %, as the field takes it.
+    await user.type(within(open).getByLabelText("Window 2 Part width"), "130{Enter}");
+    expect(refusal()).toBe("Not changed: the window preset Window 2 part width 130 is outside 0 to 100%.");
+    // The refused cell is drawn again, blank.
+    const width = () => within(screen.getByRole("region", { name: "Window 2, open" })).getByLabelText("Window 2 Part width");
+    await waitFor(() => expect(width()).toHaveValue(""));
+    await user.type(width(), "40{Enter}");
+    expect(store.getState().fabricPreset!.presets![0]!.values).toEqual({ _vulcan_width_fraction: 0.4 });
+    const share = within(screen.getByRole("region", { name: "Window 2, open" })).getByLabelText("Window 2 Part width");
+    expect(share).toHaveValue("40");
+    await user.clear(share);
+    await user.type(share, "{Enter}");
+    expect(store.getState().fabricPreset!.presets![0]!.values).toEqual({});
+
     // Its name: the file takes it too.
-    const name = within(open).getByLabelText("Name of Window 2");
+    const name = within(screen.getByRole("region", { name: "Window 2, open" })).getByLabelText("Name of Window 2");
     await user.clear(name);
     await user.type(name, "Plot 7 window{Enter}");
     await waitFor(() => expect(files["input/batch_parameters/element_presets/plot_7_window.json"]).toBeDefined());
@@ -962,12 +1151,12 @@ describe("FabricTable", () => {
   it("saves the first preset's other values with the defaults file's key values", async () => {
     const user = userEvent.setup();
     const port = resources();
-    vi.spyOn(window, "prompt").mockReturnValue("Dark walls");
-    const { store } = setup({ a: wall("a", "Wall A") }, { port });
+    const { store } = setup({ a: wall("a", "Wall A") }, { port, dialogs: true });
     act(() => store.getState().setFabricPreset(statedFabricPreset()));
     await user.click(screen.getAllByRole("button", { name: "Standard template" })[0]!);
     await user.selectOptions(within(screen.getByRole("region", { name: "Standard template, open" })).getByLabelText("Standard template Colour"), "Dark");
     await user.click(screen.getByRole("button", { name: "Save fabric preset…" }));
+    await nameIt(user, "Dark walls");
     await waitFor(() => expect(port.writeText).toHaveBeenCalled());
     const saved = JSON.parse((vi.mocked(port.writeText).mock.calls[0] as unknown as [string, string])[1]);
     expect(saved.values.wall).toEqual({ u_value: 0.18, colour: "Dark" });
@@ -1033,7 +1222,6 @@ describe("FabricTable", () => {
 
   it("deletes a preset file with Undo, which writes it back; this model's preset of it keeps its values, with no file", async () => {
     const user = userEvent.setup();
-    const confirm = vi.spyOn(window, "confirm");
     const text = JSON.stringify({ type: "BuildingElementTransparent", label: "Plot 7 window", source: "user", extra_json: { u_value: 1.4 } });
     const files: Record<string, string> = { "input/batch_parameters/element_presets/plot_7_window.json": text };
     const port = resources(files, { removeFile: vi.fn(async (path: string) => { delete files[path]; }), writeText: vi.fn(async (path: string, body: string) => { files[path] = body; }) });
@@ -1043,8 +1231,7 @@ describe("FabricTable", () => {
     const menu = await libraryMenu(user);
     await user.click(await within(menu).findByRole("button", { name: "Delete Plot 7 window" }));
     await waitFor(() => expect(files).not.toHaveProperty("input/batch_parameters/element_presets/plot_7_window.json"));
-    // Undo, not a question first.
-    expect(confirm).not.toHaveBeenCalled();
+    // Undo, not a question first (with no question host, a question would fail the delete).
     expect(store.getState().fabricPreset?.presets?.[0]).toEqual({ id: "p7", row: "window", name: "Plot 7 window", values: { u_value: 1.4 } });
     const status = screen.getByRole("status");
     expect(status).toHaveTextContent("Deleted plot_7_window.json. Plot 7 window stays in this model, with no file.");
@@ -1055,15 +1242,13 @@ describe("FabricTable", () => {
 
   it("says why a preset file was not deleted in plain words, not the browser's error text", async () => {
     const user = userEvent.setup();
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     const files = { "input/batch_parameters/element_presets/plot_7_window.json": JSON.stringify({ type: "BuildingElementTransparent", label: "Plot 7 window", source: "user", extra_json: { u_value: 1.4 } }) };
     const port = resources(files, { removeFile: vi.fn(async () => { throw new DOMException("The request is not allowed by the user agent or the platform in the current context.", "NotAllowedError"); }) });
     setup({}, { port });
     await waitFor(() => expect(port.readText).toHaveBeenCalledWith("input/batch_parameters/element_presets/plot_7_window.json"));
     const menu = await libraryMenu(user);
     await user.click(await within(menu).findByRole("button", { name: "Delete Plot 7 window" }));
-    await waitFor(() => expect(alert).toHaveBeenCalledWith("Not deleted: Vulcan has no permission to use your workspace folder. Open the folder again."));
+    await waitFor(() => expect(refusal()).toBe("Not deleted: Vulcan has no permission to use your workspace folder. Open the folder again."));
   });
 
   it("keeps the model's change when a preset file does not save, says which file and why in red, and tries again", async () => {
@@ -1087,11 +1272,11 @@ describe("FabricTable", () => {
     const { store, row } = setup({ a: wall("a", "Wall A"), b: wall("b", "Wall B", { u_value: 0.3 }) }, { close });
     // Nothing to show: a zero count is text.
     expect(within(row("roof")).queryByRole("button", { name: "0" })).not.toBeInTheDocument();
-    await user.click(within(row("wall")).getByRole("button", { name: "1 with own values" }));
+    await user.click(within(row("wall")).getByRole("button", { name: /^1 with own values\. / }));
     expect(store.getState().selectedElementIds).toEqual(["b"]);
     expect(store.getState().selection).toMatchObject({ type: "element", id: "b" });
     expect(close).toHaveBeenCalledTimes(1);
-    await user.click(within(row("wall")).getByRole("button", { name: "2" }));
+    await user.click(within(row("wall")).getByRole("button", { name: /^2\. / }));
     expect(store.getState().selectedElementIds).toEqual(["a", "b"]);
   });
 });

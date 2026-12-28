@@ -28,3 +28,17 @@ it("says the target's files did not load, with Retry, instead of an empty panel"
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   expect(preload).toHaveBeenCalledWith('fhs');
 });
+
+it("says it is loading the inputs while the target's files load, never an empty panel: the checks that read them wait too", () => {
+  const port = { ...canonicalGeometrySchemaPort, getElementSubschema: () => null, getRootSchema: () => null, loadFailed: () => false };
+  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: port });
+  render(
+    <GeometryStoreProvider store={store}>
+      <GeometryEditorServicePortsProvider schemaPort={port} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <AdvancedFieldsEditor elementType="HotWaterDemand" currentData={{}} onChange={() => {}} useFHSSchema={false}
+          workspaceResourcePort={unavailableGeometryWorkspaceResourcePort} />
+      </GeometryEditorServicePortsProvider>
+    </GeometryStoreProvider>,
+  );
+  expect(screen.getByRole('status').textContent).toBe("Loading this HEM version's inputs…");
+});

@@ -7,7 +7,7 @@ import type { DevelopmentContextVerticalRelation } from './developmentContextSha
 
 export type DevelopmentContextValidationState = 'valid' | 'warning' | 'error' | 'unknown';
 
-export type DevelopmentContextValidationCacheEntry = {
+type DevelopmentContextValidationCacheEntry = {
   warnings?: unknown[];
   criticalIssues?: unknown[];
   validatedAt?: string;
@@ -29,7 +29,7 @@ export type DevelopmentContextModelLabelBounds = {
   verticalRelation: DevelopmentContextVerticalRelation;
 };
 
-export type DevelopmentContextModelLabelItem = {
+type DevelopmentContextModelLabelItem = {
   stem: string;
   verticalRelation: DevelopmentContextVerticalRelation;
   floorLabel: string;

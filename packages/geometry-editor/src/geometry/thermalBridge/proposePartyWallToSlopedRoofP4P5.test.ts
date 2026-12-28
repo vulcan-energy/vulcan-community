@@ -85,6 +85,32 @@ describe('proposePartyWallToSlopedRoofP4P5ThermalBridges', () => {
     expect(cold!.coordinates[0]!.z).toBe(cold!.coordinates[1]!.z);
   });
 
+  // No other test has party walls of more than one storey under one roof edge.
+  it('takes only the party wall that goes up to the roof', () => {
+    const roof = { ...slopedFixed, base_height: 5, coordinates: [{ x: 0, y: 0, z: 5 }, { x: 4, y: 0, z: 5 }, { x: 4, y: 3, z: 5 }, { x: 0, y: 3, z: 5 }] } as BuildingElementOpaque;
+    const storey = (id: string, base_height: number) => ({ ...party, id, base_height });
+    const rows = proposePartyWallToSlopedRoofP4P5ThermalBridges([roof, storey('ground', 0), storey('first', 2.6), storey('gable', 5)] as Element[]);
+    expect(rows.map((row) => row.hostElementIds)).toEqual([['r2', 'gable']]);
+  });
+
+  // No other test has a higher party wall over a part of the edge. The catslide: eaves at y = 8, 2.4 m up.
+  it.each(['P4', 'P5'] as const)('%s has one length, however the party wall is split between storeys', (code) => {
+    const at = (z: number, ...ys: number[]) => ys.map((y) => ({ x: 0, y, z }));
+    const roof = {
+      ...slopedFixed, base_height: 2.4, pitch: 35, is_unheated_pitched_roof: code === 'P4',
+      coordinates: [{ x: 4, y: 8, z: 2.4 }, { x: 0, y: 8, z: 2.4 }, { x: 0, y: 0, z: 2.4 }, { x: 4, y: 0, z: 2.4 }],
+    } as BuildingElementOpaque;
+    const wall = (id: string, base_height: number, from: number, to: number, height = 2.4) => ({ ...party, id, base_height, height, coordinates: at(base_height, from, to) });
+    const rows = (...walls: object[]) => proposePartyWallToSlopedRoofP4P5ThermalBridges([roof, ...walls] as Element[]);
+    const total = (...walls: object[]) => rows(...walls).reduce((sum, row) => sum + row.suggestedLengthM, 0);
+    const whole = code === 'P4' ? 8 : 8 / Math.cos((35 * Math.PI) / 180);
+    for (const upper of [[], [wall('u', 2.4, 0, 5)], [wall('u', 2.4, 3, 5)], [wall('u', 2.4, 0, 8)], [wall('u', 2.4, 0, 5), wall('top', 4.8, 0, 3)], [wall('u', 2.4, 0, 7.97)]]) {
+      expect(total(wall('g', 0, 0, 8), ...upper), JSON.stringify(upper.map((w) => w.coordinates))).toBeCloseTo(whole, 1);
+      expect(total(wall('g', 0, 0, 5), wall('g2', 0, 5, 8), ...upper)).toBeCloseTo(whole, 1);
+    }
+    if (code === 'P5') expect(rows(wall('g', 0, 0, 8), wall('u', 2.4, 0, 5)).map((row) => row.hostElementIds![1]).sort()).toEqual(['g', 'u']);
+  });
+
   it('proposes against an Orientation-state roof only when its plane basis is available', () => {
     const roof = {
       ...slopedFixed,

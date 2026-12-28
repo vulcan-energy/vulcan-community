@@ -5,7 +5,8 @@
 // where only an empty storey makes sense.
 
 import type { Element } from '../geometry/types';
-import { getHemieBundle } from './hemieBundles';
+import { getDormerBundleInfo } from './dormerGeometry';
+import { getHemieBundle, hemieBundleHost, partWithHost } from './hemieBundles';
 import { isRoofLikeOpaqueElement } from './roofElement';
 import { fhsFloorCodeForCanvasFloor } from './storeySemantics';
 import { elementFloorIndex, getTreatedFloorElements, isVerticalLineWall } from './zoneDerivation';
@@ -13,12 +14,12 @@ import { isVerticalPitch } from '../geometry/constants';
 
 /**
  * A storey copy takes the walls, doors, windows, internal walls, emitters, lights and vents. Floors,
- * ceilings, roofs, thermal bridges, systems and bay or conservatory parts stay ({@link storeyCopyFloors}
- * gives the new storey its floor). A window's shading goes with it. An external door goes only when
- * `withDoors` ({@link storeyCopyTakesDoors}).
+ * ceilings, roofs, thermal bridges, systems, dormers and bay or conservatory parts stay ({@link storeyCopyFloors}
+ * gives the new storey its floor); a bay goes whole ({@link storeyCopyBays}). A window's shading goes
+ * with it. An external door goes only when `withDoors` ({@link storeyCopyTakesDoors}).
  */
 export function isStoreyCopyElement(element: Element, withDoors: boolean): boolean {
-  if (getHemieBundle(element)) return false;
+  if (getHemieBundle(element) || getDormerBundleInfo(element)) return false;
   switch (element.type) {
     case 'BuildingElementOpaque':
       if (element.is_external_door === true) return withDoors && element.coordinates?.length === 2;
@@ -38,6 +39,26 @@ export function isStoreyCopyElement(element: Element, withDoors: boolean): boole
     default:
       return false;
   }
+}
+
+/**
+ * The bays on storey `fromZ`, each whole with the wall it is on (`partWithHost`): the copy of each is
+ * a new bay on the copy of its wall (`partCopy`), and the bay under it then has no roof. A bay whose
+ * wall is missing (`hemieBundleHostProblem` says so on the bay) stays: `missing` names it. A
+ * conservatory is on the ground floor only: it stays.
+ */
+export function storeyCopyBays(elements: Element[], fromZ: number): { elements: Element[]; missing: string[] } {
+  const missing: string[] = [];
+  const taken = elements.flatMap((anchor) => {
+    const tag = getHemieBundle(anchor);
+    if (tag?.kind !== 'bay' || tag.role !== 'front-wall' || elementFloorIndex(anchor) !== fromZ) return [];
+    if (!hemieBundleHost(anchor, elements)) {
+      missing.push(tag.bundle_name ?? anchor.name);
+      return [];
+    }
+    return partWithHost(elements, tag.bundle_id);
+  });
+  return { elements: taken, missing };
 }
 
 /**

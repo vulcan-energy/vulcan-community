@@ -49,7 +49,9 @@ describe('WindowTreatmentFields controls', () => {
 
   it('words its tooltips without HEM variable names', () => {
     renderControls('manual', subschema);
-    const titles = [...document.querySelectorAll('[title]')].map((node) => node.getAttribute('title') ?? '');
+    // The fields' hints, as a screen reader hears them.
+    const titles = screen.getAllByRole('textbox').map((input) => (input.getAttribute('aria-describedby') ?? '').split(' ')
+      .map((id) => document.getElementById(id)?.textContent ?? '').join(' '));
     expect(titles.some((title) => /thermal resistance/.test(title))).toBe(true);
     expect(titles.filter((title) => /trans_red|delta_r/.test(title))).toEqual([]);
   });

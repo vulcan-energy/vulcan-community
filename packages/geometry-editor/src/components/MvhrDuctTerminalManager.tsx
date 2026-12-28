@@ -79,6 +79,7 @@ import { calculateDerivedBaseHeight, getElementCanvasFloorZValue, networkPoint3 
 import { withEffectiveStoreyHeights } from '../lib/zoneDerivation';
 import { StandardDropdown } from './StandardDropdown';
 import type { ElementFormSelection } from './elementForms/types';
+import { Tooltip } from './Tooltip';
 
 /** Mirrors ElementCreator's own local ElementOfType<T> alias (not exported
  * there), used the same way here for the duct/terminal filter predicates. */
@@ -177,7 +178,6 @@ const MVHR_MANAGER_WARNING_STYLE: React.CSSProperties = {
   marginLeft: '110px',
 };
 
-// eslint-disable-next-line react-refresh/only-export-components -- the shared icon at this manager's size; not itself exported.
 const LucideSvgIcon: React.FC<{ node: IconNode; size?: number; strokeWidth?: number }> = ({ size = 14, ...props }) => <SharedLucideSvgIcon size={size} {...props} />;
 
 export function useMvhrDuctTerminalManager(args: {
@@ -223,7 +223,7 @@ export function useMvhrDuctTerminalManager(args: {
   const selectElementById = (id: string) => {
     const element = getElementById(id);
     if (!element) return;
-    setSelection({ type: isGlobalObject(element) ? 'global' : 'element', id } as any);
+    setSelection({ type: isGlobalObject(element) ? 'global' : 'element', id });
     setSelectedElementIds([id]);
   };
 
@@ -234,7 +234,7 @@ export function useMvhrDuctTerminalManager(args: {
         .map((id) => state.elementsById[id])
         .find((element) => element?.type === type && element.name === name);
       if (!created) return;
-      state.setSelection({ type: isGlobalObject(created) ? 'global' : 'element', id: created.id } as any);
+      state.setSelection({ type: isGlobalObject(created) ? 'global' : 'element', id: created.id });
       state.setSelectedElementIds([created.id]);
     }, 0);
   };
@@ -332,16 +332,17 @@ export function useMvhrDuctTerminalManager(args: {
       onClick: () => void,
       icon: IconNode,
     ) => (
-      <button
-        type="button"
-        className="btn editor-action-btn editor-action-btn--secondary"
-        style={MVHR_MANAGER_ICON_BUTTON_STYLE}
-        onClick={onClick}
-        title={label}
-        aria-label={label}
-      >
-        <LucideSvgIcon node={icon} />
-      </button>
+      <Tooltip tier="hint">
+        <button
+          type="button"
+          className="btn editor-action-btn editor-action-btn--secondary"
+          style={MVHR_MANAGER_ICON_BUTTON_STYLE}
+          onClick={onClick}
+          aria-label={label}
+        >
+          <LucideSvgIcon node={icon} />
+        </button>
+      </Tooltip>
     );
 
     const renderLinkedItem = (

@@ -33,7 +33,7 @@
         ]
       },
       "code": "E_EPC_UNSUPPORTED_SYSTEM",
-      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a smart hot water tank. Heat a storage tank with it.",
+      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a smart hot water tank. Use the heat pump to heat a storage tank.",
       "method_note": "epc-hot-water-heat-pump-store"
     },
     {
@@ -47,7 +47,7 @@
         ]
       },
       "code": "E_EPC_UNSUPPORTED_SYSTEM",
-      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a primary thermal store. Heat a storage tank with it.",
+      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a primary thermal store. Use the heat pump to heat a storage tank.",
       "method_note": "epc-hot-water-heat-pump-store"
     },
     {
@@ -64,6 +64,370 @@
       "code": "E_EPC_UNSUPPORTED_SYSTEM",
       "reason": "This HEM:EPC version cannot run this product: it is an air-to-air heat pump that gives no heating circulation pump power.",
       "method_note": "epc-unsupported-heating"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820601,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820602,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820603,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820604,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820605,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820606,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820607,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820612,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820621,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820622,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820623,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820624,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820631,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820632,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820633,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820634,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820635,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820636,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820641,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820642,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820643,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820644,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820645,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820646,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820647,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820652,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820661,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820662,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820663,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820664,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820665,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820666,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "FlueConfig/PassiveDuct",
+      "when": {
+        "field": "product_id",
+        "values": [
+          820609,
+          820610,
+          820611,
+          820649,
+          820650,
+          820651
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "A room-sealed room heater takes no flue duct, and HEM:EPC stops on one.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "FlueConfig/fuel_flow_factor",
+      "when": {
+        "field": "product_id",
+        "values": [
+          820609,
+          820610,
+          820611,
+          820649,
+          820650,
+          820651
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "A room-sealed room heater takes no fuel flow factor, and HEM:EPC stops on one.",
+      "method_note": "epc-room-heater-flue"
     },
     {
       "on": "HeatSourceWarmAir",
@@ -108,7 +472,7 @@
     {
       "on": "BuildingElementAdjacentUnconditionedZone",
       "code": "E_EPC_UNSUPPORTED_SYSTEM",
-      "reason": "An existing building's EPC input has no element next to an unconditioned zone. Draw it as an element next to an unheated space, with that space's thermal resistance.",
+      "reason": "An existing building's EPC input has no element next to an unconditioned zone. Draw each element next to an unconditioned zone as one next to an unheated space, with that space's thermal resistance.",
       "method_note": "epc-existing-unconditioned-zone"
     },
     {
@@ -128,7 +492,7 @@
         ]
       },
       "code": "E_EPC_UNSUPPORTED_SYSTEM",
-      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a smart hot water tank. Heat a storage tank with it.",
+      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a smart hot water tank. Use the heat pump to heat a storage tank.",
       "method_note": "epc-hot-water-heat-pump-store"
     },
     {
@@ -142,27 +506,27 @@
         ]
       },
       "code": "E_EPC_UNSUPPORTED_SYSTEM",
-      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a primary thermal store. Heat a storage tank with it.",
+      "reason": "This HEM:EPC version cannot run a hot-water-only heat pump that heats a primary thermal store. Use the heat pump to heat a storage tank.",
       "method_note": "epc-hot-water-heat-pump-store"
     },
     {
       "on": "Lighting",
-      "reason": "An existing building does not take this.",
+      "reason": "HEM:EPC works out the lighting of an existing building: enter no lamps.",
       "method_note": "epc-existing-left-out"
     },
     {
       "on": "ThermalBridgeLinear",
-      "reason": "An existing building does not take this.",
+      "reason": "HEM:EPC works out the thermal bridges of an existing building: enter none.",
       "method_note": "epc-existing-left-out"
     },
     {
       "on": "ThermalBridgePoint",
-      "reason": "An existing building does not take this.",
+      "reason": "HEM:EPC works out the thermal bridges of an existing building: enter none.",
       "method_note": "epc-existing-left-out"
     },
     {
       "on": "MechanicalVentilationDuctwork",
-      "reason": "The existing-building EPC uses its own MVHR ductwork and does not use drawn ducts.",
+      "reason": "HEM:EPC uses its own MVHR ductwork and does not use drawn ducts.",
       "method_note": "epc-existing-left-out"
     },
     {
@@ -234,7 +598,7 @@
       "field": "surface_material",
       "value": "Stucco / Aggregate paint",
       "code": "E_EPC_HEMIE_CONSTRUCTION",
-      "reason": "The existing-building EPC rejects every finish of a stucco or aggregate paint park home wall. Describe the surface by its colour.",
+      "reason": "HEM:EPC rejects every finish of a stucco or aggregate paint park home wall. Describe the surface by its colour.",
       "method_note": "epc-park-home-paint"
     },
     {
@@ -247,11 +611,382 @@
     },
     {
       "on": "HeatSourceWet",
+      "field": "boiler",
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a hybrid heat pump on an existing building.",
+      "method_note": "epc-existing-hybrid-heat-pump"
+    },
+    {
+      "on": "HeatSourceWet",
       "field": "product_id",
       "value": 693000,
       "code": "E_EPC_UNSUPPORTED_SYSTEM",
       "reason": "This HEM:EPC version cannot run this product: it is an air-to-air heat pump that gives no heating circulation pump power.",
       "method_note": "epc-unsupported-heating"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820601,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820602,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820603,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820604,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820605,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820606,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820607,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820612,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820621,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820622,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820623,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820624,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820631,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820632,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820633,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820634,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820635,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820636,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820641,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820642,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820643,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820644,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820645,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820646,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820647,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820652,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820661,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820662,
+      "unless": [
+        "FlueConfig/PassiveDuct",
+        "FlueConfig/fuel_flow_factor"
+      ],
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with an open flue or a chimney: it needs a flue duct, and the HEM Database has none.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820663,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820664,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820665,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "product_id",
+      "value": 820666,
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "This HEM:EPC version cannot run a room heater with a shared open flue.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "FlueConfig/PassiveDuct",
+      "when": {
+        "field": "product_id",
+        "values": [
+          820609,
+          820610,
+          820611,
+          820649,
+          820650,
+          820651
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "A room-sealed room heater takes no flue duct, and HEM:EPC stops on one.",
+      "method_note": "epc-room-heater-flue"
+    },
+    {
+      "on": "SpaceHeatSystem",
+      "field": "FlueConfig/fuel_flow_factor",
+      "when": {
+        "field": "product_id",
+        "values": [
+          820609,
+          820610,
+          820611,
+          820649,
+          820650,
+          820651
+        ]
+      },
+      "code": "E_EPC_UNSUPPORTED_SYSTEM",
+      "reason": "A room-sealed room heater takes no fuel flow factor, and HEM:EPC stops on one.",
+      "method_note": "epc-room-heater-flue"
     },
     {
       "on": "HeatSourceWarmAir",

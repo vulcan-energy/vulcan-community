@@ -2,17 +2,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { plainMessageError } from '../../lib/jsonTypes';
-import { openNoticeLine, shownValue } from '../../lib/openNoticeLine';
+import { openNoticeLine, openNoticeToCheck, shownValue } from '../../lib/openNoticeLine';
 import type { StackFloor } from '../../lib/elementCanvasFloor';
 import type { Element } from '../types';
 import { calculateDerivedBaseHeight, getElementCanvasFloorZValue } from '../../lib/elementCanvasFloor';
 import { GROUND_U_VALUE_MANUAL_KEY } from '../../lib/groundSuspendedFabricSync';
 import { A7_TARGET_BUNDLE_ID, targetEngineId } from '../../../../geometry-editor-host/src/schemaPort';
-import { DEFAULT_COORDS_KEY, defaultCoordsMarker, WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR } from '../../lib/overrideProvenance';
+import { DEFAULT_COORDS_KEY, defaultCoordsMarker } from '../../lib/overrideProvenance';
 import { nestedField, type ProvenanceTable } from '../../lib/provenance';
 import { layerWrittenFields, TYPED_AREAL_HEAT_CAPACITY_KEY } from '../../lib/assemblyAppliedUi';
-import { templateBatterySeed, templateFabricSeed, templateFanSeed, templateServiceSeed } from '../../lib/templateClasses';
-import { bayFloorGround } from '../../lib/hemieBundles';
+import { PINNED_FHS_TEMPLATE, templateBatterySeed, templateFabricSeed, templateFanSeed, templateServiceSeed } from '../../lib/templateClasses';
+import { onlyHeatSourceName } from '../../components/systemEditorUtils';
+import { resolveFieldLabelContent } from '../../lib/schemaDescriptionOverrides';
+import { bayFloorGround, getHemieBundle } from '../../lib/hemieBundles';
+import { profileInOrder, readProfiledLineFace, type ProfilePoint } from '../../lib/profileLineFace';
 import { assemblySourceValuesFor, fabricPresetSourceFor } from '../../lib/fieldDefault';
 import { hasFabricPresetRules, type FabricPreset } from '../../lib/fabricPreset';
 import type { ArealHeatCapacityInput } from '../../../../geometry-editor-host/src/schemaPort';
@@ -184,6 +187,31 @@ export function flatRoofFlagsOnOpen(elements: readonly Element[]): { changed: Re
   return { changed, lines };
 }
 
+/** A wall edge Vulcan drew on a roof part (a gable, a wall to the loft) saved with points at one t: an
+ * earlier `roomGable` rounded t without `profileInOrder`, so a ridge at the max ceiling height kept
+ * three points there and the run stopped on the wall's shape. Open puts the points in order as the
+ * draw now does. A wall the assessor shaped cannot hold this: the wall shape rows refuse it. Returns
+ * the elements changed and a notice line each. */
+export function roofWallShapesOnOpen(elements: readonly Element[]): { changed: Record<string, Element>; lines: string[] } {
+  const changed: Record<string, Element> = {};
+  const lines: string[] = [];
+  const inOrder = (points: ProfilePoint[]) => points.every((q, i) => i === 0 || q.t > points[i - 1]!.t);
+  for (const element of elements) {
+    const face = getHemieBundle(element)?.kind === 'roof' ? readProfiledLineFace(element.extra_json) : null;
+    if (!face || (inOrder(face.top_profile) && inOrder(face.bottom_profile))) continue;
+    const [top, bottom] = [profileInOrder(face.top_profile, 5), profileInOrder(face.bottom_profile, 5)];
+    const geometryFace = element.extra_json!.geometry_face as Record<string, unknown>;
+    changed[element.id] = { ...element, extra_json: { ...element.extra_json, geometry_face: { ...geometryFace, top_profile: top, bottom_profile: bottom } } } as Element;
+    for (const [label, from, to] of [['top', face.top_profile, top], ['bottom', face.bottom_profile, bottom]] as const) {
+      if (inOrder(from)) continue;
+      const repeats = from.length - to.length;
+      lines.push(openNoticeLine({ what: `${element.name} ${label} edge`, after: `without ${repeats} repeated ${repeats === 1 ? 'point' : 'points'}`,
+        why: 'an earlier version saved them at one place along the wall' }));
+    }
+  }
+  return { changed, lines };
+}
+
 /** The areal heat capacity the Standard External Wall preset gave a wall until 25 Nov 2026 (J/m²·K). */
 const OLD_WALL_PRESET_HEAT_CAPACITY = 19000;
 /** The class an FHS open or save fits that number to: it is below every class on both scales. */
@@ -215,7 +243,7 @@ export function holdsOldWallPresetHeatCapacity(extra: unknown): boolean {
  * aside for it, so the wall takes the default class on FHS and HEM:EPC asks the assessor for it.
  * Run by the load after its baseline, so the opened model is unsaved and Save writes it. Returns
  * the elements changed and a notice line each. */
-export function clearOldWallPresetHeatCapacity(elements: readonly Element[]): { changed: Record<string, Element>; lines: string[]; lineOf: Record<string, string> } {
+export function wallPresetHeatCapacityOnOpen(elements: readonly Element[]): { changed: Record<string, Element>; lines: string[]; lineOf: Record<string, string> } {
   const changed: Record<string, Element> = {};
   const lineOf: Record<string, string> = {};
   for (const element of elements) {
@@ -245,7 +273,7 @@ const wetCircuits = (element: Element): Record<string, Record<string, unknown>> 
  * mass, with no source, and open removes it: HEM adds a circuit's thermal mass to its radiators', so
  * it counts them twice. A value the assessor typed stays (`provenance`).
  * Run by the load after its baseline. Returns the elements changed and a notice line each. */
-export function clearTemplateCircuitThermalMass(
+export function templateCircuitThermalMassOnOpen(
   elements: readonly Element[],
   provenance: ProvenanceTable,
 ): { changed: Record<string, Element>; lines: string[] } {
@@ -275,7 +303,7 @@ export function clearTemplateCircuitThermalMass(
 
 /** Every wall drawn from the Standard External Wall preset with the mark that its heat capacity
  * is the assessor's (WALL_PRESET_HEAT_CAPACITY_CHECKED_KEY). Save writes it: by then open has run
- * clearOldWallPresetHeatCapacity on the model, or the wall was drawn after the preset lost its
+ * wallPresetHeatCapacityOnOpen on the model, or the wall was drawn after the preset lost its
  * value. Returns the same map when nothing changes. */
 export function markWallPresetHeatCapacityChecked<T extends Element>(elementsById: Record<string, T>): Record<string, T> {
   let changed = false;
@@ -338,7 +366,7 @@ export function liftStoreyIndexDuctsToMetres(elements: readonly Element[], effec
 /** The labels of the fabric values a saved model took from the defaults template. */
 const TEMPLATE_FABRIC_LABELS: Readonly<Record<string, string>> = {
   u_value: 'U-value', colour: 'colour', areal_heat_capacity: 'heat capacity', mass_distribution_class: 'mass distribution',
-  g_value: 'g-value', security_risk: 'security risk', thermal_resistance_floor_construction: 'floor construction resistance',
+  g_value: 'g-value', thermal_resistance_floor_construction: 'floor construction resistance',
   psi_wall_floor_junc: 'wall to floor junction psi', thermal_resist_walls_base: 'basement wall resistance',
   party_wall_cavity_type: 'party wall cavity', thermal_resistance_unconditioned_space: 'unheated space resistance',
   internal_diameter_mm: 'internal diameter', external_diameter_mm: 'external diameter', insulation_thickness_mm: 'insulation thickness',
@@ -448,7 +476,8 @@ export function templateFabricOnOpen(
       && holdsSampleRadiatorMass(row, extra) ? 'thermal_mass_per_m' : undefined;
     const stated = (field: string) => field !== replaced && ((row[field] !== undefined && row[field] !== '' && row[field] !== null)
       || (extra[field] !== undefined && extra[field] !== '' && extra[field] !== null) || elsewhere.has(field));
-    const skip = new Set<string>();
+    // The converter gives a window its security risk (`securityRisksOnOpen` lists one that changes).
+    const skip = new Set<string>(['security_risk']);
     if (element.type === 'BuildingElementGround'
       && (stated('u_value') || stated('thermal_resistance_floor_construction'))) skip.add('u_value').add('thermal_resistance_floor_construction');
     // A party wall takes no U-value where it states its resistance, nor, on a target that reads the
@@ -475,10 +504,7 @@ export function templateFabricOnOpen(
     // basis reads as half of it (the converter's `map_partition`).
     const basis = element.type === 'BuildingElementAdjacentConditionedSpace' && !stated('construction_basis')
       ? { construction_basis: 'full' } : {};
-    // A window's security risk the model ran with is kept as stated, not derived again from its storey.
-    const riskMarker = added.some(([field]) => field === 'security_risk')
-      ? { [WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.flag]: WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.positiveSense } : {};
-    const written = { ...element, ...riskMarker, extra_json: { ...extra, ...Object.fromEntries(added), ...basis } } as Element;
+    const written = { ...element, extra_json: { ...extra, ...Object.fromEntries(added), ...basis } } as Element;
     // The template's party-wall U-value went to HEM as the wall's U-value: half_construction
     // (the converter's `map_divided_opening_half_partition_element` keeps it as stated).
     changed[element.id] = element.type === 'BuildingElementPartyWall' && added.some(([field]) => field === 'u_value')
@@ -504,7 +530,7 @@ const shownNumber = (value: unknown) => typeof value === 'number' && !Number.isI
  * stays theirs. A model with a fabric preset waits for the preset rules (the WASM): without them
  * open cannot tell what the preset holds, so it writes nothing until they arrive (loadFromCSV).
  */
-export function templateFabricFill(
+export function templateFabricFillOnOpen(
   elements: readonly Element[],
   preset: FabricPreset | null,
   arealHeatCapacity: ArealHeatCapacityInput,
@@ -530,7 +556,7 @@ const OLD_CIRCUIT_PRESET: Readonly<Record<string, unknown>> = {
  * source's type and asks for its design flow temperature. A value the assessor typed stays
  * (`provenance`). One notice line per circuit.
  */
-export function clearOldCircuitPresetValues(
+export function oldCircuitPresetValuesOnOpen(
   elements: readonly Element[],
   provenance: ProvenanceTable,
 ): { changed: Record<string, Element>; lines: string[] } {
@@ -554,10 +580,178 @@ export function clearOldCircuitPresetValues(
         what: `${element.name} design flow temperature, flow and controller`,
         before: '55 °C, variable 3 to 18 l/min, class 2',
         after: 'blank',
-        why: 'they were a sample preset\'s values. Enter the design flow temperature; the other values follow the heat source',
+        why: 'they were a sample preset\'s values. Enter the design flow temperature',
       }));
     }
     if (next) changed[element.id] = { ...element, extra_json: { ...element.extra_json, SpaceHeatSystem: next } } as Element;
   }
   return { changed, lines };
+}
+
+/**
+ * The weather compensation a HEM:FHS heat pump circuit with no controller ran with before Vulcan asked for its
+ * temperatures (17 Dec): the FHS notional dwelling's class II at 0 °C to 20 °C outside and 21 °C lowest flow.
+ */
+const NOTIONAL_HEAT_PUMP_CONTROLLER = { ecodesign_control_class: 2, min_outdoor_temp: 0, max_outdoor_temp: 20, min_flow_temp: 21 } as const;
+
+/**
+ * A HEM:FHS heat pump circuit (a WetDistribution whose heat source is a HeatPump of the model) that a saved file
+ * gives no ecodesign controller takes the notional controller it ran with (NOTIONAL_HEAT_PUMP_CONTROLLER): the
+ * converter now asks for its temperatures (vulcan-model-transform `circuit_method_values`). `lines` lists each
+ * with the values written in; `toCheck` asks the assessor to check it. A new circuit has no file and is asked.
+ */
+export function heatPumpCircuitControllerOnOpen(
+  elements: readonly Element[],
+): { changed: Record<string, Element>; lines: string[]; toCheck: string[] } {
+  const changed: Record<string, Element> = {};
+  const lines: string[] = [];
+  const toCheck: string[] = [];
+  const heatPumps = new Set(elements.flatMap((element) => {
+    const sources = element?.type === 'System' ? element.extra_json?.HeatSourceWet : undefined;
+    return sources && typeof sources === 'object' && !Array.isArray(sources)
+      ? Object.entries(sources as Record<string, unknown>).filter(([, source]) => (source as Record<string, unknown> | null)?.type === 'HeatPump').map(([name]) => name)
+      : [];
+  }));
+  if (!heatPumps.size) return { changed, lines, toCheck };
+  const { min_flow_temp: lowest, max_outdoor_temp: warm, min_outdoor_temp: cold } = NOTIONAL_HEAT_PUMP_CONTROLLER;
+  for (const element of elements) {
+    if (!element) continue;
+    const circuits = wetCircuits(element);
+    if (!circuits) continue;
+    let next: Record<string, unknown> | undefined;
+    for (const [name, circuit] of Object.entries(circuits)) {
+      const source = (circuit?.HeatSource as Record<string, unknown> | undefined)?.name;
+      if (circuit?.type !== 'WetDistribution' || circuit.ecodesign_controller !== undefined || typeof source !== 'string' || !heatPumps.has(source)) continue;
+      next = { ...(next ?? circuits), [name]: { ...circuit, ecodesign_controller: { ...NOTIONAL_HEAT_PUMP_CONTROLLER } } };
+      lines.push(`${element.name}: ecodesign control class II, outdoor temperature for the highest flow ${cold} °C, outdoor temperature for the lowest flow ${warm} °C, lowest flow temperature ${lowest} °C`);
+      toCheck.push(openNoticeToCheck({
+        what: `${element.name} weather compensation`,
+        action: 'enter the heat pump\'s controller values on the circuit',
+        why: 'earlier versions gave this circuit the notional dwelling\'s values',
+      }));
+    }
+    if (next) changed[element.id] = { ...element, extra_json: { ...element.extra_json, SpaceHeatSystem: next } } as Element;
+  }
+  return { changed, lines, toCheck };
+}
+
+/** The heating circuit the pinned HEM:FHS defaults template gave a saved file's emitters: its
+ * `WetDistribution`, less its demo emitters, its zone and its heat source's name, and less its
+ * thermal mass, which the converter never took (each radiator carries its own). */
+function templateCircuitValues(): Record<string, unknown> {
+  const circuits = (PINNED_FHS_TEMPLATE as { SpaceHeatSystem?: Record<string, Record<string, unknown>> }).SpaceHeatSystem ?? {};
+  const template = Object.values(circuits).find((circuit) => circuit?.type === 'WetDistribution');
+  if (!template) throw new Error('The pinned HEM:FHS defaults template has no wet heating circuit');
+  const { emitters: _emitters, Zone: _zone, thermal_mass: _mass, HeatSource: heatSource, ...rest } = template;
+  const { name: _name, ...source } = (heatSource ?? {}) as Record<string, unknown>;
+  return { ...rest, HeatSource: source };
+}
+
+/**
+ * Files before this version ran in the app with a circuit the converter made for emitters that named no
+ * space heating. From version 5 the editor asked for the link before a run (the link check, and from
+ * 26 Nov the editor's errors block a run), so a newer file's unlinked emitter never ran that way.
+ */
+export const LEGACY_EMITTER_CIRCUITS_BEFORE_CSV_VERSION = 5;
+
+/**
+ * A file saved before emitters named their space heating: a file version before
+ * LEGACY_EMITTER_CIRCUITS_BEFORE_CSV_VERSION whose emitters have no `space_heat_system` (the Wet
+ * Emitters section has no such column; the editor now always writes it). Each run made a heating
+ * circuit for each type of emitter in each zone, named "<zone> <type>". FHS and HEM:EPC took one
+ * zone, the file's first (the converter keeps the CSV's zone order); Core took each zone. Open makes
+ * each such circuit a Systems row with the values the run gave it, and links the emitters to it, so
+ * the model runs as it did: on HEM:FHS the defaults template's circuit (`templateCircuitValues`); on
+ * HEM:EPC none, as HEM:EPC states its own. Core seeded from the model's own defaults file, which
+ * open cannot read; no app target runs Core, so it takes the pinned template's values too. The
+ * circuit's heat source is the model's only one (`onlyHeatSourceName`), or none with two or more,
+ * so the converter asks. A name another element has takes a number ("Zone 1 radiator 2"). Returns
+ * the circuits added, the emitters changed, the write-in lines (two per circuit) and the values
+ * written in (one per circuit and one per emitter link).
+ */
+export function legacyEmitterCircuitsOnOpen(
+  elements: readonly Element[],
+  zones: readonly { id: string; name: string }[],
+  modelProfile: 'core' | 'fhs' | 'epc',
+  csvVersion: number,
+  newId: () => string,
+): { added: Element[]; changed: Record<string, Element>; lines: string[]; count: number } {
+  const none = { added: [], changed: {}, lines: [], count: 0 };
+  if (csvVersion >= LEGACY_EMITTER_CIRCUITS_BEFORE_CSV_VERSION) return none;
+  const emitters = elements.filter((element): element is Element & { type: 'WetEmitter'; subcategory?: string; space_heat_system?: string } =>
+    element?.type === 'WetEmitter');
+  if (!emitters.length || emitters.some((emitter) => emitter.space_heat_system !== undefined)) return none;
+  const zoneName = new Map(zones.map((zone) => [zone.id, zone.name]));
+  // The converter's `consolidates_to_single_zone`: FHS merges every zone into the first; HEM:EPC
+  // takes one zone only.
+  const oneZone = modelProfile === 'core' || (modelProfile === 'epc' && zones.length > 1) ? undefined : zones[0];
+  const groups = new Map<string, { zone: { id: string; name: string }; emitters: Element[] }>();
+  for (const emitter of emitters) {
+    const own = emitter.zoneId !== undefined && zoneName.has(emitter.zoneId) ? { id: emitter.zoneId, name: zoneName.get(emitter.zoneId)! } : undefined;
+    const zone = oneZone ?? own;
+    // No zone or no type: the converter names the row (E024) and makes no circuit.
+    if (!zone || !own || !emitter.subcategory) continue;
+    const name = `${zone.name} ${emitter.subcategory}`;
+    const group = groups.get(name) ?? { zone, emitters: [] };
+    group.emitters.push(emitter);
+    groups.set(name, group);
+  }
+  const taken = new Set(elements.map((element) => element.name));
+  const unique = (name: string): string => {
+    let out = name;
+    for (let n = 2; taken.has(out); n += 1) out = `${name} ${n}`;
+    taken.add(out);
+    return out;
+  };
+  const heatSource = onlyHeatSourceName(Object.fromEntries(elements.map((element) => [element.id, element])));
+  const values = modelProfile === 'epc' ? {} : templateCircuitValues();
+  const added: Element[] = [];
+  const changed: Record<string, Element> = {};
+  const lines: string[] = [];
+  for (const [ran, group] of groups) {
+    const name = unique(ran);
+    const source = { ...(values.HeatSource as Record<string, unknown> | undefined), ...(heatSource ? { name: heatSource } : {}) };
+    const circuit: Record<string, unknown> = { type: 'WetDistribution', ...values, Zone: group.zone.name };
+    if (Object.keys(source).length) circuit.HeatSource = source;
+    else delete circuit.HeatSource;
+    added.push({
+      id: newId(), name, type: 'System', subcategory: 'SpaceHeatSystem', zoneId: group.zone.id, coordinates: [],
+      parent_element: null, extra_json: { SpaceHeatSystem: { [name]: circuit } },
+      // Its name is the one this open gives it, not one the editor keeps in step: saved as such, it reopens unchanged.
+      _nameAutoSync: false,
+    } as unknown as Element);
+    for (const emitter of group.emitters) changed[emitter.id] = { ...emitter, space_heat_system: name } as Element;
+    lines.push(`Vulcan added space heating '${name}', the circuit each run used${legacyCircuitValuesText(circuit)}${heatSource ? '' : '. It has no heat source. Choose its heat source'}`);
+    const names = group.emitters.map((emitter) => emitter.name).join(', ');
+    lines.push(`Space heating of ${group.emitters.length > 3 ? `${group.emitters.length} emitters (${names})` : names} is now '${name}'`);
+  }
+  return { added, changed, lines, count: added.length + Object.keys(changed).length };
+}
+
+/** The circuit values the write-in lists, with their units; the heat source last. */
+const LEGACY_CIRCUIT_FIELDS: readonly (readonly [path: readonly string[], unit: string])[] = [
+  [['design_flow_temp'], ' °C'],
+  [['temp_diff_emit_dsgn'], ' K'],
+  [['variable_flow'], ''],
+  [['min_flow_rate'], ' l/min'],
+  [['max_flow_rate'], ' l/min'],
+  [['design_flow_rate'], ' l/min'],
+  [['ecodesign_controller', 'ecodesign_control_class'], ''],
+  [['ecodesign_controller', 'min_flow_temp'], ' °C'],
+  [['ecodesign_controller', 'min_outdoor_temp'], ' °C'],
+  [['ecodesign_controller', 'max_outdoor_temp'], ' °C'],
+  [['HeatSource', 'temp_flow_limit_upper'], ' °C'],
+  [['HeatSource', 'name'], ''],
+];
+
+/** A circuit's values as its form names them (`resolveFieldLabelContent`): ": Design flow temperature 55 °C, …". */
+function legacyCircuitValuesText(circuit: Record<string, unknown>): string {
+  const parts = LEGACY_CIRCUIT_FIELDS.flatMap(([path, unit]) => {
+    const value = path.reduce<unknown>((node, key) => (node && typeof node === 'object' ? (node as Record<string, unknown>)[key] : undefined), circuit);
+    if (value === undefined) return [];
+    const key = path[path.length - 1]!;
+    const label = key === 'name' ? 'Heat source' : resolveFieldLabelContent(key);
+    return [`${label} ${typeof value === 'boolean' ? (value ? 'yes' : 'no') : `${value}${unit}`}`];
+  });
+  return parts.length ? `: ${parts.join(', ')}` : '';
 }

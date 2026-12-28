@@ -7,7 +7,7 @@
  */
 
 /** A blank (`null`) is a value the assessor has not entered: the converter names it (E062). */
-export type FancoilSpeedRow = { temperature_diff: number | null; power_output: (number | null)[] };
+type FancoilSpeedRow = { temperature_diff: number | null; power_output: (number | null)[] };
 
 export type FancoilTestDataValue = {
   fan_speed_data: FancoilSpeedRow[];

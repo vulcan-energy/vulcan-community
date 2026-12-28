@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { StackFloor } from './elementCanvasFloor';
-import type { BuildingElementTransparent } from '../geometry/types';
+import type { BuildingElementTransparent, Element } from '../geometry/types';
 import {
   calculateDerivedBaseHeight,
   calculateDerivedWindowMidHeight,
 } from './zoneDerivation';
 import { lineFaceEnvelope } from './profileLineFace';
-import { openAreaOf, windowOpeningFreeHeight, windowOpeningPart, type WindowOpeningSource } from './windowOpenings';
+import { WINDOW_OPENING_PART_KEY, windowOpeningFreeHeight, windowOpeningPart, type WindowOpeningPart, type WindowOpeningSource } from './windowOpenings';
 
 const DERIVED_VALUE_EPSILON = 0.005;
 
@@ -18,14 +18,12 @@ type TransparentOpeningNumericField =
   | 'width'
   | 'free_area_height'
   | 'pitch'
-  | 'mid_height'
-  | 'max_window_open_area';
+  | 'mid_height';
 
 export type TransparentOpeningNumericPatch = Partial<Record<TransparentOpeningNumericField, number>>;
 
 export interface TransparentOpeningDerivedValues {
   midHeight: number;
-  maxWindowOpenArea: number;
 }
 
 const hasOwn = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
@@ -82,27 +80,17 @@ function deriveWindowMidHeight(
   element: BuildingElementTransparent,
   patch: TransparentOpeningNumericPatch,
   effectiveFloors: StackFloor[],
+  openingPart: WindowOpeningPart | undefined,
 ): number {
   return calculateDerivedWindowMidHeight(
     // A shaped window's equivalent rectangle starts at its lowest bottom point (as export does).
     deriveBaseHeightForMidHeight(element, patch, effectiveFloors) + lineFaceEnvelope(element).bottom,
     patchedNumber(element, patch, 'height'),
-    windowOpeningPart(element as unknown as WindowOpeningSource),
+    openingPart ?? windowOpeningPart(element as unknown as WindowOpeningSource),
     hasOwn(patch, 'free_area_height')
       ? finiteNumberOrZero(patch.free_area_height)
       : windowOpeningFreeHeight(element as unknown as WindowOpeningSource),
     hasOwn(patch, 'pitch') ? patch.pitch : element.pitch,
-  );
-}
-
-function deriveWindowMaxOpenArea(
-  element: BuildingElementTransparent,
-  patch: TransparentOpeningNumericPatch,
-): number {
-  return openAreaOf(
-    patchedNumber(element, patch, 'width'),
-    patchedNumber(element, patch, 'height'),
-    patchedNumber(element, patch, 'free_area_height'),
   );
 }
 
@@ -116,32 +104,47 @@ function shouldPreserveAutomaticValue(
     || Math.abs(currentValue - previousDerivedValue) <= DERIVED_VALUE_EPSILON;
 }
 
-/** A window's mid height and max open area from its size, sill and free area height. method-note: fhs-openable-windows */
+/**
+ * A window's mid height from its size, sill, part that opens and free area height. Its open area is not derived here:
+ * the converter reads a blank one from Approved Document O (`windowOpenArea.ts`). method-note: fhs-openable-windows
+ */
 export function deriveTransparentOpeningDerivedValues(
   element: BuildingElementTransparent,
   patch: TransparentOpeningNumericPatch = {},
-  context: { effectiveFloors?: StackFloor[] } = {},
+  context: { effectiveFloors?: StackFloor[]; openingPart?: WindowOpeningPart } = {},
 ): TransparentOpeningDerivedValues {
   const effectiveFloors = context.effectiveFloors ?? [];
   return {
-    midHeight: deriveWindowMidHeight(element, patch, effectiveFloors),
-    maxWindowOpenArea: deriveWindowMaxOpenArea(element, patch),
+    midHeight: deriveWindowMidHeight(element, patch, effectiveFloors, context.openingPart),
   };
+}
+
+/**
+ * The part that opens a window takes from its preset (the converter's `follow`), while it states none itself: its
+ * mid height follows that part. Undefined when the window states its own part or follows none.
+ */
+export function followedOpeningPartOf(next: Element, followed: Element | undefined): WindowOpeningPart | undefined {
+  if (next.type !== 'BuildingElementTransparent' || !followed) return undefined;
+  if (WINDOW_OPENING_PART_KEY in (next.extra_json ?? {})) return undefined;
+  const part = windowOpeningPart(followed as unknown as WindowOpeningSource);
+  return part === 'whole' ? undefined : part;
 }
 
 export function buildTransparentOpeningNumericPatch(
   element: BuildingElementTransparent,
   directPatch: TransparentOpeningNumericPatch,
-  context: { effectiveFloors?: StackFloor[]; zeroIsAuthored?: boolean } = {},
+  /** `openingPart`: the part that opens as the run takes it, when the window follows its preset's (`followedElement`). */
+  context: { effectiveFloors?: StackFloor[]; zeroIsAuthored?: boolean; openingPart?: WindowOpeningPart } = {},
 ): TransparentOpeningNumericPatch {
   const patch: TransparentOpeningNumericPatch = { ...directPatch };
   const zeroIsAuthored = context.zeroIsAuthored === true;
   const effectiveFloors = context.effectiveFloors ?? [];
-  const previousDerived = deriveTransparentOpeningDerivedValues(element, {}, { effectiveFloors });
-  const nextDerived = deriveTransparentOpeningDerivedValues(element, patch, { effectiveFloors });
+  const { openingPart } = context;
+  const previousDerived = deriveTransparentOpeningDerivedValues(element, {}, { effectiveFloors, openingPart });
+  const nextDerived = deriveTransparentOpeningDerivedValues(element, patch, { effectiveFloors, openingPart });
 
   const midInputsChanged = hasOwn(directPatch, 'base_height') || hasOwn(directPatch, 'height') || hasOwn(directPatch, 'pitch')
-    || (hasOwn(directPatch, 'free_area_height') && windowOpeningPart(element as unknown as WindowOpeningSource) !== 'whole');
+    || (hasOwn(directPatch, 'free_area_height') && (openingPart ?? windowOpeningPart(element as unknown as WindowOpeningSource)) !== 'whole');
   if (midInputsChanged && !hasOwn(directPatch, 'mid_height')) {
     const currentMidHeight = finiteNumberOrNull(element.mid_height);
     if (
@@ -150,22 +153,6 @@ export function buildTransparentOpeningNumericPatch(
       (currentMidHeight == null || Math.abs(currentMidHeight - nextDerived.midHeight) > DERIVED_VALUE_EPSILON)
     ) {
       patch.mid_height = nextDerived.midHeight;
-    }
-  }
-
-  const maxOpenInputsChanged =
-    hasOwn(directPatch, 'width') ||
-    hasOwn(directPatch, 'height') ||
-    hasOwn(directPatch, 'free_area_height');
-  const freeAreaHeight = hasOwn(patch, 'free_area_height') ? patch.free_area_height : element.free_area_height;
-  // A blank free height is missing input, not a closed window: writing 0 here would hide it.
-  if (maxOpenInputsChanged && !hasOwn(directPatch, 'max_window_open_area') && finiteNumberOrNull(freeAreaHeight) !== null) {
-    const currentMaxOpenArea = finiteNumberOrNull(element.max_window_open_area);
-    if (
-      shouldPreserveAutomaticValue(currentMaxOpenArea, previousDerived.maxWindowOpenArea, zeroIsAuthored) &&
-      (currentMaxOpenArea == null || Math.abs(currentMaxOpenArea - nextDerived.maxWindowOpenArea) > DERIVED_VALUE_EPSILON)
-    ) {
-      patch.max_window_open_area = nextDerived.maxWindowOpenArea;
     }
   }
 

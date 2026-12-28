@@ -4,7 +4,6 @@
 import type { ExternalDetailProfileLink } from '../../lib/assemblyTypes';
 import { THERMAL_BRIDGE_EXTRA_JSON_FLOOR_ID_KEY } from '../../lib/elementCanvasFloor';
 import type { Element, ThermalBridgeLinear } from '../types';
-import type { Floor } from '../../geometry/types';
 import {
   annotateProposalsWithDedupe,
   type AnnotatedFacadeProposal,
@@ -25,6 +24,7 @@ import {
   resolveFloorStoreyIndexForAutoTbFromHostZ,
   resolveHostFloorIdForTbProposal,
   thermalBridgeSourceExtraJsonForAutoProposal,
+  type FloorsForAutoTbStorey,
 } from './resolveTbHostFloorId';
 import { junctionOptionsForFacadeEdgeRole, savedParentForProposal, savedZoneForProposal } from './proposeFacadeOpenings';
 
@@ -39,7 +39,8 @@ export interface AutoThermalBridgeCandidate extends AnnotatedFacadeProposal {
 
 export interface EnrichAutoThermalBridgeCandidatesOptions {
   elements: Element[];
-  floors?: Floor[];
+  /** Read for each storey's id and z index only. */
+  floors?: FloorsForAutoTbStorey;
   junctionPsiDefaultsMap?: Record<string, number> | null;
   junctionOverrides?: Record<string, string | undefined>;
   externalDetailSelection?: Record<string, string>;
@@ -60,7 +61,7 @@ export function junctionOptionsForAutoThermalBridgeCandidate(
   return junctionOptionsForFacadeEdgeRole(proposal.edgeRole);
 }
 
-export function coerceJunctionCodeForAutoThermalBridgeCandidate(
+function coerceJunctionCodeForAutoThermalBridgeCandidate(
   proposal: Pick<FacadeOpeningTbProposal, 'edgeRole' | 'junctionCode'>,
   override: string | undefined,
 ): string {

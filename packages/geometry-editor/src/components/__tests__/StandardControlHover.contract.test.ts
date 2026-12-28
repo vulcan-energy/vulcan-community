@@ -24,13 +24,13 @@ const presetDropdownCss = readFileSync(componentPath('PresetDropdown.css'), 'utf
 describe('shared standard-control hover contract', () => {
   it('highlights editable default inputs without advertising disabled or read-only inputs', () => {
     expect(inputCss).toMatch(
-      /\.standard-input:hover:not\(:focus\):not\(:disabled\):not\(:read-only\)\s*\{[^}]*background:\s*var\(--hover-bg\)/s,
+      /\.standard-input:hover:not\(:focus\):not\(:disabled, \[aria-disabled="true"\]\):not\(:read-only\)\s*\{[^}]*background:\s*var\(--hover-bg\)/s,
     );
   });
 
   it('highlights editable dropdowns without replacing their chevron background image', () => {
     expect(dropdownCss).toMatch(
-      /\.standard-dropdown:hover:not\(:focus\):not\(:disabled\)\s*\{[^}]*background-color:\s*var\(--hover-bg\)/s,
+      /\.standard-dropdown:hover:not\(:focus\):not\(:disabled, \[aria-disabled="true"\]\)\s*\{[^}]*background-color:\s*var\(--hover-bg\)/s,
     );
     expect(dropdownCss).not.toMatch(/\.standard-dropdown-ghost[^}]*\{[^}]*\bbackground:/s);
   });
@@ -51,10 +51,10 @@ describe('shared standard-control hover contract', () => {
 
   it('keeps error borders visible during hover', () => {
     expect(inputCss).toMatch(
-      /\.standard-input-error:hover:not\(:focus\):not\(:disabled\):not\(:read-only\)\s*\{[^}]*border-color:\s*var\(--validation-error-text\)/s,
+      /\.standard-input-error:hover:not\(:focus\):not\(:disabled, \[aria-disabled="true"\]\):not\(:read-only\)\s*\{[^}]*border-color:\s*var\(--validation-error-text\)/s,
     );
     expect(dropdownCss).toMatch(
-      /\.standard-dropdown-error:hover:not\(:focus\):not\(:disabled\)\s*\{[^}]*border-color:\s*var\(--validation-error-text\)/s,
+      /\.standard-dropdown-error:hover:not\(:focus\):not\(:disabled, \[aria-disabled="true"\]\)\s*\{[^}]*border-color:\s*var\(--validation-error-text\)/s,
     );
     expect(shellCss).toMatch(
       /\.standard-control-shell-error:hover:not\(\.standard-control-shell-disabled\):not\(\.standard-control-shell-readonly\):not\(:focus-within\)\s*\{[^}]*border-color:\s*var\(--error-text\)/s,
@@ -122,10 +122,9 @@ describe('geometry editor control sizing contract', () => {
 });
 
 describe('editor scroll areas', () => {
-  // The element panel, multi-select, the modals (Global Settings) and the dropdown menus.
-  const panels = ['.element-creator .element-form', '.details-form-scroll', '.multi-select-panel__body', '.modal-body', '.modal-content'];
+  // The element panel, the part editor, multi-select, the modals (Global Settings) and the dropdown menus.
+  const panels = ['.element-creator .element-form', '.part-editor > .part-editor__body', '.details-form-scroll', '.multi-select-panel', '.modal-body', '.modal-content'];
   const menus = [
-    '.selected-elements-list',
     '.preset-dropdown-panel',
     '.floor-picker-list',
     '.hide-elements-dropdown__content',

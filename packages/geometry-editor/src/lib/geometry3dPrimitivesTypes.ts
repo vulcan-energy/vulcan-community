@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { IconNode } from 'lucide';
 import type { Element } from '../geometry/types';
 
 export type Geometry3DPrimitive =
@@ -67,6 +66,8 @@ export interface WallSegmentPrimitive {
   windowVentilation?: WindowVentilation3D;
   /** Linear TB strips: use opening-style depth bias so geometry is not buried in wall volume (like window openings). */
   renderAboveWallPlane?: boolean;
+  /** A wall drawn to close a loft under its roof, not a model element (`mapLoftWalls`). */
+  closesLoft?: true;
 }
 
 export interface PolygonPrismPrimitive {
@@ -85,6 +86,8 @@ export interface PolygonPrismPrimitive {
   windowVentilation?: WindowVentilation3D;
   /** Plan polygons to draw (outer ring, then holes) when part of `points` is cut out: a roof under walls standing on it. */
   surface?: Array<Array<Array<[number, number]>>>;
+  /** See-through below 1: a tree (`contextShadingIsTree`). Absent is solid. */
+  opacity?: number;
 }
 
 /** Pitched planar surface with an explicit horizontal-contour hinge basis. */
@@ -131,6 +134,8 @@ export interface PlanarFacePrimitive {
    * profiled-top walls, so they read as real walls rather than vanishing flat cards.
    */
   thicknessM?: number;
+  /** A wall drawn to close a loft under its roof, not a model element (`mapLoftWalls`). */
+  closesLoft?: true;
 }
 
 export interface PointMarkerPrimitive {
@@ -143,8 +148,8 @@ export interface PointMarkerPrimitive {
   radiusM: number;
   color: string;
   isCurrentFloor: boolean;
-  /** Lucide icon node for 2D/3D point marker (see `getPointElementIconNode` in `pointElementIconSpec.ts`). */
-  iconNode: IconNode;
+  /** The 3D view looks up its icon: the geometry never loads the icon library, which each worker would then hold. */
+  element: Element;
   /** Short text marker for custom point symbols that are not Lucide icons, e.g. MVHR IN/OUT terminals. */
   markerLabel?: string;
 }

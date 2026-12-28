@@ -262,8 +262,8 @@ describe('the hovered Context Shading part', () => {
     const hover = () => store.getState().hoveredContextShadingPart;
     store.getState().setSelection({ type: 'element', id });
     store.getState().setHoveredContextShadingPart({ elementId: id, index: 0 });
-    // The same element with a field focus is not a change of selection.
-    store.getState().setSelection({ type: 'element', id, focusFieldKey: 'height' });
+    // A go-to to one of its fields is not a change of selection.
+    store.getState().requestGoTo(id, 'height');
     expect(hover()).not.toBeNull();
     store.getState().clearSelection();
     expect(hover()).toBeNull();
@@ -364,7 +364,7 @@ describe('External shading selected as the Elements list selects it', () => {
     const hover = () => store.getState().hoveredContextShadingPart;
     selectFromList(store, id);
     store.getState().setHoveredContextShadingPart({ elementId: id, index: 0 });
-    store.getState().setSelection({ type: 'global', id, focusFieldKey: 'height' } as never);
+    store.getState().requestGoTo(id, 'height');
     expect(hover()).not.toBeNull();
     const floor = Object.values(store.getState().elementsById).find((el) => el.name === 'Floor')!.id;
     selectFromList(store, floor);

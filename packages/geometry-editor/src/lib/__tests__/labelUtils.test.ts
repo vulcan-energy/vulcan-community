@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { describe, expect, it } from 'vitest';
-import type { Element } from '../../geometry/types';
+import type { BuildingElementOpaque, ContextShading, WetEmitter } from '../../geometry/types';
+import { elementFixture } from './elementFixture';
 import {
   ANNOTATION_PRIORITY,
   createAnnotationLayoutState,
   layoutCanvasAnnotations,
+  panelObstacles,
   placeCanvasAnnotations,
   resolveAnnotationPaint,
   type CanvasAnnotation,
@@ -16,9 +18,9 @@ import {
 } from '../labelUtils';
 
 describe('getSmartLabelPillTexts', () => {
-  const shading = (extra: Record<string, unknown>) => ({
+  const shading = (extra: Partial<ContextShading>) => elementFixture({
     id: 'cs', name: 'Block', type: 'ContextShading', start_angle: 220, end_angle: 335, distance: 0.28, ...extra,
-  }) as any;
+  });
 
   it('shows a Context Shading object whole: its range and one distance', () => {
     expect(getSmartLabelPillTexts(shading({}), { showLineDimensions: false })).toEqual(['220°-335°', '0.28m']);
@@ -54,11 +56,24 @@ describe('getSmartLabelPillTexts', () => {
           { x: 0, y: 0, z: 0 },
           { x: 2, y: 0, z: 0 },
         ],
-      } as any,
+      } satisfies WetEmitter,
       { showLineDimensions: false },
     );
 
     expect(pills).toEqual(['3 units', '2.0m']);
+  });
+
+  // As the converter reads it (`epc_products.rs` radiator_length, `builder.rs` effective_length): the length entered, then the
+  // line drawn. A line still where Vulcan put it (`_default_coords`) is not drawn, and HEM:EPC uses its own length.
+  it('shows the radiator length the run uses, and none while its line is not drawn', () => {
+    const radiator = (extra_json: Record<string, unknown>, end = 1) => getSmartLabelPillTexts({
+      id: 'r', name: 'Radiator', type: 'WetEmitter', subcategory: 'radiator', unit_number: 7, parent_element: null,
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: end, y: 0, z: 0 }], extra_json,
+    } satisfies WetEmitter, { showLineDimensions: false });
+    const placed = { _default_coords: [[0, 0, 0], [1, 0, 0]] };
+    expect(radiator(placed)).toEqual(['7 units']);
+    expect(radiator({ ...placed, length: 0.6 })).toEqual(['7 units', '0.6m']);
+    expect(radiator(placed, 1.4)).toEqual(['7 units', '1.4m']);
   });
 
   it('does not show a unit-count pill for underfloor heating', () => {
@@ -76,7 +91,7 @@ describe('getSmartLabelPillTexts', () => {
           { x: 3, y: 0, z: 0 },
           { x: 3, y: 4, z: 0 },
         ],
-      } as any,
+      } satisfies WetEmitter,
       { showLineDimensions: false },
     );
 
@@ -84,12 +99,13 @@ describe('getSmartLabelPillTexts', () => {
   });
 
   it('widens the label when the derived line dimension text grows', () => {
-    const wall: Element = {
+    const wall: BuildingElementOpaque = {
       id: 'label-width-line-dimensions',
       name: 'Wall',
       type: 'BuildingElementOpaque',
       parent_element: null,
       coordinates: [{ x: 0, y: 100, z: 0 }, { x: 10, y: 100, z: 0 }],
+      width: 10, height: 2, area: 20,
     };
 
     expect(getSmartLabelWidth({ ...wall, height: 12345 }, false, true))
@@ -113,6 +129,17 @@ describe('canvas annotation layout', () => {
     );
     expect(placements.get('order-selected')).toEqual({ dx: 0, dy: 0, hidden: false });
     expect(placements.get('order-label')).toEqual({ dx: 0, dy: 40, hidden: false });
+  });
+
+  it('keeps a selected label and its chips out of an open panel, and ignores a closed one', () => {
+    const slots = [rect(300, 100, 80), rect(200, 100, 80)];
+    const panel = { x: 320, y: 0, width: 80, height: 300 };
+    const placed = (open: boolean) => placeCanvasAnnotations(
+      [...panelObstacles([open && { key: 'elements', rect: panel }]), label('wall-label', slots, ANNOTATION_PRIORITY.selected)],
+      canvas,
+    ).get('wall-label');
+    expect(placed(true)).toEqual({ dx: -100, dy: 0, hidden: false });
+    expect(placed(false)).toEqual({ dx: 0, dy: 0, hidden: false });
   });
 
   it('hides a loser with no free slot, except a selected one, and reveals it on hover', () => {
@@ -180,7 +207,7 @@ describe('canvas annotation layout', () => {
 describe('getSmartLabelCandidates', () => {
   it('keeps every slot next to a diagonal element, never at an empty bounding-box corner', () => {
     const coords = [{ x: 0, y: 400 }, { x: 400, y: 0 }];
-    const wall: Element = { id: 'diag', name: 'Diagonal', type: 'BuildingElementOpaque', parent_element: null,
+    const wall: BuildingElementOpaque = { id: 'diag', name: 'Diagonal', type: 'BuildingElementOpaque', parent_element: null, width: 565.69, height: 2.4, area: 1357.66,
       coordinates: coords.map((c) => ({ ...c, z: 0 })) };
     // Nearest distance from a slot rect to the element's vertices or centre.
     const anchors = [...coords, { x: 200, y: 200 }];

@@ -22,8 +22,14 @@ export type ProvenanceProbe = {
   tolerance?: number;
 };
 
-/** Who wrote a field: the user, or a named preset the user applied. */
-export type ProvenanceSource = 'user' | `preset:${string}`;
+/**
+ * Who wrote a field: the user, a named preset the user applied, or a host's estimate of the field
+ * (`estimate:<source>`, such as `estimate:map`, written by the host: `setFieldSources`). An estimate
+ * entry also covers the drawing's own dimensions; any change to the field drops it.
+ */
+export type ProvenanceSource = 'user' | `preset:${string}` | `estimate:${string}`;
+
+const isEstimate = (source: ProvenanceSource | undefined): boolean => source?.startsWith('estimate:') === true;
 
 /**
  * Recorded sources by element id, then field: a top-level or `extra_json` key, or the
@@ -118,11 +124,12 @@ function keepsEntry(source: ProvenanceSource, element: Element, field: string, s
  * sides (`nestedField`); a whole object added or removed is a creation or removal, as an element's
  * is, and records nothing. Arrays record nothing.
  */
-function changedFields(before: Element, after: Element): string[] {
+function changedFields(before: Element, after: Element, recordsUnrecorded: (field: string) => boolean): string[] {
   const fields: string[] = [];
   const scan = (a: Record<string, unknown>, b: Record<string, unknown>, path: string[] | null) => {
     for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
-      if (key.startsWith('_') || (!path?.length && UNRECORDED_FIELDS.has(key)) || a[key] === b[key]) continue;
+      if (key.startsWith('_') || a[key] === b[key]) continue;
+      if (!path?.length && UNRECORDED_FIELDS.has(key) && !recordsUnrecorded(key)) continue;
       if ((isScalar(b[key]) || isBlank(b[key])) && (isScalar(a[key]) || isBlank(a[key]))) {
         fields.push(path?.length ? nestedField(...path, key) : key);
       } else if (path && isObject(a[key]) && isObject(b[key])) scan(a[key], b[key], [...path, key]);
@@ -150,8 +157,10 @@ export function recordProvenance(
     const previous = before[id];
     const element = after[id];
     if (!previous || previous === element || previous.isPlaceholder) continue;
-    for (const field of changedFields(previous, element)) {
-      const keep = keepsEntry(source, element, field, sourceOf);
+    // Any change to an estimated field drops the estimate, a drawn dimension's too: the value is the user's.
+    const recordsUnrecorded = (field: string) => isEstimate(table[id]?.[field]);
+    for (const field of changedFields(previous, element, recordsUnrecorded)) {
+      const keep = !UNRECORDED_FIELDS.has(field) && keepsEntry(source, element, field, sourceOf);
       const current = (next ?? table)[id]?.[field];
       if (keep ? current === source : current === undefined) continue;
       next ??= { ...table };
@@ -165,7 +174,8 @@ export function recordProvenance(
   return next ?? table;
 }
 
-const recordKey = (element: Element, zoneNameById: ReadonlyMap<string, string>): string =>
+/** An element's key in the `Provenance` row: its zone (or, for a global type, the type) and its name. */
+export const recordKey = (element: Element, zoneNameById: ReadonlyMap<string, string>): string =>
   `e:${GLOBAL_ELEMENT_TYPES_FOR_NAME_SCOPE.has(element.type) ? element.type : zoneNameById.get(element.zoneId ?? '') ?? ''}/${element.name}`;
 
 /** Each element's key; elements that share a name in one scope have none, as no key names one of them. */
@@ -208,7 +218,7 @@ export function parseProvenanceMetadataValue(raw: string): Record<string, Record
   for (const [key, entries] of Object.entries(parsed)) {
     if (!isObject(entries)) throw new Error(`${key} is not an object`);
     for (const [field, source] of Object.entries(entries)) {
-      if (typeof source !== 'string' || !(source === 'user' || /^preset:./.test(source))) {
+      if (typeof source !== 'string' || !(source === 'user' || /^(preset|estimate):./.test(source))) {
         throw new Error(`${key} ${field} has unknown source ${JSON.stringify(source)}`);
       }
     }

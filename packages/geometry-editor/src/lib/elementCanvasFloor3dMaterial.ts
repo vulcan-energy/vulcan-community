@@ -44,10 +44,10 @@ export function floorDimmedMeshColor(color: string, isCurrentFloor: boolean): st
 }
 
 /**
- * When a primitive already has a per-element opacity (e.g. oriented-box decals), multiply with floor dimming.
+ * A primitive with its own opacity (a cold roof, a decal) keeps it on every storey at or under the active one: a storey
+ * below is muted by colour ({@link floorDimmedMeshColor}), as walls are, or the roof of a lower extension vanishes.
  */
 export function meshStandardFloorDimmingPropsWithBaseOpacity(
-  isCurrentFloor: boolean,
   baseOpacity: number,
   isAboveCurrentFloor: boolean = false,
 ): {
@@ -65,11 +65,7 @@ export function meshStandardFloorDimmingPropsWithBaseOpacity(
       wireframe: true,
     };
   }
-  const floorOpacity = isCurrentFloor
-    ? CANVAS_CONSTANTS.OPACITY.CURRENT_FLOOR
-    : CANVAS_CONSTANTS.OPACITY.OTHER_FLOORS;
-  const opacity = floorOpacity * clamped;
-  if (opacity >= 1) {
+  if (clamped >= 1) {
     return {
       opacity: 1,
       transparent: false,
@@ -78,7 +74,7 @@ export function meshStandardFloorDimmingPropsWithBaseOpacity(
     };
   }
   return {
-    opacity,
+    opacity: clamped,
     transparent: true,
     depthWrite: true,
     wireframe: false,
@@ -104,7 +100,7 @@ export function glassFloorDimmingProps(isAboveCurrentFloor: boolean = false): {
 }
 
 /** A wall whose height is not stated draws faint. */
-export const FALLBACK_HEIGHT_WALL_OPACITY = 0.44;
+const FALLBACK_HEIGHT_WALL_OPACITY = 0.44;
 
 /**
  * A wall, door or window drawn on a line: a window is glass ({@link glassFloorDimmingProps}); a
@@ -116,7 +112,7 @@ export function lineMeshFloorDimmingProps(isWindow: boolean, usesFallbackHeight:
   depthWrite: boolean;
   wireframe: boolean;
 } {
-  if (usesFallbackHeight) return meshStandardFloorDimmingPropsWithBaseOpacity(isCurrentFloor, FALLBACK_HEIGHT_WALL_OPACITY, isAboveCurrentFloor);
+  if (usesFallbackHeight) return meshStandardFloorDimmingPropsWithBaseOpacity(FALLBACK_HEIGHT_WALL_OPACITY, isAboveCurrentFloor);
   return isWindow ? glassFloorDimmingProps(isAboveCurrentFloor) : meshStandardFloorDimmingProps(isCurrentFloor, isAboveCurrentFloor);
 }
 
@@ -124,7 +120,7 @@ export function lineMeshFloorDimmingProps(isWindow: boolean, usesFallbackHeight:
  * Planar faces split into two dimming strategies: solid opaque wall faces (profiled-top walls
  * rendered as prisms) dim like ordinary walls, while everything else — dormer cheeks and
  * profiled window openings, including opening prisms, which stay translucent glass — keeps
- * multiplying in its own base opacity.
+ * its own base opacity.
  */
 export function planarFaceFloorDimmingProps(
   isSolidWallFace: boolean,
@@ -139,7 +135,7 @@ export function planarFaceFloorDimmingProps(
 } {
   return isSolidWallFace
     ? meshStandardFloorDimmingProps(isCurrentFloor, isAboveCurrentFloor)
-    : meshStandardFloorDimmingPropsWithBaseOpacity(isCurrentFloor, baseOpacity, isAboveCurrentFloor);
+    : meshStandardFloorDimmingPropsWithBaseOpacity(baseOpacity, isAboveCurrentFloor);
 }
 
 /**

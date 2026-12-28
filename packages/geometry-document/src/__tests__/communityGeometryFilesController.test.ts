@@ -10,6 +10,7 @@ import {
   createInMemoryGeometryWorkspaceProvider,
   type BrowserDirectoryWorkspaceAccess,
   type BrowserDirectoryWorkspaceConnected,
+  type BrowserDirectoryWorkspaceResourceAccess,
   type GeometryDocumentInput,
   type GeometryWorkspaceProvider,
 } from '../index';
@@ -51,6 +52,22 @@ function createProvider(
   });
 }
 
+// The controller reads no workspace resources; a read here is a test failure.
+function unusedResource(): Promise<never> {
+  return Promise.reject(new Error('the files controller read a workspace resource'));
+}
+const UNUSED_RESOURCE_ACCESS: BrowserDirectoryWorkspaceResourceAccess = Object.freeze({
+  availability: 'available',
+  readText: unusedResource,
+  readFile: unusedResource,
+  writeText: unusedResource,
+  writeBytes: unusedResource,
+  removeFile: unusedResource,
+  ensureDirectory: unusedResource,
+  exists: unusedResource,
+  list: unusedResource,
+});
+
 function connected(
   directoryName: string,
   provider: GeometryWorkspaceProvider,
@@ -62,6 +79,7 @@ function connected(
       workspaceId: provider.id,
     }),
     provider,
+    resourceAccess: UNUSED_RESOURCE_ACCESS,
   });
 }
 

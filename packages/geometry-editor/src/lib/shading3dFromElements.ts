@@ -14,7 +14,7 @@ import { frameInsetFromFrameAreaFraction } from './geometryVentilationOverlay';
 import type { OrientedBoxPrimitive, PolygonPrismPrimitive } from './geometry3dPrimitivesTypes';
 import { segmentTangentAndOpeningOutwardModelXY } from './openingSegmentOutward';
 import { createParentElementLookup } from './elementNameRemap';
-import { getPlanCenter, resolveContextShadingCentre } from './contextShadingGeometry';
+import { contextShadingIsTree, contextShadingLeftOut, getPlanCenter, resolveContextShadingCentre } from './contextShadingGeometry';
 import { sanitizeClosedPolygonRing } from './polygonWinding';
 
 function isFiniteNumber(value: unknown): value is number {
@@ -130,6 +130,12 @@ export function buildWindowShadingBoxQuaternion(
 
 const WINDOW_SHADING_COLOR = '#38bdf8';
 const CONTEXT_SHADING_COLOR = '#64748b';
+/** A tree group's colour and opacity in 3D: green and see-through, apart from the grey buildings. */
+export const TREE_SHADING_COLOR = '#2f855a';
+export const TREE_SHADING_OPACITY = 0.45;
+/** An object left out of the run in 3D: a faint ghost; `LEFT_OUT_DASH` is its plan half. */
+export const LEFT_OUT_SHADING_OPACITY = 0.25;
+
 const DEFAULT_OVERHANG_DEPTH_M = 0.35;
 const DEFAULT_SLAB_THICKNESS_M = 0.08;
 /** A drawn Context Shading line (fence, wall, terrace front) stands this thick in 3D. */
@@ -410,6 +416,7 @@ export function buildContextShadingSectorPrism(
   const heightM = isFiniteNumber(shading.height) && shading.height >= 0 ? shading.height : 2;
   const baseElevationM = 0;
   const floorZ = getElementFloorZ(shading);
+  const look = contextShadingLeftOut(shading) ? { opacity: LEFT_OUT_SHADING_OPACITY } : contextShadingIsTree(shading) ? { opacity: TREE_SHADING_OPACITY } : {};
 
   const line = (shading.coordinates ?? []).filter((c) => isFiniteNumber(c.x) && isFiniteNumber(c.y));
   if (line.length === 2) {
@@ -430,6 +437,7 @@ export function buildContextShadingSectorPrism(
         color,
         isOpening: false,
         isCurrentFloor: isElementOnCurrentFloor(shading, currentFloorZ),
+        ...look,
       };
     }
   }
@@ -451,6 +459,7 @@ export function buildContextShadingSectorPrism(
         color,
         isOpening: false,
         isCurrentFloor: isElementOnCurrentFloor(shading, currentFloorZ),
+        ...look,
       };
     }
   }
@@ -496,5 +505,6 @@ export function buildContextShadingSectorPrism(
     color,
     isOpening: false,
     isCurrentFloor: isElementOnCurrentFloor(shading, currentFloorZ),
+    ...look,
   };
 }

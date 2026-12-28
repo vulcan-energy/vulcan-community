@@ -2,15 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { afterEach, expect, it } from 'vitest';
-import epcSchema from '../../../../../data/schemas/hem_epc_orchestrator_input.schema.json';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { canonicalGeometrySchemaPort } from '../geometrySchemaPort';
 import { __setSchemaObjectForTests, resolveElementSubschemaForProfile } from '../schemaCache';
 import type { GeometrySchemaPort } from '../../../../geometry-editor-host/src/schemaPort';
 import type { Element } from '../../geometry/types';
+import type { SchemaNode } from '../schemaTypes';
 import { validateElementCore } from '../../geometry/validation/validateElement';
 import { createGeometryStore } from '../../stores/geometryStore';
 
-afterEach(() => __setSchemaObjectForTests(null as never));
+const epcSchema = JSON.parse(readFileSync(join(import.meta.dirname, '../../../../../data/schemas/hem_epc_orchestrator_input.schema.json'), 'utf8')) as SchemaNode;
+
+afterEach(() => __setSchemaObjectForTests(null));
 
 const garage = (zone: Record<string, unknown>) => ({
   id: 'garage', name: 'Garage', type: 'System', subcategory: 'ZoneUnconditioned', zoneId: 'z',
@@ -23,7 +27,7 @@ const wall = (extra: Record<string, unknown>) => ({
 }) as unknown as Element;
 
 function issues(element: Element, others: Element[] = []): string[] {
-  __setSchemaObjectForTests(epcSchema as never);
+  __setSchemaObjectForTests(epcSchema);
   const port: GeometrySchemaPort = { ...canonicalGeometrySchemaPort, targetSchemaMode: () => 'core' };
   const elementsById = Object.fromEntries([element, ...others].map((e) => [e.id, e]));
   return validateElementCore(element, { schemaPort: port, elementsById }).issues.map((issue) => `${issue.fieldKey}: ${issue.message}`);

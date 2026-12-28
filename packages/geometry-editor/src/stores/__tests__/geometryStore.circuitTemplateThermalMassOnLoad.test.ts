@@ -26,6 +26,7 @@ const circuit = (mass: number) => ({ SpaceHeatSystem: { 'Heating circuit': {
 } }, _system_source: 'custom' });
 const OWN = { c_per_m: 0.02, length: 1.44, thermal_mass_per_m: 0.02, frac_convective: 0.5, n: 1.3 };
 const csv = ({ pin, mass = 0.14, radiator = OWN, version = 5 }: { pin?: string; mass?: number; radiator?: Record<string, number>; version?: number }) => `Metadata,,
+Ventilation_terrain_class,Suburban
 GlobalOrientationOffset,0,
 VulcanCsvVersion,${version}
 ${pin ? `TargetBundleId,${pin}\n` : ''}
@@ -58,7 +59,7 @@ it.each([['HEM:FHS a7', undefined], ['HEM:FHS a9', A9], ['HEM:EPC', EPC]])('remo
   expect(saved.thermal_mass).toBeUndefined();
   expect(saved.design_flow_temp).toBe(50);
   expect(notice).toBe('Opening the model updated 1 value. Save to keep it.\n'
-    + "Heating circuit thermal mass changed from 0.14 kWh/K to blank, because HEM adds the circuit's value to the radiators' own mass, so the radiators were counted twice");
+    + "Heating circuit thermal mass changed from 0.14 kWh/K to blank, because HEM adds the circuit's value to the radiators' own mass, so the radiators were counted twice.");
   expect(written).not.toContain('thermal_mass"":0.14');
 });
 
@@ -72,7 +73,7 @@ it('writes in the values a saved FHS radiator with no type ran with, and keeps t
   // editor removed it on open, so it ran with 51.8 kJ/K over its length. Its blank exponent ran as 1.34.
   const { extra, notice } = radiator({ c_per_m: 0.0112, length: 1.44, thermal_mass_per_m: 0.019, frac_convective: 0.92 });
   expect(extra).toEqual({ c_per_m: 0.0112, length: 1.44, thermal_mass_per_m: mass / 1.44, frac_convective: 0.92, n: 1.34 });
-  expect(notice).toContain('\nRadiator 1: exponent 1.34, thermal mass per metre 0.009992 kWh/K/m (was 0.019 kWh/K/m)\n');
+  expect(notice).toContain('\nRadiator 1: exponent 1.34, thermal mass per metre 0.009992 kWh/K/m (was 0.019 kWh/K/m).\n');
   // A thermal mass of 0.019 typed beside another c per metre stays.
   expect(radiator({ c_per_m: 0.02, length: 1.44, thermal_mass_per_m: 0.019 }).extra)
     .toEqual({ c_per_m: 0.02, length: 1.44, thermal_mass_per_m: 0.019, n: 1.34, frac_convective: 0.7 });
@@ -81,7 +82,7 @@ it('writes in the values a saved FHS radiator with no type ran with, and keeps t
     extra: { c_per_m: 0.02, length: 1.44, n: 1.34, frac_convective: 0.7, thermal_mass_per_m: mass / 1.44 },
   });
   expect(radiator({ c_per_m: 0.02, length: 1.44 }).notice)
-    .toContain('\nRadiator 1: exponent 1.34, convective fraction 0.7, thermal mass per metre 0.009992 kWh/K/m\n');
+    .toContain('\nRadiator 1: exponent 1.34, convective fraction 0.7, thermal mass per metre 0.009992 kWh/K/m.\n');
   // Lumped, from c or from the output at ΔT50: 51.8 kJ/K a radiator.
   expect(radiator({ c: 0.05 }).extra).toEqual({ c: 0.05, n: 1.34, frac_convective: 0.7, thermal_mass: mass });
   expect(radiator({ heat_output_dt50: 1200, n: 1.3 }).extra).toEqual({ heat_output_dt50: 1200, n: 1.3, frac_convective: 0.7, thermal_mass: mass });

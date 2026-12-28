@@ -45,6 +45,7 @@ import {
   findLinkedAdjacentConditionedFloorForLineElement,
   findLinkedGroundSlabForLineElement,
   nonBasementGroundSurfaceElevationM,
+  storeyOfPoints,
 } from '../../lib/suspendedFloorGeometry';
 import { findLinkedBasementGroundForLineElement, isBasementGroundElement } from '../../lib/basementGeometry';
 
@@ -320,10 +321,7 @@ export function isWallFacadeOpening(el: BuildingElementTransparent): boolean {
   }
 
   const w = typeof el.width === 'number' && el.width > 0 ? el.width : dist2XY(coords[0], coords[1]);
-  const h = typeof el.height === 'number' && el.height > 0 ? el.height : 0;
-  if (w <= 0 || h <= 0) return false;
-
-  return true;
+  return w > 0 && typeof el.height === 'number' && el.height > 0;
 }
 
 /**
@@ -342,14 +340,11 @@ export function isExternalDoorFacadeOpening(el: BuildingElementOpaque): boolean 
   }
 
   const w = typeof el.width === 'number' && el.width > 0 ? el.width : dist2XY(coords[0], coords[1]);
-  const h = typeof el.height === 'number' && el.height > 0 ? el.height : 0;
-  if (w <= 0 || h <= 0) return false;
-
-  return true;
+  return w > 0 && typeof el.height === 'number' && el.height > 0;
 }
 
 /** Window/door line openings sharing façade TB geometry fields. */
-export type VerticalFacadeOpeningHost = {
+type VerticalFacadeOpeningHost = {
   id: string;
   name: string;
   zoneId?: string;
@@ -382,16 +377,18 @@ function linkedGroundSlabForFacadeOpening(
   opening: VerticalFacadeOpeningHost,
   elements: Element[],
 ): BuildingElementGround | null {
-  const grounds = elements.filter(
+  // A ground floor on the opening's own storey only: a wall over a basement stands on the storey below.
+  const onStorey = (host: { coordinates: ReadonlyArray<{ z?: number }> }) => elements.filter(
     (el): el is BuildingElementGround =>
-      el.type === 'BuildingElementGround' && !isBasementGroundElement(el),
+      el.type === 'BuildingElementGround' && !isBasementGroundElement(el)
+      && storeyOfPoints(el.coordinates) === storeyOfPoints(host.coordinates),
   );
   const hostWall = hostWallForFacadeOpening(opening, elements);
   if (hostWall) {
-    const linked = findLinkedGroundSlabForLineElement(hostWall, grounds);
+    const linked = findLinkedGroundSlabForLineElement(hostWall, onStorey(hostWall));
     if (linked) return linked;
   }
-  return findLinkedGroundSlabForLineElement(opening, grounds);
+  return findLinkedGroundSlabForLineElement(opening, onStorey(opening));
 }
 
 function linkedConditionedFloorForFacadeOpening(
@@ -431,6 +428,8 @@ function appendFacadeOpeningThermalBridgeProposalsForHost(
   useFloors: boolean,
   out: FacadeOpeningTbProposal[],
 ): void {
+  // The callers' filters (isWallFacadeOpening, isExternalDoorFacadeOpening) pass only an opening with a height.
+  if (typeof t.height !== 'number' || !(t.height > 0)) return;
   const hostWall =
     typeof t.parent_element === 'string' && t.parent_element.trim() !== '' ? t.parent_element.trim() : null;
 
@@ -438,7 +437,6 @@ function appendFacadeOpeningThermalBridgeProposalsForHost(
   const p0 = coords[0]!;
   const p1 = coords[1]!;
   const { zBottomM, zCoord0: z0, zCoord1: z1, usedBaseHeight } = openingSillElevationMForFacadeTb(t);
-  const zMinCoord = Math.min(z0, z1);
 
   let zSill: number;
   let useGroundWallFloor: boolean;
@@ -450,6 +448,13 @@ function appendFacadeOpeningThermalBridgeProposalsForHost(
   const linkedConditionedFloor = linkedConditionedFloorForFacadeOpening(t, elements);
   const linkedBasementGround = linkedBasementGroundForFacadeOpening(t, elements);
   const linkedToBasementGround = linkedBasementGround !== null;
+  // With no ground floor linked, the foot of an opening on its zone's lowest storey is the ground
+  // floor's; over a storey below (a basement on F0), it is a sill. Not a storey number: F1 is not
+  // the lowest storey when a basement is drawn on F0.
+  const openingStorey = storeyOfPoints(t.coordinates);
+  const onLowestStorey = !elements.some((el) => el.zoneId === t.zoneId
+    && Array.isArray(el.coordinates) && el.coordinates.length > 0
+    && storeyOfPoints(el.coordinates as ReadonlyArray<{ z?: number }>) < openingStorey);
   const unheatedBasementWallFloorTargetM =
     linkedBasementGround?.ground.floor_type === 'Unheated_basement'
       ? linkedBasementGround.targetBaseHeightM
@@ -485,7 +490,7 @@ function appendFacadeOpeningThermalBridgeProposalsForHost(
       useGroundWallFloor = false;
       useIntermediateWallFloor = true;
     } else {
-      useGroundWallFloor = nearStoreySlab && floorZ === 0 && !linkedToBasementGround;
+      useGroundWallFloor = nearStoreySlab && onLowestStorey && !linkedToBasementGround;
       useIntermediateWallFloor = nearStoreySlab && floorZ >= 1;
     }
     zSill = nearUnheatedBasementWallFloor
@@ -507,15 +512,15 @@ function appendFacadeOpeningThermalBridgeProposalsForHost(
         ? linkedGroundSurfaceM
         : zBottomM;
     useGroundWallFloor =
+      onLowestStorey &&
       !linkedToBasementGround &&
-      (nearLinkedGroundSurface || zBottomM <= SKIP_SILL_THERMAL_BRIDGE_BELOW_Z_M) &&
-      zMinCoord < 1 - 1e-9;
+      (nearLinkedGroundSurface || zBottomM <= SKIP_SILL_THERMAL_BRIDGE_BELOW_Z_M);
     useIntermediateWallFloor = nearUnheatedBasementWallFloor;
   }
 
   const geomWidthM = roundToTwoDecimals(dist2XY(p0, p1));
   const width = typeof t.width === 'number' && t.width > 0 ? t.width : geomWidthM;
-  const height = typeof t.height === 'number' && t.height > 0 ? t.height : 0;
+  const height = t.height;
 
   const zTop = zSill + height;
   const horizontalLengthM = geomWidthM > 0 ? geomWidthM : width;
@@ -587,8 +592,8 @@ function appendFacadeOpeningThermalBridgeProposalsForHost(
             coords: [sillA, sillB] as [typeof sillA, typeof sillB],
             length: horizontalLengthM,
             reason: usesUnheatedBasementWallFloor
-              ? `Wall–unheated-basement floor junction under "${t.name}" (E6 replaces E3 sill; sill near height_basement_walls)`
-              : `Wall–intermediate-floor junction under "${t.name}" (E6 replaces E3 sill; sill near intermediate slab elevation)`,
+              ? `Wall–unheated-basement floor junction under "${t.name}" (E6 replaces the E3 sill: the sill is near the top of the basement walls)`
+              : `Wall–intermediate-floor junction under "${t.name}" (E6 replaces the E3 sill: the sill is near the intermediate floor)`,
             parentElementForTb: hostWall,
           },
         ]
@@ -655,6 +660,18 @@ function appendFacadeOpeningThermalBridgeProposalsForHost(
 }
 
 /**
+ * A door or window in a party wall: the converter sends it as a party element next to a heated space
+ * (`openings_in_party_or_sheltered_walls_as_their_walls`; HEMIE's party window, `window.py`
+ * `_party_window_building_element`), which loses no heat, so its edges are no junctions, as the party
+ * wall's own face has none. One in a wall to an unheated space keeps its edges: that wall is a
+ * heat-loss wall here (`isHeatLossLineWall`), and HEMIE counts it in the y-value area.
+ */
+function isInPartyWall(opening: VerticalFacadeOpeningHost, elements: readonly Element[]): boolean {
+  return !!opening.parent_element && elements.some((host) => host.type === 'BuildingElementPartyWall'
+    && host.name === opening.parent_element && host.zoneId === opening.zoneId);
+}
+
+/**
  * Build up to four linear TB proposals (lintel, sill, two jambs) for each qualifying wall opening.
  *
  * @param floors — When provided (e.g. from `geometryStore.floors`), E5/E6 wall–floor uses absolute sill vs slab
@@ -669,11 +686,11 @@ export function proposeFacadeOpeningThermalBridges(elements: Element[], rawFloor
   for (const el of elements) {
     if (el.type === 'BuildingElementTransparent') {
       const t = el as BuildingElementTransparent;
-      if (!isWallFacadeOpening(t)) continue;
+      if (!isWallFacadeOpening(t) || isInPartyWall(t, elements)) continue;
       appendFacadeOpeningThermalBridgeProposalsForHost(t, elements, floors, useFloors, out);
     } else if (el.type === 'BuildingElementOpaque') {
       const o = el as BuildingElementOpaque;
-      if (!isExternalDoorFacadeOpening(o)) continue;
+      if (!isExternalDoorFacadeOpening(o) || isInPartyWall(o, elements)) continue;
       appendFacadeOpeningThermalBridgeProposalsForHost(o, elements, floors, useFloors, out);
     }
   }
@@ -681,7 +698,7 @@ export function proposeFacadeOpeningThermalBridges(elements: Element[], rawFloor
   return out;
 }
 
-export type ProposalDedupeStatus = 'new' | 'duplicate';
+type ProposalDedupeStatus = 'new' | 'duplicate';
 
 export interface AnnotatedFacadeProposal extends FacadeOpeningTbProposal {
   status: ProposalDedupeStatus;

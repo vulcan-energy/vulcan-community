@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import {
+  createDefaultsLookup,
   hasDefaultValue,
   getDefaultValueForElementField,
   __setDefaultsObjectForTests,
@@ -227,6 +228,13 @@ describe('defaultsCache', () => {
       expect(left.getDefaultValueForElementField('u_value', 'BuildingElementOpaque')).toBe(0.11);
       expect(right.getDefaultValueForElementField('u_value', 'BuildingElementOpaque')).toBe(0.27);
     });
+  });
+
+  it('gives a wall and a door no colour from the template roof, so the editor does not call a colour the run needs a default', () => {
+    const lookup = createDefaultsLookup(JSON.parse(readFileSync(join(import.meta.dirname, '../../../../../data/defaults/defaults_template.json'), 'utf8')));
+    expect((['roof', 'wall', 'external_door'] as const).map((variant) => [
+      lookup.getDefaultValueForElementField('colour', 'BuildingElementOpaque', variant), lookup.hasDefaultValue('colour', 'BuildingElementOpaque', undefined, undefined, variant),
+    ])).toEqual([['Intermediate', true], [undefined, false], [undefined, false]]);
   });
 
   it.each(['defaults_template.json', 'defaults_template_epc.json'])(

@@ -125,7 +125,7 @@ describe('override provenance helpers', () => {
     };
     const projected = projectOverrideMarkersForExport(authored, OVERRIDE_PROVENANCE_REGISTRY.element);
     const imported = { extra_json: projected.window.extra_json } as Record<string, unknown>;
-    promoteOverrideMarkersOnImport(imported, [WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR], 3);
+    promoteOverrideMarkersOnImport(imported, [WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR], WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.since);
 
     expect(imported._windowSecurityRiskUserOverride).toBe(true);
 
@@ -163,6 +163,8 @@ describe('override provenance helpers', () => {
         key: WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.key,
         since: WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.since,
       },
+      { kind: 'element', key: '_type_user_override', since: 6 },
+      { kind: 'element', key: '_construction_user_override', since: 6 },
       { kind: 'zone', key: '_floor_area_user_override', since: 1 },
       { kind: 'zone', key: '_height_user_override', since: 1 },
       { kind: 'floor', key: 'FloorHeightOverride', since: 0 },

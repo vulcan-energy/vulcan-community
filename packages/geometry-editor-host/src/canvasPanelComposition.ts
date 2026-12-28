@@ -7,7 +7,7 @@ import {
   type GeometryEditorContributions,
 } from './canvasPanelRegistry';
 
-export type CanvasPanelToggleModel = Readonly<{
+type CanvasPanelToggleModel = Readonly<{
   id: string;
   label: string;
   hidden: boolean;

@@ -17,13 +17,13 @@ export function isMaterialTreatedAreaDifference(differenceM2: number, referenceM
   return differenceM2 > 1 && differenceM2 / referenceM2 > 0.01;
 }
 
-export type SpaceLabelGeometryIssue = {
+type SpaceLabelGeometryIssue = {
   kind: 'overlap';
   labelIds: string[];
   areaM2: number;
 };
 
-export type SpaceLabelStoreyCoverage = {
+type SpaceLabelStoreyCoverage = {
   labelledM2: number;
   outsideM2: number;
   outsideLabelIds: Set<string>;

@@ -134,7 +134,7 @@ const ELEMENT_TYPE_DETAILS: Record<ElementType, Omit<ElementTypeMenuOption, 'typ
     section: 'ventilation',
   },
   System: {
-    subtitle: 'PCDB and heating, hot water & cooling presets',
+    subtitle: 'Heat source, heating, hot water or cooling',
     section: 'heating-hot-water',
   },
   WetEmitter: {
@@ -167,7 +167,7 @@ const ELEMENT_TYPE_DETAILS: Record<ElementType, Omit<ElementTypeMenuOption, 'typ
   },
 };
 
-export const ELEMENT_TYPE_SECTIONS: readonly ElementTypeMenuSection[] = [
+const ELEMENT_TYPE_SECTIONS: readonly ElementTypeMenuSection[] = [
   {
     id: 'fabric',
     label: 'Building Fabric',

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import React, { useRef, useState } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { DraftSafeNumberInput } from '../DraftSafeNumberInput';
 
@@ -73,18 +73,18 @@ describe('DraftSafeNumberInput', () => {
     expect(onBlur).toHaveBeenCalled();
   });
 
-  it('keeps text that is not a number, marks it invalid and passes on nothing', () => {
+  it('keeps text that is not a number, marks it invalid and passes on nothing', async () => {
     const onChange = vi.fn();
     const onBlur = vi.fn();
-    render(<DraftSafeNumberInput aria-label="Thickness" title="Layer thickness" value={100} onChange={onChange} onBlur={onBlur} />);
+    render(<DraftSafeNumberInput aria-label="Thickness" hint="Layer thickness" value={100} onChange={onChange} onBlur={onBlur} />);
     const input = screen.getByLabelText('Thickness') as HTMLInputElement;
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: '100mm' } });
     fireEvent.blur(input);
     expect(input.value).toBe('100mm');
     expect(input).toHaveAttribute('aria-invalid', 'true');
-    expect(input).toHaveAttribute('title', 'Layer thickness');
-    expect(input).toHaveAccessibleDescription('Enter a number.');
+    // The message and the hint both describe it: a description React rewrites keeps the hint.
+    await waitFor(() => expect(input).toHaveAccessibleDescription('Enter a number. Layer thickness'));
     expect(onChange).not.toHaveBeenCalled();
     expect(onBlur).not.toHaveBeenCalled();
   });

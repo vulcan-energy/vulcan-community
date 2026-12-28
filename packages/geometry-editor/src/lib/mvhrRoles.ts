@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { MechanicalVentilationDuctwork } from '../geometry/types';
+import type { Element, MechanicalVentilationDuctwork } from '../geometry/types';
 
 export const MVHR_DUCT_ROLES = ['supply', 'extract', 'intake', 'exhaust'] as const;
 export type MvhrDuctRole = (typeof MVHR_DUCT_ROLES)[number];
@@ -39,3 +39,7 @@ export function getMechanicalVentilationDuctworkRoleStyle(
 ): MvhrDuctRoleStyle {
   return getMvhrDuctRoleStyle(duct.duct_type);
 }
+
+/** The MVHR units an MVHR duct or terminal can name: its unit picker's choices. */
+export const mvhrUnits = (elements: Iterable<Element>): Element[] =>
+  [...elements].filter((element) => element.type === 'MechanicalVentilation' && element.vent_type === 'MVHR');

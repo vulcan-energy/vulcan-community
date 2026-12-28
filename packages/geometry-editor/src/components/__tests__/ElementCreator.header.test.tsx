@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-host/src/editorServicePorts';
 import { unavailableGeometrySchemaPort } from '../../../../geometry-editor-host/src/schemaPort';
@@ -23,7 +23,7 @@ function open(elements: Element[], id: string, selection: { type: 'element' | 'g
   store.setState({
     elementsById: Object.fromEntries(elements.map((element) => [element.id, element])),
     elementIds: elements.map((element) => element.id),
-    zones: [{ id: 'zone', name: 'Zone 1', floorArea: 1, height: 2 }], zoneIds: ['zone'],
+    zones: [{ id: 'zone', name: 'Zone 1', floorArea: 1, height: 2 }],
     floors,
   } as never);
   render(
@@ -44,7 +44,7 @@ const wall = {
 it('heads the editor EDIT, the name and the floor; then the type and the shape', () => {
   open([wall], 'wall');
   const header = document.querySelector('.element-editor-header')!;
-  expect(within(header as HTMLElement).getByText('Edit')).toHaveClass('controls-label');
+  expect(within(header as HTMLElement).getByRole('heading', { name: 'Edit' })).toHaveClass('controls-label');
   expect(within(header as HTMLElement).getByDisplayValue('Wall (S)')).toHaveAttribute('id', 'geometry-element-name-input');
   expect(within(header as HTMLElement).getByRole('combobox', { name: 'Floor' })).toBeInTheDocument();
   const row = document.querySelector('.element-editor-meta-row') as HTMLElement;
@@ -60,8 +60,8 @@ it('shows the floor code, and lists each floor in full', () => {
   expect(within(floor).getAllByRole('option').map((option) => option.textContent)).toEqual(['F1: Ground', 'F2']);
   const shown = () => floor.closest('.element-editor-meta-control--floor')!.querySelector('.standard-dropdown-quiet__label');
   expect(shown()).toHaveTextContent(/^F1$/);
-  // The full name on hover; a screen reader reads the chosen option, "F1: Ground".
-  expect(floor).toHaveAttribute('title', 'F1: Ground');
+  // The full name in its hint; a screen reader reads the chosen option, "F1: Ground".
+  expect(floor).toHaveAccessibleDescription('F1: Ground');
   expect(floor.querySelector('option:checked')).toHaveTextContent('F1: Ground');
   fireEvent.change(floor, { target: { value: '1' } });
   expect(store.getState().elementsById.wall?.coordinates?.[0]?.z).toBe(1);
@@ -92,6 +92,17 @@ it('puts the reset to the automatic name inside the name box', () => {
 it('heads a zone EDIT and its name', () => {
   open([wall], 'zone', { type: 'zone', id: 'zone' });
   const header = document.querySelector('.element-editor-header') as HTMLElement;
-  expect(within(header).getByText('Edit')).toHaveClass('controls-label');
+  expect(within(header).getByRole('heading', { name: 'Edit' })).toHaveClass('controls-label');
   expect(within(header).getByRole('status', { name: 'Zone name' })).toHaveTextContent('Zone 1');
+});
+
+// "Select only" in the bulk editor on a value one element holds opens this editor: Back to all gives the selection back.
+it('offers Back to all N when a bulk editor narrowed the selection to this element', () => {
+  const other = { ...wall, id: 'wall2', name: 'Wall (N)' } as Element;
+  const store = open([wall, other], 'wall');
+  expect(screen.queryByRole('button', { name: /^Back to all/ })).toBeNull();
+  act(() => { store.getState().narrowSelection(['wall', 'wall2'], ['wall']); store.setState({ selectedElementIds: ['wall'] }); });
+  fireEvent.click(screen.getByRole('button', { name: 'Back to all 2' }));
+  expect(store.getState().selectedElementIds).toEqual(['wall', 'wall2']);
+  expect(store.getState().narrowedFrom).toBeNull();
 });

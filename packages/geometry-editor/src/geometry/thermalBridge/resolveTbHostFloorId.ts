@@ -129,7 +129,7 @@ export function resolveFloorStoreyIndexForAutoTbFromHostZ(
   return undefined;
 }
 
-export type CornerHostWallIdsForTb = readonly [string | undefined | null, string | undefined | null] | undefined;
+type CornerHostWallIdsForTb = readonly [string | undefined | null, string | undefined | null] | undefined;
 
 export type AutoTbProposalHostIdentityRow = {
   openingId: string;
@@ -154,7 +154,7 @@ function addPairToSet(set: Set<string>, ids: readonly [string, string] | undefin
   set.add(ids[1]);
 }
 
-export function explicitHostPairIdsForAutoTbProposal(
+function explicitHostPairIdsForAutoTbProposal(
   row: AutoTbProposalHostIdentityRow,
 ): readonly [string, string] | undefined {
   return (

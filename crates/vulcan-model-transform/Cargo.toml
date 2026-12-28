@@ -16,6 +16,7 @@ serde_json = { version = "1.0", features = ["float_roundtrip"] }
 thiserror = "1.0"
 tracing = "0.1"
 vulcan-csv-codec = { path = "../vulcan-csv-codec" }
+vulcan-engine-facts = { path = "../vulcan-engine-facts" }
 hem_upstream = { package = "home-energy-model", git = "https://github.com/communitiesuk/epb-home-energy-model.git", rev = "62d3df705690f33b3fc3e905c9971d4f3743bf2e" }
 
 [dev-dependencies]

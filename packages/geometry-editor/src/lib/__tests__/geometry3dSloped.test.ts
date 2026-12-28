@@ -125,6 +125,7 @@ describe('roof planes carry the edge flag', () => {
 
   it('is set on a roof slope and a roof part slope', () => {
     expect(flagOf(slope('Main roof', {}))).toBe(true);
+    expect(flagOf(slope('Annexe', {}))).toBe(true);
     expect(flagOf(slope('Bay slope', { name: 'Slope', extra_json: { hemie_bundle: { kind: 'roof', bundle_id: 'b', role: 'hip:wall' } } }))).toBe(true);
   });
 
@@ -138,6 +139,6 @@ describe('roof planes carry the edge flag', () => {
 
   it('is not set on a roof window, a sloped wall, or a thick wall face', () => {
     expect(flagOf(slope('Rooflight', { type: 'BuildingElementTransparent' }))).toBeFalsy();
-    expect(flagOf(slope('Cheek', { pitch: 60 }))).toBeFalsy();
+    expect(flagOf(slope('Cheek', { pitch: 60, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }] }))).toBeFalsy();
   });
 });

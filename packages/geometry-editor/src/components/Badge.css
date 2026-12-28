@@ -197,12 +197,6 @@
   }
 }
 
-/* Focus states for accessibility */
-.badge:focus {
-  outline: 2px solid var(--focus-outline);
-  outline-offset: 2px;
-}
-
 /* High contrast mode support */
 @media (prefers-contrast: high) {
   .badge {

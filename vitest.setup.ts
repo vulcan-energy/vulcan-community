@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import '@testing-library/jest-dom';
+/// <reference types="vitest/globals" />
+import '@testing-library/jest-dom/vitest';
 import { vi } from 'vitest';
+import { registerFakeModelRules } from './packages/geometry-editor/src/lib/__tests__/fakeModelRules';
+
+registerFakeModelRules();
 
 // jsdom implements the document, not the layout and media APIs browsers layer on top of
 // it. Each shim below stands in for one of those, and exists because a module under test

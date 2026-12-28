@@ -13,10 +13,11 @@ import { MASS_CLASS_LABELS } from './assemblyAppliedUi';
 import {
   getFieldMetadata,
   resolveFieldLabelContent,
+  plainLabel,
   type FieldMetadataMatch,
 } from './schemaDescriptionOverrides';
 
-export type FieldUnitCandidateSource =
+type FieldUnitCandidateSource =
   | 'schema_structured'
   | 'schema_description'
   | 'override'
@@ -30,7 +31,7 @@ export interface FieldUnitCandidate {
   metadataSource?: string;
 }
 
-export type FieldUnitResolution =
+type FieldUnitResolution =
   | {
       status: 'resolved';
       display: string;
@@ -256,7 +257,7 @@ function resolveUnit(candidates: FieldUnitCandidate[]): FieldUnitResolution {
  *
  * Mirrors `formatSchemaInfoForTooltip` (`../utils/schemaTooltipHelpers`) exactly, arm by
  * arm. That formatter can emit five things: the DESCRIPTION, and a metadata block of
- * `Source:`, `Type:`, `Units:`, `Constraints:` (min / max / enum values) and `variants`.
+ * `Source:`, `Type:`, `Units:`, `Constraints:` (min / max) and `variants`.
  *
  * `Source:` and `Type:` are not content. `Source:` is emitted unconditionally, and always
  * reads "Schema" or "HEM Guidance" — provenance for text that, in the case this predicate
@@ -267,11 +268,11 @@ function resolveUnit(candidates: FieldUnitCandidate[]): FieldUnitResolution {
  * is to render nothing when there is nothing to say.
  *
  * The other four ARE content: a description explains the parameter, a unit disambiguates
- * the number, min/max/enum bound it, and `variants` says where the property applies.
+ * the number, min/max bound it, and `variants` says where the property applies.
  * Any one of them present makes the tooltip worth offering.
  *
  * The constraints arm restates the formatter's own emptiness test rather than `!!
- * constraints`: a constraints object carrying neither min, max nor a non-empty enum
+ * constraints`: a constraints object carrying neither min nor max (a list's values, which the list itself shows)
  * renders no `Constraints:` line, so it is not content here either.
  */
 function tooltipHasSubstantiveContent(info: GeometrySchemaParameterInfo): boolean {
@@ -282,7 +283,6 @@ function tooltipHasSubstantiveContent(info: GeometrySchemaParameterInfo): boolea
   if (constraints) {
     if (constraints.min !== undefined) return true;
     if (constraints.max !== undefined) return true;
-    if (constraints.enum && constraints.enum.length > 0) return true;
   }
   return false;
 }
@@ -303,11 +303,15 @@ export function sentenceCaseLabel(label: string): string {
 /** "Number of units" for `n_units`: a field's label (FIELD_LABELS, else its key in words), in sentence case. */
 export const fieldLabel = (key: string): string => sentenceCaseLabel(resolveFieldLabelContent(key));
 
+/** A plant's optional part in running text, as its Add and Remove buttons name it: `BufferTank` reads "buffer tank". */
+export const plantPartWords = (part: string): string => plainLabel(fieldLabel(part));
+
 /**
  * Stored values that are engine codes or run words together, as an assessor reads them. The one map of
  * value labels: schema lists (`EnumControl`) and the editor's own lists read it through `valueLabel`.
  */
 const VALUE_LABELS: Readonly<Record<string, string>> = {
+  'mains elec': 'Mains electricity',
   OutsideAir: 'Outside air',
   ExhaustAirMEV: 'Exhaust air (extract ventilation)',
   ExhaustAirMVHR: 'Exhaust air (MVHR)',
@@ -327,6 +331,35 @@ const VALUE_LABELS: Readonly<Record<string, string>> = {
   OtherWaterUseDetails: 'Taps',
   MixerShower: 'Mixer shower',
   InstantElecShower: 'Instant electric shower',
+  // A system's plant type (the Type list, a System row's own label).
+  AirConditioning: 'Air conditioning',
+  BackBoiler: 'Back boiler',
+  Boiler: 'Boiler',
+  CombiBoiler: 'Combi boiler',
+  CombustionRoomHeater: 'Combustion room heater',
+  DirectElectricBoiler: 'Direct electric boiler',
+  DirectFeed: 'Direct feed',
+  DryElectricUnderfloorHeating: 'Dry electric underfloor heating',
+  ElecStorageHeater: 'Electric storage heater',
+  HIU: 'Heat interface unit',
+  HeatBattery: 'Heat battery',
+  HeatPump: 'Heat pump',
+  HeatPumpAirCooling: 'Heat pump, air cooling',
+  HeatPumpFanCoilCooling: 'Heat pump, fan coil cooling',
+  HeatPump_HWOnly: 'Hot-water-only heat pump',
+  ImmersionHeater: 'Immersion heater',
+  InstantElecHeater: 'Instant electric heater',
+  PointOfUse: 'Point of use',
+  PrimaryThermalStore: 'Primary thermal store',
+  SmartHotWaterTank: 'Smart hot water tank',
+  SolarThermalSystem: 'Solar thermal',
+  SolidFuelBoiler: 'Solid fuel boiler',
+  StorageTank: 'Hot water cylinder',
+  WarmAir: 'Warm air',
+  WarmAirCombustion: 'Combustion warm-air heater',
+  WarmAirElectric: 'Electric warm-air heater',
+  WarmAirDistribution: 'Warm air distribution',
+  WetDistribution: 'Wet distribution',
   ...MASS_CLASS_LABELS,
 };
 
@@ -336,6 +369,16 @@ const valueWords = (value: string): string =>
 
 /** "Top-up" for `TopUp`, "Supply" for `supply`: a stored value as the editor shows it in a list. */
 export const valueLabel = (value: string, fallback: string = valueWords(value)): string => VALUE_LABELS[value] ?? fallback;
+
+const ENVELOPE_LOCATION_KEYS: ReadonlySet<string> = new Set(['mvhr_location', 'location_mvhr']);
+/** A field's choice as its dropdown shows it: an MVHR unit is inside or outside the thermal envelope. */
+export const enumOptionLabel = (propKey: string, value: string, fallback: string = valueWords(value)): string =>
+  ENVELOPE_LOCATION_KEYS.has(propKey) && (value === 'inside' || value === 'outside')
+    ? `${value === 'inside' ? 'Inside' : 'Outside'} the thermal envelope`
+    : valueLabel(value, fallback);
+
+/** A name from the code in help text: `product_id`, `$.EnergySupply`, `HeatSourceWet` or a word in backticks. */
+export const HELP_CODE_NAME = /\b[a-z][a-z0-9]*_[A-Za-z0-9_]+\b|`|\$\.|\b[A-Z][a-z]+[A-Z][a-z]+\w*\b/;
 
 /**
  * Canonical field metadata resolver for labels, tooltips, unit adornments and
@@ -348,8 +391,10 @@ export function resolveFieldPresentation(
   // `propertyKey` is an identifier, not display copy. Mapping it as though it
   // were a label corrupts case-sensitive root keys such as BuildingLength.
   const paramId = context.propertyKey;
+  // A System field belongs to the top-level input its subtype names (`HeatSourceWet`, `HotWaterSource`, …).
   const contextPath = context.contextPath
-    ?? (context.elementType ? getContextPathForElementType(context.elementType) : undefined);
+    ?? (context.elementType ? getContextPathForElementType(context.elementType) : undefined)
+    ?? (context.elementType === 'System' && context.subtype ? ['properties', context.subtype] : undefined);
   let schemaInfo: GeometrySchemaParameterInfo | null = null;
   if (schemaPort.availability === 'available') {
     schemaInfo = schemaPort.findParameter(
@@ -369,8 +414,10 @@ export function resolveFieldPresentation(
     label: context.label,
   });
   const correctsSchema = overrideMetadata?.info.correctsSchema === true;
-  const schemaDescription = correctsSchema ? undefined : schemaDescriptionFor(context, schemaInfo);
+  const schemaText = correctsSchema ? undefined : schemaDescriptionFor(context, schemaInfo);
   const overrideDescription = overrideMetadata?.info.description?.trim() || undefined;
+  // A schema text that names code fields is written for a developer, so it is never shown: Vulcan's own text takes its place.
+  const schemaDescription = schemaText && HELP_CODE_NAME.test(schemaText) ? undefined : schemaText;
   const description = schemaDescription ?? overrideDescription;
   const descriptionSource = schemaDescription
     ? 'schema' as const
@@ -382,7 +429,7 @@ export function resolveFieldPresentation(
   const exactNode = context.schemaNode ?? schemaInfo?.param;
   const schemaMetadataSource = schemaInfo?.jsonPath
     ?? (context.schemaNode ? 'schemaNode' : undefined);
-  const parsedDescriptionUnit = extractDescriptionUnit(schemaDescription);
+  const parsedDescriptionUnit = extractDescriptionUnit(schemaText);
   let structuredUnit = correctsSchema ? undefined : structuredUnitFromNode(exactNode);
   if (!correctsSchema && !structuredUnit && schemaInfo?.source !== 'hem_guidance' && schemaInfo?.units && !parsedDescriptionUnit) {
     structuredUnit = schemaInfo.units;

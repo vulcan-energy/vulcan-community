@@ -8,6 +8,7 @@ import { editorFloorsAndElementsForParsedCsv } from '../../lib/floorDerivation';
 import { proposeAutoThermalBridges } from './autoThermalBridgePipeline';
 import { dedupeFacadeThermalBridgeProposals } from './facadeTbProposalGlobalDedupe';
 import type { FacadeOpeningTbProposal } from './proposeFacadeOpenings';
+import type { Element } from '../types';
 
 // The sample's cold roof (insulation at ceiling level) has two eaves, an external gable and a
 // party gable. BR 497 gives each edge one junction: E10 eaves (§4.1.1), E12 gable (§4.1.2) and P4
@@ -26,7 +27,7 @@ describe('auto thermal bridges on the shipped sample roof', () => {
   // The split sits off the ridge, so two party walls share one roof's gable edge.
   it('drops the party gable when the party wall is split in two', () => {
     const { elements, floors } = editorFloorsAndElementsForParsedCsv(parseSemiDetachedSample());
-    const split = elements.flatMap((e) => {
+    const split = elements.flatMap((e): Element[] => {
       if (e.type !== 'BuildingElementPartyWall') return [e];
       const [p0, p1] = e.coordinates;
       const mid = { x: p0!.x + (p1!.x - p0!.x) / 4, y: p0!.y + (p1!.y - p0!.y) / 4, z: p0!.z };

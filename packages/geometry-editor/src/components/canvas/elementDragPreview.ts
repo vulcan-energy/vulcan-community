@@ -98,14 +98,14 @@ type MovedPreviewNode = {
   isDragTarget: boolean;
 };
 
-export type ActiveElementDragPreviewSession = {
+type ActiveElementDragPreviewSession = {
   activeLayer: Konva.Layer;
   primaryElementId: string;
   elementRefsById: Map<string, ElementShapeNodeRefs>;
   movedNodes: MovedPreviewNode[];
 };
 
-export type ActiveNodeDragPreviewSession = {
+type ActiveNodeDragPreviewSession = {
   activeLayer: Konva.Layer;
   movedNodes: MovedPreviewNode[];
 };
@@ -693,7 +693,7 @@ export function beginActiveDragPreviewBackend(
   }
 }
 
-export function cacheDraggedElementShapeNodes(
+function cacheDraggedElementShapeNodes(
   target: PreviewDragTarget | null | undefined,
   elementId: string,
   coordinateCount?: number,

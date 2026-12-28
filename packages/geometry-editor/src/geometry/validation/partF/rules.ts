@@ -94,7 +94,7 @@ export function minimumBackgroundCountIntermittent(bedrooms: number): number {
 
 // ---------------- Public types ----------------
 
-export type PartFRule =
+type PartFRule =
   | 'background_area_continuous'
   | 'background_count_continuous'
   | 'background_area_intermittent'
@@ -106,7 +106,7 @@ export type PartFRule =
   | 'large_imev'
   | 'mvhr_no_background_vents';
 
-export type PartFPathway = 'intermittent' | 'continuous' | 'always';
+type PartFPathway = 'intermittent' | 'continuous' | 'always';
 
 export interface PartFFinding {
   rule: PartFRule;
@@ -114,7 +114,7 @@ export interface PartFFinding {
   required: number;
   supplied: number;
   units: 'cm²' | 'm³/h' | 'count';
-  /** Short label suited to a pill qualifier — e.g. "Background area: 80 / 200 cm²". */
+  /** Short label suited to a pill qualifier — e.g. "Air vent area: 80 / 200 cm²". */
   shortLabel: string;
   /** Full sentence for tooltips and ValidationIssue messages. */
   fullMessage: string;
@@ -187,8 +187,8 @@ function backgroundAreaContinuous(input: PartFInput, vents: Vents[]): PartFFindi
     required,
     supplied,
     units: 'cm²',
-    shortLabel: `Background area: ${fmt(supplied, 'cm²')} / ${fmt(required, 'cm²')}`,
-    fullMessage: `Part F: background ventilation area below the continuous-pathway minimum (${fmt(required, 'cm²')} required for ${input.habitableRooms} habitable rooms; current total ${fmt(supplied, 'cm²')}).`,
+    shortLabel: `Air vent area: ${fmt(supplied, 'cm²')} / ${fmt(required, 'cm²')}`,
+    fullMessage: `Part F: air vent area below the continuous-pathway minimum (${fmt(required, 'cm²')} required for ${input.habitableRooms} habitable rooms; current total ${fmt(supplied, 'cm²')}). Add air vents, or increase their free area.`,
     affectedElementIds: vents.length === 1 ? [vents[0].id] : [],
   };
 }
@@ -203,8 +203,8 @@ function backgroundCountContinuous(input: PartFInput, vents: Vents[]): PartFFind
     required,
     supplied,
     units: 'count',
-    shortLabel: `Vents: ${supplied} / ${required}`,
-    fullMessage: `Part F: at least ${required} background vents required for the continuous pathway (bedrooms + 2). Current count: ${supplied}.`,
+    shortLabel: `Air vents: ${supplied} / ${required}`,
+    fullMessage: `Part F: at least ${required} air vents required for the continuous pathway (bedrooms + 2). Current count: ${supplied}. Add air vents.`,
     affectedElementIds: [],
   };
 }
@@ -223,8 +223,8 @@ function backgroundAreaIntermittent(input: PartFInput, vents: Vents[]): PartFFin
     required,
     supplied,
     units: 'cm²',
-    shortLabel: `Background area: ${fmt(supplied, 'cm²')} / ${fmt(required, 'cm²')}`,
-    fullMessage: `Part F: background ventilation area below the intermittent-pathway minimum (${fmt(required, 'cm²')} required; current total ${fmt(supplied, 'cm²')}).`,
+    shortLabel: `Air vent area: ${fmt(supplied, 'cm²')} / ${fmt(required, 'cm²')}`,
+    fullMessage: `Part F: air vent area below the intermittent-pathway minimum (${fmt(required, 'cm²')} required; current total ${fmt(supplied, 'cm²')}). Add air vents, or increase their free area.`,
     affectedElementIds: vents.length === 1 ? [vents[0].id] : [],
   };
 }
@@ -239,8 +239,8 @@ function backgroundCountIntermittent(input: PartFInput, vents: Vents[]): PartFFi
     required,
     supplied,
     units: 'count',
-    shortLabel: `Vents: ${supplied} / ${required}`,
-    fullMessage: `Part F: at least ${required} background vents required for the intermittent pathway (Part F section 1.57). Current count: ${supplied}.`,
+    shortLabel: `Air vents: ${supplied} / ${required}`,
+    fullMessage: `Part F: at least ${required} air vents required for the intermittent pathway (Part F section 1.57). Current count: ${supplied}. Add air vents.`,
     affectedElementIds: [],
   };
 }
@@ -259,7 +259,7 @@ function wholeDwellingContinuous(
     supplied,
     units: 'm³/h',
     shortLabel: `Continuous extract: ${fmt(supplied, 'm³/h')} / ${fmt(required, 'm³/h')}`,
-    fullMessage: `Part F: combined continuous extract rate below the whole-dwelling minimum (${fmt(required, 'm³/h')} required; current total ${fmt(supplied, 'm³/h')}).`,
+    fullMessage: `Part F: combined continuous extract rate below the whole-dwelling minimum (${fmt(required, 'm³/h')} required; current total ${fmt(supplied, 'm³/h')}). Increase the extract rates of the continuous extract fans.`,
     affectedElementIds: continuousMechVents.map((m) => m.id),
   };
 }
@@ -283,7 +283,7 @@ function wholeDwellingIntermittent(
     supplied,
     units: 'm³/h',
     shortLabel: `Intermittent extract: ${fmt(supplied, 'm³/h')} / ${fmt(required, 'm³/h')}`,
-    fullMessage: `Part F: combined intermittent extract rate below the whole-dwelling minimum (${fmt(required, 'm³/h')} required; current total ${fmt(supplied, 'm³/h')}).`,
+    fullMessage: `Part F: combined intermittent extract rate below the whole-dwelling minimum (${fmt(required, 'm³/h')} required; current total ${fmt(supplied, 'm³/h')}). Increase the extract rates of the intermittent extract fans.`,
     affectedElementIds: intermittentMev.map((m) => m.id),
   };
 }
@@ -303,7 +303,7 @@ function imevCount(input: PartFInput, intermittentMev: MechanicalVentilation[]):
     supplied,
     units: 'count',
     shortLabel: `Intermittent MEV: ${supplied} / ${required}`,
-    fullMessage: `Part F: at least one intermittent MEV per wet room (${required} wet rooms; current intermittent MEV count ${supplied}).${noWetRoomsHint(input)}`,
+    fullMessage: `Part F: at least one intermittent MEV per wet room (${required} wet rooms; current intermittent MEV count ${supplied}). Add an intermittent MEV to each wet room.${noWetRoomsHint(input)}`,
     affectedElementIds: [],
   };
 }
@@ -325,7 +325,7 @@ function decentralisedCmevCount(
     supplied,
     units: 'count',
     shortLabel: `Decentralised continuous MEV: ${supplied} / ${required}`,
-    fullMessage: `Part F: at least one decentralised continuous MEV per wet room (${required} wet rooms; current count ${supplied}).${noWetRoomsHint(input)}`,
+    fullMessage: `Part F: at least one decentralised continuous MEV per wet room (${required} wet rooms; current count ${supplied}). Add a decentralised continuous MEV to each wet room.${noWetRoomsHint(input)}`,
     affectedElementIds: [],
   };
 }
@@ -345,7 +345,7 @@ function largeImev(
     supplied: largest,
     units: 'm³/h',
     shortLabel: `Kitchen intermittent MEV: ${fmt(largest, 'm³/h')} / ${fmt(requiredM3h, 'm³/h')}`,
-    fullMessage: `Part F: at least one intermittent MEV must meet the kitchen extract minimum (${fmt(requiredM3h, 'm³/h')} ≈ ${minimumKitchenVentFlowRateLs(input.isKitchenVentExternal)} l/s ${input.isKitchenVentExternal ? 'extracting outside' : 'not extracting outside'}). Largest intermittent MEV: ${fmt(largest, 'm³/h')}.`,
+    fullMessage: `Part F: at least one intermittent MEV must meet the kitchen extract minimum (${fmt(requiredM3h, 'm³/h')} ≈ ${minimumKitchenVentFlowRateLs(input.isKitchenVentExternal)} l/s ${input.isKitchenVentExternal ? 'extracting outside' : 'not extracting outside'}). Largest intermittent MEV: ${fmt(largest, 'm³/h')}. Increase the extract rate of the largest intermittent MEV.`,
     affectedElementIds: intermittentMev.map((m) => m.id),
   };
 }
@@ -361,7 +361,7 @@ function mvhrNoBackgroundVents(
     required: 0,
     supplied: vents.length,
     units: 'count',
-    shortLabel: `MVHR + ${vents.length} vent${vents.length === 1 ? '' : 's'}`,
+    shortLabel: `MVHR + ${vents.length} air vent${vents.length === 1 ? '' : 's'}`,
     fullMessage:
       // The engine check's line for the same failure says the same (preflight_diagnostics.rs MVHR_BACKGROUND_VENTS).
       'Part F: a dwelling with MVHR must not have air vents. Remove the air vents, or choose another ventilation type.',
@@ -556,7 +556,8 @@ export function partFInputFromContext(
     utilityRooms: ctx.utilityRooms!,
     sanitaryAccommodations: ctx.sanitaryAccommodations!,
     storeys: ctx.storeys!,
-    isKitchenVentExternal: ctx.isKitchenVentExternal !== false,
+    // Not answered: the run takes No (vulcan-model-transform `implicit_false_root_booleans`).
+    isKitchenVentExternal: ctx.isKitchenVentExternal === true,
     totalFloorAreaM2: ctx.totalFloorAreaM2,
     vents,
     mechanicalVentilation: mv,

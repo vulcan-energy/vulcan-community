@@ -127,7 +127,7 @@ export function buildAssemblyDisplayName(
 }
 
 /** Coerce persisted example layers to `AssemblyLayer[]` for naming. */
-export function exampleLayersToAssemblyLayers(
+function exampleLayersToAssemblyLayers(
   layers: AssemblyExample['layers'],
 ): AssemblyLayer[] {
   return layers.map((L) => {
@@ -187,24 +187,7 @@ export function assemblySearchHaystack(
   return chunks.join(' ').toLowerCase();
 }
 
-export function libraryElementTypeLabel(elementType: string): string {
-  switch (elementType) {
-    case 'wall':
-      return 'Wall';
-    case 'roof':
-      return 'Roof';
-    case 'ground_floor':
-      return 'Ground floor';
-    default:
-      return elementType;
-  }
-}
-
 export function assemblyProvenanceLabel(ex: AssemblyExample): 'Library' | 'Yours' {
   if (ex.sourceType === 'user' || ex.id.startsWith('user:asm:')) return 'Yours';
   return 'Library';
-}
-
-export function assemblyPickerDescription(ex: AssemblyExample): string {
-  return `${assemblyProvenanceLabel(ex)} · ${libraryElementTypeLabel(ex.elementType)}`;
 }

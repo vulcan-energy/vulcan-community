@@ -18,7 +18,6 @@ import { roundToTwoDecimals } from '../geometry/constants';
 import {
   ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X,
   ISO6946_DEFAULT_UK_PRECIPITATION_HEATING_SEASON_MM_PER_DAY,
-  roundUValueToTwoSignificantFigures,
 } from './iso6946AnnexF';
 import {
   annexFEnvelopeInputs,
@@ -26,30 +25,28 @@ import {
   resolveAnnexFPrimaryCavityLayerIndex,
   type AnnexFInputs,
 } from './annexFCavity';
+import { stableStringify } from './jsonTypes';
 import {
   arealHeatCapacityJPerM2KFromBand,
   arealHeatCapacityWrite,
+  normalizeAssemblyLayers,
   resolveFabricArealHeatCapacityForElement,
 } from './assemblyCalculator';
-import {
-  suggestMassDistributionClass,
-  toFhsMassDistributionClass,
-  fhsMassDistributionFromSuggestion,
-} from './assemblyMassHeuristic';
-import { layersFromLibraryAssembly, libraryElementTypeForMode, withLayerMaterialProperties } from './assemblyUserLibrary';
+import { toFhsMassDistributionClass } from './assemblyMassHeuristic';
+import { layersFromLibraryAssembly, libraryElementTypeForMode, libraryWithOwnMaterials, withLayerMaterialProperties } from './assemblyUserLibrary';
 import { shouldUseHeatedAdjacentHalfConstructionFabric } from './assemblyMaterialFabric';
 import { parseVulcanAssemblyV1FromExtraJson } from './assemblyAppliedUi';
 import type { Element } from '../geometry/types';
 import type { ArealHeatCapacityInput, ArealHeatCapacityScale } from '../../../geometry-editor-host/src/schemaPort';
 import { getDefaultValueForElementField, type DefaultsLookup } from './defaultsCache';
 import { classifyOpaqueFabricVariantFromElement } from './opaqueFabricVariant';
-import { resolveAssemblyHeatTransferContext } from './assemblyCavityModel';
 import {
   assemblyFabric,
   assemblyPitchDegForElement,
   elementFabricR,
   elementFabricU,
   inferOpaqueSubtype,
+  layersMassClass,
   type AssemblyFabric,
 } from './assemblyFabric';
 
@@ -84,9 +81,7 @@ export function libraryElementTypeForElement(el: Element): 'wall' | 'roof' | 'gr
   return libraryElementTypeForMode(mode, inferOpaqueSubtype(el));
 }
 
-export { layersFromLibraryAssembly } from './assemblyUserLibrary';
-
-export interface FabricDisplayValues {
+interface FabricDisplayValues {
   u: number | null;
   r: number | null;
   mass: string;
@@ -218,29 +213,6 @@ export function effectiveFabricDisplayValues(
   };
 }
 
-/** Internal grouping key when no assembly / U / R / mass is stored on the element. */
-export const FABRIC_GROUP_KEY_DEFAULT = '—|U—|R—|—';
-
-/** Stable key for grouping selected elements by current fabric snapshot. */
-export function fabricGroupKey(el: Element): string {
-  // The key leaves out areal heat capacity, so the scale does not change it.
-  const v = readFabricDisplayValues(el, 'surface');
-  const u = v.u != null ? String(roundUValueToTwoSignificantFigures(v.u)) : '—';
-  const r = v.r != null ? roundToTwoDecimals(v.r).toFixed(2) : '—';
-  return `${v.assemblyLabel}|U${u}|R${r}|${v.mass}`;
-}
-
-/** Human-readable assembly name from library, or a short label for known ids. */
-export function resolveAssemblyDisplayName(
-  assemblyId: string,
-  library: BundledAssemblyLibrary | null,
-): string {
-  if (!assemblyId || assemblyId === '—') return '';
-  if (assemblyId === 'calculator:layered') return 'Custom layered assembly';
-  const ex = library?.examples.find((e) => e.id === assemblyId);
-  return ex?.name ?? assemblyId;
-}
-
 export interface SavedAssemblyComputation {
   patch: Record<string, unknown>;
   preview: { u: number; r: number; mass: string; arealHeat_kJ_m2K: number | null };
@@ -295,7 +267,8 @@ export interface LayersApplyResult {
  * from the layers (`lib/assemblyFabric.ts`), so the patch clears stored ones.
  */
 export function computeLayersApply(input: LayersApplyInput): LayersApplyResult {
-  const { layers, library, elementMode, pitchDeg } = input;
+  const { layers, elementMode, pitchDeg } = input;
+  const library = libraryWithOwnMaterials(input.library, layers);
   const ground = elementMode === 'BuildingElementGround';
   const suspended = ground && input.groundFloorType === 'Suspended_floor';
   const arealWrite = input.arealHeatCapacity ? arealHeatCapacityWrite(input.arealHeatCapacity, elementMode) : 'number';
@@ -312,7 +285,8 @@ export function computeLayersApply(input: LayersApplyInput): LayersApplyResult {
     },
     appliedAt: new Date().toISOString(),
   };
-  const annexF = annexFEnvelopeInputs(layers, library.cavityRows, primary, input.annex ?? DEFAULT_ANNEX_F_INPUTS);
+  const annexInputs = input.annex ?? DEFAULT_ANNEX_F_INPUTS;
+  const annexF = annexFEnvelopeInputs(layers, library.cavityRows, primary, annexInputs);
   if (annexF) envelope.annexF_v1 = annexF;
   const failed = (errors: string[]): LayersApplyResult =>
     ({ patch: null, fabric: null, massDistributionClass: undefined, arealHeat_kJ_m2K: null, errors });
@@ -326,8 +300,7 @@ export function computeLayersApply(input: LayersApplyInput): LayersApplyResult {
   if (!result.fabric) return failed(result.errors);
   const fabric = result.fabric;
 
-  const effectiveLayers = resolveAssemblyHeatTransferContext(layers, pitchDeg).effectiveLayers;
-  const massDistributionClass = fhsMassDistributionFromSuggestion(suggestMassDistributionClass(effectiveLayers, library.materialsById));
+  const massDistributionClass = layersMassClass(layers, pitchDeg, library.materialsById);
   envelope.massDistributionClass = massDistributionClass;
   const arealElementValue = resolveFabricArealHeatCapacityForElement(fabric.areal_heat_capacity, arealWrite);
   const arealElementJ = arealWrite === 'number' ? arealElementValue as number | undefined : arealHeatCapacityJPerM2KFromBand(arealElementValue, arealWrite);
@@ -369,6 +342,64 @@ export function computeLayersApply(input: LayersApplyInput): LayersApplyResult {
     arealHeat_kJ_m2K: arealElementJ != null ? Math.round((arealElementJ / 1000) * 100) / 100 : null,
     errors: [],
   };
+}
+
+/** The `assemblyId` of layers the assessor entered or edited: every such element has this one id, so it does not tell them apart. */
+export const OWN_LAYERS_ID = 'calculator:layered';
+
+/** What an applied build-up was made from: its layers, and the corrections beside them. */
+export function envelopeInputs(envelope: VulcanAssemblyV1Envelope | null | undefined): {
+  layers: AssemblyLayer[]; primaryCavityLayerIndex: number | null; annex: AnnexFInputs;
+} {
+  const snapshot = envelope?.assemblySnapshot;
+  const annex = envelope?.annexF_v1;
+  return {
+    layers: normalizeAssemblyLayers(snapshot?.layers ?? []).map((layer, i) => (
+      i === annex?.airVoidLayerIndex && annex.airVoidLevel !== undefined && layer.kind === 'cavity'
+        ? { ...layer, annexFAirVoidLevelOverride: annex.airVoidLevel } : layer)),
+    primaryCavityLayerIndex: snapshot && 'annexFPrimaryCavityLayerIndex' in snapshot
+      ? snapshot.annexFPrimaryCavityLayerIndex ?? null : annex?.airVoidLayerIndex ?? null,
+    annex: {
+      nf: annex?.fastenerNf_per_m2 ?? DEFAULT_ANNEX_F_INPUTS.nf,
+      chi: annex?.fastenerChi_W_per_m2K ?? DEFAULT_ANNEX_F_INPUTS.chi,
+      invertedRoof: annex?.invertedRoof ?? DEFAULT_ANNEX_F_INPUTS.invertedRoof,
+      pMm: annex?.p_mm_per_day ?? DEFAULT_ANNEX_F_INPUTS.pMm,
+      fTimesX: annex?.f_times_x ?? DEFAULT_ANNEX_F_INPUTS.fTimesX,
+    },
+  };
+}
+
+/** What tells an element's layers from another's: what is in them. Undefined with none. */
+export function layersIdentity(el: Pick<Element, 'extra_json'>): string | undefined {
+  const envelope = parseVulcanAssemblyV1FromExtraJson(el.extra_json);
+  if (!envelope) return undefined;
+  const { layers, ...corrections } = envelopeInputs(envelope);
+  const content = layers.map((layer) => (layer.kind === 'solid' && layer.repeatingBridges
+    ? { ...layer, repeatingBridges: layer.repeatingBridges.map((bridge) => ({ ...bridge, id: '' })) } : layer));
+  return stableStringify([content, corrections, envelope.assemblySnapshot?.externalDetailProfile?.profileId]);
+}
+
+/** The patch that gives `target` the layers of `source`, as if entered there; null where there are none or they do not fit it. */
+export function copiedLayersPatch(
+  source: Element,
+  target: Element,
+  library: BundledAssemblyLibrary | null,
+  arealHeatCapacity: ArealHeatCapacityInput,
+): Record<string, unknown> | null {
+  const envelope = parseVulcanAssemblyV1FromExtraJson(source.extra_json);
+  const elementMode = assemblyElementMode(target);
+  if (!library || !envelope || !elementMode) return null;
+  return computeLayersApply({
+    ...envelopeInputs(envelope),
+    library,
+    elementMode,
+    pitchDeg: assemblyPitchDegForElement(target),
+    assemblyId: envelope.assemblyId,
+    arealHeatCapacity,
+    groundFloorType: target.type === 'BuildingElementGround' ? target.floor_type : null,
+    isRoof: libraryElementTypeForElement(target) === 'roof',
+    externalDetailProfile: envelope.assemblySnapshot?.externalDetailProfile,
+  }).patch;
 }
 
 /** The patch a saved library row makes on an element ({@link computeLayersApply}). */

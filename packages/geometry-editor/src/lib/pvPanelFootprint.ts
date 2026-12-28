@@ -9,7 +9,7 @@
 export const DEFAULT_PV_FOOTPRINT_M = { width: 1.722, height: 1.134 };
 
 export function getPvFootprintDimensionsFromPreset(
-  preset: Record<string, any> | null | undefined
+  preset: Record<string, unknown> | null | undefined
 ): { longM: number; shortM: number } {
   const w =
     typeof preset?.width === 'number' && preset.width > 0
@@ -166,7 +166,7 @@ export function buildPvPanelRectangleCoords(args: {
   return [P0, P1, P2, P3];
 }
 
-export function buildPvPanelRectangleCoordsFromDimensions(args: {
+function buildPvPanelRectangleCoordsFromDimensions(args: {
   A: { x: number; y: number };
   B_dir: { x: number; y: number };
   z: number;

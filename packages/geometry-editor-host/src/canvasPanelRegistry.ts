@@ -7,7 +7,7 @@ import {
   type FilenameActionContribution,
 } from './filenameActionRegistry';
 
-export type CanvasPanelToggle = Readonly<{
+type CanvasPanelToggle = Readonly<{
   label: string;
 }>;
 
@@ -18,7 +18,7 @@ export type CanvasPanelContribution<HostContext, RenderResult> = Readonly<{
   render: (context: HostContext) => RenderResult;
 }>;
 
-export type CanvasDecorationPoint = Readonly<{ x: number; y: number; z?: number }>;
+type CanvasDecorationPoint = Readonly<{ x: number; y: number; z?: number }>;
 export type CanvasDecorationContext = Readonly<{
   /** World-to-canvas transform shared with the editor's geometry and fast-pan layer. */
   worldToCanvas(point: CanvasDecorationPoint): Readonly<{ x: number; y: number }>;
@@ -35,6 +35,19 @@ export type CanvasDecorationContext = Readonly<{
   clearSelection(): void;
   /** The element type chosen in the draw toolbar. */
   drawElementType: string;
+  /** The plan or the 3D view. */
+  viewMode: '2d' | '3d';
+  /** Moves the view to frame these points and every drawn element, as 0 (fit to view) does, clear of `insets`. */
+  frame(points: readonly CanvasDecorationPoint[], insets?: CanvasInsets): void;
+}>;
+
+/** The stage's edges that panels cover (px). */
+export type CanvasInsets = Readonly<{ left: number; right: number; top: number; bottom: number }>;
+
+/** A host preview on the plan: while `active()`, the editor stops drawing and selecting, as during a thermal bridge preview, and dims the plan. */
+export type CanvasDecorationPreview = Readonly<{
+  subscribe(listener: () => void): () => void;
+  active(): boolean;
 }>;
 
 export type CanvasDecorationDetailsContext = Readonly<{
@@ -56,6 +69,11 @@ export type CanvasDecorationContribution = Readonly<{
   renderDetails?(context: CanvasDecorationDetailsContext): ReactNode;
   /** Drawn under the plan's elements, which take the clicks where both are. */
   belowGeometry?: boolean;
+  /** Controls in the draw toolbar's leading slot, where Add thermal bridges… shows. */
+  renderToolbarAccessory?(context: CanvasDecorationContext): ReactNode;
+  /** HTML over the canvas (a key, a hover label), drawn in 2D. */
+  renderOverlay?(context: CanvasDecorationContext): ReactNode;
+  preview?: CanvasDecorationPreview;
 }>;
 
 export type GeometryEditorContributions<

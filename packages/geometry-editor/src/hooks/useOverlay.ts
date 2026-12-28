@@ -2,21 +2,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { shownErrorText } from '../lib/jsonTypes';
+import { showNotice } from '../lib/undoToast';
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import type { GeometryWorkspaceResourcePort } from '../../../geometry-editor-host/src/workspaceResourcePort';
 import type { GeometryCanvasOverlayEvidenceRequest } from '../../../geometry-editor-host/src/canvasEvidenceContribution';
 import {
+  findOverlayPlanCorners,
   openOverlayPdfDocument,
+  readOverlayPdfPlan,
   renderOverlayPdfPageToBlob,
   renderOverlayPdfPageToFile,
   type OverlayPdfDocumentHandle,
 } from '../lib/overlayPdfImport';
+import { PLAN_CORNER_SIZE, UNCALIBRATED_OVERLAY_PX_PER_M, type PlanCorners } from '../lib/planCorners';
 import { canvasToWorld } from '../lib/shapeUtils';
 import { DEFAULT_OVERLAY_PDF_PAGE } from '../lib/overlayPdfPage';
-import type { GuideOverlay, GuideOverlaySource } from '../geometry/guideOverlay';
+import type { GuideOverlay, GuideOverlayScale, GuideOverlaySource } from '../geometry/guideOverlay';
 import {
   allOverlayPaths,
-  allOverlaySourcePaths,
+  guideOverlaySourceOfPicture,
+  resolveGuideOverlayForFloor,
   type GuideOverlayByFloor,
   type GuideOverlaySourceByFloor,
 } from '../geometry/guideOverlayByFloor';
@@ -24,15 +29,14 @@ import {
 export interface UseOverlayDeps {
   workspaceResourcePort: GeometryWorkspaceResourcePort;
   guideOverlay: GuideOverlay | null;
-  guideOverlaySource?: GuideOverlaySource | null;
-  /** Snapshot of every floor's overlay record. Used to ref-count workspace files before deletion. */
+  /** Every floor's overlay record. */
   guideOverlayByFloor?: GuideOverlayByFloor;
   guideOverlaySourceByFloor?: GuideOverlaySourceByFloor;
-  setGuideOverlay: (overlay: GuideOverlay | null) => void;
-  setGuideOverlaySource?: (source: GuideOverlaySource | null) => void;
-  updateGuideOverlay: (updates: Partial<GuideOverlay>) => void;
-  /** Wipes overlay records for every floor — used by the trash button. */
-  clearGuideOverlayAllFloors?: () => void;
+  setGuideOverlay: (overlay: GuideOverlay | null, floorZ?: number) => void;
+  setGuideOverlaySource?: (source: GuideOverlaySource | null, floorZ?: number) => void;
+  updateGuideOverlay: (updates: Partial<GuideOverlay>, floorZ?: number) => void;
+  scaleGuideOverlays: (paths: readonly string[], corner_m: GuideOverlay['pos_m'], scale: GuideOverlayScale) => void;
+  currentFloorZ: number;
   scale: number;
   panOffset: { x: number; y: number };
   canvasCenter: { x: number; y: number };
@@ -48,6 +52,8 @@ type OverlayPdfImportState = {
   file: File;
   document: OverlayPdfDocumentHandle;
   page: number;
+  /** The floor on show when the file was chosen: the plan is for it. */
+  floorZ: number;
 };
 
 type OverlayImageCacheEntry = {
@@ -78,17 +84,58 @@ function rememberOverlayImage(path: string, entry: OverlayImageCacheEntry) {
   }
 }
 
+/** Why the plan gives no corners: an image or a scan, a PDF Vulcan cannot read, or a drawing without any. */
+export type PlanCornersProblem = 'picture' | 'unreadable' | 'none';
+type PlanCornersState = { key: string; corners: PlanCorners | null; problem: PlanCornersProblem | null };
+
+/** A scan with a drawn frame or title still has a few corners; a drawn plan has hundreds. */
+const SCAN_MAX_CORNERS = 20;
+
+type PlanPage = Awaited<ReturnType<typeof readOverlayPdfPlan>>;
+const planPageCache = new Map<string, Promise<PlanPage>>();
+
+/** The page's lines, read once for every floor and scale that shows it. */
+function readPlanPage(port: GeometryWorkspaceResourcePort, path: string, page: number): Promise<PlanPage> {
+  const key = `${path}#${page}`;
+  const cached = planPageCache.get(key);
+  if (cached) return cached;
+  const reading = port.readFile(path).then((file) => readOverlayPdfPlan(file, page));
+  planPageCache.set(key, reading);
+  if (planPageCache.size > OVERLAY_IMAGE_CACHE_LIMIT) planPageCache.delete(planPageCache.keys().next().value!);
+  // A PDF put back into the workspace is read on the next open.
+  reading.catch(() => planPageCache.delete(key));
+  return reading;
+}
+
+/** The picture the canvas shows, the PDF page it is of, and the file the assessor chose (the PDF, or the picture itself). */
+type Plan = { picture: Blob; page?: number; file: () => Promise<Blob> };
+
+async function sameBytes(a: Blob, b: Blob): Promise<boolean> {
+  if (a.size !== b.size) return false;
+  const [x, y] = (await Promise.all([a.arrayBuffer(), b.arrayBuffer()])).map((buffer) => new Uint8Array(buffer));
+  return x!.every((byte, index) => byte === y![index]);
+}
+
+/**
+ * Whether two plans are pages of one size from one file. Each import stores its own copy under a new path, so
+ * the contents decide. A PNG states its width and height in bytes 16 to 24. Equal pictures settle it without
+ * the PDF, which can be missing.
+ */
+const sameFileAndSize = async (a: Plan, b: Plan) =>
+  await sameBytes(a.picture.slice(16, 24), b.picture.slice(16, 24))
+  && (await sameBytes(a.picture, b.picture) || await sameBytes(await a.file(), await b.file()));
+
 export function useOverlay(deps: UseOverlayDeps) {
   const {
     workspaceResourcePort,
     guideOverlay,
-    guideOverlaySource,
     guideOverlayByFloor,
     guideOverlaySourceByFloor,
     setGuideOverlay,
     setGuideOverlaySource,
     updateGuideOverlay,
-    clearGuideOverlayAllFloors,
+    scaleGuideOverlays,
+    currentFloorZ,
     scale,
     panOffset,
     canvasCenter,
@@ -113,7 +160,8 @@ export function useOverlay(deps: UseOverlayDeps) {
   const [overlayImg, setOverlayImg] = useState<HTMLImageElement | null>(null);
   const overlayObjectUrlRef = useRef<string | null>(null);
   const overlayMoveRAFRef = useRef<number | null>(null);
-  const overlayAutoCenterPendingRef = useRef<boolean>(false);
+  /** The floor of each plan imported but not yet shown, by its picture: when it shows, it is centred, and asks for a scale if it has none. */
+  const newPlansRef = useRef(new Map<string, number>());
   const [overlayIsDragging, setOverlayIsDragging] = useState(false);
   const [overlayHintCanvasPos, setOverlayHintCanvasPos] = useState<{ x: number; y: number } | null>(null);
   const overlayCalFirstRef = useRef<{
@@ -137,9 +185,33 @@ export function useOverlay(deps: UseOverlayDeps) {
   const [overlayPdfImporting, setOverlayPdfImporting] = useState(false);
   const [overlayPdfError, setOverlayPdfError] = useState<string | null>(null);
 
-  const resetOverlayInteraction = useCallback(() => {
-    setOverlayMoveMode(false);
-    setOverlayIsDragging(false);
+  const planSource = guideOverlay ? guideOverlaySourceOfPicture(guideOverlaySourceByFloor ?? {}, guideOverlay.path) : undefined;
+  const planPath = planSource?.source_path;
+  const planPage = planSource?.page;
+  const planPxPerM = guideOverlay?.pxPerM ?? UNCALIBRATED_OVERLAY_PX_PER_M;
+  const planKey = `${planPath}#${planPage}@${planPxPerM}`;
+  const [planCornersState, setPlanCornersState] = useState<PlanCornersState | null>(null);
+  useEffect(() => {
+    if (!planPath || !planPage) return undefined;
+    const stop = new AbortController();
+    const read = async (): Promise<PlanCornersState> => {
+      try {
+        const { lines, pictureShare } = await readPlanPage(workspaceResourcePort, planPath, planPage);
+        const corners = await findOverlayPlanCorners(lines, planPxPerM, stop.signal);
+        const count = corners.length / PLAN_CORNER_SIZE;
+        const problem = pictureShare >= 0.5 && count < SCAN_MAX_CORNERS ? 'picture' : count === 0 ? 'none' : null;
+        return { key: planKey, corners: problem ? null : corners, problem };
+      } catch (error) {
+        if (!stop.signal.aborted) console.warn('[GuideOverlay] Failed to read the plan PDF:', planPath, error);
+        return { key: planKey, corners: null, problem: 'unreadable' };
+      }
+    };
+    void read().then((next) => { if (!stop.signal.aborted) setPlanCornersState(next); });
+    return () => stop.abort();
+  }, [planKey, planPage, planPath, planPxPerM, workspaceResourcePort]);
+  const planState = planCornersState?.key === planKey ? planCornersState : null;
+
+  const cancelCalibration = useCallback(() => {
     setOverlayHintCanvasPos(null);
     setOverlayCalibrateMode(false);
     overlayCalFirstRef.current = null;
@@ -149,6 +221,12 @@ export function useOverlay(deps: UseOverlayDeps) {
     setOverlayCalHoverCanvas(null);
     setOverlayCalStep(0);
   }, []);
+
+  const resetOverlayInteraction = useCallback(() => {
+    setOverlayMoveMode(false);
+    setOverlayIsDragging(false);
+    cancelCalibration();
+  }, [cancelCalibration]);
 
   const setShowOverlayPanel = useCallback((show: boolean) => {
     setShowOverlayPanelState(show);
@@ -209,69 +287,68 @@ export function useOverlay(deps: UseOverlayDeps) {
     return `input/overlays/${ts}_${base}_p${page}.png`;
   }, [sanitizeFilenameComponent]);
 
+  const planOf = useCallback(async (path: string): Promise<Plan> => {
+    const source = guideOverlaySourceOfPicture(guideOverlaySourceByFloorRef.current, path);
+    const picture = await workspaceResourcePort.readFile(path);
+    return { picture, page: source?.page, file: async () => source ? workspaceResourcePort.readFile(source.source_path) : picture };
+  }, [workspaceResourcePort]);
+
+  /** The pictures among `paths` that are of the same file and page size, each with its page. One Vulcan cannot read is left out. */
+  const picturesOfFile = useCallback(async (paths: Iterable<string>, plan: () => Promise<Plan>) => {
+    const same: { path: string; page?: number }[] = [];
+    for (const path of new Set(paths)) {
+      try {
+        const other = await planOf(path);
+        if (await sameFileAndSize(await plan(), other)) same.push({ path, page: other.page });
+      } catch (error) {
+        console.warn('[GuideOverlay] Failed to compare two plans:', path, error);
+      }
+    }
+    return same;
+  }, [planOf]);
+
+  const applyOverlayScale = useCallback(async (scale: GuideOverlayScale) => {
+    if (!guideOverlay) return;
+    const { path, pos_m } = guideOverlay;
+    const others = allOverlayPaths(guideOverlayByFloorRef.current).filter((other) => other !== path);
+    const same = (await picturesOfFile(others, () => planOf(path))).filter(({ page }) => page === planPage);
+    scaleGuideOverlays([path, ...same.map((other) => other.path)], pos_m, scale);
+  }, [guideOverlay, picturesOfFile, planOf, planPage, scaleGuideOverlays]);
+
+  /** The one scale the floors give this plan's page, else the file's pages of its size. */
+  const scaleFromFloors = useCallback(async (plan: Plan) => {
+    const scaled = Object.values(guideOverlayByFloorRef.current).filter((overlay) => overlay.pxPerM);
+    const same = await picturesOfFile(scaled.map((overlay) => overlay.path), async () => plan);
+    const samePage = same.filter(({ page }) => page === plan.page);
+    const paths = (samePage.length > 0 ? samePage : same).map(({ path }) => path);
+    const [first, ...rest] = scaled.filter((overlay) => paths.includes(overlay.path));
+    return first && rest.every((overlay) => overlay.pxPerM === first.pxPerM) ? first : null;
+  }, [picturesOfFile]);
+
   const applyOverlayImport = useCallback(async ({
     runtimeFile,
     runtimePath,
     source,
     sourceFile,
+    floorZ,
   }: {
     runtimeFile: File;
     runtimePath: string;
     source?: GuideOverlaySource | null;
     sourceFile?: File;
+    floorZ: number;
   }) => {
-    const prev = guideOverlay;
-    const previousOverlayPath = prev?.path ?? null;
-    const previousSourcePath = guideOverlaySource?.source_path ?? null;
-    // Snapshot before mutation so we can ref-count which paths are still referenced by
-    // sibling floors after the active floor switches to the new record.
-    const overlaySnapshot = guideOverlayByFloorRef.current;
-    const sourceSnapshot = guideOverlaySourceByFloorRef.current;
-    overlayAutoCenterPendingRef.current = true;
-    if (previousOverlayPath && previousOverlayPath !== runtimePath) {
-      evictOverlayImageCacheEntry(previousOverlayPath);
-    }
-    evictOverlayImageCacheEntry(runtimePath);
-    setOverlayImg(null);
+    const kept = await scaleFromFloors({ picture: runtimeFile, page: source?.page, file: async () => sourceFile ?? runtimeFile });
+    const prev = resolveGuideOverlayForFloor(guideOverlayByFloorRef.current, floorZ).value;
+    newPlansRef.current.set(runtimePath, floorZ);
     setGuideOverlay({
       path: runtimePath,
       opacity01: prev?.opacity01 ?? 0.5,
       pos_m: prev?.pos_m ?? { x: 0, y: 0 },
-      pxPerM: prev?.pxPerM,
-      calibration: prev?.calibration,
-    });
-    setGuideOverlaySource?.(source ?? null);
-
-    if (previousOverlayPath && previousOverlayPath !== runtimePath) {
-      const refCount = Object.values(overlaySnapshot).filter((o) => o?.path === previousOverlayPath).length;
-      // refCount includes the active-floor record we just replaced, so >1 means
-      // another floor still references the file.
-      if (refCount <= 1) {
-        try {
-          await workspaceResourcePort.removeFile(previousOverlayPath);
-        } catch (err) {
-          console.warn('[GuideOverlay] Failed to delete replaced overlay file:', previousOverlayPath, err);
-        }
-      }
-    }
-
-    if (previousSourcePath && previousSourcePath !== (source?.source_path ?? null)) {
-      const refCount = Object.values(sourceSnapshot).filter((s) => s?.source_path === previousSourcePath).length;
-      if (refCount <= 1) {
-        try {
-          await workspaceResourcePort.removeFile(previousSourcePath);
-        } catch (err) {
-          console.warn('[GuideOverlay] Failed to delete replaced overlay source file:', previousSourcePath, err);
-        }
-      }
-    }
-
-    setOverlayMoveMode(false);
-    if (!prev?.pxPerM) {
-      setShowOverlayPanel(true);
-      onBeforeEnterCalibrateMode?.();
-      setOverlayCalibrateMode(true);
-    }
+      pxPerM: kept?.pxPerM,
+      calibration: kept?.calibration,
+    }, floorZ);
+    setGuideOverlaySource?.(source ?? null, floorZ);
 
     if (!uploadOverlayEvidence) return;
 
@@ -287,14 +364,10 @@ export function useOverlay(deps: UseOverlayDeps) {
       console.warn('[Evidence] Failed to auto-upload overlay as evidence:', err);
     }
   }, [
-    guideOverlay,
-    guideOverlaySource,
-    onBeforeEnterCalibrateMode,
+    scaleFromFloors,
     setGuideOverlay,
     setGuideOverlaySource,
-    setShowOverlayPanel,
     uploadOverlayEvidence,
-    workspaceResourcePort,
   ]);
 
   const cancelOverlayPdfImport = useCallback(() => {
@@ -328,7 +401,7 @@ export function useOverlay(deps: UseOverlayDeps) {
     try {
       setOverlayPdfImporting(true);
       setOverlayPdfError(null);
-      const { file, document, page } = overlayPdfImport;
+      const { file, document, page, floorZ } = overlayPdfImport;
       const sourcePath = getOverlaySourcePath(file);
       const targetPath = getPdfDerivedOverlayTargetPath(file, page);
       const renderedFile = await renderOverlayPdfPageToFile(
@@ -353,6 +426,7 @@ export function useOverlay(deps: UseOverlayDeps) {
           derived_overlay_path: targetPath,
         },
         sourceFile: file,
+        floorZ,
       });
 
       cancelOverlayPdfImport();
@@ -371,62 +445,17 @@ export function useOverlay(deps: UseOverlayDeps) {
     workspaceResourcePort,
   ]);
 
-  const clearOverlayFiles = useCallback(async () => {
-    // Capture the union of every floor's overlay/source paths so a global clear cleans up
-    // files referenced by any floor, not just the active one.
-    const overlayPaths = new Set<string>(allOverlayPaths(guideOverlayByFloorRef.current));
-    if (guideOverlay?.path) overlayPaths.add(guideOverlay.path);
-    const sourcePaths = new Set<string>(allOverlaySourcePaths(guideOverlaySourceByFloorRef.current));
-    if (guideOverlaySource?.source_path) sourcePaths.add(guideOverlaySource.source_path);
-
-    setOverlayImg(null);
-    resetOverlayInteraction();
-    for (const path of overlayPaths) {
-      evictOverlayImageCacheEntry(path);
-    }
-    if (clearGuideOverlayAllFloors) {
-      clearGuideOverlayAllFloors();
-    } else {
-      setGuideOverlay(null);
-      setGuideOverlaySource?.(null);
-    }
-
-    for (const path of overlayPaths) {
-      try {
-        await workspaceResourcePort.removeFile(path);
-      } catch (err) {
-        console.warn('[GuideOverlay] Failed to delete cleared overlay file:', path, err);
-      }
-    }
-
-    for (const path of sourcePaths) {
-      try {
-        await workspaceResourcePort.removeFile(path);
-      } catch (err) {
-        console.warn('[GuideOverlay] Failed to delete cleared overlay source file:', path, err);
-      }
-    }
-  }, [
-    clearGuideOverlayAllFloors,
-    guideOverlay,
-    guideOverlaySource,
-    setGuideOverlay,
-    setGuideOverlaySource,
-    resetOverlayInteraction,
-    workspaceResourcePort,
-  ]);
-
   const handleOverlayFileChosen = useCallback(async (file: File) => {
     const isImage = file.type === 'image/png' || file.type === 'image/jpeg';
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
 
     if (!(isImage || isPdf)) {
-      alert('Please select a PNG, JPG, or PDF file.');
+      showNotice('Choose a PNG, JPG or PDF file.', { error: true });
       return;
     }
     const maxBytes = 10 * 1024 * 1024;
     if (file.size > maxBytes) {
-      alert(`${isPdf ? 'PDF' : 'Image'} is too large (max 10MB).`);
+      showNotice(`The ${isPdf ? 'PDF' : 'image'} is too large. Choose a file of 10 MB or less.`, { error: true });
       return;
     }
 
@@ -441,7 +470,7 @@ export function useOverlay(deps: UseOverlayDeps) {
         });
         setOverlayPdfPreviewLoading(true);
         const document = await openOverlayPdfDocument(file);
-        setOverlayPdfImport({ file, document, page: 1 });
+        setOverlayPdfImport({ file, document, page: 1, floorZ: currentFloorZ });
         return;
       }
 
@@ -452,14 +481,16 @@ export function useOverlay(deps: UseOverlayDeps) {
         runtimeFile: file,
         runtimePath: targetPath,
         source: null,
+        floorZ: currentFloorZ,
       });
     } catch (e: unknown) {
       console.error(e);
-      alert(shownErrorText(e, 'Vulcan could not open the file. Try again.'));
+      showNotice(shownErrorText(e, 'Vulcan could not open the file. Try again.'), { error: true });
       setOverlayPdfPreviewLoading(false);
     }
   }, [
     applyOverlayImport,
+    currentFloorZ,
     getOverlayTargetPath,
     setOverlayPdfError,
     workspaceResourcePort,
@@ -512,13 +543,22 @@ export function useOverlay(deps: UseOverlayDeps) {
     };
   }, [overlayPdfImport]);
 
-  // The active floor can change outside this hook, so a missing path is an external
-  // store transition rather than a local close/clear command.
+  // The active floor can change outside this hook, so another picture is an external store
+  // transition. A calibration point is on the picture it was clicked on.
   useEffect(() => {
-    if (guideOverlay?.path) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the reset also clears calibration refs, which render must not write.
+    if (guideOverlay?.path) cancelCalibration();
+    else resetOverlayInteraction();
+  }, [cancelCalibration, guideOverlay?.path, resetOverlayInteraction]);
+
+  const openCalibrate = useCallback(() => {
     resetOverlayInteraction();
-  }, [guideOverlay?.path, resetOverlayInteraction]);
+    setShowOverlayPanelState(true);
+    onBeforeEnterCalibrateMode?.();
+    setOverlayCalibrateMode(true);
+  }, [onBeforeEnterCalibrateMode, resetOverlayInteraction]);
+  const openCalibrateRef = useRef(openCalibrate);
+  useEffect(() => { openCalibrateRef.current = openCalibrate; }, [openCalibrate]);
 
   // Escape cancels calibration
   useEffect(() => {
@@ -526,18 +566,11 @@ export function useOverlay(deps: UseOverlayDeps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.preventDefault();
-      setOverlayCalibrateMode(false);
-      overlayCalFirstRef.current = null;
-      overlayCalSecondRef.current = null;
-      overlayCalDistPxRef.current = null;
-      setOverlayCalSecondCanvas(null);
-      setOverlayCalHoverCanvas(null);
-      setOverlayHintCanvasPos(null);
-      setOverlayCalStep(0);
+      cancelCalibration();
     };
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true } as AddEventListenerOptions);
-  }, [overlayCalibrateMode]);
+  }, [cancelCalibration, overlayCalibrateMode]);
 
   // Load overlay image from workspace when a path is present
   useEffect(() => {
@@ -567,8 +600,11 @@ export function useOverlay(deps: UseOverlayDeps) {
       return img;
     };
 
-    const maybeAutoCenterOverlay = (img: HTMLImageElement) => {
-      if (!overlayAutoCenterPendingRef.current) return;
+    const placeNewPlan = (img: HTMLImageElement) => {
+      const path = guideOverlay?.path ?? '';
+      const floorZ = newPlansRef.current.get(path);
+      if (floorZ === undefined) return;
+      newPlansRef.current.delete(path);
 
       const { scale: s, panOffset: pan, canvasCenter: cc } = overlayViewRef.current;
       const pxPerM =
@@ -576,7 +612,7 @@ export function useOverlay(deps: UseOverlayDeps) {
           Number.isFinite(guideOverlayPxPerMRef.current) &&
           guideOverlayPxPerMRef.current > 0)
           ? guideOverlayPxPerMRef.current
-          : 50;
+          : UNCALIBRATED_OVERLAY_PX_PER_M;
       const width_m = img.width / pxPerM;
       const height_m = img.height / pxPerM;
       const centerWorld = canvasToWorld(
@@ -591,8 +627,9 @@ export function useOverlay(deps: UseOverlayDeps) {
           x: centerWorld.x - (width_m / 2),
           y: centerWorld.y + (height_m / 2),
         },
-      });
-      overlayAutoCenterPendingRef.current = false;
+      }, floorZ);
+      setOverlayMoveMode(false);
+      if (!guideOverlayPxPerMRef.current) openCalibrateRef.current();
     };
 
     const cleanup = () => {
@@ -617,7 +654,7 @@ export function useOverlay(deps: UseOverlayDeps) {
         const cached = overlayImageCache.get(path);
         if (cached) {
           overlayObjectUrlRef.current = cached.objectUrl;
-          maybeAutoCenterOverlay(cached.image);
+          placeNewPlan(cached.image);
           setOverlayImg(cached.image);
           return;
         }
@@ -669,7 +706,7 @@ export function useOverlay(deps: UseOverlayDeps) {
         rememberOverlayImage(path, { image: img, objectUrl: cachedObjectUrl });
         uncachedObjectUrl = null;
         overlayObjectUrlRef.current = cachedObjectUrl;
-        maybeAutoCenterOverlay(img);
+        placeNewPlan(img);
         setOverlayImg(img);
       } catch (e) {
         console.warn('[GuideOverlay] Failed to load overlay image:', { error: e, path: guideOverlay?.path });
@@ -694,6 +731,10 @@ export function useOverlay(deps: UseOverlayDeps) {
   }, [guideOverlay?.path, updateGuideOverlay, workspaceResourcePort]);
 
   return {
+    /** The plan's corners at the overlay's scale, once read. */
+    planCorners: planState?.corners ?? null,
+    planSource,
+    planCornersProblem: guideOverlay && !planPath ? 'picture' as const : planState?.problem ?? null,
     showOverlayPanel,
     setShowOverlayPanel,
     overlayMoveMode,
@@ -703,7 +744,6 @@ export function useOverlay(deps: UseOverlayDeps) {
     overlayImg,
     overlayObjectUrlRef,
     overlayMoveRAFRef,
-    overlayAutoCenterPendingRef,
     overlayIsDragging,
     setOverlayIsDragging,
     overlayHintCanvasPos,
@@ -721,7 +761,6 @@ export function useOverlay(deps: UseOverlayDeps) {
     setOverlayCalStep,
     overlayHintText,
     handleOverlayFileChosen,
-    clearOverlayFiles,
     overlayPdfImportState: overlayPdfImport
       ? {
           isOpen: true,
@@ -746,5 +785,6 @@ export function useOverlay(deps: UseOverlayDeps) {
     setOverlayPdfImportPage,
     cancelOverlayPdfImport,
     confirmOverlayPdfImport,
+    applyOverlayScale,
   };
 }

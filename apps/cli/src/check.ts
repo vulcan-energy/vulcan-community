@@ -3,24 +3,24 @@
 
 // Validates a geometry CSV with the same pure validators the editor uses.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 
-import { unavailableGeometrySchemaPort } from '../../../packages/geometry-editor-host/src/schemaPort';
-import { csvModelProfile } from '../../../packages/geometry-editor/src/geometry/io/modelSchemaProfile';
+import type { GeometrySchemaPort } from '../../../packages/geometry-editor-host/src/schemaPort';
 import { parseCsvToGeometry } from '../../../packages/geometry-editor/src/geometry/io/parseCsvToGeometry';
-import type { Element, SpaceLabel, Zone } from '../../../packages/geometry-editor/src/geometry/types';
-import { detectMissingElements } from '../../../packages/geometry-editor/src/geometry/validation/detectMissingElements';
-import { findLinearThermalBridgeIssues } from '../../../packages/geometry-editor/src/geometry/thermalBridge/findLinearThermalBridgeIssues';
 import { selectPartFData } from '../../../packages/geometry-editor/src/geometry/validation/partF/index';
-import { validateElementCore } from '../../../packages/geometry-editor/src/geometry/validation/validateElement';
-import { validateSpaceLabels } from '../../../packages/geometry-editor/src/geometry/validation/validateSpaceLabels';
-import { validateZone } from '../../../packages/geometry-editor/src/geometry/validation/validateZone';
+import type { ModelCheck } from '../../../packages/geometry-editor/src/geometry/validation/validateElement';
 import type { MissingElement, ValidationIssue } from '../../../packages/geometry-editor/src/geometry/validation/types';
+import { configureGeometrySchemaAssetSource } from '../../../packages/geometry-editor/src/lib/geometrySchemaPort';
 import { communitySchemaText } from '../../geometry-editor/src/communitySchemaAssets';
-import { epcSchemaText, savedCsvRulesForProfile, type CliModelProfile } from './convert';
-import { collectGlobalSettingsWarnings } from '../../../packages/geometry-editor/src/lib/globalSettingsValidation';
-import { editorFloorsAndElementsForParsedCsv } from '../../../packages/geometry-editor/src/lib/floorDerivation';
+import { epcSchemaText } from './convert';
+import { cliArealHeatCapacityForPin, cliSchemaPort, cliTargetProfile, savedCsvRulesForProfile, type CliModelProfile } from './profiles';
+import { csvForProfile, csvWithRoofPartsDrawnOrThrow } from './roofPartsOnOpen';
+import { createGeometryStore } from '../../../packages/geometry-editor/src/stores/geometryStore';
+import { openedModelChecks, PRODUCT_DATA_NOT_CHECKED, unreadDefaultsNote } from '../../../packages/geometry-editor/src/stores/openedModelChecks';
+import type { UnsupportedChoice } from '../../../packages/geometry-editor/src/lib/unsupportedChoices';
+import { loadModelWasm } from './wasm';
+import { registerModelRules } from '../../../packages/geometry-editor/src/lib/modelRules';
 
 export type FailOn = 'none' | 'critical' | 'warning';
 type Severity = 'critical' | 'warning';
@@ -35,32 +35,7 @@ interface ValidationRow {
   message: string;
 }
 
-type CheckResult = ReturnType<typeof checkGeometryCsv>;
-
-function elementsById(elements: readonly Element[]): Record<string, Element> {
-  return Object.fromEntries(elements.map((element) => [element.id, element])) as Record<string, Element>;
-}
-
-function spaceLabelsById(spaceLabels: readonly SpaceLabel[]): Record<string, SpaceLabel> {
-  return Object.fromEntries(spaceLabels.map((label) => [label.id, label])) as Record<string, SpaceLabel>;
-}
-
-function pushRowsForIssues(
-  rows: ValidationRow[],
-  issues: readonly ValidationIssue[],
-  base: Omit<ValidationRow, 'severity' | 'source' | 'fieldKey' | 'message'>,
-  severity: Severity,
-): void {
-  for (const issue of issues) {
-    rows.push({
-      ...base,
-      severity,
-      source: issue.source,
-      fieldKey: issue.fieldKey,
-      message: issue.message,
-    });
-  }
-}
+type CheckResult = Awaited<ReturnType<typeof checkGeometryCsv>>;
 
 function summarizeRows(rows: readonly ValidationRow[]): Map<string, number> {
   const counts = new Map<string, number>();
@@ -104,114 +79,86 @@ function printMissingElements(rows: readonly MissingElement[]): void {
   for (const row of rows) {
     const qualifier = row.pillQualifier ? ` ${row.pillQualifier}` : '';
     const batch = row.batchPlan ? ` batch=${row.batchPlan.drafts.length}` : '';
-    console.log(`  - [${row.requiredBy}] ${row.type}${qualifier}${batch}: ${row.message}`);
+    const on = row.elementName ? ` (${row.elementName})` : '';
+    console.log(`  - [${row.requiredBy}] ${row.type}${qualifier}${on}${batch}: ${row.message}`);
   }
 }
 
-/** `profile` is the target the check reads its schema from (convert's --profile); default: the CSV's own. */
-export function checkGeometryCsv(csvArg: string, profile?: CliModelProfile) {
+/**
+ * The editor's schema port for a CLI profile, loaded: the profile's schema, model type and rules, so
+ * the element checks read what the editor reads for that target.
+ */
+async function profileSchemaPort(profile: CliModelProfile): Promise<GeometrySchemaPort> {
+  // The schema source is process-wide: run one check at a time in a process.
+  // HEM:EPC is a Core-shaped schema, as the app's HEM:EPC target reads it.
+  const mode = profile === 'fhs' ? 'fhs' : 'core';
+  // As the editors load them: a pinned target's one schema for both modes (the app), else the Core and FHS schemas
+  // (the Community editor), whose ventilation subtypes the Core checks also read.
+  configureGeometrySchemaAssetSource({ loadText: async (schemaMode) => (profile === 'epc' ? epcSchemaText : communitySchemaText(schemaMode)) });
+  const port: GeometrySchemaPort = {
+    ...cliSchemaPort(profile),
+    targetSchemaMode: () => mode,
+    targetRules: (modelSettings) => ({
+      ...savedCsvRulesForProfile(profile)(modelSettings),
+      // As in the app, the converter owns which inputs the run needs: `convert` and `preflight` report them. The
+      // schema's required list does not stand in, because check reads the file without the editor's open fixes,
+      // which write in values (such as the template's fabric) that list would ask for.
+      liveTargetCheck: true,
+    }),
+  };
+  await Promise.all([port.preload('core'), port.preload('fhs')]);
+  return port;
+}
+
+/** `profile` is --profile: the target whose schema the check reads (`cliTargetProfile`); default: the CSV's own. */
+export async function checkGeometryCsv(csvArg: string, profile?: CliModelProfile) {
   const csvPath = resolve(csvArg);
-  const csv = readFileSync(csvPath, 'utf8');
-  const parsed = parseCsvToGeometry(csv);
-  // The model as the editor loads it, so connectivity matches the canvas.
-  const { floors, elements } = editorFloorsAndElementsForParsedCsv(parsed);
-  const allElements = elements.filter((element) => !element.isPlaceholder);
-  const byId = elementsById(elements);
-  const targetProfile: CliModelProfile = profile
-    ?? csvModelProfile(parsed.metadata.targetBundleId, parsed.metadata.complianceSettings.complianceValidationCell);
-  const complianceValidationEnabled = targetProfile === 'fhs';
-
-  const partFData = complianceValidationEnabled
-    ? selectPartFData({
-        zones: parsed.zones,
-        elementsById: byId,
-        spaceLabelsById: spaceLabelsById(parsed.spaceLabels),
-        spaceLabelIds: parsed.spaceLabels.map((label) => label.id),
-        complianceSettings: parsed.metadata.complianceSettings,
-        elements,
-      })
-    : undefined;
-
-  const linearThermalBridgeIssues = findLinearThermalBridgeIssues(elements, floors);
-  const rows: ValidationRow[] = [];
-
-  for (const element of allElements) {
-    const result = validateElementCore(element, {
-      // The CLI has no browser schema-asset provider. Schema-dependent checks
-      // therefore skip, matching the existing hosted validation path.
-      schemaPort: unavailableGeometrySchemaPort,
-      elementsById: byId,
-      zones: parsed.zones,
-      floors,
-      globalOrientationOffset: parsed.metadata.globalOrientationOffset ?? 0,
-      complianceValidationEnabled,
-      linearThermalBridgeIssues,
-      partFFindings: partFData?.findings ?? [],
-    });
-    const base = {
-      subject: 'element' as const,
-      name: element.name || element.id,
-      type: element.type,
-    };
-    pushRowsForIssues(rows, result.issues, base, 'critical');
-    pushRowsForIssues(rows, result.warnings, base, 'warning');
-  }
-
-  const primaryFhsZoneId = parsed.zones.find((zone) => !zone.isPlaceholder)?.id;
-  for (const zone of parsed.zones.filter((candidate): candidate is Zone => !candidate.isPlaceholder)) {
-    const result = validateZone(zone, {
-      elementsById: byId,
-      complianceValidationEnabled,
-      primaryFhsZoneId,
-      // Each CLI profile takes a zone's simplified total (HEM:FHS 1.0.0a7, Core, HEM:EPC); an existing building reads
-      // its age band instead.
-      simplifiedThermalBridgingOffered: true,
-      constructionBands: savedCsvRulesForProfile(targetProfile)(parsed.metadata.complianceSettings).constructionBands,
-    });
-    const base = {
-      subject: 'zone' as const,
-      name: zone.name,
-      type: 'Zone',
-    };
-    pushRowsForIssues(rows, result.issues, base, 'critical');
-    pushRowsForIssues(rows, result.warnings, base, 'warning');
-  }
-
-  const spaceLabelResult = validateSpaceLabels(
-    spaceLabelsById(parsed.spaceLabels),
-    parsed.spaceLabels.map((label) => label.id),
-    { zones: parsed.zones, elementsById: byId, complianceValidationEnabled },
-  );
-  const spaceLabelBase = { subject: 'zone' as const, name: 'Space labels', type: 'SpaceLabel' };
-  pushRowsForIssues(rows, spaceLabelResult.issues, spaceLabelBase, 'critical');
-  pushRowsForIssues(rows, spaceLabelResult.warnings, spaceLabelBase, 'warning');
-
-  for (const message of collectGlobalSettingsWarnings({
-    elements,
-    floors,
-    complianceSettings: parsed.metadata.complianceSettings,
-    // The target's schema, as the app passes it: HEM:EPC reads no storeys_in_building, so none is checked.
-    targetRoot: JSON.parse(targetProfile === 'epc' ? epcSchemaText : communitySchemaText(targetProfile)),
-  })) {
-    rows.push({
-      severity: 'warning',
-      subject: 'global',
-      name: 'Compliance settings',
-      source: 'geometry',
-      message,
-    });
-  }
-
-  const missingElements = detectMissingElements(
-    parsed.zones,
-    byId,
-    {
-      complianceValidationEnabled,
-      partOActiveCoolingRequired: parsed.metadata.complianceSettings.PartO_active_cooling_required,
+  const saved = readFileSync(csvPath, 'utf8');
+  const savedParsed = parseCsvToGeometry(saved);
+  // Only check can read a pin it has no files for, against a schema the user names.
+  const targetProfile = cliTargetProfile(savedParsed.metadata, profile, 'Use Vulcan to prepare this model, or give --profile fhs, core or epc to check it against that schema.');
+  // The file is read with the converter's rules (the rooms in the roof, a window's mid height, the fabric presets).
+  const wasm = await loadModelWasm();
+  registerModelRules(wasm as unknown as Record<string, unknown>, 'run scripts/build-model-wasm.sh, then rebuild the CLI.');
+  const { csv, opened, stored } = await csvWithRoofPartsDrawnOrThrow(saved, savedParsed, () => targetProfile);
+  const schemaPort = await profileSchemaPort(targetProfile);
+  // The model's one check as the editor runs it (`openedModelChecks`): the file opened in the editor's store, with the
+  // defaults and junction psi file it names (paths from the working folder, as the editor's workspace) and the
+  // target's refused choices. HEM:EPC refuses the choices that need no product data (the CLI has none, and says so); HEM:FHS and
+  // Core refuse none (`unsupported::direct_choices`).
+  const { state, checks, notices, unreadDefaults } = await openedModelChecks(csvForProfile(csv, targetProfile), {
+    createStore: (workspaceResourcePort) => createGeometryStore({
+      arealHeatCapacityForPin: cliArealHeatCapacityForPin, schemaPort, workspaceResourcePort, defaultDefaultsPath: null,
+    }),
+    read: async (path) => {
+      const file = resolve(process.cwd(), path);
+      return existsSync(file) ? readFileSync(file, 'utf8') : null;
     },
-    partFData?.context,
-    floors,
-  );
+    refusedChoices: async (_target, existing) => (targetProfile === 'epc' ? JSON.parse(wasm.epc_fixed_choices(existing)) as UnsupportedChoice[] : []),
+  });
+  const elements = state.elementIds.flatMap((id) => state.elementsById[id] ?? []);
+  const allElements = elements.filter((element) => !element.isPlaceholder);
+  const complianceValidationEnabled = targetProfile === 'fhs';
+  const partFData = complianceValidationEnabled
+    ? selectPartFData({ ...state, elements, defaults: state.defaultsJson, defaultsLookup: state.getDefaultsLookup() })
+    : undefined;
+  const notes = [
+    // The first open's lines, where a roof was drawn: this one then changes nothing more.
+    ...(stored ? opened : notices),
+    ...(targetProfile === 'epc' ? [PRODUCT_DATA_NOT_CHECKED] : []),
+    ...(unreadDefaults ? [unreadDefaultsNote(unreadDefaults, 'working folder')] : []),
+  ];
+  const row = (severity: Severity) => (check: ModelCheck): ValidationRow => ({
+    severity,
+    subject: check.subject === 'spaceLabel' ? 'zone' : check.subject,
+    name: check.name,
+    ...(check.type ? { type: check.type } : {}),
+    source: check.source,
+    fieldKey: check.fieldKey,
+    message: check.message,
+  });
+  const rows = [...checks.issues.map(row('critical')), ...checks.warnings.map(row('warning'))];
+  const { missingElements } = checks;
 
   const criticalRows = rows.filter((row) => row.severity === 'critical');
   const warningRows = rows.filter((row) => row.severity === 'warning');
@@ -220,16 +167,18 @@ export function checkGeometryCsv(csvArg: string, profile?: CliModelProfile) {
     csvPath,
     relativePath: relative(process.cwd(), csvPath),
     counts: {
-      zones: parsed.zones.length,
+      zones: state.zones.length,
       elements: allElements.length,
-      floors: floors.length,
-      spaceLabels: parsed.spaceLabels.length,
+      floors: state.floors.length,
+      spaceLabels: state.spaceLabelIds.length,
       criticalIssues: criticalRows.length,
       warnings: warningRows.length,
       missingElements: missingElements.length,
       partFFindings: partFData?.findings.length ?? 0,
     },
     complianceValidationEnabled,
+    // The editor's open warnings and notices, and what this check did not cover.
+    ...(notes.length ? { opened: notes } : {}),
     partFContext: partFData?.context ?? null,
     partFFindings: partFData?.findings ?? [],
     criticalIssues: criticalRows,
@@ -246,6 +195,7 @@ export function printCheckSummary(result: CheckResult): void {
   console.log(
     `Compliance: ${result.complianceValidationEnabled ? 'enabled' : 'disabled'}, Part F findings: ${result.counts.partFFindings}`,
   );
+  for (const line of result.opened ?? []) console.log(line);
   console.log('');
   printRowSection('Critical issues', result.criticalIssues);
   console.log('');

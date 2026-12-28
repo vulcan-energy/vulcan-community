@@ -9,8 +9,7 @@
     "skipLibCheck": true
   },
   "include": ["src/**/*.ts"],
-  /* Tests are not typechecked, here or in the host app's tsconfig, which excludes the
-     same patterns under src/. Compiling them here would newly typecheck files vitest
-     has only ever transpiled. */
+  /* Tests are typechecked by community/tsconfig.test.json, on Node's library (ES2023);
+     this program keeps the source on ES2020. */
   "exclude": ["src/**/__tests__/**", "src/**/__fixtures__/**", "src/**/*.test.*", "src/**/*.spec.*"]
 }

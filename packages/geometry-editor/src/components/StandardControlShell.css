@@ -17,7 +17,7 @@
 }
 
 .standard-control-shell:hover:not(.standard-control-shell-disabled):not(.standard-control-shell-readonly):not(:focus-within) {
-  border-color: var(--border-medium);
+  border-color: var(--text-secondary);
   background: var(--hover-bg);
 }
 
@@ -51,7 +51,7 @@
 
 .standard-control-shell-ghost {
   background: transparent;
-  border: var(--border-width-thin) solid var(--border-subtle);
+  border: var(--border-width-thin) solid var(--border-control);
   border-radius: var(--form-input-radius);
 }
 

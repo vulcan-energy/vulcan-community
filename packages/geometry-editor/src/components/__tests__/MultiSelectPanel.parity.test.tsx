@@ -9,10 +9,13 @@ import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-
 import type { GeometrySchemaPort } from '../../../../geometry-editor-host/src/schemaPort';
 import { defineGeometryInspectorContributions, type GeometryInspectorContributions } from '../../../../geometry-editor-host/src/inspectorContributions';
 import type { GeometryWorkspaceResourcePort } from '../../../../geometry-editor-host/src/workspaceResourcePort';
-import type { Element } from '../../geometry/types';
+import type { Element, Lighting, ThermalBridgePoint } from '../../geometry/types';
 import { MultiSelectPanel } from '../MultiSelectPanel';
 import { createGeometryStore, GeometryStoreProvider, type GeometryStoreApi } from '../../stores/geometryStore';
 import { registerFakeAssemblyFabric } from '../../lib/__tests__/fakeAssemblyFabric';
+
+/** The stored element, as the type the test created it. */
+const stored = <T extends Element>(store: GeometryStoreApi, id: string) => store.getState().elementsById[id] as T | undefined;
 
 const schemaPort: GeometrySchemaPort = Object.freeze({
   availability: 'unavailable', preload: async () => undefined,
@@ -114,7 +117,7 @@ function mount(
   store.setState({
     elementsById: Object.fromEntries(elements.map((element) => [element.id, element])),
     elementIds: elements.map((element) => element.id), selectedElementIds,
-    zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2 }], zoneIds: ['zone'],
+    zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2 }],
   });
   const view = render(
     <GeometryEditorServicePortsProvider schemaPort={schemaPort} workspaceResourcePort={workspaceResourcePort}>
@@ -155,6 +158,30 @@ afterEach(() => {
 });
 
 describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
+  it('shows the space heating that emitters name but the model lacks as missing, as one emitter does', () => {
+    const { store } = mount([
+      ...['a', 'b'].map((id) => ({ id, type: 'WetEmitter', name: id, zoneId: 'zone', coordinates: coords, subcategory: 'radiator', space_heat_system: 'Old circuit' }) as Element),
+    ]);
+    act(() => store.getState().addElement({ type: 'System', name: 'Heating', subcategory: 'SpaceHeatSystem', zoneId: 'zone', parent_element: null, coordinates: coords } as Omit<Element, 'id'>));
+    const list = screen.getByRole('combobox', { name: 'Space heating' }) as HTMLSelectElement;
+    expect(list.selectedOptions[0]!.textContent).toBe('Old circuit (missing)');
+    expect((within(list).getByRole('option', { name: 'Old circuit (missing)' }) as HTMLOptionElement).disabled).toBe(true);
+    fireEvent.change(list, { target: { value: 'Heating' } });
+    expect(['a', 'b'].map((id) => (store.getState().elementsById[id] as { space_heat_system?: string }).space_heat_system)).toEqual(['Heating', 'Heating']);
+  });
+
+  it("opens a row's help where the element's own form has it, also when the row's key carries the emitter type", () => {
+    const helped = () => Array.from(document.querySelectorAll('.multi-select-row__label .help-trigger')).map((node) => node.textContent);
+    mount(['a', 'b'].map((id) => windowShading(id)));
+    expect(helped()).toContain('Shading type');
+    cleanup();
+    mount(['a', 'b'].map((id) => ({ id, type: 'WetEmitter', name: id, zoneId: 'zone', coordinates: coords, subcategory: 'radiator' }) as Element));
+    expect(helped()).toContain('Convective fraction');
+    cleanup();
+    mount(['a', 'b'].map((id) => ({ id, type: 'WaterPipework', name: id, zoneId: 'zone', coordinates: coords }) as Element));
+    expect(helped()).toEqual(expect.arrayContaining(['Reflective pipe surface', 'Pipe contents']));
+  });
+
   it('keeps window sill bounds and commits only valid drafts', () => {
     const window = transparentWindow([{ x: 0, y: 0, z: 0 }, { x: 10, y: 0, z: 0 }]);
     const { store } = mount([window]);
@@ -172,7 +199,7 @@ describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
   it('applies a bulk number on blur only, and never a partial or unreadable one', () => {
     const { store } = mount([thermalBridgePoint('a', 4), thermalBridgePoint('b', 5)]);
     const before = ['a', 'b'].map((id) => json(store, id));
-    const field = input('Heat Transfer Coefficient');
+    const field = input('Heat transfer coefficient');
     fireEvent.focus(field);
     for (const value of ['1', '1,', '1,5']) {
       fireEvent.change(field, { target: { value } });
@@ -188,29 +215,32 @@ describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
     fireEvent.change(field, { target: { value: '1.5' } });
     expect(['a', 'b'].map((id) => json(store, id))).toEqual(before);
     fireEvent.blur(field);
-    expect(['a', 'b'].map((id) => store.getState().elementsById[id]?.heat_transfer_coeff)).toEqual([1.5, 1.5]);
+    expect(['a', 'b'].map((id) => stored<ThermalBridgePoint>(store, id)?.heat_transfer_coeff)).toEqual([1.5, 1.5]);
   });
 
   it('applies a bulk number on Enter', () => {
     const { store } = mount([thermalBridgePoint('a', 4), thermalBridgePoint('b', 5)]);
-    const field = input('Heat Transfer Coefficient');
+    const field = input('Heat transfer coefficient');
     field.focus();
     fireEvent.change(field, { target: { value: '2.5' } });
     fireEvent.keyDown(field, { key: 'Enter' });
-    expect(['a', 'b'].map((id) => store.getState().elementsById[id]?.heat_transfer_coeff)).toEqual([2.5, 2.5]);
+    expect(['a', 'b'].map((id) => stored<ThermalBridgePoint>(store, id)?.heat_transfer_coeff)).toEqual([2.5, 2.5]);
   });
 
   it('keeps tolerance and rotate actions disabled while their text is not a number', () => {
     mount([fabric('a'), fabric('b')]);
+    fireEvent.click(screen.getByRole('button', { name: /^Arrange/ }));
     const cases = [
-      ['Snap and trim tolerance', 'Snap Ends'],
-      ['Right align tolerance', 'Right Align'],
+      ['Snap and trim tolerance', 'Snap ends'],
+      ['Right align tolerance', 'Right align'],
       ['Rotate angle', 'Rotate'],
     ] as const;
+    // Off is `disabled`, or `aria-disabled` where the button stays reachable to say why (Snap Ends, Rotate).
+    const off = (action: string) => screen.getByRole('button', { name: action }).matches(':disabled, [aria-disabled="true"]');
     for (const [field, action] of cases) {
-      expect(screen.getByRole('button', { name: action }), action).toBeEnabled();
+      expect(off(action), action).toBe(false);
       fireEvent.change(input(field), { target: { value: 'abc' } });
-      expect(screen.getByRole('button', { name: action }), action).toBeDisabled();
+      expect(off(action), action).toBe(true);
       expect(input(field)).toHaveAttribute('aria-invalid', 'true');
     }
   });
@@ -223,17 +253,17 @@ describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
     expect(fieldLabels()).toEqual(['Efficacy', 'Number of lamps', 'Power']);
     expect(['Efficacy', 'Number of lamps', 'Power (W)'].map((name) => input(name).getAttribute('aria-label')))
       .toEqual(['Efficacy', 'Number of lamps', 'Power (W)']);
-    expect(input('Efficacy')).toHaveAttribute('placeholder', 'Mixed');
-    expect(input('Number of lamps')).toHaveAttribute('placeholder', 'Mixed');
-    expect(input('Power (W)')).toHaveAttribute('placeholder', 'Mixed');
+    expect(input('Efficacy')).toHaveAttribute('placeholder', '2 values');
+    expect(input('Number of lamps')).toHaveAttribute('placeholder', '2 values');
+    expect(input('Power (W)')).toHaveAttribute('placeholder', '2 values');
     // The limits are the schema's, checked by validateElement: a text field carries none.
     for (const name of ['Efficacy', 'Number of lamps', 'Power (W)']) expect(input(name)).not.toHaveAttribute('min');
     expect(input('Efficacy')).toHaveAttribute('inputmode', 'decimal');
 
     cleanup();
     mount([thermalBridgePoint('point')]);
-    expect(fieldLabels()).toEqual(['Heat Transfer Coefficient']);
-    expect(input('Heat Transfer Coefficient')).toHaveValue('4');
+    expect(fieldLabels()).toEqual(['Heat transfer coefficient']);
+    expect(input('Heat transfer coefficient')).toHaveValue('4');
     expect(screen.queryByRole('textbox', { name: 'Efficacy' })).not.toBeInTheDocument();
   });
 
@@ -246,7 +276,7 @@ describe('R6 MultiSelect parity fence — DOM, focus and keyboard', () => {
     await user.keyboard('110');
     await user.keyboard('{Enter}');
     expect(document.activeElement).not.toBe(efficacy);
-    expect(store.getState().elementsById.one?.efficacy).toBe(110);
+    expect(stored<Lighting>(store, 'one')?.efficacy).toBe(110);
     expect(efficacy).toHaveValue('110');
   });
 
@@ -412,8 +442,8 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     expect(updateElement.mock.calls.map((call) => [call[0], call[2]])).toEqual([
       ['a', true], ['b', false],
     ]);
-    expect(store.getState().elementsById.a?.efficacy).toBe(110);
-    expect(store.getState().elementsById.b?.efficacy).toBe(110);
+    expect(stored<Lighting>(store, 'a')?.efficacy).toBe(110);
+    expect(stored<Lighting>(store, 'b')?.efficacy).toBe(110);
   });
 
   it('keeps ThermalBridgePoint edits top-level and reloadable through CSV', () => {
@@ -423,21 +453,21 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const updateElement = vi.fn((...args: Parameters<typeof originalUpdateElement>) => originalUpdateElement(...args));
     const updateElementsBulk = vi.fn((...args: Parameters<typeof originalUpdateElementsBulk>) => originalUpdateElementsBulk(...args));
     act(() => store.setState({ updateElement, updateElementsBulk }));
-    enter(input('Heat Transfer Coefficient'), '7.5');
+    enter(input('Heat transfer coefficient'), '7.5');
     expect(updateElementsBulk).toHaveBeenCalledExactlyOnceWith({
       point: { heat_transfer_coeff: 7.5 },
     });
     expect(updateElement).toHaveBeenCalledExactlyOnceWith(
       'point', { heat_transfer_coeff: 7.5 }, false,
     );
-    expect(store.getState().elementsById.point?.heat_transfer_coeff).toBe(7.5);
+    expect(stored<ThermalBridgePoint>(store, 'point')?.heat_transfer_coeff).toBe(7.5);
     expect(json(store, 'point')).toBe('{"id":"point","type":"ThermalBridgePoint","name":"point","coordinates":[{"x":0,"y":0,"z":0}],"zoneId":"zone","heat_transfer_coeff":7.5,"_v":1}');
     const csv = store.getState().generateCSV();
     expect(csv).toContain(',7.5,');
     const reloaded = createGeometryStore({ defaultDefaultsPath: null });
     reloaded.getState().loadFromCSV(csv);
     const roundTripped = Object.values(reloaded.getState().elementsById)
-      .find((element) => element.name === 'point');
+      .find((element) => element.name === 'point') as ThermalBridgePoint | undefined;
     expect(roundTripped?.type).toBe('ThermalBridgePoint');
     expect(roundTripped?.heat_transfer_coeff).toBe(7.5);
     expect(roundTripped).not.toHaveProperty('heat_transfer_coefficient');
@@ -450,7 +480,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const updateElement = vi.fn((...args: Parameters<typeof originalUpdateElement>) => originalUpdateElement(...args));
     const updateElementsBulk = vi.fn((...args: Parameters<typeof originalUpdateElementsBulk>) => originalUpdateElementsBulk(...args));
     act(() => store.setState({ updateElement, updateElementsBulk }));
-    enter(input('Heat Transfer Coefficient'), '7.5');
+    enter(input('Heat transfer coefficient'), '7.5');
     expect(updateElementsBulk).toHaveBeenCalledOnce();
     expect(updateElement).toHaveBeenCalledTimes(2);
     expect(updateElement.mock.calls.map((call) => [call[0], call[1], call[2]])).toEqual([
@@ -460,8 +490,8 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     expect(updateElementsBulk.mock.calls[0]?.[0]).toEqual({
       a: { heat_transfer_coeff: 7.5 }, b: { heat_transfer_coeff: 7.5 },
     });
-    expect(store.getState().elementsById.a?.heat_transfer_coeff).toBe(7.5);
-    expect(store.getState().elementsById.b?.heat_transfer_coeff).toBe(7.5);
+    expect(stored<ThermalBridgePoint>(store, 'a')?.heat_transfer_coeff).toBe(7.5);
+    expect(stored<ThermalBridgePoint>(store, 'b')?.heat_transfer_coeff).toBe(7.5);
   });
 
   it('keeps exact Lighting patch own-properties, detailed-mode semantics and bytes', () => {
@@ -505,7 +535,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     expect(json(store, 'direct')).toBe('{"id":"direct","type":"Lighting","name":"direct","coordinates":[{"x":0,"y":0,"z":0}],"efficacy":110,"count":4,"power":8,"extra_json":{"retained":"yes","_lighting_entry_mode":"detailed"},"bulbs":{"led":{"count":4,"power":8,"efficacy":110}},"_v":1}');
     expect(json(store, 'nested')).toBe('{"id":"nested","type":"Lighting","name":"nested","coordinates":[{"x":0,"y":0,"z":0}],"bulbs":{"led":{"count":2,"power":6,"efficacy":110}},"extra_json":{"retained":"nested","_lighting_entry_mode":"detailed"},"efficacy":110,"count":2,"power":6,"_v":1}');
     enter(input('Number of lamps'), '5');
-    expect(store.getState().elementsById.direct?.count).toBe(5);
+    expect(stored<Lighting>(store, 'direct')?.count).toBe(5);
     expect(store.getState().elementsById.direct?.extra_json?._lighting_entry_mode).toBe('detailed');
   });
 
@@ -585,7 +615,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const reloaded = createGeometryStore({ defaultDefaultsPath: null });
     reloaded.getState().loadFromCSV(csv);
     const roundTripped = Object.values(reloaded.getState().elementsById)
-      .find((element) => element.name === 'power');
+      .find((element) => element.name === 'power') as Lighting | undefined;
     expect(roundTripped).toMatchObject({ efficacy: 80, count: 2, power: 9 });
     expect(roundTripped?.bulbs).toBeUndefined();
     expect(roundTripped?.extra_json).toEqual({
@@ -670,7 +700,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
       reloaded.getState().loadFromCSV(csv);
       for (const [id, values] of [['a', testCase.aValues], ['b', testCase.bValues]] as const) {
         const roundTripped = Object.values(reloaded.getState().elementsById)
-          .find((element) => element.name === id);
+          .find((element) => element.name === id) as Lighting | undefined;
         expect(roundTripped, `${testCase.field} ${id}`).toMatchObject(values);
         expect(roundTripped?.bulbs).toBeUndefined();
         expect(roundTripped?.extra_json).toEqual(testCase.metadata);
@@ -701,7 +731,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     ]);
     enter(input('Efficacy'), '110');
     for (const id of ['null-siblings', 'undefined-siblings', 'omitted-siblings']) {
-      const edited = store.getState().elementsById[id];
+      const edited = stored<Lighting>(store, id);
       expect(edited).toBeDefined();
       expect(edited).not.toHaveProperty('count', null);
       expect(edited).not.toHaveProperty('power', null);
@@ -715,7 +745,7 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     const reloaded = createGeometryStore({ defaultDefaultsPath: null });
     reloaded.getState().loadFromCSV(csv);
     const roundTripped = Object.values(reloaded.getState().elementsById)
-      .find((element) => element.name === 'null-siblings');
+      .find((element) => element.name === 'null-siblings') as Lighting | undefined;
     expect(roundTripped?.extra_json).toMatchObject({ retained: true, _lighting_entry_mode: 'detailed' });
     const editedNull = store.getState().elementsById['null-siblings'];
     expect(roundTripped?.count).toBeUndefined();
@@ -777,8 +807,8 @@ describe('R6 MultiSelect parity fence — model, bytes, persistence and history'
     expect(store.getState().history).toHaveLength(2);
     expect(store.getState().canUndo).toBe(true);
     act(() => store.getState().undo());
-    expect(store.getState().elementsById.a?.efficacy).toBe(90);
-    expect(store.getState().elementsById.b?.efficacy).toBe(80);
+    expect(stored<Lighting>(store, 'a')?.efficacy).toBe(90);
+    expect(stored<Lighting>(store, 'b')?.efficacy).toBe(80);
   });
 });
 
@@ -809,6 +839,8 @@ describe('host opening fields on several windows', () => {
 
 describe('R6 MultiSelect parity fence — assembly seam', () => {
   registerFakeAssemblyFabric();
+  // The layers picker shows on Layers, as in the one-element form.
+  const onLayers = async () => fireEvent.click(within(await screen.findByRole('group', { name: 'Thermal values from' })).getByRole('button', { name: 'Layers' }));
 
   it('loads a host assembly and applies its exact envelope to every selected fabric element', async () => {
     const user = userEvent.setup();
@@ -821,6 +853,7 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
       resolvedAssemblyResources,
     );
 
+    await onLayers();
     const trigger = await screen.findByRole('button', { name: 'Search assemblies' });
     expect(trigger).not.toBeDisabled();
     await user.click(trigger);
@@ -880,6 +913,7 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
     const walls = ['a', 'b', 'c', 'd'].map((id) => ({ ...fabric(`wall-${id}`), zoneId: 'zone' }) as Element);
     const { store } = mount(walls, undefined, resolvedAssemblyResources);
     act(() => store.getState().saveToHistory('fixture baseline'));
+    await onLayers();
     expect(fieldLabels()).toContain('Layers');
     fireEvent.click(await screen.findByRole('button', { name: 'Search assemblies' }));
     const option = screen.getByRole('option', { name: /100mm test board/ });
@@ -896,7 +930,7 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
     }
   });
 
-  it('a pick on a wall whose typed U set its layers aside keeps the U and sets the picked layers aside, as the element panel does', async () => {
+  it('Layers brings back the layers a typed U set aside, and a pick then applies to every wall', async () => {
     const typed = {
       ...fabric('typed'), zoneId: 'zone',
       extra_json: { u_value: 0.3, _vulcan_assembly_v1_overridden: {
@@ -905,18 +939,21 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
     } as Element;
     const plain = { ...fabric('plain'), zoneId: 'zone' } as Element;
     const { store } = mount([typed, plain], undefined, resolvedAssemblyResources);
-    fireEvent.click(await screen.findByRole('button', { name: 'Search assemblies' }));
+    await onLayers();
+    const typedExtra = () => store.getState().elementsById.typed?.extra_json as Record<string, unknown>;
+    expect(typedExtra().u_value).toBeUndefined();
+    expect(typedExtra().vulcan_assembly_v1).toMatchObject({ assemblyId: 'distractor.wall' });
+    expect(typedExtra()._vulcan_assembly_v1_overridden).toBeUndefined();
+    fireEvent.click(await screen.findByRole('button', { name: '2 values' }));
     fireEvent.click(screen.getByRole('option', { name: /100mm test board/ }));
-    const typedExtra = store.getState().elementsById.typed?.extra_json as Record<string, unknown>;
-    expect(typedExtra.u_value).toBe(0.3);
-    expect(typedExtra.vulcan_assembly_v1).toBeUndefined();
-    expect(typedExtra._vulcan_assembly_v1_overridden).toMatchObject({ assemblyId: 'test.wall' });
+    expect(typedExtra().vulcan_assembly_v1).toMatchObject({ assemblyId: 'test.wall' });
     expect(store.getState().elementsById.plain?.extra_json).toMatchObject({ vulcan_assembly_v1: { assemblyId: 'test.wall' } });
   });
 
   it('a pick on new-build walls with a typed U applies the build-up: an explicit pick replaces the U', async () => {
     const typed = { ...fabric('typed'), zoneId: 'zone', extra_json: { u_value: 0.3 } } as Element;
     const { store } = mount([typed, { ...fabric('plain'), zoneId: 'zone' } as Element], undefined, resolvedAssemblyResources);
+    await onLayers();
     fireEvent.click(await screen.findByRole('button', { name: 'Search assemblies' }));
     fireEvent.click(screen.getByRole('option', { name: /100mm test board/ }));
     expect(store.getState().elementsById.typed?.extra_json).toMatchObject({ vulcan_assembly_v1: { assemblyId: 'test.wall' } });
@@ -935,25 +972,111 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
     expect(input('U-value')).toBeInTheDocument();
   });
 
-  it('reads Mixed when the selected elements carry different layers', async () => {
+  it('reads "2 values" when the selected elements carry different layers, and lists them by name', async () => {
     const withAssembly = (id: string, assemblyId: string) =>
       ({ ...fabric(id), extra_json: { vulcan_assembly_v1: {
         schemaVersion: 1, assemblyId, appliedAt: '2026-11-18T00:00:00.000Z', thermalResistanceConstruction_m2K_W: 0.5,
+        assemblySnapshot: { elementMode: 'BuildingElementOpaque', pitchDegrees: 90, layers: [{ kind: 'solid', materialId: 'test.board', thickness_m: assemblyId === 'test.wall' ? 0.1 : 0.2 }] },
       } } }) as Element;
-    mount([withAssembly('a', 'test.wall'), withAssembly('b', 'distractor.wall')], undefined, resolvedAssemblyResources);
-    expect(await screen.findByRole('button', { name: 'Mixed' })).toBeInTheDocument();
+    const { store } = mount([withAssembly('a', 'test.wall'), withAssembly('b', 'distractor.wall')], undefined, resolvedAssemblyResources);
+    expect(await screen.findByRole('button', { name: '2 values' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show the 2 values of Layers' }));
+    const rows = within(screen.getByRole('list', { name: 'Values of Layers' })).getAllByRole('listitem');
+    expect(rows.map((row) => row.textContent)).toEqual(['b200mm test boardUse for all', 'a100mm test boardUse for all']);
+    fireEvent.click(within(rows[1]!).getByRole('button', { name: /^Use for all/ }));
+    expect(['a', 'b'].map((id) => (store.getState().elementsById[id]?.extra_json as { vulcan_assembly_v1?: { assemblyId?: string } }).vulcan_assembly_v1?.assemblyId))
+      .toEqual(['test.wall', 'test.wall']);
+  });
+
+  /** A wall with its own layers, as the element form writes them: 100 mm of board with studs unless given. */
+  const ownLayers = (thickness_m: number, extra: Record<string, unknown> = {}) => ({
+    ...extra,
+    vulcan_assembly_v1: {
+      schemaVersion: 1, assemblyId: 'calculator:layered', appliedAt: '2026-12-01T00:00:00.000Z',
+      assemblySnapshot: { elementMode: 'BuildingElementOpaque', pitchDegrees: 90, layers: [{
+        kind: 'solid', materialId: 'test.board', thickness_m, lambda_W_mK: 0.2, density_kg_m3: 800, specific_heat_J_kg_K: 1000,
+        repeatingBridges: [{ id: 'studs', bridgeMaterialId: 'test.board', definition: { mode: 'framing_fraction', framingFraction: 0.15 }, lambda_W_mK: 0.2, density_kg_m3: 800, specific_heat_J_kg_K: 1000 }],
+      }] },
+      annexF_v1: { fastenerNf_per_m2: 4, fastenerChi_W_per_m2K: 0.002, invertedRoof: false, p_mm_per_day: 2.5, f_times_x: 0.04 },
+    },
+  });
+  const rowsOf = (label: string) => within(screen.getByRole('list', { name: `Values of ${label}` })).getAllByRole('listitem');
+  const layersOf = (store: GeometryStoreApi, id: string) => (store.getState().elementsById[id]?.extra_json as {
+    vulcan_assembly_v1?: { assemblyId?: string; annexF_v1?: Record<string, unknown>; assemblySnapshot?: { layers?: { thickness_m?: number; repeatingBridges?: unknown[] }[] } };
+  }).vulcan_assembly_v1;
+
+  it('Use for all gives every wall the own layers beside it, with their studs, fasteners and heat capacity, in one undo step', async () => {
+    const walls = [
+      { ...fabric('own'), zoneId: 'zone', extra_json: ownLayers(0.1) }, { ...fabric('blank'), zoneId: 'zone', extra_json: {} }, { ...fabric('blank-2'), zoneId: 'zone', extra_json: {} },
+      { ...fabric('typed'), zoneId: 'zone', extra_json: { u_value: 0.3, areal_heat_capacity: 'Heavy', mass_distribution_class: 'E: Mass concentrated at external side' } }, { ...fabric('other'), zoneId: 'zone', extra_json: ownLayers(0.2) },
+    ] as Element[];
+    const { store } = mount(walls, undefined, resolvedAssemblyResources);
+    act(() => store.getState().saveToHistory('fixture baseline'));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    fireEvent.click(screen.getByRole('button', { name: 'Show the 2 values of Thermal values from' }));
+    // One line for each value. A line with no value has no "Use for all": the switch above it sets the method.
+    expect(rowsOf('Thermal values from').map((row) => row.textContent)).toEqual([
+      'blank, blank-2U-value: not stated', 'otherLayers: Own layersUse for all', 'ownLayers: Own layersUse for all', 'typedU-value: 0.3Use for all']);
+    // The hint names each typed value that goes, also one that the layers replace; not what the other wall's own layers wrote.
+    const use = within(rowsOf('Thermal values from')[2]!).getByRole('button', { name: /^Use for all/ });
+    expect(use).toHaveAccessibleName('Use for all: Layers: Own layers. Clears U-value on 1 of 5, heat capacity per area on 1 of 5, mass distribution on 1 of 5.');
+    fireEvent.click(use);
+    expect(document.activeElement?.className).toBe('multi-select-panel');
+    for (const { id } of walls) {
+      expect(layersOf(store, id)).toMatchObject({
+        assemblyId: 'calculator:layered', annexF_v1: { fastenerNf_per_m2: 4, fastenerChi_W_per_m2K: 0.002 },
+        assemblySnapshot: { layers: [{ thickness_m: 0.1, repeatingBridges: [{ definition: { framingFraction: 0.15 } }] }] },
+      });
+    }
+    for (const id of ['blank', 'typed', 'other']) {
+      const extra = store.getState().elementsById[id]?.extra_json as Record<string, unknown>;
+      expect(extra).toMatchObject({ areal_heat_capacity: 'Light', mass_distribution_class: 'D: Mass equally distributed' });
+      expect(extra.u_value).toBeUndefined();
+    }
+    // The Layers row then names them, in words.
+    expect(screen.getByRole('button', { name: 'Own layers' })).toBeInTheDocument();
+    await waitFor(() => expect(store.getState().history).toHaveLength(2));
+    act(() => store.getState().undo());
+    expect(walls.map(({ id }) => layersOf(store, id)?.assemblySnapshot?.layers?.[0]?.thickness_m)).toEqual([0.1, undefined, undefined, undefined, 0.2]);
+    expect((store.getState().elementsById.typed?.extra_json as Record<string, unknown>).u_value).toBe(0.3);
+  });
+
+  it('Use for all on a U-value gives the other walls that U-value', async () => {
+    const { store } = mount([{ ...fabric('a'), extra_json: { u_value: 0.18 } }, { ...fabric('b'), extra_json: { u_value: 0.21 } },
+      { ...fabric('own'), extra_json: ownLayers(0.1) }] as Element[], undefined, resolvedAssemblyResources);
+    fireEvent.click(screen.getByRole('button', { name: 'Show the 2 values of Thermal values from' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Use for all: U-value: 0\.21\./ }));
+    expect(['a', 'b', 'own'].map((id) => (store.getState().elementsById[id]?.extra_json as Record<string, unknown>).u_value)).toEqual([0.21, 0.21, 0.21]);
+    expect(layersOf(store, 'own')).toBeUndefined();
+  });
+
+  it('the Layers row tells own layers apart, and Use for all gives them to the others', async () => {
+    const { store } = mount([{ ...fabric('a'), extra_json: ownLayers(0.1) }, { ...fabric('b'), extra_json: ownLayers(0.2) }] as Element[], undefined, resolvedAssemblyResources);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    fireEvent.click(screen.getByRole('button', { name: 'Show the 2 values of Layers' }));
+    fireEvent.click(within(rowsOf('Layers').find((row) => row.textContent?.startsWith('b'))!).getByRole('button', { name: /^Use for all/ }));
+    expect(['a', 'b'].map((id) => layersOf(store, id)?.assemblySnapshot?.layers?.[0]?.thickness_m)).toEqual([0.2, 0.2]);
+  });
+
+  it('Use for all on a mass distribution leaves out a wall whose layers give its own, and says so', async () => {
+    const mass = 'D: Mass equally distributed';
+    const { store } = mount([{ ...fabric('a'), extra_json: { u_value: 0.3, mass_distribution_class: 'E: Mass concentrated at external side' } }, { ...fabric('b'), extra_json: { u_value: 0.3 } },
+      { ...fabric('own'), extra_json: { mass_distribution_class: mass, vulcan_assembly_v1: { ...ownLayers(0.1).vulcan_assembly_v1, massDistributionClass: mass } } }] as Element[], undefined, resolvedAssemblyResources);
+    fireEvent.click(screen.getByRole('button', { name: /^Show the \d values of Mass distribution/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use for 2 of 3: E: External side. Leaves out own: its layers give its own.' }));
+    expect((store.getState().elementsById.b?.extra_json as Record<string, unknown>).mass_distribution_class).toBe('E: Mass concentrated at external side');
+    expect(layersOf(store, 'own')?.assemblySnapshot?.layers).toHaveLength(1);
+    expect((store.getState().elementsById.own?.extra_json as Record<string, unknown>).mass_distribution_class).toBe(mass);
   });
 
   it('surfaces a host assembly load failure without hiding the fabric controls', async () => {
     mount([fabric('wall')], undefined, rejectedAssemblyResources);
 
-    expect(await screen.findByText('The build-up library did not load: Vulcan could not read it. Try again.')).toBeInTheDocument();
-    expect(screen.getByText('Layers')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Loading assemblies' })).toBeDisabled();
     expect(input('U-value')).not.toBeDisabled();
     expect(input('U-value')).toHaveValue('');
-    expect(input('Construction thermal resistance')).not.toBeDisabled();
-    expect(input('Construction thermal resistance')).toHaveValue('');
+    await onLayers();
+    expect(await screen.findByText('The build-up library did not load: Vulcan could not read it. Try again.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Loading assemblies' })).toBeDisabled();
     expect(screen.getByRole('combobox', { name: 'Mass distribution' }))
       .not.toBeDisabled();
     expect(screen.getByRole('combobox', { name: 'Heat capacity per area' }))
@@ -986,11 +1109,11 @@ describe('the party wall lining row', () => {
 
   it('is open while every selected party wall takes a lining, and disabled with the reason when one does not', () => {
     const lined = mount([partyWall('a', 'unfilled_sealed'), partyWall('b', 'filled_unsealed')]);
-    expect(screen.getByRole('combobox', { name: 'Party Wall Lining Type' })).toBeEnabled();
+    expect(screen.getByRole('combobox', { name: 'Party wall lining type' })).toBeEnabled();
     expect(screen.queryByText(REASON)).toBeNull();
     lined.unmount();
     mount([partyWall('a', 'unfilled_sealed'), partyWall('b', 'solid')]);
-    expect(screen.getByRole('combobox', { name: 'Party Wall Lining Type' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Party wall lining type' })).toBeDisabled();
     expect(screen.getByText(REASON)).toBeInTheDocument();
   });
 });

@@ -3,7 +3,7 @@
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 import {
   createBrowserPortableGeometryDocumentFileSystem,
   decodePortableGeometryDocument,
@@ -110,10 +110,10 @@ function createMockFileHandle(
   const requestPermission = vi.fn(async () =>
     options.requestPermission ?? 'granted');
   const streams: Array<{
-    write: ReturnType<typeof vi.fn>;
-    truncate: ReturnType<typeof vi.fn>;
-    close: ReturnType<typeof vi.fn>;
-    abort: ReturnType<typeof vi.fn>;
+    write: Mock;
+    truncate: Mock;
+    close: Mock;
+    abort: Mock;
   }> = [];
   const createWritable = vi.fn(async (writableOptions: unknown) => {
     await options.createWritableGate;

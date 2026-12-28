@@ -4,6 +4,7 @@
 import type { StateCreator } from 'zustand';
 import type { GeometryState } from '../../geometryStore';
 import type { SapBuiltFormCode } from '../../../geometry/types';
+import { fileRowsAfterWrite } from '../../../lib/globalSettingsValidation';
 
 /** Model-level product settings: Metadata rows a target that uses products reads. Kept as typed. */
 export const PRODUCT_SETTING_ROWS = ['Product_radiator', 'Product_ufh', 'Product_radiator_length'] as const;
@@ -49,8 +50,12 @@ export interface ComplianceSlice {
     NumberOfBathrooms?: number;
     NumberOfSanitaryAccommodations?: number;
     KitchenExtractorHoodExternal?: boolean;
-    /** Join neighbouring Context Shading parts when HEM's segment limit is exceeded (the ContextShadingJoinParts row). */
+    /** Join neighbouring Context Shading parts when HEM needs fewer segments (the ContextShadingJoinParts row). */
     ContextShadingJoinParts?: boolean;
+    /** Mains electricity (HEM:FHS, `ElectricitySupply_` rows): export to the grid, its limit (kW), and what takes surplus electricity first. Unset: the file has no row. */
+    ElectricitySupply_is_export_capable?: boolean;
+    ElectricitySupply_power_limit_export?: number;
+    ElectricitySupply_priority?: 'ElectricBattery' | 'diverter';
     /** Metadata rows only some targets take (TARGET_INPUT_ROWS); unset means the file has no row. */
     HasElectricitySmartMeter?: boolean;
     /** The smart meter's GUID, as typed; asked for when the dwelling has a smart meter. */
@@ -131,6 +136,9 @@ export const createComplianceSlice: GeometryStoreSlice = (set) => ({
   setComplianceSettings: (settings) => {
     set((state) => {
       const newSettings: Record<string, unknown> = { ...state.complianceSettings, ...settings };
+      // A row the user writes, typed or cleared, is no longer the file's to decide (`fileRowsAfterWrite`).
+      Object.assign(newSettings, fileRowsAfterWrite(newSettings as GeometryState['complianceSettings'],
+        Object.keys(settings).filter((key) => key !== 'unreadMetadataRows' && key !== 'absentMetadataRows')));
       // A row the user sets is no longer an initial value.
       const initial = state.complianceSettings.initialValueRows?.filter((key) => !(key in settings));
       if (initial) newSettings.initialValueRows = initial;

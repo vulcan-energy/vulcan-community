@@ -15,6 +15,7 @@ import {
   type FancoilTestDataValue,
 } from '../lib/fancoilTestData';
 import { useKeyedState } from '../hooks/useKeyedState';
+import { useRowKeys } from '../hooks/useRowKeys';
 
 export interface FancoilTestDataFieldsProps {
   value: unknown;
@@ -82,13 +83,17 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
   );
 
   // A new test point or fan power starts blank: the converter asks for its value (E062).
+  const speedRowKeys = useRowKeys(form.fan_speed_data.length);
+  const fanPowerKeys = useRowKeys(form.fan_power_W.length);
   const addSpeedRow = () => {
+    speedRowKeys.added(form.fan_speed_data.length);
     const nextRows = [...form.fan_speed_data, { temperature_diff: null, power_output: [] }];
     setPoDraft((p) => [...p, '']);
     commit({ ...form, fan_speed_data: nextRows });
   };
 
   const removeSpeedRow = (index: number) => {
+    speedRowKeys.removed(index);
     const nextRows = form.fan_speed_data.filter((_, i) => i !== index);
     setPoDraft((p) => p.filter((_, i) => i !== index));
     commit({ ...form, fan_speed_data: nextRows });
@@ -101,10 +106,12 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
   };
 
   const addFanPower = () => {
+    fanPowerKeys.added(form.fan_power_W.length);
     commit({ ...form, fan_power_W: [...form.fan_power_W, null] });
   };
 
   const removeFanPower = (index: number) => {
+    fanPowerKeys.removed(index);
     commit({ ...form, fan_power_W: form.fan_power_W.filter((_, i) => i !== index) });
   };
 
@@ -122,7 +129,7 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
       <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 4 }}>Fan speed test points</div>
       {form.fan_speed_data.map((row, i) => (
         <div
-          key={i}
+          key={speedRowKeys.keys[i]}
           style={{
             display: 'grid',
             gridTemplateColumns: '1fr 1fr auto',
@@ -133,7 +140,7 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
         >
           <div>
             <div style={{ fontSize: 11, marginBottom: 4, color: 'var(--text-secondary)' }}>
-              <ResolvedFieldLabel presentation={temperaturePresentation} useFHSSchema={schemaMode === 'fhs'} />
+              <ResolvedFieldLabel presentation={temperaturePresentation} />
             </div>
             <StandardInput
               type="number"
@@ -150,7 +157,7 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
           </div>
           <div>
             <div style={{ fontSize: 11, marginBottom: 4, color: 'var(--text-secondary)' }}>
-              <ResolvedFieldLabel presentation={outputPresentation} useFHSSchema={schemaMode === 'fhs'} />
+              <ResolvedFieldLabel presentation={outputPresentation} />
             </div>
             <StandardInput
               type="text"
@@ -196,11 +203,11 @@ export const FancoilTestDataFields: React.FC<FancoilTestDataFieldsProps> = ({
       </button>
 
       <div style={{ fontWeight: 600, fontSize: 12, margin: '12px 0 4px' }}>
-        <ResolvedFieldLabel presentation={fanPowerPresentation} useFHSSchema={schemaMode === 'fhs'} />
+        <ResolvedFieldLabel presentation={fanPowerPresentation} />
       </div>
       {form.fan_power_W.map((w, i) => (
         <div
-          key={i}
+          key={fanPowerKeys.keys[i]}
           style={{
             display: 'grid',
             gridTemplateColumns: '1fr auto',

@@ -6,6 +6,7 @@ export {
   resolveFilenameActionContributions,
   type FilenameActionContribution,
   type FilenameActionContributions,
+  type SaveButtonWords,
 } from './filenameActionRegistry';
 
 export {
@@ -15,14 +16,10 @@ export {
   resetCanvasPanelPosition,
   resolveCanvasPanelContributions,
   setCanvasPanelPosition,
-  type CanvasPanelContribution,
-  type CanvasDecorationContribution,
   type CanvasDecorationContext,
-  type CanvasDecorationDetailsContext,
-  type CanvasDecorationPoint,
+  type CanvasInsets,
   type CanvasPanelPosition,
   type CanvasPanelPositions,
-  type CanvasPanelToggle,
   type GeometryEditorContributions,
 } from './canvasPanelRegistry';
 
@@ -30,38 +27,27 @@ export {
   projectCanvasPanelComposition,
   resolveCanvasPanelComposition,
   runCanvasPanelCompositionHarness,
-  type CanvasPanelComposition,
-  type CanvasPanelCompositionHarnessResult,
-  type CanvasPanelToggleModel,
 } from './canvasPanelComposition';
 
 export {
-  unavailableGeometryProjectContextPort,
   type GeometryProjectContextPort,
   type GeometryProjectContextProject,
   type GeometryProjectContextSnapshot,
-  type GeometryProjectKind,
 } from './projectContextPort';
 
 export {
   defineGeometryInspectorContributions,
   emptyGeometryInspectorContributions,
   GeometryInspectorEvidenceContext,
-  unavailableGeometryInspectorEvidenceBridge,
   type GeometryConstructionDetailCandidate,
   type GeometryConstructionDetailsContribution,
   type GeometryInspectorElementFieldsContext,
-  type GeometryInspectorElementFieldsContribution,
-  type GeometrySpaceLabelFieldsContext,
-  type GeometrySpaceLabelFieldsContribution,
   type GeometryDetailedJunctionSolverContribution,
   type GeometryDetailedJunctionSolverProps,
   type GeometryInspectorContributions,
   type GeometryInspectorEvidenceBridge,
+  type GeometryFieldPut,
   type GeometryInspectorEvidenceContribution,
-  type GeometryInspectorEvidenceProviderProps,
-  type GeometryInspectorSelection,
-  type GeometryProductCatalogueAdvancedHotWaterContext,
   type GeometryProductCatalogueContribution,
   type GeometryProductCatalogueSystemContext,
   type GeometryProductCandidate,
@@ -72,56 +58,25 @@ export {
 
 export {
   unavailableGeometryWorkspaceResourcePort,
-  type GeometryWorkspaceResourceEntry,
   type GeometryWorkspaceResourceListOptions,
   type GeometryWorkspaceResourcePort,
 } from './workspaceResourcePort';
 
 export {
-  unavailableGeometryCanvasEvidenceContribution,
-  type GeometryCanvasEvidenceContribution,
-  type GeometryCanvasEvidenceState,
-  type GeometryCanvasOverlayEvidenceRequest,
-} from './canvasEvidenceContribution';
-
-export {
-  A7_AREAL_HEAT_CAPACITY_INPUT,
-  documentArealHeatCapacity,
-  targetRules,
   targetSchemaMode,
-  unavailableGeometrySchemaPort,
-  type ArealHeatCapacityInput,
   type ArealHeatCapacityScale,
-  type PinnedArealHeatCapacity,
-  type TargetRules,
-  type GeometrySchemaMode,
-  type GeometrySchemaNode,
-  type GeometrySchemaParameterInfo,
-  type GeometrySchemaPort,
 } from './schemaPort';
 
 export {
-  unavailableGeometryModelSchemaProfilePort,
-  type GeometryModelSchemaProfileElement,
-  type GeometryModelSchemaProfilePort,
-} from './modelSchemaProfilePort';
-
-export {
   GeometryEditorServicePortsProvider,
-  useGeometrySchemaPort,
-  useGeometrySourceComparisonPort,
-  useGeometryWorkspaceResourcePort,
-  type GeometryEditorServicePortsProviderProps,
 } from './editorServicePorts';
 
 export {
-  unavailableGeometrySourceComparisonPort,
-  type GeometrySourceComparisonAssignment,
   type GeometrySourceComparisonElementInfo,
   type GeometrySourceComparisonGlobalInfo,
   type GeometrySourceComparisonInfoItem,
+  type GeometrySourceComparisonCheckItem,
   type GeometrySourceComparisonMissingItem,
   type GeometrySourceComparisonPort,
   type GeometrySourceComparisonSnapshot,
-  type GeometrySourceComparisonZoneInfo,
 } from './sourceComparisonPort';

@@ -51,20 +51,20 @@ export class GeometryDocumentCoordinatorError extends Error {
   }
 }
 
-export type GeometryDocumentCoordinatorCompleted = Readonly<{
+type GeometryDocumentCoordinatorCompleted = Readonly<{
   status: 'completed';
   activeDocument: GeometryDocumentCatalogueEntry | null;
 }>;
 
-export type GeometryDocumentCoordinatorCancelled = Readonly<{
+type GeometryDocumentCoordinatorCancelled = Readonly<{
   status: 'cancelled';
 }>;
 
-export type GeometryDocumentCoordinatorSuperseded = Readonly<{
+type GeometryDocumentCoordinatorSuperseded = Readonly<{
   status: 'superseded';
 }>;
 
-export type GeometryDocumentCoordinatorResult =
+type GeometryDocumentCoordinatorResult =
   | GeometryDocumentCoordinatorCompleted
   | GeometryDocumentCoordinatorCancelled
   | GeometryDocumentCoordinatorSuperseded;
@@ -75,37 +75,37 @@ export type GeometryDocumentCoordinatorOptions = Readonly<{
   activeDocument?: GeometryDocumentCatalogueEntry | null;
 }>;
 
-export type GeometryDocumentOpenRequest = Readonly<{
+type GeometryDocumentOpenRequest = Readonly<{
   document: GeometryDocumentCatalogueEntry;
   dirtyDecision?: GeometryDocumentDirtyDecision;
 }>;
 
-export type GeometryDocumentNewRequest = Readonly<{
+type GeometryDocumentNewRequest = Readonly<{
   contents: GeometryDocumentInput;
   dirtyDecision?: GeometryDocumentDirtyDecision;
   /** Marks the replacement as a clean baseline even when it is not yet catalogued. */
   persisted?: boolean;
 }>;
 
-export type GeometryDocumentDeleteRequest = Readonly<{
+type GeometryDocumentDeleteRequest = Readonly<{
   document: GeometryDocumentCatalogueEntry;
   confirmed: boolean;
   dirtyDecision?: GeometryDocumentDirtyDecision;
   replacement?: GeometryDocumentInput;
 }>;
 
-export type GeometryDocumentDuplicateAndOpenRequest = Readonly<{
+type GeometryDocumentDuplicateAndOpenRequest = Readonly<{
   document: GeometryDocumentCatalogueEntry;
   confirmed: boolean;
   dirtyDecision?: GeometryDocumentDirtyDecision;
 }>;
 
-export type GeometryDocumentMembershipMutationRequest = Readonly<{
+type GeometryDocumentMembershipMutationRequest = Readonly<{
   document: GeometryDocumentCatalogueEntry;
   projectGroupIds: readonly string[];
 }>;
 
-export type GeometryProjectGroupDeletionRequest = Readonly<{
+type GeometryProjectGroupDeletionRequest = Readonly<{
   projectGroup: GeometryProjectGroupCatalogueEntry;
   confirmed: boolean;
 }>;

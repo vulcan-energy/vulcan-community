@@ -142,7 +142,8 @@ describe('FilenameBar validation readiness', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Build Error (1)' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    // Nothing changed since the file was saved, so there is nothing to save (the button said Save before).
+    expect(screen.getByRole('button', { name: 'Saved' })).toBeEnabled();
   });
 
   it('shows no chip beside Save when there are only notices', () => {
@@ -215,6 +216,47 @@ describe('FilenameBar validation readiness', () => {
 });
 
 
+describe('FilenameBar Save button', () => {
+  const bar = (documentHost: GeometryDocumentHostPort, props: Partial<Parameters<typeof FilenameBar>[0]> = {}) => (
+    <GeometryStoreProvider store={createGeometryStore()}><FilenameBar documentHost={documentHost} saveStatus="idle" saveError={null} {...props} /></GeometryStoreProvider>
+  );
+  const save = () => document.querySelector('[data-geometry-save-action]') as HTMLButtonElement;
+
+  it.each([
+    ['Saved for a saved file with nothing changed', 0, false, 'idle', 'Saved'],
+    ['Saved, quiet, straight after a save', 0, false, 'success', 'Saved'],
+    ['Save for an edit', 0, true, 'idle', 'Save'],
+    ['Save for an edit made while the last save was going on', 0, true, 'success', 'Save'],
+    ['Save for a draft with no saved file', null, false, 'idle', 'Save'],
+    ['Save after a save that failed, though nothing changed since', 0, false, 'error', 'Save'],
+    ['Saving… while it saves', 0, true, 'saving', 'Saving…'],
+  ] as const)('reads %s', (_name, revision, dirty, saveStatus, text) => {
+    render(bar(documentHostHarness(revision, dirty), { saveStatus }));
+    expect(save()).toHaveTextContent(new RegExp(`^${text}$`));
+    expect(save().querySelector('path[d^="M20 6L9 17"]') !== null).toBe(text === 'Saved');
+    expect(save()).toHaveAttribute('data-save-state', { 'Saved': 'saved', 'Save': 'save', 'Saving…': 'saving' }[text]);
+    if (text === 'Saved') expect(save()).toHaveAccessibleDescription('Nothing changed since the last save. Click to save again.');
+  });
+
+  it('saves on every press, also on Saved: the file may be gone or changed outside Vulcan', () => {
+    const clean = documentHostHarness(0, false);
+    render(bar(clean));
+    fireEvent.click(save());
+    expect(clean.save).toHaveBeenCalledOnce();
+  });
+
+  it("takes the host's words where the host knows more", () => {
+    const documentHost = documentHostHarness(0, false);
+    render(bar(documentHost, { filenameActionContributions: defineFilenameActionContributions<FilenameBarActionContext, ReactNode>({ filenameActions: [
+      { id: 'shared', placement: 'save', render: () => null, renderSaveButton: (_context, button) => button({ text: 'Not saved', kind: 'not_saved', hint: 'Offline.' }) },
+    ] }) }));
+    expect(save()).toHaveTextContent(/^Not saved$/);
+    expect(save()).toHaveAccessibleDescription('Offline.');
+    fireEvent.click(save());
+    expect(documentHost.save).toHaveBeenCalledOnce();
+  });
+});
+
 describe('FilenameBar migration review', () => {
   it('requires an explicit choice for selected affected elements and keeps others unresolved', async () => {
     const user = userEvent.setup();
@@ -227,13 +269,13 @@ describe('FilenameBar migration review', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(documentHost.save).not.toHaveBeenCalled();
     expect(store.getState().elementsById.a.extra_json?.u_value_interpretation).toBeUndefined();
-    expect(screen.getByRole('button', { name: 'Save', exact: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Upgrade CSV' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Apply and save' })).toBeDisabled();
     expect(screen.getByRole('checkbox', { name: /Party a/ })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: /Party b/ })).toBeChecked();
     await user.click(screen.getByRole('checkbox', { name: /Party b/ }));
-    const apply = screen.getByRole('button', { name: 'Apply', exact: true });
+    const apply = screen.getByRole('button', { name: 'Apply' });
     expect(apply).toBeDisabled();
     await user.selectOptions(screen.getByRole('combobox', { name: 'U-value meaning' }), 'whole_wall');
     await user.click(apply);
@@ -281,7 +323,8 @@ describe('FilenameBar build error rows', () => {
     expect(screen.getByText('2 errors')).toBeInTheDocument();
     expect(screen.getByText('Details (+1 related)')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Whole-window and airflow-division mid-heights disagree.' }));
-    expect(store.getState().selection).toEqual({ type: 'element', id: 'w1', focusFieldKey: 'mid_height' });
+    expect(store.getState().selection).toEqual({ type: 'element', id: 'w1' });
+    expect(store.getState().goToRequest).toMatchObject({ id: 'w1', fieldKey: 'mid_height' });
     expect(store.getState().currentFloorZ).toBe(3);
   });
 });
@@ -315,7 +358,7 @@ describe('FilenameBar with no errors', () => {
   it('shows no chip for lodgement evidence or notices alone', () => {
     const store = createGeometryStore();
     store.getState().setTargetValidation({ hemVersion: '0.13.2', items: [
-      { source: 'schema', severity: 'warning', code: 'W_TARGET_EVIDENCE', path: '/Zone/Zone 1/BuildingElement/Wall (N)/u_value', message: "'Wall (N)' states its U-value: 0.18. Enter it only if documented: keep the document." },
+      { source: 'schema', severity: 'warning', code: 'W_TARGET_EVIDENCE', path: '/Zone/Zone 1/BuildingElement/Wall (N)/u_value', message: "'Wall (N)' states its U-value: 0.18. Enter this value only if documented: keep the document." },
       { source: 'schema', severity: 'warning', code: 'W_TARGET_INPUT', path: '/Zone', message: 'A note.' },
     ] });
     render(
@@ -357,10 +400,11 @@ describe('FilenameBar rejected save', () => {
     // Neither the error chip nor the saved file's Not validated chip: the host's control says it.
     expect(screen.queryByRole('button', { name: /Build Error|Not validated/ })).not.toBeInTheDocument();
     const anchor = screen.getByTestId('host-run');
-    anchor.getBoundingClientRect = () => ({ left: 548, bottom: 170 } as DOMRect);
-    act(() => { window.dispatchEvent(new CustomEvent('open-build-errors', { detail: { anchor } })); });
+    anchor.getBoundingClientRect = () => ({ left: 548, right: 806, bottom: 170 } as DOMRect);
+    act(() => { window.dispatchEvent(new CustomEvent('open-build-errors', { detail: { anchor: { current: anchor } } })); });
     const list = document.querySelector('.save-error-dropdown') as HTMLElement;
-    expect(list.style.left).toBe('548px');
+    // It ends at the button's right edge (806 - 420), so it does not reach over the side panels right of the File bar.
+    expect(list.style.left).toBe('386px');
     expect(list.querySelector('.files-dropdown-title')).toHaveTextContent(/^Run blockers2$/);
     expect([...list.querySelectorAll('.save-error-notices-heading')].map(heading => heading.textContent)).toEqual(['Energy', 'Overheating']);
   });
@@ -378,6 +422,25 @@ describe('FilenameBar rejected save', () => {
     );
     act(() => { window.dispatchEvent(new CustomEvent('open-build-errors')); });
     expect(document.querySelector('.save-error-dropdown .files-dropdown-title')).toHaveTextContent(/^Run blockers1$/);
+  });
+
+  it('titles the host\'s list "Notices" when it holds only notices: nothing blocks', () => {
+    const store = createGeometryStore();
+    store.getState().setTargetValidation({ hemVersion: '0.13.2', items: [{ source: 'schema', severity: 'warning', path: '/', message: 'The roof extends past the walls.' }] });
+    const contributions = defineFilenameActionContributions<FilenameBarActionContext, ReactNode>({
+      filenameActions: [{ id: 'run', placement: 'save', replacesBuildErrorChip: true, render: () => <span>Run</span> }],
+    });
+    render(
+      <GeometryStoreProvider store={store}>
+        <FilenameBar documentHost={documentHostHarness()} saveStatus="idle" saveError={null}
+          filenameActionContributions={contributions} hostIssues={{ title: 'Run blockers', errorsHeading: 'Energy', heading: 'Overheating', rows: [] }} />
+      </GeometryStoreProvider>,
+    );
+    act(() => { window.dispatchEvent(new CustomEvent('open-build-errors')); });
+    expect(document.querySelector('.save-error-dropdown .files-dropdown-title')).toHaveTextContent(/^Notices$/);
+    // The title says it once: no heading repeats it.
+    expect(document.querySelector('.save-error-dropdown .save-error-notices-heading')).toBeNull();
+    expect(screen.getByText('The roof extends past the walls.')).toBeInTheDocument();
   });
 
   it('keeps the chip and its own title for a host without a replacing contribution', () => {

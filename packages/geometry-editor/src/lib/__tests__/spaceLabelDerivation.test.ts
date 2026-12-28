@@ -9,8 +9,9 @@ import { calculateDerivedFloorArea, getVolumeCalculationBreakdown, partyElementP
 import {
   aggregateSpaceLabelsForZone,
   applySpaceLabelsToZonesAndCompliance,
+  isLabelsFloorArea,
   canSpaceLabelBeMarkedOpenToLivingRoom,
-  formatDwellingCountMismatchWarnings,
+  dwellingCountMismatchWarning,
   fullDwellingCountsCompliancePatch,
   getDwellingCountSpaceLabelMismatchState,
   spaceLabelPlanAreaM2,
@@ -228,9 +229,9 @@ describe('spaceLabelDerivation', () => {
     const agg = aggregateSpaceLabelsForZone(labels, 'zp');
     expect([agg.totalFloorAreaM2, agg.untypedAreaM2]).toEqual([12, 2]);
     // Saved before 2 Dec 2026: the typed label's area only, marked as the zone's own.
-    const saved: Zone = { ...primaryZone, floorArea: 10, _floorAreaUserOverride: true };
-    const opened = applySpaceLabelsToZonesAndCompliance([saved], labels, undefined, { preserveManualFloorAreaOverride: true }).zones[0]!;
-    expect(opened.floorArea).toBe(12);
+    expect(isLabelsFloorArea(10, labels, 'zp')).toBe(true);
+    expect(isLabelsFloorArea(12, labels, 'zp')).toBe(true);
+    expect(isLabelsFloorArea(11, labels, 'zp')).toBe(false);
   });
 
   it('gives no area while no label has a room type: the drawing gives it', () => {
@@ -261,7 +262,8 @@ describe('spaceLabelDerivation', () => {
     expect(zones[0].volume).toBe(primaryZone.volume);
     expect(zones[0].livingroom_area).toBe(12);
     expect(zones[0].restofdwelling_area).toBe(0);
-    expect(zones[0]._floorAreaUserOverride).toBe(true);
+    // The labels gave it: it is not typed.
+    expect(zones[0]._floorAreaUserOverride).toBeUndefined();
     expect(zones[0]._areaSource).toBe('Space labels');
     expect(compliancePatch.NumberOfHabitableRooms).toBe(1);
     // Fields with no matching labels are written as 0 so strict-mode required-field
@@ -314,13 +316,12 @@ describe('spaceLabelDerivation', () => {
     expect(st.mismatches).toEqual([]);
   });
 
-  it('formatDwellingCountMismatchWarnings produces user-facing strings', () => {
-    const msgs = formatDwellingCountMismatchWarnings([
-      { field: 'NumberOfBedrooms', stored: 2, derived: 1 },
-    ]);
-    expect(msgs[0]).toContain('Bedrooms');
-    expect(msgs[0]).toContain('entered 2');
-    expect(msgs[0]).toContain('space labels 1');
+  it('dwellingCountMismatchWarning produces user-facing strings', () => {
+    const message = dwellingCountMismatchWarning({ field: 'NumberOfBedrooms', stored: 2, derived: 1 });
+    expect(message).toContain('Bedrooms');
+    expect(message).toContain('entered 2');
+    expect(message).toContain('the space labels give 1');
+    expect(message).toContain('Select "Use the space labels for every count"');
   });
 });
 
@@ -345,11 +346,10 @@ describe('treated floor area from floors and space labels', () => {
     room_type: 'bedroom',
     coordinates,
   });
-  const validate = (labels: SpaceLabel[], elements: Element[], complianceValidationEnabled = false, target = zone) =>
+  const validate = (labels: SpaceLabel[], elements: Element[], target = zone) =>
     validateSpaceLabels(Object.fromEntries(labels.map((l) => [l.id, l])), labels.map((l) => l.id), {
       zones: [target],
       elementsById: Object.fromEntries(elements.map((e) => [e.id, e])),
-      complianceValidationEnabled,
     });
 
   it('counts an internal floor at its storey base at either pitch', () => {
@@ -424,7 +424,7 @@ describe('treated floor area from floors and space labels', () => {
   });
 
   it('warns when a storey has materially more floor than labels', () => {
-    const missingRoom = validate([label('a', 0, rect(0, 0, 10, 5))], [ground]);
+    const missingRoom = validate([label('a', 0, rect(0, 0, 10, 5))], [ground], { ...zone, floorArea: 50 });
     expect(missingRoom.issues).toHaveLength(0);
     expect(missingRoom.warnings[0]!.message).toContain('50.0 m² of the floor on F1 has no space label');
     expect(validate([label('a', 0, rect(0, 0, 10, 9.8))], [ground]).warnings).toHaveLength(0);
@@ -452,18 +452,18 @@ describe('treated floor area from floors and space labels', () => {
   it('raises one error per storey for a material area loss and none for rounding', () => {
     const lost = validate([label('a', 0, rect(0, 0, 10, 10)), label('b', 1, rect(0, 0, 10, 10, 1))], [ground, upperWall,
       element('deck', 'BuildingElementOpaque', rect(0, 0, 2, 2, 1), { pitch: 180 })]);
-    expect(lost.issues).toHaveLength(1);
-    expect(lost.issues[0]!.message).toBe('Space label "b" on F2 is 96.0 m² outside the treated floor, so that area is not in the treated floor area. Move it onto the floor, or draw the missing floor.');
+    const outside = lost.issues.filter((issue) => issue.message.includes('outside the treated floor'));
+    expect(outside).toHaveLength(1);
+    expect(outside[0]!.message).toBe('Space label "b" on F2 is 96.0 m² outside the treated floor, so that area is not in the treated floor area. Move it onto the floor, or draw the missing floor.');
     expect(validate([label('a', 0, rect(0, 0, 10.04, 10))], [ground]).issues).toHaveLength(0);
     expect(validate([label('a', 0, rect(0, 0, 10.04, 10))], [ground]).warnings).toHaveLength(0);
   });
 
-  it('flags a stored FHS area that differs materially from the space labels', () => {
+  it('flags a stored area that differs materially from the space labels, on every target', () => {
     const stale = { ...zone, floorArea: 60 };
     const labels = [label('a', 0, rect(0, 0, 10, 10))];
-    expect(validate(labels, [ground], true, stale).issues[0]!.message).toContain('60.0 m²');
-    expect(validate(labels, [ground], false, stale).issues).toHaveLength(0);
-    expect(validate(labels, [ground], true).issues).toHaveLength(0);
+    expect(validate(labels, [ground], stale).issues[0]!.message).toContain('60.0 m²');
+    expect(validate(labels, [ground]).issues).toHaveLength(0);
   });
 
   it('shows the values the zone actually uses in the volume tooltip', () => {

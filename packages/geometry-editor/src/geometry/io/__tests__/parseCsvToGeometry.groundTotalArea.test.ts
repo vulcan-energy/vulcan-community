@@ -56,7 +56,7 @@ describe('parseCsvToGeometry ground total_area ownership', () => {
     expect(manualColumns.at(-1)).toContain(GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.key);
   });
 
-  it('keeps separate one-zone objects at their own areas', () => {
+  it('gives one-zone floors on one storey the storey\'s total area', () => {
     const parsed = parseCsvToGeometry(`Metadata,,,,,,,,,,,,,,
 ProvenanceMarkers,2,,,,,,,,,,,,,
 
@@ -71,11 +71,49 @@ ground b,Living,BuildingElementGround,22,,5.5,4,19,Slab_no_edge_insulation,,,,,"
 `);
 
     const grounds = parsed.elements.filter((element) => element.type === 'BuildingElementGround');
-    expect(grounds.map((ground) => ground.total_area)).toEqual([20, 22]);
+    expect(grounds.map((ground) => ground.total_area)).toEqual([42, 42]);
     expect(grounds.every((ground) => ground[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag] === false)).toBe(true);
   });
 
-  it('aggregates same-storey fragments across zones and preserves a marked manual value', () => {
+  it('reads a blank total area as automatic, also with a manual marker', () => {
+    const parsed = parseCsvToGeometry(`Metadata,,,,,,,,,,,,,,
+
+Zone
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Living,Zone,100,42,2.4,FALSE
+
+Ground Elements
+${header}
+ground a,Living,BuildingElementGround,20,,5,4,18,Slab_no_edge_insulation,,,,,"0,0,0|5,0,0|5,4,0|0,4,0","{""_ground_total_area_manual"":true}"
+ground b,Living,BuildingElementGround,22,,5.5,4,19,Slab_no_edge_insulation,,,,,"6,0,0|11.5,0,0|11.5,4,0|6,4,0",{}
+`);
+
+    const grounds = parsed.elements.filter((element) => element.type === 'BuildingElementGround');
+    expect(grounds.map((ground) => ground.total_area)).toEqual([42, 42]);
+    expect(grounds.every((ground) => ground[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag] === false)).toBe(true);
+    expect(grounds[0]?.extra_json).not.toHaveProperty('_ground_total_area_manual');
+  });
+
+  it('reads a markerless total area as typed, as the converter does', () => {
+    const parsed = parseCsvToGeometry(`Metadata,,,,,,,,,,,,,,
+
+Zone
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Living,Zone,100,42,2.4,FALSE
+
+Ground Elements
+${header}
+ground a,Living,BuildingElementGround,20,45,5,4,18,Slab_no_edge_insulation,,,,,"0,0,0|5,0,0|5,4,0|0,4,0",{}
+ground b,Living,BuildingElementGround,22,42,5.5,4,19,Slab_no_edge_insulation,,,,,"6,0,0|11.5,0,0|11.5,4,0|6,4,0",{}
+`);
+
+    const grounds = parsed.elements.filter((element) => element.type === 'BuildingElementGround');
+    // Both cells are typed, so each keeps its own value (the converter warns that they differ).
+    expect(grounds.map((ground) => ground.total_area)).toEqual([45, 42]);
+    expect(grounds.every((ground) => ground[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag] === true)).toBe(true);
+  });
+
+  it('gives a storey\'s other pieces a marked manual value', () => {
     const parsed = parseCsvToGeometry(`Metadata,,,,,,,,,,,,,,
 ProvenanceMarkers,2,,,,,,,,,,,,,
 
@@ -91,7 +129,8 @@ kitchen ground,Kitchen,BuildingElementGround,22,45,5.5,4,19,Slab_no_edge_insulat
 `);
 
     const grounds = parsed.elements.filter((element) => element.type === 'BuildingElementGround');
-    expect(grounds[0]?.total_area).toBe(42);
+    // The typed total area is the storey's: the other piece takes it too.
+    expect(grounds[0]?.total_area).toBe(45);
     expect(grounds[0]?.[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag]).toBe(false);
     expect(grounds[1]?.total_area).toBe(45);
     expect(grounds[1]?.[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag]).toBe(true);

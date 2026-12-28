@@ -271,6 +271,9 @@ export function resolvePhysicalZElementStoreyForCsvLoad(
  */
 export type StackFloor = Floor & { readonly wallBase: number | undefined };
 
+/** How far a wall's base or top may be from where its storey stands and still stand there. */
+export const FLOOR_STACK_TOLERANCE_M = 0.05;
+
 /**
  * A storey's base: the one owner of where a floor stands, in metres above ground. The floor
  * picker, the cascade, placement and every other reader take it from here.
@@ -296,6 +299,7 @@ export function calculateDerivedBaseHeight(
     return floor.wallBase;
   };
   const heightOf = (floor: Floor | undefined): number =>
+    // eslint-disable-next-line no-restricted-syntax -- a storey with no height yet (no walls, none typed) adds none, so the next storey can still be drawn; the floor picker shows that base as unknown (getCumulativeBaseHeightsByFloorId)
     floor && Number.isFinite(floor.height) && floor.height > 0 ? floor.height : 0;
 
   let baseHeight = explicitBase(floorByZ.get(0)) ?? 0;

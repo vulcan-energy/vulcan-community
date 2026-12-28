@@ -49,7 +49,7 @@ fn convert(
     .expect("transform")
 }
 
-/// FHS a9 rounds orientation360 and pitch to whole degrees.
+/// FHS a9 rounds orientation360 to whole degrees.
 fn fhs(csv: &str) -> TransformOutput {
     convert(csv, ModelProfile::Fhs, ConversionProfile::PythonFhsA9)
 }
@@ -236,6 +236,40 @@ fn hosted_rows_stating_a_wrong_bearing_take_their_hosts() {
     }
 }
 
+/// HEM:FHS takes `orientation360` in whole degrees on building elements and PV, but `pitch` as
+/// any number (a7 and a9 schemas): a leaning wall's 87.5° reaches HEM, and its window takes the
+/// same value, so the notional home's match of a window to its wall still holds.
+#[test]
+fn fhs_sends_a_fractional_pitch_and_rounds_only_the_orientation() {
+    let pv = "\nOn-Site Generation\nName,Type,generation_type,pitch,orientation360,base_height,peak_power,coords,extra_json\nPV 1,OnSiteGeneration,PhotovoltaicSystem,32.5,180.4,5,2.5,\"0,0,0|1,0,0|1,1,0|0,1,0\",\"{\"\"ventilation_strategy\"\":\"\"moderately_ventilated\"\",\"\"EnergySupply\"\":\"\"mains elec\"\",\"\"shading\"\":[],\"\"pitch\"\":40,\"\"orientation360\"\":90.6}\"\n";
+    let csv = replace(
+        wrong_bearings_csv(FLAT_FAN),
+        "F1 0,Zone 1,BuildingElementOpaque,21.20,,8.00,",
+        "F1 0,Zone 1,BuildingElementOpaque,21.20,87.5,8.00,",
+    ) + pv;
+    for (label, output, north) in [
+        ("FHS", fhs(&csv), 359.0),
+        ("FHS a7", fhs_a7(&csv), 359.0),
+        ("Core", core(&csv), 359.4),
+    ] {
+        let model = &output.model;
+        assert_eq!(num(model, &(element("F1 0") + "/pitch")), 87.5, "{label}");
+        assert_eq!(num(model, &(element("W main") + "/pitch")), 87.5, "{label}");
+        assert_eq!(
+            num(model, &(element("W ext") + "/orientation360")),
+            north,
+            "{label}"
+        );
+        let pv = "/OnSiteGeneration/PV 1";
+        assert_eq!(num(model, &format!("{pv}/pitch")), 32.5, "{label}");
+        assert_eq!(
+            num(model, &format!("{pv}/orientation360")),
+            if label == "Core" { 180.4 } else { 180.0 },
+            "{label}"
+        );
+    }
+}
+
 #[test]
 fn a_fan_given_its_position_as_position_exhaust_keeps_it_with_its_hosts_bearing() {
     for (label, output) in [
@@ -275,11 +309,12 @@ fn hosted_errors(output: &TransformOutput) -> Vec<(String, String)> {
 fn a_missing_or_ambiguous_host_stops_the_conversion_by_name() {
     let missing = (
         "/Window Elements/W ext".to_string(),
-        "Window 'W ext' is in 'Wall (S)', which is not in the model. Pick the wall it is in, or detach it to give it its own orientation.".to_string(),
+        "Window 'W ext' is in 'Wall (S)', which is not in the model. Pick its wall, or detach 'W ext' so that its orientation is its own.".to_string(),
     );
     let ambiguous = (
         "/Ventilation Systems/Vent 9".to_string(),
-        "Vent 'Vent 9' is on 'G main 0', which is the name of 2 elements. Rename one.".to_string(),
+        "Air vent 'Vent 9' is on 'G main 0', which is the name of 2 elements. Rename one."
+            .to_string(),
     );
     let no_orientation = (
         "/Window Elements/Sky".to_string(),
@@ -361,7 +396,7 @@ fn a_roof_fan_with_no_height_is_told_to_move_onto_its_roof() {
         .collect();
     assert!(
         messages.contains(
-            &"'Centralised Continuous MEV' is outside its roof 'Ext roof': move it onto the roof."
+            &"'Centralised Continuous MEV' is outside its roof 'Ext roof'. Move the fan onto the roof."
                 .to_string()
         ),
         "{messages:#?}"
@@ -432,4 +467,163 @@ fn a_fan_with_no_exhaust_position_keeps_its_other_errors() {
         "{:#?}",
         output.validation.errors
     );
+}
+
+/// An existing building's fan in a wall takes its position from the wall in its HEM:EPC input, so
+/// it needs no exhaust position of its own.
+#[test]
+fn an_existing_buildings_fan_in_a_wall_needs_no_exhaust_position() {
+    let csv = replace(
+        read("tests/fixtures/epc_full_input/existing/combi_weather_curve_surfaces.csv"),
+        r#",""position_exhaust"":{""mid_height_air_flow_path"":2.2,""orientation360"":0,""pitch"":90}"#,
+        "",
+    );
+    let output = epc(&csv);
+    let on_fan: Vec<_> = output
+        .validation
+        .errors
+        .iter()
+        .filter(|e| e.path.contains("/Kitchen fan"))
+        .collect();
+    assert!(on_fan.is_empty(), "{on_fan:#?}");
+}
+
+/// Only a field HEM takes for the element reaches its input, whether the row states it in a
+/// column or in extra_json: a key it does not take (a window's field on a wall, a marker the
+/// converter reads from the row) stays in the file. The builder drops such a column; the
+/// projection (`finalization::project_model`) drops such an extra_json key and records it as an
+/// omission, which is what lets the run note name a value the user entered.
+#[test]
+fn a_key_hem_does_not_take_stays_out_of_the_input_from_a_column_or_extra_json() {
+    let csv = replace(
+        fixture("A_two_rooms_fhs"),
+        "coords,extra_json\nG main 0,",
+        "coords,extra_json,g_value\nG main 0,",
+    );
+    let csv = replace(
+        csv,
+        r#"{""colour"":""Intermediate"",""u_value"":0.18,"#,
+        r#"{""frame_area_fraction"":0.2,""zz_marker"":{""kind"":""x""},""colour"":""Intermediate"",""u_value"":0.21,"#,
+    );
+    let csv = replace(
+        csv,
+        r#"Mass divided over internal and external side""}""#,
+        r#"Mass divided over internal and external side""}",0.5"#,
+    );
+    for output in [fhs(&csv), fhs_a7(&csv)] {
+        let wall = &output.job_input()["Zone"]["Zone 1"]["BuildingElement"]["G main 0"];
+        assert_eq!(wall["u_value"], 0.21, "{wall:#}");
+        for key in ["frame_area_fraction", "zz_marker", "g_value"] {
+            assert!(wall.get(key).is_none(), "{key}: {wall:#}");
+        }
+        let omitted = |key: &str| {
+            let path = format!("/Zone/Zone 1/BuildingElement/G main 0/{key}");
+            output.schema_omissions.iter().any(|o| o.path == path)
+        };
+        assert!(omitted("frame_area_fraction") && omitted("zz_marker"));
+    }
+}
+
+/// A colour Vulcan does not know is refused on the solar absorption, the row that holds the
+/// colour choice: the editor shows no row of its own for the colour.
+#[test]
+fn an_unknown_colour_is_refused_on_the_solar_absorption() {
+    let csv = replace(
+        fixture("A_two_rooms_fhs"),
+        r#"{""colour"":""Intermediate"",""u_value"":0.18,"#,
+        r#"{""colour"":""Blue"",""u_value"":0.18,"#,
+    );
+    let output = epc(&csv);
+    let refused: Vec<&str> = output
+        .validation
+        .errors
+        .iter()
+        .filter(|e| e.code == "E055" && e.message.contains(r#"colour "Blue""#))
+        .map(|e| e.path.as_str())
+        .collect();
+    assert_eq!(
+        refused,
+        ["/Zone/Zone 1/BuildingElement/G main 0/solar_absorption_coeff"]
+    );
+}
+
+/// A 4 m square storey turned `degrees` from the axes: its east wall is a party wall. One vent at `at`, linked to `host` or not.
+fn semi(degrees: f64, at: (f64, f64), host: &str) -> String {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let turned = |(x, y): (f64, f64)| {
+        let place = |v: f64| format!("{v:.3}");
+        format!("{},{}", place(x * cos - y * sin), place(x * sin + y * cos))
+    };
+    let wall = |name: &str, kind: &str, a, b| {
+        format!(
+            "{name},Z,{kind},10,90,4,2.5,0,0,\"{},0|{},0\",\"{{\"\"u_value\"\":0.2}}\"\n",
+            turned(a),
+            turned(b)
+        )
+    };
+    let columns =
+        "Name,Zone,Type,area,pitch,width,height,base_height,orientation360,coords,extra_json\n";
+    let outside = "BuildingElementOpaque";
+    format!(
+        "Zone\nName,Type,volume,floor_area\nZ,Zone,40,16\n\nExposed Elements\n{columns}{}{}{}\nNon-Exposed Elements\n{columns}{}{}\nVentilation Systems\nName,Type,parent_element,mid_height_air_flow_path,area_cm2,orientation360,pitch,coords\nTrickle,Vents,{host},1.5,77,90,90,\"{},0\"\n",
+        wall("South", outside, (0.0, 0.0), (4.0, 0.0)),
+        wall("West", outside, (0.0, 4.0), (0.0, 0.0)),
+        wall("North", outside, (4.0, 4.0), (0.0, 4.0)),
+        wall("Party", "BuildingElementPartyWall", (4.0, 0.0), (4.0, 4.0)),
+        wall("Partition", "BuildingElementAdjacentConditionedSpace", (2.0, 0.0), (2.0, 4.0)),
+        turned(at),
+    )
+}
+
+/// An air vent in a party wall lets in no outside air: every target refuses it, linked or not (before: an unlinked
+/// one went to HEM as an opening to outside, and a linked one's wall was "not in the model"). At or near a corner
+/// with an outside wall it is in the outside wall, at every bearing.
+#[test]
+fn every_target_refuses_an_air_vent_in_a_party_wall_only() {
+    let refused = |wall: &str| {
+        vec![(
+            "/Ventilation Systems/Trickle".to_string(),
+            format!("Air vent 'Trickle' is on '{wall}', which is not an outside wall. Place the air vent on an outside wall."),
+        )]
+    };
+    // Each target at every fifth bearing, and all of them on the axes.
+    let check = |step: usize, label: String, csv: String, expected: Vec<(String, String)>| {
+        let existing = format!("Metadata\nIsExistingBuilding,TRUE\n\n{csv}");
+        let new_build = format!("Metadata\nIsExistingBuilding,FALSE\n\n{csv}");
+        let targets: [(&str, &dyn Fn() -> TransformOutput); 5] = [
+            ("FHS a9", &|| fhs(&csv)),
+            ("FHS a7", &|| fhs_a7(&csv)),
+            ("Core", &|| core(&csv)),
+            ("EPC new", &|| epc(&new_build)),
+            ("EPC existing", &|| epc(&existing)),
+        ];
+        for (index, (target, output)) in targets.iter().enumerate() {
+            if step == 0 || step % targets.len() == index {
+                assert_eq!(hosted_errors(&output()), expected, "{target} {label}");
+            }
+        }
+    };
+    for step in 0..24 {
+        let degrees = step as f64 * 15.0;
+        // The corner is what a bearing can change; the rest are on the axes only.
+        for at in [(4.0, 0.0), (3.995, 0.0), (4.0, 0.005)] {
+            check(
+                step,
+                format!("{degrees} {at:?}"),
+                semi(degrees, at, ""),
+                vec![],
+            );
+        }
+    }
+    for (at, host, expected) in [
+        ((4.0, 2.0), "", refused("Party")),
+        ((4.0, 2.0), "Party", refused("Party")),
+        ((4.0, 0.0), "Party", refused("Party")),
+        ((4.0, 0.0), "South", vec![]),
+        ((2.0, 0.0), "", vec![]),
+        ((2.0, 2.0), "", vec![]),
+        ((2.0, 2.0), "Partition", refused("Partition")),
+    ] {
+        check(0, format!("{at:?} '{host}'"), semi(0.0, at, host), expected);
+    }
 }

@@ -17,6 +17,11 @@ describe('placeBelowAnchor', () => {
     expect(placeBelowAnchor(rect(560, 700, 110, 30), { width: 420, viewport })).toEqual({ left: 560, bottom: 800 - 700 + 8, maxHeight: 700 - 8 - 12 });
   });
 
+  it('stays under a host header: above the anchor it reaches no higher than minTop', () => {
+    expect(placeBelowAnchor(rect(560, 400, 110, 30), { width: 420, viewport: { width: 1440, height: 430 }, minTop: 132 }))
+      .toEqual({ left: 560, bottom: 430 - 400 + 8, maxHeight: 400 - 8 - 132 });
+  });
+
   it('keeps the whole width on screen', () => {
     expect(placeBelowAnchor(rect(1300, 140, 110, 30), { width: 420, viewport }).left).toBe(1440 - 420 - 12);
     expect(placeBelowAnchor(rect(1300, 140, 110, 30), { width: 420, viewport, align: 'right' }).left).toBe(1410 - 420);

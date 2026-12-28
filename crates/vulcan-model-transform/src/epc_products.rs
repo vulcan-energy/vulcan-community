@@ -37,6 +37,30 @@ pub struct Product {
 }
 
 impl Product {
+    /// The product in a list of products. Storage heaters share a name, so each states what its rating label does.
+    fn list_label(&self) -> String {
+        if self.table != "StorageHeater" {
+            return self.label.clone();
+        }
+        let number = |field: &str| crate::builder::parse_finite(self.fields.get(field)?);
+        let rounded = |v: f64| (v * 100.0).round() / 100.0;
+        match (
+            number("storage_capacity"),
+            number("pwr_in"),
+            number("output_power"),
+        ) {
+            (Some(store), Some(input), Some(output)) => format!(
+                "{}, {} kWh, {} kW in, {} kW out{}",
+                self.label,
+                rounded(store),
+                rounded(input),
+                rounded(output),
+                number("fan_pwr").map_or(String::new(), |fan| format!(", fan {} W", rounded(fan))),
+            ),
+            _ => self.label.clone(),
+        }
+    }
+
     /// True when the product's own row, or one of its child rows, has `field` equal to `value`.
     pub fn has(&self, field: &str, value: &str) -> bool {
         self.fields.get(field).map(String::as_str) == Some(value)
@@ -106,7 +130,10 @@ impl ProductDatabase {
         let mut products = BTreeMap::new();
         for row in table("ProductIdentification")? {
             let id = crate::builder::parse_number::<u64>(&row["ID"]).ok_or_else(|| {
-                format!("ProductIdentification ID '{}' is not a number.", row["ID"])
+                format!(
+                    "The product data lists a product ID '{}', which is not a number.",
+                    row["ID"]
+                )
             })?;
             let label = [&row["brandName"], &row["modelName"], &row["modelQualifier"]]
                 .into_iter()
@@ -115,7 +142,7 @@ impl ProductDatabase {
                 .collect::<Vec<_>>()
                 .join(" ");
             if products.contains_key(&id) {
-                return Err(format!("ProductIdentification lists product {id} twice."));
+                return Err(format!("The product data lists product {id} twice."));
             }
             products.insert(
                 id,
@@ -154,7 +181,8 @@ impl ProductDatabase {
                 }
                 let product = id.and_then(|id| products.get_mut(&id)).ok_or_else(|| {
                     format!(
-                        "{file} names product {id:?}, which ProductIdentification does not list."
+                        "The product data file {file} names product '{}', which its product list does not hold.",
+                        row.get("productID").map_or("", String::as_str)
                     )
                 })?;
                 if child {
@@ -166,7 +194,7 @@ impl ProductDatabase {
                     product.fields = row;
                 } else {
                     return Err(format!(
-                        "Product {} has rows in {} and {name}.",
+                        "HEM Database product {} is in both the {} and {name} tables.",
                         product.id, product.table
                     ));
                 }
@@ -181,7 +209,7 @@ impl ProductDatabase {
                 ) {
                     (Some(id), Some(gradient)) => Ok((id, gradient)),
                     _ => Err(format!(
-                        "WeatherCompensationCurve row '{}' has no numeric ID and Gradient.",
+                        "Weather compensation curve '{}' in the HEM Database has no numeric ID and gradient.",
                         row["ID"]
                     )),
                 }
@@ -210,6 +238,16 @@ impl ProductDatabase {
 pub(crate) const RADIATOR_SETTING: &str = "Product_radiator";
 pub(crate) const UFH_SETTING: &str = "Product_ufh";
 pub(crate) const RADIATOR_LENGTH_SETTING: &str = "Product_radiator_length";
+
+/// A product setting as the editor's space heating panel names it (`HemEmitterDefaults.tsx`).
+pub(crate) fn setting_label(setting: &str) -> String {
+    let (_, label) = crate::metadata_labels::PRODUCT_SETTINGS
+        .iter()
+        .find(|(row, _)| *row == setting)
+        .expect("a product setting");
+    // In running text, as the editor's `plainLabel` writes it.
+    label[..1].to_lowercase() + &label[1..]
+}
 pub(crate) const SETTING_ROWS: [&str; 3] = [RADIATOR_SETTING, UFH_SETTING, RADIATOR_LENGTH_SETTING];
 
 /// Radiator length descriptors and lengths (m), DESNZ-defined; medium is DESNZ's default
@@ -244,7 +282,10 @@ impl Settings {
                 errors.push(error(
                     "E_PRODUCT_SETTING",
                     "/Metadata".into(),
-                    format!("Metadata row '{name}' is '{raw}'. Enter a HEM Database product ID."),
+                    format!(
+                        "The {} is '{raw}'. Enter a HEM Database product ID.",
+                        setting_label(name)
+                    ),
                 ));
             }
             parsed
@@ -252,9 +293,18 @@ impl Settings {
         let radiator = id(RADIATOR_SETTING);
         let ufh = id(UFH_SETTING);
         let radiator_length = text(RADIATOR_LENGTH_SETTING).and_then(|raw| {
-            let found = RADIATOR_LENGTHS.iter().find(|(name, _)| name.eq_ignore_ascii_case(&raw));
+            let found = RADIATOR_LENGTHS
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&raw));
             if found.is_none() {
-                errors.push(error("E_PRODUCT_SETTING", "/Metadata".into(), format!("Metadata row '{RADIATOR_LENGTH_SETTING}' is '{raw}'. Enter small, medium or large.")));
+                errors.push(error(
+                    "E_PRODUCT_SETTING",
+                    "/Metadata".into(),
+                    format!(
+                        "The {} is '{raw}'. Choose small, medium or large.",
+                        setting_label(RADIATOR_LENGTH_SETTING)
+                    ),
+                ));
             }
             found.map(|(name, _)| *name)
         });
@@ -296,6 +346,7 @@ impl Settings {
 
 fn error(code: &str, path: String, message: String) -> ValidationError {
     ValidationError {
+        row_path: None,
         code: code.into(),
         path,
         message,
@@ -309,12 +360,50 @@ fn error(code: &str, path: String, message: String) -> ValidationError {
 
 fn notice(path: &str, message: String) -> SchemaOmission {
     SchemaOmission {
+        row_path: None,
         condition: None,
         label: None,
         code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
         path: path.into(),
         message,
     }
+}
+
+/// HEM Core's highest emitter temperature for a direct electric heater (°C, its
+/// `MAX_TEMPERATURE_TOUCHABLE`).
+const HEATER_EMITTER_MAX_C: f64 = 75.0;
+/// The room temperature the output is read at (°C): a typical room temperature.
+const HEATER_ROOM_C: f64 = 20.0;
+
+/// The notice for a direct electric heater whose rated power is above its product's output
+/// (method-note: epc-direct-heater-output). The Orchestrator takes the product's absolute `c`
+/// and `n` and does not scale them by the rated power, so the heater gives at most
+/// c·(75 − 20)^n kW.
+fn heater_output_cap(product: &Product, heater: &Map<String, Value>, who: &str) -> Option<String> {
+    let field = |f: &str| {
+        product
+            .fields
+            .get(f)
+            .and_then(|v| crate::builder::parse_finite(v))
+    };
+    let cap = field("c")? * (HEATER_EMITTER_MAX_C - HEATER_ROOM_C).powf(field("n")?);
+    let rated = heater.get("rated_power").and_then(Value::as_f64)?;
+    (rated > cap).then(|| format!("{who} states {rated} kW. HEM:EPC gives a direct electric heater at most about {cap:.1} kW of heat, so the rest of the heat demand is not met."))
+}
+
+// method-note: epc-storage-manual-charge
+/// The notice for a storage heater product with manual charge control (the pinned data's standard
+/// storage heaters, `StorageHeater.control_type`). The Orchestrator takes the control logic from
+/// the product, and the EPC wrapper charges a manual heater to full every night of the year
+/// (`preprocessing/controls.py`: a 365-day off-peak schedule at charge level 1, no charge cut), so
+/// the home gets the whole charge every day, whatever its heat demand (E144). The live check shows
+/// the notice on the heater's product, where the assessor chooses it.
+fn storage_charge_notice(product: &Product, who: &str) -> Option<String> {
+    product
+        .fields
+        .get("control_type")
+        .is_some_and(|c| c.eq_ignore_ascii_case("manual"))
+        .then(|| format!("{who} has manual charge control. HEM:EPC charges a manual storage heater fully every night, in summer too, so the summer temperatures and the electricity use come out high."))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -345,6 +434,36 @@ const HEAT_PUMP_TABLES: &[&str] = &[
     "BoosterHeatPump",
 ];
 
+/// A technology type in a sentence: "Air Source Heat Pump" is "air source heat pump", and an
+/// acronym or a mixed-case word ("MVHR", "DryCore") stays as it is.
+fn kind_words(kind: &str) -> String {
+    kind.split(' ')
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) if chars.clone().all(char::is_lowercase) => {
+                    first.to_lowercase().chain(chars).collect()
+                }
+                _ => word.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A rule's filter in words: "sink type air", "WWHRS configuration B". One arm for each filter a
+/// rule states (`rule_for`); a new filter field needs its words here.
+fn filter_words(field: &str, value: &str) -> String {
+    match field {
+        // A configuration is a letter (A, B, C), as the WWHRS product names it.
+        "systemType" => format!("WWHRS configuration {value}"),
+        "sinkType" => format!("sink type {}", value.to_lowercase()),
+        "fuel" => format!("fuel {}", crate::metadata_labels::value_words(value)),
+        CHILD_TABLE => format!("type {}", crate::metadata_labels::field_words(value)),
+        other => unreachable!("no words for product filter field '{other}'"),
+    }
+}
+
 fn auto(table: &'static str) -> Option<Rule> {
     Some(Rule::Auto {
         table,
@@ -365,7 +484,7 @@ fn pick(tables: &'static [&'static str], ask: impl Into<String>) -> Option<Rule>
 fn no_default(tables: &'static [&'static str], what: &str) -> Option<Rule> {
     pick(
         tables,
-        format!("there is no default {what} product; pick it on the system"),
+        format!("pick the {what} product on the system: there is no default"),
     )
 }
 
@@ -389,12 +508,11 @@ pub(crate) fn rule(
     match (pattern, kind) {
         // Our interpretation would be needed to tell condensing from non-condensing, so the
         // user picks (an open question). The candidates listed follow the model's own facts.
-        // A range cooker boiler is a regular boiler's product: the Orchestrator substitutes a
-        // CookerBoiler into `Boiler` and takes its pilot light from the product.
+        // The Orchestrator substitutes a regular, range cooker or combi product into `Boiler`
+        // (`HeatSourceWetBoilerProduct.__product_models__`), whatever it heats: only combi boiler
+        // hot water narrows the list.
         ("HeatSourceWet/*", "Boiler") => {
-            let combi = model["HotWaterSource"].as_object().into_iter().flatten().any(|(_, source)| {
-                source["type"] == "CombiBoiler" && source["HeatSourceWet"] == name
-            });
+            let combi = feeds_combi_hot_water(name, model);
             let fuel = model["EnergySupply"][text(system, "EnergySupply")]["fuel"]
                 .as_str()
                 .map(|fuel| if fuel.starts_with("LPG") { "LPG_bulk" } else { fuel })
@@ -403,8 +521,8 @@ pub(crate) fn rule(
             // The products listed follow the fuel: with none chosen the list is empty (see
             // `resolve_products`).
             Some(Rule::Pick {
-                tables: if combi { &["CombiBoiler"] } else { &["RegularBoiler", "CookerBoiler"] },
-                ask: format!("pick the {} product, condensing or non-condensing", if combi { "combi boiler" } else { "regular or range cooker boiler" }),
+                tables: if combi { &["CombiBoiler"] } else { &["RegularBoiler", "CookerBoiler", "CombiBoiler"] },
+                ask: format!("pick the {} product, condensing or non-condensing", if combi { "combi boiler" } else { "combi, regular or range cooker boiler" }),
                 filter: Some(("fuel", fuel)),
                 setting: None,
             })
@@ -412,7 +530,7 @@ pub(crate) fn rule(
         ("HeatSourceWet/*", "BackBoiler") => Some(Rule::Pick {
             tables: &["RoomHeater"],
             filter: Some((CHILD_TABLE, "BackBoiler".into())),
-            ask: "there is no default back boiler product; pick its room heater with back boiler on the system".into(),
+            ask: "pick its room heater with back boiler on the system: there is no default back boiler product".into(),
             setting: None,
         }),
         ("HeatSourceWet/*", "DirectElectricBoiler") => no_default(&["ElectricBoiler"], "electric boiler"),
@@ -429,7 +547,7 @@ pub(crate) fn rule(
         ("HeatSourceWet/*", "HeatPump") => heat_pump_rule(system),
         // DESNZ: the assessor identifies the network; there is no default.
         ("HeatSourceWet/*/EnergySupply" | "HeatSourceWet/*/EnergySupply_heat_network", _) => {
-            pick(&["HeatNetworks"], "identify the heat network: enter its HEM Database ID")
+            pick(&["HeatNetworks"], "choose its heat network product")
         }
         // Single product for the type.
         (
@@ -498,7 +616,7 @@ pub(crate) fn rule(
                     table: "InstantaneousWwhrSystem",
                     filter: Some(("systemType", letter.to_string())),
                 }),
-                _ => pick(&["InstantaneousWwhrSystem"], "the showers it serves state different WWHRS configurations (A, B or C), or none: give them one, or pick the product"),
+                _ => pick(&["InstantaneousWwhrSystem"], "choose the waste water heat recovery on each shower, and delete this system"),
             }
         }
         // Single product for the type.
@@ -509,6 +627,29 @@ pub(crate) fn rule(
         ("Zone/*/BuildingElement/*/treatment/*", _) => pick(&["WindowShuttersBlinds"], "pick its window treatment product"),
         _ => None,
     }
+}
+
+/// Whether the boiler `name` heats combi boiler hot water, which takes only a combi product
+/// (`hot_water_takes`). Hot water with no link yet counts for the model's only
+/// boiler, the one boiler it can take: the products asked for are the same before and after the link.
+fn feeds_combi_hot_water(name: &str, model: &Value) -> bool {
+    let heat_sources = &model["HeatSourceWet"];
+    let only_boiler = heat_sources
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, source)| source["type"] == "Boiler")
+        .count()
+        == 1;
+    model["HotWaterSource"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, source)| source["type"] == "CombiBoiler")
+        .any(|(_, source)| match source["HeatSourceWet"].as_str() {
+            Some(link) if heat_sources.get(link).is_some() => link == name,
+            _ => only_boiler,
+        })
 }
 
 fn heat_pump_rule(system: &Map<String, Value>) -> Option<Rule> {
@@ -600,6 +741,7 @@ pub(crate) fn resolve_products(
     // system and setting; and the groups where an emitter picks its own.
     let mut unpicked: BTreeMap<(String, &'static str), Vec<ValidationError>> = BTreeMap::new();
     let mut own_picks = std::collections::BTreeSet::new();
+    let mut untested = Vec::new();
     for slot_rule in crate::epc_mappings::PRODUCT_SLOTS {
         let mut found = Vec::new();
         crate::epc_mappings::collect(model, slot_rule.path, Vec::new(), &mut found);
@@ -647,6 +789,22 @@ pub(crate) fn resolve_products(
                         system_type.as_str()
                     }
                 )
+            } else if let [_, _, "HeatSource", _] = segments.as_slice() {
+                // A cylinder's heater has a key the assessor never sees: named as the cylinder's
+                // heater ("'Hot water': its solar thermal"), as its required inputs are.
+                crate::epc_mappings::required_input_owner(&segments, &kind, object).0
+            } else if slot_rule.path.last() != Some(&"*") {
+                // A field's slot (a unit's heat network supply, a supply's battery) is named by
+                // what holds it, never by its key.
+                let holder = segments[segments.len().saturating_sub(2)];
+                if name == "ElectricBattery" {
+                    format!(
+                        "The battery on {}",
+                        crate::metadata_labels::supply_label(holder)
+                    )
+                } else {
+                    format!("'{holder}'")
+                }
             } else {
                 // The builder names the row the user wrote in place of the model key.
                 format!("'{name}'")
@@ -717,7 +875,16 @@ pub(crate) fn resolve_products(
                 }
                 _ => None,
             };
-            let key = rule.key();
+            // A slot whose own fields change which products are refused (a room heater with a
+            // flue duct) lists its products apart, so the picker shows them as it runs them.
+            let held = Value::Object(object.clone());
+            let stated = crate::unsupported::product_fields_stated(&refused, &held);
+            let key = if stated.is_empty() {
+                rule.key()
+            } else {
+                let fields: Vec<&str> = stated.into_iter().collect();
+                format!("{} with {}", rule.key(), fields.join(","))
+            };
             candidates.entry(key.clone()).or_insert_with(|| {
                 accepted
                     .iter()
@@ -729,11 +896,12 @@ pub(crate) fn resolve_products(
                         };
                         ProductCandidate {
                             id: p.id,
-                            label: p.label.clone(),
+                            label: p.list_label(),
                             technology_type: p.technology_type.clone(),
-                            radiator_type: radiator("type"),
+                            radiator_type: radiator("type")
+                                .map(|code| crate::radiator_types::type_name(&code)),
                             height: radiator("height"),
-                            unsupported: crate::unsupported::refused_product(&refused, p.id),
+                            unsupported: crate::unsupported::refused_product(&refused, p.id, &held),
                         }
                     })
                     .collect()
@@ -753,14 +921,14 @@ pub(crate) fn resolve_products(
                             "E_PRODUCT_REQUIRED",
                             format!("{path}/EnergySupply"),
                             format!(
-                                "{who}: choose its energy supply, then pick its boiler product."
+                                "{who} has no energy supply. Choose its energy supply, then pick its boiler product."
                             ),
                         )
                     } else {
-                        let product = if rule.tables().contains(&"CombiBoiler") {
+                        let product = if rule.tables() == ["CombiBoiler"] {
                             "combi boiler"
                         } else {
-                            "regular or range cooker boiler"
+                            "boiler"
                         };
                         let burns = snapshot["EnergySupply"][text(object, "EnergySupply")]["fuel"]
                             .as_str()
@@ -788,7 +956,7 @@ pub(crate) fn resolve_products(
                             path.clone(),
                             format!(
                                 "{who}: the pinned HEM Database has no {product} product that burns {}. {fix}",
-                                burns.replace('_', " ")
+                                crate::metadata_labels::value_words(burns)
                             ),
                         )
                     })
@@ -812,25 +980,56 @@ pub(crate) fn resolve_products(
                         (
                             Some(id),
                             ProductSource::Product,
-                            Some(product.label.clone()),
+                            Some(product.list_label()),
                             how,
                         )
                     }
                     found => {
-                        let is = found.map_or("not in the pinned HEM Database".to_string(), |p| {
-                            let need = rule
-                                .filter()
-                                .filter(|_| rule.tables().contains(&p.table.as_str()))
-                                .map(|(f, v)| format!(" without {f} {v}, which this system needs"))
-                                .unwrap_or_else(|| ", which this system cannot use".into());
-                            format!("a {} ({}){need}", p.technology_type, p.label)
-                        });
+                        // "an air source heat pump": the product by its name, its kind in words.
+                        let a = |words: &str| {
+                            if words.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                                "an"
+                            } else {
+                                "a"
+                            }
+                        };
+                        let (named, is) = found.map_or(
+                            (id.to_string(), "not in the pinned HEM Database".to_string()),
+                            |p| {
+                                let need = rule
+                                    .filter()
+                                    .filter(|_| rule.tables().contains(&p.table.as_str()))
+                                    .map(|(f, v)| {
+                                        format!(
+                                            " without {}, which this system needs",
+                                            filter_words(f, v)
+                                        )
+                                    })
+                                    .unwrap_or_else(|| {
+                                        if rule.tables() == ["CombiBoiler"] {
+                                            ", which combi boiler hot water cannot use".into()
+                                        } else {
+                                            ", which this system cannot use".into()
+                                        }
+                                    });
+                                let kind = kind_words(&p.technology_type);
+                                (
+                                    format!("'{}'", p.label),
+                                    format!("{} {kind}{need}", a(&kind)),
+                                )
+                            },
+                        );
+                        let wanted = technology_types
+                            .iter()
+                            .map(|t| kind_words(t))
+                            .collect::<Vec<_>>()
+                            .join(" or ");
                         errors.push(error(
                             "E_PRODUCT_INVALID",
                             path.clone(),
                             format!(
-                                "{who}: product {id} ({how}) is {is}. Pick a {} product.",
-                                technology_types.join(" or ")
+                                "{who}: product {named} ({how}) is {is}. Pick {} {wanted} product.",
+                                a(&wanted)
                             ),
                         ));
                         (None, ProductSource::Product, None, how)
@@ -839,25 +1038,20 @@ pub(crate) fn resolve_products(
             } else {
                 let candidates = rule.candidates(db);
                 match (&rule, candidates.as_slice()) {
-                    (Rule::Auto { table, filter }, [product]) => {
+                    (Rule::Auto { filter, .. }, [product]) => {
+                        // The product's technology type, not the table name: the chip shows it.
+                        let kind = kind_words(&product.technology_type);
                         let why = match filter {
-                            Some((field, value)) => format!("the only {table} product with {field} {value} in the pinned HEM Database"),
-                            None => format!("the only {table} product in the pinned HEM Database"),
+                            Some((field, value)) => format!(
+                                "the only {kind} product with {} in the pinned HEM Database",
+                                filter_words(field, value)
+                            ),
+                            None => format!("the only {kind} product in the pinned HEM Database"),
                         };
-                        let replaced = object
-                            .get("capacity")
-                            .and_then(Value::as_f64)
-                            .filter(|_| *table == "ElectricBattery")
-                            .map(|c| format!(" It replaces the authored capacity {c} kWh with the product's {} kWh.", product.fields.get("capacity").map_or("", String::as_str)))
-                            .unwrap_or_default();
-                        // The system shows its default product; a notice says only what the default changes.
-                        if !replaced.is_empty() {
-                            notices.push(notice(&path, format!("Battery '{name}' uses HEM Database product {} ({}) by default: it is the only one of its type.{replaced}", product.id, product.label)));
-                        }
                         (
                             Some(product.id),
                             ProductSource::Default,
-                            Some(product.label.clone()),
+                            Some(product.list_label()),
                             why,
                         )
                     }
@@ -876,7 +1070,7 @@ pub(crate) fn resolve_products(
                             "E_PRODUCT_REQUIRED",
                             path.clone(),
                             format!(
-                                "{who}: {} Remove it to run the model.",
+                                "{who}: {} Remove the system to run the model.",
                                 crate::unsupported::no_product_reason(&pattern, &kind)
                             ),
                         ));
@@ -888,37 +1082,35 @@ pub(crate) fn resolve_products(
                             // The model's own fact narrows the products to none: say which, and what to change.
                             (0, Some((field, value))) if table_has_products => {
                                 let (fact, fix) = match *field {
-                                    "systemType" => (format!("WWHRS configuration {value}"), "Give the showers it serves another WWHRS configuration."),
+                                    "systemType" => (format!("WWHRS configuration {value}"), "Choose another WWHRS configuration for the showers this WWHRS serves."),
                                     "sinkType" => (format!("this sink type ({value})"), "Choose another sink type."),
                                     _ => (format!("{field} {value}"), "Pick the product on the system."),
                                 };
                                 format!("{who}: the pinned HEM Database has no product for {fact}. {fix}")
                             }
-                            (0, _) => format!("{who} needs a HEM Database product, and the pinned HEM Database has none for it."),
+                            (0, _) => format!("{who} needs a HEM Database product, and the HEM Database has none of this type. Change the type on the system, or remove the system."),
                             // No count: the system's picker narrows the list by its own choices (a category), so a
                             // count here would disagree with the list the user sees.
-                            (_, _) => format!("{who} needs a HEM Database product. There is no default; pick one on the system."),
+                            (_, _) => format!("{who} needs a HEM Database product, and there is no default. Pick its product on the system."),
                         };
                         errors.push(error("E_PRODUCT_REQUIRED", path.clone(), message));
                         (None, ProductSource::Product, None, "no default".into())
                     }
-                    (Rule::Pick { ask, .. }, found) => {
-                        let listed = match found.len() {
-                            0 => String::new(),
-                            1..=6 => format!(
-                                " Products: {}.",
-                                found
-                                    .iter()
-                                    .map(|p| format!("{} {}", p.id, p.label))
-                                    .collect::<Vec<_>>()
-                                    .join("; ")
-                            ),
-                            _ => String::new(),
-                        };
+                    // The system's picker lists the products: the message names none.
+                    (Rule::Pick { ask, .. }, _) => {
                         let required = error(
                             "E_PRODUCT_REQUIRED",
                             path.clone(),
-                            format!("{who} needs a HEM Database product: {ask}.{listed}"),
+                            // The ask is the fix, its own sentence (`shortFix`).
+                            format!(
+                                "{who} {}. {fix}.",
+                                if rule.tables() == ["HeatNetworks"] {
+                                    "is on a heat network"
+                                } else {
+                                    "needs a HEM Database product"
+                                },
+                                fix = ask[..1].to_uppercase() + &ask[1..]
+                            ),
                         );
                         match &model_setting {
                             Some(group) => {
@@ -932,6 +1124,21 @@ pub(crate) fn resolve_products(
             };
             if let Some(id) = product_id {
                 object.insert("product_id".into(), json!(id));
+                if let Some(range) =
+                    untested_wet_rooms(&db.products[&id], snapshot["NumberOfWetRooms"].as_u64())
+                {
+                    untested.push((who.clone(), range));
+                }
+                if kind == "InstantElecHeater" {
+                    if let Some(message) = heater_output_cap(&db.products[&id], object, &who) {
+                        notices.push(notice(&format!("{path}/rated_power"), message));
+                    }
+                }
+                if kind == "ElecStorageHeater" {
+                    if let Some(message) = storage_charge_notice(&db.products[&id], &who) {
+                        notices.push(notice(&format!("{path}/product_id"), message));
+                    }
+                }
                 // The air powered shower's product gives its flow rate.
                 if air_shower {
                     if let Some(stated) = object.remove("flowrate").filter(Value::is_number) {
@@ -958,6 +1165,15 @@ pub(crate) fn resolve_products(
             });
         }
     }
+    if let Some((_, (least, most))) = untested.first() {
+        let units: Vec<&str> = untested.iter().map(|(who, _)| who.as_str()).collect();
+        errors.push(error("E_EPC_WET_ROOMS", "/Metadata/NumberOfWetRooms".into(), format!(
+            "The number of wet rooms is {}, and {} {} test data for {least} to {most} wet rooms, the kitchen included. Enter the number of wet rooms with the kitchen counted, or choose another ventilation type.",
+            snapshot["NumberOfWetRooms"],
+            units.join(" and "),
+            if units.len() == 1 { "has" } else { "have" },
+        )));
+    }
     // One setting gives every such emitter its product: when none picks its own, one error on
     // the heating system says so. An emitter that picks its own keeps the others' own errors.
     // The setting is one Metadata row for the whole model, but the errors group by space
@@ -975,13 +1191,17 @@ pub(crate) fn resolve_products(
             .unwrap_or_default()
             .replace("~1", "/")
             .replace("~0", "~");
-        let (noun, model, pick) = if setting == RADIATOR_SETTING {
-            ("radiator", "Radiator", "its type and height")
+        // The fields as the space heating's emitter defaults label them (`HemEmitterDefaults.tsx`:
+        // a radiator product is picked by its type and height).
+        let (noun, fix) = if setting == RADIATOR_SETTING {
+            (
+                "radiator",
+                "Choose the radiator type and height for the model on this space heating, or on each radiator.",
+            )
         } else {
             (
                 "underfloor heating emitter",
-                "Underfloor heating",
-                "its underfloor heating product",
+                "Choose the underfloor heating for the model on this space heating, or on each underfloor heating emitter.",
             )
         };
         let these = match emitters.len() {
@@ -990,23 +1210,40 @@ pub(crate) fn resolve_products(
         };
         errors.push(ValidationError {
             setting: Some(setting.into()),
-            ..error("E_PRODUCT_REQUIRED", system, format!("Space heating '{name}': {these} no HEM Database product. Set {model} for the model on this space heating, or pick {pick} on each {noun}."))
+            ..error(
+                "E_PRODUCT_REQUIRED",
+                system,
+                format!("Space heating '{name}': {these} no HEM Database product. {fix}"),
+            )
         });
-    }
-    for (setting, value) in [
-        (RADIATOR_SETTING, settings.radiator),
-        (UFH_SETTING, settings.ufh),
-    ] {
-        let rule = format!("model setting {setting}");
-        if let Some(id) = value.filter(|_| !slots.iter().any(|slot| slot.rule == rule)) {
-            notices.push(notice("/Metadata", format!("Metadata row {setting} names product {id}, but no emitter takes it: every matching emitter has its own product, or the model has none. Remove the row or check the emitters.")));
-        }
     }
     slots
 }
 
+/// The fewest and most wet rooms a central ventilation unit (MEV, MVHR or supply and extract) has
+/// test data for, when the dwelling's `count` has none: the Orchestrator's product lookup stops the
+/// run there. Its data is by the wet rooms besides the kitchen and the dwelling's count holds the
+/// kitchen, so it reads the row for one fewer (HEM Database client `get_mvhr_product`,
+/// `get_centralised_mev_product`, `get_centralised_mv_product`). A kitchen alone has no row.
+fn untested_wet_rooms(product: &Product, count: Option<u64>) -> Option<(u64, u64)> {
+    if !["CentralisedMev", "CentralisedMv", "CentralisedMvhr"].contains(&product.table.as_str()) {
+        return None;
+    }
+    let tested: std::collections::BTreeSet<u64> = product
+        .children
+        .iter()
+        .filter_map(|row| crate::builder::parse_number::<u64>(row.get("configuration")?))
+        .map(|besides_kitchen| besides_kitchen + 1)
+        .collect();
+    if tested.contains(&count?) {
+        return None;
+    }
+    Some((*tested.first()?, *tested.last()?))
+}
+
 /// DESNZ-defined: the curve an existing building with no curve takes, by heat source type and
-/// its one emitter type.
+/// its one emitter type. A heat pump's curve 1 gives 29 °C at -2.7 °C outside
+/// (method-note: epc-heat-pump-underfloor-curve).
 const DEFAULT_WEATHER_CURVES: [(&str, &str, u64); 4] = [
     ("Boiler", "ufh", 2),
     ("Boiler", "radiator", 7),
@@ -1083,7 +1320,7 @@ pub(crate) fn apply_weather_curves(
         // question for DESNZ).
         let load = ["load_comp_a", "load_comp_b", "load_comp_c"];
         if (5..=8).contains(&class) && load.iter().any(|k| !controller.contains_key(*k)) {
-            errors.push(error("E_EPC_LOAD_COMPENSATION", path.clone(), format!("'{name}' has ecodesign class {class} (load compensation), which needs {}. There is no default: state them on its heating controls, or choose the class without load compensation.", load.join(", "))));
+            errors.push(error("E_EPC_LOAD_COMPENSATION", path.clone(), format!("'{name}' has ecodesign class {class} (load compensation), which needs Load compensation A, B and C. There is no default. Enter Load compensation A, B and C on '{name}', or choose a class without load compensation.")));
         }
         if !matches!(class, 2 | 3 | 6 | 7) {
             continue;
@@ -1097,16 +1334,16 @@ pub(crate) fn apply_weather_curves(
             .filter(|k| controller.contains_key(**k))
             .count();
         let required = |why: &str| {
-            error("E_WEATHER_CURVE_REQUIRED", path.clone(), format!("'{name}' has ecodesign class {class} (weather compensation), {why} Pick its weather compensation curve, or state the three curve coefficients and the minimum flow temperature, on its heating controls."))
+            error("E_WEATHER_CURVE_REQUIRED", path.clone(), format!("'{name}' has ecodesign class {class} (weather compensation), {why} Enter the Weather compensation curve ID on '{name}', or Weather compensation A, B and C and the Lowest flow temperature."))
         };
         match (curve_id, comps, has_min) {
             (Some(_), _, true) | (Some(_), 1.., _) => {
-                errors.push(error("E_WEATHER_CURVE_CONFLICT", path.clone(), format!("'{name}' picks weather compensation curve {} and also states the minimum flow temperature or curve coefficients. The curve sets them: remove them, or remove the curve.", curve_id.unwrap_or_default())));
+                errors.push(error("E_WEATHER_CURVE_CONFLICT", path.clone(), format!("'{name}' picks weather compensation curve {} and also states the minimum flow temperature or curve coefficients. The curve sets these values. Remove the values, or remove the curve.", curve_id.unwrap_or_default())));
                 continue;
             }
             (Some(id), 0, false) => {
                 if !db.weather_curves.contains_key(&id) {
-                    errors.push(error("E_WEATHER_CURVE_REQUIRED", path.clone(), format!("'{name}' picks weather compensation curve {id}, which the pinned HEM Database does not have (1 to {}).", db.weather_curves.len())));
+                    errors.push(error("E_WEATHER_CURVE_REQUIRED", path.clone(), format!("'{name}' picks weather compensation curve {id}, which the pinned HEM Database does not have. Pick a curve from 1 to {}.", db.weather_curves.len())));
                 }
                 continue;
             }
@@ -1160,13 +1397,14 @@ const SOLID_FUELS: [&str; 6] = [
 /// The supply's fuel is what the assessor observed, and the Orchestrator prices, and counts CO2
 /// and primary energy, by it (it never reads the product's fuel). A picked product that burns
 /// another fuel fails where the pinned data has a product of the supply's fuel to pick instead,
-/// or where one fuel is solid and the other is not; otherwise the supply's fuel stands. Single-product types and rules that already
-/// list products by the supply's fuel (boilers) are not checked again. A back boiler's supply is
-/// on its integrated room heater.
+/// or where one fuel is solid and the other is not; otherwise the supply's fuel stands, with a
+/// notice. Rules that already list products by the supply's fuel (boilers) are not checked
+/// again. A back boiler's supply is on its integrated room heater.
 pub(crate) fn check_product_fuels(
     model: &Value,
     db: &ProductDatabase,
     errors: &mut Vec<ValidationError>,
+    notices: &mut Vec<SchemaOmission>,
 ) {
     let same = |a: &str, b: &str| a == b || a.starts_with("LPG") && b.starts_with("LPG");
     for section in ["HeatSourceWet", "HeatSourceWarmAir", "SpaceHeatSystem"] {
@@ -1210,34 +1448,287 @@ pub(crate) fn check_product_fuels(
             // the supply's is, whatever else the data offers.
             let solid = |fuel: &str| SOLID_FUELS.contains(&fuel);
             if solid(burns) != solid(has) {
-                let pick = if solid(has) {
-                    "a solid fuel. Pick a solid-fuel product"
+                let (fuel, pick) = if solid(has) {
+                    ("a solid fuel", "Pick a solid-fuel product")
                 } else {
-                    "not a solid fuel. Pick a product that burns no solid fuel"
+                    (
+                        "not a solid fuel",
+                        "Pick a product that burns no solid fuel",
+                    )
                 };
                 errors.push(error(
                     "E_EPC_SUPPLY_FUEL",
                     path,
                     format!(
-                        "'{name}': its product burns {}, but its energy supply is {}, {pick}.",
-                        burns.replace('_', " "),
-                        has.replace('_', " ")
+                        "The product of '{name}' burns {}, but its energy supply is {}, {fuel}. {pick}.",
+                        crate::metadata_labels::value_words(burns),
+                        crate::metadata_labels::value_words(has)
                     ),
                 ));
                 continue;
             }
-            let Some(rule) = rule else {
-                continue;
-            };
-            if !matches!(rule, Rule::Pick { .. })
-                || !rule
-                    .candidates(db)
-                    .iter()
-                    .any(|p| p.fields.get("fuel").is_some_and(|f| same(f, has)))
-            {
+            let fuel = crate::metadata_labels::value_words(has);
+            let product_fuel = crate::metadata_labels::value_words(burns);
+            // A pick with a product of the supply's fuel to pick instead fails.
+            if rule.as_ref().is_some_and(|rule| {
+                matches!(rule, Rule::Pick { .. })
+                    && rule
+                        .candidates(db)
+                        .iter()
+                        .any(|p| p.fields.get("fuel").is_some_and(|f| same(f, has)))
+            }) {
+                errors.push(error("E_EPC_SUPPLY_FUEL", path, format!("'{name}': its product burns {product_fuel}, but its energy supply is {fuel}. Pick a product that burns {fuel}.")));
                 continue;
             }
-            errors.push(error("E_EPC_SUPPLY_FUEL", path, format!("'{name}': its product burns {}, but its energy supply is {}. Pick a product that burns {}.", burns.replace('_', " "), has.replace('_', " "), has.replace('_', " "))));
+            // method-note: epc-wood-log-room-heater
+            // Otherwise no product burns the supply's fuel (a wood-log stove, DESNZ question
+            // E121; house coal in a solid fuel boiler): the supply's fuel stands, and the notice
+            // says so.
+            notices.push(notice(&path, format!("'{name}': its product burns {product_fuel}, but its energy supply is {fuel}. The HEM Database has no product of this type that burns {fuel}, so HEM:EPC uses this product's data with the prices and carbon factors of {fuel}.")));
+        }
+    }
+}
+
+/// System types that run on electricity only: every heat pump in the HEM Database burns
+/// electricity, and an air conditioner, a fan coil's fan, an electric heater and a solar
+/// thermal system's pump do too. The editor offers them only the model's electricity supplies
+/// (`model_file_words.json`, which AdvancedFieldsEditor.tsx reads too).
+fn electric_only(kind: &str) -> bool {
+    crate::shared_tables::holds(&crate::shared_tables::MODEL_FILE.electric_only_types, kind)
+}
+
+/// The model sections that hold systems with an energy supply, and where in them.
+const SUPPLIED_SYSTEMS: [&[&str]; 7] = [
+    &["HeatSourceWet", "*"],
+    &["HeatSourceWarmAir", "*"],
+    &["SpaceHeatSystem", "*"],
+    &["SpaceCoolSystem", "*"],
+    &["HotWaterSource", "*"],
+    &["HotWaterSource", "*", "HeatSource", "*"],
+    &["HotWaterDemand", "Shower", "*"],
+];
+
+/// The system types whose schema requires an auxiliary energy supply (HEM:EPC:
+/// `HeatSourceWetBoilerProduct`, `HeatSourceWetSolidFuelBoilerProduct`,
+/// `HeatSourceWarmAirCombustionProduct`); a test checks the list against the schema.
+const AUX_SUPPLY_TYPES: [&str; 3] = ["Boiler", "SolidFuelBoiler", "WarmAirCombustion"];
+
+/// The model sections whose every system runs on electricity, whatever its type: a fan and a PV
+/// array.
+const ELECTRIC_SECTIONS: [&[&str]; 2] = [
+    &["InfiltrationVentilation", "MechanicalVentilation", "*"],
+    &["OnSiteGeneration", "*"],
+];
+
+/// A blank input with exactly one candidate takes it, and the editor shows it with its source
+/// (UI_Conventions §2): an electric-only system's energy supply when the model has one
+/// electricity supply ("from the only electricity supply"), and a heat pump's source type from its
+/// product ("from the product", on a target with products). With two or more candidates the
+/// input stays blank, and the schema asks for it. The one owner of these fills: the editor
+/// writes none of them.
+///
+/// `supplies` are the model's electricity supplies before the unused ones go (empty: read the
+/// model's own). The one candidate goes back into the model when it was unused.
+pub(crate) fn fill_single_candidates(
+    model: &mut Value,
+    db: Option<&ProductDatabase>,
+    supplies: &Map<String, Value>,
+    derived: &mut Vec<crate::DerivedDefault>,
+) {
+    let own: Map<String, Value> = model["EnergySupply"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, supply)| supply["fuel"] == "electricity")
+        .map(|(name, supply)| (name.clone(), supply.clone()))
+        .collect();
+    let supplies = if supplies.is_empty() { &own } else { supplies };
+    let electric: Vec<String> = supplies.keys().cloned().collect();
+    let mut used_only = false;
+    let blank = |system: &Map<String, Value>, field: &str| {
+        system
+            .get(field)
+            .is_none_or(|v| v.is_null() || v.as_str() == Some(""))
+    };
+    let patterns = SUPPLIED_SYSTEMS
+        .iter()
+        .map(|p| (*p, false))
+        .chain(ELECTRIC_SECTIONS.iter().map(|p| (*p, true)));
+    let only = |blank: bool| {
+        blank
+            .then_some(electric.as_slice())
+            .and_then(|supplies| match supplies {
+                [only] => Some((json!(only), "from the only electricity supply")),
+                _ => None,
+            })
+    };
+    // Every system that takes an auxiliary (electricity) supply: the types whose schema requires
+    // one (AUX_SUPPLY_TYPES), a hybrid heat pump's boiler, and a room heater whose product gives
+    // auxiliary power fields. One rule fills a blank one from the only electricity supply.
+    let mut aux_paths: Vec<Vec<String>> = Vec::new();
+    for pattern in SUPPLIED_SYSTEMS {
+        let mut found = Vec::new();
+        crate::epc_mappings::collect(model, pattern, Vec::new(), &mut found);
+        aux_paths.extend(
+            found
+                .into_iter()
+                .filter(|(_, s)| AUX_SUPPLY_TYPES.contains(&s["type"].as_str().unwrap_or_default()))
+                .map(|(segments, _)| segments),
+        );
+    }
+    for (name, plant) in model["HeatSourceWet"].as_object().into_iter().flatten() {
+        if plant["type"] == "HeatPump" && plant["boiler"].is_object() {
+            aux_paths.push(vec!["HeatSourceWet".into(), name.clone(), "boiler".into()]);
+        }
+    }
+    if let Some(db) = db {
+        aux_paths.extend(crate::epc_mappings::aux_room_heaters(model, db));
+    }
+    for segments in aux_paths {
+        let at = json_pointer(&segments.iter().map(String::as_str).collect::<Vec<_>>());
+        let Some(system) = model.pointer_mut(&at).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let Some((value, from)) = only(blank(system, "EnergySupply_aux")) else {
+            continue;
+        };
+        used_only = true;
+        system.insert("EnergySupply_aux".into(), value.clone());
+        derived.push(crate::DerivedDefault {
+            path: at,
+            field: "EnergySupply_aux".into(),
+            value,
+            from: Some(from.into()),
+            stated: false,
+        });
+    }
+    for (pattern, all_electric) in patterns {
+        let mut found = Vec::new();
+        crate::epc_mappings::collect(model, pattern, Vec::new(), &mut found);
+        for (segments, system) in found {
+            let Some(system) = system.as_object_mut() else {
+                continue;
+            };
+            let kind = text(system, "type");
+            let supply =
+                only((all_electric || electric_only(kind)) && blank(system, "EnergySupply"));
+            let source = product_source_type(system, db).map(|s| (json!(s), "from the product"));
+            for (field, filled) in [("EnergySupply", supply), ("source_type", source)] {
+                let Some((value, from)) = filled else {
+                    continue;
+                };
+                used_only |= field != "source_type";
+                system.insert(field.into(), value.clone());
+                derived.push(crate::DerivedDefault {
+                    path: json_pointer(&segments.iter().map(String::as_str).collect::<Vec<_>>()),
+                    field: field.into(),
+                    value,
+                    from: Some(from.into()),
+                    stated: false,
+                });
+            }
+        }
+    }
+    if let ([only], true) = (electric.as_slice(), used_only) {
+        if let Some(all) = model
+            .as_object_mut()
+            .map(|m| m.entry("EnergySupply").or_insert_with(|| json!({})))
+            .and_then(Value::as_object_mut)
+        {
+            all.entry(only.clone())
+                .or_insert_with(|| supplies[only].clone());
+        }
+    }
+}
+
+/// The source type a heat pump that states none takes from its picked product.
+fn product_source_type<'a>(
+    system: &Map<String, Value>,
+    db: Option<&'a ProductDatabase>,
+) -> Option<&'a str> {
+    if text(system, "type") != "HeatPump" || !text(system, "source_type").is_empty() {
+        return None;
+    }
+    let id = system.get("product_id").and_then(Value::as_u64)?;
+    let source = db?.products.get(&id)?.fields.get("sourceType")?;
+    Some(source.as_str()).filter(|s| !s.is_empty())
+}
+
+/// A heat interface unit on a heat network (`is_heat_network` Yes) and a booster heat pump (source
+/// type `HeatNetwork`) take their heat from the network: the supply is the network's object, which
+/// names the plant and the network's HEM Database product (picked on the plant,
+/// `HeatSourceWet/*/EnergySupply` or `EnergySupply_heat_network`). A heat network does not export,
+/// as on HEM:FHS (`build_heat_network_supplies`). A heat pump's distribution temperature is the
+/// network product's, as the Orchestrator sets it. A plant that is not on a network does not take a
+/// network supply it still holds, so it goes. Each supply the plant holds and does not use is noted,
+/// but not on a plant that does not say yet whether it is on a network: that is asked for.
+pub(crate) fn heat_network_supplies(
+    model: &mut Value,
+    db: &ProductDatabase,
+    notices: &mut Vec<SchemaOmission>,
+) {
+    let plants = model
+        .get_mut("HeatSourceWet")
+        .and_then(Value::as_object_mut);
+    for (name, plant) in plants.into_iter().flatten() {
+        let Some(plant) = plant.as_object_mut() else {
+            continue;
+        };
+        let (field, on_network) = match text(plant, "type") {
+            "HIU" => (
+                "EnergySupply",
+                plant.get("is_heat_network").and_then(Value::as_bool),
+            ),
+            "HeatPump" => (
+                "EnergySupply_heat_network",
+                Some(product_source_type(plant, Some(db)).unwrap_or(text(plant, "source_type")))
+                    .filter(|source| !source.is_empty())
+                    .map(|source| source == "HeatNetwork"),
+            ),
+            _ => continue,
+        };
+        let path = json_pointer(&["HeatSourceWet", name, field]);
+        if on_network != Some(true) {
+            // Off a network a heat interface unit's named supply is its own; a heat pump's is not.
+            let Some(how) = plant.get(field).and_then(|supply| match supply {
+                Value::Object(_) => Some("picked"),
+                Value::String(name) if field != "EnergySupply" && !name.is_empty() => {
+                    Some("entered")
+                }
+                _ => None,
+            }) else {
+                continue;
+            };
+            plant.remove(field);
+            if on_network == Some(false) {
+                notices.push(notice(&path, format!("'{name}' is not on a heat network, so it does not use the heat network {how} for it.")));
+            }
+            continue;
+        }
+        if let Some(supply) = plant
+            .get(field)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            notices.push(notice(
+                &path,
+                format!("'{name}' is on a heat network, so it takes its heat from the network, not from energy supply '{}'.", crate::metadata_labels::supply_label(supply)),
+            ));
+        }
+        let mut supply = plant
+            .get(field)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        supply.entry("name").or_insert(json!(name));
+        supply.entry("is_export_capable").or_insert(json!(false));
+        let of_network = (supply.get("product_id").and_then(Value::as_u64))
+            .and_then(|id| db.products.get(&id))
+            .and_then(|p| p.fields.get("tempDistributionHeatNetwork"));
+        plant.insert(field.into(), Value::Object(supply));
+        let temperature = of_network.and_then(|t| crate::builder::parse_finite(t));
+        if let (Some(temperature), "EnergySupply_heat_network") = (temperature, field) {
+            plant.insert("temp_distribution_heat_network".into(), json!(temperature));
         }
     }
 }
@@ -1274,13 +1765,19 @@ const CONVECTIVE_TYPE_FRACTIONS: [(&str, f64); 5] = [
 /// no input for it.
 const WARM_AIR_DISTRIBUTION_FRACTION: f64 = 0.95;
 
-/// Each heated zone states `frac_convective_heating` (the EPC wrapper's zone model requires
-/// it). A value on the Zone row wins. Otherwise it is derived from the emitters, which the user
-/// edits, so it gives no note:
-/// - existing build: as HEMIE 0.18.1 `Dwelling.zone` derives it, the convective fraction of
-///   the zone's first heating system (for a wet distribution, its first emitter);
-/// - new build: the convective fraction every emitter of the zone's heating systems shares.
-///   Emitters that differ, or none, leave it required: an error names the zone.
+/// The convective fraction the HEM Database client gives an underfloor heating product that states
+/// none, as every one in the pinned data does: the emitter runs at it, whatever its row states.
+const UNDERFLOOR_FRACTION: f64 = 0.5;
+
+/// A new build's heated zone states `frac_convective_heating` (the EPC wrapper's zone model
+/// requires it). A value on the Zone row wins. Otherwise it is the convective fraction of the
+/// zone's main heating system (for a wet distribution, its first emitter in the order of the Wet
+/// Emitters rows), as HEMIE and the wrapper take the first system's. The model lists a zone's
+/// systems by name, so the main one is the highest in the wrapper's order of room heaters
+/// (`ONE_AREA_TYPES`), any other system before them. One note for the zone names the emitter used
+/// when its emitters differ, and says when underfloor heating takes `UNDERFLOOR_FRACTION`.
+/// method-note: epc-zone-convective-fraction. An existing building's zone is HEMIE Geometry, which
+/// takes no such input.
 ///
 /// An emitter's fraction is the one its product gives, else its own authored `frac_convective`,
 /// else the wrapper's value for its `convective_type` (instant electric heater) or its type
@@ -1290,14 +1787,19 @@ pub(crate) fn derive_zone_frac_convective(
     db: &ProductDatabase,
     slots: &[ProductSlot],
     errors: &mut Vec<ValidationError>,
+    notices: &mut Vec<SchemaOmission>,
 ) {
+    if crate::takes_hemie_form(ModelProfile::Epc, model["IsExistingBuilding"] == true) {
+        return;
+    }
+    use crate::epc_mappings::KEY_MARK;
     let systems = model["SpaceHeatSystem"].clone();
-    let hemie = crate::takes_hemie_form(ModelProfile::Epc, model["IsExistingBuilding"] == true);
     let Some(zones) = model.get_mut("Zone").and_then(Value::as_object_mut) else {
         return;
     };
-    // (path, object) of each emitter, or of the system itself when it has none.
-    let emitters = |name: &str| -> Vec<(String, Value)> {
+    // (path, name, object) of each emitter, or of the system itself when it has none. An emitter's
+    // name here is its index: `name_message` puts in its row's. `KEY_MARK` keeps a zone named "0".
+    let emitters = |name: &str| -> Vec<(String, String, Value)> {
         let system = &systems[name];
         if system["type"] == "WetDistribution" {
             system["emitters"]
@@ -1306,15 +1808,35 @@ pub(crate) fn derive_zone_frac_convective(
                 .flatten()
                 .enumerate()
                 .map(|(i, e)| {
+                    let i = i.to_string();
                     (
-                        json_pointer(&["SpaceHeatSystem", name, "emitters", &i.to_string()]),
+                        json_pointer(&["SpaceHeatSystem", name, "emitters", &i]),
+                        i,
                         e.clone(),
                     )
                 })
                 .collect()
         } else {
-            vec![(json_pointer(&["SpaceHeatSystem", name]), system.clone())]
+            let path = json_pointer(&["SpaceHeatSystem", name]);
+            vec![(path, name.to_string(), system.clone())]
         }
+    };
+    let from_product = |slot: &ProductSlot| -> Option<f64> {
+        let product = db.products.get(&slot.product_id?)?;
+        let (_, field) = FRAC_CONVECTIVE_FIELDS
+            .iter()
+            .find(|(table, _)| *table == product.table)?;
+        crate::builder::parse_finite(product.fields.get(*field)?)
+    };
+    let takes_default = |path: &str| {
+        slots.iter().any(|slot| {
+            slot.path == path
+                && from_product(slot).is_none()
+                && slot
+                    .product_id
+                    .and_then(|id| db.products.get(&id))
+                    .is_some_and(|product| product.table == "UnderFloorHeating")
+        })
     };
     // None: unpicked product (its own error stands); Some(None): no fraction known.
     let fraction = |path: &str, object: &Value| -> Option<Option<f64>> {
@@ -1322,16 +1844,9 @@ pub(crate) fn derive_zone_frac_convective(
         if slot.is_some_and(|slot| slot.product_id.is_none()) {
             return None;
         }
-        let from_product = slot
-            .and_then(|slot| db.products.get(&slot.product_id?))
-            .and_then(|product| {
-                let (_, field) = FRAC_CONVECTIVE_FIELDS
-                    .iter()
-                    .find(|(table, _)| *table == product.table)?;
-                crate::builder::parse_finite(product.fields.get(*field)?)
-            });
         Some(
-            from_product
+            slot.and_then(from_product)
+                .or_else(|| takes_default(path).then_some(UNDERFLOOR_FRACTION))
                 .or_else(|| object["frac_convective"].as_f64())
                 .or_else(|| {
                     let kind = object["convective_type"].as_str()?;
@@ -1345,7 +1860,7 @@ pub(crate) fn derive_zone_frac_convective(
         )
     };
     for (zone, zone_value) in zones {
-        let names: Vec<String> = match &zone_value["SpaceHeatSystem"] {
+        let mut names: Vec<String> = match &zone_value["SpaceHeatSystem"] {
             Value::String(name) => vec![name.clone()],
             Value::Array(names) => names
                 .iter()
@@ -1361,51 +1876,34 @@ pub(crate) fn derive_zone_frac_convective(
         {
             continue;
         }
-        let considered: Vec<(String, Value)> = if hemie {
-            emitters(&names[0]).into_iter().take(1).collect()
-        } else {
-            names.iter().flat_map(|name| emitters(name)).collect()
-        };
-        let mut found = Vec::new();
-        let mut pending = false;
-        for (path, object) in &considered {
-            match fraction(path, object) {
-                None => pending = true,
-                Some(value) => found.push(value),
-            }
-        }
-        if pending {
+        names.sort_by_key(|name| {
+            crate::hemie::ONE_AREA_TYPES
+                .iter()
+                .position(|kind| systems[name]["type"] == *kind)
+        });
+        let considered: Vec<_> = names.iter().flat_map(|name| emitters(name)).collect();
+        // A main circuit with no emitters is named once, by E059 ("has no emitters").
+        let Some((path, name, object)) = emitters(&names[0]).into_iter().next() else {
             continue;
-        }
-        let zone_path = json_pointer(&["Zone", zone, "frac_convective_heating"]);
-        let values: Vec<f64> = found.iter().flatten().copied().collect();
-        let shared = (!found.is_empty()
-            && found.iter().all(Option::is_some)
-            && values.windows(2).all(|w| w[0] == w[1]))
-        .then(|| values[0]);
-        match shared {
-            Some(value) => {
+        };
+        match fraction(&path, &object) {
+            None => {}
+            Some(None) => errors.push(error("E_EPC_ZONE_FRAC_CONVECTIVE", format!("{path}/frac_convective"), format!("Zone '{KEY_MARK}{zone}' takes its convective fraction from '{name}', which has none. Enter the Convective fraction of '{name}'."))),
+            Some(Some(value)) => {
                 zone_value["frac_convective_heating"] = json!(value);
-            }
-            None => {
-                // The heating systems whose emitter gives no fraction, by name.
-                let mut unknown: Vec<String> = considered
-                    .iter()
-                    .zip(&found)
-                    .filter(|(_, f)| f.is_none())
-                    .filter_map(|((path, _), _)| {
-                        path.split('/')
-                            .nth(2)
-                            .map(|s| s.replace("~1", "/").replace("~0", "~"))
-                    })
-                    .collect();
-                unknown.dedup();
-                let message = if unknown.is_empty() {
-                    format!("Zone '{zone}': the emitters of its heating have different convection fractions, so the zone's fraction cannot be found. Give them all the same Convection fraction.")
-                } else {
-                    format!("Zone '{zone}': an emitter of '{}' has no convection fraction, so the zone's fraction cannot be found. Enter the emitter's Convection fraction, or pick a product that gives one.", unknown.join("', '"))
+                let differs = |(path, _, object): &(String, String, Value)| {
+                    fraction(path, object).flatten().is_some_and(|f| f != value)
                 };
-                errors.push(error("E_EPC_ZONE_FRAC_CONVECTIVE", zone_path, message));
+                let mut notes = Vec::new();
+                if considered.iter().any(differs) {
+                    notes.push(format!("The heat emitters of zone '{KEY_MARK}{zone}' have different convective fractions, so Vulcan uses the convective fraction of '{name}' ({value}) for the zone."));
+                }
+                if considered.iter().any(|(path, _, _)| takes_default(path)) {
+                    notes.push(format!("Underfloor heating takes the HEM Database default of {UNDERFLOOR_FRACTION}, because its product gives no convective fraction."));
+                }
+                if !notes.is_empty() {
+                    notices.push(notice(&path, notes.join(" ")));
+                }
             }
         }
     }
@@ -1446,18 +1944,20 @@ pub(crate) fn derive_zone_frac_convective_cooling(
             .iter()
             .map(|name| systems[name]["frac_convective"].as_f64())
             .collect();
-        let message = match found.iter().position(Option::is_none) {
+        let zone_path = || json_pointer(&["Zone", zone, "frac_convective_cooling"]);
+        // A system with no fraction is on that system's field; a meta system, or fractions that
+        // differ, are the zone's.
+        let (path, message) = match found.iter().position(Option::is_none) {
             // A meta system takes no convective fraction (`SpaceCoolSystemMeta`), and neither
             // HEMIE nor the wrapper derives one from its members: the zone states its own.
-            Some(i) if systems[names[i]]["type"] == "meta" => format!("Zone '{zone}': cooling system '{}' combines other systems, so it has no convective fraction. Enter the zone's convective fraction for cooling.", names[i]),
-            Some(i) => format!("Zone '{zone}': cooling system '{}' has no convective fraction, so the zone's fraction cannot be found. Enter its convective fraction.", names[i]),
+            Some(i) if systems[names[i]]["type"] == "meta" => (zone_path(), format!("Zone '{zone}': cooling system '{}' combines other systems, so it has no convective fraction. Enter the zone's convective fraction for cooling.", names[i])),
+            Some(i) => (json_pointer(&["SpaceCoolSystem", names[i], "frac_convective"]), format!("Zone '{zone}': cooling system '{}' has no convective fraction, so the zone's fraction cannot be found. Enter its convective fraction.", names[i])),
             None if found.windows(2).all(|w| w[0] == w[1]) => {
                 zone_value["frac_convective_cooling"] = json!(found[0]);
                 continue;
             }
-            None => format!("Zone '{zone}': its cooling systems have different convective fractions, so the zone's fraction cannot be found. Give them all the same convective fraction."),
+            None => (zone_path(), format!("Zone '{zone}': its cooling systems have different convective fractions, so the zone's fraction cannot be found. Give all these cooling systems the same convective fraction.")),
         };
-        let path = json_pointer(&["Zone", zone, "frac_convective_cooling"]);
         errors.push(error("E_EPC_ZONE_FRAC_CONVECTIVE", path, message));
     }
 }
@@ -1474,7 +1974,8 @@ pub(crate) mod tests {
                 "ac": {"type": "AirConditioning", "frac_convective": 0.95},
                 "ac2": {"type": "AirConditioning", "frac_convective": 0.95},
                 "fc": {"type": "HeatPumpFanCoilCooling", "frac_convective": 0.7},
-                "meta": {"type": "meta"}
+                "meta": {"type": "meta"},
+                "bare": {"type": "AirConditioning"}
             },
             "Zone": {
                 "a": {"SpaceCoolSystem": "ac"},
@@ -1482,7 +1983,8 @@ pub(crate) mod tests {
                 "c": {"SpaceCoolSystem": ["ac", "fc"]},
                 "d": {"SpaceCoolSystem": "meta"},
                 "e": {"SpaceCoolSystem": "fc", "frac_convective_cooling": 0.5},
-                "f": {}
+                "f": {},
+                "g": {"SpaceCoolSystem": "bare"}
             }
         });
         let mut errors = Vec::new();
@@ -1499,7 +2001,9 @@ pub(crate) mod tests {
             paths,
             [
                 "/Zone/c/frac_convective_cooling",
-                "/Zone/d/frac_convective_cooling"
+                "/Zone/d/frac_convective_cooling",
+                // A system with no fraction: on its own field.
+                "/SpaceCoolSystem/bare/frac_convective"
             ]
         );
         assert!(errors[1]
@@ -1572,10 +2076,28 @@ pub(crate) mod tests {
         data.insert("SolarThermal.csv".into(), "ID,productID\n1,1\n".into());
         assert!(ProductDatabase::parse(&data)
             .unwrap_err()
-            .contains("names product Some(1)"));
+            .contains("names product '1'"));
     }
     fn db() -> ProductDatabase {
         ProductDatabase::parse(&pinned()).unwrap()
+    }
+
+    /// The eight storage heaters have two names: the list tells them apart by what a rating label states.
+    #[test]
+    fn a_list_tells_storage_heaters_apart_by_their_ratings() {
+        let db = db();
+        let labels: std::collections::BTreeSet<String> = db
+            .products
+            .values()
+            .filter(|p| p.table == "StorageHeater")
+            .map(Product::list_label)
+            .collect();
+        assert_eq!(labels.len(), 8);
+        assert!(
+            labels
+                .contains("HEM Default Storage Heater, 12 kWh, 2.26 kW in, 0.65 kW out, fan 11 W"),
+            "{labels:#?}"
+        );
     }
 
     /// Every `PRODUCT_SLOTS` discriminator has a rule; each automatic rule gives exactly one
@@ -1681,6 +2203,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_central_unit_with_no_test_data_for_the_wet_rooms_is_refused_at_their_count() {
+        let wet_rooms = |vent_type: &str, count: u64| {
+            let mut model = json!({"NumberOfWetRooms": count, "InfiltrationVentilation": {"MechanicalVentilation": {"Unit": {"vent_type": vent_type, "configuration": "in-room, kitchen"}}}});
+            let (_, errors, _) = resolve(&mut model, &Settings::default());
+            errors
+                .into_iter()
+                .map(|e| (e.path, e.message))
+                .collect::<Vec<_>>()
+        };
+        for central in ["MVHR", "Centralised continuous MEV"] {
+            for count in [0, 1, 12] {
+                assert_eq!(
+                    wet_rooms(central, count),
+                    [("/Metadata/NumberOfWetRooms".to_string(), format!("The number of wet rooms is {count}, and 'Unit' has test data for 2 to 11 wet rooms, the kitchen included. Enter the number of wet rooms with the kitchen counted, or choose another ventilation type."))]
+                );
+            }
+            // The fixes it names: the count with the kitchen, or a unit in each room.
+            assert_eq!(wet_rooms(central, 2), []);
+            assert_eq!(wet_rooms(central, 11), []);
+        }
+        assert_eq!(wet_rooms("Decentralised continuous MEV", 1), []);
+    }
+
+    #[test]
     fn emitters_a_model_setting_would_fill_fail_once_on_their_heating_system() {
         let rads = |own: Option<u64>| {
             let mut model = json!({"SpaceHeatSystem": {"Heating": {"type": "WetDistribution", "emitters": [
@@ -1697,7 +2243,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             rads(None),
-            [("/SpaceHeatSystem/Heating".to_string(), "Space heating 'Heating': its 3 radiators have no HEM Database product. Set Radiator for the model on this space heating, or pick its type and height on each radiator.".to_string())]
+            [("/SpaceHeatSystem/Heating".to_string(), "Space heating 'Heating': its 3 radiators have no HEM Database product. Choose the radiator type and height for the model on this space heating, or on each radiator.".to_string())]
         );
         // One emitter picks its own: each other emitter's own pick is the fault.
         let paths: Vec<String> = rads(Some(650061))
@@ -1713,6 +2259,55 @@ pub(crate) mod tests {
         );
     }
 
+    /// The direct electric heater product's output law caps its heat output below a large rated
+    /// power: the field that states it says so; a rated power within the cap gets no notice.
+    /// The cap reads the heater's own product row (`heater_output_cap`), but the pinned data has
+    /// one direct electric heater product (90000), so no test can pick another.
+    #[test]
+    fn a_direct_electric_heater_above_its_products_output_is_named_on_its_rated_power() {
+        let mut model = json!({"SpaceHeatSystem": {
+            "Heater": {"type": "InstantElecHeater", "rated_power": 8.0},
+            "Small": {"type": "InstantElecHeater", "rated_power": 2.0}
+        }});
+        let (_, errors, notices) = resolve(&mut model, &Settings::default());
+        assert!(errors.is_empty(), "{errors:?}");
+        let found: Vec<(&str, &str)> = notices
+            .iter()
+            .map(|n| (n.path.as_str(), n.message.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [(
+                "/SpaceHeatSystem/Heater/rated_power",
+                "'Heater' states 8 kW. HEM:EPC gives a direct electric heater at most about 2.3 kW of heat, so the rest of the heat demand is not met."
+            )]
+        );
+    }
+
+    /// A storage heater product with manual charge control (the pinned data's standard storage
+    /// heaters) says on its product that HEM:EPC charges it in full every night of the year; a
+    /// high heat retention heater gets no notice (method-note: epc-storage-manual-charge).
+    #[test]
+    fn a_manual_charge_storage_heater_is_named_on_its_product() {
+        let mut model = json!({"SpaceHeatSystem": {
+            "Standard": {"type": "ElecStorageHeater", "product_id": 697105},
+            "Retention": {"type": "ElecStorageHeater", "product_id": 697101}
+        }});
+        let (_, errors, notices) = resolve(&mut model, &Settings::default());
+        assert!(errors.is_empty(), "{errors:?}");
+        let found: Vec<(&str, &str)> = notices
+            .iter()
+            .map(|n| (n.path.as_str(), n.message.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [(
+                "/SpaceHeatSystem/Standard/product_id",
+                "'Standard' has manual charge control. HEM:EPC charges a manual storage heater fully every night, in summer too, so the summer temperatures and the electricity use come out high."
+            )]
+        );
+    }
+
     /// A model fact that narrows an automatic rule to no product is named, with what to change.
     #[test]
     fn a_filter_with_no_product_names_the_filter_and_the_fix() {
@@ -1724,7 +2319,7 @@ pub(crate) mod tests {
         let messages: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
         assert_eq!(
             messages,
-            ["'w': the pinned HEM Database has no product for WWHRS configuration Z. Give the showers it serves another WWHRS configuration."]
+            ["'w': the pinned HEM Database has no product for WWHRS configuration Z. Choose another WWHRS configuration for the showers this WWHRS serves."]
         );
     }
 
@@ -1790,6 +2385,20 @@ pub(crate) mod tests {
                 ("/WWHRS/w", (Some(83001), D)),
             ])
         );
+        // A default product's rule names its kind and filter in words, not table or field codes.
+        let rule = |path: &str| slots.iter().find(|s| s.path == path).unwrap().rule.as_str();
+        assert_eq!(
+            rule("/InfiltrationVentilation/MechanicalVentilation/cmev"),
+            "the only centralised MEV product in the pinned HEM Database"
+        );
+        assert_eq!(
+            rule("/HeatSourceWet/a2a"),
+            "the only air source heat pump product with sink type air in the pinned HEM Database"
+        );
+        assert_eq!(
+            rule("/WWHRS/w"),
+            "the only instantaneous WWHRS product with WWHRS configuration B in the pinned HEM Database"
+        );
         let error = |path: &str| {
             errors
                 .iter()
@@ -1800,25 +2409,21 @@ pub(crate) mod tests {
         assert_eq!(error("/HeatSourceWet/a2w").0, "E_PRODUCT_REQUIRED");
         assert!(error("/HeatSourceWet/a2w")
             .1
-            .contains("pick the heat-pump size. Products: 693001"));
+            .ends_with("Pick the heat-pump size."));
         assert!(error("/HeatSourceWet/boiler")
             .1
-            .contains("combi boiler product, condensing or non-condensing. Products: 690201"));
-        assert!(
-            !error("/HeatSourceWet/boiler").1.contains("690203"),
-            "an LPG combi is not listed for a mains gas boiler"
-        );
+            .ends_with("combi boiler product, condensing or non-condensing."));
         assert!(error("/HeatSourceWet/network/EnergySupply")
             .1
-            .contains("identify the heat network"));
+            .starts_with("'network' is on a heat network. Choose its heat network product."));
         assert_eq!(error("/HeatSourceWet/wrong").0, "E_PRODUCT_INVALID");
         assert!(error("/HeatSourceWet/wrong")
             .1
-            .contains("650000 (picked on the element) is a Convector Radiator"));
+            .contains("(picked on the element) is a convector radiator, which this system cannot use. Pick a ground source heat pump product."), "{}", error("/HeatSourceWet/wrong").1);
         // No emitter picks its own underfloor heating product: one error on the heating system.
         assert_eq!(
             error("/SpaceHeatSystem/rads").1,
-            "Space heating 'rads': its underfloor heating emitter has no HEM Database product. Set Underfloor heating for the model on this space heating, or pick its underfloor heating product on each underfloor heating emitter."
+            "Space heating 'rads': its underfloor heating emitter has no HEM Database product. Choose the underfloor heating for the model on this space heating, or on each underfloor heating emitter."
         );
         // It names the model setting that fills it, as a field the host reads.
         let rads = errors
@@ -1844,14 +2449,138 @@ pub(crate) mod tests {
             "model setting Product_radiator"
         );
         let said = |text: &str| notices.iter().any(|n| n.message.contains(text));
-        // A default product shows on its system; only a default that changes an input says so.
+        // A default product shows on its system, and a value it replaces on the kept-values line: neither is a notice.
         assert!(!said("'a2a' (HeatPump) uses HEM Database product 693000"));
-        assert!(said(
-            "replaces the authored capacity 5 kWh with the product's 3.84 kWh"
-        ));
+        assert!(!said("replaces the authored capacity"));
         assert!(!said("uses HEM Database product 83001"));
         // Defaults are written to the converted model only.
         assert_eq!(model["HeatSourceWet"]["hiu"]["product_id"], 410000);
+    }
+
+    /// The boiler products asked for, and the message, with one boiler and this hot water.
+    fn boiler_ask(hot_water: Value, picked: Option<u64>) -> (Vec<String>, Vec<String>) {
+        let mut boiler = json!({"type": "Boiler", "EnergySupply": "mains gas"});
+        if let Some(id) = picked {
+            boiler["product_id"] = json!(id);
+        }
+        let mut model = json!({
+            "EnergySupply": {"mains gas": {"fuel": "mains_gas"}},
+            "HeatSourceWet": {"Boiler": boiler},
+            "HotWaterSource": hot_water
+        });
+        let (slots, errors, _) = resolve(&mut model, &Settings::default());
+        (
+            slots[0].technology_types.clone(),
+            errors.into_iter().map(|e| e.message).collect(),
+        )
+    }
+
+    /// A combi can be picked before its hot water is added, and what is asked is the same before
+    /// and after the link. 690201 is a gas combi, 690205 a gas regular boiler.
+    #[test]
+    fn a_boiler_offers_a_combi_until_a_link_rules_the_others_out() {
+        let every = ["Combi Boiler", "Cooker boiler", "Regular Boiler"];
+        let cylinder = json!({"hw": {"type": "StorageTank", "HeatSource": {"b": {"type": "HeatSourceWet", "name": "Boiler"}}}});
+        for hot_water in [json!({}), cylinder] {
+            assert_eq!(
+                boiler_ask(hot_water.clone(), None),
+                (every.map(String::from).to_vec(), vec!["'Boiler' needs a HEM Database product. Pick the combi, regular or range cooker boiler product, condensing or non-condensing.".into()])
+            );
+            for id in [690201, 690205, 810002] {
+                assert!(boiler_ask(hot_water.clone(), Some(id)).1.is_empty(), "{id}");
+            }
+        }
+        for hot_water in [
+            json!({"hw": {"type": "CombiBoiler"}}),
+            json!({"hw": {"type": "CombiBoiler", "HeatSourceWet": "Boiler"}}),
+        ] {
+            assert_eq!(
+                boiler_ask(hot_water.clone(), None),
+                (vec!["Combi Boiler".into()], vec!["'Boiler' needs a HEM Database product. Pick the combi boiler product, condensing or non-condensing.".into()])
+            );
+            assert!(boiler_ask(hot_water.clone(), Some(690201)).1.is_empty());
+            assert_eq!(
+                boiler_ask(hot_water, Some(690205)).1,
+                ["'Boiler': product 'HEM Default Regular Boiler Condensing Mains Gas' (picked on the element) is a regular boiler, which combi boiler hot water cannot use. Pick a combi boiler product."]
+            );
+        }
+    }
+
+    /// With two boilers, hot water with no link narrows neither: the assessor has not said which.
+    #[test]
+    fn a_combi_with_no_link_narrows_no_boiler_of_two() {
+        let mut model = json!({
+            "EnergySupply": {"mains gas": {"fuel": "mains_gas"}},
+            "HeatSourceWet": {
+                "a": {"type": "Boiler", "EnergySupply": "mains gas"},
+                "b": {"type": "Boiler", "EnergySupply": "mains gas"},
+                "hp": {"type": "HeatPump", "source_type": "Ground"}
+            },
+            "HotWaterSource": {"hw": {"type": "CombiBoiler"}}
+        });
+        let kinds = |model: &mut Value| -> Vec<usize> {
+            resolve(model, &Settings::default())
+                .0
+                .iter()
+                .filter(|s| s.system_type == "Boiler")
+                .map(|s| s.technology_types.len())
+                .collect()
+        };
+        assert_eq!(kinds(&mut model), [3, 3]);
+        model["HotWaterSource"]["hw"]["HeatSourceWet"] = json!("b");
+        assert_eq!(kinds(&mut model), [3, 1]);
+        // A heat pump beside one boiler cannot heat a combi's hot water, so the boiler is the one.
+        model["HotWaterSource"]["hw"]["HeatSourceWet"] = Value::Null;
+        model["HeatSourceWet"].as_object_mut().unwrap().remove("a");
+        assert_eq!(kinds(&mut model), [1]);
+    }
+
+    /// The model's radiator changes nothing here, and a radiator added later still takes it: nothing to tell the assessor.
+    #[test]
+    fn a_model_radiator_that_no_radiator_needs_gives_no_notice() {
+        for emitters in [
+            json!([{"wet_emitter_type": "radiator", "length": 1.4, "product_id": 650061}]),
+            json!([]),
+        ] {
+            let mut model = json!({"SpaceHeatSystem": {"rads": {"type": "WetDistribution", "emitters": emitters}}});
+            let settings = Settings {
+                radiator: Some(650047),
+                ufh: Some(640001),
+                ..Settings::default()
+            };
+            let (_, errors, notices) = resolve(&mut model, &settings);
+            let said: Vec<&str> = notices.iter().map(|n| n.message.as_str()).collect();
+            assert!(errors.is_empty() && said.is_empty(), "{errors:?} {said:?}");
+        }
+    }
+
+    /// The picker shows a radiator's type in words on this target as on the others: "T22" alone says nothing on site.
+    #[test]
+    fn a_radiator_choice_names_its_type_in_words() {
+        let mut model = json!({
+            "SpaceHeatSystem": {"rads": {"type": "WetDistribution", "emitters": [{"wet_emitter_type": "radiator"}]}}
+        });
+        let mut candidates = BTreeMap::new();
+        resolve_products(
+            &mut model,
+            &db(),
+            &Settings::default(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut candidates,
+        );
+        let types: BTreeSet<&str> = candidates
+            .values()
+            .flatten()
+            .filter_map(|c| c.radiator_type.as_deref())
+            .collect();
+        assert!(types.contains("Double panel (T22)"), "{types:?}");
+        assert!(
+            types
+                .iter()
+                .all(|t| t.contains(" panel") || t.ends_with(" radiator")),
+            "{types:?}"
+        );
     }
 
     #[test]
@@ -1886,7 +2615,7 @@ pub(crate) mod tests {
         assert_eq!(errors.len(), 1);
         assert!(errors[0]
             .message
-            .contains("Metadata row 'Product_ufh' is 'x'"));
+            .contains("The underfloor heating for the model is 'x'"));
     }
 
     #[test]
@@ -1990,6 +2719,29 @@ pub(crate) mod tests {
             .contains("a new-build EPC must state its curve"));
     }
 
+    /// The editor's "Clear" on a curve beside stated coefficients removes the curve: the conflict
+    /// it names goes, and the run uses the coefficients.
+    #[test]
+    fn clearing_the_curve_clears_the_conflict() {
+        let model = |controller: Value| {
+            json!({
+                "IsExistingBuilding": true,
+                "HeatSourceWet": {"hp": {"type": "HeatPump"}},
+                "SpaceHeatSystem": {"rads": {"type": "WetDistribution", "HeatSource": {"name": "hp"}, "emitters": [{"wet_emitter_type": "radiator"}], "ecodesign_controller": controller}}
+            })
+        };
+        let coefficients = json!({"ecodesign_control_class": 2, "weather_comp_a": 1, "weather_comp_b": 1, "weather_comp_c": 1, "min_flow_temp": 25});
+        let mut with_curve = coefficients.clone();
+        with_curve["weather_compensation_curve_id"] = json!(4);
+        let codes = |controller: Value| {
+            let (mut errors, mut notices) = (Vec::new(), Vec::new());
+            apply_weather_curves(&mut model(controller), &db(), &mut errors, &mut notices);
+            errors.into_iter().map(|e| e.code).collect::<Vec<_>>()
+        };
+        assert_eq!(codes(with_curve), ["E_WEATHER_CURVE_CONFLICT"]);
+        assert_eq!(codes(coefficients), Vec::<String>::new());
+    }
+
     #[test]
     fn a_heated_zone_derives_its_convective_fraction() {
         let slot = |path: &str, id: u64| ProductSlot {
@@ -2012,9 +2764,10 @@ pub(crate) mod tests {
                     "rads": {"type": "WetDistribution", "emitters": [{"wet_emitter_type": "radiator"}, {"wet_emitter_type": "radiator"}]},
                     "mixed": {"type": "WetDistribution", "emitters": [{"wet_emitter_type": "radiator"}, {"wet_emitter_type": "radiator"}]},
                     "inline": {"type": "InstantElecHeater", "frac_convective": 0.95},
-                    "none": {"type": "InstantElecHeater"}
+                    "none": {"type": "InstantElecHeater"},
+                    "bare": {"type": "WetDistribution"}
                 },
-                "Zone": {"a": {"SpaceHeatSystem": "rads"}, "b": {"SpaceHeatSystem": "mixed"}, "c": {"SpaceHeatSystem": ["inline"]}, "d": {"SpaceHeatSystem": "none"}, "e": {}, "f": {"SpaceHeatSystem": "none", "frac_convective_heating": 0.5}}
+                "Zone": {"a": {"SpaceHeatSystem": "rads"}, "b": {"SpaceHeatSystem": "mixed"}, "c": {"SpaceHeatSystem": ["inline"]}, "d": {"SpaceHeatSystem": "none"}, "e": {}, "f": {"SpaceHeatSystem": "none", "frac_convective_heating": 0.5}, "g": {"SpaceHeatSystem": "bare"}}
             })
         };
         // 650047 is T22 (0.82); 650000 is T10 (0.44).
@@ -2026,37 +2779,179 @@ pub(crate) mod tests {
         ];
         let run = |existing: bool| {
             let mut model = model(existing);
-            let mut errors = Vec::new();
-            derive_zone_frac_convective(&mut model, &db(), &slots, &mut errors);
-            let codes: Vec<String> = errors.iter().map(|e| e.path.clone()).collect();
-            let messages: Vec<String> = errors.iter().map(|e| e.message.clone()).collect();
-            (model, codes, messages)
+            let (mut errors, mut notices) = (Vec::new(), Vec::new());
+            derive_zone_frac_convective(&mut model, &db(), &slots, &mut errors, &mut notices);
+            let named = |path: &str, message: &str| (path.to_string(), message.to_string());
+            (
+                model,
+                errors
+                    .iter()
+                    .map(|e| named(&e.path, &e.message))
+                    .collect::<Vec<_>>(),
+                notices
+                    .iter()
+                    .map(|n| named(&n.path, &n.message))
+                    .collect::<Vec<_>>(),
+            )
         };
-        let (new, errors, messages) = run(false);
-        // Each names what to change in the editor: the emitters' Convection fraction.
-        assert!(
-            messages[0].contains("Zone 'b'")
-                && messages[0].contains("Give them all the same Convection fraction")
-        );
-        assert!(
-            messages[1].contains("an emitter of 'none' has no convection fraction")
-                && messages[1].contains("Enter the emitter's Convection fraction")
-        );
+        let (new, errors, notices) = run(false);
         assert_eq!(new["Zone"]["a"]["frac_convective_heating"], 0.82);
+        // Two panel types: the first radiator's.
+        assert_eq!(new["Zone"]["b"]["frac_convective_heating"], 0.82);
         assert_eq!(new["Zone"]["c"]["frac_convective_heating"], 0.95);
         assert_eq!(new["Zone"]["f"]["frac_convective_heating"], 0.5);
         assert!(new["Zone"]["e"].get("frac_convective_heating").is_none());
+        // A circuit with no emitters is E059's ("has no emitters"), not a fraction fault.
+        assert!(new["Zone"]["g"].get("frac_convective_heating").is_none());
+        // Only the zone whose emitters differ has a note.
+        assert_eq!(
+            notices,
+            [(
+                "/SpaceHeatSystem/mixed/emitters/0".to_string(),
+                "The heat emitters of zone '\u{2}b' have different convective fractions, so Vulcan uses the convective fraction of '0' (0.82) for the zone.".to_string()
+            )]
+        );
         assert_eq!(
             errors,
-            [
-                "/Zone/b/frac_convective_heating",
-                "/Zone/d/frac_convective_heating"
-            ]
+            [(
+                "/SpaceHeatSystem/none/frac_convective".to_string(),
+                "Zone '\u{2}d' takes its convective fraction from 'none', which has none. Enter the Convective fraction of 'none'.".to_string()
+            )]
         );
-        // Existing build: HEMIE takes the first emitter, so mixed emitters derive.
-        let (existing, errors, _) = run(true);
-        assert_eq!(existing["Zone"]["b"]["frac_convective_heating"], 0.82);
-        assert_eq!(errors, ["/Zone/d/frac_convective_heating"]);
+        // Existing build: HEMIE Geometry replaces the zone and takes no fraction.
+        let (existing, errors, notices) = run(true);
+        assert_eq!(existing, model(true));
+        assert!(errors.is_empty() && notices.is_empty());
+    }
+
+    /// The zone's fraction is the first emitter's of its main heating, whatever else heats it: each
+    /// case is one zone's systems, its fraction, and the emitter that its note names.
+    #[test]
+    fn a_zone_with_mixed_heating_takes_the_first_emitter_of_its_main_heating() {
+        // 650047 is T22 (0.82), 1000000 underfloor heating (blank, 0.5), 310000 a fan coil (1),
+        // 697101 a storage heater (0.9), 820601 a gas fire (0.7).
+        let wet = |ids: &[Option<u64>]| json!({"type": "WetDistribution", "emitters": ids.iter().map(|id| json!({"product_id": id, "frac_convective": 0.4})).collect::<Vec<_>>()});
+        let (radiator, ufh, fan_coil) = (Some(650047), Some(1000000), Some(310000));
+        let fire = json!({"type": "CombustionRoomHeater", "product_id": 820601});
+        let storage = |id: Option<u64>| json!({"type": "ElecStorageHeater", "product_id": id});
+        let mixed = |name: &str, value: &str| {
+            format!("The heat emitters of zone '\u{2}z' have different convective fractions, so Vulcan uses the convective fraction of '{name}' ({value}) for the zone.")
+        };
+        let ufh_note = "Underfloor heating takes the HEM Database default of 0.5, because its product gives no convective fraction.";
+        type Note = Option<(&'static str, String)>;
+        let cases: [(&str, Value, Value, Note); 9] = [
+            (
+                "underfloor first",
+                json!({"rads": wet(&[ufh, radiator])}),
+                json!(0.5),
+                Some((
+                    "/SpaceHeatSystem/rads/emitters/0",
+                    format!("{} {ufh_note}", mixed("0", "0.5")),
+                )),
+            ),
+            (
+                "radiator first",
+                json!({"rads": wet(&[radiator, ufh])}),
+                json!(0.82),
+                Some((
+                    "/SpaceHeatSystem/rads/emitters/0",
+                    format!("{} {ufh_note}", mixed("0", "0.82")),
+                )),
+            ),
+            // A typed fraction reaches nothing: the engine reads the product's.
+            (
+                "all underfloor",
+                json!({"rads": wet(&[ufh, ufh])}),
+                json!(0.5),
+                Some(("/SpaceHeatSystem/rads/emitters/0", ufh_note.to_string())),
+            ),
+            (
+                "fan coil",
+                json!({"rads": wet(&[fan_coil])}),
+                json!(1.0),
+                None,
+            ),
+            // 'a fire' comes before 'rads' in the model, but a fire is not the main heating.
+            (
+                "radiators and a fire",
+                json!({"a fire": fire.clone(), "rads": wet(&[radiator])}),
+                json!(0.82),
+                Some(("/SpaceHeatSystem/rads/emitters/0", mixed("0", "0.82"))),
+            ),
+            (
+                "storage heater and a fire",
+                json!({"storage": storage(Some(697101)), "a fire": fire}),
+                json!(0.9),
+                Some(("/SpaceHeatSystem/storage", mixed("storage", "0.9"))),
+            ),
+            (
+                "storage heater",
+                json!({"storage": storage(Some(697101))}),
+                json!(0.9),
+                None,
+            ),
+            // A product not picked keeps its own ask: the first one leaves the zone blank.
+            (
+                "first not picked",
+                json!({"rads": wet(&[None, radiator])}),
+                Value::Null,
+                None,
+            ),
+            (
+                "second not picked",
+                json!({"rads": wet(&[radiator, None])}),
+                json!(0.82),
+                None,
+            ),
+        ];
+        for (case, systems, fraction, named) in cases {
+            let slots: Vec<ProductSlot> = systems
+                .as_object()
+                .unwrap()
+                .iter()
+                .flat_map(|(name, system)| match system["emitters"].as_array() {
+                    Some(emitters) => emitters
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| {
+                            let path = format!("/SpaceHeatSystem/{name}/emitters/{i}");
+                            (path, e["product_id"].as_u64())
+                        })
+                        .collect(),
+                    None => vec![(
+                        format!("/SpaceHeatSystem/{name}"),
+                        system["product_id"].as_u64(),
+                    )],
+                })
+                .map(|(path, product_id)| ProductSlot {
+                    path,
+                    system_type: String::new(),
+                    product_id,
+                    source: ProductSource::Product,
+                    label: None,
+                    rule: String::new(),
+                    technology_types: vec![],
+                    default_source: None,
+                    candidates: None,
+                    row: None,
+                    row_path: None,
+                })
+                .collect();
+            let names: Vec<&String> = systems.as_object().unwrap().keys().collect();
+            let mut model = json!({"IsExistingBuilding": false, "Zone": {"z": {"SpaceHeatSystem": names}}, "SpaceHeatSystem": systems});
+            let (mut errors, mut notices) = (Vec::new(), Vec::new());
+            derive_zone_frac_convective(&mut model, &db(), &slots, &mut errors, &mut notices);
+            assert!(errors.is_empty(), "{case}: {errors:?}");
+            assert_eq!(
+                model["Zone"]["z"]["frac_convective_heating"], fraction,
+                "{case}"
+            );
+            let notes: Vec<(&str, String)> = notices
+                .iter()
+                .map(|n| (n.path.as_str(), n.message.clone()))
+                .collect();
+            assert_eq!(notes, Vec::from_iter(named), "{case}");
+        }
     }
 
     #[test]
@@ -2085,9 +2980,10 @@ pub(crate) mod tests {
             row: None,
             row_path: None,
         }];
-        let mut errors = Vec::new();
-        derive_zone_frac_convective(&mut model, &db(), &slots, &mut errors);
+        let (mut errors, mut notices) = (Vec::new(), Vec::new());
+        derive_zone_frac_convective(&mut model, &db(), &slots, &mut errors, &mut notices);
         assert!(errors.is_empty(), "{errors:?}");
+        assert!(notices.is_empty(), "{notices:?}");
         let zone = |name: &str| model["Zone"][name]["frac_convective_heating"].clone();
         assert_eq!(zone("stove"), 0.7);
         assert_eq!(zone("panel"), 0.7);
@@ -2125,10 +3021,57 @@ pub(crate) mod tests {
                 "/WWHRS/w"
             ]
         );
-        assert!(errors[0].message.contains("without sinkType Water"));
+        assert!(
+            errors[0].message.contains("without sink type water"),
+            "{}",
+            errors[0].message
+        );
         let ok = |path: &str| slots.iter().find(|s| s.path == path).unwrap().product_id;
         assert_eq!(ok("/HeatSourceWet/gas on gas"), Some(690205));
         assert_eq!(ok("/HeatSourceWet/back boiler"), Some(820602));
+    }
+
+    /// A picked product of another fuel fails where the data has a product of the supply's fuel.
+    /// Where none burns it (a wood-log stove, house coal in a solid fuel boiler), the supply's
+    /// fuel stands and a notice names both fuels.
+    #[test]
+    fn a_picked_product_of_another_fuel_fails_or_names_both_fuels() {
+        let check = |supply: &str, section: &str, system: Value| {
+            let model = json!({
+                "EnergySupply": {"s": {"fuel": supply}},
+                section: {"Stove": system}
+            });
+            let (mut errors, mut notices) = (Vec::new(), Vec::new());
+            check_product_fuels(&model, &db(), &mut errors, &mut notices);
+            let errors: Vec<String> = errors.into_iter().map(|e| e.message).collect();
+            let notices: Vec<String> = notices
+                .into_iter()
+                .map(|n| format!("{} {}", n.path, n.message))
+                .collect();
+            (errors, notices)
+        };
+        let stove = |id: u64| json!({"type": "CombustionRoomHeater", "product_id": id, "EnergySupply": "s"});
+        let (errors, notices) = check("wood_logs", "SpaceHeatSystem", stove(820631));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            notices,
+            ["/SpaceHeatSystem/Stove/product_id 'Stove': its product burns house coal, but its energy supply is wood logs. The HEM Database has no product of this type that burns wood logs, so HEM:EPC uses this product's data with the prices and carbon factors of wood logs."]
+        );
+        let (errors, notices) = check("house_coal", "SpaceHeatSystem", stove(820635));
+        assert_eq!(
+            errors,
+            ["'Stove': its product burns wood pellets, but its energy supply is house coal. Pick a product that burns house coal."]
+        );
+        assert!(notices.is_empty());
+        assert_eq!(
+            check("house_coal", "SpaceHeatSystem", stove(820631)),
+            (vec![], vec![])
+        );
+        // A smokeless solid fuel boiler on house coal, which no boiler product burns: it runs.
+        let boiler = json!({"type": "SolidFuelBoiler", "product_id": 710001, "EnergySupply": "s"});
+        let (errors, notices) = check("house_coal", "HeatSourceWet", boiler);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(notices[0].contains("burns smokeless fuel, but its energy supply is house coal"));
     }
 
     #[test]
@@ -2145,6 +3088,164 @@ pub(crate) mod tests {
         );
         assert!(ProductDatabase::parse(&data)
             .unwrap_err()
-            .contains("WeatherCompensationCurve"));
+            .contains("Weather compensation curve"));
+    }
+
+    /// A blank input with one candidate takes it, with its source; with two candidates it stays
+    /// blank for the schema to ask.
+    #[test]
+    fn a_blank_input_with_one_candidate_takes_it() {
+        let run = |supplies: Value| {
+            let mut model = json!({
+                "EnergySupply": supplies,
+                "HeatSourceWet": {"hp": {"type": "HeatPump", "product_id": 693000, "boiler": {"EnergySupply": "mains gas"}},
+                    "gas": {"type": "Boiler", "EnergySupply": "mains gas"}, "solid": {"type": "SolidFuelBoiler", "EnergySupply": "mains gas"}},
+                "HeatSourceWarmAir": {"wa": {"type": "WarmAirCombustion", "EnergySupply": "mains gas"}},
+                // A room heater whose product gives auxiliary power fields.
+                "SpaceHeatSystem": {"rh": {"type": "CombustionRoomHeater", "product_id": 820601, "EnergySupply": "mains gas"}},
+                "SpaceCoolSystem": {"ac": {"type": "AirConditioning"}},
+                "HotWaterSource": {"hw": {"type": "StorageTank", "HeatSource": {"hwo_hp": {"type": "HeatPump_HWOnly"}, "immersion": {"type": "ImmersionHeater"}}}},
+                "InfiltrationVentilation": {"MechanicalVentilation": {"MEV": {"vent_type": "Intermittent MEV"}}},
+                "OnSiteGeneration": {"PV": {"type": "PhotovoltaicSystem"}}
+            });
+            let mut derived = Vec::new();
+            fill_single_candidates(&mut model, Some(&db()), &Map::new(), &mut derived);
+            let got: Vec<(String, String, Value, Option<String>)> = derived
+                .into_iter()
+                .map(|d| (d.path, d.field, d.value, d.from))
+                .collect();
+            (model, got)
+        };
+        let only = || Some("from the only electricity supply".to_string());
+        let (model, derived) =
+            run(json!({"mains elec": {"fuel": "electricity"}, "mains gas": {"fuel": "mains_gas"}}));
+        // Each system that takes an auxiliary supply gets the only electricity supply.
+        let aux = |path: &str| {
+            (
+                path.to_string(),
+                "EnergySupply_aux".to_string(),
+                json!("mains elec"),
+                only(),
+            )
+        };
+        assert_eq!(
+            derived,
+            vec![
+                aux("/HeatSourceWet/gas"),
+                aux("/HeatSourceWet/solid"),
+                aux("/HeatSourceWarmAir/wa"),
+                // A hybrid heat pump's boiler: its auxiliary supply, not its fuel.
+                aux("/HeatSourceWet/hp/boiler"),
+                aux("/SpaceHeatSystem/rh"),
+                (
+                    "/HeatSourceWet/hp".into(),
+                    "EnergySupply".into(),
+                    json!("mains elec"),
+                    only()
+                ),
+                (
+                    "/HeatSourceWet/hp".into(),
+                    "source_type".into(),
+                    json!("OutsideAir"),
+                    Some("from the product".into())
+                ),
+                (
+                    "/SpaceCoolSystem/ac".into(),
+                    "EnergySupply".into(),
+                    json!("mains elec"),
+                    only()
+                ),
+                (
+                    "/HotWaterSource/hw/HeatSource/hwo_hp".into(),
+                    "EnergySupply".into(),
+                    json!("mains elec"),
+                    only()
+                ),
+                (
+                    "/HotWaterSource/hw/HeatSource/immersion".into(),
+                    "EnergySupply".into(),
+                    json!("mains elec"),
+                    only()
+                ),
+                (
+                    "/InfiltrationVentilation/MechanicalVentilation/MEV".into(),
+                    "EnergySupply".into(),
+                    json!("mains elec"),
+                    only()
+                ),
+                (
+                    "/OnSiteGeneration/PV".into(),
+                    "EnergySupply".into(),
+                    json!("mains elec"),
+                    only()
+                ),
+            ]
+        );
+        assert_eq!(model["SpaceCoolSystem"]["ac"]["EnergySupply"], "mains elec");
+        // Two electricity supplies: no supply is filled; the product still gives the source type.
+        let (model, derived) =
+            run(json!({"mains elec": {"fuel": "electricity"}, "second": {"fuel": "electricity"}}));
+        assert_eq!(derived.len(), 1, "{derived:?}");
+        assert!(model["SpaceCoolSystem"]["ac"].get("EnergySupply").is_none());
+    }
+
+    /// AUX_SUPPLY_TYPES are the types whose HEM:EPC schema requires an auxiliary supply.
+    #[test]
+    fn the_aux_supply_types_are_the_schemas() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../data/schemas/hem_epc_orchestrator_input.schema.json"
+        ))
+        .unwrap();
+        let mut required: Vec<&str> = schema["$defs"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|d| {
+                d["required"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|f| f == "EnergySupply_aux"))
+            })
+            .filter_map(|d| d["properties"]["type"]["const"].as_str())
+            .collect();
+        required.sort_unstable();
+        required.dedup();
+        let mut ours = AUX_SUPPLY_TYPES.to_vec();
+        ours.sort_unstable();
+        assert_eq!(required, ours);
+    }
+
+    /// A heat interface unit on a heat network takes the network's supply object, whose product
+    /// the unit picks; a named supply it still states is not used, and a notice says so.
+    #[test]
+    fn a_heat_network_unit_takes_the_networks_supply() {
+        let mut model = json!({"HeatSourceWet": {
+            "on": {"type": "HIU", "is_heat_network": true, "EnergySupply": {"product_id": 210008}},
+            "named": {"type": "HIU", "is_heat_network": true, "EnergySupply": "mains gas"},
+            "off": {"type": "HIU", "is_heat_network": false, "EnergySupply": "mains gas"},
+            "left": {"type": "HIU", "is_heat_network": false, "EnergySupply": {"product_id": 210008}}
+        }});
+        let mut notices = Vec::new();
+        heat_network_supplies(
+            &mut model,
+            &ProductDatabase::parse(&pinned()).unwrap(),
+            &mut notices,
+        );
+        let units = &model["HeatSourceWet"];
+        assert_eq!(
+            units["on"]["EnergySupply"],
+            json!({"product_id": 210008, "name": "on", "is_export_capable": false})
+        );
+        assert_eq!(
+            units["named"]["EnergySupply"],
+            json!({"name": "named", "is_export_capable": false})
+        );
+        assert_eq!(units["off"]["EnergySupply"], "mains gas");
+        // Off a network, a network supply left from Yes goes; the required supply asks for one.
+        assert!(units["left"].get("EnergySupply").is_none());
+        let messages: Vec<&str> = notices.iter().map(|n| n.message.as_str()).collect();
+        assert_eq!(messages, [
+            "'named' is on a heat network, so it takes its heat from the network, not from energy supply 'Mains gas'.",
+            "'left' is not on a heat network, so it does not use the heat network picked for it.",
+        ]);
     }
 }

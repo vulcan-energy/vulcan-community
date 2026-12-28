@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { BuildingElementGround, Element } from '../../geometry/types';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { computeGroundExposedPerimeterDetails, elementsWithSharedFloorWallsTakenOut, sharedTreatedFloorEdges } from '../groundExposedPerimeter';
+import { computeGroundExposedPerimeterDetails, elementsWithSharedFloorWallsTakenOut, insideWallStretches, sharedTreatedFloorEdges, wallStretchesBetweenFloors } from '../groundExposedPerimeter';
 import { parseCsvToGeometry } from '../../geometry/io/parseCsvToGeometry';
 import { editorFloorsAndElementsForParsedCsv } from '../floorDerivation';
 import { proposeAutoThermalBridges } from '../../geometry/thermalBridge/autoThermalBridgePipeline';
@@ -174,7 +174,6 @@ describe('computeGroundExposedPerimeterDetails', () => {
     }, ground);
 
     expect(result.valueM).toBe(0);
-    expect(result.linkedBoundaryPerimeterM).toBe(0);
     expect(result.exposedRuns).toEqual([]);
     expect(result.excludedRuns).toEqual([]);
   });
@@ -410,5 +409,175 @@ describe('a shaped gable partly on a shared line', () => {
       ground('Extension', [[8, 0], [11, 0], [11, 3], [8, 3]]),
     ]);
     expect(out.find((e) => e.id === 'gable')).toBe(gable);
+  });
+});
+
+/** `walls_between_floors.json`, which the converter's test reads too: its lengths are worked by hand. */
+describe('a wall between two floors, wherever the floors stop', () => {
+  type Drawn = { name: string; type?: string; storey?: number; zone?: string; height?: number; dormer?: boolean; top?: number[][]; pitch?: number | null };
+  type Case = {
+    name: string;
+    floors: Array<Drawn & { ring: number[][] }>;
+    walls: Array<Drawn & { line: number[][] }>;
+    sent?: Record<string, number>;
+    area?: Record<string, number>;
+    perimeter?: Record<string, number>;
+  };
+  const { cases } = JSON.parse(readFileSync(join(
+    import.meta.dirname,
+    '../../../../../crates/vulcan-model-transform/tests/fixtures/walls_between_floors.json',
+  ), 'utf8')) as { cases: Case[] };
+  const drawn = (one: Case, bearing: number): Element[] => {
+    const [sin, cos] = [Math.sin((bearing * Math.PI) / 180), Math.cos((bearing * Math.PI) / 180)];
+    const cm = (v: number) => Math.round(v * 100) / 100;
+    const element = ({ name, type, storey = 0, zone = 'z1', height = 2.65, dormer, top, ...own }: Drawn, points: number[][], ownType: string, pitch: number) => ({
+      id: name, name, zoneId: zone, type: type ?? ownType, pitch: own.pitch === undefined ? pitch : own.pitch ?? undefined, height, parent_element: null,
+      coordinates: points.map(([x, y]) => ({ x: cm(x! * cos - y! * sin), y: cm(x! * sin + y! * cos), z: storey })),
+      ...(dormer ? { extra_json: { dormer_bundle: {} } } : {}),
+      ...(top ? { extra_json: { geometry_face: { top_profile: top.map(([t, h]) => ({ t, h })) } } } : {}),
+    });
+    return [
+      ...one.floors.map((floor) => element(floor, floor.ring, 'BuildingElementGround', floor.type === 'BuildingElementOpaque' ? 180 : 0)),
+      ...one.walls.map((wall) => element(wall, wall.line, 'BuildingElementOpaque', 90)),
+    ] as unknown as Element[];
+  };
+  const bearings = [0, 12, 17, 37, 45, 90, 200, 203];
+
+  it.each(cases)('$name', (one) => {
+    for (const bearing of bearings) {
+      const elements = drawn(one, bearing);
+      const sent = elementsWithSharedFloorWallsTakenOut(elements);
+      const stretches = [0, 1].flatMap((storey) => wallStretchesBetweenFloors(elements, storey));
+      for (const { name, line, type, dormer } of one.walls) {
+        if (one.sent?.[name] === undefined) continue;
+        const length = Math.hypot(line[1]![0]! - line[0]![0]!, line[1]![1]! - line[0]![1]!);
+        // A party wall and a dormer's wall go as drawn; a stretch only marks their line as inside.
+        const own = type === 'BuildingElementPartyWall' || dormer ? [] : stretches.filter(({ wall }) => wall.name === name);
+        const inside = own.reduce((sum, { interval }) => sum + interval[1] - interval[0], 0);
+        expect(Math.abs(length - inside - one.sent[name]!), `${name} at ${bearing}: ${inside} inside`).toBeLessThan(0.03);
+        // The thermal bridge pipeline takes the walls the converter sends; a wall outside on both sides keeps its line.
+        const kept = sent.find((element) => element.name === name)?.coordinates;
+        const left = kept ? Math.hypot(kept[1]!.x - kept[0]!.x, kept[1]!.y - kept[0]!.y) : 0;
+        expect([one.sent[name], length].some((want) => Math.abs(left - want!) < 0.03), `${name} at ${bearing}: ${left} kept`).toBe(true);
+      }
+      // Above the lower room's walls, a wall between two rooms is outside.
+      const upTo = insideWallStretches(elements, 0);
+      for (const [name, squareMetres] of Object.entries(one.area ?? {})) {
+        const { line, height = 2.65 } = one.walls.find((wall) => wall.name === name)!;
+        const length = Math.hypot(line[1]![0]! - line[0]![0]!, line[1]![1]! - line[0]![1]!);
+        const inside = upTo.filter(({ wall }) => wall.name === name)
+          .reduce((sum, { interval, upToM }) => sum + (interval[1] - interval[0]) * Math.min(height, upToM), 0);
+        expect(Math.abs(length * height - inside - squareMetres), `${name} at ${bearing}: ${inside} m² inside`).toBeLessThan(0.09);
+        const kept = sent.some((element) => element.name === name);
+        expect(kept, `${name} at ${bearing}`).toBe(squareMetres > 0);
+      }
+      const byId = Object.fromEntries(elements.map((element) => [element.id, element]));
+      for (const [name, metres] of Object.entries(one.perimeter ?? {})) {
+        const { valueM } = computeGroundExposedPerimeterDetails(byId, byId[name] as BuildingElementGround);
+        expect(Math.abs(valueM - metres), `${name} at ${bearing}: ${valueM} m exposed`).toBeLessThan(0.06);
+      }
+    }
+  });
+});
+
+/**
+ * `walls_between_floors_random.json` holds what the converter gives on random plans (`shared_walls.rs`
+ * `random_plans_for_the_editors_copy_are_up_to_date`); this copy of the rule gives the same on the same plans.
+ */
+describe('the converter\'s walls between two floors on random plans', () => {
+  type Ends = [number, number, number, number];
+  const { ways, plans } = JSON.parse(readFileSync(join(
+    import.meta.dirname,
+    '../../../../../crates/vulcan-model-transform/tests/fixtures/walls_between_floors_random.json',
+  ), 'utf8')) as { ways: Array<[number, number]>; plans: Array<[Array<[string, string, Ends, number | null]>, Array<[string, Ends?]>]> };
+
+  /** The converter test's `random_plan`, roll for roll: change both together. */
+  const randomPlan = (seed: number): Element[] => {
+    let state = seed;
+    const roll = (n: number) => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return (state >>> 16) % n;
+    };
+    const pick = (from: number[]) => from[roll(from.length)]!;
+    const rooms: number[][] = [[0, 0, 300 + 10 * roll(60), 300 + 10 * roll(60)]];
+    const facing = [4];
+    const count = 2 + roll(2);
+    for (let k = 1; k < count; k += 1) {
+      const from = rooms[roll(k)]!;
+      const east = roll(2);
+      const side = east ? from[3]! - from[1]! : from[2]! - from[0]!;
+      const any = 100 + roll(500);
+      const width = pick([60, 90, side, any]);
+      const [shallow, deep] = [20 + roll(60), 100 + roll(400)];
+      const depth = pick([shallow, deep]);
+      const [small, wide] = [roll(10), roll(50)];
+      const gap = pick([0, 0, small, 30, wide]);
+      const [right, left] = [roll(40), -roll(35)];
+      const start = pick([0, right, left, side - width]);
+      const [x, y] = east ? [from[2]! + gap, from[1]! + start] : [from[0]! + start, from[3]! + gap];
+      rooms.push(east ? [x, y, x + depth, y + width] : [x, y, x + width, y + depth]);
+      facing.push(3 * east);
+    }
+    const [cos, sin] = ways[roll(ways.length)]!;
+    const cm = (v: number) => Math.floor(v + 0.5) / 100;
+    const element = (name: string, type: string, points: number[][], pitch: number, height: number) => ({
+      id: name, name, zoneId: 'z1', type, pitch, height, parent_element: null,
+      coordinates: points.map(([x, y]) => ({ x: cm(x! * cos - y! * sin), y: cm(x! * sin + y! * cos), z: 0 })),
+    }) as unknown as Element;
+    const floors: Element[] = [];
+    const walls: Element[] = [];
+    rooms.forEach(([x0, y0, x1, y1]: number[], k) => {
+      const any = roll(71) - 35;
+      const out = pick([0, 15, -15, 30, -30, 35, -35, any]);
+      const loose = roll(3) === 0 ? 1 : 0;
+      const off = ([x, y]: number[]): number[] => {
+        const dx = loose * (roll(11) - 5);
+        return [x! + dx, y! + loose * (roll(11) - 5)];
+      };
+      const ring = [[x0! - out, y0! - out], [x1! + out, y0! - out], [x1! + out, y1! + out], [x0! - out, y1! + out]].map(off);
+      const [at, step] = [x0! + roll(x1! - x0!), roll(60)];
+      if (roll(4) === 0) {
+        const y = ring[0]![1]!;
+        ring[1]![1] = y + step;
+        ring.splice(1, 0, [at, y], [at, y + step]);
+      }
+      if (roll(4) === 0) ring.reverse();
+      floors.push(element(`F${k}`, 'BuildingElementGround', ring, 0, 0));
+      const height = pick([230, 240, 270, 300]);
+      const corners = [[x0!, y0!], [x1!, y0!], [x1!, y1!], [x0!, y1!]];
+      for (let i = 0; i < 4; i += 1) {
+        const line = [corners[i]!, corners[(i + 1) % 4]!].map(off);
+        const missing = roll(8) === 0;
+        const shared = roll(2) === 0 && facing[k] === i;
+        const type = [...Array<string>(5).fill('BuildingElementOpaque'), 'BuildingElementAdjacentUnconditionedSpace_Simple',
+          'BuildingElementPartyWall', 'BuildingElementAdjacentConditionedSpace'][roll(8)]!;
+        const own = roll(6) === 0 ? 300 : height;
+        if (roll(4) === 0) line.reverse();
+        if (!missing && !shared) walls.push(element(`W${k}${i}`, type, line, 90, own / 100));
+      }
+    });
+    const outside = (wall: Element) => wall.type === 'BuildingElementOpaque';
+    return [...floors, ...walls.filter(outside), ...walls.filter((wall) => !outside(wall))];
+  };
+  const mm = (points: ReadonlyArray<readonly [number, number]>) => points.flat().map((v) => v * 1000);
+  /** The same names, and each length within a millimetre (both sides round). */
+  const same = (got: unknown, want: unknown): boolean => (Array.isArray(want)
+    ? Array.isArray(got) && got.length === want.length && want.every((item, i) => same(got[i], item))
+    : typeof want === 'number' ? typeof got === 'number' && Math.abs(got - want) <= 1.01 : got === want);
+
+  it('are the same here', () => {
+    const faults = plans.flatMap(([inside, changed], seed) => {
+      const elements = randomPlan(seed);
+      const found = insideWallStretches(elements, 0).map(({ edge, floorElements, upToM }) =>
+        [floorElements[0].name, floorElements[1].name, mm(edge), Number.isFinite(upToM) ? upToM * 1000 : null]);
+      const sent = new Map(elementsWithSharedFloorWallsTakenOut(elements).map((element) => [element.name, element]));
+      const moved = elements.filter((element) => element.coordinates.length === 2 && sent.get(element.name) !== element).map((element) => {
+        const now = sent.get(element.name);
+        return now ? [element.name, mm(now.coordinates.map(({ x, y }) => [x, y] as const))] : [element.name];
+      });
+      return same([found, moved], [inside, changed]) ? [] : [{ seed, found, inside, moved, changed }];
+    });
+    expect(plans.length).toBeGreaterThan(1000);
+    expect(faults.length, JSON.stringify(faults.slice(0, 3))).toBe(0);
   });
 });

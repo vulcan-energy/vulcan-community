@@ -58,6 +58,29 @@ export function isCanvasKeydownTargetAFormControl(target: EventTarget | null): b
   return !!el.closest('[role="menu"]');
 }
 
+/** On the wrapper of a space label's room type list: the label's id. */
+export const SPACE_LABEL_ROOM_TYPE_ATTR = 'data-space-label-room-type';
+
+/**
+ * Delete or Escape on the closed room type list of the selected space label is for the label: a click on the label puts
+ * the focus there, and a closed list uses neither key. An open list keeps them.
+ */
+export function isKeyForSelectedSpaceLabel(e: KeyboardEvent, selectedSpaceLabelId: string | null | undefined): boolean {
+  if (!selectedSpaceLabelId || e.ctrlKey || e.metaKey || e.altKey || !['Delete', 'Backspace', 'Escape'].includes(e.key)) return false;
+  if (!(e.target instanceof HTMLSelectElement)) return false;
+  if (e.target.closest(`[${SPACE_LABEL_ROOM_TYPE_ATTR}]`)?.getAttribute(SPACE_LABEL_ROOM_TYPE_ATTR) !== selectedSpaceLabelId) return false;
+  return !(globalThis.CSS?.supports?.('selector(:open)') && e.target.matches(':open'));
+}
+
+/** On a space label's row in the Space Labeller: the label's id. */
+export const SPACE_LABEL_ROW_ATTR = 'data-space-label-row';
+
+/** Delete with the focus in the row of a space label that is not the selected one: it would remove a label the assessor is not on. */
+export function isKeyInAnotherSpaceLabelRow(target: EventTarget | null, selectedSpaceLabelId: string): boolean {
+  const row = resolveKeyboardTargetEL(target)?.closest(`[${SPACE_LABEL_ROW_ATTR}]`);
+  return !!row && row.getAttribute(SPACE_LABEL_ROW_ATTR) !== selectedSpaceLabelId;
+}
+
 const TEXT_TYPING_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', 'tel', 'password', '']);
 
 /** Cmd/Ctrl+Y redo; Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z (redo on Windows) */

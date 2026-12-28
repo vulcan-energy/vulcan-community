@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { GeometryWorkspaceResourcePort } from '../../../geometry-editor-host/src/workspaceResourcePort';
 import type { Element } from '../geometry/types';
 import type { ChooserEntry } from '../components/PresetChooser';
 import { defaultsFileLabel } from '../lib/defaultsFiles';
-import { presetKindOf, type PresetKind } from '../lib/elementPresetFields';
+import { PRESET_FIELDS, presetKindOf, type PresetKind } from '../lib/elementPresetFields';
+import { displayBuildErrorRows, presetBlockers, type PresetAsked, type PresetTarget } from '../lib/buildErrorDisplay';
+import { usesEpcGlobalValues } from '../lib/globalSettingsValidation';
+import { resolveIssueTarget } from '../lib/issueTarget';
 import { presetFileName, presetNameProblem, TYPE_OF_ROW, writePresetFile } from '../lib/elementPresetFiles';
 import {
   fabricPresetFamily,
@@ -16,6 +19,7 @@ import {
   fabricRowKey,
   followedPreset,
   hasFabricPresetRules,
+  ownValueBlocks,
   PRESET_ID_KEY,
   presetValueFor,
   type FabricPreset,
@@ -26,9 +30,15 @@ import {
   choiceMessage,
   choosePresetPatch,
   clearOwnPatch,
+  fieldWords,
+  holdableValues,
+  keysMovedToPreset,
+  layersProblem,
+  layersStayWords,
   ownFollowedValues,
   ownOverrides,
   presetGives,
+  valuesForPreset,
   withOwnValues,
   presetFromElement,
   rowInfo,
@@ -46,6 +56,7 @@ import { askInToast, changeWithUndo, dismissUndoToast, showNotice } from '../lib
 import { useGeometryStore, useGeometryStoreApi } from '../stores/geometryStore';
 import { useFabricPresetRulesVersion } from './useFabricPresetRulesVersion';
 import { useTargetRules } from './useTargetRules';
+import type { BuildErrorItem } from '../types/buildErrors';
 
 /** How a key value reads in the chooser's menu: "U 0.22", "R 4.5". */
 const KEY_PREFIX: Readonly<Record<string, string>> = { u_value: 'U ', u_value_whole_wall: 'U ', g_value: 'g ', thermal_resistance_floor_construction: 'R ' };
@@ -53,6 +64,70 @@ const format = (value: number) => String(Math.round(value * 1000) / 1000);
 
 /** The kinds with a chooser: every kind a preset is for but internal walls (they follow one) and PV (it copies a file). */
 const CHOOSER_KINDS: ReadonlySet<PresetKind> = new Set(['wall', 'roof', 'door', 'window', 'party_wall', 'adjacent_wall', 'ground_floor']);
+
+/**
+ * The dwelling's preset and what its first presets are named for, where elements take presets; null where they take
+ * none: an existing building (the age band gives the fabric), or a model whose preset the target does not use or is
+ * not valid.
+ */
+function useDwellingPresetModel(): { preset: FabricPreset | null; base: PresetBase } | null {
+  const rules = useTargetRules();
+  const rulesVersion = useFabricPresetRulesVersion();
+  const { storedPreset, unusable, defaultsPath } = useGeometryStore(useShallow((state) => ({
+    storedPreset: state.fabricPreset, unusable: state.fabricPresetUnusable, defaultsPath: state.defaultsPath,
+  })));
+  const family = hasFabricPresetRules() && !rules.constructionBands ? fabricPresetFamily(rules) : undefined;
+  return useMemo(() => {
+    void rulesVersion;
+    if (!family || unusable || (storedPreset && (storedPreset.family !== family || fabricPresetProblem(storedPreset)))) return null;
+    return { preset: storedPreset, base: { name: defaultsPath ? defaultsFileLabel(defaultsPath) : 'Defaults file', family } };
+  }, [family, unusable, storedPreset, defaultsPath, rulesVersion]);
+}
+
+/**
+ * The Fabric tab's preset row that gives `element` the value `field` (`PresetAsked`): the preset the element follows,
+ * when the field is one it follows from a preset. Undefined for a field the element keeps as its own, an element no
+ * preset covers, and one whose preset the model does not have.
+ */
+function presetAskedFor(element: Element | undefined, field: string | undefined, preset: FabricPreset | null, base: PresetBase): PresetAsked | undefined {
+  if (!element || !field) return undefined;
+  const row = fabricRowKey(element);
+  if (!row || !PRESET_FIELDS[row as PresetKind]?.some((item) => item.follow && item.key === field)) return undefined;
+  // A fault on a value the element states itself (both a U-value and a resistance, say) is the element's to fix.
+  if (ownValueBlocks(element, field)) return undefined;
+  const followed = followedPreset(element, preset);
+  if (!followed || followed.missing) return undefined;
+  const entry = rowPresets(preset, row, base).find((item) => item.id === followed.id);
+  if (!entry) return undefined;
+  const { one, plural, heading } = rowInfo(row);
+  return { row, id: entry.id, name: entry.name, one, plural, heading };
+}
+
+/** `presetAskedFor` on the open model, for a run blocker's element and field; undefined everywhere where elements take no preset. */
+export function usePresetAskedOf(): (target: PresetTarget) => PresetAsked | undefined {
+  const dwelling = useDwellingPresetModel();
+  const elementsById = useGeometryStore((state) => state.elementsById);
+  return useCallback((target) => (dwelling ? presetAskedFor(target.elementId ? elementsById[target.elementId] : undefined, target.fieldKey, dwelling.preset, dwelling.base) : undefined),
+    [dwelling, elementsById]);
+}
+
+/**
+ * The run blockers that a preset row of the Fabric tab fixes (`presetBlockers`), from the Run blockers list's own
+ * items (`useRunBlockerListItems`): the Fabric tab marks itself with them, as the list joins them.
+ */
+export function usePresetBlockers(items: readonly BuildErrorItem[]) {
+  const presetOf = usePresetAskedOf();
+  const { zones, elementIds, elementsById } = useGeometryStore(useShallow((state) => ({
+    zones: state.zones, elementIds: state.elementIds, elementsById: state.elementsById,
+  })));
+  const epcForm = usesEpcGlobalValues(useTargetRules().requiredMetadataRows);
+  return useMemo(() => {
+    if (!items.length) return [];
+    const model = { zones, elements: elementIds.map((id) => elementsById[id]) };
+    const rows = displayBuildErrorRows(items, (path) => resolveIssueTarget(path, model), { epcForm }).filter((row) => row.item.severity !== 'warning' && row.derived.length === 0);
+    return presetBlockers(rows, (row) => row.target, presetOf);
+  }, [items, zones, elementIds, elementsById, epcForm, presetOf]);
+}
 
 /**
  * The element editor's preset chooser (`PresetChooser`): the dwelling's presets of the element's
@@ -68,18 +143,11 @@ const CHOOSER_KINDS: ReadonlySet<PresetKind> = new Set(['wall', 'roof', 'door', 
  * none). Null where elements take no preset: no type, an existing building (the age band gives the
  * fabric), or a model whose preset the target does not use or is not valid.
  */
-export function useDwellingPresets(row: FabricRow | null) {
+function useDwellingPresets(row: FabricRow | null) {
   const store = useGeometryStoreApi();
-  const rules = useTargetRules();
-  useFabricPresetRulesVersion();
-  const { storedPreset, unusable, defaultsPath } = useGeometryStore(useShallow((state) => ({
-    storedPreset: state.fabricPreset, unusable: state.fabricPresetUnusable, defaultsPath: state.defaultsPath,
-  })));
-  if (!row || !hasFabricPresetRules() || rules.constructionBands) return null;
-  const family = fabricPresetFamily(rules);
-  if (!family || unusable || (storedPreset && (storedPreset.family !== family || fabricPresetProblem(storedPreset)))) return null;
-  const preset: FabricPreset | null = storedPreset;
-  const base: PresetBase = { name: defaultsPath ? defaultsFileLabel(defaultsPath) : 'Defaults file', family };
+  const dwelling = useDwellingPresetModel();
+  if (!row || !dwelling) return null;
+  const { preset, base } = dwelling;
   const entries = rowPresets(preset, row, base);
   const type = TYPE_OF_ROW[row];
   const variant = type === 'BuildingElementOpaque' ? (row === 'door' ? 'external_door' : row) : undefined;
@@ -90,7 +158,8 @@ export function useDwellingPresets(row: FabricRow | null) {
     if (!key) return undefined;
     const own = entry.values[key];
     const value = typeof own === 'number' ? own : entry.id === null ? fromFile(key) : undefined;
-    return typeof value === 'number' ? `${KEY_PREFIX[key] ?? ''}${format(value)}` : undefined;
+    // One more preset with no U-value says so: an element that takes it needs its own.
+    return typeof value === 'number' ? `${KEY_PREFIX[key] ?? ''}${format(value)}` : key === 'u_value' && entry.id !== null && !entry.buildUp ? 'no U-value' : undefined;
   };
   return {
     preset, row, base, entries, fromFile,
@@ -132,7 +201,12 @@ export function useModelPresetChooser(
   const latest = () => store.getState().elementsById[element.id] ?? element;
   // What a preset gives the element: a type's first preset leaves each value it does not state to the defaults file.
   const held = (entry: PresetEntry): Record<string, unknown> => presetGives(entry, latest(), kind, fromFile);
-  const own = ownFollowedValues(element, kind);
+  /** What Update changes in the preset, from what the elements take now: the preset's value, else the defaults file's. */
+  const changesFrom = (el: Element) => {
+    const now = held(current);
+    return Object.entries(holdableValues(row, valuesForPreset(el, kind))).flatMap(([valueKey, value]) => (JSON.stringify(now[valueKey]) === JSON.stringify(value)
+      ? [] : [{ key: valueKey, from: now[valueKey], to: value }]));
+  };
   const fileWrite = (entry: PresetEntry, toast: number | null, message: string, set: (undo: () => Promise<void>) => void) => {
     if (!entry.file || port.availability !== 'available') return;
     void writePresetFile(port, entry, { id: toast, message, at: 'canvas' }).then((done) => { if (done) set(done.undo); });
@@ -159,15 +233,16 @@ export function useModelPresetChooser(
 
   /**
    * ↻ Update <preset> from this element: its own values go into the preset, so they no longer
-   * are its own. Asked first in the toast area, as it changes elements not on screen; then Undo.
+   * are its own (with layers it keeps them, and the preset takes what the layers give). Asked first in the toast area, as it changes elements not on screen; then Undo.
    */
   const update = () => {
     const el = latest();
-    const values = ownFollowedValues(el, kind);
-    // From what the elements take now: the preset's value, else the defaults file's.
-    const now = held(current);
-    const changes = Object.entries(values).flatMap(([valueKey, value]) => (JSON.stringify(now[valueKey]) === JSON.stringify(value)
-      ? [] : [{ key: valueKey, from: now[valueKey], to: value }]));
+    const problem = layersProblem(el, kind);
+    if (problem) {
+      showNotice(`${current.name} was not updated: ${problem}.`, { error: true });
+      return;
+    }
+    const changes = changesFrom(el);
     // Read again when answered: a value typed meanwhile goes into the preset too, never lost.
     const run = () => {
       // Answered later: read the model as it is now. The element or the preset may have gone,
@@ -180,12 +255,15 @@ export function useModelPresetChooser(
       const why = !element ? `${el.name} is no longer in the model`
         : !entry ? 'it is no longer in the model'
           : fabricRowKey(element) !== row || (nowFollows?.missing ? null : nowFollows?.id ?? null) !== current.id ? `${element.name} uses another preset now`
-            : null;
+            : layersProblem(element, kind);
       if (why || !element || !entry) {
         showNotice(`${entry?.name ?? current.name} was not updated: ${why}.`, { error: true });
         return;
       }
-      const latestValues = ownFollowedValues(latest(), kind);
+      // Only the values a preset can hold: one it cannot (a defined cavity resistance) stays the element's own.
+      const ownValues = valuesForPreset(latest(), kind);
+      const latestValues = holdableValues(row, ownValues);
+      const notHeld = Object.keys(ownValues).filter((key) => !(key in latestValues)).map((key) => fieldWords(key, kind));
       const next = withOwnValues(entry.values, latestValues);
       const changed = withPresetValues(fresh, base, row, current.id, next);
       const problem = fabricPresetProblem(changed);
@@ -194,12 +272,14 @@ export function useModelPresetChooser(
         return;
       }
       const now = latest();
-      const ownCleared = clearOwnPatch(now, kind, Object.keys(latestValues));
+      const moved = keysMovedToPreset(now, latestValues);
+      const stays = Object.keys(ownFollowedValues(now, kind)).filter((key) => key in latestValues && !moved.includes(key)).map((key) => fieldWords(key, kind));
+      const ownCleared = clearOwnPatch(now, kind, moved);
       // An element that names a preset the model does not have takes the one it updates.
       const extra = { ...((ownCleared.extra_json ?? now.extra_json) as Record<string, unknown>) };
       delete extra[PRESET_ID_KEY];
       const cleared = nowFollows?.missing ? { ...ownCleared, extra_json: extra } as Partial<Element> : ownCleared;
-      const message = `Updated ${entry.name} from ${now.name}.`;
+      const message = `Updated ${entry.name} from ${now.name}.${layersStayWords(now, kind)}${notHeld.length ? ` ${now.name} keeps its own ${notHeld.join(' and ')}: a preset cannot hold ${notHeld.length > 1 ? 'them' : 'it'}.` : ''}${stays.length ? ` ${now.name} keeps its own ${stays.join(' and ')}.` : ''}`;
       let fileUndo: (() => Promise<void>) | null = null;
       const toast = changeWithUndo(store, message, () => {
         store.getState().setFabricPreset(changed);
@@ -212,10 +292,10 @@ export function useModelPresetChooser(
       run();
       return;
     }
-    // The other elements that follow the preset and take a changed value: not those that state it themselves.
+    // The other elements that follow the preset and take a changed value: not those with their own value or layers for it.
     const others = Object.values(store.getState().elementsById).filter((other) => other.id !== el.id
       && fabricRowKey(other) === row && (followedPreset(other, preset)?.id ?? null) === current.id
-      && changes.some((change) => !(change.key in ownFollowedValues(other, kind))));
+      && changes.some((change) => !ownValueBlocks(other, change.key)));
     const info = rowInfo(row);
     const question = `Update ${current.name} from ${el.name}? ${updateChangeWords(changes)}`
       + (others.length ? ` It changes ${others.length} other ${others.length === 1 ? info.one : info.plural} too:` : '');
@@ -233,16 +313,27 @@ export function useModelPresetChooser(
     }
     const problem = await presetNameProblem(port, name, row, preset, base);
     if (problem) {
-      alert(problem);
+      showNotice(problem, { error: true });
       return;
     }
     const el = latest();
+    const unworked = layersProblem(el, kind);
+    if (unworked) {
+      showNotice(`${name} was not saved: ${unworked}.`, { error: true });
+      return;
+    }
     const sill = kind === 'window' ? heightOnWall(el, store.getState()) : undefined;
     const made = presetFromElement(el, kind, name, crypto.randomUUID(), presetValueFor(el, preset), sill);
     const entry = port.availability === 'available' ? { ...made, file: presetFileName(name) } : made;
-    const cleared = clearOwnPatch(el, kind, Object.keys(ownFollowedValues(el, kind)));
+    const invalid = fabricPresetProblem(withPresetAdded(preset, base, entry));
+    if (invalid) {
+      showNotice(`${name} was not saved: ${invalid.reason}.`, { error: true });
+      return;
+    }
+    // The wall gives up only the values the preset holds: one it cannot hold stays the wall's own.
+    const cleared = clearOwnPatch(el, kind, keysMovedToPreset(el, ownFollowedValues(el, kind)).filter((key) => key in made.values));
     const patch = { ...cleared, extra_json: { ...((cleared.extra_json ?? el.extra_json) as Record<string, unknown>), [PRESET_ID_KEY]: entry.id } } as Partial<Element>;
-    const message = `${el.name} now uses the new preset ${name}.`;
+    const message = `${el.name} now uses the new preset ${name}.${layersStayWords(el, kind)}`;
     let fileUndo: (() => Promise<void>) | null = null;
     const toast = changeWithUndo(store, message, () => {
       store.getState().setFabricPreset(withPresetAdded(preset, base, entry));
@@ -261,7 +352,8 @@ export function useModelPresetChooser(
     onEdit: () => openFabricPresetRow(row, current.id),
     // Naming starts afresh: an earlier toast's buttons would take the name box's room.
     onSaveAs: () => { dismissUndoToast(); setSaving(''); },
-    onUpdate: Object.keys(own).length ? update : undefined,
+    // An own value the same as the preset's shows it too: Update then leaves it to the preset. Values from layers do not move.
+    onUpdate: (keysMovedToPreset(element, ownFollowedValues(element, kind)).length || changesFrom(element).length) ? update : undefined,
     saving: saving === null ? undefined : {
       value: saving,
       onChange: setSaving,
@@ -330,7 +422,7 @@ export function useMultiPresetChooser(elements: readonly Element[]) {
   return {
     entries: entries.map((entry): ChooserEntry => ({ id: entry.id, name: entry.name })),
     currentId: ids.size === 1 ? only ?? null : null,
-    mixed: ids.size > 1,
+    mixed: ids.size > 1 ? ids.size : undefined,
     kindWord: info.one,
     onChoose: choose,
     onEdit: () => openFabricPresetRow(row, ids.size === 1 ? only ?? null : null),

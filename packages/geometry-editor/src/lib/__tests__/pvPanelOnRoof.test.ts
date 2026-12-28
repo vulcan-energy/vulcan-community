@@ -13,16 +13,16 @@ const hipSouth = { coordinates: at([[0, 0], [10, 0], [5, 5]]) };
 
 describe('isPanelFullyOnRoof', () => {
   it('takes a panel against the eaves, ridge and verge of a gable slope', () => {
-    expect(isPanelFullyOnRoof({ coordinates: at([[0, 0], [2, 0], [2, 3], [0, 3]]) }, gableSouth)).toBe(true);
+    expect(isPanelFullyOnRoof({ coordinates: at([[0, 0], [2, 0], [2, 3], [0, 3]]) }, [gableSouth])).toBe(true);
   });
 
   it('takes a panel whose corner is on a hip, rounded to the centimetre', () => {
     // The hip runs y = x; (1.004, 1.01) is the corner (1.01, 1.01) after rounding, 4 mm outside.
-    expect(isPanelFullyOnRoof({ coordinates: at([[1.004, 0], [4, 0], [4, 1.01], [1.004, 1.01]]) }, hipSouth)).toBe(true);
+    expect(isPanelFullyOnRoof({ coordinates: at([[1.004, 0], [4, 0], [4, 1.01], [1.004, 1.01]]) }, [hipSouth])).toBe(true);
   });
 
   it('still flags a panel past the hip', () => {
-    expect(isPanelFullyOnRoof({ coordinates: at([[0.8, 0], [4, 0], [4, 1], [0.8, 1]]) }, hipSouth)).toBe(false);
+    expect(isPanelFullyOnRoof({ coordinates: at([[0.8, 0], [4, 0], [4, 1], [0.8, 1]]) }, [hipSouth])).toBe(false);
   });
 });
 

@@ -40,20 +40,14 @@ describe('elementCanvasFloor3dMaterial', () => {
     expect(floorDimmedMeshColor('#c6d2dc', false)).not.toBe('#c6d2dc');
   });
 
-  it('meshStandardFloorDimmingPropsWithBaseOpacity multiplies decal opacity', () => {
-    expect(meshStandardFloorDimmingPropsWithBaseOpacity(true, 0.5)).toEqual({
+  it('meshStandardFloorDimmingPropsWithBaseOpacity keeps a see-through mesh as it is on a storey below, so the cold roof of a lower extension shows', () => {
+    expect(meshStandardFloorDimmingPropsWithBaseOpacity(0.5)).toEqual({
       opacity: 0.5,
       transparent: true,
       depthWrite: true,
       wireframe: false,
     });
-    expect(meshStandardFloorDimmingPropsWithBaseOpacity(false, 0.5)).toEqual({
-      opacity: 0.1,
-      transparent: true,
-      depthWrite: true,
-      wireframe: false,
-    });
-    expect(meshStandardFloorDimmingPropsWithBaseOpacity(false, 0.5, true)).toEqual({
+    expect(meshStandardFloorDimmingPropsWithBaseOpacity(0.5, true)).toEqual({
       opacity: 0.38,
       transparent: true,
       depthWrite: false,
@@ -77,7 +71,7 @@ describe('elementCanvasFloor3dMaterial', () => {
 // `planarFaceFloorDimmingProps` is the material-selection branch introduced for the
 // profiled-wall-3d fix: planar faces with a solid `thicknessM` (opaque profiled-top walls
 // rendered as prisms) must dim like ordinary walls, while faces without one (dormer cheeks,
-// profiled window openings) keep multiplying in their own base opacity.
+// profiled window openings) keep their own base opacity.
 describe('planarFaceFloorDimmingProps', () => {
   it('with thicknessM: off-floor stays fully opaque (wall-style dimming), ignoring baseOpacity', () => {
     expect(planarFaceFloorDimmingProps(true, false, 0.28)).toEqual({
@@ -103,13 +97,14 @@ describe('planarFaceFloorDimmingProps', () => {
     });
   });
 
-  it('without thicknessM: off-floor multiplies in baseOpacity (flat-sheet path unchanged)', () => {
+  it('without thicknessM: keeps baseOpacity on every storey, and the ceiling of a loft is solid', () => {
     expect(planarFaceFloorDimmingProps(false, false, 0.72)).toEqual({
-      opacity: 0.144,
+      opacity: 0.72,
       transparent: true,
       depthWrite: true,
       wireframe: false,
     });
+    expect(planarFaceFloorDimmingProps(false, false, 1)).toMatchObject({ opacity: 1, transparent: false, depthWrite: true });
     expect(planarFaceFloorDimmingProps(false, true, 0.72)).toEqual({
       opacity: 0.72,
       transparent: true,

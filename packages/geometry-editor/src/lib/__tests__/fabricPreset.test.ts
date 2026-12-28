@@ -33,8 +33,10 @@ describe("followedElement", () => {
     };
     const window = element("BuildingElementTransparent", { preset_id: "w", g_value: 0.6 }, { width: 1.234, height: 1.5, frame_area_fraction: 0.25 });
     const followed = followedElement(window, preset) as unknown as Record<string, unknown>;
-    // Its own frame stays; the free area height goes in its column, with its open area (openAreaOf).
-    expect(followed).toMatchObject({ frame_area_fraction: 0.25, free_area_height: 1, max_window_open_area: 1.23 });
+    // Its own frame stays; the free area height goes in its column. No open area: the converter reads a blank one
+    // from Approved Document O once How it opens is chosen.
+    expect(followed).toMatchObject({ frame_area_fraction: 0.25, free_area_height: 1 });
+    expect(followed.max_window_open_area).toBeUndefined();
     expect(followed.extra_json).toEqual({ preset_id: "w", g_value: 0.6, u_value: 1.4, window_sections: [{ window_type: "top_hung" }] });
     // Its own open area stays its own.
     expect((followedElement({ ...window, max_window_open_area: 0.5 } as Element, preset) as unknown as Record<string, unknown>).max_window_open_area).toBe(0.5);
@@ -46,6 +48,38 @@ describe("followedElement", () => {
     expect(followedElementsById(all, preset).e).toEqual(followed);
   });
 });
+
+describe("a window preset's opening", () => {
+  const parts = [
+    { free_area_height: 1.1, _vulcan_overheating_opening_style: "side_hung", _vulcan_overheating_opening_angle: 90 },
+    { free_area_height: 1.1, _vulcan_overheating_opening_style: "side_hung", _vulcan_overheating_opening_angle: 90 },
+  ];
+  const preset = {
+    name: "Plot 7", family: "fhs" as const, version: 3 as const, values: {},
+    presets: [
+      { id: "c", row: "window" as const, name: "Casement", values: { u_value: 1.2, _vulcan_ui_opening_part: "top", _vulcan_overheating_opening_style: "top_hung", _vulcan_overheating_opening_angle: 30, _vulcan_width_fraction: 0.5 } },
+      { id: "p", row: "window" as const, name: "Two casements", values: { u_value: 1.2, window_part_list: parts } },
+    ],
+  };
+
+  it("is followed, never stored: the window takes How it opens, Opens to, Width and Part that opens from it until it states its own", () => {
+    const window = element("BuildingElementTransparent", { preset_id: "c" }, { width: 1.2, height: 1.3 });
+    expect(readExtra(followedElement(window, preset))).toMatchObject({ _vulcan_ui_opening_part: "top", _vulcan_overheating_opening_style: "top_hung", _vulcan_overheating_opening_angle: 30, _vulcan_width_fraction: 0.5 });
+    expect(window.extra_json).toEqual({ preset_id: "c" });
+    const own = element("BuildingElementTransparent", { preset_id: "c", _vulcan_overheating_opening_style: "sash" }, { width: 1.2, height: 1.3 });
+    expect(readExtra(followedElement(own, preset))._vulcan_overheating_opening_style).toBe("sash");
+  });
+
+  it("gives its parts list to a window with no parts of its own; the window's own parts keep it off", () => {
+    const window = element("BuildingElementTransparent", { preset_id: "p" }, { width: 1.2, height: 1.3 });
+    expect(readExtra(followedElement(window, preset)).window_part_list).toEqual(parts);
+    const ownParts = [{ free_area_height: 0.5, max_window_open_area: 0.2 }, { free_area_height: 0.5, max_window_open_area: 0.2 }];
+    const owning = element("BuildingElementTransparent", { preset_id: "p", window_part_list: ownParts }, { width: 1.2, height: 1.3 });
+    expect(readExtra(followedElement(owning, preset)).window_part_list).toEqual(ownParts);
+  });
+});
+
+const readExtra = (value: Element) => (value.extra_json ?? {}) as Record<string, unknown>;
 
 describe("presetValueFor", () => {
   it("is the converter's answer; a host without its rules says it cannot read them", () => {

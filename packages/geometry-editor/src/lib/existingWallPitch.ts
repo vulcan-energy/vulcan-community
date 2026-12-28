@@ -102,21 +102,21 @@ function conservatoryHosts(elements: readonly Element[]): Set<string> {
 
 /**
  * A wall line the existing-building converter holds to its wall pitch range: a `wall_kind` wall
- * that reaches the pitch check in `hemie.rs` `convert`. Not a host wall's strip over a bay, a bay's wall, a roof part's cheek wall,
+ * that reaches the pitch check in `hemie.rs` `convert`. Not a host wall's strip over a bay or conservatory, a bay's wall, a roof part's cheek wall,
  * a gable under a vaulted roof part, an element `left_out` drops, or a conservatory's host wall.
  * `elements` is the whole model. The table `wall_pitch_rule.json` (vulcan-model-transform
  * `tests/fixtures`) holds this rule to the conversion's.
  */
 export function takesExistingWallPitch(element: Element, elements: readonly Element[]): boolean {
   if (!isWallKind(element)) return false;
-  // `rejoin_bay_spans` drops the strip of a host wall the editor kept over a bay.
+  // The strip over a bay is part of its host wall, and one over a conservatory is a wall of its own area (`walls_over_conservatories`): neither reaches the check.
   const split = element.extra_json?.hemie_host_split as { bundle_id?: unknown; piece?: unknown } | undefined;
   if (typeof split?.bundle_id === 'string' && split.piece === 'strip') return false;
   const tag = fullTag(element);
   if (tag?.kind === 'bay' && (tag.role as string).endsWith('-wall')) return false;
   const raw = rawTag(element);
   if (raw?.kind === 'roof') {
-    if (typeof raw.part === 'string' && typeof raw.role === 'string' && raw.role.startsWith('cheek:')) return false;
+    if (typeof raw.role === 'string' && raw.role.startsWith('cheek:')) return false;
     if (elements.some((other) => {
       const o = rawTag(other);
       return o?.bundle_id === raw.bundle_id && o?.parameters?.use === 'vaulted';
@@ -127,9 +127,9 @@ export function takesExistingWallPitch(element: Element, elements: readonly Elem
 
 /**
  * Why an existing building cannot take `pitch` on `targets`, or undefined when it can: the range
- * sentence, then `fix`. The range is the converter's (`hemie_band_defaults` `wall_pitch_deg`); until
- * the host has the converter's rules the field takes any pitch, and the run's own check names a
- * wrong one.
+ * sentence of the first wall that refuses it, then `fix`. The ranges are the converter's
+ * (`hemie_band_defaults` `wall_pitch_deg`, and `party_wall_pitch_deg` for a party wall); until the
+ * host has the converter's rules the field takes any pitch, and the run's own check names a wrong one.
  */
 export function existingWallPitchRefusal(
   pitch: number,
@@ -138,10 +138,24 @@ export function existingWallPitchRefusal(
   elements: readonly Element[],
   fix: string,
 ): string | undefined {
-  if (!existingBuilding || !targets.some((element) => takesExistingWallPitch(element, elements))) return undefined;
-  const range = hemieBandDefaults()?.wall_pitch_deg;
-  if (!range || (pitch > range.exclusive_minimum && pitch <= range.maximum)) return undefined;
-  return `The existing-building EPC takes a wall pitch over ${range.exclusive_minimum}° and up to ${range.maximum}°. ${fix}`;
+  if (!existingBuilding) return undefined;
+  const defaults = hemieBandDefaults();
+  if (!defaults) return undefined;
+  for (const element of targets) {
+    if (!takesExistingWallPitch(element, elements)) continue;
+    if (element.type === 'BuildingElementPartyWall') {
+      const range = defaults.party_wall_pitch_deg;
+      if (pitch < range.minimum || pitch > range.maximum) {
+        return `HEM:EPC takes a party wall pitch from ${range.minimum}° to ${range.maximum}°. ${fix}`;
+      }
+    } else {
+      const range = defaults.wall_pitch_deg;
+      if (pitch <= range.exclusive_minimum || pitch >= range.exclusive_maximum) {
+        return `HEM:EPC takes a wall pitch over ${range.exclusive_minimum}° and under ${range.exclusive_maximum}°. ${fix}`;
+      }
+    }
+  }
+  return undefined;
 }
 
 /**

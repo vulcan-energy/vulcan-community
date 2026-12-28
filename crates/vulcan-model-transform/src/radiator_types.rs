@@ -28,8 +28,8 @@ pub(crate) struct RadiatorType {
     pub c_per_m: f64,
 }
 
-/// A panel type's plain name; a column radiator's ("2-column") is its own.
-fn type_name(code: &str) -> String {
+/// A panel type's plain name; a column radiator's ("2-column") is its own. Every target's type list shows it.
+pub(crate) fn type_name(code: &str) -> String {
     match code {
         "T10" => "Single panel, no fins (T10)".into(),
         "T11" => "Single panel (T11)".into(),

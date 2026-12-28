@@ -396,7 +396,7 @@ export function numericInputAttributesFromSchema(
   const attrs: NumericInputAttributes = {
     inputMode: integer ? 'numeric' : 'decimal',
     step: multipleOf && multipleOf > 0 ? numberToInputString(multipleOf) : 'any',
-    pattern: integer ? '[+-]?\\d*' : '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d*)?',
+    pattern: integer ? '[+\\-]?\\d*' : '[+\\-]?(?:\\d+(?:\\.\\d*)?|\\.\\d*)?',
   };
 
   const min = minimum ?? exclusiveMinimum;

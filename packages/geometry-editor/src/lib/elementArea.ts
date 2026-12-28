@@ -3,6 +3,7 @@
 
 import {
   normalizeProfilePoints,
+  profiledFaceMeanHeight,
   interpolateProfileHeight,
   readProfiledLineFace,
   wallFaceBreakpoints,
@@ -11,7 +12,7 @@ import {
   lineFaceEnvelope,
   type ProfilePoint,
 } from './profileLineFace';
-import { roundToTwoDecimals, isVerticalPitch, pitchFacing } from '../geometry/constants';
+import { roundToTwoDecimals, isVerticalPitch, pitchFacing, PLAN_MM } from '../geometry/constants';
 import { deriveRoofCutout, effectiveFloorsOf, elementsOf, modelMayHaveRoofCutouts } from './roofCutouts';
 import { calculatePolygonArea } from './polygonSync';
 import { planarPolygonArea3D } from './planarPolygonArea';
@@ -27,6 +28,8 @@ import {
 import { isPointInPolygon2D } from './pointInPolygon';
 import { elementBaseElevationMForTb } from './geometry3dMapper';
 import { getHemieBundle } from './hemieBundles';
+import { isRoofPlane } from './roofElement';
+import { roomsOverStorey, wallsOfRoofUse } from './roomsInRoof';
 import { windowOpeningFreeHeight, windowOpeningPart, type WindowOpeningSource } from './windowOpenings';
 import {
   deriveSlopedElementDimensions,
@@ -47,7 +50,8 @@ type FaceExportGeometry = {
   width: number;
   grossArea: number;
   equivalentHeight: number;
-  equivalentBaseHeight: number;
+  /** Undefined when the element states no base height (getAreaBasedBaseHeight). */
+  equivalentBaseHeight: number | undefined;
 };
 
 type PlanarFace3DPoint = {
@@ -100,12 +104,20 @@ export function isAdjacentLikeElement(element: Element): element is AdjacentLike
 
 export const HEM_UNHEATED_PITCHED_ROOF_MAX_PITCH_DEG = 60;
 
-/** Opaque/transparent carry base_height; adjacent-space types do not in the type system. */
-function getAreaBasedBaseHeight(element: AreaBasedElement): number {
+/**
+ * The stored base_height of an opaque or transparent element; adjacent-space types have none in the
+ * type system. A wall, door or line window that states none has none: the save leaves it blank and
+ * validation asks for it (open gives a wall or door its storey's base: placeWallsWithoutBase).
+ * A plane or an undrawn row that states none goes out at 0 as before: on a roof, the placeholder the
+ * editor reads as not stated (isRoofLikeOpaqueBaseHeightPlaceholder), which the run places from
+ * its walls (geometryStore.hostedFans test, a fan on a flat roof).
+ */
+function getAreaBasedBaseHeight(element: AreaBasedElement): number | undefined {
   if (element.type === 'BuildingElementOpaque' || element.type === 'BuildingElementTransparent') {
-    return element.base_height ?? 0;
+    if (isFiniteNumber(element.base_height)) return element.base_height;
+    return element.coordinates?.length === 2 ? undefined : 0;
   }
-  return 0;
+  return undefined;
 }
 
 /** For planar faces: use typed base_height when finite; otherwise lowest vertex z. */
@@ -137,7 +149,7 @@ export const isUnheatedPitchedRoofPlanAreaElement = (
   && Number.isFinite(element.pitch)
   && element.pitch < HEM_UNHEATED_PITCHED_ROOF_MAX_PITCH_DEG;
 
-export const getUnheatedPitchedRoofPlanArea = (
+const getUnheatedPitchedRoofPlanArea = (
   element: BuildingElementOpaque,
 ): number => roundToTwoDecimals(calculatePolygonArea(element.coordinates));
 
@@ -157,6 +169,20 @@ export const isOpaqueExternalDoorLineElement = (
   if (getElementShape(element) !== 'line' && !hasEquivalentRectangle) return false;
   const pitch = element.pitch;
   return typeof pitch !== 'number' || !Number.isFinite(pitch) || isVerticalPitch(pitch);
+};
+
+/**
+ * Whether Door takes Yes or No on this element. A door in a wall is a door of its wall's kind (the
+ * converters' `party_or_sheltered_door`, `openings_in_party_or_sheltered_walls_as_their_walls`), and a
+ * wall inside a wall is taken by no target (HEM:EPC refuses it; its area is not taken off the wall).
+ * So both answers hold only on a vertical opaque line that is a door in no wall (No makes it a wall)
+ * or a wall saved inside a wall (Yes makes it the door it was). A bay's or conservatory's wall is its part's.
+ */
+export const canChooseDoor = (element: Element): boolean => {
+  if (element.type !== 'BuildingElementOpaque' || getHemieBundle(element) || getElementShape(element) !== 'line') return false;
+  const pitch = element.pitch;
+  if (typeof pitch === 'number' && Number.isFinite(pitch) && !isVerticalPitch(pitch)) return false;
+  return (element.is_external_door === true) !== !!element.parent_element;
 };
 
 const parsePolygonPoints = (raw: unknown): PolygonPoint3D[] => {
@@ -239,30 +265,16 @@ const getProfiledLineFaceGeometry = (
   // An invalid face has no area: report 0 (validation names the problem) rather than
   // computing a folded polygon or falling back to width × height.
   if (wallFaceProblem(face.top_profile, face.bottom_profile, width)) {
-    return { width: roundToTwoDecimals(width), grossArea: 0, equivalentHeight: 0, equivalentBaseHeight: roundToTwoDecimals(foot) };
+    return { width: roundToTwoDecimals(width), grossArea: 0, equivalentHeight: 0, equivalentBaseHeight: foot === undefined ? undefined : roundToTwoDecimals(foot) };
   }
-  const topProfile = normalizeProfilePoints(face.top_profile)!;
-  const bottomProfile = normalizeProfilePoints(face.bottom_profile)!;
-  const breakpoints = wallFaceBreakpoints(topProfile, bottomProfile);
-
-  const topPolyline = breakpoints.map((t) => ({ t, h: interpolateProfileHeight(topProfile, t) }));
-  const bottomPolyline = breakpoints.map((t) => ({ t, h: interpolateProfileHeight(bottomProfile, t) }));
-  const polygon = [...topPolyline, ...[...bottomPolyline].reverse()];
-
-  let signedAreaTwice = 0;
-  for (let index = 0; index < polygon.length; index += 1) {
-    const current = polygon[index];
-    const next = polygon[(index + 1) % polygon.length];
-    signedAreaTwice += current.t * next.h - next.t * current.h;
-  }
-  // t runs 0..1, so the polygon area in (t, h) is the average height.
-  const averageHeight = Math.abs(signedAreaTwice / 2);
+  // The mean height (`profiledFaceMeanHeight`): what the height column holds and the element holds as `height`.
+  const averageHeight = profiledFaceMeanHeight(normalizeProfilePoints(face.top_profile)!, normalizeProfilePoints(face.bottom_profile)!);
 
   return {
     width: roundToTwoDecimals(width),
     grossArea: roundToTwoDecimals(width * averageHeight),
     equivalentHeight: roundToTwoDecimals(averageHeight),
-    equivalentBaseHeight: exportedBaseHeightForWallFace(foot, face),
+    equivalentBaseHeight: foot === undefined ? undefined : exportedBaseHeightForWallFace(foot, face),
   };
 };
 
@@ -297,7 +309,10 @@ const getPlanarFace3DGeometry = (
   const minVertexZ = Math.min(...points.map((point) => point.z));
   return {
     width,
-    grossArea: roundToTwoDecimals(element.area || grossArea),
+    // A wall or roof's area is its face's, never the stored one: a saved row holds the area less its
+    // openings, so taking it back as the gross area would take them off again on each save. A window
+    // in its roof plane hosts nothing and keeps its stored area.
+    grossArea: roundToTwoDecimals(element.type === 'BuildingElementTransparent' ? element.area || grossArea : grossArea),
     equivalentHeight,
     equivalentBaseHeight: roundToTwoDecimals(baseHeightForPlanarFace(element, minVertexZ)),
   };
@@ -312,7 +327,7 @@ const getAreaBasedFaceGeometry = (
 export const getAreaBasedElementExportGeometry = (
   element: AreaBasedElement,
   globalOrientationOffset?: number,
-): { width: number; height: number; baseHeight: number } => {
+): { width: number; height: number; baseHeight: number | undefined } => {
   const faceGeometry = getAreaBasedFaceGeometry(element);
   if (faceGeometry) {
     return {
@@ -326,6 +341,7 @@ export const getAreaBasedElementExportGeometry = (
   if (element.coordinates.length === 2) {
     return {
       width: roundToTwoDecimals(getLineWidth(element)),
+      // eslint-disable-next-line no-restricted-syntax -- 0 is no height: the save leaves the cell blank (formatPositiveFiniteNumberForCsv) and validation asks for it.
       height: element.height || 0,
       baseHeight: getAreaBasedBaseHeight(element),
     };
@@ -337,6 +353,7 @@ export const getAreaBasedElementExportGeometry = (
     const heightUserOverride = (element as { _heightUserOverride?: boolean })._heightUserOverride === true;
     return {
       width: widthUserOverride ? element.width || 0 : slopedDimensions.width,
+      // eslint-disable-next-line no-restricted-syntax -- 0 is no height: the save leaves the cell blank (formatPositiveFiniteNumberForCsv) and validation asks for it.
       height: heightUserOverride ? element.height || 0 : slopedDimensions.height,
       baseHeight: getAreaBasedBaseHeight(element),
     };
@@ -344,6 +361,7 @@ export const getAreaBasedElementExportGeometry = (
 
   return {
     width: element.width || 0,
+    // eslint-disable-next-line no-restricted-syntax -- 0 is no height: the save leaves the cell blank (formatPositiveFiniteNumberForCsv) and validation asks for it.
     height: element.height || 0,
     baseHeight: getAreaBasedBaseHeight(element),
   };
@@ -360,9 +378,10 @@ export const getOpaqueElementExportGeometry = (
   globalOrientationOffset?: number,
 ) => getAreaBasedElementExportGeometry(element, globalOrientationOffset);
 
-/** Mid-height in Vulcan's editor coordinates: centre of the equivalent rectangle above ground. */
-export const getTransparentExportMidHeight = (element: BuildingElementTransparent, globalOrientationOffset?: number): number => {
+/** Mid-height in Vulcan's editor coordinates: centre of the equivalent rectangle above ground; undefined with no base height. */
+export const getTransparentExportMidHeight = (element: BuildingElementTransparent, globalOrientationOffset?: number): number | undefined => {
   const { baseHeight, height } = getAreaBasedElementExportGeometry(element, globalOrientationOffset);
+  if (baseHeight === undefined) return undefined;
   const part = windowOpeningPart(element as unknown as WindowOpeningSource);
   return calculateDerivedWindowMidHeight(baseHeight, height, part, windowOpeningFreeHeight(element as unknown as WindowOpeningSource),
     element.pitch);
@@ -394,9 +413,11 @@ export const getElementGrossArea = (element: Element, globalOrientationOffset?: 
     }
 
     if (shape === 'line' && element.coordinates.length === 2) {
+      // eslint-disable-next-line no-restricted-syntax -- an element with no height has no area; validation asks for its height.
       return roundToTwoDecimals(getLineWidth(element) * (element.height || 0) * factor);
     }
 
+    // eslint-disable-next-line no-restricted-syntax -- an element with no height has no area; validation asks for its height.
     return roundToTwoDecimals((element.width || 0) * (element.height || 0) * factor);
   }
 
@@ -429,13 +450,18 @@ export const hasStoredGeometryFace = (element: Element): boolean => {
     && !!(extra as Record<string, unknown>).geometry_face && typeof (extra as Record<string, unknown>).geometry_face === 'object';
 };
 
+/** A wall or roof whose face is stored in 3D (a dormer's cheeks and roofs): the face gives its area. */
+export const areaFromFace3D = (element: Element): boolean =>
+  isAreaBasedBuildingElement(element) && element.type !== 'BuildingElementTransparent' && getPlanarFace3DGeometry(element) !== null;
+
 /**
- * The one area a drawn fabric element (a line or an outline) stores: its gross area, as save and
- * HEM take it. Opening a model and editing an outline both store it. Null when the stored area
- * governs: a face stored in 3D or as a profile, a line with no height, or an outline with no area
- * in plan (a face drawn upright).
+ * The one area a drawn fabric element (a line, an outline or a wall or roof face in 3D) stores: its
+ * gross area, as save and HEM take it. Opening a model and editing an outline both store it. Null
+ * when the stored area stays: a window's face in 3D, a face stored as a profile, a line with no
+ * height, or an outline with no area in plan (a face drawn upright).
  */
 export const getDrawnStoredArea = (element: Element, globalOrientationOffset?: number): number | null => {
+  if (areaFromFace3D(element)) return getElementGrossArea(element, globalOrientationOffset);
   if (!isAreaBasedBuildingElement(element) || hasStoredGeometryFace(element)) return null;
   const shape = getElementShape(element);
   if (shape === 'line') {
@@ -445,8 +471,12 @@ export const getDrawnStoredArea = (element: Element, globalOrientationOffset?: n
       : null;
   }
   if (shape !== 'polygon' && shape !== 'sloped-polygon') return null;
-  if (calculatePolygonArea(element.coordinates) < 1e-9) return null;
-  return getElementGrossArea(element, globalOrientationOffset);
+  const plan = calculatePolygonArea(element.coordinates);
+  if (plan < 1e-9) return null;
+  // An outline with area above float noise (`PLAN_MM`²) stores at least the save's one unit, never 0: HEM takes no member
+  // of area 0, and writing 0.01 m² for a true area under it moves it by less than one saved unit (0.01).
+  const gross = getElementGrossArea(element, globalOrientationOffset);
+  return plan > PLAN_MM * PLAN_MM ? Math.max(0.01, gross) : gross;
 };
 
 const childrenByHost = new WeakMap<Record<string, Element>, Map<string, Element[]>>();
@@ -483,8 +513,9 @@ export const getRoofCover = (
   floors: Floor[],
   globalOrientationOffset?: number,
 ): { area: number; coverNames: string[] } | null => {
-  if (roof.type !== 'BuildingElementOpaque') return null;
-  const pitch = roof.pitch;
+  // A part's plane of any type (`isRoofPlane`): a slope made a window keeps the cover a wall stands on.
+  if (!isRoofPlane(roof)) return null;
+  const pitch = (roof as BuildingElementOpaque).pitch;
   if (typeof pitch !== 'number' || !(pitch >= 0 && pitchFacing(pitch) === 'up')) return null;
   const elements = elementsOf(elementsById);
   if (!modelMayHaveRoofCutouts(elements)) return null;
@@ -538,10 +569,17 @@ export const WALL_DRAWN_HEIGHT_EXTRA_JSON_KEY = '_drawn_height';
 export const WALL_EXPORTED_HEIGHT_EXTRA_JSON_KEY = '_exported_height';
 
 /** A wall may overshoot the slab above by this much (drawing tolerance) before it runs into it. */
-export const WALL_ABOVE_STOREY_CEILING_TOLERANCE_M = 0.05;
+const WALL_ABOVE_STOREY_CEILING_TOLERANCE_M = 0.05;
 
 /** Plan distance within which a wall stands under an upper floor's edge or an upper wall (m). */
 const UNDER_STOREY_PLAN_TOL_M = 0.1;
+
+/**
+ * A wall stands under an upper floor's edge or an upper wall by `UNDER_STOREY_PLAN_TOL_M` only where it
+ * runs along it, within this angle (sine of 10°): a wall that meets the edge end on (an extension's side
+ * wall at the corner of the house) is beside it only at its end, not under it.
+ */
+const UNDER_STOREY_ALONG_SIN = Math.sin((10 * Math.PI) / 180);
 
 const STOREY_CLIPPED_WALL_TYPES: ReadonlySet<string> = new Set([
   'BuildingElementOpaque',
@@ -596,7 +634,7 @@ function distanceBesideSegment(p: PlanXY, a: PlanXY, b: PlanXY): number {
  * beside the house, or a double-height hall under a void, has none.
  * Follow-up: share the treated-floor outlines with zoneDerivation's storey-height rule once both land.
  */
-function wallStretchesUnderStorey(wall: Element, elements: Element[], storeyAboveZ: number): Array<[number, number]> {
+function wallStretchesUnderStorey(wall: Element, elements: Element[], storeyAboveZ: number, roomWalls: ReadonlySet<Element>): Array<[number, number]> {
   const a = wall.coordinates[0]!;
   const b = wall.coordinates[1]!;
   const length = Math.hypot(b.x - a.x, b.y - a.y);
@@ -608,7 +646,7 @@ function wallStretchesUnderStorey(wall: Element, elements: Element[], storeyAbov
     }
   }
   const upperWalls = elements.filter((other) =>
-    isStoreyWall(other) && Math.floor(other.coordinates[0]?.z ?? Number.NaN) === storeyAboveZ);
+    isStoreyWall(other) && !roomWalls.has(other) && Math.floor(other.coordinates[0]?.z ?? Number.NaN) === storeyAboveZ);
   const at = (t: number): PlanXY => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
   const project = (p: PlanXY) => Math.max(0, Math.min(1, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / (length * length)));
   const ts = new Set<number>([0, 1]);
@@ -625,10 +663,14 @@ function wallStretchesUnderStorey(wall: Element, elements: Element[], storeyAbov
     }
   }
   for (const other of upperWalls) other.coordinates.forEach((p) => ts.add(project(p)));
+  const along = (q: PlanXY, r: PlanXY) => {
+    const n = Math.hypot(r.x - q.x, r.y - q.y);
+    return n > 1e-9 && Math.abs((b.x - a.x) * (r.y - q.y) - (b.y - a.y) * (r.x - q.x)) <= UNDER_STOREY_ALONG_SIN * length * n;
+  };
+  const beside = (p: PlanXY, q: PlanXY, r: PlanXY) => along(q, r) && distanceBesideSegment(p, q, r) <= UNDER_STOREY_PLAN_TOL_M;
   const covered = (p: PlanXY) =>
-    rings.some((ring) => isPointInPolygon2D(p, ring)
-      || ring.some((q, i) => distanceBesideSegment(p, q, ring[(i + 1) % ring.length]!) <= UNDER_STOREY_PLAN_TOL_M))
-    || upperWalls.some((other) => distanceBesideSegment(p, other.coordinates[0]!, other.coordinates[1]!) <= UNDER_STOREY_PLAN_TOL_M);
+    rings.some((ring) => isPointInPolygon2D(p, ring) || ring.some((q, i) => beside(p, q, ring[(i + 1) % ring.length]!)))
+    || upperWalls.some((other) => beside(p, other.coordinates[0]!, other.coordinates[1]!));
   const sorted = [...ts].sort((x, y) => x - y);
   const out: Array<[number, number]> = [];
   for (let i = 0; i < sorted.length - 1; i += 1) {
@@ -685,7 +727,9 @@ export const getWallAboveStoreyCeiling = (
   const ceilingAboveFootM = calculateDerivedBaseHeight(storeyAboveZ, effective) - foot;
   if (!(ceilingAboveFootM > 0)) return null;
   if (lineFaceEnvelope(element).top <= ceilingAboveFootM + WALL_ABOVE_STOREY_CEILING_TOLERANCE_M) return null;
-  const under = wallStretchesUnderStorey(element, elements, storeyAboveZ);
+  // The walls of a room over the storey and of a vaulted ceiling follow the roof, as a roof part's do.
+  const roomWalls = new Set([...roomsOverStorey(elements).flatMap((room) => room.walls), ...wallsOfRoofUse(elements)]);
+  const under = roomWalls.has(element) ? [] : wallStretchesUnderStorey(element, elements, storeyAboveZ, roomWalls);
   if (under.length === 0) return null;
   const width = getLineWidth(element);
   const face = readProfiledLineFace(element.extra_json);
@@ -730,15 +774,28 @@ export const getOpeningAboveStoreyCeiling = (
     : null;
 };
 
-/** Area of a party or sheltered wall's doors, which are part of that wall (HEM:EPC hosts them there). */
-const getNonExposedWallDoorArea = (
+/**
+ * Area of a party or sheltered wall's doors and windows: each door goes to HEM as its own element
+ * (`builder.rs` `openings_in_party_or_sheltered_walls_as_their_walls`); a window goes in a sheltered
+ * or party wall on an existing building only (`openingHostTypes`), with the wall (`hemie.rs`).
+ */
+const getNonExposedWallOpeningArea = (
   element: Element,
   elementsById: Record<string, Element>,
   globalOrientationOffset?: number,
 ): number => childrenOf(element, elementsById).reduce((sum, child) =>
-  isOpaqueExternalDoorLineElement(child)
+  child.type === 'BuildingElementTransparent' || isOpaqueExternalDoorLineElement(child)
     ? sum + getElementGrossArea(child, globalOrientationOffset)
     : sum, 0);
+
+/**
+ * The height a wall's saved row holds: below the slab of the storey over it (`getWallAboveStoreyCeiling`), from its
+ * drawn `geometry` (its width and height).
+ */
+export const heightBelowStoreyAbove = (element: Element, geometry: { width: number; height: number }, elementsById: Record<string, Element>, floors: Floor[]): number => {
+  const above = getWallAboveStoreyCeiling(element, elementsById, floors);
+  return above && geometry.width > 0 ? roundToTwoDecimals(geometry.height - above.areaAboveM2 / geometry.width) : geometry.height;
+};
 
 export const getElementEffectiveArea = (
   element: Element,
@@ -755,7 +812,7 @@ export const getElementEffectiveArea = (
     return roundToTwoDecimals(Math.max(0, grossArea - aboveCeiling - getOpaqueOpeningArea(element, elementsById, floors, globalOrientationOffset)));
   }
   if (element.type === 'BuildingElementPartyWall' || element.type === 'BuildingElementAdjacentUnconditionedSpace_Simple') {
-    return roundToTwoDecimals(Math.max(0, grossArea - aboveCeiling - getNonExposedWallDoorArea(element, elementsById, globalOrientationOffset)));
+    return roundToTwoDecimals(Math.max(0, grossArea - aboveCeiling - getNonExposedWallOpeningArea(element, elementsById, globalOrientationOffset)));
   }
 
   return grossArea;

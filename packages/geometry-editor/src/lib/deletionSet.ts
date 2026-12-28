@@ -3,9 +3,11 @@
 
 import type { Element } from '../geometry/types';
 import { getDormerBundleElementIds, getDormerBundleInfo } from './dormerGeometry';
-import { expandHemieBundles, getHemieBundle, getHemieBundleMembers, getHostSplit, hemieBundleHost, hostSplitPieces, partOfRoof } from './hemieBundles';
+import { expandHemieBundles, getHemieBundle, getHostSplit, partOfRoof, partWithHost } from './hemieBundles';
+import { pvShadingOffWithout } from './elementNameRemap';
+import { ask } from './question';
 import { collectDeletedWithHosts } from './hostedDescendantCascade';
-import { changeWithUndo } from './undoToast';
+import { changeWithUndo, showNotice } from './undoToast';
 import type { GeometryStoreApi } from '../stores/geometryStore';
 
 /**
@@ -14,14 +16,18 @@ import type { GeometryStoreApi } from '../stores/geometryStore';
  * nothing more joins (a dormer's host slope takes its front wall, which takes the dormer's roofs).
  * Edits that rebuild elements call the store's `removeElement`, which only detaches what is hosted.
  * Returns every id, the bay and conservatory names, and the updates the caller applies in the same
- * step (a conservatory whose kept internal wall alone goes records no wall).
+ * step (a conservatory whose kept internal wall alone goes records no wall, a solar panel forgets a
+ * turned-off wall that goes).
  */
 export function deletionSet(elementsById: Record<string, Element>, ids: string[]): {
   ids: string[];
   names: string[];
   updates: Record<string, Partial<Element>>;
 } {
-  return takenWith(elementsById, ids, false);
+  const taken = takenWith(elementsById, ids, false);
+  // A panel forgets a turned-off wall that goes, so a new wall of its name shades the panel. An edit that
+  // draws a wall again under its name keeps the choice: it does not come through here.
+  return { ...taken, updates: { ...taken.updates, ...pvShadingOffWithout(Object.values(elementsById), new Set(taken.ids)) } };
 }
 
 /**
@@ -44,11 +50,7 @@ function takenWith(elementsById: Record<string, Element>, ids: string[], move: b
   const out = new Set(ids.filter((id) => elementsById[id]));
   const names = new Set<string>();
   const all = Object.values(elementsById);
-  // A part by its anchor, and a dormer's slope by its zone and name.
-  const anchors = new Map(all.flatMap((element) => {
-    const tag = getHemieBundle(element);
-    return tag?.role === 'front-wall' ? [[tag.bundle_id, element] as const] : [];
-  }));
+  // A dormer's slope by its zone and name.
   const slopes = new Map(all.flatMap((element) => (getDormerBundleInfo(element) ? [] : [[`${element.zoneId}\n${element.name}`, element] as const])));
   let updates: Record<string, Partial<Element>> = {};
   for (let size = -1; size !== out.size;) {
@@ -63,12 +65,7 @@ function takenWith(elementsById: Record<string, Element>, ids: string[], move: b
         const part = getHostSplit(element)?.bundle_id ?? partOfRoof(element) ?? (tag?.role === 'partition' ? undefined : tag?.bundle_id);
         if (part) parts.add(part);
       }
-      for (const part of parts) {
-        const anchor = anchors.get(part);
-        const host = anchor ? hemieBundleHost(anchor, all) : null;
-        for (const element of [...hostSplitPieces(all, part), ...getHemieBundleMembers(all, part)]) out.add(element.id);
-        if (host) out.add(host.id);
-      }
+      for (const part of parts) for (const element of partWithHost(all, part)) out.add(element.id);
       for (const id of [...out]) {
         const dormer = getDormerBundleInfo(elementsById[id]);
         const slope = dormer && slopes.get(`${elementsById[id].zoneId}\n${dormer.host_element_name}`);
@@ -133,21 +130,34 @@ export function deleteWithUndo(
   options: { part?: string; after?: () => void; also?: { message: string; change: () => void } } = {},
 ): void {
   const elementsById = store.getState().elementsById;
-  const { ids, updates } = deletionSet(elementsById, requested);
   const message = [deletionMessage(elementsById, requested, options.part), options.also?.message].filter(Boolean).join(' ');
+  // The set is read when the delete happens: after a question, the model may have changed.
   const remove = () => {
+    const before = store.getState();
+    const { ids, updates } = deletionSet(before.elementsById, requested);
     options.also?.change();
     store.getState().updateElementsBulk(updates);
-    store.getState().removeElements(ids);
-    options.after?.();
+    // A removal the floor zone refused (the store says why) did not happen: the model is put back,
+    // so the step records nothing and no Undo is offered, and nothing follows it.
+    if (store.getState().removeElements(ids)) options.after?.();
+    else store.setState(before, true);
   };
   try {
     store.getState().getDocumentCsv();
   } catch {
     // The history records a step as the saved text; Save says what stops the model being written.
     const own = requested.filter((id) => elementsById[id]);
-    const what = options.part ? `'${options.part}'` : own.length === 1 ? `'${elementsById[own[0]].name}'` : `${ids.length} ${ids.length === 1 ? 'element' : 'elements'}`;
-    if (confirm(`Vulcan cannot record this delete for Undo, because the model cannot be saved as it is. Save shows why. Delete ${what} anyway?`)) remove();
+    const count = deletionSet(elementsById, requested).ids.length;
+    const what = options.part ? `'${options.part}'` : own.length === 1 ? `'${elementsById[own[0]].name}'` : `${count} ${count === 1 ? 'element' : 'elements'}`;
+    ask({
+      title: 'Delete without Undo',
+      message: `Vulcan cannot record this delete for Undo, because the model cannot be saved as it is. Save shows why. Delete ${what} anyway?`,
+      answer: 'Delete',
+      danger: true,
+    }).then((yes) => { if (yes) remove(); }, (error: unknown) => {
+      console.error('[deleteWithUndo] The question could not be asked:', error);
+      showNotice(`Vulcan did not delete ${what}. Try again.`, { error: true });
+    });
     return;
   }
   changeWithUndo(store, message, remove);

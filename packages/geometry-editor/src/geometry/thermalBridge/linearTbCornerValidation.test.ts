@@ -77,6 +77,6 @@ describe('linearTbCornerValidation', () => {
     } as ThermalBridgeLinear;
     const m = e16e17CornerPlanMessage(tb, a, b);
     expect(m).toBeTruthy();
-    expect(m).toMatch(/m from the intersection/);
+    expect(m).toMatch(/m from where its two walls meet/);
   });
 });

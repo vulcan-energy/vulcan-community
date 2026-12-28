@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { excludedElementTypes, unsupportedReason, withUnsupportedOptions, type UnsupportedChoice } from '../unsupportedChoices';
+import { excludedElementTypes, heldRefusedPlantFields, refusedPlantField, unsupportedReason, withoutPlantField, withUnsupportedOptions, type UnsupportedChoice } from '../unsupportedChoices';
 
 const table = JSON.parse(readFileSync(
   resolve(__dirname, '../../../../../crates/vulcan-model-transform/tests/fixtures/unsupported_choices.json'),
@@ -92,4 +92,33 @@ it('lists the cases the converter refuses on each form', () => {
   expect(excludedElementTypes(table.existing).MechanicalVentilationDuctwork?.reason).toContain('ductwork');
   expect(unsupportedReason(table.existing, 'WindowShading', 'shading_type', 'reveal')).toBeUndefined();
   expect(excludedElementTypes(table.new_build).MechanicalVentilationDuctwork).toBeUndefined();
+  // Room heaters the engine stops on are refused at their product on each form; room-sealed and flueless ones run.
+  for (const form of ['new_build', 'existing'] as const) {
+    expect(unsupportedReason(table[form], 'SpaceHeatSystem', 'product_id', 820601)).toContain('open flue or a chimney');
+    expect(unsupportedReason(table[form], 'SpaceHeatSystem', 'product_id', 820602)).toContain('shared open flue');
+    expect(unsupportedReason(table[form], 'SpaceHeatSystem', 'product_id', 820609)).toBeUndefined();
+    expect(unsupportedReason(table[form], 'SpaceHeatSystem', 'product_id', 820613)).toBeUndefined();
+  }
+});
+
+it('names a plant field the target refuses whatever its value, and the plants that state one', () => {
+  const heatPump = { HeatSourceWet: { hp: { type: 'HeatPump', source_type: 'OutsideAir' } } };
+  // An existing building's hybrid heat pump stops HEM:EPC at its boiler; a new build's runs.
+  expect(refusedPlantField(table.existing, 'HeatSourceWet', 'boiler')).toContain('hybrid heat pump');
+  expect(refusedPlantField(table.new_build, 'HeatSourceWet', 'boiler')).toBeUndefined();
+  expect(heldRefusedPlantFields(table.existing, 'HeatSourceWet', heatPump)).toEqual([]);
+  const hybrid = { HeatSourceWet: { hp: { ...heatPump.HeatSourceWet.hp, boiler: { boiler_type: 'condensing' } } } };
+  expect(heldRefusedPlantFields(table.existing, 'HeatSourceWet', hybrid)).toEqual([{ plant: 'hp', field: 'boiler', reason: expect.stringContaining('hybrid') }]);
+  expect(heldRefusedPlantFields(table.new_build, 'HeatSourceWet', hybrid)).toEqual([]);
+  expect(withoutPlantField(hybrid, 'HeatSourceWet', 'hp', 'boiler')).toEqual(heatPump);
+});
+
+it('lifts a room heater refusal where the object states its flue duct, as the converter does', () => {
+  const flue = { FlueConfig: { PassiveDuct: 'chimney', fuel_flow_factor: 0.5 } };
+  expect(unsupportedReason(table.new_build, 'SpaceHeatSystem', 'product_id', 820601, flue)).toBeUndefined();
+  expect(unsupportedReason(table.new_build, 'SpaceHeatSystem', 'product_id', 820601, { FlueConfig: { PassiveDuct: 'chimney' } })).toContain('open flue');
+  expect(unsupportedReason(table.new_build, 'SpaceHeatSystem', 'product_id', 820602, flue)).toContain('shared open flue');
+  // A room-sealed product refuses a stated flue duct.
+  expect(unsupportedReason(table.existing, 'SpaceHeatSystem', 'FlueConfig/PassiveDuct', 'chimney', { product_id: 820609 })).toContain('room-sealed');
+  expect(unsupportedReason(table.existing, 'SpaceHeatSystem', 'FlueConfig/PassiveDuct', 'chimney', { product_id: 820601 })).toBeUndefined();
 });

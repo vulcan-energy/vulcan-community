@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import React, { useId } from 'react';
+import { Pencil } from 'lucide';
+import { LucideSvgIcon } from './LucideSvgIcon';
 import './StandardInput.css';
 import './FieldSource.css';
 import {
@@ -10,8 +12,13 @@ import {
   type StandardControlVariant,
 } from './StandardControlShell';
 import { unreadableNumberMessage, useNumericTextInput } from './numericDraftInput';
+import { Tooltip } from './Tooltip';
+import { SET_ALL } from '../lib/bulkValues';
 
-interface StandardInputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'size'> {
+// No `title`: a native pop-up reaches no keyboard or screen-reader user. The input's note is `hint`.
+interface StandardInputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'size' | 'title'> {
+  /** The input's note on hover and focus (`Tooltip tier="hint"`). */
+  hint?: string;
   label?: React.ReactNode;
   error?: string;
   helperText?: React.ReactNode;
@@ -21,6 +28,10 @@ interface StandardInputProps extends Omit<React.InputHTMLAttributes<HTMLInputEle
   unit?: string;
   /** Where the value comes from (`FieldSource.tsx`), shown at the right of the label row. */
   labelExtra?: React.ReactNode;
+  /** One row, changed in place: the label left, the value right with a pencil, the source under it (`StandardDropdown`'s `line`). */
+  line?: boolean;
+  /** On a line whose elements differ: the button that opens their list, in place of the value (`StandardDropdown`'s `values`). */
+  values?: React.ReactNode;
   /**
    * The text is not a number (`useNumericDraftInput`'s `unreadable`): the field asks for one
    * (`unreadableNumberMessage`), in place of `error`. A `type="number"` field works this out itself.
@@ -40,6 +51,8 @@ export const StandardInput: React.FC<StandardInputProps> = ({
   size = 'md',
   unit,
   labelExtra,
+  line = false,
+  values,
   unreadable: givenUnreadable,
   integer = false,
   onUnreadableChange,
@@ -56,6 +69,7 @@ export const StandardInput: React.FC<StandardInputProps> = ({
   readOnly,
   'aria-invalid': ariaInvalid,
   'aria-describedby': ariaDescribedBy,
+  hint,
   ...props
 }) => {
   const generatedId = useId();
@@ -91,10 +105,12 @@ export const StandardInput: React.FC<StandardInputProps> = ({
   const error = unreadable ? unreadableNumberMessage(unit, integer) : givenError;
   const errorId = error ? `${inputId}-error` : undefined;
   const helperTextId = helperText && !error ? `${inputId}-helper` : undefined;
-  const describedBy = [ariaDescribedBy, errorId, helperTextId].filter(Boolean).join(' ') || undefined;
+  const sourceId = line && labelExtra ? `${inputId}-source` : undefined;
+  const describedBy = [ariaDescribedBy, sourceId, errorId, helperTextId].filter(Boolean).join(' ') || undefined;
   const isInvalid = Boolean(error) || ariaInvalid === true || ariaInvalid === 'true';
 
   const renderInput = (controlDescribedBy: string | undefined) => (
+    <Tooltip tier="hint" text={values ? SET_ALL : hint ?? null}>
     <input
       id={inputId}
       className={`standard-input standard-input-${size} ${variant === 'ghost' ? 'standard-input-ghost' : ''} ${
@@ -112,34 +128,41 @@ export const StandardInput: React.FC<StandardInputProps> = ({
       aria-describedby={controlDescribedBy}
       aria-invalid={isInvalid || undefined}
       {...props}
+      {...(values ? { placeholder: SET_ALL, title: undefined } : {})}
     />
+    </Tooltip>
+  );
+
+  const control = (
+    <StandardControlShell
+      unit={unit}
+      size={size}
+      variant={variant}
+      disabled={disabled}
+      readOnly={readOnly}
+      error={isInvalid}
+      describedBy={describedBy}
+    >
+      {renderInput}
+    </StandardControlShell>
   );
 
   return (
-    <div className={`standard-input-container ${className}`}>
+    <div className={`standard-input-container ${line ? 'field-line' : ''} ${className}`}>
       {label && (labelExtra ? (
         <div className="field-label-row">
           <label htmlFor={inputId} className="standard-input-label">
             {label}
           </label>
-          <span className="field-label-row__source">{labelExtra}</span>
+          <span className="field-label-row__source" id={sourceId}>{labelExtra}</span>
         </div>
       ) : (
         <label htmlFor={inputId} className="standard-input-label">
           {label}
         </label>
       ))}
-      <StandardControlShell
-        unit={unit}
-        size={size}
-        variant={variant}
-        disabled={disabled}
-        readOnly={readOnly}
-        error={isInvalid}
-        describedBy={describedBy}
-      >
-        {renderInput}
-      </StandardControlShell>
+      {values}
+      {line ? <span className={`field-line__value${values ? ' field-line__value--all' : ''}`}>{control}<LucideSvgIcon node={Pencil} size={12} className="field-line__pencil" /></span> : control}
       {error && (
         <div id={errorId} className="standard-input-error-text">
           {error}

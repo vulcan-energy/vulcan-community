@@ -1,24 +1,29 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import geometryTolerances from '../../../../crates/vulcan-model-transform/src/geometry_tolerances.json';
 import type {
   BuildingElementOpaque,
   BuildingElementTransparent,
   Element,
   Floor,
 } from '../geometry/types';
-import { plainMessageError } from './jsonTypes';
+import { clipOr, robustClipping } from './fitRoof';
+import { isPlainMessageError, plainMessageError, shownErrorText } from './jsonTypes';
 import { notPitchedRoofPatch } from './shapeUtils';
 import { getOpaqueHostBaseElevationAlignedWith3D } from './geometry3dMapper';
 import { normalizeOrientation360Deg, roundToTwoDecimals, pitchFacing } from '../geometry/constants';
-import polygonClipping, { type Pair } from 'polygon-clipping';
+import type { Pair } from 'polygon-clipping';
 import { calculatePolygonArea } from './polygonSync';
+import { isPointInPolygon2D } from './pointInPolygon';
 import { planarPolygonArea3D } from './planarPolygonArea';
 import { dropAssemblyEnvelopeOnFabricOverride } from './assemblyAppliedUi';
 import type { ArealHeatCapacityInput } from '../../../geometry-editor-host/src/schemaPort';
-import { reverseProfiledLineFace, type ProfileLineFace } from './profileLineFace';
-import { formatRoofRole, parseRoofRole } from './hemieBundles';
-import { openAreaOf } from './windowOpenings';
+import { profiledFaceMeanHeight, reverseProfiledLineFace, type ProfileLineFace } from './profileLineFace';
+import { formatRoofRole, getHemieBundle, moveStoredPlanPoints, parseRoofRole } from './hemieBundles';
+import { outsidePlanes } from './roofElement';
+import { openNoticeLine } from './openNoticeLine';
+import { WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR } from './overrideProvenance';
 import {
   computeSlopedPolygonInwardNormal2D,
   elevationAtSlopedVertexM,
@@ -72,6 +77,11 @@ export interface DormerPlacementDefaults {
    * dormer starts with one.
    */
   frontWindow?: boolean;
+  /**
+   * Not a size: the sizes the assessor typed (`DormerBundleEditor`). Stored with the sizes, so a later edit (a shape
+   * change) that would change one is refused, and the other sizes are drawn to fit the slope.
+   */
+  typedSizes?: string[];
 }
 
 export interface DormerPlanPoint {
@@ -101,7 +111,7 @@ export interface DormerBundleNames {
   window: string;
 }
 
-export interface DormerBundleMemberDraft {
+interface DormerBundleMemberDraft {
   role: DormerBundleRole;
   name: string;
   type: 'BuildingElementOpaque' | 'BuildingElementTransparent';
@@ -124,6 +134,8 @@ export interface DormerBundleDraft {
   roof: Partial<BuildingElementOpaque>;
   roofs: Array<{ role: DormerBundleRole; name: string; element: Partial<BuildingElementOpaque> }>;
   window: Partial<BuildingElementTransparent>;
+  /** The sizes the dormer is drawn at: an asked size the slope or front wall cannot take is changed to fit. */
+  parameters: DormerBundleParameters;
 }
 
 export interface DormerBundleParameters extends DormerPlacementDefaults {
@@ -162,7 +174,9 @@ export interface DormerBundleInfo {
   thermal_overrides: DormerThermalOverrides;
 }
 
-export interface DormerBundleMetadata extends DormerBundleParameters {
+/** A saved dormer's own values: its shape is unset when the row has none or one the editor does not offer (`dormer_shape`). */
+export interface DormerBundleMetadata extends Omit<DormerBundleParameters, 'dormerType'> {
+  dormerType?: DormerType;
   kind: 'dormer';
   role: 'front-wall-anchor';
   bundle_id: string;
@@ -220,6 +234,17 @@ export interface DormerResolvedGeometry {
   rightValleyPoint: { x: number; y: number; z: number; elevation: number };
 }
 
+const MIN_FRONT_WALL_HEIGHT_M = 0.1;
+const MIN_ROOF_RISE_M = 0.12;
+const MIN_WINDOW_WIDTH_M = 0.25;
+// The front window's least sill and height, and the gap above it: the converter's refusal names its fixes from them.
+const MIN_WINDOW_HEIGHT_M = geometryTolerances.dormer_front_window.min_height_m;
+const MIN_WINDOW_SILL_M = geometryTolerances.dormer_front_window.min_sill_m;
+const WINDOW_SIDE_CLEARANCE_M = 0.1;
+const WINDOW_HEAD_CLEARANCE_M = geometryTolerances.dormer_front_window.head_clearance_m;
+const MIN_DORMER_DEPTH_M = 0.2;
+const HIP_FRONT_RIDGE_RATIO = 0.35;
+
 const DORMER_PLACEMENT_DEFAULTS: DormerPlacementDefaults = {
   dormerWidth: 2.0,
   dormerDepth: 1.5,
@@ -228,20 +253,12 @@ const DORMER_PLACEMENT_DEFAULTS: DormerPlacementDefaults = {
   gableRoofPitch: 35,
   windowWidth: 1.2,
   windowHeight: 1.0,
-  windowSillHeight: 0.6,
+  // The lowest sill: a 1.0 m window under a 1.2 m front wall's top (`WINDOW_HEAD_CLEARANCE_M`) fits no higher.
+  windowSillHeight: MIN_WINDOW_SILL_M,
   frameAreaFraction: 0.25,
   isUnheatedPitchedRoof: false,
 };
 
-const MIN_FRONT_WALL_HEIGHT_M = 0.1;
-const MIN_ROOF_RISE_M = 0.12;
-const MIN_WINDOW_WIDTH_M = 0.25;
-const MIN_WINDOW_HEIGHT_M = 0.25;
-const MIN_WINDOW_SILL_M = 0.05;
-const WINDOW_SIDE_CLEARANCE_M = 0.1;
-const WINDOW_HEAD_CLEARANCE_M = 0.15;
-const MIN_DORMER_DEPTH_M = 0.2;
-const HIP_FRONT_RIDGE_RATIO = 0.35;
 
 function generateUniqueName(baseName: string, existingNames: Set<string>): string {
   if (!existingNames.has(baseName)) {
@@ -617,6 +634,9 @@ function parseDormerParameters(raw: unknown): Partial<DormerBundleParameters> {
       typeof params.isUnheatedPitchedRoof === 'boolean'
         ? params.isUnheatedPitchedRoof
         : undefined,
+    typedSizes: Array.isArray(params.typedSizes)
+      ? params.typedSizes.filter((key): key is string => (DORMER_SIZE_KEYS as readonly string[]).includes(key as string))
+      : undefined,
   };
 }
 
@@ -733,6 +753,9 @@ export function getDormerBundleInfo(element: Element | null | undefined): Dormer
   };
 }
 
+/** The source tag of the size fields a dormer sets on its cheeks and roofs. */
+export const DORMER_DRAWN_SOURCE = 'drawn by its dormer: change the dormer';
+
 export function getDormerAnchorName(element: Element | null | undefined): string | null {
   const bundleInfo = getDormerBundleInfo(element);
   if (!bundleInfo) return null;
@@ -845,7 +868,6 @@ export function getDormerBundleMetadata(element: Element | null | undefined): Do
 
   const params = bundleInfo.parameters;
   if (
-    !params.dormerType ||
     !params.windowCenterPlanPoint ||
     !isFiniteNumber(params.dormerWidth) ||
     !isFiniteNumber(params.dormerDepth) ||
@@ -887,6 +909,7 @@ export function getDormerBundleMetadata(element: Element | null | undefined): Do
     windowSillHeight: params.windowSillHeight,
     frameAreaFraction: params.frameAreaFraction,
     isUnheatedPitchedRoof: params.isUnheatedPitchedRoof ?? false,
+    ...(params.typedSizes ? { typedSizes: params.typedSizes } : {}),
   };
 }
 
@@ -900,6 +923,8 @@ export function isValidDormerHost(
 ): element is BuildingElementOpaque {
   if (element.type !== 'BuildingElementOpaque') return false;
   if (!Array.isArray(element.coordinates) || element.coordinates.length < 3) return false;
+  // A dormer goes on a roof slope, never on another dormer (`dormerHostAt`).
+  if (getDormerBundleInfo(element)) return false;
   // A dormer opens into the dwelling: a loft roof is not its envelope.
   if (element.is_unheated_pitched_roof === true) return false;
   const pitch = element.pitch;
@@ -920,6 +945,33 @@ export function isValidDormerHost(
   if (!normalize2D(eavesEnd[0] - eavesStart[0], eavesEnd[1] - eavesStart[1])) return false;
 
   return computeSlopedPolygonInwardNormal2D(pts) !== null;
+}
+
+/**
+ * Why a dormer cannot go on `host`: it is another dormer's element. Null for any other element. `fix`:
+ * the draw pill's, or the dormer editor's ("Choose a roof slope in On.").
+ */
+export function dormerOnDormerProblem(host: Element, fix = 'Place the dormer on a roof slope.'): string | null {
+  return getDormerBundleInfo(host) ? `'${getDormerBundleName(host)}' is a dormer. ${fix}` : null;
+}
+
+/**
+ * Where a dormer placed at `point` goes: the top element under it (`candidates` top first) that
+ * holds one, or why it cannot go there (a dormer's own roof is the top element). Null when no
+ * element under the point holds one.
+ */
+export function dormerHostAt(
+  candidates: Element[],
+  point: { x: number; y: number },
+  globalOrientationOffset?: number,
+): { host: BuildingElementOpaque } | { problem: string } | null {
+  const under = candidates.filter((candidate) => (candidate.coordinates?.length ?? 0) >= 3 && isPointInPolygon2D(point, candidate.coordinates));
+  for (const candidate of outsidePlanes(under, getHemieBundle)) {
+    const problem = dormerOnDormerProblem(candidate);
+    if (problem) return { problem };
+    if (isValidDormerHost(candidate, globalOrientationOffset)) return { host: candidate };
+  }
+  return null;
 }
 
 /**
@@ -955,9 +1007,18 @@ export function dormerHostContinuation(
 const planRing = (points: Array<{ x: number; y: number }> | Array<[number, number]>): Pair[] =>
   points.map((p) => (Array.isArray(p) ? [p[0], p[1]] : [p.x, p.y]) as Pair);
 
+/**
+ * The refusal where polygon-clipping cannot join or cut the plans of `host` and the slope it runs
+ * up into (`clipOr`): a plain message, so the placement shows it.
+ */
+const cannotJoinPlans = (host: { name: string }, continuation: { name: string }) => (failure: Error): never => {
+  console.warn('[Dormer] polygon-clipping failed:', failure);
+  throw plainMessageError(`Vulcan cannot join '${host.name}' and '${continuation.name}' in plan, so a dormer cannot run up into it. Move the dormer a little along the roof, or redraw the roof part.`);
+};
+
 /** The plan polygons of `a` within `b`. */
 function planIntersection(a: Array<{ x: number; y: number }>, b: Array<[number, number]>): Array<Array<{ x: number; y: number; z: number }>> {
-  return polygonClipping.intersection([planRing(a)], [planRing(b)])
+  return robustClipping('intersection', [planRing(a)], [planRing(b)])
     .map((poly) => poly[0].slice(0, -1).map(([x, y]) => ({ x, y, z: 0 })));
 }
 
@@ -1136,7 +1197,7 @@ export function resolveDormerGeometry(params: {
   const hostPlanPoints = getHostPlanPoints(host);
   // Room for the dormer: the host, and the slope it runs on into, joined.
   const joined = params.continuation
-    ? polygonClipping.union([planRing(hostPlanPoints)], [planRing(getHostPlanPoints(params.continuation))])
+    ? clipOr(() => robustClipping('union', [planRing(hostPlanPoints)], [planRing(getHostPlanPoints(params.continuation!))]), cannotJoinPlans(host, params.continuation))
     : [];
   if (params.continuation && (joined.length !== 1 || joined[0].length !== 1)) {
     throw plainMessageError(`'${params.continuation.name}' does not meet '${host.name}' along an edge, so a dormer cannot run up into it. Redraw the roof part.`);
@@ -1328,7 +1389,7 @@ export function resolveDormerGeometry(params: {
   // triangles and the back) are not drawn; the loft ceiling kept under it stands in for them, a
   // close match: the faces come to about 0.9 of the ceiling kept at a 30° roof (a 2 m wide dormer
   // 1 m past the edge: 1.8 m² against 2.0 m²) and about 1.5 of it at 45°.
-  const hostCut = continuation ? planIntersection(cutoutPolygon, hostPlanPoints) : [cutoutPolygon];
+  const hostCut = continuation ? clipOr(() => planIntersection(cutoutPolygon, hostPlanPoints), cannotJoinPlans(host, continuation)) : [cutoutPolygon];
   const hostCutoutProjectedArea = hostCut.reduce((sum, ring) => sum + getDormerCutoutProjectedArea(ring), 0);
   const hostCutoutSurfaceArea = hostCut.reduce((sum, ring) => sum + getDormerCutoutSurfaceArea(host, ring, globalOrientationOffset), 0);
 
@@ -1509,6 +1570,7 @@ export function buildDormerBundleDraft(params: {
       windowSillHeight: resolved.windowSillHeight,
       frameAreaFraction: resolved.frameAreaFraction,
       isUnheatedPitchedRoof: requested.isUnheatedPitchedRoof,
+      ...(requested.typedSizes?.length ? { typedSizes: requested.typedSizes } : {}),
     },
     thermal_overrides: thermalOverrides,
   };
@@ -1585,14 +1647,19 @@ export function buildDormerBundleDraft(params: {
     },
     parent_netting_area: resolved.hostCutoutSurfaceArea,
   };
-  if (resolved.dormerType === 'gable-front') {
+  // A gable front is a wall with a sloped top: it holds its mean height, as Save writes it and an open
+  // reads it (`profiledFaceMeanHeight`). The dormer's front height (to the foot of its roof) is the parameter.
+  const gableTop = resolved.dormerType === 'gable-front'
+    ? [
+      { t: 0, h: resolved.frontWallHeight },
+      { t: 0.5, h: resolved.ridgeHeight - resolved.frontBaseHeight },
+      { t: 1, h: resolved.frontWallHeight },
+    ]
+    : null;
+  if (gableTop) {
     frontWallStructuralExtraJson.geometry_face = {
       kind: 'profiled-line-face',
-      top_profile: [
-        { t: 0, h: resolved.frontWallHeight },
-        { t: 0.5, h: resolved.ridgeHeight - resolved.frontBaseHeight },
-        { t: 1, h: resolved.frontWallHeight },
-      ],
+      top_profile: gableTop,
       bottom_profile: [
         { t: 0, h: 0 },
         { t: 1, h: 0 },
@@ -1603,7 +1670,7 @@ export function buildDormerBundleDraft(params: {
   const frontWall: Partial<BuildingElementOpaque> = {
     coordinates: frontWallGeometry.coordinates,
     width: resolved.dormerWidth,
-    height: resolved.frontWallHeight,
+    height: gableTop ? roundToTwoDecimals(profiledFaceMeanHeight(gableTop)) : resolved.frontWallHeight,
     area: frontWallArea,
     pitch: 90,
     orientation360: frontWallGeometry.orientation360,
@@ -1894,7 +1961,6 @@ export function buildDormerBundleDraft(params: {
     frame_area_fraction: omitFrameAreaFraction ? undefined : resolved.frameAreaFraction,
     free_area_height: resolved.windowHeight,
     mid_height: roundToThreeDecimals(resolved.windowBaseHeight + resolved.windowHeight / 2),
-    max_window_open_area: openAreaOf(resolved.windowWidth, resolved.windowHeight),
     extra_json: mergeDormerStructuralAndThermalExtraJson({
       dormer_bundle: {
         ...sharedBundleMeta,
@@ -1902,6 +1968,8 @@ export function buildDormerBundleDraft(params: {
         anchor_name: names.frontWall,
       },
     }, thermalOverrides.window),
+    // A security risk the assessor picked for the dormer's windows is theirs on each of them; one its other edits copied is not.
+    ...(thermalOverrides.window?.[WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR.key] === true ? { _windowSecurityRiskUserOverride: true } : {}),
   };
 
   // The same window in each cheek wall: placed from the front corner, where the wall is tallest
@@ -1932,6 +2000,14 @@ export function buildDormerBundleDraft(params: {
       },
     };
   };
+  // The front window's sizes have a floor (`MIN_WINDOW_HEIGHT_M`, `MIN_WINDOW_SILL_M`): under a front wall lower than
+  // that, the window would stand above the wall's top. The dormer does not fit there. The height it names keeps the
+  // window asked for, under the wall's top as every dormer draws it (`WINDOW_HEAD_CLEARANCE_M`).
+  if (requested.frontWindow !== false && resolved.windowSillHeight + resolved.windowHeight > resolved.frontWallHeight + 0.0005) {
+    // Up to the next centimetre: the height shown is the least that keeps the window.
+    const needed = Math.ceil((Math.max(MIN_WINDOW_SILL_M, requested.windowSillHeight) + Math.max(MIN_WINDOW_HEIGHT_M, requested.windowHeight) + WINDOW_HEAD_CLEARANCE_M) * 100 - 1e-6) / 100;
+    throw plainMessageError(`The front window does not fit the dormer's front wall '${names.frontWall}', which is ${sized(resolved.frontWallHeight, 'm')} high. Make the front height ${sized(needed, 'm')} or more, or make the window height ${sized(MIN_WINDOW_HEIGHT_M, 'm')} and move the dormer down the slope.`);
+  }
   const sides = requested.sideWindows === true ? { left: true, right: true } : requested.sideWindows || { left: false, right: false };
   const sideWindows: DormerBundleMemberDraft[] = [
     ...(sides.left ? [sideWindow('left-side-window', names.leftCheekWall, resolved.frontLeft, leftCheekEnd, leftCheekSpan)] : []),
@@ -1963,5 +2039,285 @@ export function buildDormerBundleDraft(params: {
     roof: roofs[0]?.element ?? {},
     roofs,
     window,
+    parameters: sharedBundleMeta.parameters,
+  };
+}
+
+/** The dormer panel's names of the sizes it asks for (`DormerBundleEditor`). */
+const DORMER_SIZES = [
+  { key: 'dormerWidth', label: 'width', unit: 'm' },
+  { key: 'frontWallHeight', label: 'front height', unit: 'm' },
+  { key: 'dormerRoofPitch', label: 'roof pitch', unit: '°' },
+  { key: 'gableRoofPitch', label: 'roof pitch', unit: '°' },
+  { key: 'windowWidth', label: 'window width', unit: 'm' },
+  { key: 'windowHeight', label: 'window height', unit: 'm' },
+  { key: 'windowSillHeight', label: 'sill height', unit: 'm' },
+] as const satisfies readonly { key: keyof DormerPlacementDefaults; label: string; unit: string }[];
+
+export type DormerSizeKey = (typeof DORMER_SIZES)[number]['key'];
+export const DORMER_SIZE_KEYS: readonly DormerSizeKey[] = DORMER_SIZES.map((size) => size.key);
+
+/** A size the draft drew other than asked: the slope or the front wall cannot take it. */
+export interface DormerSizeChange {
+  key: DormerSizeKey;
+  label: string;
+  unit: string;
+  asked: number;
+  drawn: number;
+}
+
+/**
+ * The first of `keys` (every size when unset) that the draft (`drawn`) drew other than `asked`, or null. A size the
+ * dormer does not use (a pitch of another shape, a window it has none of) is skipped.
+ */
+export function dormerSizeChange(asked: DormerBundleParameters, drawn: DormerBundleParameters, keys?: ReadonlySet<string>): DormerSizeChange | null {
+  const windows = asked.frontWindow !== false || (asked.sideWindows !== undefined && asked.sideWindows !== false
+    && (asked.sideWindows === true || asked.sideWindows.left || asked.sideWindows.right));
+  for (const size of DORMER_SIZES) {
+    if (keys && !keys.has(size.key)) continue;
+    if (size.key === 'dormerRoofPitch' && (asked.dormerType === 'flat' || !hasSingleRoof(asked.dormerType))) continue;
+    if (size.key === 'gableRoofPitch' && hasSingleRoof(asked.dormerType)) continue;
+    if (size.key.startsWith('window') && !windows) continue;
+    const want = asked[size.key];
+    const got = drawn[size.key];
+    // The panel shows sizes to 2 decimals; a stored size to 3 rounds within this.
+    if (!isFiniteNumber(want) || !isFiniteNumber(got) || Math.abs(want - got) <= 0.006) continue;
+    return { key: size.key, label: size.label, unit: size.unit, asked: want, drawn: got };
+  }
+  return null;
+}
+
+const sized = (value: number, unit: string) => `${roundToTwoDecimals(value)}${unit === '°' ? '°' : ` ${unit}`}`;
+
+/** What makes room for a larger size: null where nothing but a smaller size does. */
+function dormerSizeRoom(key: DormerSizeKey, frontCanRise: boolean): string | null {
+  switch (key) {
+    case 'dormerWidth': return 'move the dormer on the slope';
+    case 'frontWallHeight': return 'move the dormer down the slope';
+    case 'dormerRoofPitch': return 'change the Dormer shape';
+    case 'gableRoofPitch': return 'change the dormer width, or move the dormer down the slope';
+    case 'windowWidth': return 'make the dormer wider';
+    case 'windowHeight':
+    case 'windowSillHeight':
+      return frontCanRise ? `make the front height more. The window top is ${WINDOW_HEAD_CLEARANCE_M} m below the top of the front wall` : null;
+  }
+}
+
+/**
+ * Why an edit cannot draw a size it typed: the panel refuses it with the size that fits, and never draws it smaller
+ * than typed (`DormerBundleEditor` `regenerateDormerAnchor`). `frontCanRise`: the front wall is below the most the
+ * slope takes, so a higher front wall makes room for a window.
+ */
+export function dormerTypedSizeRefusal(name: string, hostName: string, change: DormerSizeChange, frontCanRise: boolean): string {
+  const fit = sized(change.drawn, change.unit);
+  const head = `'${name}' cannot have a ${change.label} of ${sized(change.asked, change.unit)} on '${hostName}'`;
+  if (change.asked < change.drawn) return `${head}: the smallest that fits is ${fit}. Enter ${fit} or more.`;
+  const room = dormerSizeRoom(change.key, frontCanRise);
+  return `${head}: the largest that fits is ${fit}. Enter ${fit} or less${room ? `, or ${room}` : ''}.`;
+}
+
+/** A size as the panel names it: "front height of 0.6 m". */
+export function dormerSizeText(key: DormerSizeKey, value: number): string {
+  const size = DORMER_SIZES.find((item) => item.key === key)!;
+  return `${size.label} of ${sized(value, size.unit)}`;
+}
+
+/**
+ * Why an edit (`edit.name`: "Dormer shape Hip", "A front height of 0.6 m") cannot keep a size the assessor typed
+ * in an earlier edit. A dual or hip roof lowers the front wall to keep its pitch, and the window under it; the cause
+ * names that. `edit.redo` is the step after the fix ("change the Dormer shape").
+ */
+export function dormerKeptSizeRefusal(name: string, edit: { name: string; redo: string }, change: DormerSizeChange, front: { asked: number; drawn: number }): string {
+  const fit = sized(change.drawn, change.unit);
+  const cause = front.drawn < front.asked - 0.006 && change.key !== 'frontWallHeight'
+    ? `${edit.name} lowers the front height of '${name}' to ${sized(front.drawn, 'm')}, so its ${change.label} of ${sized(change.asked, change.unit)} does not fit`
+    : `${edit.name} cannot keep the ${change.label} of '${name}' at ${sized(change.asked, change.unit)}`;
+  return `${cause}: the ${change.asked < change.drawn ? 'smallest' : 'largest'} that fits is ${fit}. Enter ${fit} for the ${change.label}, then ${edit.redo}.`;
+}
+
+/** The windows a rebuild keeps: those whose members exist. Nothing stores the answer. */
+export function dormerWindowsNow(elementsById: Record<string, Element>, bundleId: string) {
+  const has = (role: DormerBundleRole) => getDormerWindowMembers(elementsById, bundleId, [role]).length > 0;
+  return { frontWindow: has('window'), sideWindows: { left: has('left-side-window'), right: has('right-side-window') } };
+}
+
+/** A dormer member's extra_json as a rebuild writes it: what the user set stays, what the shape sets is the draft's. */
+export function mergeDormerExtraJson(existing: Record<string, unknown> | undefined, next: Record<string, unknown> | undefined): Record<string, unknown> {
+  const preserved = { ...(existing || {}) };
+  delete preserved.dormer_bundle;
+  delete preserved.geometry_face;
+  delete preserved.parent_netting_area;
+  return { ...preserved, ...(next || {}) };
+}
+
+/**
+ * The writes that draw a placed dormer again on `host`, at its own place and sizes (a roof drawn
+ * again under it: the dormer's heights and depth come from the slope), by member id, and the notice
+ * line that names each size the slope changed (null when none did). Null where it does not fit on
+ * that slope. `refused` where the slope would change a size the assessor typed (a typed size is never
+ * drawn smaller: `DormerBundleEditor` refuses it the same way), or where the draw refuses in words
+ * (a front window that does not fit): the dormer is left on no slope, the run names it
+ * (`E_DORMER_NOT_PLACED`), and `refused` is its one notice line (`dormerNotPlacedLine`).
+ */
+export function dormerOnHost(
+  elementsById: Record<string, Element>,
+  anchor: Element,
+  host: BuildingElementOpaque,
+  globalOrientationOffset: number,
+  floors?: Floor[],
+): { writes: Record<string, Partial<Element>>; line: string | null } | { refused: string } | null {
+  const metadata = getDormerBundleMetadata(anchor);
+  if (!metadata || !isValidDormerHost(host, globalOrientationOffset)) return null;
+  const name = metadata.bundle_name;
+  const shape = metadata.dormerType;
+  if (!shape) return { refused: `'${name}' has no shape. Open the dormer and choose its Dormer shape. The run stops until you choose a shape.` };
+  const place = `Vulcan could not place '${name}' on '${host.name}'`;
+  const asked: DormerBundleParameters = { ...metadata, dormerType: shape, ...dormerWindowsNow(elementsById, metadata.bundle_id) };
+  let draft: DormerBundleDraft | null;
+  try {
+    draft = buildDormerBundleDraft({
+      host,
+      dormerType: shape,
+      windowCenterPlanPoint: metadata.windowCenterPlanPoint,
+      placementDefaults: asked,
+      names: {
+        frontWall: anchor.name,
+        leftCheekWall: metadata.cheek_wall_names[0],
+        rightCheekWall: metadata.cheek_wall_names[1],
+        roofs: metadata.roof_names,
+        window: metadata.window_name,
+      },
+      bundleName: name,
+      bundleId: metadata.bundle_id,
+      floors,
+      thermalOverrides: metadata.thermal_overrides,
+      globalOrientationOffset,
+      elements: Object.values(elementsById),
+      // Its windows keep the fraction they have.
+      omitFrameAreaFraction: true,
+    });
+  } catch (error) {
+    if (!isPlainMessageError(error)) throw error;
+    return { refused: `${place}. ${shownErrorText(error, '')} Then open the dormer and choose '${host.name}' in On.` };
+  }
+  if (!draft) return null;
+  const typed = dormerSizeChange(asked, draft.parameters, new Set(metadata.typedSizes ?? []));
+  if (typed) {
+    const fit = sized(typed.drawn, typed.unit);
+    return { refused: `${place}: its ${typed.label} of ${sized(typed.asked, typed.unit)} does not fit there. Enter ${fit} or ${typed.asked < typed.drawn ? 'more' : 'less'} for the ${typed.label}, then open the dormer and choose '${host.name}' in On.` };
+  }
+  const members = getDormerBundleElementIds(elementsById, metadata.bundle_id).map((id) => elementsById[id]!);
+  const writes = Object.fromEntries(draft.members.flatMap((member) => {
+    const now = members.find((e) => e.name === member.name);
+    return now ? [[now.id, { parent_element: member.parent, ...member.updates, extra_json: mergeDormerExtraJson(now.extra_json, member.updates.extra_json) } as Partial<Element>]] : [];
+  }));
+  // The sizes Vulcan set (not typed) that the slope changed, each named. They only shrink: the next draw asks for these.
+  const changed = DORMER_SIZE_KEYS.flatMap((key) => dormerSizeChange(asked, draft.parameters, new Set([key])) ?? []);
+  const line = changed.length
+    ? changed.map((c) => `Vulcan changed the ${c.label} of '${name}' from ${sized(c.asked, c.unit)} to ${sized(c.drawn, c.unit)} to fit the new roof.`).join(' ')
+    : null;
+  return { writes, line };
+}
+
+/**
+ * The one notice line for a dormer a roof draw left on no slope, read from the model as the draw left
+ * it: why the slope under it refuses it and what to type (`dormerOnHost`), or which slope to choose,
+ * or, with no slope under it or no room on it, to move it and choose its slope, or delete it: a move alone puts it on no slope. The run stops until then
+ * (`E_DORMER_NOT_PLACED`, whose message is worded the same).
+ */
+export function dormerNotPlacedLine(
+  elementsById: Record<string, Element>,
+  anchor: Element,
+  globalOrientationOffset: number,
+  floors?: Floor[],
+): string {
+  const metadata = getDormerBundleMetadata(anchor)!;
+  const at = metadata.windowCenterPlanPoint;
+  const under = Object.values(elementsById).filter((e): e is BuildingElementOpaque => e.type === 'BuildingElementOpaque'
+    && !getDormerBundleMetadata(e) && (e.coordinates?.length ?? 0) >= 3 && isPointInPolygon2D(at, e.coordinates));
+  const host = outsidePlanes(under, getHemieBundle).find((e) => isValidDormerHost(e, globalOrientationOffset));
+  const name = metadata.bundle_name;
+  if (!host) return `'${name}' is on no roof slope. Move the dormer onto a roof slope, then open the dormer and choose the slope in On, or delete the dormer. The run stops until the dormer fits on a roof slope.`;
+  const fit = dormerOnHost(elementsById, anchor, host, globalOrientationOffset, floors);
+  if (fit && 'refused' in fit) return fit.refused;
+  // No room for it on the slope at all: choosing the slope in On cannot place it.
+  if (!fit) return `'${name}' does not fit on '${host.name}'. Move the dormer onto a slope with room for it, then open the dormer and choose the slope in On, or delete the dormer. The run stops until the dormer fits on a roof slope.`;
+  return `'${name}' is on no roof slope. Open the dormer and choose '${host.name}' in On. The run stops until the dormer fits on a roof slope.`;
+}
+
+/**
+ * Opening a model: an earlier editor's arrow nudge moved a dormer's walls but not the window centre and
+ * cutout it stores, so the next dormer edit drew it where it was. The front wall is drawn centred on the
+ * window centre, and every gesture now moves both (`moveStoredPlanPoints`), so a centre off the front
+ * wall's middle is that nudge's: the centre and cutout move by the same step. A cutout an earlier turn
+ * or mirror left (it moved the centre) stays: it only draws the hole in the roof, and the next edit of
+ * the dormer draws it again.
+ */
+export function dormerCentresOnOpen(elements: readonly Element[]): { lines: string[]; changed: Record<string, Element> } {
+  const lines: string[] = [];
+  const changed: Record<string, Element> = {};
+  for (const anchor of elements) {
+    const info = getDormerBundleInfo(anchor);
+    const centre = info?.parameters.windowCenterPlanPoint;
+    if (info?.role !== 'front-wall-anchor' || !centre || anchor.coordinates.length !== 2) continue;
+    const [a, b] = anchor.coordinates;
+    const dx = (a!.x + b!.x) / 2 - centre.x;
+    const dy = (a!.y + b!.y) / 2 - centre.y;
+    if (Math.hypot(dx, dy) <= 0.01) continue;
+    const step = (p: { x: number; y: number }) => ({ x: Math.round((p.x + dx) * 1e6) / 1e6, y: Math.round((p.y + dy) * 1e6) / 1e6 });
+    for (const member of elements) {
+      if (getDormerBundleInfo(member)?.bundle_id !== info.bundle_id) continue;
+      changed[member.id] = { ...member, extra_json: moveStoredPlanPoints(member.extra_json, step) } as Element;
+    }
+    lines.push(openNoticeLine({
+      what: `${info.bundle_name ?? anchor.name} window centre`,
+      after: 'in the middle of its front wall',
+      why: "an earlier version kept the centre's old place after a nudge",
+    }));
+  }
+  return { lines, changed };
+}
+
+/**
+ * A dormer's members with left and right as its next draw on `host` puts them, or none where they are
+ * so now. A mirror puts the left side wall, its window and its roof on the right: each takes the role
+ * of its place, and keeps its own values there (as a bay's do, `mirroredPartRoles`).
+ */
+export function dormerSidesAsDrawn(members: readonly Element[], host: Element | undefined, globalOrientationOffset: number): Element[] {
+  const at = (role: DormerBundleRole) => members.find((m) => getDormerBundleInfo(m)?.role === role);
+  const [anchor, left] = [at('front-wall-anchor'), at('left-cheek-wall')];
+  const info = getDormerBundleInfo(anchor);
+  const centre = info?.parameters.windowCenterPlanPoint;
+  const basis = host?.type === 'BuildingElementOpaque' ? deriveDormerHostBasis(host, globalOrientationOffset) : null;
+  if (!anchor || !info || !centre || !basis || left?.coordinates.length !== 2) return [];
+  const [p, q] = left.coordinates;
+  if (((p!.x + q!.x) / 2 - centre.x) * basis.uAxis[0] + ((p!.y + q!.y) / 2 - centre.y) * basis.uAxis[1] <= 0) return [];
+  const [leftRoof, rightRoof] = [at('left-roof')?.name, at('right-roof')?.name];
+  const roofs = info.roof_names?.map((name) => (name === leftRoof ? rightRoof! : name === rightRoof ? leftRoof! : name));
+  return members.flatMap((m) => {
+    const { role } = getDormerBundleInfo(m)!;
+    const other = role.startsWith('left-') ? role.replace('left-', 'right-') : role.replace('right-', 'left-');
+    const names = m === anchor ? { cheek_wall_names: info.cheek_wall_names && [...info.cheek_wall_names].reverse(), roof_names: roofs, roof_name: roofs?.[0] } : {};
+    return m !== anchor && other === role ? [] : [{ ...m, extra_json: { ...m.extra_json, dormer_bundle: { ...(m.extra_json!.dormer_bundle as object), role: other, ...names } } } as Element];
+  });
+}
+
+/** Each dormer's members by `dormerSidesAsDrawn`, for the dormers whose front wall `of` takes. */
+export function dormersSidesAsDrawn(elements: readonly Element[], globalOrientationOffset: number, of: (anchor: Element) => boolean = () => true): { dormer: DormerBundleInfo; members: Element[] }[] {
+  return elements.flatMap((anchor) => {
+    const dormer = getDormerBundleInfo(anchor);
+    if (dormer?.role !== 'front-wall-anchor' || !of(anchor)) return [];
+    const host = elements.find((e) => e.name === dormer.host_element_name && e.zoneId === anchor.zoneId);
+    const members = dormerSidesAsDrawn(elements.filter((e) => getDormerBundleInfo(e)?.bundle_id === dormer.bundle_id), host, globalOrientationOffset);
+    return members.length ? [{ dormer, members }] : [];
+  });
+}
+
+/** Opening a model: an earlier editor's mirror left a dormer's side walls on their old sides, so the next edit of it moved each to the other side. */
+export function dormerSidesOnOpen(elements: readonly Element[], globalOrientationOffset: number): { lines: string[]; changed: Record<string, Element> } {
+  const found = dormersSidesAsDrawn(elements, globalOrientationOffset);
+  return {
+    lines: found.map(({ dormer }) => `${dormer.bundle_name ?? dormer.host_element_name}: its left and right side walls now match the side each stands on. Each keeps its values.`),
+    changed: Object.fromEntries(found.flatMap(({ members }) => members.map((m) => [m.id, m]))),
   };
 }

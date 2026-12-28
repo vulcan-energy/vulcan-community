@@ -1,0 +1,43 @@
+Metadata,,,,,,,,,,,,,
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+VulcanCsvVersion,7,,,,,,,,,,,,,
+VulcanWriter,40,,,,,,,,,,,,,
+TargetBundleId,rust-fhs-a7-62d3df70-c5ba2673,,,,,,,,,,,,,
+DefaultsPath,input/defaults/defaults_template.json,,,,,,,,,,,,,
+DefaultAssemblyWall,,,,,,,,,,,,,,
+DefaultAssemblyRoof,,,,,,,,,,,,,,
+DefaultAssemblyGroundFloor,,,,,,,,,,,,,,
+Provenance,"{""e:Zone 1/Extension 1 Floor"":{""total_area"":""user""},""e:Zone 1/Ground Floor"":{""total_area"":""user""}}",,,,,,,,,,,,,
+GroundFloorArea,83.96,,,,,,,,,,,,,
+ColdWaterSource,mains water,,,,,,,,,,,,,
+AirPermeability_ventilation_zone_height,2.5,,,,,,,,,,,,,
+Ventilation_terrain_class,Suburban,,,,,,,,,,,,,
+Ventilation_ventilation_zone_base_height,0,,,,,,,,,,,,,
+BuildingLength,14,,,,,,,,,,,,,
+BuildingWidth,6,,,,,,,,,,,,,
+General_storeys_in_dwelling,1,,,,,,,,,,,,,
+,,,,,,,,,,,,
+Zone,,,,,,,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Zone 1,Zone,209.88,83.95,2.5,FALSE,,
+
+Exposed Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Front,Zone 1,BuildingElementOpaque,23.01,90,10.01,2.5,157,0,,FALSE,,"0.000,0.000,0.000|9.210,3.910,0.000","{""_name_auto_sync"":false}"
+Ext Front,Zone 1,BuildingElementOpaque,9.99,90,4,2.5,157.03,0,,FALSE,,"9.210,3.910,0.000|12.890,5.470,0.000","{""_name_auto_sync"":false}"
+Ext East,Zone 1,BuildingElementOpaque,15,90,6,2.5,66.94,0,,FALSE,,"12.890,5.470,0.000|10.540,10.990,0.000","{""_name_auto_sync"":false}"
+Ext Rear,Zone 1,BuildingElementOpaque,9.99,90,4,2.5,337.03,0,,FALSE,,"10.540,10.990,0.000|6.860,9.430,0.000","{""_name_auto_sync"":false}"
+Rear,Zone 1,BuildingElementOpaque,24.99,90,10,2.5,336.97,0,,FALSE,,"6.860,9.430,0.000|-2.340,5.520,0.000","{""_name_auto_sync"":false}"
+West,Zone 1,BuildingElementOpaque,14.99,90,6,2.5,247.03,0,,FALSE,,"-2.340,5.520,0.000|0.000,0.000,0.000","{""_name_auto_sync"":false}"
+Roof 1 West slope,Zone 1,BuildingElementOpaque,8.99,35,3,3.66,247.02,2.5,TRUE,FALSE,,"-2.340,5.520,1.000|0.000,0.000,1.000|1.590,3.932,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:West"",""shape"":""hipped"",""pitch_choice"":35,""parameters"":{""level"":0,""at"":{""x"":5.27,""y"":5.5},""use"":""loft"",""pitchChoice"":35,""outline"":[{""x"":-2.34,""y"":5.52},{""x"":0,""y"":0},{""x"":12.89,""y"":5.47},{""x"":10.54,""y"":10.99}],""eaves"":2.5},""bundle_name"":""Roof 1""},""insulation_location"":""at_joists"",""insulation_thickness"":100,""_name_auto_sync"":false}"
+Roof 1 Front slope above Ground Floor,Zone 1,BuildingElementOpaque,28.49,35,9.5,3.66,157,2.5,TRUE,FALSE,,"0.000,0.000,1.000|10.130,4.300,1.000|8.956,7.057,1.000|8.954,7.058,1.000|1.590,3.932,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:Front:on:Ground Floor"",""shape"":""hipped"",""pitch_choice"":35},""insulation_location"":""at_joists"",""insulation_thickness"":100,""_name_auto_sync"":false}"
+Roof 1 Front slope above Extension 1 Floor,Zone 1,BuildingElementOpaque,4.49,35,1.5,3.66,157.03,2.5,TRUE,FALSE,,"10.130,4.300,1.000|12.890,5.470,1.000|8.956,7.057,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:Front:on:Extension 1 Floor"",""shape"":""hipped"",""pitch_choice"":35},""insulation_location"":""at_joists"",""insulation_thickness"":300,""_name_auto_sync"":false}"
+Roof 1 Ext East slope,Zone 1,BuildingElementOpaque,9,35,3,3.66,66.94,2.5,TRUE,FALSE,,"12.890,5.470,1.000|10.540,10.990,1.000|8.954,7.058,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:Ext East"",""shape"":""hipped"",""pitch_choice"":35},""insulation_location"":""at_joists"",""insulation_thickness"":300,""_name_auto_sync"":false}"
+Roof 1 Rear slope above Ground Floor,Zone 1,BuildingElementOpaque,28.48,35,9.5,3.66,336.99,2.5,TRUE,FALSE,,"7.781,9.818,1.000|-2.340,5.520,1.000|1.590,3.932,1.000|8.954,7.058,1.000|8.955,7.060,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:Rear:on:Ground Floor"",""shape"":""hipped"",""pitch_choice"":35},""insulation_location"":""at_joists"",""insulation_thickness"":100,""_name_auto_sync"":false}"
+Roof 1 Rear slope above Extension 1 Floor,Zone 1,BuildingElementOpaque,4.49,35,1.5,3.66,336.99,2.5,TRUE,FALSE,,"10.540,10.990,1.000|7.781,9.818,1.000|8.955,7.060,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:Rear:on:Extension 1 Floor"",""shape"":""hipped"",""pitch_choice"":35},""insulation_location"":""at_joists"",""insulation_thickness"":300,""_name_auto_sync"":false}"
+Door,Zone 1,BuildingElementOpaque,2,90,1,2,157,0,,TRUE,Front,"2.760,1.170,0.000|3.680,1.560,0.000","{""_name_auto_sync"":false}"
+
+Ground Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
+Ground Floor,Zone 1,BuildingElementGround,65.97,,,,28,Suspended_floor,,,,,"0.000,0.000,0.000|10.130,4.300,0.000|7.780,9.820,0.000|-2.340,5.520,0.000","{""height_upper_surface"":0.15,""area_per_perimeter_vent"":0.0015,""_area_per_perimeter_vent_filled"":0.0015,""_name_auto_sync"":false}"
+Extension 1 Floor,Zone 1,BuildingElementGround,17.98,,,,11.99,Slab_no_edge_insulation,,,,,"10.130,4.300,0.000|12.890,5.470,0.000|10.540,10.990,0.000|7.780,9.820,0.000","{""_name_auto_sync"":false}"

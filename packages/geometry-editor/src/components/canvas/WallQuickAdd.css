@@ -31,13 +31,14 @@
   pointer-events: auto;
 }
 
-.wall-quick-add-chip:hover {
+.wall-quick-add-chip:hover:not([aria-disabled="true"]) {
   border-color: var(--accent-primary);
 }
 
-.wall-quick-add-chip:focus-visible {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: 1px;
+/* Off for a reason (its hint gives it): it stays focusable and looks off, as a disabled button does. */
+.wall-quick-add-chip[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .wall-quick-add-chip svg {

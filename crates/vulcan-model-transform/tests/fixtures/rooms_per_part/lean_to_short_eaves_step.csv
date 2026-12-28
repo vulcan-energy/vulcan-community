@@ -1,0 +1,54 @@
+Metadata,,,,,,,,,,,,,
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+VulcanCsvVersion,6,,,,,,,,,,,,,
+VulcanWriter,24,,,,,,,,,,,,,
+TargetBundleId,python-epc-0.13.2-6367f1ec-18032feb,,,,,,,,,,,,,
+DefaultsPath,input/defaults/defaults_template.json,,,,,,,,,,,,,
+Postcode,MK40 1AA,,,,,,,,,,,,,
+DefaultAssemblyWall,,,,,,,,,,,,,,
+DefaultAssemblyRoof,,,,,,,,,,,,,,
+DefaultAssemblyGroundFloor,,,,,,,,,,,,,,
+GroundFloorArea,11.03,,,,,,,,,,,,,
+HeatingControlType,SeparateTempControl,,,,,,,,,,,,,
+PartGcompliance,TRUE,,,,,,,,,,,,,
+AirPermeability_test_pressure,Standard,,,,,,,,,,,,,
+AirPermeability_ventilation_zone_height,5.7,,,,,,,,,,,,,
+Ventilation_shield_class,Normal,,,,,,,,,,,,,
+Ventilation_terrain_class,Suburban,,,,,,,,,,,,,
+Ventilation_altitude,30,,,,,,,,,,,,,
+Ventilation_noise_nuisance,FALSE,,,,,,,,,,,,,
+BuildingLength,4,,,,,,,,,,,,,
+BuildingWidth,3,,,,,,,,,,,,,
+General_build_type,house,,,,,,,,,,,,,
+General_storeys_in_dwelling,1,,,,,,,,,,,,,
+IsExistingBuilding,TRUE,,,,,,,,,,,,,
+HEMIE_age_band,I,,,,,,,,,,,,,
+HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}",,,,,,,,,,,,,
+HEMIE_construction_sheltered_wall,"{""wall_construction_type"":""cavity""}",,,,,,,,,,,,,
+HEMIE_construction_window,"{""frame_material"":""wood"",""glazing_gap"":""16"",""glazing_type"":""double""}",,,,,,,,,,,,,
+,,,,,,,,,,,,
+Zone,,,,,,,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Z,Zone,52.62,22.06,3.3,FALSE,20,2.06
+
+Exposed Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Ext S,Z,BuildingElementOpaque,11.21,90,4,3.3,160,0,,FALSE,,"-2.050,5.640,0.000|1.710,7.010,0.000","{""age_band"":""K"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Ext E,Z,BuildingElementOpaque,9.91,90,3,3.3,70,0,,FALSE,,"1.710,7.010,0.000|0.680,9.830,0.000","{""age_band"":""K"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Ext N1,Z,BuildingElementOpaque,3.98,90,1.21,3.3,340,0,,FALSE,,"0.680,9.830,0.000|-0.450,9.410,0.000","{""age_band"":""K"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Ext St,Z,BuildingElementOpaque,1.13,90,0.34,3.3,249,0,,FALSE,,"-0.450,9.410,0.000|-0.330,9.090,0.000","{""age_band"":""K"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Ext N2,Z,BuildingElementOpaque,9.24,90,2.8,3.3,340,0,,FALSE,,"-0.330,9.090,0.000|-2.960,8.130,0.000","{""age_band"":""K"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Ext W,Z,BuildingElementOpaque,8.75,90,2.65,3.3,250,0,,FALSE,,"-2.960,8.130,0.000|-2.050,5.640,0.000","{""age_band"":""K"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Front,Z,BuildingElementOpaque,2,90,1,2,160,0,FALSE,TRUE,Ext S,"-0.641,6.154,0.000|0.299,6.496,0.000","{""is_front_door"":true,""colour"":""Intermediate"",""u_value"":1,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Roof 1 Ext N2 slope,Z,BuildingElementOpaque,12.83,34.16,4,3.21,339.95,3.9,FALSE,FALSE,,"-0.330,9.090,1.000|-2.960,8.130,1.000|-2.050,5.640,1.000|1.710,7.010,1.000|0.799,9.503,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:Ext N2"",""shape"":""gable"",""room_slopes"":""mono"",""parameters"":{""level"":0,""at"":{""x"":-0.65,""y"":7.64},""use"":""room"",""roomWalls"":""common"",""maxCeilingHeight"":2.4,""kneeWallHeight"":0.6,""edges"":{""Ext S"":""gable"",""Ext E"":""gable"",""Ext N1"":""eaves"",""Ext St"":""gable"",""Ext N2"":""eaves"",""Ext W"":""gable""},""outline"":[{""x"":-2.96,""y"":8.13},{""x"":-2.05,""y"":5.64},{""x"":1.71,""y"":7.01},{""x"":0.68,""y"":9.83},{""x"":-0.45,""y"":9.41},{""x"":-0.33,""y"":9.09}],""eaves"":3.3},""bundle_name"":""Roof 1""},""_name_auto_sync"":false}"
+Roof 1 Ext N1 slope,Z,BuildingElementOpaque,0.5,34.16,1.21,0.42,339.61,3.9,FALSE,FALSE,,"0.680,9.830,1.000|-0.450,9.410,1.000|-0.330,9.090,1.000|0.799,9.503,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:Ext N1"",""shape"":""gable""},""_name_auto_sync"":false}"
+Roof 1 Ext N1 knee wall,Z,BuildingElementOpaque,0.72,90,1.21,0.6,339.61,3.3,,FALSE,,"0.680,9.830,1.000|-0.450,9.410,1.000","{""age_band"":""K"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""knee:Ext N1"",""shape"":""gable""},""_name_auto_sync"":false}"
+Roof 1 Ext N2 knee wall,Z,BuildingElementOpaque,1.68,90,2.8,0.6,339.95,3.3,,FALSE,,"-0.330,9.090,1.000|-2.960,8.130,1.000","{""age_band"":""K"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""knee:Ext N2"",""shape"":""gable""},""_name_auto_sync"":false}"
+Roof 1 Ext W gable,Z,BuildingElementOpaque,3.98,90,2.65,1.5,249.92,3.3,,FALSE,,"-2.960,8.130,1.000|-2.050,5.640,1.000","{""age_band"":""K"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:Ext W"",""shape"":""gable""},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":0.6},{""t"":1,""h"":2.4}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
+Roof 1 Ext S gable,Z,BuildingElementOpaque,9.6,90,4,2.4,159.98,3.3,,FALSE,,"-2.050,5.640,1.000|1.710,7.010,1.000","{""age_band"":""K"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:Ext S"",""shape"":""gable""},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":2.4},{""t"":0.49994,""h"":2.4},{""t"":1,""h"":2.4}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
+Roof 1 Ext E gable,Z,BuildingElementOpaque,4.23,90,3,1.41,69.94,3.3,,FALSE,,"1.710,7.010,1.000|0.680,9.830,1.000","{""age_band"":""K"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:Ext E"",""shape"":""gable""},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":2.4},{""t"":0.00047999999999999996,""h"":2.4},{""t"":0.88403,""h"":0.6},{""t"":0.8857,""h"":0.84},{""t"":1,""h"":0.6}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
+Roof 1 Ext St gable,Z,BuildingElementOpaque,0.24,90,0.34,0.72,249.44,3.3,,FALSE,,"-0.450,9.410,1.000|-0.330,9.090,1.000","{""age_band"":""K"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:Ext St"",""shape"":""gable""},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":0.6},{""t"":1,""h"":0.83}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
+
+Ground Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
+Floor,Z,BuildingElementGround,11.03,,,,14,Slab_no_edge_insulation,,,,,"-2.050,5.640,0.000|1.710,7.010,0.000|0.680,9.830,0.000|-0.450,9.410,0.000|-0.330,9.090,0.000|-2.960,8.130,0.000","{""age_band"":""K"",""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,""mass_distribution_class"":""D: Mass equally distributed"",""psi_wall_floor_junc"":0.16,""_name_auto_sync"":false}"

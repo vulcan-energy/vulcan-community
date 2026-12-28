@@ -4,8 +4,8 @@
 use serde_json::Value;
 use vulcan_model_wasm::{
     convert_geometry_csv_request, fabric_preset_check, fabric_preset_element, fabric_preset_family,
-    fabric_presets, fhs_wrapper_version, ground_floor_u_value, hem_core_version,
-    validate_fhs_preflight,
+    fabric_presets, fhs_wrapper_version, ground_floor, ground_floor_u_value, hem_core_version,
+    room_in_roof_errors, rooms_in_roof, validate_fhs_preflight,
 };
 
 const MIN_WORKING_CSV: &str = include_str!("fixtures/min_working.csv");
@@ -22,6 +22,54 @@ const DEFAULTS_TEMPLATE: &str = include_str!(concat!(
 fn version_exports_are_sourced_from_the_pinned_upstream_crates() {
     assert_eq!(hem_core_version(), hem_upstream::HEM_VERSION);
     assert_eq!(fhs_wrapper_version(), hem_fhs_upstream::FHS_VERSION);
+}
+
+/// The answers are held by `vulcan-model-transform` `tests/rooms_in_roof_parity.rs`; this holds the export to it.
+#[test]
+fn the_rooms_in_the_roof_are_the_converters() {
+    // F1's walls round 8 x 3 m, and on F2 four 1 m walls over them under a slope from 3.5 m.
+    let wall = |base: f64, coords: &str| {
+        format!(
+            r#"{{"type": "BuildingElementOpaque", "pitch": 90, "base_height": {base}, "height": 1, "coords": {coords}}}"#
+        )
+    };
+    let slope = r#"{"type": "BuildingElementOpaque", "pitch": 40, "base_height": 3.5,
+        "coords": [[0, 0, 1], [8, 0, 1], [8, 3, 1], [0, 3, 1]]}"#;
+    let walls = [
+        wall(0.0, "[[0, 0, 0], [8, 0, 0]]"),
+        wall(0.0, "[[8, 0, 0], [8, 3, 0]]"),
+        wall(0.0, "[[8, 3, 0], [0, 3, 0]]"),
+        wall(0.0, "[[0, 3, 0], [0, 0, 0]]"),
+        wall(2.5, "[[0, 0, 1], [8, 0, 1]]"),
+        wall(2.5, "[[8, 0, 1], [8, 3, 1]]"),
+        wall(2.5, "[[8, 3, 1], [0, 3, 1]]"),
+        wall(2.5, "[[0, 3, 1], [0, 0, 1]]"),
+    ]
+    .join(",");
+    let elements = format!("[{walls}, {slope}]");
+    let answer = rooms_in_roof(&elements).expect("rooms");
+    assert_eq!(
+        Ok(&answer),
+        vulcan_model_transform::rooms_in_roof_json(&elements).as_ref()
+    );
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["rooms"][0]["walls"], serde_json::json!([4, 5, 6, 7]));
+}
+
+/// The answers are held by `vulcan-model-transform` `hemie.rs`
+/// `the_editors_room_rule_gives_the_conversions_room_errors`; this holds the export to it.
+#[test]
+fn the_room_rule_is_the_converters() {
+    assert_eq!(room_in_roof_errors("{}").ok().as_deref(), Some("[]"));
+}
+
+/// The answers are held by `vulcan-model-transform` `hemie_security.rs`; this holds the export to them.
+#[test]
+fn the_ground_floor_is_the_converters() {
+    assert_eq!(
+        ground_floor("{}", None).ok().as_deref(),
+        Some(r#"{"ground":0,"released":0}"#)
+    );
 }
 
 #[test]

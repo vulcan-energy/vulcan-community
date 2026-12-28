@@ -31,11 +31,11 @@ function setup(overrides: Partial<WallQuickAddDeps> = {}) {
     selection: { type: 'element', id: idOf('Wall (S)') },
     selectedElementIds: [],
     elementsById: store.getState().elementsById as Record<string, Element>,
+    floors: store.getState().floors,
     currentFloorZ: 0,
-    partyOrShelteredDoors: false,
     epc: false,
     carrySources: {},
-    setCarrySources: vi.fn(),
+    rememberOpening: vi.fn(),
     setSelection: vi.fn(),
     onOpeningQuickAdd: vi.fn(),
     ...overrides,
@@ -87,9 +87,31 @@ describe('useWallQuickAdd', () => {
     expect(added).toMatchObject({ parent_element: 'Wall (S)' });
     expect(first.setSelection).toHaveBeenCalledWith(expect.objectContaining({ id: added.id }));
     expect(first.onOpeningQuickAdd).toHaveBeenCalledWith({ kind: 'window', source: 'chip' });
-    const update = vi.mocked(first.setCarrySources).mock.calls[0]![0] as (sources: object) => object;
-    expect(update({})).toEqual({ window: added.id });
+    expect(first.rememberOpening).toHaveBeenCalledWith('window', added.id, undefined);
     expect(hook.result.current.quickAdd).toBeNull();
+  });
+
+  it('on a wall with no base, W and D start nothing and the hook gives the reason', () => {
+    const { store, idOf, deps, hook } = setup();
+    act(() => store.getState().updateElement(idOf('Wall (S)'), { base_height: undefined } as Partial<Element>, true));
+    hook.rerender(deps({ elementsById: store.getState().elementsById as Record<string, Element> }));
+    expect(hook.result.current.quickAddWallKinds).toEqual(['window', 'door']);
+    expect(hook.result.current.quickAddWallRefusal).toBe("Enter the wall's base height.");
+    press('w');
+    expect(hook.result.current.quickAdd).toBeNull();
+    act(() => hook.result.current.startQuickAdd('window', 'chip'));
+    expect(hook.result.current.quickAdd).toBeNull();
+    expect(hook.result.current.quickAddPlan).toBeNull();
+  });
+
+  it('a base cleared while placing ends the placing', () => {
+    const { store, idOf, deps, hook } = setup();
+    act(() => hook.result.current.startQuickAdd('window', 'chip'));
+    expect(hook.result.current.quickAdd).not.toBeNull();
+    act(() => store.getState().updateElement(idOf('Wall (S)'), { base_height: undefined } as Partial<Element>, true));
+    hook.rerender(deps({ elementsById: store.getState().elementsById as Record<string, Element> }));
+    expect(hook.result.current.quickAdd).toBeNull();
+    expect(hook.result.current.quickAddPlan).toBeNull();
   });
 
   it('another wall or another floor ends the placing', () => {

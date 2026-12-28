@@ -98,6 +98,9 @@ import { ADJACENT_LIKE_ELEMENT_TYPES } from '../../lib/elementArea';
 import { wallPitchFieldRefusal } from '../../lib/existingWallPitch';
 import { useTargetRules } from '../../hooks/useTargetRules';
 import type { ElementFormSelection } from './types';
+import { isRoofKneeWall } from '../../lib/hemieBundles';
+import { isConnectedDragWall } from '../../lib/snapUtils';
+import { planWallWidth, typeWallWidth } from '../../lib/typedWallWidth';
 
 export interface WallSharedFormGroup {
   widthInput: NumericDraftInputBinding;
@@ -129,10 +132,11 @@ export const buildWallSharedWidthCommitOverrides = (
   ? { width: value, _widthUserOverride: true }
   : { width: value };
 
+/** `marked`: a sloped polygon, or a roof part's knee wall, whose typed height a redraw keeps (`isRoofKneeWall`). */
 export const buildWallSharedHeightCommitOverrides = (
   value: number,
-  isSlopedPolygon: boolean,
-): Partial<Element> => isSlopedPolygon
+  marked: boolean,
+): Partial<Element> => marked
   ? { height: value, _heightUserOverride: true }
   : { height: value };
 
@@ -180,8 +184,14 @@ export function useWallSharedFormState(args: {
   const widthInputValueForCommitRef = useRef<number | ''>('');
   const heightInputValueForCommitRef = useRef<number | ''>('');
 
-  const commitElementWidthField = (value: number | '') => {
+  const commitElementWidthField = (value: number | '', trigger: NumericDraftCommitTrigger) => {
     if (value === '') return;
+    const wall = isExistingElementSelection() ? getElementById((selection as ElementFormSelection).id) : undefined;
+    // A drawn wall takes the finished width, never a keystroke on the way to it: other walls move with it.
+    if (wall && isConnectedDragWall(wall)) {
+      if (trigger === 'commit') typeWallWidth(geometryStore, wall.id, value);
+      return;
+    }
     const width = typeof value === 'number' ? value : undefined;
     const isSlopedPolygon = isSelectedSlopedFabricPolygon();
     const overrides: Record<string, unknown> = buildWallSharedWidthCommitOverrides(
@@ -210,7 +220,7 @@ export function useWallSharedFormState(args: {
     const isSlopedPolygon = isSelectedSlopedFabricPolygon();
     const overrides: Record<string, unknown> = buildWallSharedHeightCommitOverrides(
       value,
-      isSlopedPolygon,
+      isSlopedPolygon || (isExistingElementSelection() && isRoofKneeWall(getElementById((selection as ElementFormSelection).id))),
     );
     if (
       !isSlopedPolygon &&
@@ -232,7 +242,10 @@ export function useWallSharedFormState(args: {
     }
   };
 
-  const widthInput = useDecimalInput('', commitElementWidthField, { commitOnChange: true });
+  const widthInput = useDecimalInput('', commitElementWidthField, {
+    commitOnChange: true,
+    refuse: (value) => (selection ? planWallWidth(geometryStore.getState().elementsById, selection.id, value)?.refusal : undefined),
+  });
   const heightInput = useDecimalInput('', commitElementHeightField, { commitOnChange: true });
   useEffect(() => {
     widthInputValueForCommitRef.current = widthInput.value;
@@ -308,7 +321,7 @@ export function useWallSharedFormState(args: {
         if (currentShape === 'line' && (newPitch === 0 || newPitch === 180)) {
           updateElement(currentElement.id, { pitch: newPitch });
           changeWithUndo(geometryStore, `Changed to a flat surface to take a ${newPitch}° pitch.`, () => {
-            updateElement(currentElement.id, { coordinates: convertShapeCoordinates(currentElement as any, 'polygon') });
+            updateElement(currentElement.id, { coordinates: convertShapeCoordinates(currentElement, 'polygon') });
           });
         }
       }
@@ -354,7 +367,7 @@ export function useWallSharedFormState(args: {
 
   const [orientation360, setOrientation360] = useKeyedState(
     selectedDraftKey,
-    selectedDraftElement ? Math.round(getCurrentOrientation(selectedDraftElement) ?? NaN) : 0,
+    selectedDraftElement ? roundToTwoDecimals(getCurrentOrientation(selectedDraftElement) ?? NaN) : 0,
   );
 
   // Apply edited orientation360: rotate sloped polygons around their plan centroid
@@ -364,6 +377,9 @@ export function useWallSharedFormState(args: {
     if (!selection || selection.type !== 'element') return;
     const el = getElementById(selection.id);
     if (!el || !el.coordinates || el.coordinates.length < 2) return;
+    // The field shows the bearing to 2 decimals: leaving it unchanged (a tab out) must not turn the shape to that value.
+    const shown = getCurrentOrientation(el as Element);
+    if (shown !== undefined && roundToTwoDecimals(shown) === roundToTwoDecimals(desiredOrientationDeg)) return;
 
     const shape = getElementShape(el as Element);
     if (shape === 'sloped-polygon' && el.coordinates.length >= 3) {
@@ -461,7 +477,7 @@ export function hydrateWallSharedFields(
   const area = 'area' in element && typeof element.area === 'number' ? roundToTwoDecimals(element.area) : (element.area ?? '');
   const pitch = 'pitch' in element && typeof element.pitch === 'number' ? element.pitch : (element.pitch ?? 90);
   // A blank bearing is NaN in the form state: the field shows it blank.
-  const orientation = Math.round(getCurrentOrientation(element) ?? NaN);
+  const orientation = roundToTwoDecimals(getCurrentOrientation(element) ?? NaN);
   const baseHeight =
     'base_height' in element && typeof element.base_height === 'number'
       ? roundToTwoDecimals(element.base_height)

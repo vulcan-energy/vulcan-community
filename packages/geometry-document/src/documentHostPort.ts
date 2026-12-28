@@ -8,7 +8,7 @@ import type {
 import { captureGeometryDocumentContents } from './documentContents';
 import type { GeometryDocumentDirtyDecision } from './geometryDocumentCoordinator';
 
-export type GeometryDocumentHostOperation =
+type GeometryDocumentHostOperation =
   | 'save'
   | 'new'
   | 'open'
@@ -27,16 +27,16 @@ export type GeometryDocumentHostSnapshot = Readonly<{
   operation: GeometryDocumentHostOperation | null;
 }>;
 
-export type GeometryDocumentHostCompleted = Readonly<{
+type GeometryDocumentHostCompleted = Readonly<{
   status: 'completed';
   activeDocument?: GeometryDocumentHostTarget | null;
 }>;
 
-export type GeometryDocumentHostCancelled = Readonly<{
+type GeometryDocumentHostCancelled = Readonly<{
   status: 'cancelled';
 }>;
 
-export type GeometryDocumentHostSuperseded = Readonly<{
+type GeometryDocumentHostSuperseded = Readonly<{
   status: 'superseded';
 }>;
 

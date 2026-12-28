@@ -54,14 +54,14 @@ jobs:
         run: npm run build -w apps/cli
 
   # Runs beside js-tests. None of these checks reads test or build output: both
-  # TypeScript configs are noEmit, and the ratchet's ESLint ignores dist, coverage and
+  # TypeScript configs are noEmit, and the lint gate's ESLint ignores dist, coverage and
   # generated files.
   static-checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          # Same tree as js-tests, so the licence check and the ratchet see exactly what
+          # Same tree as js-tests, so the licence check and the lint gate see exactly what
           # they saw when they ran in one job.
           submodules: recursive
 
@@ -86,7 +86,7 @@ jobs:
       - name: Typecheck geometry document
         run: npm run typecheck:document
 
-      - name: Enforce static-analysis ratchet
+      - name: Lint (ESLint and React Doctor, pass/fail)
         run: npm run quality
 
   # Branch protection requires a check named `test`, so this job reports the parallel

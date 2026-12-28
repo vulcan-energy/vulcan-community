@@ -74,24 +74,24 @@ export const AREAL_HEAT_CAPACITY_ENUM = [
   'Very heavy',
 ] as const;
 
-export const AIR_PERMEABILITY_TEST_PRESSURE_ENUM = ['Standard', 'Pulse test only'] as const;
+const AIR_PERMEABILITY_TEST_PRESSURE_ENUM = ['Standard', 'Pulse test only'] as const;
 
-export const VENTILATION_TERRAIN_CLASS_ENUM = [
+const VENTILATION_TERRAIN_CLASS_ENUM = [
   'OpenWater',
   'OpenField',
   'Suburban',
   'Urban',
 ] as const;
 
-export const VENTILATION_SHIELD_CLASS_ENUM = ['Open', 'Normal', 'Shielded'] as const;
+const VENTILATION_SHIELD_CLASS_ENUM = ['Open', 'Normal', 'Shielded'] as const;
 
-export const HEATING_CONTROL_TYPE_ENUM = [
+const HEATING_CONTROL_TYPE_ENUM = [
   'SeparateTempControl',
   'SeparateTimeAndTempControl',
 ] as const;
 
 /** FHS `BuildingElementOpaque.colour` — external absorbance band (not numeric `solar_absorption_coeff`). */
-export const OPAQUE_SURFACE_COLOUR_ENUM = ['Light', 'Intermediate', 'Dark'] as const;
+const OPAQUE_SURFACE_COLOUR_ENUM = ['Light', 'Intermediate', 'Dark'] as const;
 
 // ── Field targets ──
 
@@ -115,7 +115,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     field: 'AirPermeability_test_pressure',
     sections: ['Metadata'],
     category: 'Airtightness & bridging',
-    description: 'Test pressure regime merged into InfiltrationVentilation (FHS)',
+    description: 'The pressure of the air permeability test',
     valueType: 'enum',
     constraints: { enumValues: [...AIR_PERMEABILITY_TEST_PRESSURE_ENUM] },
     isMetadata: true,
@@ -126,7 +126,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     field: 'Ventilation_terrain_class',
     sections: ['Metadata'],
     category: 'Airtightness & bridging',
-    description: 'Site exposure for infiltration/ventilation (FHS enum)',
+    description: 'How exposed the site is to wind',
     valueType: 'enum',
     constraints: { enumValues: [...VENTILATION_TERRAIN_CLASS_ENUM] },
     isMetadata: true,
@@ -137,14 +137,14 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     field: 'Ventilation_shield_class',
     sections: ['Metadata'],
     category: 'Airtightness & bridging',
-    description: 'Shielding of the building (FHS enum)',
+    description: 'How much nearby objects shelter the building from wind',
     valueType: 'enum',
     constraints: { enumValues: [...VENTILATION_SHIELD_CLASS_ENUM] },
     isMetadata: true,
   },
   {
     id: 'ventilation_zone_base_height',
-    label: 'Ventilation Zone Base Height',
+    label: 'Ventilation zone base height',
     field: 'Ventilation_ventilation_zone_base_height',
     sections: ['Metadata'],
     category: 'Airtightness & bridging',
@@ -160,7 +160,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     field: 'HeatingControlType',
     sections: ['Metadata'],
     category: 'Heating & controls',
-    description: 'Time/temperature control category (FHS enum)',
+    description: 'The type of time and temperature control',
     valueType: 'enum',
     constraints: { enumValues: [...HEATING_CONTROL_TYPE_ENUM] },
     isMetadata: true,
@@ -186,7 +186,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'BuildingElementOpaque',
     category: 'Opaque fabric',
     units: 'm\u00b2K/W',
-    description: 'Thermal resistance of construction (FHS: `thermal_resistance_construction` on opaque elements)',
+    description: 'Thermal resistance of the construction of opaque elements',
     valueType: 'number',
   },
   {
@@ -197,7 +197,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'BuildingElementOpaque',
     category: 'Opaque fabric',
     description:
-      'Light / Intermediate / Dark absorbance band for solar gains (FHS). Not legacy `solar_absorption_coeff`.',
+      'Light, intermediate or dark: how much sun the outside surface absorbs',
     valueType: 'enum',
     constraints: { enumValues: [...OPAQUE_SURFACE_COLOUR_ENUM] },
   },
@@ -208,7 +208,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     sections: ['Exposed Elements'],
     typeFilter: 'BuildingElementOpaque',
     category: 'Opaque fabric',
-    description: 'FHS: lightweight / mass category (`BuildingElementOpaque` in Exposed section only).',
+    description: 'Heat capacity band of external opaque elements',
     valueType: 'enum',
     constraints: { enumValues: [...AREAL_HEAT_CAPACITY_ENUM] },
   },
@@ -219,7 +219,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     sections: ['Exposed Elements'],
     typeFilter: 'BuildingElementOpaque',
     category: 'Opaque fabric',
-    description: 'FHS `MassDistributionClass` on `BuildingElementOpaque` (exposed).',
+    description: 'Where the mass sits in external opaque elements',
     valueType: 'enum',
     constraints: { enumValues: [...MASS_DISTRIBUTION_CLASS_ENUM] },
   },
@@ -233,7 +233,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'BuildingElementTransparent',
     category: 'Windows',
     units: 'W/m\u00b2K',
-    description: 'FHS: `u_value` on `BuildingElementTransparent` (merge path often via extra_json or assembly).',
+    description: 'U-value of windows and glazed doors',
     valueType: 'number',
   },
   {
@@ -243,7 +243,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     sections: ['Window Elements'],
     typeFilter: 'BuildingElementTransparent',
     category: 'Windows',
-    description: 'FHS: total solar transmittance on `BuildingElementTransparent`',
+    description: 'Total solar transmittance of the glazing',
     valueType: 'number',
     constraints: { min: 0, max: 1 },
   },
@@ -266,7 +266,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'BuildingElementTransparent',
     category: 'Windows',
     units: 'm',
-    description: 'FHS: opening / vent height (direct column; merged for transparent).',
+    description: 'Height of the openable area',
     valueType: 'number',
     constraints: { min: 0, max: 100 },
   },
@@ -278,7 +278,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'BuildingElementTransparent',
     category: 'Windows',
     units: 'm',
-    description: 'FHS: design max openable area (direct column where present).',
+    description: 'Largest area of the window that opens',
     valueType: 'number',
     constraints: { min: 0, max: 100 },
   },
@@ -289,7 +289,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     sections: ['Window Elements'],
     typeFilter: 'BuildingElementTransparent',
     category: 'Windows',
-    description: 'FHS boolean; use CSV-style TRUE or FALSE (often in extra_json if not a column).',
+    description: 'Yes or No: an open window is a security risk',
     valueType: 'enum',
     constraints: { enumValues: ['TRUE', 'FALSE'] },
     jsonValueKind: 'boolean',
@@ -304,7 +304,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'BuildingElementGround',
     category: 'Ground',
     units: 'W/m\u00b2K',
-    description: 'FHS: `u_value` on `BuildingElementGround` (not the same R-field name as wall construction).',
+    description: 'U-value of ground floors',
     valueType: 'number',
   },
   {
@@ -315,7 +315,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'BuildingElementGround',
     category: 'Ground',
     units: 'm\u00b2K/W',
-    description: 'FHS: `thermal_resistance_floor_construction` on ground elements (not `thermal_resistance_construction`).',
+    description: 'Thermal resistance of the ground floor construction',
     valueType: 'number',
   },
   {
@@ -355,7 +355,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     sections: ['Ground Elements'],
     typeFilter: 'BuildingElementGround',
     category: 'Ground',
-    description: 'FHS mass category for ground floor element',
+    description: 'Heat capacity band of ground floors',
     valueType: 'enum',
     constraints: { enumValues: [...AREAL_HEAT_CAPACITY_ENUM] },
   },
@@ -366,7 +366,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     sections: ['Ground Elements'],
     typeFilter: 'BuildingElementGround',
     category: 'Ground',
-    description: 'FHS layer mass distribution for ground element',
+    description: 'Where the mass sits in ground floors',
     valueType: 'enum',
     constraints: { enumValues: [...MASS_DISTRIBUTION_CLASS_ENUM] },
   },
@@ -380,7 +380,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'BuildingElementAdjacentConditionedSpace',
     category: 'Non-exposed',
     units: 'W/m\u00b2K',
-    description: 'FHS: `u_value` on `BuildingElementAdjacentConditionedSpace` (party/zone boundary to conditioned).',
+    description: 'U-value of elements next to a heated space',
     valueType: 'number',
   },
   {
@@ -391,7 +391,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'BuildingElementAdjacentUnconditionedSpace_Simple',
     category: 'Non-exposed',
     units: 'W/m\u00b2K',
-    description: 'FHS: `u_value` on `BuildingElementAdjacentUnconditionedSpace_Simple`.',
+    description: 'U-value of elements next to an unheated space',
     valueType: 'number',
   },
   {
@@ -402,7 +402,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'BuildingElementPartyWall',
     category: 'Non-exposed',
     units: 'W/m\u00b2K',
-    description: 'FHS: `u_value` on `BuildingElementPartyWall`.',
+    description: 'U-value of party walls',
     valueType: 'number',
   },
   {
@@ -412,7 +412,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     sections: ['Non-Exposed Elements'],
     typeFilter: 'BuildingElementPartyWall',
     category: 'Non-exposed',
-    description: 'FHS: `areal_heat_capacity` on `BuildingElementPartyWall` (separate from exposed opaque).',
+    description: 'Heat capacity band of party walls',
     valueType: 'enum',
     constraints: { enumValues: [...AREAL_HEAT_CAPACITY_ENUM] },
   },
@@ -423,7 +423,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     sections: ['Non-Exposed Elements'],
     typeFilter: 'BuildingElementPartyWall',
     category: 'Non-exposed',
-    description: 'FHS: `mass_distribution_class` on `BuildingElementPartyWall`.',
+    description: 'Where the mass sits in party walls',
     valueType: 'enum',
     constraints: { enumValues: [...MASS_DISTRIBUTION_CLASS_ENUM] },
   },
@@ -435,7 +435,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     category: 'Non-exposed',
     units: 'm\u00b2K/W',
     description:
-      'FHS: `thermal_resistance_construction` on rows where it applies (adjacent and party wall types — check `Type` column in CSV).',
+      'Thermal resistance of the construction of party walls and elements next to other spaces',
     valueType: 'number',
   },
   {
@@ -445,7 +445,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     sections: ['Non-Exposed Elements'],
     typeFilter: 'BuildingElementAdjacentUnconditionedSpace_Simple',
     category: 'Non-exposed',
-    description: 'FHS mass category for elements adjacent to unheated spaces',
+    description: 'Heat capacity band of elements next to unheated spaces',
     valueType: 'enum',
     constraints: { enumValues: [...AREAL_HEAT_CAPACITY_ENUM] },
   },
@@ -456,7 +456,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     sections: ['Non-Exposed Elements'],
     typeFilter: 'BuildingElementAdjacentUnconditionedSpace_Simple',
     category: 'Non-exposed',
-    description: 'FHS layer mass distribution for adjacent unconditioned elements',
+    description: 'Where the mass sits in elements next to unheated spaces',
     valueType: 'enum',
     constraints: { enumValues: [...MASS_DISTRIBUTION_CLASS_ENUM] },
   },
@@ -494,7 +494,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     category: 'Thermal bridges',
     units: 'W/mK',
     description:
-      'Per-junction psi value on ThermalBridgeLinear rows. Rows in zones with simplified thermal bridging are ignored by the merge — use Default Thermal Bridging for those.',
+      'Psi value of each linear thermal bridge. A zone with simplified thermal bridging does not use it: change Default Thermal Bridging there.',
     valueType: 'number',
     constraints: { min: -5, max: 5 },
   },
@@ -506,7 +506,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'ThermalBridgePoint',
     category: 'Thermal bridges',
     units: 'W/K',
-    description: 'Heat transfer coefficient on ThermalBridgePoint rows',
+    description: 'Heat transfer coefficient of each point thermal bridge',
     valueType: 'number',
     constraints: { min: 0 },
   },
@@ -520,7 +520,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'reveal',
     category: 'Window shading',
     units: 'm',
-    description: 'Depth of the window reveal (Window Shading rows with Type reveal)',
+    description: 'Depth of the window reveal',
     valueType: 'number',
     constraints: { min: 0 },
   },
@@ -532,7 +532,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: 'overhang',
     category: 'Window shading',
     units: 'm',
-    description: 'Depth of the overhang above the window (Window Shading rows with Type overhang)',
+    description: 'Depth of the overhang above the window',
     valueType: 'number',
     constraints: { min: 0 },
   },
@@ -544,7 +544,7 @@ export const FIELD_TARGETS: readonly FieldTarget[] = [
     typeFilter: ['sidefinleft', 'sidefinright'],
     category: 'Window shading',
     units: 'm',
-    description: 'Depth of left/right side fins (Window Shading rows with Type sidefinleft or sidefinright)',
+    description: 'Depth of the side fins left and right of the window',
     valueType: 'number',
     constraints: { min: 0 },
   },

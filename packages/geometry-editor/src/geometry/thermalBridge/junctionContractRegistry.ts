@@ -44,7 +44,7 @@ export type JunctionProposerHostPattern =
   | 'general_linear_tb';
 
 /** What the issue finder applies for this code (E16/E17 runtime path also uses resolved wall ids). */
-export interface JunctionValidationContract {
+interface JunctionValidationContract {
   usesDualWallCornerRules: boolean;
   usesRoofWindowParentRule: boolean;
   usesSingleParentOutlineChecks: boolean;

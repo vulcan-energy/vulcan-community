@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-host/src/editorServicePorts';
 import { unavailableGeometrySchemaPort, type TargetRules } from '../../../../geometry-editor-host/src/schemaPort';
@@ -60,18 +60,18 @@ it('says what the target does not use and that the model keeps it, with Clear, a
   const { rerender, container } = render(<KeptValuesLine target="HEM:EPC 0.13.2 (existing building)" items={[{ key: 'psi', label: 'wall-floor junction psi', value: '0.16' }]} onClear={onClear} />);
   expect(line()).toHaveTextContent('Not used by HEM:EPC 0.13.2 (existing building): wall-floor junction psi 0.16. The model keeps it for other HEM versions. Clear it');
   // Clear can take a value another HEM version needs: its hover says so.
-  expect(screen.getByRole('button', { name: 'Clear it' })).toHaveAttribute('title', 'Removes it from the model. A HEM version that uses it will not have it.');
+  expect(screen.getByRole('button', { name: 'Clear it' })).toHaveAccessibleDescription('Removes it from the model. A HEM version that uses it will not have it.');
   fireEvent.click(screen.getByRole('button', { name: 'Clear it' }));
   expect(onClear).toHaveBeenCalledOnce();
-  rerender(<KeptValuesLine target="HEM:FHS 1.0.0a9" items={[{ key: 'a', label: 'age band', value: '1950–1966' }, { key: 'w', label: 'wall type', mixed: 'Mixed: Cavity (2), not stated (3)' }]} onClear={onClear} />);
-  expect(line()).toHaveTextContent('Not used by HEM:FHS 1.0.0a9: age band 1950–1966, wall type Mixed. The model keeps them for other HEM versions. Clear them');
-  expect(screen.getByText('Mixed')).toHaveAttribute('title', 'Mixed: Cavity (2), not stated (3)');
+  rerender(<KeptValuesLine target="HEM:FHS 1.0.0a9" items={[{ key: 'a', label: 'age band', value: '1950–1966' }, { key: 'w', label: 'wall type', mixed: '2 values: Cavity (2), not stated (3)' }]} onClear={onClear} />);
+  expect(line()).toHaveTextContent('Not used by HEM:FHS 1.0.0a9: age band 1950–1966, wall type (2 values). The model keeps them for other HEM versions. Clear them');
+  expect(screen.getByText('(2 values)')).toHaveAttribute('title', '2 values: Cavity (2), not stated (3)');
   // A note with no Clear: the line only says what the model keeps.
   rerender(<KeptValuesLine target="HEM:EPC 0.13.2 (existing building)" items={[{ key: 'p', label: 'the fabric preset "Example"' }]} />);
   expect(line()).toHaveTextContent('Not used by HEM:EPC 0.13.2 (existing building): the fabric preset "Example". The model keeps it for other HEM versions.');
   expect(screen.queryByRole('button')).toBeNull();
   rerender(<KeptValuesLine target="HEM:FHS 1.0.0a9" items={[{ key: 'a', label: 'a' }, { key: 'b', label: 'b' }]} onClear={onClear} />);
-  expect(screen.getByRole('button', { name: 'Clear them' })).toHaveAttribute('title', 'Removes them from the model. A HEM version that uses them will not have them.');
+  expect(screen.getByRole('button', { name: 'Clear them' })).toHaveAccessibleDescription('Removes them from the model. A HEM version that uses them will not have them.');
   rerender(<KeptValuesLine target="HEM:FHS 1.0.0a9" items={[]} onClear={onClear} />);
   expect(container).toBeEmptyDOMElement();
 });
@@ -92,13 +92,30 @@ it('lists a stated value the target does not read, never one the drawing gives o
   expect(store.getState().elementsById.g!.extra_json).toMatchObject({ psi_wall_floor_junc: 0.16 });
 });
 
-it('lists the existing-building values off that pathway, Mixed where the selected elements differ, and clears every one of them', () => {
+// HEMIE's bay has no floor input (`hemie_bundles.rs` `attach_bays`): the bay floor counts in the home's floor.
+it('lists what an existing building\'s bay floor states of its own, which its bay does not take, and clears it', () => {
+  const bay = { hemie_bundle: { kind: 'bay', role: 'floor', bundle_id: 'b' } };
+  const own = { ...ground('g', { ...bay, u_value: 0.2 }), floor_type: 'Unheated_basement', depth_basement_floor: 2 } as Element;
+  const { store, view } = setup(EXISTING, [own, { ...ground('plain', bay), floor_type: undefined } as unknown as Element, ground('home', { u_value: 0.2 })]);
+  view(['g']);
+  expect(line()).toHaveTextContent('Not used by HEM:EPC 0.13.2 (existing building): floor type Unheated basement, basement floor depth 2 m, U-value 0.2 W/m²·K. The model keeps them for other HEM versions. Clear them');
+  fireEvent.click(screen.getByRole('button', { name: 'Clear them' }));
+  expect(store.getState().elementsById.g).toMatchObject({ extra_json: bay });
+  expect((store.getState().elementsById.g as { floor_type?: string }).floor_type).toBeUndefined();
+  expect(screen.queryByRole('note')).toBeNull();
+  view(['plain']);
+  expect(screen.queryByRole('note')).toBeNull();
+  view(['home']);
+  expect(screen.queryByRole('note')).toBeNull();
+});
+
+it('lists the existing-building values off that pathway, counted where the selected elements differ, and clears every one of them', () => {
   vi.useFakeTimers();
   const { store, view } = setup(FHS, [wall('a', { age_band: 'K', wall_construction_type: 'cavity', u_value: 1 }), wall('b', { age_band: 'D', wall_construction_type: 'cavity' }), wall('c', {})]);
   view(['a', 'b', 'c']);
-  expect(line()).toHaveTextContent('Not used by HEM:FHS 1.0.0a9: age band Mixed, wall construction type Mixed. The model keeps them for other HEM versions. Clear them');
-  expect(screen.getAllByText('Mixed')[0]).toHaveAttribute('title', 'Mixed: K (1), D (1), …');
-  expect(screen.getAllByText('Mixed')[1]).toHaveAttribute('title', 'Mixed: Cavity (2), not stated (1)');
+  expect(line()).toHaveTextContent('Not used by HEM:FHS 1.0.0a9: age band (3 values), wall construction type (2 values). The model keeps them for other HEM versions. Clear them');
+  expect(screen.getByText('(3 values)')).toHaveAttribute('title', '3 values: K (1), D (1), …');
+  expect(screen.getByText('(2 values)')).toHaveAttribute('title', '2 values: Cavity (2), not stated (1)');
   fireEvent.click(screen.getByRole('button', { name: 'Clear them' }));
   act(() => { vi.runAllTimers(); });
   expect(['a', 'b', 'c'].map((id) => store.getState().elementsById[id]!.extra_json)).toEqual([{ u_value: 1 }, {}, {}]);
@@ -110,7 +127,7 @@ it('lists the existing-building values off that pathway, Mixed where the selecte
 it('lists the values the target\'s conversion leaves out, where the system holds them, and clears them there', () => {
   const system = { id: 's', name: 'Heat Pump', type: 'System', zoneId: 'z', extra_json: { HeatSourceWet: { hp: { foo_typo: 1, type: 'HeatPump' } } } } as unknown as Element;
   const { store, view } = setup(FHS, [system, wall('w', { u_value: 0.3 })], [
-    { path: '/HeatSourceWet/hp/foo_typo', message: "System 'Heat Pump': this HEM version does not use foo typo, so the run leaves it out. Clear it in the element editor." },
+    { path: '/HeatSourceWet/hp/foo_typo', message: "System 'Heat Pump': this HEM version does not use foo typo, so the run leaves it out. Remove the value." },
     // Another element's value is its own panel's.
     { path: '/Zone/Zone 1/BuildingElement/w/u_value' },
   ]);
@@ -122,9 +139,16 @@ it('lists the values the target\'s conversion leaves out, where the system holds
 });
 
 it('names the HEM:EPC pathway: existing building or new build', () => {
-  expect(keptTargetName({ targetLabel: 'HEM:EPC 0.13.2', modelProfile: 'epc', constructionBands: true })).toBe('HEM:EPC 0.13.2 (existing building)');
-  expect(keptTargetName({ targetLabel: 'HEM:EPC 0.13.2', modelProfile: 'epc', constructionBands: false })).toBe('HEM:EPC 0.13.2 (new build)');
-  expect(keptTargetName({ targetLabel: 'HEM:FHS 1.0.0a9', modelProfile: 'fhs', constructionBands: false })).toBe('HEM:FHS 1.0.0a9');
+  expect(keptTargetName({ targetLabel: 'HEM:EPC 0.13.2', modelProfile: 'epc', constructionBands: true, pathwayUnstated: false })).toBe('HEM:EPC 0.13.2 (existing building)');
+  expect(keptTargetName({ targetLabel: 'HEM:EPC 0.13.2', modelProfile: 'epc', constructionBands: false, pathwayUnstated: false })).toBe('HEM:EPC 0.13.2 (new build)');
+  expect(keptTargetName({ targetLabel: 'HEM:FHS 1.0.0a9', modelProfile: 'fhs', constructionBands: false, pathwayUnstated: false })).toBe('HEM:FHS 1.0.0a9');
+  // Before the model says new build or existing building, what the run uses is not known: no line, not "(new build)".
+  expect(keptTargetName({ targetLabel: 'HEM:EPC 0.13.2', modelProfile: 'epc', constructionBands: false, pathwayUnstated: true })).toBeNull();
+  const { container, rerender } = render(<KeptValuesLine target={null} items={[{ key: 'a', label: 'the age band D' }]} />);
+  expect(container).toBeEmptyDOMElement();
+  // No target and no reason: no line, never "Not used by undefined".
+  rerender(<KeptValuesLine items={[{ key: 'a', label: 'the age band D' }]} />);
+  expect(container).toBeEmptyDOMElement();
 });
 
 it('lists a value Vulcan writes only when the user typed it: Clear would not hold for the others', () => {
@@ -204,8 +228,8 @@ it('lists the host values kept while the host does not use them, in the same lin
   ] };
   const { store, view } = setup(FHS, [wall('w', { u_value: 0.3, _vulcan_overheating_restrictor_mm: 100, _vulcan_overheating_opening_angle: 30, _vulcan_overheating_guarding_fitted: true }), wall('x', { u_value: 0.3 })]);
   view(['w'], unusedKeys);
-  expect(line()).toHaveTextContent('Not used while overheating is off: restrictor 100 mm, opens to 30°, guarding fitted Yes. The model keeps them for when you turn overheating on. Clear them');
-  expect(screen.getByRole('button', { name: 'Clear them' })).toHaveAttribute('title', 'Removes them from the model. Overheating will not have them when you turn it on.');
+  expect(line()).toHaveTextContent('Overheating is off, so the calculation does not use: restrictor 100 mm, opens to 30°, guarding fitted Yes. The model keeps them for when you turn overheating on. Clear them');
+  expect(screen.getByRole('button', { name: 'Clear them' })).toHaveAccessibleDescription('Removes them from the model. Overheating will not have them when you turn it on.');
   const before = store.getState().historyIndex;
   fireEvent.click(screen.getByRole('button', { name: 'Clear them' }));
   act(() => { vi.runAllTimers(); });
@@ -230,8 +254,22 @@ it('shows the target\'s line and the host\'s line apart, each clearing its own v
   const lines = screen.getAllByRole('note');
   expect(lines.map((node) => node.textContent)).toEqual([
     expect.stringMatching(/^Not used by HEM:EPC 0\.13\.2 \(existing building\): wall-floor junction psi 0\.16 W\/m·K\./),
-    expect.stringMatching(/^Not used while overheating is off: restrictor 100 mm\. The model keeps it for when you turn overheating on\./),
+    expect.stringMatching(/^Overheating is off, so the calculation does not use: restrictor 100 mm\. The model keeps it for when you turn overheating on\./),
   ]);
   fireEvent.click(screen.getAllByRole('button', { name: 'Clear it' })[1]!);
   expect(store.getState().elementsById.g!.extra_json).toEqual({ psi_wall_floor_junc: 0.16 });
+});
+
+it('a value a saved floor kept from another floor type names the floor type, beside a value the target does not use, and Clear takes it with its mark', () => {
+  const message = "Element 'g': Vent area per perimeter is not used by the floor type Ground floor, no edge insulation, so the run leaves it out.";
+  const { store, view } = setup(FHS, [ground('g', { psi_wall_floor_junc: 0.16, area_per_perimeter_vent: 0.0015, _area_per_perimeter_vent_filled: 0.0015 })],
+    [{ path: '/Zone/Zone 1/BuildingElement/g/area_per_perimeter_vent', message }, { path: '/Zone/Zone 1/BuildingElement/g/psi_wall_floor_junc' }]);
+  view(['g']);
+  const [target, floorType] = screen.getAllByRole('note');
+  expect(target).toHaveTextContent('Not used by HEM:FHS 1.0.0a9: wall-floor junction psi 0.16 W/m·K. The model keeps it for other HEM versions. Clear it');
+  // The target does use the vent area, on a suspended floor.
+  expect(floorType).toHaveTextContent(/^Not used by the floor type Ground floor, no edge insulation: vent area per perimeter 0\.0015.*\. The model keeps it for other floor types\. Clear it$/);
+  fireEvent.click(within(floorType!).getByRole('button', { name: 'Clear it' }));
+  expect(store.getState().elementsById.g!.extra_json).toEqual({ psi_wall_floor_junc: 0.16 });
+  expect(screen.getAllByRole('note')).toHaveLength(1);
 });

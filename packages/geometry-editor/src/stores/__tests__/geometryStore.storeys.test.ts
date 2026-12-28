@@ -28,6 +28,9 @@ import { storeyCeilingHeight } from '../../lib/zoneDerivation';
 import { setConverterFloorZoneSource } from '../../lib/converterFloorZone';
 import { getHemieBundle } from '../../lib/hemieBundles';
 import { roofOutlineChanged } from '../../lib/roofPart';
+import { asOlderWriter } from '../../lib/__tests__/olderWriter';
+import { findLinkedBasementGroundForLineElement } from '../../lib/basementGeometry';
+import { FLOOR_STACK_WARNING_FIELD_KEY } from '../../geometry/validation/validateElement';
 
 registerFakeFabricPresets();
 
@@ -46,7 +49,7 @@ const wall = (name: string, zoneId: string, z: number, x: number, extra: Record<
   ...extra,
 });
 
-/** A loaded two-storey house: F1 typed at 2.5 m, F2 with walls, a window, door, internal wall, emitter, light, vent, floor, ceiling, roof. */
+/** A loaded two-storey house: F1 typed at 2.5 m with no floor zone, F2 with walls, a window, door, internal wall, emitter, light, vent, floor, ceiling, roof. */
 function twoStoreys(): Store {
   const builder = createGeometryStore({ defaultDefaultsPath: null });
   builder.getState().seedHistory('load');
@@ -81,7 +84,8 @@ function twoStoreys(): Store {
   ] as never);
   const store = builder;
   const f1 = store.getState().floors.find((floor) => floor.zIndex === 0)!;
-  store.getState().updateFloor(f1.id, { height: 2.5, heightUserOverride: true });
+  // No floor zone: F2's floor is over Wall (S), and these tests move storeys, not the floor zone.
+  store.getState().updateFloor(f1.id, { height: 2.5, heightUserOverride: true, floorZone: 0 });
   return store;
 }
 
@@ -172,6 +176,24 @@ describe('storeys', () => {
     expect(calculateDerivedBaseHeight(2, withEffectiveStoreyHeights(floors, elements))).toBe(5.6);
   });
 
+  it('a storey height change with a floor zone moves the walls under the storey above and the storeys above by the change', () => {
+    const store = twoStoreys();
+    const f1 = () => store.getState().floors.find((floor) => floor.zIndex === 0)!;
+    store.getState().updateFloor(f1().id, { floorZone: 0.25 });
+    settle();
+    // F2's floor is over Wall (S): it takes the floor zone on the 2.5 m ceiling height, and F2 stands on it.
+    expect((byName(store, 'Wall (S)') as { height: number }).height).toBe(2.75);
+    expect((byName(store, 'Wall (S) 1') as { base_height: number }).base_height).toBe(2.75);
+    store.getState().updateFloor(f1().id, { height: 2.7, heightUserOverride: true });
+    settle();
+    expect((byName(store, 'Wall (S)') as { height: number }).height).toBe(2.95);
+    expect((byName(store, 'Wall (S) 1') as { base_height: number }).base_height).toBe(2.95);
+    expect((byName(store, 'Window 1') as { base_height: number }).base_height).toBe(3.85);
+    store.getState().undo();
+    expect((byName(store, 'Wall (S)') as { height: number }).height).toBe(2.75);
+    expect((byName(store, 'Wall (S) 1') as { base_height: number }).base_height).toBe(2.75);
+  });
+
   it('a storey standing on its walls moves with a height typed below it, by the change', () => {
     const store = twoStoreys();
     const upper = onFloor(store, 1).filter((el) => typeof (el as { base_height?: unknown }).base_height === 'number');
@@ -201,6 +223,44 @@ describe('storeys', () => {
     expect((byName(store, 'Window 1') as { base_height: number }).base_height).toBe(3.7);
   });
 
+  it('a storey drawn above the ground becomes a basement: Heated basement, its depth, and minus the depth as the F1 base', () => {
+    // The estimate's Basement row for a cellar it draws above the ground names these steps (property-estimate `cellar_message`).
+    const store = twoStoreys();
+    const zoneId = store.getState().zones[0]!.id;
+    store.getState().addElements([{
+      type: 'BuildingElementGround', name: 'Floor', zoneId, floor_type: 'Slab_no_edge_insulation',
+      area: 16, height: 4, width: 4, pitch: 180, parent_element: null,
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }, { x: 4, y: 4, z: 0 }, { x: 0, y: 4, z: 0 }],
+    }] as never);
+    settle();
+    const findings = () => Object.values(store.getState().elementsById).flatMap((el) => {
+      const v = store.getState().validateElement(el);
+      // By element and field: a finding the fixture already has keeps its field, with other heights.
+      return [...v.issues, ...(v.warnings ?? [])].map((f) => `${el.name}: ${f.fieldKey ?? ''}`);
+    });
+    const before = new Set(findings());
+    // The form's commits: Floor type, then Basement floor depth (m); then the Base of F1 in the floor picker.
+    const floor = byName(store, 'Floor')!;
+    store.getState().updateElement(floor.id, { floor_type: 'Heated_basement' } as Partial<Element>);
+    store.getState().updateElement(floor.id, { depth_basement_floor: 1.9 } as Partial<Element>);
+    settle();
+    const f1 = store.getState().floors.find((f) => f.zIndex === 0)!;
+    store.getState().updateFloor(f1.id, { baseHeight: -1.9, baseHeightUserOverride: true });
+    settle();
+    const elements = Object.values(store.getState().elementsById);
+    // The wall stands on the basement floor, as its Base field's source gives it, and the storey above comes down with it.
+    expect((byName(store, 'Wall (S)') as { base_height: number }).base_height).toBe(-1.9);
+    expect(findLinkedBasementGroundForLineElement(byName(store, 'Wall (S)') as never, elements)?.targetBaseHeightM).toBe(-1.9);
+    expect((byName(store, 'Wall (S) 1') as { base_height: number }).base_height).toBeCloseTo(0.6, 9);
+    expect((byName(store, 'Window 1') as { base_height: number }).base_height).toBeCloseTo(1.5, 9);
+    expect((byName(store, 'Roof') as { base_height: number }).base_height).toBeCloseTo(3.1, 9);
+    // No warning or issue the steps leave: none on the floor stack, and none the model did not have
+    // before (the wall above the basement wall stands on it, not on the basement floor).
+    const after = findings();
+    expect(after.filter((f) => f.includes(FLOOR_STACK_WARNING_FIELD_KEY))).toEqual([]);
+    expect(after.filter((f) => !before.has(f))).toEqual([]);
+  });
+
   it('a typed base above does not move with the storey below', () => {
     const store = twoStoreys();
     const f2 = store.getState().floors.find((floor) => floor.zIndex === 1)!;
@@ -224,14 +284,15 @@ describe('storeys', () => {
     const source = byName(store, 'Wall (S) 1')!;
     const copy = byName(store, 'Wall (S) 1 F3')! as Element & { base_height: number; height: number };
     expect(copy.coordinates.map(({ x, y }) => ({ x, y }))).toEqual(source.coordinates.map(({ x, y }) => ({ x, y })));
-    // F2's walls close no outline, so F3 is no storey over them: they keep their 2.5 m.
-    expect((byName(store, 'Wall (S) 1') as { height: number }).height).toBe(2.5);
-    expect(copy.base_height).toBe(5);
+    // F3, its walls and its floor, is a storey over F2's walls, though they close no outline: they
+    // take the 0.25 m floor zone on their 2.5 m, and F3 stands on them.
+    expect((byName(store, 'Wall (S) 1') as { height: number }).height).toBe(2.75);
+    expect(copy.base_height).toBe(5.25);
     expect(copy.height).toBe(2.5);
     expect(byName(store, 'Window 1 F3')!.parent_element).toBe('Wall (S) 1 F3');
-    expect((byName(store, 'Window 1 F3') as { base_height: number }).base_height).toBe(5.9);
+    expect((byName(store, 'Window 1 F3') as { base_height: number }).base_height).toBe(6.15);
     expect(byName(store, 'Vent 1 F3')!.parent_element).toBe('Wall (S) 1 F3');
-    expect((byName(store, 'Vent 1 F3') as { mid_height_air_flow_path: number }).mid_height_air_flow_path).toBe(7);
+    expect((byName(store, 'Vent 1 F3') as { mid_height_air_flow_path: number }).mid_height_air_flow_path).toBe(7.25);
     expect(byName(store, 'Vent 1 F3')!.floorId).toBe(store.getState().floors.find((floor) => floor.zIndex === 2)!.id);
     expect((byName(store, 'Radiator 1 F3') as { space_heat_system?: string }).space_heat_system).toBe('Heating');
     expect(store.getState().currentFloorZ).toBe(2);
@@ -241,22 +302,51 @@ describe('storeys', () => {
     expect(onFloor(store, 2)).toEqual([]);
   });
 
-  it('Copy storey leaves a part\'s walls and the windows drawn in them: the part is not copied', () => {
+  it('Copy storey leaves a conservatory\'s walls and the windows drawn in them: a conservatory is on the ground floor only', () => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 0, volume: 0 });
     const zoneId = store.getState().zones[0]!.id;
-    const bay = { hemie_bundle: { kind: 'bay', bundle_id: 'bay-1', role: 'front-wall', host_wall: 'Front' } };
+    const conservatory = { hemie_bundle: { kind: 'conservatory', bundle_id: 'conservatory-1', role: 'front-wall', host_wall: 'Front' } };
     store.getState().addElements([
       { type: 'BuildingElementOpaque', name: 'Front', zoneId, height: 2.4, pitch: 90, parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }] },
-      { type: 'BuildingElementOpaque', name: 'Bay front', zoneId, height: 2.4, pitch: 90, parent_element: null, extra_json: bay, coordinates: [{ x: 1, y: -0.6, z: 0 }, { x: 3, y: -0.6, z: 0 }] },
-      { type: 'BuildingElementTransparent', name: 'Hand', zoneId, height: 1.2, width: 1, area: 1.2, pitch: 90, base_height: 0.9, parent_element: 'Bay front', coordinates: [{ x: 1.5, y: -0.6, z: 0 }, { x: 2.5, y: -0.6, z: 0 }] },
+      { type: 'BuildingElementOpaque', name: 'Conservatory front', zoneId, height: 2.4, pitch: 90, parent_element: null, extra_json: conservatory, coordinates: [{ x: 1, y: -0.6, z: 0 }, { x: 3, y: -0.6, z: 0 }] },
+      { type: 'BuildingElementTransparent', name: 'Hand', zoneId, height: 1.2, width: 1, area: 1.2, pitch: 90, base_height: 0.9, parent_element: 'Conservatory front', coordinates: [{ x: 1.5, y: -0.6, z: 0 }, { x: 2.5, y: -0.6, z: 0 }] },
     ] as never);
     dismissUndoToast();
     const leftOut = store.getState().copyStorey(0, 1);
     expect(onFloor(store, 1).map((el) => el.name).sort()).toEqual(['Front F2']);
-    // What it left out is said, with the part walls it never copies.
-    expect(leftOut).toEqual(['Bay front', 'Hand']);
-    expect(currentUndoToast()?.message).toBe('Copied F1 to F2. Bays and conservatories, and the windows and doors on their walls, are not copied: place them again on F2.');
+    // What it left out is said.
+    expect(leftOut).toEqual(['Conservatory front', 'Hand']);
+    expect(currentUndoToast()?.message).toBe('Copied F1 to F2. Conservatories stay on F1: a conservatory is on the ground floor only.');
+  });
+
+  it('Copy storey leaves a dormer\'s walls and windows and says so; with nothing else on the storey it adds no storey', () => {
+    const build = (withFront: boolean) => {
+      const store = createGeometryStore({ defaultDefaultsPath: null });
+      store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 0, volume: 0 });
+      const zoneId = store.getState().zones[0]!.id;
+      const dormer = (role: string) => ({ dormer_bundle: { kind: 'dormer', bundle_id: 'd1', host_element_name: 'Roof', role } });
+      store.getState().addElements([
+        ...(withFront ? [{ type: 'BuildingElementOpaque', name: 'Front', zoneId, height: 2.4, pitch: 90, parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 0 }] }] : []),
+        { type: 'BuildingElementOpaque', name: 'Dormer front', zoneId, height: 1.2, pitch: 90, parent_element: null, extra_json: dormer('front-wall-anchor'), coordinates: [{ x: 1, y: 1, z: 0 }, { x: 3, y: 1, z: 0 }] },
+        { type: 'BuildingElementTransparent', name: 'Dormer window', zoneId, height: 0.8, width: 1, area: 0.8, pitch: 90, base_height: 0.2, parent_element: 'Dormer front', extra_json: dormer('front-window'), coordinates: [{ x: 1.5, y: 1, z: 0 }, { x: 2.5, y: 1, z: 0 }] },
+      ] as never);
+      dismissUndoToast();
+      return store;
+    };
+    const store = build(true);
+    expect(store.getState().copyStorey(0, 1)).toEqual(['Dormer front', 'Dormer window']);
+    expect(onFloor(store, 1).map((el) => el.name).sort()).toEqual(['Front F2']);
+    expect(currentUndoToast()?.message).toBe('Copied F1 to F2. Dormers stay on F1: a dormer is part of the roof.');
+
+    const empty = build(false);
+    const floors = empty.getState().floors;
+    const elements = empty.getState().elementsById;
+    expect(empty.getState().copyStorey(0, 1)).toEqual([]);
+    expect(empty.getState().floors).toEqual(floors);
+    expect(empty.getState().elementsById).toEqual(elements);
+    expect(empty.getState().currentFloorZ).toBe(0);
+    expect(currentUndoToast()?.message).toBe('F1 has nothing Vulcan can copy: F2 is not added.');
   });
 
   it('an auto-named copy keeps its auto name, so a type change on the copy names it as on the source; a manual name takes the storey', () => {
@@ -349,7 +439,7 @@ describe('storeys', () => {
     expect([zone.floorArea, zone.volume]).toEqual([95, 240.35]);
     expect(calculateDwellingDetailsSuggestion(elements).storeysInDwelling).toBe(2);
     expect(calculateSuggestedVentilationHeight(elements, store.getState().floors)).toBe(5.05);
-    expect(validateZone(zone, { complianceValidationEnabled: true, primaryFhsZoneId: zone.id, simplifiedThermalBridgingOffered: true, constructionBands: false }).issues.map((issue) => issue.message).join('\n')).not.toContain('no treated floor');
+    expect(validateZone(zone, { floors: [], complianceValidationEnabled: true, primaryFhsZoneId: zone.id, simplifiedThermalBridgingOffered: true, constructionBands: false }).issues.map((issue) => issue.message).join('\n')).not.toContain('no treated floor');
   });
 
   it('a duplicated floor counts in its zone at once, from the Duplicate button or a group duplicate', () => {
@@ -557,7 +647,7 @@ describe('a storey added over another, or deleted, keeps the ceiling height belo
     expect(ceiling()).toBe(2.4);
     expect([base('Roof 1 Wall (S) knee wall'), base('Roof 1 Wall (E) gable'), base('Roof 1 Wall (S) slope'), base('Roof 1 Wall (S) slope over ceiling')])
       .toEqual([2.65, 2.65, 3.55, 5.05]);
-    // Its eaves move with it: the roof is still fitted, not "Outline changed".
+    // Its eaves move with it: the roof is still fitted, not "Refit the roof: it no longer fits".
     const anchor = Object.values(store.getState().elementsById).find((el) => el.name.startsWith('Roof 1 ') && !!getHemieBundle(el)?.parameters)!;
     expect(roofOutlineChanged(anchor, Object.values(store.getState().elementsById))).toBe(false);
     store.getState().removeElements(Object.values(store.getState().elementsById).filter((el) => el.name.startsWith('Roof 1 ')).map((el) => el.id));
@@ -635,7 +725,7 @@ describe('a storey added over another, or deleted, keeps the ceiling height belo
       const floor0 = (store: Store) => store.getState().floors.find((f) => f.zIndex === 0)!;
       const marker = /^TypedHeightIsCeiling,TRUE/m;
       // As main saved it: a version 5 file whose typed F1 height is a storey (wall) height.
-      const asMain = (store: Store, storeyHeight: number) => store.getState().generateCSV()
+      const asMain = (store: Store, storeyHeight: number) => asOlderWriter(store.getState().generateCSV())
         .replace(/^FloorHeightOverride,0,[\d.]+/m, `FloorHeightOverride,0,${storeyHeight}`)
         .replace(/^VulcanCsvVersion,\d+/m, 'VulcanCsvVersion,5');
       const open = (csv: string) => {
@@ -682,6 +772,8 @@ describe('a storey added over another, or deleted, keeps the ceiling height belo
         const { store: opened } = open(asMain(twoStorey(), 2.85));
         opened.setState((state) => ({ elementsById: Object.fromEntries(Object.entries(state.elementsById).map(([id, el]) =>
           [id, ['Wall (S)', 'Wall (E)', 'Wall (N)', 'Wall (W)'].includes(el.name) ? { ...el, height: 2.6 } as Element : el])) }));
+        // As an editor before version 7 saved it: it kept the version of the file.
+        opened.setState({ sourceCsvVersion: 5 });
         const draft = opened.getState().generateCSV({ allowUnresolvedMigration: true });
         expect(draft).toMatch(/^VulcanCsvVersion,5/m);
         expect(draft).toMatch(/^FloorHeightOverride,0,2\.6\b/m);
@@ -689,16 +781,18 @@ describe('a storey added over another, or deleted, keeps the ceiling height belo
         const again = open(draft);
         expect(floor0(again.store).height).toBe(2.6);
         expect(again.notices).not.toContain('storey height changed');
-        // Without the mark (an editor before it, or a hand edit), the same file is a storey height.
-        expect(floor0(open(draft.replace(/^TypedHeightIsCeiling.*\n/m, '')).store).height).toBe(2.35);
+        // Without the mark or the writer stamp (an editor before both, or a hand edit), the same file is a storey height.
+        expect(floor0(open(draft.replace(/^TypedHeightIsCeiling.*\n/m, '')).store).height).toBe(2.6);
+        expect(floor0(open(asOlderWriter(draft.replace(/^TypedHeightIsCeiling.*\n/m, ''))).store).height).toBe(2.35);
       });
 
-      it('saved again, as an old-version draft or as version 6, opens as it is', () => {
+      it('saved again, as an old-version draft or as the current version, opens as it is', () => {
         const { store: opened } = open(asMain(twoStorey(), 2.85));
+        opened.setState({ sourceCsvVersion: 5 });
         const draft = opened.getState().generateCSV({ allowUnresolvedMigration: true });
         opened.getState().requestCsvUpgrade();
         const saved = opened.getState().generateCSV();
-        expect(saved).toMatch(/^VulcanCsvVersion,6/m);
+        expect(saved).toMatch(/^VulcanCsvVersion,7/m);
         expect(saved).not.toMatch(marker);
         for (const csv of [draft, saved]) {
           const again = open(csv);
@@ -741,7 +835,7 @@ describe('a storey added over another, or deleted, keeps the ceiling height belo
 
       it('an undo while the rules are awaited leaves the wait for them', () => {
         const old = '{"name":"Part L 2021","family":"fhs","values":{"wall":{"u_value":0.26},"adjacent_wall":{"u_value":0.26},"roof":{"u_value":0.16},"door":{"u_value":1.6},"ground_floor":{"thermal_resistance_floor_construction":4.5},"window":{"u_value":1.6,"g_value":0.63}}}';
-        const csv = twoStorey().getState().generateCSV().replace(/^(Metadata[^\n]*\n)/, `$1FabricPreset,"${old.replace(/"/g, '""')}",,,,,,,,,,,,,\n`);
+        const csv = asOlderWriter(twoStorey().getState().generateCSV()).replace(/^(Metadata[^\n]*\n)/, `$1FabricPreset,"${old.replace(/"/g, '""')}",,,,,,,,,,,,,\n`);
         setFabricPresetRules(null);
         let store: Store;
         try {
@@ -774,13 +868,17 @@ describe('a storey added over another, or deleted, keeps the ceiling height belo
     const store = bungalow();
     const zoneId = store.getState().zones[0]!.id;
     const before = store.getState().elementsById;
+    const history = store.getState().history;
     setConverterFloorZoneSource(null);
     try {
-      store.getState().addElements([
+      // The add says nothing was added, and records no undo step.
+      const added = store.getState().addElements([
         ['Wall (S) F2', [0, 0], [4, 0]], ['Wall (E) F2', [4, 0], [4, 4]], ['Wall (N) F2', [4, 4], [0, 4]], ['Wall (W) F2', [0, 4], [0, 0]],
       ].map(([name, a, b]) => wall(name as string, zoneId, 1, 0, {
         height: 2.4, area: 9.6, coordinates: [{ x: (a as number[])[0], y: (a as number[])[1], z: 1 }, { x: (b as number[])[0], y: (b as number[])[1], z: 1 }],
       })) as never);
+      expect(added).toEqual([]);
+      expect(store.getState().history).toBe(history);
       expect(store.getState().elementsById).toBe(before);
       expect(currentUndoToast()?.message).toMatch(/cannot read the floor zone/);
       const { zones, selectedElementIds, selection } = store.getState();
@@ -791,6 +889,30 @@ describe('a storey added over another, or deleted, keeps the ceiling height belo
     } finally {
       setConverterFloorZoneSource(() => 0.25);
     }
+  });
+
+  it('refuses removing a storey\'s walls, or the storey, while the floor zone cannot be read: false, nothing changed, no undo step', () => {
+    vi.useFakeTimers();
+    const store = bungalow();
+    store.getState().copyStorey(0, 1);
+    settle();
+    const upper = onFloor(store, 1).filter((el) => el.coordinates.length === 2).map((el) => el.id);
+    expect(upper.length).toBeGreaterThan(0);
+    const before = store.getState().elementsById;
+    const history = store.getState().history;
+    setConverterFloorZoneSource(null);
+    try {
+      expect(store.getState().removeElements(upper)).toBe(false);
+      const floor = store.getState().floors.find((f) => f.zIndex === 1)!;
+      expect(store.getState().removeFloor(floor.id)).toBe(false);
+      settle();
+      expect(store.getState().elementsById).toBe(before);
+      expect(store.getState().history).toBe(history);
+    } finally {
+      setConverterFloorZoneSource(() => 0.25);
+    }
+    expect(store.getState().removeElements(upper)).toBe(true);
+    vi.useRealTimers();
   });
 
   it('leaves a bungalow\'s walls under its fitted room in the roof as they stand, when the room\'s floor is drawn too', () => {

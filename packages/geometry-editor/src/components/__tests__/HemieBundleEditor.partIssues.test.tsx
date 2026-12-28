@@ -2,24 +2,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-host/src/editorServicePorts';
 import { unavailableGeometryWorkspaceResourcePort } from '../../../../geometry-editor-host/src/workspaceResourcePort';
 import { canonicalGeometrySchemaPort } from '../../lib/geometrySchemaPort';
-import { bayWindowsAtPlacement, drawHemieBundle, getHemieBundle, getHemieBundleMembers, partRoofMembers, type ConservatoryParameters, type HemieBundleKind } from '../../lib/hemieBundles';
+import { bayWindowsAtPlacement, drawHemieBundle, getHemieBundle, getHostSplit, hemieBundleHostProblem, getHemieBundleMembers, isHemieBundleAnchor, partRoofMembers, type BayParameters, type ConservatoryParameters, type HemieBundleKind } from '../../lib/hemieBundles';
 import { currentUndoToast, undoOfferedChange } from '../../lib/undoToast';
-import { drawRoofPart, partRoofParameters } from '../../lib/roofPart';
-import type { BuildingElementOpaque, Element } from '../../geometry/types';
+import { drawRoofPart, partRoofParameters, roofParameters } from '../../lib/roofPart';
+import { bayWithRoof, fitted, moveBayFront, moveEastWall } from '../../lib/__tests__/fittedRoofFixtures';
+import type { BuildingElementOpaque, BuildingElementTransparent, Element } from '../../geometry/types';
 import type { BuildErrorItem } from '../../types/buildErrors';
-import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
+import { createGeometryStore, GeometryStoreProvider, useGeometryStore } from '../../stores/geometryStore';
 import { HemieBundleEditor } from '../HemieBundleEditor';
 
 const CONSERVATORY: ConservatoryParameters = {
   centre: 3, width: 3, depth: 3, conservatoryType: 'non-separated', wallHeight: 2.4, dwarfWallHeight: 0.6, roofGlazingFraction: 0.5,
 };
 
-/** A part on a south wall of an existing building, its panel open, and the live check's errors set on it. */
-function panel(kind: Exclude<HemieBundleKind, 'roof'>, { roof = false } = {}) {
+/**
+ * A part on a south wall of an existing building, its panel open, and the live check's errors set on it. `marked`: the
+ * member the editor opened on (as a click on it, or a row's go-to, opens it), by its role.
+ */
+function panel(kind: Exclude<HemieBundleKind, 'roof'>, { roof = false, editRoof = false, bay = {} as Partial<BayParameters>, conservatory = {} as Partial<ConservatoryParameters>, marked = '' } = {}) {
   const schemaPort = { ...canonicalGeometrySchemaPort, targetRules: () => ({ constructionBands: true }) };
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort });
   store.getState().addZone({ name: 'Dwelling', floorArea: 36, height: 2.8, volume: 100.8 });
@@ -30,8 +34,8 @@ function panel(kind: Exclude<HemieBundleKind, 'roof'>, { roof = false } = {}) {
   }] as never);
   const wall = Object.values(store.getState().elementsById)[0] as BuildingElementOpaque;
   const done = drawHemieBundle(store.getState(), kind, wall, kind === 'bay'
-    ? { centre: 3, openingWidth: 2.4, depth: 0.6, frontWidth: 1.2, ...bayWindowsAtPlacement('canted') }
-    : CONSERVATORY);
+    ? { centre: 3, openingWidth: 2.4, depth: 0.6, frontWidth: 1.2, ...bayWindowsAtPlacement('canted'), ...bay }
+    : { ...CONSERVATORY, ...conservatory });
   if ('problem' in done) throw new Error(done.problem);
   const all = () => Object.values(store.getState().elementsById);
   const bundleId = getHemieBundle(store.getState().elementsById[done.anchorId])!.bundle_id;
@@ -39,7 +43,7 @@ function panel(kind: Exclude<HemieBundleKind, 'roof'>, { roof = false } = {}) {
     const drawn = drawRoofPart(store.getState(), partRoofParameters(Object.values(store.getState().elementsById), bundleId)!);
     if ('problem' in drawn) throw new Error(drawn.problem);
   }
-  const member = (role: string) => getHemieBundleMembers(all(), bundleId).find((m) => getHemieBundle(m)!.role === role)!;
+  const member = (role: string) => getHemieBundleMembers(all(), bundleId).find((m) => getHemieBundle(m)!.role === role) as BuildingElementOpaque | BuildingElementTransparent;
   const byName = (name: string) => all().find((e) => e.name === name);
   const drawByHand = (name: string, on: Element, door = false) => act(() => {
     store.getState().addElements([{
@@ -52,14 +56,23 @@ function panel(kind: Exclude<HemieBundleKind, 'roof'>, { roof = false } = {}) {
     store.setState({ targetValidation: { hemVersion: 'epc', items: [{ source: 'build', code: 'E_EPC_HEMIE_BAY', path: `/Zone/Dwelling/BuildingElement/${element.name}`, message, ...(fix ? { fix } : {}) }] } });
   });
   const noop = () => {};
+  const redrawn = vi.fn();
+  // `editRoof`: the part's own roof's editor is open, as a click on a roof plane opens it.
+  // The editor on the part as the store holds it now, as the app passes it.
+  // A part detached or deleted closes its editor.
+  const Live = () => {
+    const anchor = useGeometryStore((st) => st.elementsById[edited.id]);
+    return anchor && getHemieBundle(anchor) ? <HemieBundleEditor anchor={anchor} markedId={marked ? member(marked).id : ''} onEditMembers={noop} onRedrawn={redrawn} onDone={noop} onDelete={noop} onOpenPart={noop} /> : null;
+  };
+  const edited = editRoof ? partRoofMembers(all(), bundleId).find((m) => getHemieBundle(m)!.kind === 'roof' && isHemieBundleAnchor(getHemieBundle(m)))! : store.getState().elementsById[done.anchorId]!;
   render(
     <GeometryEditorServicePortsProvider schemaPort={schemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
       <GeometryStoreProvider store={store}>
-        <HemieBundleEditor anchor={store.getState().elementsById[done.anchorId]} markedId="" onEditMembers={noop} onRedrawn={noop} onDone={noop} onDelete={noop} onOpenPart={noop} />
+        <Live />
       </GeometryStoreProvider>
     </GeometryEditorServicePortsProvider>,
   );
-  return { store, all, member, byName, drawByHand, check, bundleId, zoneId };
+  return { store, all, member, byName, drawByHand, check, bundleId, zoneId, redrawn };
 }
 
 describe('the part panel lists the live check\'s errors on its members, each with its fix', () => {
@@ -96,7 +109,7 @@ describe('the part panel lists the live check\'s errors on its members, each wit
     ] as never));
     act(() => store.getState().removeElements([front.id]));
     act(() => store.getState().saveToHistory('removed'));
-    check(member('front-wall'), "Bay front 'Bay 1 front' has 0 windows. Give the bay front exactly one window.", 'place_again');
+    check(member('front-wall'), "Bay front 'Bay 1 front' has no window. Give the bay front a window.", 'place_again');
     fireEvent.click(screen.getByRole('button', { name: 'Place again' }));
     expect(member('front-window')).toBeTruthy();
     expect(byName('Vent')?.parent_element).toBe(left.name);
@@ -106,6 +119,23 @@ describe('the part panel lists the live check\'s errors on its members, each wit
     expect(byName('Vent')).toBeTruthy();
   });
 
+  it("places a conservatory again from its roof's own editor: the roof editor's redraw is not called for the conservatory", () => {
+    const { store, all, check, bundleId, redrawn } = panel('conservatory', { roof: true, editRoof: true });
+    const roof = () => partRoofMembers(all(), bundleId);
+    const lights = roof().filter((m) => m.type === 'BuildingElementTransparent');
+    act(() => store.getState().removeElements(lights.map((m) => m.id)));
+    const plane = roof().find((m) => m.type === 'BuildingElementOpaque')!;
+    act(() => { store.getState().setSelectedElementIds([plane.id]); store.getState().setSelection({ type: 'element', id: plane.id }); });
+    check(plane, "The roof of conservatory 'Conservatory 1' has no glazing to take the glazing construction from. Place 'Conservatory 1' again.", 'place_again');
+    fireEvent.click(screen.getByRole('button', { name: 'Place again' }));
+    expect(roof().filter((m) => m.type === 'BuildingElementTransparent').length).toBe(lights.length);
+    // The roof editor's redraw callback is for its own roof part, not the conservatory: the draw keeps the plane, so
+    // the selection stays on it (a draw that removed it would select the conservatory).
+    expect(redrawn).not.toHaveBeenCalled();
+    expect(store.getState().selectedElementIds).toEqual([plane.id]);
+    expect(store.getState().elementsById[plane.id]).toBeTruthy();
+  });
+
   it('places a conservatory again from an error on its roof: the roof glazing comes back', () => {
     const { store, all, check, bundleId } = panel('conservatory', { roof: true });
     const roof = () => partRoofMembers(all(), bundleId);
@@ -113,7 +143,7 @@ describe('the part panel lists the live check\'s errors on its members, each wit
     expect(lights.length).toBeGreaterThan(0);
     act(() => store.getState().removeElements(lights.map((m) => m.id)));
     const plane = roof().find((m) => m.type === 'BuildingElementOpaque')!;
-    check(plane, "The roof of conservatory 'Conservatory 1' has no glazing to take the glazing construction from. Choose Place again on the conservatory.", 'place_again');
+    check(plane, "The roof of conservatory 'Conservatory 1' has no glazing to take the glazing construction from. Place 'Conservatory 1' again.", 'place_again');
     fireEvent.click(screen.getByRole('button', { name: 'Place again' }));
     expect(roof().filter((m) => m.type === 'BuildingElementTransparent').length).toBe(lights.length);
   });
@@ -129,13 +159,14 @@ describe('the part panel lists the live check\'s errors on its members, each wit
     expect(byName('Hand')).toBeTruthy();
   });
 
-  it('deletes the second window drawn in a bay facet, and keeps the bay\'s own', () => {
+  it('deletes the second window drawn in a bay side wall, and keeps the bay\'s own', () => {
     const { member, byName, drawByHand, check } = panel('bay');
-    drawByHand('Hand', member('front-wall'));
-    check(member('front-wall'), "Bay front 'Bay 1 front' has 2 windows. Give the bay front exactly one window.", 'delete');
+    const left = member('left-wall');
+    drawByHand('Hand', left);
+    check(left, `Bay wall '${left.name}' has 2 windows. Give each bay side wall one window, or none.`, 'delete');
     fireEvent.click(screen.getByRole('button', { name: 'Delete window' }));
     expect(byName('Hand')).toBeUndefined();
-    expect(member('front-window')).toBeTruthy();
+    expect(member('left-window')).toBeTruthy();
   });
 
   it('deletes a door drawn in a bay wall', () => {
@@ -148,8 +179,8 @@ describe('the part panel lists the live check\'s errors on its members, each wit
 
   it('detaches a conservatory with a storey drawn over it', () => {
     const { member, check, bundleId, all } = panel('conservatory');
-    check(member('floor'), "Conservatory 'Conservatory 1' has 2 storeys. A conservatory is a single storey: draw nothing over it.", 'detach');
-    const row = screen.getByText(/draw nothing over it/).closest('.part-editor__issue') as HTMLElement;
+    check(member('floor'), "Conservatory 'Conservatory 1' has 2 storeys. A conservatory is a single storey. Remove what is drawn over the conservatory, or detach the conservatory: its walls and floor then become part of the dwelling.", 'detach');
+    const row = screen.getByText(/Remove what is drawn over the conservatory/).closest('.part-editor__issue') as HTMLElement;
     fireEvent.click(within(row).getByRole('button', { name: 'Detach' }));
     expect(getHemieBundleMembers(all(), bundleId)).toEqual([]);
     expect(currentUndoToast()?.message).toMatch(/^Detached /);
@@ -163,5 +194,121 @@ describe('the part panel lists the live check\'s errors on its members, each wit
     // The check names the elements it read: one changed since is not described by it.
     act(() => store.setState({ targetValidation: { ...store.getState().targetValidation!, elementsById: {} } }));
     expect(screen.queryByText(/differs in close shading/)).toBeNull();
+  });
+});
+
+describe('Place again for a part its host wall no longer holds', () => {
+  /** The pieces of the wall the part split, as the assessor edits them. */
+  const editHost = (store: ReturnType<typeof panel>['store'], bundleId: string, change: (piece: Element) => Partial<Element>) => act(() => {
+    store.getState().updateElementsBulk(Object.fromEntries(Object.values(store.getState().elementsById)
+      .filter((e) => getHostSplit(e)?.bundle_id === bundleId).map((e) => [e.id, change(e)])) as never);
+  });
+
+  it('a piece of the wall moved off its line: the message says to delete the bay, and nothing offers Place again', () => {
+    const { store, all, member, bundleId } = panel('bay');
+    const piece = all().find((e) => getHostSplit(e)?.bundle_id === bundleId && getHostSplit(e)!.piece === 'start')!;
+    act(() => store.getState().updateElement(piece.id, { coordinates: piece.coordinates.map((p) => ({ ...p, y: p.y - 1 })) } as never));
+    expect(screen.getByText(/moved off the line the bay was drawn on\. Delete the bay and place it again\./)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Place again' })).toBeNull();
+    expect(store.getState().validateElement(member('front-wall')).issues.some((issue) => issue.fix)).toBe(false);
+  });
+
+  it('a wall lowered under its bay: the message names the field, no Place again, and a new value placed on Enter places the bay', () => {
+    const { store, all, member, bundleId } = panel('bay', { bay: { wallHeight: 2.3 } });
+    editHost(store, bundleId, () => ({ height: 2 }));
+    expect(screen.getByText("Give the bay height above 0 m and no more than the height of 'Wall (S)' (2 m), or leave it blank.")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Place again' })).toBeNull();
+    // The row goes to the field the message names, with no fix button of its own.
+    const issue = store.getState().validateElement(member('front-wall')).issues.find((i) => /Give the bay height/.test(i.message))!;
+    expect([issue.fieldKey, issue.fix]).toEqual(['wallHeight', undefined]);
+    // As the assessor does: a new Bay height, then Enter (a blur does the same).
+    const field = screen.getByLabelText('Bay height');
+    fireEvent.change(field, { target: { value: '1.8' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect((member('left-wall') as BuildingElementOpaque).height).toBe(1.8);
+    expect(hemieBundleHostProblem(member('front-wall'), all())).toBeNull();
+    expect(screen.queryByText(/Give the bay height/)).toBeNull();
+  });
+  // A row's go-to (`requestGoTo` with the issue's field) lands on the field the message names.
+  it('a wall lowered under its bay: the row goes to Bay height', () => {
+    const { store, member, bundleId } = panel('bay', { bay: { wallHeight: 2.3 }, marked: 'front-wall' });
+    editHost(store, bundleId, () => ({ height: 2 }));
+    const front = member('front-wall');
+    const issue = store.getState().validateElement(front).issues.find((i) => /Give the bay height/.test(i.message))!;
+    act(() => store.getState().requestGoTo(front.id, issue.fieldKey!));
+    expect(document.activeElement).toBe(screen.getByLabelText('Bay height'));
+  });
+
+  it('a wall shortened under its bay: the message names the opening, and the row goes to Opening width', () => {
+    const { store, all, member, bundleId } = panel('bay', { marked: 'front-wall' });
+    // A bay saved before parts split their wall, on a wall 4 m long: its opening (1.8 m to 4.2 m) runs past the end.
+    const pieces = all().filter((e) => getHostSplit(e)?.bundle_id === bundleId);
+    const zoneId = pieces[0]!.zoneId;
+    act(() => {
+      store.getState().removeElements(pieces.map((e) => e.id));
+      store.getState().addElements([{
+        name: 'Wall (S)', type: 'BuildingElementOpaque', zoneId, parent_element: null,
+        coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }], width: 4, height: 2.4, area: 9.6, pitch: 90, orientation360: 180, base_height: 0,
+      }] as never);
+    });
+    const front = member('front-wall');
+    const issue = store.getState().validateElement(front).issues.find((i) => /The opening runs past the ends of/.test(i.message))!;
+    expect(issue.fieldKey).toBe('openingWidth');
+    act(() => store.getState().requestGoTo(front.id, issue.fieldKey!));
+    expect(document.activeElement).toBe(screen.getByLabelText('Opening width'));
+  });
+
+  it('a wall lowered under its conservatory\'s dwarf wall: the message names Dwarf wall, and the row goes there', () => {
+    const { store, member, bundleId } = panel('conservatory', { conservatory: { wallHeight: undefined }, marked: 'front-wall' });
+    editHost(store, bundleId, () => ({ height: 0.5 }));
+    const front = member('front-wall');
+    const issue = store.getState().validateElement(front).issues.find((i) => /Give the dwarf wall/.test(i.message))!;
+    expect(issue.message).toMatch(/: Give the dwarf wall from 0 m to below the eaves height \(0\.5 m\)\.$/);
+    expect([issue.fieldKey, issue.fix]).toEqual(['dwarfWallHeight', undefined]);
+    act(() => store.getState().requestGoTo(front.id, issue.fieldKey!));
+    expect(document.activeElement).toBe(screen.getByLabelText('Dwarf wall'));
+  });
+});
+
+describe('the roof editor of a roof its walls have left', () => {
+  const show = (store: ReturnType<typeof createGeometryStore>, anchorId: string, schemaPort: typeof canonicalGeometrySchemaPort) => {
+    const noop = () => {};
+    // The anchor as the store holds it now, as the canvas passes it.
+    const Live = () => <HemieBundleEditor anchor={useGeometryStore((st) => st.elementsById[anchorId]!)} markedId="" onEditMembers={noop} onRedrawn={noop} onDone={noop} onDelete={noop} onOpenPart={noop} />;
+    render(
+      <GeometryEditorServicePortsProvider schemaPort={schemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <GeometryStoreProvider store={store}>
+          <Live />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>,
+    );
+  };
+  const schemaPort = { ...canonicalGeometrySchemaPort, targetRules: () => ({ constructionBands: true }) };
+
+  it('says the issue in place of "it no longer fits", and its Refit fits the roof to the moved wall', () => {
+    const store = fitted({ defaultDefaultsPath: null, schemaPort });
+    const anchorId = Object.values(store.getState().elementsById).find((e) => roofParameters(e))!.id;
+    const eastmost = () => Math.max(...Object.values(store.getState().elementsById).filter((e) => getHemieBundle(e)?.kind === 'roof').flatMap((e) => e.coordinates.map((p) => p.x)));
+    show(store, anchorId, schemaPort);
+    const message = "'Roof 1' does not fit its walls now. Refit the roof to its walls.";
+    expect(screen.queryByText(message)).toBeNull();
+    act(() => moveEastWall(store));
+    expect(screen.getByRole('alert').textContent).toBe(message);
+    expect(screen.queryByText('Refit the roof: it no longer fits')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Refit' }));
+    expect(eastmost()).toBeCloseTo(9, 3);
+    expect(screen.queryByText(message)).toBeNull();
+  });
+
+  it('a bay\'s roof: its Refit draws the bay from its measurements and fits the roof to it', () => {
+    const { store, roofAnchorId, bayWall, southmost } = bayWithRoof({ defaultDefaultsPath: null, schemaPort });
+    const start = southmost();
+    show(store, roofAnchorId, schemaPort);
+    act(() => moveBayFront(store, bayWall));
+    expect(screen.getByRole('alert').textContent).toBe("'Bay 1 roof' does not fit its walls now. Refit the roof to its walls.");
+    fireEvent.click(screen.getByRole('button', { name: 'Refit' }));
+    expect(southmost()).toBeCloseTo(start, 3);
+    expect(bayWall('front-wall').coordinates[0]!.y).toBeCloseTo(start, 3);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

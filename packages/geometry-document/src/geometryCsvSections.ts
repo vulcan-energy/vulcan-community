@@ -2,6 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 /**
+ * Columns that name an element, zone or system, or refer to one by name: the converter reads them
+ * as text, never as a number. __tests__/geometryCsvSections.test.ts checks it against the Rust
+ * parser's NAME_COLUMNS.
+ */
+export const CSV_NAME_COLUMNS: ReadonlySet<string> = new Set([
+  'Name', 'Zone', 'parent_element', 'host_element', 'host_element_name', 'linked_wall', 'linked_window', 'space_heat_system', 'zone_reference',
+]);
+
+/**
  * Sections accepted by the canonical geometry CSV parser and editor export. The one TypeScript
  * list; __tests__/geometryCsvSections.test.ts checks it against the Rust parser's SECTIONS.
  */

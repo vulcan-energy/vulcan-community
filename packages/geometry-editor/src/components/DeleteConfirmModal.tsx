@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useEffect, useId, useRef, type ReactNode } from 'react';
 import ReactDOM from 'react-dom';
 import './GlobalButtonSystem.css';
 import './DeleteConfirmModal.css';
 import { ModalHeader } from './ModalHeader';
+import { isTopModal } from '../lib/topModal';
 
 // Focus-trap primitives, adapted from the parent app's ModalFrame, reimplemented here rather than imported, since this package does not
 // depend on the parent app. Kept local to this file; promote to a shared helper if a second
@@ -46,8 +47,13 @@ interface DeleteConfirmModalProps {
   hideIrreversibleWarning?: boolean;
   /** Which button receives focus when the dialog opens. Defaults to `'cancel'` — the
    *  second element in tab order, after the header's close button — so Enter
-   *  immediately after opening is a no-op rather than a destructive confirm. */
-  initialFocus?: 'cancel' | 'confirm';
+   *  immediately after opening is a no-op rather than a destructive confirm.
+   *  `'field'`: the first field in `children` (a question that takes a name). */
+  initialFocus?: 'cancel' | 'confirm' | 'field';
+  /** Shown under the message: a question's field. */
+  children?: ReactNode;
+  /** A second action between Cancel and the confirm button (`choose`, lib/question.ts). */
+  otherAction?: Readonly<{ label: string; run: () => void }>;
 }
 
 export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
@@ -65,6 +71,8 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   backdropZIndex,
   hideIrreversibleWarning = false,
   initialFocus = 'cancel',
+  children,
+  otherAction,
 }) => {
   const titleId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -81,7 +89,9 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
 
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-    const target = initialFocus === 'confirm' ? confirmButtonRef.current : cancelButtonRef.current;
+    const target = initialFocus === 'confirm' ? confirmButtonRef.current
+      : initialFocus === 'field' ? container.querySelector<HTMLElement>('.modal-body-field input, .modal-body-field textarea')
+      : cancelButtonRef.current;
     (target ?? getFocusableElements(container)[0] ?? container).focus();
 
     return () => {
@@ -98,6 +108,8 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
     if (!container || typeof document === 'undefined') return;
 
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      // A dialog open over this one takes the keys.
+      if (!isTopModal(container)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -158,6 +170,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
 
   const modalContent = (
     <div
+      role="presentation"
       className="modal-backdrop"
       style={backdropZIndex != null ? { zIndex: backdropZIndex } : undefined}
       onClick={handleBackdropClick}
@@ -178,6 +191,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
         />
 
         <p className="modal-message">{message}</p>
+        {children ? <div className="modal-body-field">{children}</div> : null}
         {itemName && (
           <div style={{ display: 'flex', alignItems: 'center', margin: '0 0 18px 0' }}>
             <div className="delete-pill">
@@ -191,7 +205,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
             <p>The following child elements will also be deleted:</p>
             <div className="child-elements-list">
               {childElements.map((child, index) => (
-                <div key={index} className="delete-pill">
+                <div key={`${child.type}-${child.name}-${index}`} className="delete-pill">
                   <span className="delete-pill-name">{child.name}</span>
                   <span className="delete-pill-type">{child.type}</span>
                 </div>
@@ -204,13 +218,20 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
         ) : null}
         <div className="modal-actions">
           <button
+            type="button"
             ref={cancelButtonRef}
             className="btn btn-ghost btn-standard"
             onClick={onClose}
           >
             Cancel
           </button>
+          {otherAction ? (
+            <button type="button" className="btn btn-ghost btn-ghost--danger btn-standard" onClick={otherAction.run}>
+              {otherAction.label}
+            </button>
+          ) : null}
           <button
+            type="button"
             ref={confirmButtonRef}
             className={confirmVariant === 'primary' ? 'btn btn-standard btn-yellow' : 'btn btn-danger btn-standard'}
             onClick={onConfirm}

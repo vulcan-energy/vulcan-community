@@ -110,6 +110,7 @@
 /* Separator between "None" and presets */
 .preset-dropdown-separator {
   height: 1px;
+  border: 0;
   background: var(--border-subtle);
   margin: 4px 8px;
 }
@@ -131,17 +132,17 @@
   transition: color 0.1s, background 0.1s;
 }
 
-.preset-icon-btn:hover:not(:disabled) {
+.preset-icon-btn:hover:not(:disabled, [aria-disabled="true"]) {
   color: var(--text-primary);
   background: var(--hover-bg);
 }
 
-.preset-icon-btn:disabled {
+.preset-icon-btn:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.35;
   cursor: not-allowed;
 }
 
-.preset-icon-btn-confirm:hover:not(:disabled) {
+.preset-icon-btn-confirm:hover:not(:disabled, [aria-disabled="true"]) {
   color: var(--accent-text);
 }
 
@@ -197,6 +198,7 @@
 }
 
 .preset-chooser__trigger {
+  flex: 1 1 auto;
   width: 100%;
   min-width: 0;
   overflow: hidden;
@@ -222,4 +224,29 @@
   background: none;
   font-family: inherit;
   text-align: left;
+}
+
+/* The edit pencil beside the chooser: quiet, no taller than the row's 28 px controls. */
+.preset-chooser__edit {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.preset-chooser__edit:hover {
+  color: var(--text-primary);
+  background: var(--hover-bg);
+}
+
+.preset-chooser__edit:focus-visible {
+  color: var(--text-primary);
 }

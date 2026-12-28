@@ -4,6 +4,7 @@
 import type { Element } from '../geometry/types';
 import { readRecord } from './jsonTypes';
 import { resolveFieldLabelContent } from './schemaDescriptionOverrides';
+import { RU_CALCULATOR_STATE_KEY } from './unheatedSpaceRu';
 
 /**
  * Unconditioned zones (an unheated garage or porch modelled as a buffer zone). The zone is a
@@ -23,6 +24,12 @@ export function takesUnconditionedZones(root: unknown, existingBuilding: boolean
 export function adjacentUnconditionedZone(element: { extra_json?: unknown }): string | undefined {
   const name = readRecord(element.extra_json)[ZONE_UNCONDITIONED];
   return typeof name === 'string' && name !== '' ? name : undefined;
+}
+
+/** An element's `extra_json` next to zone `name`: a zone gives its resistance, so the element states none. */
+export function withUnconditionedZone(extra: Readonly<Record<string, unknown>>, name: string): Record<string, unknown> {
+  const { thermal_resistance_unconditioned_space: _resistance, [RU_CALCULATOR_STATE_KEY]: _calculator, ...rest } = extra;
+  return { ...rest, [ZONE_UNCONDITIONED]: name };
 }
 
 /** The zones the model's Systems rows define, by their HEM name. */

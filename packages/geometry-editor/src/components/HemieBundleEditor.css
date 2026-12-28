@@ -28,6 +28,17 @@
   background: color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
 
+/* The roof, bay and conservatory editor: its fields scroll between the header and the footer, as `.element-form` does
+   (the dormer's body sits in `.element-form` itself). The panel's own clip stays. */
+.part-editor > .part-editor__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-bottom: var(--undo-bar-room, 10px);
+  scroll-padding-bottom: var(--undo-bar-room, 0px);
+}
+
 .part-editor__field {
   display: flex;
   flex-direction: column;
@@ -119,10 +130,6 @@
   flex: 1 1 auto;
 }
 
-.part-editor__pitch [role='group'] button {
-  white-space: pre-line;
-}
-
 .part-editor__pitch-or {
   display: flex;
   align-items: center;
@@ -139,6 +146,20 @@
   z-index: 1300;
 }
 
+/* A line from a wall's point to its chip, where the chip moved off its place to stay clear. */
+.roof-chips__leaders {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.roof-chips__leaders line {
+  stroke: var(--text-muted);
+  stroke-width: 1;
+}
+
 .roof-chip {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -152,6 +173,20 @@
   line-height: 1.4;
   white-space: nowrap;
   pointer-events: auto;
+}
+
+/* Wider than `CHIP_MAX_WIDTH`: the wall names end in "…", the edge type stays in full. */
+.roof-chip--long {
+  display: flex;
+  box-sizing: border-box;
+}
+
+.roof-chip--long .roof-chip__k {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-right: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 button.roof-chip {
@@ -205,17 +240,35 @@ button.roof-chip:hover {
   white-space: nowrap;
 }
 
-/* How the glazing opens: three short choices on one line in a half-width field. */
-.part-editor__opens [role="group"] > button {
-  flex: 1 1 auto !important;
-  padding-inline: 4px !important;
-  white-space: nowrap;
-}
-
 /* A live check error on the part, with its one fix beside it. */
 .part-editor__issue {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
+}
+
+/* A warning on the part: the run goes on, and the text says what to check. */
+.part-editor__notice--warning {
+  color: var(--status-warning-text);
+}
+
+/* A choice's Preview note: top centre of the plan and 3D views, under the file bar (`ChoicePreviewNotice`).
+   The drawing tooltip's look (information, not a control), with the ghost's lime at its edge. */
+.choice-preview-notice {
+  position: absolute;
+  left: 50%;
+  top: calc(80px + var(--geometry-canvas-host-top-inset, 0px));
+  transform: translate(-50%, -50%);
+  padding: 4px 12px;
+  border-radius: 4px;
+  background: var(--canvas-drawing-tooltip-bg);
+  border: 1px solid var(--canvas-drawing-tooltip-border);
+  border-left: 3px solid var(--canvas-drawing-guide);
+  box-shadow: 0 2px 6px var(--canvas-drawing-tooltip-shadow);
+  color: var(--canvas-drawing-tooltip-text);
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
 }

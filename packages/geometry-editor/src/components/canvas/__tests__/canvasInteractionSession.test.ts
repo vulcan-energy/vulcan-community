@@ -38,7 +38,8 @@ function installCanvasContextStub() {
   } as unknown as CanvasRenderingContext2D;
 
   return vi
-    .spyOn(HTMLCanvasElement.prototype, 'getContext')
+    // The 2D overload only: the code under test asks for a 2D context.
+    .spyOn(HTMLCanvasElement.prototype as { getContext(contextId: '2d'): CanvasRenderingContext2D | null }, 'getContext')
     .mockReturnValue(context);
 }
 

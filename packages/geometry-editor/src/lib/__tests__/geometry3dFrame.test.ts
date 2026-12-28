@@ -20,6 +20,7 @@ describe('computeElement3DFrameTarget', () => {
         color: '#ccc',
         isOpening: false,
         isCurrentFloor: true,
+        floorZ: 0,
       },
     ];
     const t = computeElement3DFrameTarget('w1', primitives);

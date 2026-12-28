@@ -1,0 +1,27 @@
+{
+  "about": "Fabric values the converter applies and the editor shows or applies too: one copy, read by assembly_u_value.rs, ground_u_value.rs, hemie_layers.rs and lib.rs, and by geometry-editor lib/assemblyCalculator.ts, lib/assemblyCavityModel.ts, lib/assemblyMassHeuristic.ts and lib/groundFloor.ts.",
+  "surface_coefficients": {
+    "about": "The surface heat transfer coefficients, W/(m²·K), of hem_engine building_element.rs (BS EN ISO 13789), and the pitch range (degrees) in which a surface takes the horizontal inside resistance.",
+    "h_ri": 5.13,
+    "h_ci_upwards": 5.0,
+    "h_ci_horizontal": 2.5,
+    "h_ci_downwards": 0.7,
+    "h_ce": 20.0,
+    "h_re": 4.14,
+    "pitch_limit_horiz_ceiling": 60.0,
+    "pitch_limit_horiz_floor": 120.0
+  },
+  "low_emissivity_min_gap_m": 0.025,
+  "insulation": {
+    "about": "A material is insulation below this conductivity, W/(m·K). The library has its insulation boards with the gravels and beddings, up to 0.068: there it is insulation up to beddings_max.",
+    "lambda_below": 0.05,
+    "beddings_max": 0.08
+  },
+  "areal_heat_capacity": {
+    "about": "The areal heat capacity classes, lightest first, and the value (J/(m²·K)) each pinned wrapper reads a class as. surface: HEM:FHS 1.0.0a7 (AREAL_HEAT_MAP, future_homes_standard.rs at c5ba2673; EN ISO 52016-1 Table B.14). full_depth: HEM:FHS 1.0.0a9 (AREAL_HEAT_MAP at f2c2425f) and HEM:EPC 0.13.2 (ArealHeatCapacity.as_core_value, epc_wrapper enums.py at 18032feb), which count the full depth of the element.",
+    "classes": ["Very light", "Light", "Medium", "Heavy", "Very heavy"],
+    "surface": [50000, 75000, 110000, 175000, 250000],
+    "full_depth": [240000, 450000, 650000, 850000, 1350000]
+  },
+  "air_heat_capacity_wh_per_m3k": 0.33
+}

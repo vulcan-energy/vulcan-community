@@ -11,6 +11,7 @@ import {
   modelSegmentToThreeYaw,
   PIXELS_PER_METER,
   fitViewport,
+  pointsInStage,
 } from '../geometryTransform';
 
 describe('geometryTransform', () => {
@@ -109,5 +110,16 @@ describe('fitViewport', () => {
     expect(fitViewport([{ x: 3, y: 3 }], { width: 800, height: 600 }, limits)!.scale).toBe(9);
     expect(fitViewport([{ x: 0, y: 0 }, { x: 1000, y: 0 }], { width: 800, height: 600 }, limits)!.scale).toBe(0.5);
     expect(fitViewport([], { width: 800, height: 600 }, limits)).toBeNull();
+  });
+});
+
+describe('pointsInStage', () => {
+  const view = { scale: 1, panOffset: { x: 0, y: 0 }, canvasCenter: { x: 400, y: 300 } };
+  const stage = { width: 800, height: 600 };
+  it('is true only when every point shows on the stage', () => {
+    // 50 px a metre at scale 1: the stage shows x within ±8 m and y within ±6 m.
+    expect(pointsInStage([{ x: -7, y: 5 }, { x: 7, y: -5 }], view, stage)).toBe(true);
+    expect(pointsInStage([{ x: 0, y: 0 }, { x: 9, y: 0 }], view, stage)).toBe(false);
+    expect(pointsInStage([{ x: 0, y: -7 }], view, stage)).toBe(false);
   });
 });

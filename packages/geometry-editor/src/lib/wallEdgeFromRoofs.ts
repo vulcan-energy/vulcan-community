@@ -12,6 +12,7 @@ import { elementBaseElevationMForTb } from './geometry3dMapper';
 import { interpolateProfileHeight, wallFaceBreakpoints, type ProfilePoint } from './profileLineFace';
 import { roofTopElevationAtPlanM } from './roofTopElevationAtPlanM';
 import { getUnheatedPitchedRoofCeilingElevationM } from './unheatedPitchedRoofCeiling';
+import { storeyOverRuns } from './zoneDerivation';
 import { roundToTwoDecimals, pitchFacing } from '../geometry/constants';
 import type { BuildingElementOpaque, Element } from '../geometry/types';
 
@@ -19,23 +20,34 @@ export type WallRoofEdge = { profile: ProfilePoint[]; roofNames: string[] };
 
 const storey = (e: Element) => normalizeStoreyIndex(e.coordinates?.[0]?.z);
 
+const isPitchedRoof = (el: Element, wall: Element): el is BuildingElementOpaque =>
+  el.type === 'BuildingElementOpaque' && el.id !== wall.id && !el.isPlaceholder && (el.coordinates?.length ?? 0) >= 3
+  && typeof el.pitch === 'number' && el.pitch > 0 && pitchFacing(el.pitch) === 'up';
+
 /**
- * A pitched roof of the wall's own storey: drawn on the storey above it (a roof over the storey),
- * or on the wall's storey (a room in the roof, a dormer). A roof over another storey is never the
- * one over or under the wall.
+ * The pitched roofs over or under a wall. Those of its own storey: drawn on the storey above it (a roof over the
+ * storey), or on the wall's storey (a room in the roof, a dormer). For its top, a wall that no storey is over at any
+ * point (`storeyOverRuns`, the floor zone rule's owner) rises past the storey above, as the wall of a double-height
+ * void does: it takes the roofs drawn on each storey up to the first storey over any of it, and `roofEdgeAlong` takes
+ * the lowest roof over each point. A wall the storey above is over, in part too, stops under it. Its bottom takes the roofs of
+ * lower storeys too: a dormer on a storey of its own stands on the slope drawn on the storey below.
  */
-const isWallStoreyRoof = (el: Element, wall: Element): el is BuildingElementOpaque => {
-  if (el.type !== 'BuildingElementOpaque' || el.id === wall.id || el.isPlaceholder) return false;
-  if ((el.coordinates?.length ?? 0) < 3 || !(typeof el.pitch === 'number' && el.pitch > 0 && pitchFacing(el.pitch) === 'up')) return false;
-  const roofZ = storey(el);
+function roofsOfWall(wall: Element, elements: Element[], edge: 'top' | 'bottom'): BuildingElementOpaque[] {
   const wallZ = storey(wall);
-  return roofZ !== undefined && wallZ !== undefined && (roofZ === wallZ || roofZ === wallZ + 1);
-};
+  if (wallZ === undefined) return [];
+  const roofs = elements.filter((el): el is BuildingElementOpaque => isPitchedRoof(el, wall));
+  const levels = new Set([wallZ, wallZ + 1]);
+  const top = Math.max(...roofs.map((roof) => storey(roof) ?? wallZ));
+  for (let level = wallZ; edge === 'top' && level + 2 <= top && storeyOverRuns(wall, elements, level).length === 0; level += 1) {
+    levels.add(level + 2);
+  }
+  return roofs.filter((roof) => levels.has(storey(roof) ?? Number.NaN) || (edge === 'bottom' && (storey(roof) ?? wallZ) < wallZ));
+}
 
 /**
  * Distance (m from the wall's first point) where the wall line first runs out from under every
- * pitched roof of its storey, for the greyed "Under roof" choice; null when roofs cover the whole
- * line.
+ * pitched roof over it ({@link roofsOfWall}), for the greyed "Under roof" choice; null when roofs
+ * cover the whole line.
  */
 export function wallLeavesRoofsAtM(wall: Element, elements: Element[]): number | null {
   const c = wall.coordinates;
@@ -44,7 +56,7 @@ export function wallLeavesRoofsAtM(wall: Element, elements: Element[]): number |
   const b = c[1]!;
   const length = Math.hypot(b.x - a.x, b.y - a.y);
   if (length < 1e-9) return null;
-  const roofs = elements.filter((el) => isWallStoreyRoof(el, wall));
+  const roofs = roofsOfWall(wall, elements, 'top');
   const dir = { x: (b.x - a.x) / length, y: (b.y - a.y) / length };
   const covered = (t: number) => roofs.some((roof) =>
     roofCoversPlanPoint(roof.coordinates, { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, dir));
@@ -57,8 +69,8 @@ export function wallLeavesRoofsAtM(wall: Element, elements: Element[]): number |
 }
 
 /**
- * Fits one edge of a line wall to the pitched roofs of its storey whose plan outline covers the
- * wall line, by the roof owner's line fit (`roofEdgeAlong`), in metres above the wall foot to 2
+ * Fits one edge of a line wall to the pitched roofs over or under it ({@link roofsOfWall}) whose
+ * plan outline covers the wall line, by the roof owner's line fit (`roofEdgeAlong`), in metres above the wall foot to 2
  * decimals.
  *
  * - `bottom` ("On roof"): the roofs the wall stands on. Null when no roof is above the foot
@@ -81,7 +93,7 @@ export function deriveWallEdgeFromRoofs(
   const c = wall.coordinates;
   if (!c || c.length !== 2) return null;
   const foot = elementBaseElevationMForTb(wall, floors);
-  const roofs = elements.flatMap((roof) => (!isWallStoreyRoof(roof, wall) ? [] : [{
+  const roofs = roofsOfWall(wall, elements, edge).map((roof) => ({
     ring: roof.coordinates,
     name: roof.name,
     height: (p: { x: number; y: number }) => {
@@ -93,7 +105,7 @@ export function deriveWallEdgeFromRoofs(
       const z = roofTopElevationAtPlanM(roof, p.x, p.y, floors, globalOrientationOffset);
       return z === null ? null : z - foot;
     },
-  }]));
+  }));
   const fit = roofEdgeAlong(c[0]!, c[1]!, roofs, edge, limit);
   if (!fit) return null;
   const profile = fit.profile.map((p) => ({ t: p.t, h: roundToTwoDecimals(p.h) }));

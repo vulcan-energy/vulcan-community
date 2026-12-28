@@ -14,6 +14,8 @@ import { drawRoofPart, partRoofParameters } from '../../lib/roofPart';
 import { HemieBundleEditor } from '../HemieBundleEditor';
 import { currentUndoToast, dismissUndoToast } from '../../lib/undoToast';
 
+const OPENING_TYPES = `<svg>${['closed', 'half opening top', 'full opening'].map((type) => `<g data-option="BuildingElementTransparent:window_sections=${type}"><rect/></g>`).join('')}</svg>`;
+
 /**
  * A glazed conservatory on a south wall, on FHS or on an existing building (HEM:EPC). `roofShare`:
  * it states its roof glazed share; `handLight`: a rooflight drawn by hand on its roof's first slope.
@@ -44,7 +46,8 @@ function panel(existing: boolean, roofed = true, wallHeight: number | undefined 
   const onEditMembers = vi.fn();
   const noop = () => {};
   render(
-    <GeometryEditorServicePortsProvider schemaPort={schemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+    <GeometryEditorServicePortsProvider schemaPort={schemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}
+      guideDiagram={(id) => (id === 'window-opening-types' ? OPENING_TYPES : null)}>
       <GeometryStoreProvider store={store}>
         <HemieBundleEditor anchor={store.getState().elementsById[done.anchorId]} markedId="" onEditMembers={onEditMembers} onRedrawn={noop} onDone={noop} onDelete={noop} onOpenPart={noop} />
       </GeometryStoreProvider>
@@ -94,7 +97,7 @@ describe('the conservatory panel', () => {
       Parts: /walls, floor, roof and glazing of this conservatory/,
     };
     for (const [label, tip] of Object.entries(tips)) {
-      const trigger = screen.getAllByText(label).find((node) => node.closest('.part-editor__label'))!.closest('.tooltip-container')!;
+      const trigger = screen.getAllByText(label).find((node) => node.closest('.part-editor__label'))!.closest('.help-trigger')!;
       expect(trigger, label).toBeTruthy();
       fireEvent.mouseEnter(trigger);
       expect(await findTooltipText(tip)).toBeTruthy();
@@ -108,7 +111,7 @@ describe('the conservatory panel', () => {
       'Not entered in the EPC': /Sheltered wall/,
       'Unheated space type': /corridor, garage, roof void or stairwell/,
     })) {
-      const trigger = screen.getAllByText(label).find((node) => node.closest('.part-editor__label'))!.closest('.tooltip-container')!;
+      const trigger = screen.getAllByText(label).find((node) => node.closest('.part-editor__label'))!.closest('.help-trigger')!;
       expect(trigger, label).toBeTruthy();
       fireEvent.mouseEnter(trigger);
       expect(await findTooltipText(tip)).toBeTruthy();
@@ -117,23 +120,30 @@ describe('the conservatory panel', () => {
     expect(document.body.querySelector('.part-editor__help')).toBeNull();
   });
 
+  it('helps with how the glazing opens by the window opening types, its choice marked', () => {
+    panel(true);
+    fireEvent.change(screen.getByLabelText('Glazing opens'), { target: { value: 'half opening top' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Help: Glazing opens' }));
+    expect([...document.querySelectorAll('.help-diagram__chosen')].map((node) => node.getAttribute('data-option'))).toEqual(['BuildingElementTransparent:window_sections=half opening top']);
+  });
+
   it('shows how the glazing opens only on an existing building, and sets every glazing at once', () => {
     panel(false);
     expect(screen.queryByText('Glazing opens')).toBeNull();
     document.body.innerHTML = '';
     const { glazing } = panel(true);
     expect(screen.getByText('Glazing opens')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Top ⅓' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Glazing opens' }), { target: { value: 'top third opening' } });
     expect(glazing().length).toBeGreaterThan(0);
     expect(glazing().map(conservatoryGlazingOpeningType)).toEqual(glazing().map(() => 'top third opening'));
-    // Closed is the default: the stated type goes.
-    fireEvent.click(screen.getByRole('button', { name: 'Closed' }));
+    // Does not open is the default: the stated type goes.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Glazing opens' }), { target: { value: 'closed' } });
     expect(glazing().map(conservatoryGlazingOpeningType)).toEqual(glazing().map(() => null));
   });
 
   it('sets a rooflight drawn by hand on its roof too, which the converter enters as its roof glazing', () => {
     const { hand } = panel(true, true, 2.4, { handLight: true });
-    fireEvent.click(screen.getByRole('button', { name: 'Top ⅓' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Glazing opens' }), { target: { value: 'top third opening' } });
     expect(conservatoryGlazingOpeningType(hand())).toBe('top third opening');
   });
 

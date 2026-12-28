@@ -55,14 +55,14 @@ export interface DesignHeatLoss {
  *   and WWHRS, no notional edits and no pipework. dwellingVolumeL is always null there.
  * `error`: the wrapper could not compute it.
  */
-export type NotionalCylinder =
+type NotionalCylinder =
   | { dailyHotWaterP75Kwh: number; ruleVolumeL: number; ruleDailyLossKwh: number; dwellingVolumeL: number | null }
   | { noCylinder: true }
   | { error: string };
 
-export type SizingStatus = 'ok' | 'no-data' | 'unsupported' | 'error';
+type SizingStatus = 'ok' | 'no-data' | 'unsupported' | 'error';
 
-export interface CurvePoint {
+interface CurvePoint {
   flowC: number;
   outputKw: number;
 }
@@ -121,6 +121,11 @@ export interface HeatSourceSizing {
   maxKw: number | null;
   /** 'uses-backup': too small alone, but its backup heater gives backupNeedKw, so the need is met. */
   verdict: 'ok' | 'too-small' | 'uses-backup' | 'too-big' | null;
+  /**
+   * The target gives this heat source in one size only, so no choice makes it smaller or larger: a boiler on HEM:EPC is a
+   * HEM Database product, one for each boiler type, fuel and condensing type (`heatingSizingWarnings.test.ts` holds it).
+   */
+  oneSize?: true;
   shortfallKw: number | null;
   /**
    * What the backup heater must give on the design day, as the engine runs it (heat_pump.rs energy_output_max):
@@ -171,9 +176,9 @@ export interface HeatingSizing {
   notes: string[];
 }
 
-export const CURVE_MIN_FLOW_C = 30;
+const CURVE_MIN_FLOW_C = 30;
 /** The curve's top unless the design flow temperature is higher. */
-export const CURVE_MAX_FLOW_C = 70;
+const CURVE_MAX_FLOW_C = 70;
 /** The highest flow temperature searched for minFlowC unless the design flow temperature is higher. */
 export const MIN_FLOW_SEARCH_MAX_C = 100;
 
@@ -198,7 +203,7 @@ const UNSIZED: Record<string, [name: string, verb: 'is' | 'are']> = {
 };
 
 /** "<Plain name> are not sized yet." */
-export function notSizedYet(kind: string, generic: string): string {
+function notSizedYet(kind: string, generic: string): string {
   const known = UNSIZED[kind];
   return known ? `${known[0]} ${known[1]} not sized yet.` : generic;
 }
@@ -208,7 +213,7 @@ export const NO_TARGET_SIZING_REASON_PREFIX = 'Heating sizing is not available f
 
 const NO_LOSS = 'The design heat loss is zero or negative, so there is nothing to size against.';
 /** How the zone's loss divides between two systems is not known, so neither is judged against all of it. */
-export const SHARED_ZONE = 'More than one space heating serves this zone.';
+const SHARED_ZONE = 'More than one space heating serves this zone.';
 
 const num = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v) ? v : null;
@@ -477,7 +482,7 @@ function heatPumpRange(name: string, src: Json, flowC: number, loss: DesignHeatL
   const boilerBackup = obj(src.boiler);
   const backupKw = src.backup_ctrl_type === 'None' ? null : boilerBackup ? num(boilerBackup.rated_power) : num(src.power_max_backup);
   if (boilerBackup && src.backup_ctrl_type !== 'None' && backupKw === null) {
-    return { status: 'error', reason: `The backup boiler of heat pump "${name}" has no rated_power.` };
+    return { status: 'error', reason: `The backup boiler of heat pump "${name}" has no rated power.` };
   }
   const backup = backupKw !== null && backupKw > 0 ? { kw: backupKw, replacesHeatPump: src.backup_ctrl_type === 'Substitute' } : null;
   if (engine.stops) return { minKw: null, maxKw: 0, backup, stopsAtC: engine.lowerLimitC, notes };
@@ -658,8 +663,11 @@ function sizeCylinder(model: Json, loss: DesignHeatLoss): CylinderSizing | null 
   return { ...result, standardVolumeL: rule.ruleVolumeL, dailyHotWaterP75Kwh: rule.dailyHotWaterP75Kwh };
 }
 
-/** Sizes every SpaceHeatSystem and HeatSourceWet of a prepared HEM core input, and its cylinder. */
-export function sizeHeating(model: Json, loss: DesignHeatLoss): HeatingSizing {
+/**
+ * Sizes every SpaceHeatSystem and HeatSourceWet of a prepared HEM core input, and its cylinder.
+ * `boilerProducts`: the target takes each boiler as a HEM Database product (HEM:EPC), which has one size (`oneSize`).
+ */
+export function sizeHeating(model: Json, loss: DesignHeatLoss, boilerProducts = false): HeatingSizing {
   // WetDistribution names its Zone. Other systems are named by Zone.SpaceHeatSystem (input.rs ZoneInput).
   const zoneOf = new Map<string, string>();
   for (const [zone, z] of entries(model.Zone)) {
@@ -686,7 +694,10 @@ export function sizeHeating(model: Json, loss: DesignHeatLoss): HeatingSizing {
       sizing.notes.push(`Heat source "${h}" is not in HeatSourceWet.`);
     }
   }
-  const heatSources = sources.map(([name, src]) => sizeHeatSource(name, src, systems, sources, loss, sharedZones));
+  const heatSources = sources.map(([name, src]) => {
+    const sized = sizeHeatSource(name, src, systems, sources, loss, sharedZones);
+    return boilerProducts && sized.kind === 'Boiler' ? { ...sized, oneSize: true as const } : sized;
+  });
   const sourceByName = new Map(sources);
   const sizingByName = new Map(heatSources.map((h) => [h.name, h]));
   for (const s of systems) s.sizing.suggestedFlowC = suggestedFlow(s.sizing, s.raw, sourceByName, sizingByName, loss);

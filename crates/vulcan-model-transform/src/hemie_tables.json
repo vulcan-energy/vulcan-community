@@ -1,0 +1,52 @@
+{
+  "about": "HEM:EPC existing-building tables the converter (hemie.rs) applies and the editor (geometry-editor lib/hemieFabric.ts) shows: one copy.",
+  "postcode_areas": {
+    "about": "The nation by postcode area (no published table gives it): area level, because district boundaries cross national borders. Border areas ask the model's stated nation. BT is Northern Ireland and IM the Isle of Man. outside: the Channel Islands, which HEM:EPC does not cover.",
+    "scotland": ["AB", "DD", "DG", "EH", "FK", "G", "HS", "IV", "KA", "KW", "KY", "ML", "PA", "PH", "ZE"],
+    "wales": ["CF", "SA"],
+    "border": ["CA", "CH", "HR", "LD", "LL", "NP", "SY", "TD"],
+    "england": [
+      "AL", "B", "BA", "BB", "BD", "BH", "BL", "BN", "BR", "BS", "CB", "CM", "CO", "CR", "CT", "CV",
+      "CW", "DA", "DE", "DH", "DL", "DN", "DT", "DY", "E", "EC", "EN", "EX", "FY", "GL", "GU", "HA",
+      "HD", "HG", "HP", "HU", "HX", "IG", "IP", "KT", "L", "LA", "LE", "LN", "LS", "LU", "M", "ME",
+      "MK", "N", "NE", "NG", "NN", "NR", "NW", "OL", "OX", "PE", "PL", "PO", "PR", "RG", "RH", "RM",
+      "S", "SE", "SG", "SK", "SL", "SM", "SN", "SO", "SP", "SR", "SS", "ST", "SW", "TA", "TF", "TN",
+      "TQ", "TR", "TS", "TW", "UB", "W", "WA", "WC", "WD", "WF", "WN", "WR", "WS", "WV", "YO"
+    ],
+    "outside": ["GY", "JE"]
+  },
+  "nations": ["England", "Wales", "Scotland", "Northern Ireland"],
+  "details": {
+    "about": "The construction details HEM:EPC takes beside the age band's construction (DESNZ-defined): a roof's (roof_construction.py), an unheated pitched roof's further ones, a heated pitched roof's (HeatedPitchedRoofConstruction) and a floor's insulation (AbstractFloorConstruction).",
+    "roof": ["ceiling_thickness", "ceiling_thermal_conductivity", "joist_depth", "percentage_area_of_timber_joists", "insulation_thermal_conductivity"],
+    "loft": ["roof_characteristics", "rafter_depth", "percentage_area_of_timber_rafters", "air_gap_thermal_resistance"],
+    "heated_roof": ["internal_finish_thickness", "internal_finish_thermal_conductivity", "rafter_depth", "percentage_area_of_timber_rafters", "insulation_thermal_conductivity"],
+    "floor": ["insulation_thickness", "insulation_type", "insulation_thermal_conductivity"]
+  },
+  "row_by_band": {
+    "about": "What an element whose age band is not the model's does not take from its Fabric tab row (hemie_fabric_row.rs, ours). model_band: the insulation and the U-value, the row's fields that are for the model's band only. The element takes every other field; a blank one keeps HEM:EPC's own default, which for the depth of a joist or rafter comes from the element's band. own_type: the fields a wall that states a wall type of its own does not take, as they describe the row's wall. no_band: the constructions whose values do not come from the element's band: a window's come from its glazing, and its row states an age of its own; a party element's row states only its construction. A door's U-value does come from its band, or its wall's. located: the roofs that HEM:EPC gives no insulation when they state no location, so as built is a location not known (enter_zero_insulation in hemie.rs).",
+    "model_band": ["u_value", "layers", "retrofit_insulation", "is_insulated", "insulation_location", "insulation_thickness", "insulation_type", "insulation_thermal_conductivity", "edge_insulation"],
+    "own_type": ["u_value", "layers", "areal_heat_capacity", "mass_distribution_class"],
+    "no_band": ["window", "party_wall", "party_floor", "party_ceiling"],
+    "located": ["flat_roof", "unheated_pitched_roof", "mini_flat_roof", "mini_pitched_roof"]
+  },
+  "decentralised_fan": {
+    "about": "The inputs HEM:EPC needs to find a decentralised continuous MEV fan's product data, on a new build too, though its schema calls them optional: the fan power is by location, and a blank configuration (or one on another ventilation type) looks the product up as a central unit's. The converter refuses a blank one and leaves it out of another type; the editor (lib/schemaCache.ts) asks for them on this type only.",
+    "vent_type": "Decentralised continuous MEV",
+    "fields": ["configuration", "location"]
+  },
+  "extract_fan": {
+    "about": "The specific fan power (W/(l/s)) an existing building's intermittent extract fan takes when the survey states none: the most Approved Document L, Volume 1, 2026 edition, Table 5.6 allows this type in new and existing dwellings. The HEM Database lists no such fan. The converter (epc_mappings.rs) fills a blank one and names the source; a new build still asks.",
+    "vent_type": "Intermittent MEV",
+    "sfp_w_per_l_s": 0.5,
+    "source": "assumed, from Approved Document L Table 5.6"
+  },
+  "frame_area_fraction": {
+    "about": "The frame area fraction HEM:EPC takes from a window's frame material when the window states none (DESNZ-defined: HEMIE enums.py FrameMaterial.frame_area_fraction). The converter sends the material; it gives the editor this value to show in the blank field.",
+    "by_frame_material": [["wood or PVC", 0.3], ["metal", 0.2]]
+  },
+  "g_value": {
+    "about": "The g-value HEM:EPC takes from a window's glazing type when the window states none (DESNZ-defined: HEMIE enums.py GlazingType.g_value). The converter sends the glazing type; it gives the editor this value to show in the blank field.",
+    "by_glazing_type": [["single", 0.85], ["double", 0.76], ["triple", 0.68], ["secondary (low emissivity)", 0.72], ["secondary (normal emissivity)", 0.85]]
+  }
+}

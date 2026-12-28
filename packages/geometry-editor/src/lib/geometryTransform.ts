@@ -95,6 +95,18 @@ export function easePointsToward(
   return moving;
 }
 
+/** Whether every point shows on a stage of `stageSize` pixels under `transform`. */
+export function pointsInStage(
+  points: ReadonlyArray<ModelPoint2D>,
+  transform: CanvasTransform,
+  stageSize: { width: number; height: number },
+): boolean {
+  return points.every((point) => {
+    const { x, y } = modelToCanvas2D(point, transform);
+    return x >= 0 && x <= stageSize.width && y >= 0 && y <= stageSize.height;
+  });
+}
+
 /**
  * The scale and pan that frame `points` (model metres) in a stage of `stageSize` pixels, centred,
  * with `margin` of the stage left free on each axis and the scale kept within [minScale, maxScale].

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useState, useEffect, useLayoutEffect, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 
 export type PanelRect = { x: number; y: number; width: number; height: number };
 export type DetailsPanelMode = 'docked' | 'manual';
@@ -18,7 +18,16 @@ export const DETAILS_PANEL_MIN_W = 320;
 export const DETAILS_PANEL_MIN_H = 240;
 export const DETAILS_PANEL_DEFAULT_W = 340;
 export const DETAILS_PANEL_DEFAULT_H = 360;
-export const GEOMETRY_CANVAS_PANEL_INSET_PX = 12;
+const GEOMETRY_CANVAS_PANEL_INSET_PX = 12;
+// The Elements panel's People block: its label and top rule, then one zone-pill row per person.
+const PEOPLE_LABEL_PX = 24;
+const PEOPLE_ROW_PX = 29;
+
+/** The height the People list adds to the Elements panel, over the height the user set. */
+export const peopleListHeight = (people: number): number => (people > 0 ? PEOPLE_LABEL_PX + people * PEOPLE_ROW_PX : 0);
+
+/** The Elements panel's tallest: 80% of the stage. */
+export const elementsPanelMaxHeight = (stageHeight: number): number => Math.max(ELEMENTS_PANEL_MIN_H, Math.floor(stageHeight * 0.8));
 // A one-line notice with its button.
 const NOTICE_MIN_H = 64;
 const DOCK_GAP_PX = 12;
@@ -49,7 +58,7 @@ export function getGeometryCanvasOverlaySafeTopPx(canvasEl: HTMLElement | null):
  */
 // Also the lowest a panel at `x` (and `width`) may sit: the clamps and a File bar resize re-check it,
 // so a bar that grows into the panel's column (a long run result) pushes the panel under it.
-export function getGeometryCanvasPanelTopPx(canvasEl: HTMLElement | null, x?: number, width?: number): number {
+function getGeometryCanvasPanelTopPx(canvasEl: HTMLElement | null, x?: number, width?: number): number {
   const safeTop = getGeometryCanvasOverlaySafeTopPx(canvasEl);
   const filebar = canvasEl?.querySelector('.overlay-filebar') as HTMLElement | null;
   if (!filebar || filebar.offsetHeight <= 0 || filebar.offsetTop > safeTop + 1) return safeTop;
@@ -61,6 +70,8 @@ export function getGeometryCanvasPanelTopPx(canvasEl: HTMLElement | null, x?: nu
 export function usePanelLayout(
   stageSize: { width: number; height: number },
   containerRef: React.RefObject<HTMLDivElement | null>,
+  /** What the Elements panel adds to its stored height as drawn (`peopleListHeight`). */
+  elementsExtraHeight = 0,
 ) {
   const getCanvasEl = useCallback(() => {
     return (containerRef.current?.closest('.geometry-canvas') as HTMLElement | null) ?? null;
@@ -112,14 +123,21 @@ export function usePanelLayout(
     const canvasEl = getCanvasEl();
     const canvasRect = canvasEl?.getBoundingClientRect();
     const w = ELEMENTS_PANEL_DEFAULT_W;
-    const h = ELEMENTS_PANEL_DEFAULT_H;
     const x = Math.max(
       0,
       (canvasRect?.width ?? stageSize.width) - GEOMETRY_CANVAS_PANEL_INSET_PX - w,
     );
     const y = getGeometryCanvasPanelTopPx(canvasEl, x);
+    // The room down the right column that leaves Details 60% of the column, at least its default height (its minimum
+    // only in a window too short for that), and the People list its rows. Never under the panel's own default, nor
+    // over its tallest.
+    const canvasHeight = canvasRect?.height ?? stageSize.height;
+    const column = canvasHeight - y - GEOMETRY_CANVAS_PANEL_INSET_PX;
+    const details = Math.max(DETAILS_PANEL_DEFAULT_H, Math.round(column * 0.6));
+    const room = column - DOCK_GAP_PX - details - elementsExtraHeight;
+    const h = Math.min(elementsPanelMaxHeight(canvasHeight), Math.max(ELEMENTS_PANEL_DEFAULT_H, room));
     return clampElementsRectToCanvas({ x, y, width: w, height: h });
-  }, [clampElementsRectToCanvas, getCanvasEl, stageSize.width]);
+  }, [clampElementsRectToCanvas, getCanvasEl, stageSize.width, stageSize.height, elementsExtraHeight]);
 
   // Docked Details sits in the right column and runs to the canvas bottom: under the
   // Elements panel when that panel shares the column, otherwise from the panel top.
@@ -128,14 +146,20 @@ export function usePanelLayout(
     const canvasRect = canvasEl?.getBoundingClientRect();
     const canvasWidth = canvasRect?.width ?? stageSize.width;
     const canvasHeight = canvasRect?.height ?? stageSize.height;
-    const x = Math.max(0, canvasWidth - GEOMETRY_CANVAS_PANEL_INSET_PX - width);
-    const sharesColumn = elements.x + elements.width > x && elements.x < x + width;
+    const rightX = Math.max(0, canvasWidth - GEOMETRY_CANVAS_PANEL_INSET_PX - width);
+    const sharesColumn = elements.x + elements.width > rightX && elements.x < rightX + width;
     const below = elements.y + elements.height + DOCK_GAP_PX;
-    // Under the Elements panel only while that leaves room for the panel's minimum height.
-    const y = sharesColumn && canvasHeight - GEOMETRY_CANVAS_PANEL_INSET_PX - below >= DETAILS_PANEL_MIN_H
+    // Under the Elements panel only while that leaves room for the panel's minimum height; else beside it,
+    // on its left, so the two never overlap (a window too narrow for that keeps the right-hand column).
+    const fitsBelow = canvasHeight - GEOMETRY_CANVAS_PANEL_INSET_PX - below >= DETAILS_PANEL_MIN_H;
+    const leftOfElements = elements.x - DOCK_GAP_PX - width;
+    const beside = sharesColumn && !fitsBelow && leftOfElements >= 0;
+    const x = beside ? leftOfElements : rightX;
+    const y = sharesColumn && !beside && fitsBelow
       ? below
       : getGeometryCanvasPanelTopPx(canvasEl, x);
-    const height = Math.max(DETAILS_PANEL_DEFAULT_H, canvasHeight - GEOMETRY_CANVAS_PANEL_INSET_PX - y);
+    // The room down to the canvas bottom: a taller default would push it up over the Elements panel.
+    const height = Math.max(DETAILS_PANEL_MIN_H, canvasHeight - GEOMETRY_CANVAS_PANEL_INSET_PX - y);
     return clampRectToCanvas({ x, y, width, height });
   }, [clampRectToCanvas, getCanvasEl, stageSize.width, stageSize.height]);
 
@@ -159,6 +183,7 @@ export function usePanelLayout(
     }
   }, []);
 
+  // A stored rect is one the user placed (moved or resized); until then the panel takes the default for the window.
   const loadElementsPanelState = useCallback((): { rect: PanelRect } | null => {
     try {
       if (typeof window === 'undefined') return null;
@@ -199,12 +224,24 @@ export function usePanelLayout(
       height: ELEMENTS_PANEL_DEFAULT_H,
     }
   );
+  const [elementsPlaced, setElementsPlaced] = useState(false);
+  /** The user moved or resized the Elements panel: it keeps that place and size. */
+  const placeElementsRect = useCallback((rect: PanelRect | ((prev: PanelRect) => PanelRect)) => {
+    setElementsPlaced(true);
+    setElementsRect(rect);
+  }, []);
   const [panelLayoutReady, setPanelLayoutReady] = useState(false);
+  // The Elements panel as drawn: Details docks under it and the notice goes under it.
+  const shownOf = useCallback((rect: PanelRect): PanelRect => ({
+    ...rect,
+    height: Math.min(elementsPanelMaxHeight(stageSize.height), rect.height + elementsExtraHeight),
+  }), [elementsExtraHeight, stageSize.height]);
+  const shownElementsRect = useMemo(() => shownOf(elementsRect), [elementsRect, shownOf]);
   const [activePanel, setActivePanel] = useState<ActivePanel>(null);
 
   const getDetailsDefaultRect = useCallback(
-    (): PanelRect => getDockedDetailsRect(elementsRect, DETAILS_PANEL_DEFAULT_W),
-    [elementsRect, getDockedDetailsRect],
+    (): PanelRect => getDockedDetailsRect(shownElementsRect, DETAILS_PANEL_DEFAULT_W),
+    [shownElementsRect, getDockedDetailsRect],
   );
 
   // One-time cleanup: remove older saved panel layouts
@@ -231,39 +268,57 @@ export function usePanelLayout(
     return () => observer.disconnect();
   }, [getCanvasEl, panelLayoutReady]);
 
+  // The canvas width the panels were last laid out for: a panel at its right edge stays there when the width changes.
+  const laidOutWidthRef = useRef<number | null>(null);
+  const retakeKeyRef = useRef<string | null>(null);
+
   // Resolve the first layout only after the portalled canvas and its composition
   // inset exist. Stored layouts are preserved and clamped; fresh layouts start
   // at exactly the same rects used by double-click reset.
   useLayoutEffect(() => {
     const initializeOrClampPanels = () => {
-      if (!getCanvasEl()) return;
+      const canvasEl = getCanvasEl();
+      if (!canvasEl) return;
+      const { width, height } = canvasEl.getBoundingClientRect();
+      // The panel takes the default again only for a new window size or People count, not a File bar change: a bar
+      // that grows over the column pushes the panel under it (the clamp), and its "Checking…" must not move it back.
+      const retakeKey = `${width}x${height}|${elementsExtraHeight}`;
+      const retake = retakeKeyRef.current !== retakeKey;
+      const before = laidOutWidthRef.current;
+      laidOutWidthRef.current = width;
 
       if (!panelLayoutReady) {
-        // A saved rect at a former automatic default (default size under the File bar, at the left
-        // or at today's right-hand x) was never placed by the user: it takes the default. Any rect
-        // the user moved or resized is kept.
+        // Released code saved every layout, the automatic one too, at the 200 px default height: a saved rect at that
+        // size under or level with the File bar, at any x, was not placed by the user (a drag only sideways is lost,
+        // and is redone). Any other saved rect is kept.
         const saved = initialElementsPanelState?.rect;
         const fresh = getElementsDefaultRect();
         const near = (a: number, b: number) => Math.abs(a - b) <= 2;
-        const formerDefault = !!saved && (near(saved.x, 0) || near(saved.x, fresh.x))
-          && near(saved.y, getGeometryCanvasPanelTopPx(getCanvasEl()))
-          && near(saved.width, ELEMENTS_PANEL_DEFAULT_W) && near(saved.height, ELEMENTS_PANEL_DEFAULT_H);
-        const elements = !saved || formerDefault
-          ? fresh
-          : clampElementsRectToCanvas(saved);
+        const placed = !!saved && !((near(saved.y, getGeometryCanvasPanelTopPx(getCanvasEl())) || near(saved.y, fresh.y))
+          && near(saved.width, ELEMENTS_PANEL_DEFAULT_W) && near(saved.height, ELEMENTS_PANEL_DEFAULT_H));
+        const elements = saved && placed ? clampElementsRectToCanvas(saved) : fresh;
+        setElementsPlaced(placed);
+        retakeKeyRef.current = retakeKey;
         setElementsRect(elements);
         setDetailsRect(
           initialDetailsPanelState === null
-            ? getDockedDetailsRect(elements, DETAILS_PANEL_DEFAULT_W)
+            ? getDockedDetailsRect(shownOf(elements), DETAILS_PANEL_DEFAULT_W)
             : clampRectToCanvas(initialDetailsPanelState.rect),
         );
         setPanelLayoutReady(true);
         return;
       }
 
-      setElementsRect((prev) => clampElementsRectToCanvas(prev));
+      // A panel at the right edge (the default place, or pushed there by a narrower window) keeps to it: a clamp alone
+      // kept its left offset, so a window that narrowed and widened again left it over the middle of the model.
+      const keepRight = (rect: PanelRect): PanelRect => (before !== null && width !== before
+        && rect.x + rect.width >= before - GEOMETRY_CANVAS_PANEL_INSET_PX - 2
+        ? { ...rect, x: width - GEOMETRY_CANVAS_PANEL_INSET_PX - rect.width } : rect);
+      // A panel the user has not placed takes the default for the window as it is now: Details keeps its 360 px.
+      retakeKeyRef.current = retakeKey;
+      setElementsRect((prev) => (!elementsPlaced && retake ? getElementsDefaultRect() : clampElementsRectToCanvas(keepRight(prev))));
       if (detailsMode === 'manual') {
-        setDetailsRect((prev) => clampRectToCanvas(prev));
+        setDetailsRect((prev) => clampRectToCanvas(keepRight(prev)));
       }
     };
 
@@ -274,10 +329,13 @@ export function usePanelLayout(
     clampElementsRectToCanvas,
     clampRectToCanvas,
     detailsMode,
+    elementsExtraHeight,
+    elementsPlaced,
     fileBarSize,
     getCanvasEl,
     getDockedDetailsRect,
     getElementsDefaultRect,
+    shownOf,
     initialDetailsPanelState,
     initialElementsPanelState,
     panelLayoutReady,
@@ -289,7 +347,7 @@ export function usePanelLayout(
 
     const updateDockedPosition = () => {
       if (!getCanvasEl()) return;
-      const docked = getDockedDetailsRect(elementsRect, detailsRect.width);
+      const docked = getDockedDetailsRect(shownElementsRect, detailsRect.width);
       setDetailsRect((prev) => {
         if (
           Math.abs(prev.x - docked.x) < 0.5 &&
@@ -312,7 +370,7 @@ export function usePanelLayout(
   }, [
     detailsMode,
     detailsRect.width,
-    elementsRect,
+    shownElementsRect,
     fileBarSize,
     getDockedDetailsRect,
     getCanvasEl,
@@ -336,20 +394,33 @@ export function usePanelLayout(
     if (!panelLayoutReady) return;
     try {
       if (typeof window === 'undefined') return;
-      window.localStorage.setItem(ELEMENTS_PANEL_STORAGE_KEY, JSON.stringify({ rect: elementsRect }));
+      if (elementsPlaced) window.localStorage.setItem(ELEMENTS_PANEL_STORAGE_KEY, JSON.stringify({ rect: elementsRect }));
+      else window.localStorage.removeItem(ELEMENTS_PANEL_STORAGE_KEY);
     } catch { /* swallow: best-effort */ }
-  }, [elementsRect, panelLayoutReady]);
+  }, [elementsRect, elementsPlaced, panelLayoutReady]);
 
   // The canvas's notice stands in the editor's place (`UndoToast`). Docked, it goes under the Elements
   // panel wherever a notice fits there, even when the editor itself has no room and starts higher.
-  const elementsBottom = elementsRect.y + elementsRect.height + DOCK_GAP_PX;
+  const elementsBottom = shownElementsRect.y + shownElementsRect.height + DOCK_GAP_PX;
   const noticeUnderElements = detailsMode === 'docked'
     && elementsBottom > detailsRect.y
     && elementsRect.x < detailsRect.x + detailsRect.width && elementsRect.x + elementsRect.width > detailsRect.x
     && stageSize.height - GEOMETRY_CANVAS_PANEL_INSET_PX - elementsBottom >= NOTICE_MIN_H;
   const noticeY = noticeUnderElements ? elementsBottom : detailsRect.y;
   // Its height is the most it may take: the room down to the canvas's bottom inset.
-  const noticeRect = { x: detailsRect.x, y: noticeY, width: detailsRect.width, height: stageSize.height - GEOMETRY_CANVAS_PANEL_INSET_PX - noticeY };
+  // Never under the Elements panel (the panel is drawn over it): when it would overlap, it stands on the panel's left.
+  const overlapsElements = detailsRect.x < elementsRect.x + elementsRect.width && detailsRect.x + detailsRect.width > elementsRect.x
+    && noticeY < elementsRect.y + elementsRect.height && stageSize.height > elementsRect.y;
+  const leftOfElements = elementsRect.x - DOCK_GAP_PX - detailsRect.width;
+  const noticeX = overlapsElements && leftOfElements >= 0 ? leftOfElements : detailsRect.x;
+  const noticeTop = overlapsElements && leftOfElements >= 0 ? Math.min(noticeY, elementsRect.y) : noticeY;
+  const noticeRect = { x: noticeX, y: noticeTop, width: detailsRect.width, height: stageSize.height - GEOMETRY_CANVAS_PANEL_INSET_PX - noticeTop };
+
+  /** Double-click on the handle: the panel takes the default again and follows the window. */
+  const resetElementsRect = useCallback(() => {
+    setElementsPlaced(false);
+    setElementsRect(getElementsDefaultRect());
+  }, [getElementsDefaultRect]);
 
   return {
     detailsMode,
@@ -358,7 +429,8 @@ export function usePanelLayout(
     detailsRect,
     setDetailsRect,
     elementsRect,
-    setElementsRect,
+    setElementsRect: placeElementsRect,
+    resetElementsRect,
     activePanel,
     setActivePanel,
     clampElementsRectToCanvas,

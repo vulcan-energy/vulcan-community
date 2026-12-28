@@ -3,33 +3,37 @@
 
 import React from 'react';
 import type { ResolvedFieldPresentation } from '../lib/fieldPresentation';
+import { fieldHelpLinks } from '../lib/helpRegistry';
 import { formatSchemaInfoForTooltip } from '../utils/schemaTooltipHelpers';
 import { Tooltip } from './Tooltip';
 
-interface ResolvedFieldLabelProps {
-  presentation: ResolvedFieldPresentation;
-  useFHSSchema: boolean;
+/**
+ * A field label's words: the trigger of the field's help when it has help text, else the words alone. Inside the
+ * field's `<label htmlFor>`, the open help describes the control the label names.
+ */
+export function FieldHelpWords({ presentation, words, value }: {
+  presentation: Pick<ResolvedFieldPresentation, 'tooltipInfo' | 'overrideMetadata' | 'context'> | null | undefined;
+  words: React.ReactNode;
+  /** The field's value now: a choice field's diagram marks it. */
+  value?: unknown;
+}): React.ReactElement {
+  if (!presentation?.tooltipInfo) return <span>{words}</span>;
+  const links = fieldHelpLinks(presentation, value);
+  return (
+    <Tooltip tier="field" label={words} text={formatSchemaInfoForTooltip(presentation.tooltipInfo)}
+      guide={links?.guide} diagram={links?.diagram} />
+  );
 }
 
-/** Label and tooltip rendered from the same presentation used by the unit adornment. */
-export function ResolvedFieldLabel({
-  presentation,
-  useFHSSchema,
-}: ResolvedFieldLabelProps): React.ReactElement {
-  const label = (
-    <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--text-primary)' }}>
-      {presentation.label}
-    </span>
-  );
-  if (!presentation.tooltipInfo) return label;
+/** Label and help rendered from the same presentation used by the unit adornment. */
+export function ResolvedFieldLabel({ presentation, value }: {
+  presentation: ResolvedFieldPresentation;
+  /** The field's value now: a choice field's diagram marks it. */
+  value?: unknown;
+}): React.ReactElement {
   return (
-    <Tooltip
-      content={formatSchemaInfoForTooltip(presentation.tooltipInfo)}
-      useFHSSchema={useFHSSchema}
-      position="right"
-      maxWidth={350}
-    >
-      {label}
-    </Tooltip>
+    <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--text-primary)' }}>
+      <FieldHelpWords presentation={presentation} words={presentation.label} value={value} />
+    </span>
   );
 }

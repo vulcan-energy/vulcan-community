@@ -31,7 +31,7 @@ describe('External shading validation', () => {
     const { issues } = validate(l);
     expect(issues).toEqual([expect.objectContaining({
       fieldKey: 'parts.1.distance',
-      message: "L (ContextShading): Direction 34°–135°: distance is 0 m. The object touches or overlaps the dwelling's closest wall. HEM needs a distance above 0. Move it away from the wall.",
+      message: "L (ContextShading): Direction 34°–135°: distance is 0 m. The object touches or overlaps the dwelling's closest wall, and HEM needs a distance above 0. Move the object away from the wall.",
     })]);
   });
 
@@ -42,6 +42,15 @@ describe('External shading validation', () => {
       extra_json: { [DEVELOPMENT_CONTEXT_SHADING_META_KEY]: meta },
     });
     expect(validate(l).issues).toEqual([]);
+  });
+
+  it('checks nothing on an object left out of the run, and checks it again once it is included', () => {
+    // An L against the east wall, with no height: as a tree Vulcan found, it sends nothing.
+    const l = (inRun: boolean) => shading('L', pts([[4, 0], [5, 0], [5, 6], [-2, 6], [-2, 5], [4, 5]]), {
+      height: 0, extra_json: { _shading_kind: 'tree', _in_run: inRun },
+    });
+    expect(validate(l(false))).toMatchObject({ issues: [], warnings: [] });
+    expect(validate(l(true)).issues.map((i) => i.fieldKey)).toEqual(expect.arrayContaining(['height', 'parts.1.distance']));
   });
 
   it('reports an object over the centre, a crossing outline and one narrower than 1 degree', () => {
@@ -58,7 +67,7 @@ describe('External shading validation', () => {
     expect(validate(onWall, [wall]).issues.map((i) => i.message)).toContain('A (ContextShading): The shading centre must be a floor of the dwelling.');
     const other = shading('B', pts([[1, 8], [3, 8]]), { parent_element: 'Ground' });
     expect(validate(shading('C', pts([[1, 6], [3, 6]])), [other]).warnings.map((w) => w.message))
-      .toContain('C (ContextShading): External shading objects use different shading centres. Choose one centre for all of them.');
+      .toContain('C (ContextShading): External shading objects use different shading centres. Choose one centre for all the external shading objects.');
     expect(validate(shading('C', pts([[1, 6], [3, 6]]), { parent_element: 'Ground' }), [other]).warnings.map((w) => w.fieldKey)).not.toContain('parent_element');
   });
 
@@ -75,7 +84,7 @@ describe('External shading validation', () => {
   it('flags a single-part object that touches the dwelling', () => {
     const line = shading('Line', pts([[1, 4], [3, 4]]));
     expect(validate(line).issues.map((i) => i.message)).toEqual([
-      "Line (ContextShading): Distance is 0 m. The object touches or overlaps the dwelling's closest wall. HEM needs a distance above 0. Move it away from the wall.",
+      "Line (ContextShading): Distance is 0 m. The object touches or overlaps the dwelling's closest wall, and HEM needs a distance above 0. Move the object away from the wall.",
     ]);
   });
 
@@ -97,7 +106,7 @@ describe('External shading validation', () => {
     const typed = shading('Typed', undefined, { parts: [{ start_angle: 220, end_angle: 264, distance: 4.97 }, { start_angle: 264, end_angle: 335, distance: 0 }] });
     expect(validate(typed).issues).toEqual([expect.objectContaining({
       fieldKey: 'parts.1.distance',
-      message: "Typed (ContextShading): Direction 264°–335°: distance is 0 m. The object touches or overlaps the dwelling's closest wall. HEM needs a distance above 0. Enter a distance above 0.",
+      message: "Typed (ContextShading): Direction 264°–335°: distance is 0 m. The object touches or overlaps the dwelling's closest wall, and HEM needs a distance above 0. Enter a distance above 0.",
     })]);
     const unreadable = { ...shading('Bad', undefined), nonNumericCells: { parts: '220-264' } } as ContextShading;
     expect(validate(unreadable).issues.map((i) => i.message))

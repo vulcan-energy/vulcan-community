@@ -20,7 +20,7 @@ import {
 const NBSP = ' ';
 const MINUS = '−';
 
-export const fmtKw = (v: number): string => `${v.toFixed(1)}${NBSP}kW`;
+const fmtKw = (v: number): string => `${v.toFixed(1)}${NBSP}kW`;
 
 /** Up to one decimal, typographic minus, degree sign. */
 export function fmtTemp(v: number): string {
@@ -35,8 +35,8 @@ export function fmtTemp(v: number): string {
  */
 export const fmtFlow = (v: number, enough = true): string => fmtTemp(enough ? Math.ceil(v - 1e-9) : Math.floor(v + 1e-9));
 
-export type PillTone = 'success' | 'error' | 'warning' | 'neutral';
-export interface SizingPill { label: string; tone: PillTone }
+type PillTone = 'success' | 'error' | 'warning' | 'neutral';
+interface SizingPill { label: string; tone: PillTone }
 
 /** `link`: after the text, opens the Global Settings field that fixes it. */
 export interface SizingNote { kind: 'note'; text: string; link?: { text: string; settingsField: string } }
@@ -192,10 +192,13 @@ function backupClause(entry: HeatSourceSizing, zoneCount: number): string | null
 const upperFirst = (text: string): string => text[0].toUpperCase() + text.slice(1);
 
 /** What a too small or too big heat source means; null for a source that is big enough. */
-export function heatSourceSentence(entry: HeatSourceSizing, coldestHourC: number, zoneCount: number): string | null {
+function heatSourceSentence(entry: HeatSourceSizing, coldestHourC: number, zoneCount: number): string | null {
   const backup = backupClause(entry, zoneCount);
   const covered = entry.verdict === 'uses-backup';
-  if (entry.verdict !== 'too-small' && !covered) return entry.verdict === 'too-big' ? 'It will switch on and off all year.' : null;
+  if (entry.verdict !== 'too-small' && !covered) {
+    if (entry.verdict !== 'too-big') return null;
+    return `It will switch on and off all year.${entry.oneSize ? ' HEM:EPC has one size for this boiler.' : ''}`;
+  }
   // A heat pump at or below its lowest operating temperature on the design day gives no heat (stopsAtC).
   if (entry.stopsAtC !== null) {
     const stops = `It stops at ${fmtTemp(entry.stopsAtC)} and below, so it gives no heat on the design day.`;
@@ -230,7 +233,7 @@ export const isSized = (s: SystemSizing): s is SizedSystem =>
   s.status === 'ok' && s.verdict !== null && s.designLossKw !== null && s.flowTempAtDesignC !== null && s.outputAtDesignKw !== null && s.curve.length > 0;
 
 /** Where the radiators start to give enough heat, against the curve the chart draws. */
-export function emitterSentence(s: Pick<SystemSizing, 'minFlowC' | 'curve' | 'flowTempAtDesignC'>): string {
+function emitterSentence(s: Pick<SystemSizing, 'minFlowC' | 'curve' | 'flowTempAtDesignC'>): string {
   if (s.minFlowC === null) {
     return `Radiators do not give enough heat at any flow temperature up to ${fmtFlow(Math.max(MIN_FLOW_SEARCH_MAX_C, s.flowTempAtDesignC ?? 0))}.`;
   }
@@ -241,7 +244,7 @@ export function emitterSentence(s: Pick<SystemSizing, 'minFlowC' | 'curve' | 'fl
 }
 
 /** The system's one sentence: the lower design flow temperature when one is suggested (SystemSizing.suggestedFlowC), else where the radiators start to give enough heat. */
-export const systemSentence = (s: SystemSizing): string =>
+const systemSentence = (s: SystemSizing): string =>
   s.suggestedFlowC === null
     ? emitterSentence(s)
     : `You could lower the design flow temperature to ${fmtFlow(s.suggestedFlowC)}. The radiators still give enough heat, and the heat pump runs more efficiently.`;
@@ -253,7 +256,7 @@ export function emitterOutputSentence(s: SizedSystem, zoneCount: number, radiato
 
 // ---- Heat source ----
 
-export interface HeatSourceBar {
+interface HeatSourceBar {
   /** Everything in percent of the track width. */
   segStartPct: number;
   segEndPct: number;
@@ -285,7 +288,9 @@ export function heatSourceView(
   const { designLossKw, maxKw, verdict } = entry;
   if (designLossKw === null || maxKw === null || verdict === null) return note('The result is incomplete');
 
-  const tone: PillTone = verdict === 'ok' ? 'success' : verdict === 'too-small' ? 'error' : 'warning';
+  // Too big with one size to choose is information, as the cylinder's size is: the assessor has nothing to change.
+  const information = verdict === 'too-big' && entry.oneSize;
+  const tone: PillTone = information ? 'neutral' : verdict === 'ok' ? 'success' : verdict === 'too-small' ? 'error' : 'warning';
   const label = { ok: 'Big enough', 'too-small': 'Too small', 'uses-backup': 'Uses backup', 'too-big': 'Too big' }[verdict];
 
   const trackMax = Math.max(designLossKw, maxKw) * 1.08;
@@ -304,7 +309,7 @@ export function heatSourceView(
       segStartPct,
       segEndPct,
       markerPct,
-      tone,
+      tone: information ? 'info' : tone,
       markerLabel: needsLabel(designLossKw, sizing.zoneCount),
       segLabel: `${fmtKw(maxKw)} on the design day${entry.minKw === null ? '' : ` · min ${fmtKw(entry.minKw)}`}`,
       markerLabelShiftPct: -markerPct,
@@ -355,8 +360,8 @@ export function cylinderView(entry: CylinderSizing): CylinderView | SizingNote {
 // ---- Emitters ----
 
 /** The sizing block's content width in the 340 px panel: 1 user unit is 1 px, so text is not scaled. */
-export const CHART_WIDTH = 292;
-export const CHART_HEIGHT = 148;
+const CHART_WIDTH = 292;
+const CHART_HEIGHT = 148;
 /** Inner padding of both scales: first and last points, and a dot on the domain edge, sit fully inside the rounded plot. */
 const SCALE_PAD = 7;
 const MARGIN = { l: 34, r: 12, t: 24, b: 36 };
@@ -364,7 +369,7 @@ const MARGIN = { l: 34, r: 12, t: 24, b: 36 };
 const PLOT_RADIUS = 8;
 const LABEL_FONT = 12;
 
-export interface EmitterChart {
+interface EmitterChart {
   width: number;
   height: number;
   plot: { x0: number; x1: number; y0: number; y1: number; radius: number };

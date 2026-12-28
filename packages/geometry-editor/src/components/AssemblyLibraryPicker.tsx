@@ -7,7 +7,7 @@ import type { BundledAssemblyLibrary } from '../lib/assemblyLibrary';
 import { assemblyProvenanceLabel, assemblySearchHaystack } from '../lib/assemblyNaming';
 import type { AssemblyExample } from '../lib/assemblyTypes';
 
-export type LibraryElementType = 'wall' | 'roof' | 'ground_floor';
+type LibraryElementType = 'wall' | 'roof' | 'ground_floor';
 
 const SAMPLE_TITLE: Record<LibraryElementType, string> = {
   wall: 'Library · Walls',

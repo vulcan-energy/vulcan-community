@@ -9,6 +9,7 @@
 
 import { dereferenceSchemaNodeInRoot } from './subschemaCache';
 import { isRecord, readRecord } from './jsonTypes';
+import { fieldPointer } from './schemaRefResolver';
 import { isBareNullSchema, isForbiddenSchemaNode, unwrapNullableSchema } from './schemaShape';
 import type { TargetSystemDefaults } from '../types/buildErrors';
 
@@ -315,7 +316,8 @@ export function flattenIfThenAllOfProperties(
             const withThermostat = isRecord(thermostat) && readRecord(heater).type !== 'SolarThermalSystem' && !own.thermostat_position
               ? { ...flat, properties: { ...own, thermostat_position: thermostat } }
               : flat;
-            return [name, { ...withThermostat, 'x-vulcan-cylinder-heater': true }];
+            // The heater's type as the data states it: its rows are named by it (`heaterLabel`), never by its key.
+            return [name, { ...withThermostat, 'x-vulcan-cylinder-heater': true, 'x-vulcan-heater-type': readRecord(heater).type }];
           })),
         };
       } else {
@@ -356,6 +358,32 @@ export function withStatedIsHeatNetwork(plant: unknown, fhs: boolean): unknown {
   if (fhs && hiuTakesHeatNetwork(plant)) return plant.is_heat_network === true ? plant : { ...plant, is_heat_network: true };
   if (plant.is_heat_network !== undefined) return plant;
   return { ...plant, is_heat_network: false };
+}
+
+/**
+ * HEM:EPC: what a heat interface unit's Heat network answer, or a heat pump's source type, writes on its row. On a
+ * network: the network supply object, which the network's product picker writes into (it writes only on an object the row
+ * holds), in place of a named supply. Off it: no network object, so nothing left from the network is kept.
+ * A heat pump keeps a typed supply name until a product is picked (`picking`, from the network's own picker, which also
+ * shows that a blank source type is a network: the product gives it). The converter completes the object and owns what
+ * is sent (`heat_network_supplies`, epc_products.rs).
+ */
+export function withHeatNetworkSupplies(next: Record<string, unknown>, picking = false): Record<string, unknown> {
+  const plants = readRecord(next.HeatSourceWet);
+  let changed = false;
+  const out = Object.fromEntries(Object.entries(plants).map(([key, plant]) => {
+    if (!isRecord(plant) || (plant.type !== 'HIU' && plant.type !== 'HeatPump')) return [key, plant];
+    const pump = plant.type === 'HeatPump';
+    const field = pump ? 'EnergySupply_heat_network' : 'EnergySupply';
+    const network = pump ? plant.source_type === 'HeatNetwork' || (picking && !plant.source_type) : plant.is_heat_network === true;
+    // Off a network, a heat pump keeps no typed name either: it has no other use for it.
+    if (network === (isRecord(plant[field]) || (pump && !network && !!plant[field]))) return [key, plant];
+    if (pump && !picking && (network ? plant[field] : !plant.source_type)) return [key, plant];
+    changed = true;
+    const { [field]: _supply, ...rest } = plant;
+    return [key, network ? { ...rest, [field]: {} } : rest];
+  }));
+  return changed ? { ...next, HeatSourceWet: out } : next;
 }
 
 function plantInstanceForFlatten(subtype: string, plant: unknown, hiuIsHeatNetwork: boolean): unknown {
@@ -442,32 +470,31 @@ function selectPlantVariant(node: unknown, instanceData: unknown, root?: unknown
 }
 
 /**
- * The optional object parts `flattenSystemSubtypePlantSchemas` leaves out because the plant JSON lacks
- * them (for example a heat pump's `BufferTank`), so the editor can offer to add each one.
+ * The optional object parts of each plant (for example a heat pump's `BufferTank`): one the plant JSON lacks
+ * `flattenSystemSubtypePlantSchemas` leaves out, so the editor offers to add it; one it holds, to remove it.
  */
-export function listAbsentOptionalPlantParts(
+export function listOptionalPlantParts(
   subschema: Record<string, unknown>,
   subtype: string,
   plantDataMap?: Record<string, unknown> | null,
   fullRoot?: unknown,
   existingBuilding = false,
   hiuIsHeatNetwork = false,
-): { plant: string; part: string; title: string }[] {
+): { plant: string; part: string; present: boolean }[] {
   const inner = (subschema.properties as Record<string, unknown> | undefined)?.[subtype] as Record<string, unknown> | undefined;
   const plantProps = inner?.properties as Record<string, unknown> | undefined;
   if (!plantProps || !plantDataMap) return [];
-  const out: { plant: string; part: string; title: string }[] = [];
+  const out: { plant: string; part: string; present: boolean }[] = [];
   for (const [plant, v] of Object.entries(plantProps)) {
     const raw = plantDataMap[plant];
     const plantInstance = plantInstanceForFlatten(subtype, raw, hiuIsHeatNetwork);
     if (!isRecord(plantInstance)) continue;
     const selected = plantVariantForFlatten(v, raw, plantInstance, fullRoot, existingBuilding);
     const flat = flattenIfThenAllOfProperties(cloneForFlatten(selected), plantInstance, fullRoot) as Record<string, unknown>;
-    const kept = readRecord((omitAbsentOptionalObjectPropertiesFromSchema(flat, plantInstance) as Record<string, unknown>).properties);
+    const required = new Set(Array.isArray(flat.required) ? flat.required : []);
     for (const [part, sch] of Object.entries(readRecord(flat.properties))) {
-      if (part in kept || part in plantInstance) continue;
-      const title = readRecord(sch).title;
-      out.push({ plant, part, title: typeof title === 'string' ? title : part.replace(/_/g, ' ') });
+      if (required.has(part) || !isOptionalNestedObjectSchema(sch)) continue;
+      out.push({ plant, part, present: part in plantInstance });
     }
   }
   return out;
@@ -523,46 +550,14 @@ export function rowDerivedDefaults(derived: TargetSystemDefaults['derived'] | un
   return applied.length ? Object.fromEntries(applied.map((item) => [item.field, item.value])) : undefined;
 }
 
+/** A flat element's defaults (`{ u_value: 0.2 }`) by each field's pointer in the element's data (`/u_value`), as `derivedDefaults` keys them. */
+export const atFieldPointers = (defaults: Readonly<Record<string, unknown>>): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(defaults).map(([key, value]) => [fieldPointer(key), value]));
+
 /**
  * The target's derived values by each field's own model path (`/SpaceHeatSystem/Heating circuit/design_flow_temp`),
  * so a value derived for one of several like objects (two coils of one cylinder) shows on that one only.
  */
 export function derivedFieldDefaults(derived: TargetSystemDefaults['derived'] | undefined): Record<string, unknown> {
-  return Object.fromEntries((derived ?? []).map((item) => [`${item.path}/${item.field.replace(/~/g, '~0').replace(/\//g, '~1')}`, item.value]));
-}
-
-/**
- * Field defaults for an element's systems on an existing building: the DESNZ-defined
- * defaults the conversion states for a direct feed's maximum power (15 kW), a mixer shower's
- * flow rate without a product (9 L/min), a direct electric boiler's manufacture year (unknown) and
- * a cylinder heater's position (0.2 of the tank height).
- */
-export function systemFieldDefaults(
-  extraJson: unknown,
-  existing: boolean,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  const extra = readRecord(extraJson);
-  // HEM recirculates no return water unless a fraction is stated (`unwrap_or(0.0)` in the engine's emitters).
-  if (Object.values(readRecord(extra.SpaceHeatSystem)).some((system) => readRecord(system).type === 'WetDistribution')) out.bypass_fraction_recirculated ??= 0;
-  if (existing) {
-    const sources = Object.values(readRecord(extra.HeatSourceWet)).map(readRecord);
-    if (sources.some((source) => source.type === 'DirectFeed')) out.power_max ??= 15;
-    // A direct electric boiler with neither its manufacture year nor its pump power: year unknown.
-    if (sources.some((source) => source.type === 'DirectElectricBoiler' && source.electricity_circ_pump === undefined)) out.manufacture_year ??= 'unknown';
-    // `tank_descriptors` (hemie_systems.rs): a tank with no size takes the volume category
-    // "Inaccessible", and with no standing loss, efficiency class or pump power the install year "unknown".
-    for (const plant of Object.values(readRecord(extra.HotWaterSource))) {
-      const tank = readRecord(plant);
-      if (tank.type !== 'StorageTank') continue;
-      const has = (key: string) => tank[key] !== undefined && tank[key] !== null && tank[key] !== '';
-      if (!['volume', 'external_diameter', 'external_height', 'tank_volume_category'].some(has)) out.tank_volume_category ??= 'Inaccessible';
-      if (!['daily_losses', 'energy_efficiency_class', 'installation_year', 'pump_power_at_flow_rate'].some(has)) out.installation_year ??= 'unknown';
-      // A cylinder's heater sits at 0.2 of the tank height unless stated (DESNZ-defined; HEMIE applies it).
-      if (Object.values(readRecord(tank.HeatSource)).length) out.heater_position ??= 0.2;
-    }
-    const showers = Object.values(readRecord(readRecord(extra.HotWaterDemand).Shower)).map(readRecord);
-    if (showers.some((shower) => shower.type === 'MixerShower' && shower.product_id === undefined)) out.flowrate ??= 9;
-  }
-  return out;
+  return Object.fromEntries((derived ?? []).map((item) => [`${item.path}${fieldPointer(item.field)}`, item.value]));
 }

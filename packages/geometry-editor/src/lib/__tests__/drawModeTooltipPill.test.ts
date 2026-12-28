@@ -12,7 +12,7 @@ describe('draw mode tooltip pill width', () => {
 
   it('caches canvas text measurements by label', async () => {
     const measureText = vi.fn((text: string) => ({ width: text.length * 6 }));
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    vi.spyOn(HTMLCanvasElement.prototype as { getContext(contextId: '2d'): CanvasRenderingContext2D | null }, 'getContext').mockReturnValue({
       measureText,
     } as unknown as CanvasRenderingContext2D);
 
@@ -61,5 +61,17 @@ describe('vertex guidance chips', () => {
       ['unsnapped-chip-wall-a-0', 'Unsnapped vertex'],
       ['unsnapped-chip-wall-a-1', 'Unsnapped vertex'],
     ]);
+  });
+
+  it('shows no "Unsnapped vertex" on a roof: its corners stand over the walls, not on them; a floor still shows them', async () => {
+    const { getSelectedVertexGuidance, getVertexGuidanceChips } = await import('../drawModeTooltipPill');
+    const square = [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }, { x: 4, y: 4, z: 0 }, { x: 0, y: 4, z: 0 }];
+    const chipsOf = (pitch: number) => {
+      const plane = { type: 'BuildingElementOpaque', id: 'p', name: 'P', parent_element: null, pitch, coordinates: square };
+      return getVertexGuidanceChips(plane as never, getSelectedVertexGuidance(plane as never, { p: plane } as never, []), identity, null);
+    };
+    expect(chipsOf(0)).toEqual([]);
+    expect(chipsOf(30)).toEqual([]);
+    expect(chipsOf(180).map((chip) => chip.text)).toEqual(Array(4).fill('Unsnapped vertex'));
   });
 });

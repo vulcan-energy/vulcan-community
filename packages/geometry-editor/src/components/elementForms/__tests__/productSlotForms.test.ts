@@ -22,7 +22,7 @@ const FORM_OF_SLOT_ROOT: Record<string, string | null> = {
   Zone: null,
 };
 
-const formSources = import.meta.glob<string>('../*.tsx', { query: '?raw', import: 'default', eager: true });
+const formSources = import.meta.glob('../*.tsx', { query: '?raw', import: 'default', eager: true });
 const read = (url: string) => readFileSync(new URL(url, import.meta.url), 'utf8');
 
 describe('product slots', () => {

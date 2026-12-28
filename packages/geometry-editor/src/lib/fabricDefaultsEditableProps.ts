@@ -48,17 +48,13 @@ export function getFabricPropertyDisplayTitle(
   schemaPort: GeometrySchemaPort,
 ): string {
   const ctx = getContextPathForElementType(elementType);
-  let infoTitle: string | undefined;
-  try {
-    infoTitle = schemaPort.findParameter(
-      fieldKey,
-      ctx,
-      elementType,
-      useFHSSchema ? 'fhs' : 'core',
-    )?.title?.trim();
-  } catch {
-    infoTitle = undefined;
-  }
+  // The port returns null for a field it does not find; an error it throws is a real fault and surfaces.
+  const infoTitle = schemaPort.findParameter(
+    fieldKey,
+    ctx,
+    elementType,
+    useFHSSchema ? 'fhs' : 'core',
+  )?.title?.trim();
   const propTitle =
     typeof dereferencedPropertySchema.title === 'string' ? dereferencedPropertySchema.title.trim() : undefined;
 

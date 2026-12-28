@@ -17,8 +17,14 @@ import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
 import { isSlopedPitchedRoofElementForEavesGable } from './proposeSlopedRoofEavesGable';
 import { isOrientationPitchAxis } from '../../lib/slopePitchAxis';
 import { zonesCompatible } from './proposeAdjacentWallJunction';
+import { isColdRoofPlane } from '../../lib/roofElement';
 
 const MIN_LEN_M = 0.05;
+/**
+ * A dormer roof's other edges (hips and valleys) lie between its eaves (0°) and its gable (90°) in plan: cosine to the
+ * eaves from GABLE_PERP_COS (about 78°) to RIDGE_PARALLEL_COS (about 32°). Not a limit at a drawn turn: a hip on equal
+ * pitches runs at 45°, well inside both, and an edge at the eaves or the gable is far outside.
+ */
 const GABLE_PERP_COS = 0.2;
 const RIDGE_PARALLEL_COS = 0.85;
 const EDGE_ROLE: FacadeOpeningEdgeRole = 'dormer_roof_to_host_roof_r10';
@@ -36,10 +42,6 @@ function isDormerRoofPlane(roof: BuildingElementOpaque): boolean {
   if (!b || typeof b !== 'object') return false;
   const role = (b as { role?: string }).role;
   return role === 'left-roof' || role === 'right-roof' || role === 'roof';
-}
-
-function isColdPitchedRoof(roof: BuildingElementOpaque): boolean {
-  return !!(roof as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof;
 }
 
 function planUnit(a: { x: number; y: number }, b: { x: number; y: number }): { x: number; y: number } | null {
@@ -94,7 +96,7 @@ export function proposeDormerRoofToHostRoofR10ThermalBridges(
     if (!hostName) continue;
     const hostRoof = roofByName.get(hostName);
     if (!hostRoof || !zonesCompatible(dormerRoof.zoneId, hostRoof.zoneId)) continue;
-    if (isColdPitchedRoof(hostRoof) || isColdPitchedRoof(dormerRoof)) continue;
+    if (isColdRoofPlane(hostRoof, elements) || isColdRoofPlane(dormerRoof, elements)) continue;
 
     const eavesUnit = planUnit(c[0]!, c[1]!);
     if (!eavesUnit) continue;

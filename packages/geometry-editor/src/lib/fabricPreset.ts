@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import modelFileWords from '../../../../crates/vulcan-model-transform/src/model_file_words.json';
 import type { TargetRules } from '../../../geometry-editor-host/src/schemaPort';
 import type { Element } from '../geometry/types';
 import { ASSEMBLY_SET_ASIDE_KEY } from './assemblyAppliedUi';
 import { GROUND_U_VALUE_MANUAL_KEY } from './groundSuspendedFabricSync';
 import type { CreationDefaultAssemblyIds } from './multiSelectAssemblyApply';
 import { PRESET_FIELDS, type PresetKind } from './elementPresetFields';
-import { openAreaOf } from './windowOpenings';
 import { setConverterFloorZoneSource } from './converterFloorZone';
 
 /**
@@ -35,8 +35,8 @@ export type FabricRow = 'wall' | 'party_wall' | 'adjacent_wall' | 'internal_wall
  */
 export const FABRIC_PRESET_VERSION = 3 as const;
 
-/** The `extra_json` key that names the preset an element follows, by its id (`fabric_preset.rs`). */
-export const PRESET_ID_KEY = 'preset_id';
+/** The `extra_json` key that names the preset an element follows, by its id (`model_file_words.json`, which the converter reads). */
+export const PRESET_ID_KEY = modelFileWords.keys.preset_id;
 
 /** One more preset of a construction type: elements that name its `id` follow it. */
 export type TypePreset = Readonly<{
@@ -103,20 +103,23 @@ type ElementRule = {
   preset: string | null;
   takes: Record<string, unknown>;
   own_keys: string[];
+  /** Each key a preset gives, with the element keys that keep it off (the converter's `blocking_keys`). */
+  blocking: Record<string, string[]>;
   /** Why the preset the element names is not known: the run stops (E073). */
   missing?: string;
 } | { error: string } | null;
 
 let rules: FabricPresetRules | null = null;
 let failure: string | null = null;
-let catalogue: {
+type Catalogue = {
   built_in: readonly FabricPreset[];
   keys: Partial<Record<FabricRow, readonly string[]>>;
   labels: Readonly<Record<string, string>>;
   /** Built-ins a release renamed: as models saved them, and the built-in each is now, by name. */
   renamed: readonly { from: FabricPreset; to: string }[];
   hemie_band_defaults: HemieBandDefaults;
-} | null = null;
+};
+let catalogue: Catalogue | null = null;
 // Display code asks on every render: one answer per element object and preset object.
 let memo = new WeakMap<object, Map<FabricPreset | null, ElementRule>>();
 // The rules arrive with the WASM, after the editor may have rendered.
@@ -178,7 +181,7 @@ export const fabricPresetRulesVersion = (): number => version;
 
 function readCatalogue() {
   if (!rules) throw new Error('This host cannot read fabric presets.');
-  catalogue ??= JSON.parse(rules.presets()) as NonNullable<typeof catalogue>;
+  catalogue ??= JSON.parse(rules.presets()) as Catalogue;
   return catalogue;
 }
 
@@ -202,14 +205,42 @@ export type HemieBandDefaults = Readonly<{
   default_mass_distribution_class: Readonly<Record<string, string>>;
   /**
    * The floor zone (m): the depth between a storey's ceiling and the floor or roof above, which is
-   * in no storey's ceiling height (`hemie.rs` `STOREY_GAP`, from RdSAP 10). HEMIE takes it on an
+   * in no storey's ceiling height (HEMIE's storey gap, `engine_facts` `storey_gap`). HEMIE takes it on an
    * existing building; elsewhere it is a storey's floor zone until one is typed.
    */
   floor_zone_m: number;
-  /** The pitch an existing building's wall takes, in degrees from horizontal (`hemie.rs` `wall_pitch`). */
-  wall_pitch_deg: Readonly<{ exclusive_minimum: number; maximum: number }>;
+  /** The conductivity (W/m·K) the converter gives XPS edge insulation that states none: HEMIE's wall material XPS. */
+  xps_conductivity: number;
+  /** The areal heat capacity (J/m²·K) the converter gives a door, a window or a heated pitched roof that states none, by construction type. */
+  filled_heat_capacity: Readonly<Record<string, number>>;
+  /** The pitch an existing building's external or sheltered wall takes, in degrees from horizontal (`hemie.rs` `wall_pitch`). */
+  wall_pitch_deg: Readonly<{ exclusive_minimum: number; exclusive_maximum: number }>;
+  /** The pitch an existing building's party wall takes, in degrees from horizontal (`hemie.rs` `wall_pitch`). */
+  party_wall_pitch_deg: Readonly<{ minimum: number; maximum: number }>;
 }>;
 type RoofInsulationColumn = 'cold_pitched' | 'warm_pitched' | 'flat';
+
+// Every catalogue field the editor reads, for the check at registration. The record types make a new field of
+// `Catalogue` or `HemieBandDefaults` a type error here until it is listed.
+const CATALOGUE_KEYS: Record<keyof Catalogue, true> = { built_in: true, keys: true, labels: true, renamed: true, hemie_band_defaults: true };
+const BAND_DEFAULT_KEYS: Record<keyof HemieBandDefaults, true> = {
+  roof_insulation_mm: true, floor_insulation_mm: true, beam_depth_mm: true, timber_area_percent: true, cold_roof_locations: true,
+  warm_roof_location: true, roof_insulation_column: true, default_mass_distribution_class: true, floor_zone_m: true,
+  xps_conductivity: true, filled_heat_capacity: true, wall_pitch_deg: true, party_wall_pitch_deg: true,
+};
+
+/**
+ * The catalogue fields a converter WASM's `fabric_presets` lacks: a WASM built before the converter added one.
+ * `registerModelRules` refuses it by name before it sets any rule, not when a panel reads the field.
+ */
+export function missingFabricCatalogueFields(presets: () => string): string[] {
+  const read = JSON.parse(presets()) as Record<string, unknown>;
+  const bands = (read.hemie_band_defaults ?? {}) as Record<string, unknown>;
+  return [
+    ...Object.keys(CATALOGUE_KEYS).filter((key) => !(key in read)),
+    ...Object.keys(BAND_DEFAULT_KEYS).filter((key) => !(key in bands)).map((key) => `hemie_band_defaults.${key}`),
+  ];
+}
 
 /** The converter's age-band defaults; undefined until the host registers its rules. */
 export const hemieBandDefaults = (): HemieBandDefaults | undefined => (rules ? readCatalogue().hemie_band_defaults : undefined);
@@ -275,7 +306,7 @@ function elementRule(element: Element, preset: FabricPreset | null): ElementRule
   let result = byPreset.get(preset);
   if (result === undefined) {
     // The drawing does not decide the construction type: its columns and extra_json do.
-    const { coordinates: _drawing, ...fields } = element as Element & { coordinates?: unknown };
+    const { coordinates: _drawing, ...fields } = element;
     result = JSON.parse(rules.element(preset ? JSON.stringify(preset) : undefined, element.type, JSON.stringify(fields))) as ElementRule;
     byPreset.set(preset, result);
   }
@@ -321,10 +352,9 @@ const followedMemo = new WeakMap<object, Map<FabricPreset | null, Element>>();
 
 /**
  * The element with the values its preset gives it, where its own would be (a CSV column or
- * `extra_json`), as the converter's `follow` writes them before any step reads the row: a window
- * that takes its free area height and states no open area takes its width times that height
- * (`openAreaOf`). Readers that check what the run takes (validation, the overheating findings)
- * read this. The element itself when it takes nothing; never stored.
+ * `extra_json`), as the converter's `follow` writes them before any step reads the row. Readers
+ * that check what the run takes (validation, the overheating findings) read this. The element
+ * itself when it takes nothing; never stored.
  */
 export function followedElement(element: Element, preset: FabricPreset | null): Element {
   if (!preset || !rules) return element;
@@ -346,11 +376,6 @@ export function followedElement(element: Element, preset: FabricPreset | null): 
     else extra[key] = value;
   }
   next.extra_json = extra;
-  const own = (key: string) => stated(next[key]) || stated(extra[key]);
-  if (rule.row === 'window' && 'free_area_height' in takes && !own('max_window_open_area')) {
-    const [width, height, free] = [next.width, next.height, next.free_area_height].map(Number);
-    if (width! > 0 && free! > 0) next.max_window_open_area = openAreaOf(width!, height! > 0 ? height! : free!, free!);
-  }
   result = next as unknown as Element;
   byPreset.set(preset, result);
   return result;
@@ -374,7 +399,7 @@ export function followedPreset(element: Element, preset: FabricPreset | null): {
 
 const stated = (value: unknown) => value !== undefined && value !== null && value !== '';
 /** An element value as the converter reads it: its CSV column (an element field), else `extra_json`. */
-function ownValue(element: Element, key: string): unknown {
+export function ownValue(element: Element, key: string): unknown {
   const column = (element as unknown as Record<string, unknown>)[key];
   return stated(column) ? column : (element.extra_json as Record<string, unknown> | undefined)?.[key];
 }
@@ -386,11 +411,23 @@ function ownKeys(element: Element): readonly string[] {
   return rule.row === 'ground_floor' ? ['u_value', ...rule.own_keys] : rule.own_keys;
 }
 
+/** Whether the element states a value of its own that keeps the preset's `key` off (the converter's `blocking_keys`). */
+export function ownValueBlocks(element: Element, key: string): boolean {
+  return (ruleOf(element, null)?.blocking[key] ?? [key]).some((own) => statesOwn(element, own));
+}
+
+/** Whether the element states `key` itself. A ground U-value the floor calculation wrote is not stated. */
+const statesOwn = (element: Element, key: string) => stated(ownValue(element, key))
+  && !(element.type === 'BuildingElementGround' && key === 'u_value' && ownValue(element, GROUND_U_VALUE_MANUAL_KEY) !== true);
+
 /** The fabric keys the element states itself. A ground U-value the floor calculation wrote is not one. */
 export function ownFabricKeys(element: Element): string[] {
-  return ownKeys(element).filter((key) => stated(ownValue(element, key))
-    && !(element.type === 'BuildingElementGround' && key === 'u_value' && ownValue(element, GROUND_U_VALUE_MANUAL_KEY) !== true));
+  return ownKeys(element).filter((key) => statesOwn(element, key));
 }
+
+/** Whether an element's stored value is the one its build-up set (`assemblySourceValuesFor`), not one typed. */
+export const isBuildUpValue = (value: unknown, buildUpValues: Readonly<Record<string, unknown>>, key: string): boolean =>
+  key in buildUpValues && JSON.stringify(value) === JSON.stringify(buildUpValues[key]);
 
 /**
  * The patch "Apply to all" makes on an element: its own fabric values go, in a CSV column or in
@@ -402,8 +439,8 @@ export function ownFabricClear(element: Element, buildUpValues: Readonly<Record<
   const fields = element as unknown as Record<string, unknown>;
   const extra = { ...(element.extra_json as Record<string, unknown> | undefined) };
   const patch: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(buildUpValues)) {
-    if (JSON.stringify(extra[key]) === JSON.stringify(value)) delete extra[key];
+  for (const key of Object.keys(buildUpValues)) {
+    if (isBuildUpValue(extra[key], buildUpValues, key)) delete extra[key];
   }
   for (const key of [...ownKeys(element), ...(element.type === 'BuildingElementGround' ? [GROUND_U_VALUE_MANUAL_KEY] : [])]) {
     delete extra[key];

@@ -165,7 +165,7 @@ describe('sizeHeating: heat sources', () => {
   it('a backup boiler without rated_power is an error that names the heat pump', () => {
     const src = { ...heatPump({ boiler: {} }), power_max_backup: undefined };
     const [hp] = size(model({ s: wet() }, { hp: src }), loss({ 'zone 1': 8 })).heatSources;
-    expect(hp).toMatchObject({ status: 'error', reason: 'The backup boiler of heat pump "hp" has no rated_power.' });
+    expect(hp).toMatchObject({ status: 'error', reason: 'The backup boiler of heat pump "hp" has no rated power.' });
   });
 
   // The engine's own output on the design day (DesignHeatLoss.heatPumps).

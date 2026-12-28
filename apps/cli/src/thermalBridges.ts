@@ -39,8 +39,13 @@ import {
 } from '../../../packages/geometry-editor/src/geometry/thermalBridge/resolveTbHostFloorId';
 import { thermalBridgeExtraJsonForCsv } from '../../../packages/geometry-editor/src/geometry/thermalBridge/normalizeThermalBridgeSourceLinks';
 import { createElementNameLookup } from '../../../packages/geometry-editor/src/lib/elementNameRemap';
+import { registerModelRules } from '../../../packages/geometry-editor/src/lib/modelRules';
 import { THERMAL_BRIDGE_EXTRA_JSON_FLOOR_ID_KEY } from '../../../packages/geometry-editor/src/lib/elementCanvasFloor';
+import { ModelRuleMissing } from '../../../packages/geometry-editor/src/lib/windowOpenArea';
 import { editorFloorsAndElementsForParsedCsv } from '../../../packages/geometry-editor/src/lib/floorDerivation';
+import { cliTargetProfile } from './profiles';
+import { csvWithRoofPartsDrawnOrThrow } from './roofPartsOnOpen';
+import { loadModelWasm, modelWasmAvailable } from './wasm';
 
 interface ElementValidationRow {
   elementId: string;
@@ -50,14 +55,33 @@ interface ElementValidationRow {
   warnings: ValidationIssue[];
 }
 
-type ThermalBridgeValidationResult = ReturnType<typeof validateThermalBridges>;
+type ThermalBridgeValidationResult = Awaited<ReturnType<typeof validateThermalBridges>>;
 
 function byId(elements: readonly Element[]): Record<string, Element> {
   return Object.fromEntries(elements.map((element) => [element.id, element])) as Record<string, Element>;
 }
 
-function loadGeometry(csvPath: string) {
-  const parsed = parseCsvToGeometry(readFileSync(csvPath, 'utf-8'));
+/**
+ * The npm package holds no WASM, and a model with flat roofs only needs none here: one that needs a converter rule
+ * stops with what to run (`loadModelWasm`), not with the rule's name.
+ */
+async function withModelRules<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof ModelRuleMissing) await loadModelWasm();
+    throw error;
+  }
+}
+
+async function loadGeometry(csvPath: string) {
+  // The storeys of a model with a roof part are read with the converter's rules (`withModelRules`).
+  if (modelWasmAvailable()) registerModelRules(await loadModelWasm() as unknown as Record<string, unknown>, 'run scripts/build-model-wasm.sh, then rebuild the CLI.');
+  const saved = readFileSync(csvPath, 'utf-8');
+  const savedParsed = parseCsvToGeometry(saved);
+  // A roof part saved as its parameters only is drawn as the editor's open draws it.
+  const { csv } = await csvWithRoofPartsDrawnOrThrow(saved, savedParsed, () => cliTargetProfile(savedParsed.metadata, undefined));
+  const parsed = csv === saved ? savedParsed : parseCsvToGeometry(csv);
   const { floors, elements } = editorFloorsAndElementsForParsedCsv(parsed);
   return { parsed, elements, floors, elementsById: byId(elements) };
 }
@@ -73,9 +97,11 @@ function proposalsWithEffectivePsi(
   }));
 }
 
-export function autoThermalBridges(csvArg: string) {
+export const autoThermalBridges = (csvArg: string) => withModelRules(() => proposeThermalBridges(csvArg));
+
+async function proposeThermalBridges(csvArg: string) {
   const csvPath = resolve(csvArg);
-  const { parsed, elements, floors, elementsById } = loadGeometry(csvPath);
+  const { parsed, elements, floors, elementsById } = await loadGeometry(csvPath);
   return {
     csvPath,
     elementsById,
@@ -84,7 +110,7 @@ export function autoThermalBridges(csvArg: string) {
   };
 }
 
-export function printAutoCsvSection({ proposals, elementsById, zones }: ReturnType<typeof autoThermalBridges>): void {
+export function printAutoCsvSection({ proposals, elementsById, zones }: Awaited<ReturnType<typeof autoThermalBridges>>): void {
   const zoneNameById = new Map(zones.map((zone) => [zone.id, zone.name]));
   // The editor's own layout: it reads the junction type from extra_json, not from a column.
   const header = EXPECTED_SECTION_HEADERS['Thermal Bridging Elements'];
@@ -119,7 +145,7 @@ export function printAutoCsvSection({ proposals, elementsById, zones }: ReturnTy
   }
 }
 
-export function printAutoSummary({ csvPath, proposals }: ReturnType<typeof autoThermalBridges>): void {
+export function printAutoSummary({ csvPath, proposals }: Awaited<ReturnType<typeof autoThermalBridges>>): void {
   const summary: Record<string, { count: number; totalL: number; totalPsiL: number; psiUnique: Set<number> }> = {};
   for (const p of proposals) {
     const code = p.junctionCode;
@@ -131,7 +157,7 @@ export function printAutoSummary({ csvPath, proposals }: ReturnType<typeof autoT
   }
 
   const rows = Object.entries(summary).sort(([a], [b]) => a.localeCompare(b));
-  console.log(`# Auto-TB summary for ${csvPath}`);
+  console.log(`# Auto thermal bridge summary for ${csvPath}`);
   console.log(`# ${proposals.length} junctions across ${rows.length} junction types`);
   console.log('');
   console.log('Code | Count | ΣL (m) | ψ used | Σ ψ·L (W/K)');
@@ -259,9 +285,11 @@ function thermalBridgeRowsWithValidation(
     });
 }
 
-export function validateThermalBridges(csvArg: string, includeAuto: boolean) {
+export const validateThermalBridges = (csvArg: string, includeAuto: boolean) => withModelRules(() => checkThermalBridges(csvArg, includeAuto));
+
+async function checkThermalBridges(csvArg: string, includeAuto: boolean) {
   const csvPath = resolve(csvArg);
-  const { parsed, elements: originalElements, floors, elementsById } = loadGeometry(csvPath);
+  const { parsed, elements: originalElements, floors, elementsById } = await loadGeometry(csvPath);
   let elements = originalElements;
 
   if (includeAuto) {

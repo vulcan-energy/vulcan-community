@@ -1,18 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { PanelTitleHelp } from '../Tooltip';
 import { shownErrorText } from '../../lib/jsonTypes';
+import { showNotice } from '../../lib/undoToast';
 import '../KeptValuesLine.css';
+import { excludedElementTypes } from '../../lib/unsupportedChoices';
 import { usePlacementChoices, usePlacementWait, useTargetChoicesRetry } from '../../lib/useUnsupportedChoices';
-import React, { Fragment, useCallback, useState, useRef, useEffect, useLayoutEffect, useMemo, memo, useSyncExternalStore } from 'react';
+import React, { Fragment, useCallback, useId, useState, useRef, useEffect, useLayoutEffect, useMemo, memo, useSyncExternalStore } from 'react';
 import { Rnd } from 'react-rnd';
 import type { Element, ElementType, Zone } from '../../geometry/types';
 import { StandardDropdown } from '../StandardDropdown';
+import { Tooltip } from '../Tooltip';
 import { useGeometryStore, useGeometryStoreApi, validateZone } from '../../stores/geometryStore';
 import type { ValidationIssue, ValidationResult } from '../../geometry/validation/types';
-import { runBlockerRows, withTargetIssues } from '../../lib/buildErrorDisplay';
-import { resolveIssueTarget } from '../../lib/issueTarget';
-import { usesEpcGlobalValues } from '../../lib/globalSettingsValidation';
+import { presetBlockerFields, withTargetIssues, type IssueAction } from '../../lib/buildErrorDisplay';
 import type { HostIssueRow } from '../FilenameBar';
 import type { BuildErrorItem } from '../../types/buildErrors';
 import { validateSpaceLabels } from '../../geometry/validation/validateSpaceLabels';
@@ -20,7 +22,7 @@ import { getVolumeCalculationBreakdown } from '../../lib/zoneDerivation';
 import { getContextualElementDisplayName, getElementTypeDisplayName } from '../../lib/displayNames';
 import { getElementCanvasFloorZValue } from '../../lib/elementCanvasFloor';
 import { selectionForElement } from '../../lib/drawnElementSelection';
-import { fhsFloorLabelForCanvasFloor } from '../../lib/storeySemantics';
+import { fhsFloorCodeForCanvasFloor } from '../../lib/storeySemantics';
 import { worldToCanvas, canvasToWorld } from '../../lib/shapeUtils';
 import { ValidationIndicator } from '../ValidationIndicator';
 import type { PendingHostElementCreation } from '../../hooks/useDrawingMode';
@@ -29,6 +31,8 @@ import {
   ELEMENTS_PANEL_MIN_H,
   ELEMENTS_PANEL_DEFAULT_W,
   ELEMENTS_PANEL_DEFAULT_H,
+  elementsPanelMaxHeight,
+  peopleListHeight,
 } from '../../hooks/usePanelLayout';
 import type { PanelRect } from '../../hooks/usePanelLayout';
 import { getDormerBundleInfo, getDormerBundleName } from '../../lib/dormerGeometry';
@@ -39,13 +43,15 @@ import {
   unavailableGeometryModelSchemaProfilePort,
   type GeometryModelSchemaProfilePort,
 } from '../../../../geometry-editor-host/src/modelSchemaProfilePort';
-import type { GeometrySourceComparisonPort } from '../../../../geometry-editor-host/src/sourceComparisonPort';
+import type { GeometrySourceComparisonCheckItem, GeometrySourceComparisonPort } from '../../../../geometry-editor-host/src/sourceComparisonPort';
 import { useGeometrySchemaPort } from '../../../../geometry-editor-host/src/editorServicePorts';
 import { targetSchemaMode } from '../../../../geometry-editor-host/src/schemaPort';
 import { ElementTypePicker } from '../ElementTypePicker';
 import { ELEMENT_TYPE_ORDER, THERMAL_BRIDGE_ELEMENT_TYPES as THERMAL_BRIDGE_TYPES } from '../../lib/elementTypeMetadata';
 import { useTargetRules, useTargetValidationFlags } from '../../hooks/useTargetRules';
+import { useLinkLight } from '../../hooks/useLinkLight';
 import { useMissingElements } from '../../hooks/useMissingElements';
+import { useStepRows } from '../../hooks/useStepRows';
 import { elementTypeAvailability, simplifiedThermalBridgingOffered } from '../../lib/schemaCache';
 import type { ElementCategoryGhostKey, ElementCategoryGhostState } from '../../lib/elementCategoryVisibility';
 import { HideElementsDropdown } from './HideElementsDropdown';
@@ -54,23 +60,29 @@ import {
   areAllEntryMembersSelected,
   getElementEntryKey,
   getElementEntrySelectionState,
-  blockerIsToAddRow,
-  missingElementLabel,
-  dwellingFieldLabel,
+  goToTarget,
+  openSpaceLabellerAt,
   destinationAction,
   type DestinationHooks,
-  preflightDestination,
-  toAddAction,
+  stepItemIssue,
+  type StepRowItem,
+  stepRowDestination,
   removeEntryMembersFromSelection,
   sortElementEntriesForCurrentFloor,
   summarizeElementEntry,
   panelElementEntries,
-  editorOnlyErrorEntries,
-  energyEditorIssue,
-  energyBlockerElementIds,
+  elementStep,
+  nextStepRow,
+  settingsRowWords,
+  shownSteps,
+  stepRowsOf,
+  stepName,
   type ElementsPanelEntry,
   type ElementsPanelEntrySummary,
+  type PanelStep,
+  type StepRow,
 } from './elementsZonesPanelModel';
+import { clickIssueAction, issueAction } from '../../lib/elementIssueActions';
 
 /** A colleague in the People list; `qualifier` is at most one muted word (a floor tag or a state). */
 export type GeometryCanvasPerson = Readonly<{
@@ -91,9 +103,6 @@ export type GeometryCanvasPeople = Readonly<{
 const NO_COLLEAGUES: readonly GeometryCanvasRemoteSelection[] = [];
 const NO_BUILD_ERROR_ITEMS: readonly BuildErrorItem[] = [];
 
-// The People block's height: its label and top rule, then one zone-pill row per person.
-const PEOPLE_LABEL_PX = 24;
-const PEOPLE_ROW_PX = 29;
 
 /** The Elements panel's People list: renders nothing when nobody else is here. */
 export function PeopleControl({ people }: Readonly<{ people: GeometryCanvasPeople }>) {
@@ -105,24 +114,24 @@ export function PeopleControl({ people }: Readonly<{ people: GeometryCanvasPeopl
         {people.items.map((person) => {
           const following = people.followingKey === person.key;
           return (
-            <button
-              key={person.key}
-              type="button"
-              className={`zone-pill ${following ? 'selected' : ''}`}
-              aria-pressed={following}
-              data-person={person.key}
-              aria-label={person.name}
-              title={`${person.name} · ${following ? 'Following · click to stop' : 'Click to follow'}`}
-              onClick={() => people.onFollow(person.key)}
-            >
-              <span className="zone-name people-row">
-                {/* A plain disc: the name is beside it. */}
-                <PersonDisc color={person.color} imageUrl={person.imageUrl} />
-                {/* The first name only; the full name is in the title. */}
-                <span className="people-row__name">{person.name.split(/\s+/)[0] || person.name}</span>
-                {person.qualifier ? <span className="zone-details">{person.qualifier}</span> : null}
-              </span>
-            </button>
+            <Tooltip key={person.key} tier="hint" text={`${person.name} · ${following ? 'Following · click to stop' : 'Click to follow'}`}>
+              <button
+                type="button"
+                className={`zone-pill ${following ? 'selected' : ''}`}
+                aria-pressed={following}
+                data-person={person.key}
+                aria-label={person.name}
+                onClick={() => people.onFollow(person.key)}
+              >
+                <span className="zone-name people-row">
+                  {/* A plain disc: the name is beside it. */}
+                  <PersonDisc color={person.color} imageUrl={person.imageUrl} />
+                  {/* The first name only; the full name is in the hint. */}
+                  <span className="people-row__name">{person.name.split(/\s+/)[0] || person.name}</span>
+                  {person.qualifier ? <span className="zone-details">{person.qualifier}</span> : null}
+                </span>
+              </button>
+            </Tooltip>
           );
         })}
       </div>
@@ -187,7 +196,6 @@ export interface ElementsZonesPanelProps {
   elementIds: string[];
   modelSchemaProfilePort?: GeometryModelSchemaProfilePort;
   currentFloorZ: number;
-  getValidation: (el: Element) => ValidationResult;
   /** Selected-target issues on zone-level fields, by zone id. */
   zoneTargetIssues?: ReadonlyMap<string, ValidationIssue[]>;
   /** The last save's Build Error items; they count against the run while that save's check failed. */
@@ -202,13 +210,14 @@ export interface ElementsZonesPanelProps {
   setActivePanel: (panel: 'elements' | 'details' | null) => void;
   stageSize: { width: number; height: number };
   clampElementsRectToCanvas: (rect: PanelRect) => PanelRect;
-  getElementsDefaultRect: () => PanelRect;
+  /** Puts the panel back at its default, which follows the window. */
+  resetElementsRect: () => void;
   canvasCenter: { x: number; y: number };
   scale: number;
   panOffset: { x: number; y: number };
   setPanOffset: (p: { x: number; y: number }) => void;
   /** Starts drawing a missing element on the canvas (the canvas owns the draw state). */
-  onDrawMissingElement: (type: ElementType, drawMode: 'line' | 'polygon', pending: PendingHostElementCreation) => void;
+  onDrawMissingElement: (type: ElementType, drawMode: 'line' | 'polygon' | 'door' | 'roof' | 'point', pending: PendingHostElementCreation) => void;
   setCurrentFloorZ: (z: number) => void;
   sourceComparisonPort: GeometrySourceComparisonPort;
   filename?: string;
@@ -233,6 +242,8 @@ export interface ElementsZonesPanelProps {
   people?: GeometryCanvasPeople;
   /** Colleagues' selections on this floor: their discs mark the rows they have selected. */
   remoteSelections?: readonly GeometryCanvasRemoteSelection[];
+  /** Opens the drawing's thermal bridge suggestions: a zone with no thermal bridges offers it. Without it the row has no button. */
+  onSuggestThermalBridges?: () => void;
 }
 
 type ElementEntryRowProps = {
@@ -240,18 +251,21 @@ type ElementEntryRowProps = {
   dormerBundleName: string | null;
   isSelected: boolean;
   isFullySelected: boolean;
-  validation: ValidationResult;
   hasComparisonInfo: boolean;
   elementFloorZ: number;
   isCurrentFloor: boolean;
   currentFloorZ: number;
   allMembersIndividuallyHidden: boolean;
   colleagues: readonly GeometryCanvasRemoteSelection[];
-  onEntryClick: (entry: ElementsPanelEntry, isFullySelected: boolean, event: React.MouseEvent<HTMLButtonElement>) => void;
+  /** The element's fault: its row says what to fix, and a click goes to that field. */
+  fault: Extract<StepRow, { kind: 'element' }> | null;
+  /** The fault's fix button (`issueAction`), after the row. */
+  action: React.ReactNode;
+  /** The row is the next step. */
+  isNext: boolean;
+  onEntryClick: (entry: ElementsPanelEntry, isFullySelected: boolean, event: React.MouseEvent<HTMLButtonElement>, fault?: Readonly<{ elementId: string; fieldKey?: string }>) => void;
   onEntryDoubleClick: (entry: ElementsPanelEntry, elementFloorZ: number) => void;
   onToggleEntryHidden: (entry: ElementsPanelEntry, event: React.MouseEvent<HTMLButtonElement>) => void;
-  /** Highlights the row's element on the canvas while the pointer is over the row. */
-  onEntryHover: (elementId: string | null) => void;
 };
 
 const ElementEntryRow = memo(function ElementEntryRow({
@@ -259,82 +273,91 @@ const ElementEntryRow = memo(function ElementEntryRow({
   dormerBundleName,
   isSelected,
   isFullySelected,
-  validation,
   hasComparisonInfo,
   elementFloorZ,
   isCurrentFloor,
   currentFloorZ,
   allMembersIndividuallyHidden,
   colleagues,
+  fault,
+  action,
+  isNext,
   onEntryClick,
   onEntryDoubleClick,
   onToggleEntryHidden,
-  onEntryHover,
 }: ElementEntryRowProps) {
   const element = entry.representative;
+  // Pointer over or focus on the row lights its element and links; leaving clears only this row's light.
+  const light = useLinkLight(element.id);
   const pillOpacity = isCurrentFloor ? 1.0 : 0.3;
 
   return (
     <div
-      className={`element-pill element-pill--with-visibility ${isSelected ? 'selected' : ''}`}
+      className={`element-pill element-pill--with-visibility ${isSelected ? 'selected' : ''}${isNext ? ' element-pill--next' : ''}`}
       style={{ opacity: pillOpacity }}
-      onPointerEnter={() => onEntryHover(element.id)}
-      onPointerLeave={() => onEntryHover(null)}
+      onPointerEnter={light.onMouseEnter}
+      onPointerLeave={light.onMouseLeave}
     >
-      <button
-        type="button"
-        className="element-pill__main"
-        onClick={(e) => onEntryClick(entry, isFullySelected, e)}
-        onDoubleClick={() => onEntryDoubleClick(entry, elementFloorZ)}
-        title={`${dormerBundleName || element.name || getContextualElementDisplayName(element)}${entry.isDormerBundle ? ' • Dormer' : element.name && element.type ? ` • ${getContextualElementDisplayName(element)}` : ''}${elementFloorZ !== currentFloorZ ? ` (${fhsFloorLabelForCanvasFloor(elementFloorZ)})` : ''}`}
-      >
-        <div className="element-pill__content">
-          <div className="element-pill__text">
-            <span className="element-pill__name">{dormerBundleName || element.name || element.type}</span>
-            {element.name && element.type && <span className="element-pill__separator">•</span>}
-            {(entry.isDormerBundle || element.type) && (
-              <span className="element-pill__meta">
-                {entry.isDormerBundle ? 'Dormer' : getContextualElementDisplayName(element)}
-              </span>
+      <Tooltip tier="hint" text={fault ? fault.message : `${dormerBundleName || element.name || getContextualElementDisplayName(element)}${entry.isDormerBundle ? ', Dormer' : element.name && element.type ? `, ${getContextualElementDisplayName(element)}` : ''}${elementFloorZ !== currentFloorZ ? ` (${fhsFloorCodeForCanvasFloor(elementFloorZ)})` : ''}`}>
+        <button
+          type="button"
+          className="element-pill__main"
+          aria-current={isNext ? 'step' : undefined}
+          onClick={(e) => onEntryClick(entry, isFullySelected, e, fault ? { elementId: fault.elementId, ...(fault.fieldKey ? { fieldKey: fault.fieldKey } : {}) } : undefined)}
+          onDoubleClick={() => onEntryDoubleClick(entry, elementFloorZ)}
+          // Focus is hover: a keyboard user sees the element and its links light as a pointer does.
+          onFocus={light.onFocus}
+          onBlur={light.onBlur}
+        >
+          <div className="element-pill__content">
+            <div className="element-pill__text">
+              <span className="element-pill__name">{isNext ? 'Next: ' : ''}{dormerBundleName || element.name || element.type}</span>
+              {fault ? (
+                <>
+                  <span className="element-pill__separator">•</span>
+                  <span className={`element-pill__meta element-pill__fix element-pill__fix--${fault.severity}`}>{fault.fix}</span>
+                </>
+              ) : null}
+              {!fault && element.name && element.type && <span className="element-pill__separator">•</span>}
+              {!fault && (entry.isDormerBundle || element.type) && (
+                <span className="element-pill__meta">
+                  {entry.isDormerBundle ? 'Dormer' : getContextualElementDisplayName(element)}
+                </span>
+              )}
+            </div>
+            {/* The dot is the row's own fault: a converter item placed on another row ("+ Draw the roof") shows there. */}
+            {fault && (
+              <ValidationIndicator
+                hasIssues
+                issues={fault.items.map((item) => item.message)}
+                size="small"
+                variant={fault.severity}
+              />
             )}
+            {hasComparisonInfo && (
+              <ValidationIndicator
+                hasIssues
+                issues={['Source comparison differences']}
+                size="small"
+                variant="info"
+              />
+            )}
+            <ColleagueDiscs colleagues={colleagues} />
           </div>
-          {validation.hasIssues && (
-            <ValidationIndicator
-              hasIssues
-              issues={validation.issues}
-              size="small"
-              variant="error"
-            />
-          )}
-          {validation.hasWarnings && (
-            <ValidationIndicator
-              hasIssues
-              issues={validation.warnings}
-              size="small"
-              variant="warning"
-            />
-          )}
-          {hasComparisonInfo && (
-            <ValidationIndicator
-              hasIssues
-              issues={['Source comparison differences']}
-              size="small"
-              variant="info"
-            />
-          )}
-          <ColleagueDiscs colleagues={colleagues} />
-        </div>
-      </button>
-      <button
-        type="button"
-        className="element-pill__visibility-ghost"
-        onClick={(e) => onToggleEntryHidden(entry, e)}
-        title={allMembersIndividuallyHidden ? 'Show on canvas' : 'Hide from canvas'}
-        aria-label={allMembersIndividuallyHidden ? 'Show on canvas' : 'Hide from canvas'}
-        aria-pressed={allMembersIndividuallyHidden}
-      >
-        <ElementsVisibilityEyeIcon hidden={allMembersIndividuallyHidden} />
-      </button>
+        </button>
+      </Tooltip>
+      <Tooltip tier="hint">
+        <button
+          type="button"
+          className="element-pill__visibility-ghost"
+          onClick={(e) => onToggleEntryHidden(entry, e)}
+          aria-label={allMembersIndividuallyHidden ? 'Show on canvas' : 'Hide from canvas'}
+          aria-pressed={allMembersIndividuallyHidden}
+        >
+          <ElementsVisibilityEyeIcon hidden={allMembersIndividuallyHidden} />
+        </button>
+      </Tooltip>
+      {action}
     </div>
   );
 });
@@ -382,7 +405,6 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   elementIds,
   modelSchemaProfilePort = unavailableGeometryModelSchemaProfilePort,
   currentFloorZ,
-  getValidation,
   zoneTargetIssues,
   leftOutPlots,
   reportedBuildErrorItems = NO_BUILD_ERROR_ITEMS,
@@ -393,7 +415,7 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   setActivePanel,
   stageSize,
   clampElementsRectToCanvas,
-  getElementsDefaultRect,
+  resetElementsRect,
   canvasCenter,
   scale,
   panOffset,
@@ -416,7 +438,9 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   cmdASelectIdsRef,
   people,
   remoteSelections = NO_COLLEAGUES,
+  onSuggestThermalBridges,
 }: ElementsZonesPanelProps) {
+  const panelId = useId();
   const geometryStore = useGeometryStoreApi();
   const elementsMenuRef = useRef<HTMLDivElement>(null);
 
@@ -478,6 +502,19 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
     },
     [debouncedSearchQuery, sourceComparisonPort, sourceComparisonSnapshot.revision],
   );
+  // The host's rows: values to check (To check).
+  const checkItems = useMemo(
+    () => {
+      void sourceComparisonSnapshot.revision;
+      return sourceComparisonPort.listCheckItems?.() ?? [];
+    },
+    [sourceComparisonPort, sourceComparisonSnapshot.revision],
+  );
+  // The search narrows them as it narrows every row: by the row's words and the name of the element it is about.
+  const shownCheckItems = useMemo(() => {
+    const query = debouncedSearchQuery.toLowerCase();
+    return checkItems.filter((item) => `${item.label} ${item.detail} ${elementsById[item.target?.elementId ?? '']?.name ?? ''}`.toLowerCase().includes(query));
+  }, [checkItems, debouncedSearchQuery, elementsById]);
   const zoneHasComparisonInfo = useCallback(
     (zoneId: string) => {
       void sourceComparisonSnapshot.revision;
@@ -485,12 +522,13 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
     },
     [sourceComparisonPort, sourceComparisonSnapshot.revision],
   );
+  // An element with a To check row has said it there: it is not marked, counted or filtered again.
   const elementHasComparisonInfo = useCallback(
     (element: Element) => {
       void sourceComparisonSnapshot.revision;
-      return (sourceComparisonPort.elementInfo(element.id)?.items.length ?? 0) > 0;
+      return !checkItems.some((item) => item.target?.elementId === element.id) && (sourceComparisonPort.elementInfo(element.id)?.items.length ?? 0) > 0;
     },
-    [sourceComparisonPort, sourceComparisonSnapshot.revision],
+    [checkItems, sourceComparisonPort, sourceComparisonSnapshot.revision],
   );
   const getSourceAssignCandidates = useCallback(
     (itemId: string) => {
@@ -509,16 +547,15 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
       setSourceAssignSelectionId('');
     } catch (error) {
       console.error(error);
-      alert(shownErrorText(error, `The ${sourceComparisonPort.label} mapping was not saved. Try again.`));
+      showNotice(shownErrorText(error, `The ${sourceComparisonPort.label} mapping was not saved. Try again.`), { error: true });
     }
   }, [sourceComparisonPort]);
 
   const floors = useGeometryStore((s) => s.floors);
+  const globalOrientationOffset = useGeometryStore((s) => s.globalOrientationOffset);
   const spaceLabelsById = useGeometryStore((s) => s.spaceLabelsById);
   const spaceLabelIds = useGeometryStore((s) => s.spaceLabelIds);
-  const spaceInferenceWallPrintByZone = useGeometryStore((s) => s.spaceInferenceWallPrintByZone);
   const hostValidationFindings = useGeometryStore((s) => s.hostValidationFindings);
-  const setHoveredElementId = useGeometryStore((s) => s.setHoveredElementId);
   const missingElements = useMissingElements();
   const filteredMissingElements = useMemo(() => {
     if (!debouncedSearchQuery) return missingElements;
@@ -548,7 +585,6 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   useEffect(() => {
     ecaasCycleRef.current = 0;
   }, [ecaasOnlySystems.length]);
-  const panelMissingElements = filteredMissingElements;
   // An existing building takes its thermal bridging from the age band: its junction rows stay in
   // the file (a new-build target reads them again) but are not listed.
   const { constructionBands: bridgingFromAgeBand } = useTargetRules();
@@ -559,16 +595,12 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   const visibleElementEntries = useMemo(() => panelElementEntries(elementIds, elementsById, bridgingFromAgeBand),
     [bridgingFromAgeBand, elementIds, elementsById]);
 
-  const elementMatchesFilter = useCallback((element: Element, filter: typeof validationFilter) => {
-    if (!filter) return true;
-    const validation = getValidation(element);
-    if (filter === 'critical') return validation.hasIssues;
-    if (filter === 'warning') return validation.hasWarnings;
-    if (filter === 'info') return elementHasComparisonInfo(element);
-    return true;
-  }, [elementHasComparisonInfo, getValidation]);
-
+  // Each problem once, in its step (`useStepRows`): the rows, the counts and the next step all read this, as the run
+  // control does.
+  const { rows: problemRows, steps, hasDrawnElements } = useStepRows(reportedBuildErrorItems);
   const filteredElementEntries = useMemo(() => {
+    const severity = validationFilter === 'critical' ? 'error' : 'warning';
+    const withRow = new Set(stepRowsOf(problemRows, severity).flatMap((row) => row.kind === 'element' ? row.entry.memberIds : []));
     return visibleElementEntries.filter((entry) => {
       if (debouncedSearchQuery) {
         const query = debouncedSearchQuery.toLowerCase();
@@ -588,13 +620,13 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
       }
 
       if (validationFilter) {
-        const matchesValidation = entry.members.some((element) => elementMatchesFilter(element, validationFilter));
-        if (!matchesValidation) return false;
+        const matches = entry.members.some((element) => validationFilter === 'info' ? elementHasComparisonInfo(element) : withRow.has(element.id));
+        if (!matches) return false;
       }
 
       return true;
     });
-  }, [debouncedSearchQuery, elementMatchesFilter, validationFilter, visibleElementEntries]);
+  }, [debouncedSearchQuery, elementHasComparisonInfo, problemRows, validationFilter, visibleElementEntries]);
 
   useLayoutEffect(() => {
     if (!cmdASelectIdsRef) return;
@@ -630,6 +662,7 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   const placementChoices = usePlacementChoices();
   const placementWait = usePlacementWait();
   const retryTargetChoices = useTargetChoicesRetry();
+  const refusedTypes = useMemo(() => excludedElementTypes(placementChoices), [placementChoices]);
   const addElementTypeOptions = useMemo(
     () => ELEMENT_TYPE_ORDER.filter((type) => elementTypeAvailability(schemaPort, type, placementChoices).available),
     [placementChoices, schemaPort],
@@ -651,6 +684,8 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
     for (const zone of zones) {
       const zoneValidation = validateZone(zone, {
         elementsById,
+        floors,
+        globalOrientationOffset,
         complianceValidationEnabled,
         primaryFhsZoneId,
         simplifiedThermalBridgingOffered: bridgingOffered,
@@ -664,8 +699,7 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
       const spaceValidation = validateSpaceLabels(spaceLabelsById, zoneSpaceLabelIds, {
         zones,
         elementsById,
-        spaceInferenceWallPrintByZone,
-        complianceValidationEnabled,
+        floors,
         hostFindings: hostValidationFindings,
       });
       validations.set(zone.id, withTargetIssues({
@@ -681,7 +715,8 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
     elementsById,
     primaryFhsZoneId,
     complianceValidationEnabled,
-    spaceInferenceWallPrintByZone,
+    floors,
+    globalOrientationOffset,
     hostValidationFindings,
     spaceLabelIds,
     spaceLabelsById,
@@ -711,11 +746,10 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
         currentFloorZ,
         elementHasComparisonInfo,
         floors,
-        getValidation,
       }));
     }
     return summaries;
-  }, [currentFloorZ, elementHasComparisonInfo, floors, getValidation, sortedElementEntries]);
+  }, [currentFloorZ, elementHasComparisonInfo, floors, sortedElementEntries]);
   // Rows a colleague has selected, keyed by entry; a dormer bundle counts when any member is.
   const colleaguesByEntry = useMemo(() => {
     const byEntry = new Map<string, GeometryCanvasRemoteSelection[]>();
@@ -731,36 +765,17 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
     }
     return byEntry;
   }, [remoteSelections, sortedElementEntries]);
-  const elementStatusCounts = useMemo(() => {
-    let warningCount = 0;
-    let infoCount = 0;
-    for (const summary of elementEntrySummaries.values()) {
-      if (summary.validation.hasWarnings) warningCount++;
-      if (summary.hasComparisonInfo) infoCount++;
-    }
-    infoCount += sourceMissingItems.length;
-    return { warningCount, infoCount };
-  }, [elementEntrySummaries, sourceMissingItems.length]);
-  // Red means the run cannot proceed: the run's blockers (as the host's run card reads them), an
-  // element with an error, and a To add row the run needs. A To add row the run does not need is
-  // amber: recommended.
-  const liveBuildErrorItems = useGeometryStore((state) => state.targetValidation?.items);
-  // An element the host flags (overheating) is checked again without its findings for the energy count.
-  const hostFindings = useGeometryStore((state) => state.hostValidationFindings);
-  const validateElementOwn = useGeometryStore((state) => state.validateElementOwn);
-  const epcForm = usesEpcGlobalValues(useTargetRules().requiredMetadataRows);
-  const runBlockers = useMemo(() => {
-    const model = { zones, elements: Object.values(elementsById) };
-    return runBlockerRows(reportedBuildErrorItems, liveBuildErrorItems, (path, message) => resolveIssueTarget(path, model, message), { epcForm });
-  }, [reportedBuildErrorItems, liveBuildErrorItems, zones, elementsById, epcForm]);
-  // Red: the run fails without it (its rule says so, or a run blocker is at its path).
-  const blockingMissingElements = useMemo(() => new Set(panelMissingElements.filter((missing) => missing.blocksRun
-    || runBlockers.some((row) => blockerIsToAddRow(missing.path, row.item)))), [panelMissingElements, runBlockers]);
-  const elementsWithErrors = useMemo(() => new Set(elementIds.filter((id) => {
-    const element = elementsById[id];
-    return !!element && !element.isPlaceholder && getValidation(element).hasIssues;
-  })), [elementIds, elementsById, getValidation]);
-  const hasDrawnElements = useMemo(() => Object.values(elementsById).some((element) => !element.isPlaceholder), [elementsById]);
+  const infoCount = visibleElementEntries.filter((entry) => entry.members.some(elementHasComparisonInfo)).length + sourceMissingItems.length + checkItems.length;
+  // The next step: the first red row in step order. While a check runs, the rows keep the last check's answer.
+  const nextRow = nextStepRow(problemRows);
+  // A short panel (a small window) still shows the next step: when it changes, the list scrolls it into view.
+  const elementsColumnRef = useRef<HTMLDivElement>(null);
+  const nextRowKey = nextRow?.key;
+  useEffect(() => {
+    if (nextRowKey) elementsColumnRef.current?.querySelector('[aria-current="step"]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [nextRowKey]);
+  // A fold or unfold holds while the next step's row stays the same: a new next row opens its step again.
+  const [stepOpen, setStepOpen] = useState<{ forRow: string | undefined; open: Partial<Record<PanelStep, boolean>> }>({ forRow: undefined, open: {} });
   // A To add element (plant, an outlet, an appliance) goes inside the dwelling on its lowest storey,
   // not on whichever storey is active (a roof just drawn). Before any walls there is no outline:
   // the view's centre on the active storey.
@@ -769,98 +784,82 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   const destinationHooks: DestinationHooks = {
     addMissingElement: (missing, near) => geometryStore.getState().addMissingElement(missing, near),
     near: toAddNear,
-    drawWalls: () => onDrawMissingElement('BuildingElementOpaque', 'line', {}),
+    draw: (tool) => onDrawMissingElement('BuildingElementOpaque', tool, {}),
     openSettingsField: (field) => window.dispatchEvent(new CustomEvent('open-global-settings', { detail: { field } })),
-    openSpaceLabeller: (zoneId) => geometryStore.getState().openSpaceLabeller(zoneId),
-    goTo: ({ elementId, zoneId }) => {
-      if (elementId) setSelection({ type: 'element', id: elementId });
-      else if (zoneId) setSelection({ type: 'zone', id: zoneId });
-    },
+    openSpaceLabeller: (zoneId, labelId) => openSpaceLabellerAt(geometryStore.getState(), zoneId, labelId),
+    goTo: (target) => goToTarget({ ...geometryStore.getState(), elementsById, clearElementSelection, setSelectedElementIds, setSelection }, target),
   };
-  // Every blocker not on an element's row has a row of its own: a Dwelling input, a Zone step, or a Model message.
-  const preflightGroups = useMemo(() => {
-    const toAddPaths = panelMissingElements.map((missing) => missing.path);
-    const dwelling = new Map<string, { field: string; label: string; message: string }>();
-    const zone = new Map<string, { key: string; action: 'labels' | 'draw' | 'select'; zoneId: string | undefined; label: string; message: string }>();
-    const model: { key: string; message: string }[] = [];
-    const onUnflaggedElements = new Set<string>();
-    const onElements = new Set<string>();
-    for (const row of runBlockers) {
-      const destination = preflightDestination(row, toAddPaths);
-      if (destination.group === 'element') {
-        onElements.add(destination.elementId);
-        if (!elementsWithErrors.has(destination.elementId)) onUnflaggedElements.add(destination.elementId);
-      } else if (destination.group === 'dwelling') {
-        const { field } = destination;
-        if (!dwelling.has(field)) dwelling.set(field, { field, label: dwellingFieldLabel(field, epcForm), message: row.userMessage });
-      } else if (destination.group === 'zone') {
-        // An empty model already offers drawing the walls.
-        if (destination.action === 'draw' && !hasDrawnElements) continue;
-        const key = `${destination.action}\n${destination.zoneId ?? ''}${destination.action === 'select' ? `\n${row.userMessage}` : ''}`;
-        const label = destination.action === 'labels' ? 'Label the spaces' : destination.action === 'draw' ? 'Draw the walls' : row.userMessage;
-        if (!zone.has(key)) zone.set(key, { key, action: destination.action, zoneId: destination.zoneId, label, message: row.userMessage });
-      } else if (destination.group === 'model') {
-        model.push({ key: [row.item.code, row.item.path, row.item.message].join('\n'), message: row.userMessage });
-      }
+  // A row's fix button, as every surface shows it (`issueAction`); a Global Settings row's first value that has one.
+  const rowIssueAction = (row: StepRow): { action: IssueAction; item: StepRowItem } | undefined => {
+    const host = { epc: bridgingFromAgeBand, ...(onSuggestThermalBridges ? { suggestThermalBridges: onSuggestThermalBridges } : {}) };
+    for (const item of row.kind === 'settings' ? row.items : row.items.slice(0, 1)) {
+      const action = issueAction(geometryStore, stepItemIssue(item), host);
+      if (action) return { action, item };
     }
-    return { dwelling: [...dwelling.values()], zone: [...zone.values()], model, onUnflaggedElements, onElements };
-  }, [runBlockers, panelMissingElements, epcForm, hasDrawnElements, elementsWithErrors]);
-  const preflightRowsShown = validationFilter !== 'warning' && validationFilter !== 'info';
+    return undefined;
+  };
+  const rowAction = (row: StepRow) => {
+    const action = rowIssueAction(row)?.action;
+    return action ? <button type="button" className="btn btn-small btn-secondary element-pill__action" onClick={() => clickIssueAction(action)}>{action.label}</button> : null;
+  };
+  // A host To check row goes as a Dwelling row or a run blocker does: the Global Settings field, the element (at the
+  // field it names) or the zone; or it starts the tool that places what the model has none of.
+  const checkItemAction = (target: GeometrySourceComparisonCheckItem['target']) => (!target ? null
+    : target.draw ? () => onDrawMissingElement(target.draw!.type as ElementType, target.draw!.mode, {})
+    : destinationAction(target.field ? { group: 'dwelling', field: target.field }
+      : target.elementId ? { group: 'element', elementId: target.elementId, ...(target.fieldKey ? { fieldKey: target.fieldKey } : {}) }
+      : { group: 'zone', action: 'select', zoneId: target.zoneId }, missingElements, zones, destinationHooks));
   const overheatingRows = overheatingIssues?.rows ?? [];
-  // A host row for something the model lacks shows under To add, with its action; it still counts once.
-  const hostToAddRows = preflightRowsShown ? overheatingRows.filter((row) => row.toAdd) : [];
-  const overheatingGroupRows = overheatingRows.filter((row) => !row.toAdd);
-  // Red means the run cannot proceed. The count is the File bar run control's: each run blocker once (a row can
-  // hold several), and the overheating check's rows while it is on. Then what only the editor sees: an element row
-  // with an error that stops the energy run and that no energy blocker names (a dormer bundle is one row; the run
-  // control counts the same rows), and a To add row the run needs that no blocker names (FHS's own Part F check).
-  // The energy rows' elements are filed as the run control files them, so the two count the same rows.
-  const editorOnlyRedEntries = editorOnlyErrorEntries(visibleElementEntries,
-    (element) => energyEditorIssue(element, getValidation, hostFindings, validateElementOwn),
-    energyBlockerElementIds(runBlockers, missingElements.map((missing) => missing.path))).length;
-  const editorOnlyToAdd = [...blockingMissingElements].filter((missing) => !runBlockers.some((row) => blockerIsToAddRow(missing.path, row.item))).length;
-  const redCount = runBlockers.length + overheatingRows.length + editorOnlyRedEntries + editorOnlyToAdd;
   const firstZoneId = zones.find((zone) => !zone.isPlaceholder)?.id;
-  const filteredPanelMissingElements = useMemo(() => {
-    if (validationFilter === 'critical') return panelMissingElements.filter((missing) => blockingMissingElements.has(missing));
-    if (validationFilter === 'warning') return panelMissingElements.filter((missing) => !blockingMissingElements.has(missing));
-    return panelMissingElements;
-  }, [panelMissingElements, validationFilter, blockingMissingElements]);
+  // Red means the run cannot proceed: the steps' red rows (the run control's count), and the overheating check's
+  // rows while it is on. Amber: the steps' warnings (the run control's notices).
+  const redCount = stepRowsOf(problemRows, 'error').length + overheatingRows.length;
+  const warningCount = stepRowsOf(problemRows, 'warning').length;
+  const shownOverheatingRows = overheatingRows.filter((row) => `${row.message} ${row.location ?? ''} ${row.toAdd ? `${row.toAdd.label} ${row.toAdd.detail}` : ''}`
+    .toLowerCase().includes(debouncedSearchQuery.toLowerCase()));
+  const filteredMissingSet = useMemo(() => new Set(filteredMissingElements), [filteredMissingElements]);
+  const filteredEntryKeys = useMemo(() => new Set(filteredElementEntries.map(getElementEntryKey)), [filteredElementEntries]);
+  // Search and the count chips narrow the list: a row shows when it matches, and every step with a match is open.
+  const filtering = !!debouncedSearchQuery || validationFilter !== null;
+  const rowShown = (row: StepRow): boolean => {
+    if (validationFilter === 'info') return false;
+    if (validationFilter === 'critical' && row.severity !== 'error') return false;
+    if (validationFilter === 'warning' && row.severity !== 'warning') return false;
+    if (row.kind === 'element') return filteredEntryKeys.has(getElementEntryKey(row.entry));
+    if (row.kind === 'add') return filteredMissingSet.has(row.missing);
+    if (!debouncedSearchQuery) return true;
+    const query = debouncedSearchQuery.toLowerCase();
+    const words = row.kind === 'settings' ? row.fields.map((field) => field.label).join(' ') : 'label' in row ? row.label : row.kind === 'zone' ? row.zoneName : '';
+    return `${words} ${row.message}`.toLowerCase().includes(query);
+  };
+  const shownRows = problemRows.filter(rowShown);
 
-  if (validationFilter) {
-    const matchingCount = elementIds.filter((id) => {
-      const element = elementsById[id];
-      if (!element) return false;
-      if (debouncedSearchQuery) {
-        const query = debouncedSearchQuery.toLowerCase();
-        const nameMatch = element.name?.toLowerCase().includes(query);
-        const bundleNameMatch = (getDormerBundleName(element) || '').toLowerCase().includes(query);
-        const rawTypeMatch = element.type?.toLowerCase().includes(query);
-        const displayTypeMatch = element.type
-          ? getContextualElementDisplayName(element).toLowerCase().includes(query)
-          : false;
-        if (!nameMatch && !bundleNameMatch && !rawTypeMatch && !displayTypeMatch) return false;
-      }
-      if (!elementMatchesFilter(element, validationFilter)) return false;
-      return true;
-    }).length;
-    if (validationFilter === 'info') {
-      if (matchingCount === 0 && sourceMissingItems.length === 0) setValidationFilter(null);
-    } else if (validationFilter === 'warning' || validationFilter === 'critical') {
-      const missingInCategory = filteredPanelMissingElements.length;
-      if (matchingCount === 0 && missingInCategory === 0) setValidationFilter(null);
-    } else if (matchingCount === 0) {
-      setValidationFilter(null);
-    }
+  const listCount = filteredElementEntries.length + shownRows.length
+    + (validationFilter === null || validationFilter === 'critical' ? shownOverheatingRows.length : 0)
+    + (validationFilter === null || validationFilter === 'info' ? shownCheckItems.length + sourceMissingItems.length : 0);
+  // The counts are the whole model's: one chosen while the search hides all its rows shows them without the search.
+  if (validationFilter && listCount === 0) {
+    if (debouncedSearchQuery) {
+      setElementSearchQuery('');
+      setDebouncedSearchQuery('');
+    } else setValidationFilter(null);
   }
 
   const handleElementEntryClick = useCallback((
     entry: ElementsPanelEntry,
     isFullySelected: boolean,
     event: React.MouseEvent<HTMLButtonElement>,
+    fault?: Readonly<{ elementId: string; fieldKey?: string }>,
   ) => {
     const state = elementEntryRowActionStateRef.current;
     if (!state) return;
+    // An element chosen here shows in the details panel, in the Space Labeller's place.
+    if (!event.shiftKey || !isFullySelected) geometryStore.getState().closeSpaceLabeller();
+    // A fault row goes to its input, as its Run blockers line does (`goToTarget`).
+    if (fault && !event.shiftKey) {
+      goToTarget({ ...geometryStore.getState(), ...state }, fault);
+      return;
+    }
 
     const nextIds = event.shiftKey
       ? (
@@ -886,7 +885,7 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
     state.clearElementSelection();
     state.setSelectedElementIds(nextIds);
     state.setSelection(getSelectionForEntry(entry));
-  }, []);
+  }, [geometryStore]);
 
   const handleElementEntryDoubleClick = useCallback((entry: ElementsPanelEntry, elementFloorZ: number) => {
     const state = elementEntryRowActionStateRef.current;
@@ -931,11 +930,148 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
     state.toggleElementsHidden(entry.memberIds);
   }, []);
 
+  // The step holding the next step is open; the user can open or fold any step. Their choice holds until the next
+  // step moves to another step.
+  const nextStep = nextRow?.step;
+  // A new next row opens its own step again; the user's folds of the other steps stay.
+  const openOverrides = stepOpen.forRow === nextRowKey || !nextStep ? stepOpen.open
+    : Object.fromEntries(Object.entries(stepOpen.open).filter(([step]) => step !== nextStep)) as Partial<Record<PanelStep, boolean>>;
+  const unfilteredOpen = (step: PanelStep) => openOverrides[step] ?? step === nextStep;
+  const isStepOpen = (step: PanelStep) => filtering || unfilteredOpen(step);
+  // A search shows every step: a header click then sets the fold the step has after the search.
+  const toggleStep = (step: PanelStep) => setStepOpen({ forRow: nextRowKey, open: { ...openOverrides, [step]: !unfilteredOpen(step) } });
+  const entriesByStep = new Map<PanelStep, ElementsPanelEntry[]>();
+  for (const entry of sortedElementEntries) {
+    const step = elementStep(entry.representative.type, steps);
+    entriesByStep.set(step, [...(entriesByStep.get(step) ?? []), entry]);
+  }
+  /** What Spaces and Global Settings open when they have nothing to fix: the Space Labeller, the settings form. */
+  const stepDestination = (step: PanelStep): { label: string; act: () => void } | null => {
+    const act = step === 'spaces' ? destinationAction({ group: 'zone', action: 'labels', zoneId: undefined }, missingElements, zones, destinationHooks)
+      : step === 'settings' ? destinationAction({ group: 'dwelling', field: '' }, missingElements, zones, destinationHooks) : null;
+    return act ? { label: step === 'spaces' ? 'Label the spaces' : 'Open Global Settings', act } : null;
+  };
+  const listedSteps = shownSteps(steps, problemRows, entriesByStep.has('other'));
+
+  const renderEntry = (entry: ElementsPanelEntry, fault: Extract<StepRow, { kind: 'element' }> | null) => {
+    const element = entry.representative;
+    const entryKey = getElementEntryKey(entry);
+    const summary: ElementsPanelEntrySummary | undefined = elementEntrySummaries.get(entryKey);
+    const dormerBundleId = getDormerBundleInfo(element)?.bundle_id ?? null;
+    return (
+      <ElementEntryRow
+        key={entryKey}
+        entry={entry}
+        dormerBundleName={entry.isDormerBundle ? getDormerBundleName(element) : null}
+        isSelected={getElementEntrySelectionState(entry, selection, selectedElementIdSet, dormerBundleId)}
+        isFullySelected={areAllEntryMembersSelected(entry, selectedElementIdSet)}
+        hasComparisonInfo={summary?.hasComparisonInfo ?? false}
+        elementFloorZ={summary?.elementFloorZ ?? 0}
+        isCurrentFloor={summary?.isCurrentFloor ?? false}
+        currentFloorZ={currentFloorZ}
+        allMembersIndividuallyHidden={entry.memberIds.every((id) => hiddenElementIds.has(id))}
+        colleagues={colleaguesByEntry.get(entryKey) ?? NO_COLLEAGUES}
+        fault={fault}
+        action={fault ? rowAction(fault) : null}
+        isNext={!!fault && fault === nextRow}
+        onEntryClick={handleElementEntryClick}
+        onEntryDoubleClick={handleElementEntryDoubleClick}
+        onToggleEntryHidden={handleToggleEntryHidden}
+      />
+    );
+  };
+
+  // A problem row: red stops the run, amber does not. The next step holds the accent look and says "Next:".
+  const renderStepRow = (row: StepRow) => {
+    if (row.kind === 'element') return renderEntry(row.entry, row);
+    const isNext = row === nextRow;
+    const tone = row.severity === 'error' ? 'element-pill--missing-required element-pill--missing-blocking' : 'element-pill--missing-recommended';
+    const className = `element-pill element-pill--missing element-pill--missing-cta ${tone}${isNext ? ' element-pill--next' : ''}`;
+    const meta = (text: string | undefined) => text ? (
+      <>
+        <span className="element-pill__missing-separator" aria-hidden="true">·</span>
+        <span className="element-pill__missing-meta">{text}</span>
+      </>
+    ) : null;
+    const zoneName = (zoneId: string | undefined) => zones.length > 1 ? zones.find((zone) => zone.id === (zoneId ?? firstZoneId))?.name : undefined;
+    let label: string;
+    let detail: string | undefined;
+    let ariaLabel: string | undefined;
+    // Where the row goes: the same answer as its Run blockers line (`stepRowDestination`).
+    let act = destinationAction(stepRowDestination(row), missingElements, zones, destinationHooks);
+    if (row.kind === 'add') {
+      const zoneMeta = row.missing.zoneId ? zoneName(row.missing.zoneId) : undefined;
+      label = row.label;
+      detail = [row.detail, zoneMeta].filter(Boolean).join(' · ') || undefined;
+      ariaLabel = `${isNext ? 'Next: ' : ''}Add ${row.label.slice(2)}${row.detail ? ` · ${row.detail}` : ''}${zoneMeta ? ` (${zoneMeta})` : ''}`;
+    } else if (row.kind === 'draw') {
+      label = row.label;
+    } else if (row.kind === 'labels') {
+      label = row.label;
+      detail = zoneName(row.zoneId);
+    } else if (row.kind === 'zone') {
+      // A zone's own fault: a solid row like an element's, its name then its fix.
+      return (
+        <Tooltip key={row.key} tier="hint" text={row.message}>
+          <div className={`element-pill${isNext ? ' element-pill--next' : ''}`}>
+            <button type="button" className="element-pill__main" aria-current={isNext ? 'step' : undefined}
+              aria-disabled={!act || undefined} onClick={() => act?.()}>
+              <div className="element-pill__content">
+                <div className="element-pill__text">
+                  <span className="element-pill__name">{isNext ? 'Next: ' : ''}{row.zoneName}</span>
+                  <span className="element-pill__separator">•</span>
+                  <span className={`element-pill__meta element-pill__fix element-pill__fix--${row.severity}`}>{row.fix}</span>
+                </div>
+              </div>
+            </button>
+            {rowAction(row)}
+          </div>
+        </Tooltip>
+      );
+    } else if (row.kind === 'settings') {
+      // Global Settings opens at the first value to enter. A value its source gives names that value as the detail,
+      // beside its button.
+      ({ label, detail } = settingsRowWords(row));
+      const given = rowIssueAction(row);
+      const field = given && row.fields.find((one) => one.field === given.item.field);
+      if (field) {
+        detail = settingsRowWords({ ...row, fields: [field] }).detail;
+        // The row's label goes to that value.
+        act = destinationAction({ group: 'dwelling', field: field.field }, missingElements, zones, destinationHooks);
+      }
+    } else if (row.kind === 'preset') {
+      // The Fabric tab opens at the preset's row.
+      label = `Fabric: ${row.preset.heading}`;
+      detail = `give '${row.preset.name}' its ${presetBlockerFields(row.preset, row.fields)}`;
+    } else {
+      return null;
+    }
+    // A Global Settings value its source gives: the row is laid out as a To check row (its label, detail and button).
+    const action = row.kind === 'settings' ? rowIssueAction(row)?.action : undefined;
+    return (
+      <Tooltip key={row.key} tier="hint" text={row.message}>
+        {action ? (
+          <div className={`${className} element-pill--check`}>
+            <button type="button" className="element-pill__go" aria-label={ariaLabel} aria-current={isNext ? 'step' : undefined}
+              aria-disabled={!act || undefined} onClick={() => act?.()}>{isNext ? `Next: ${label}` : label}</button>
+            {meta(detail)}
+            <button type="button" className="files-dropdown-action-pill element-pill__check" onClick={() => clickIssueAction(action)}>{action.label}</button>
+          </div>
+        ) : (
+          <button type="button" className={className} aria-label={ariaLabel} aria-current={isNext ? 'step' : undefined}
+            aria-disabled={!act || undefined} onClick={() => act?.()}>
+            <span className="element-pill__missing-label">{isNext ? `Next: ${label}` : label}</span>
+            {meta(detail)}
+          </button>
+        )}
+      </Tooltip>
+    );
+  };
+
   // The People list adds its own height, so its rows show without scrolling the
   // zones column; the stored (user-sized) height stays the height without it.
-  const maxHeight = Math.max(ELEMENTS_PANEL_MIN_H, Math.floor(stageSize.height * 0.8));
-  const peopleCount = people?.items.length ?? 0;
-  const peopleHeight = peopleCount > 0 ? PEOPLE_LABEL_PX + peopleCount * PEOPLE_ROW_PX : 0;
+  const maxHeight = elementsPanelMaxHeight(stageSize.height);
+  const peopleHeight = peopleListHeight(people?.items.length ?? 0);
   const shownHeight = Math.min(maxHeight, elementsRect.height + peopleHeight);
 
   return (
@@ -954,105 +1090,112 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
       onDragStart={() => setActivePanel('elements')}
       onResizeStart={() => setActivePanel('elements')}
       onDragStop={(_e, d) => {
+        // A press on the handle that did not move it leaves the panel where the window puts it.
+        if (Math.abs(d.x - elementsRect.x) < 1 && Math.abs(d.y - elementsRect.y) < 1) return;
         setElementsRect((prev) => clampElementsRectToCanvas({ ...prev, x: d.x, y: d.y }));
       }}
-      onResizeStop={(_e, _dir, ref, _delta, position) => {
+      onResizeStop={(_e, _dir, ref, delta, position) => {
+        if (delta.width === 0 && delta.height === 0) return;
         const width = parseInt(ref.style.width, 10) || ELEMENTS_PANEL_DEFAULT_W;
         const height = Math.max(ELEMENTS_PANEL_MIN_H, (parseInt(ref.style.height, 10) || ELEMENTS_PANEL_DEFAULT_H) - peopleHeight);
         setElementsRect(clampElementsRectToCanvas({ x: position.x, y: position.y, width, height }));
       }}
     >
       <div
+        role="presentation"
         ref={elementsMenuRef}
         className="glass-panel overlay-elementsmenu"
         onClick={(e) => e.stopPropagation()}
       >
-        <div
-          role="button"
-          tabIndex={0}
-          aria-label="Move panel"
-          className="panel-drag-handle panel-drag-handle-overlay"
-          title="Drag to move • Double-click to reset"
-          onDoubleClick={(e) => {
-            e.preventDefault();
-            setActivePanel('elements');
-            setElementsRect(getElementsDefaultRect());
-          }}
-        >
-          <span className="panel-drag-handle-dots" aria-hidden="true" />
-        </div>
+        <Tooltip tier="hint" text="Drag to move. Double-click to put it back.">
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label="Move panel"
+            className="panel-drag-handle panel-drag-handle-overlay"
+            onDoubleClick={(e) => {
+              e.preventDefault();
+              setActivePanel('elements');
+              resetElementsRect();
+            }}
+          >
+            <span className="panel-drag-handle-dots" aria-hidden="true" />
+          </div>
+        </Tooltip>
 
         <div className="elements-panel__columns">
           {/* Left Panel: Zones (33%) */}
           <div className="elements-panel__zones-column">
-            <div className="controls-label">Zones:</div>
+            <h2 className="controls-label"><PanelTitleHelp id="zones" title="Zones" /></h2>
             <div className="elements-panel__zone-list">
               {filteredZones
                 .map((zone) => {
                   const zoneElementCount = zoneElementCounts.get(zone.id) ?? 0;
                   const zoneValidation = zoneValidationById.get(zone.id) ?? EMPTY_VALIDATION_RESULT;
                   return (
-                    <button
-                      key={zone.id}
-                      className={`zone-pill ${selection?.type === 'zone' && selection.id === zone.id ? 'selected' : ''}`}
-                      onClick={() => setSelection({ type: 'zone', id: zone.id })}
-                      title={constructionBands ? undefined : getVolumeCalculationBreakdown(zone)}
-                    >
-                      <div className="zone-pill-content">
-                        <div className="zone-name">
-                          {zone.name}
-                          {zoneValidation.hasIssues && (
-                            <ValidationIndicator
-                              hasIssues
-                              issues={zoneValidation.issues}
-                              size="small"
-                              className="zone-validation-dot"
-                            />
-                          )}
-                          {zoneValidation.hasWarnings && !zoneValidation.hasIssues && (
-                            <ValidationIndicator
-                              hasIssues
-                              issues={zoneValidation.warnings}
-                              size="small"
-                              variant="warning"
-                              className="zone-validation-dot"
-                            />
-                          )}
-                          {zoneHasComparisonInfo(zone.id) && (
-                            <ValidationIndicator
-                              hasIssues
-                              issues={['Source comparison differences']}
-                              size="small"
-                              variant="info"
-                              className="zone-validation-dot"
-                            />
-                          )}
+                    <Tooltip key={zone.id} tier="hint" text={constructionBands ? null : getVolumeCalculationBreakdown(zone)}>
+                      <button type="button"
+                        className={`zone-pill ${selection?.type === 'zone' && selection.id === zone.id ? 'selected' : ''}`}
+                        onClick={() => setSelection({ type: 'zone', id: zone.id })}
+                      >
+                        <div className="zone-pill-content">
+                          <div className="zone-name">
+                            {zone.name}
+                            {zoneValidation.hasIssues && (
+                              <ValidationIndicator
+                                hasIssues
+                                issues={zoneValidation.issues}
+                                size="small"
+                                className="zone-validation-dot"
+                              />
+                            )}
+                            {zoneValidation.hasWarnings && !zoneValidation.hasIssues && (
+                              <ValidationIndicator
+                                hasIssues
+                                issues={zoneValidation.warnings}
+                                size="small"
+                                variant="warning"
+                                className="zone-validation-dot"
+                              />
+                            )}
+                            {zoneHasComparisonInfo(zone.id) && (
+                              <ValidationIndicator
+                                hasIssues
+                                issues={['Source comparison differences']}
+                                size="small"
+                                variant="info"
+                                className="zone-validation-dot"
+                              />
+                            )}
+                          </div>
+                          <div className="zone-details">
+                            {zone.floorArea?.toFixed(1) || '0.0'}m² • {constructionBands ? '' : `${zone.volume?.toFixed(1) || '0.0'}m³ • `}{zoneElementCount} elements
+                          </div>
                         </div>
-                        <div className="zone-details">
-                          {zone.floorArea?.toFixed(1) || '0.0'}m² • {constructionBands ? '' : `${zone.volume?.toFixed(1) || '0.0'}m³ • `}{zoneElementCount} elements
-                        </div>
-                      </div>
-                    </button>
+                      </button>
+                    </Tooltip>
                   );
                 })}
               {ecaasOnlySystems.length > 0 ? (
-                <button
-                  className="add-button elements-panel-status-button"
-                  onClick={() => {
-                    const idx = ecaasCycleRef.current % ecaasOnlySystems.length;
-                    ecaasCycleRef.current += 1;
-                    const target = ecaasOnlySystems[idx];
-                    if (!target) return;
-                    const targetZ = getElementCanvasFloorZValue(target, floors) ?? 0;
-                    if (targetZ !== currentFloorZ) setCurrentFloorZ(targetZ);
-                    setSelection(target.zoneId ? { type: 'element', id: target.id } : { type: 'global', id: target.id });
-                    clearElementSelection();
-                    setSelectedElementIds([target.id]);
-                  }}
-                  title="Cycle through ECaaS-only PCDB systems"
-                >
-                  ECaaS-Only x{ecaasOnlySystems.length}
-                </button>
+                <Tooltip tier="hint" text="Go to the next system that you can submit to ECaaS but cannot run in Vulcan">
+                  <button type="button"
+                    className="add-button elements-panel-status-button"
+                    onClick={() => {
+                      const idx = ecaasCycleRef.current % ecaasOnlySystems.length;
+                      ecaasCycleRef.current += 1;
+                      const target = ecaasOnlySystems[idx];
+                      if (!target) return;
+                      const targetZ = getElementCanvasFloorZValue(target, floors) ?? 0;
+                      if (targetZ !== currentFloorZ) setCurrentFloorZ(targetZ);
+                      geometryStore.getState().closeSpaceLabeller();
+                      setSelection(target.zoneId ? { type: 'element', id: target.id } : { type: 'global', id: target.id });
+                      clearElementSelection();
+                      setSelectedElementIds([target.id]);
+                    }}
+                  >
+                    ECaaS-Only x{ecaasOnlySystems.length}
+                  </button>
+                </Tooltip>
               ) : null}
               <div className="elements-panel__tools">
                 <div className="hide-control">
@@ -1081,11 +1224,12 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
           </div>
 
           {/* Right Panel: Elements (67%) */}
-          <div className="elements-panel__elements-column">
-            <div className="controls-label">Elements:</div>
+          <div className="elements-panel__elements-column" ref={elementsColumnRef}>
+            <h2 className="controls-label"><PanelTitleHelp id="elements" title="Elements" /></h2>
 
             <div className="elements-panel__toolbar">
               <input
+                aria-label="Search elements"
                 type="text"
                 className="elements-panel__search"
                 placeholder="Search by name or type"
@@ -1096,41 +1240,43 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
                 }}
               />
               {(() => {
-                const { infoCount } = elementStatusCounts;
-                // Amber: elements with warnings, and To add rows the run does not need.
-                const warningCount = elementStatusCounts.warningCount + panelMissingElements.length - blockingMissingElements.size;
                 if (redCount === 0 && warningCount === 0 && infoCount === 0) return null;
                 return (
                   <div className="elements-panel__status-filters">
                     {redCount > 0 && (
-                      <button
-                        type="button"
-                        title={`${redCount} to fix before the run. Click to show them.`}
-                        onClick={() => setValidationFilter(validationFilter === 'critical' ? null : 'critical')}
-                        className={`elements-panel__status-chip elements-panel__status-chip--critical ${validationFilter === 'critical' ? 'elements-panel__status-chip--active' : ''}`}
-                      >
-                        {redCount}
-                      </button>
+                      <Tooltip tier="hint" text={`${redCount} to fix before the run. Click to show them.`}>
+                        <button
+                          type="button"
+                          onClick={() => setValidationFilter(validationFilter === 'critical' ? null : 'critical')}
+                          className={`elements-panel__status-chip elements-panel__status-chip--critical ${validationFilter === 'critical' ? 'elements-panel__status-chip--active' : ''}`}
+                        >
+                          {redCount}
+                        </button>
+                      </Tooltip>
                     )}
                     {warningCount > 0 && (
-                      <button
-                        type="button"
-                        title={`${warningCount} warning${warningCount !== 1 ? 's' : ''}. Click to filter.`}
-                        onClick={() => setValidationFilter(validationFilter === 'warning' ? null : 'warning')}
-                        className={`elements-panel__status-chip elements-panel__status-chip--warning ${validationFilter === 'warning' ? 'elements-panel__status-chip--active' : ''}`}
-                      >
-                        {warningCount}
-                      </button>
+                      <Tooltip tier="hint" text={`${warningCount} warning${warningCount !== 1 ? 's' : ''}. Click to filter.`}>
+                        <button
+                          type="button"
+                          onClick={() => setValidationFilter(validationFilter === 'warning' ? null : 'warning')}
+                          className={`elements-panel__status-chip elements-panel__status-chip--warning ${validationFilter === 'warning' ? 'elements-panel__status-chip--active' : ''}`}
+                        >
+                          {warningCount}
+                        </button>
+                      </Tooltip>
                     )}
                     {infoCount > 0 && (
-                      <button
-                        type="button"
-                        title={`${infoCount} source comparison difference${infoCount !== 1 ? 's' : ''}. Click to filter.`}
-                        onClick={() => setValidationFilter(validationFilter === 'info' ? null : 'info')}
-                        className={`elements-panel__status-chip elements-panel__status-chip--info ${validationFilter === 'info' ? 'elements-panel__status-chip--active' : ''}`}
-                      >
-                        {infoCount}
-                      </button>
+                      <Tooltip tier="hint" text={checkItems.length > 0
+                        ? `${infoCount} estimated value${infoCount !== 1 ? 's' : ''} or source difference${infoCount !== 1 ? 's' : ''}. Click to filter.`
+                        : `${infoCount} source comparison difference${infoCount !== 1 ? 's' : ''}. Click to filter.`}>
+                        <button
+                          type="button"
+                          onClick={() => setValidationFilter(validationFilter === 'info' ? null : 'info')}
+                          className={`elements-panel__status-chip elements-panel__status-chip--info ${validationFilter === 'info' ? 'elements-panel__status-chip--active' : ''}`}
+                        >
+                          {infoCount}
+                        </button>
+                      </Tooltip>
                     )}
                   </div>
                 );
@@ -1138,177 +1284,138 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
             </div>
 
             <div className="elements-panel__element-list">
-              {/* An empty model's first step. */}
-              {!hasDrawnElements ? (
-                <button
-                  type="button"
-                  className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-cta"
-                  onClick={() => onDrawMissingElement('BuildingElementOpaque', 'line', {})}
-                >
-                  + Draw the walls
-                </button>
-              ) : null}
-              {/* To add: what the model lacks, above the drawn elements. */}
-              {(() => {
-                if (filteredPanelMissingElements.length + hostToAddRows.length === 0) return null;
-                return (
-                  <>
-                    <div className="elements-panel__group-heading"><span>To add</span><span>{filteredPanelMissingElements.length + hostToAddRows.length}</span></div>
-                    {hostToAddRows.map((row) => (
-                      <button key={row.key} type="button" title={row.message} disabled={!row.select}
-                        aria-label={`Add ${row.toAdd!.label} · ${row.toAdd!.detail}`}
-                        className="element-pill element-pill--missing element-pill--missing-cta element-pill--missing-required element-pill--missing-blocking"
-                        onClick={() => row.select?.()}>
-                        <span>+ {row.toAdd!.label}</span>
-                        <span className="element-pill__missing-separator" aria-hidden="true">·</span>
-                        <span className="element-pill__missing-meta">{row.toAdd!.detail}</span>
-                      </button>
-                    ))}
-                    {filteredPanelMissingElements.map((missing, index) => {
-                      const { label, detail } = missingElementLabel(missing);
-                      // The zone tells two rows apart only when there is more than one.
-                      const zoneMeta = missing.zoneId && zones.length > 1 ? zones.find((z) => z.id === missing.zoneId)?.name : undefined;
-                      return (
-                        <button
-                          key={`missing-${missing.path}-${missing.type}-${index}`}
-                          className={`element-pill element-pill--missing element-pill--missing-cta ${blockingMissingElements.has(missing) ? 'element-pill--missing-required element-pill--missing-blocking' : 'element-pill--missing-recommended'}`}
-                          onClick={() => toAddAction(missing, destinationHooks)?.()}
-                          title={missing.message}
-                          aria-label={`Add ${label}${detail ? ` · ${detail}` : ''}${zoneMeta ? ` (${zoneMeta})` : ''}`}
-                        >
-                          <span>+ {label}</span>
-                          {detail ? (
-                            <>
-                              <span className="element-pill__missing-separator" aria-hidden="true">·</span>
-                              <span className="element-pill__missing-meta">{detail}</span>
-                            </>
-                          ) : null}
-                          {zoneMeta ? (
-                            <>
-                              <span className="element-pill__missing-separator" aria-hidden="true">·</span>
-                              <span className="element-pill__missing-meta">{zoneMeta}</span>
-                            </>
-                          ) : null}
-                        </button>
-                      );
-                    })}
-                  </>
-                );
-              })()}
-
-              {/* Whether the model can run is the host's run control's; the panel lists the issues. */}
-              {preflightRowsShown && preflightGroups.dwelling.length > 0 ? (
+              {debouncedSearchQuery && listCount === 0 ? <div className="element-editor-message" role="status">Nothing matches “{debouncedSearchQuery}”.</div> : null}
+              {/* To check: values the host estimated, to check on site before the steps. */}
+              {shownCheckItems.length > 0 && (!validationFilter || validationFilter === 'info') ? (
                 <>
-                  <div className="elements-panel__group-heading"><span>Dwelling</span><span>{preflightGroups.dwelling.length}</span></div>
-                  {preflightGroups.dwelling.map((row) => (
-                    <button key={row.field} type="button" title={row.message} aria-label={`Set ${row.label}`}
-                      className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-blocking element-pill--missing-cta"
-                      onClick={() => destinationAction({ group: 'dwelling', field: row.field }, panelMissingElements, zones, destinationHooks)?.()}>
-                      {row.label}
-                    </button>
-                  ))}
-                </>
-              ) : null}
-              {preflightRowsShown && preflightGroups.zone.length > 0 ? (
-                <>
-                  <div className="elements-panel__group-heading"><span>Zone</span><span>{preflightGroups.zone.length}</span></div>
-                  {preflightGroups.zone.map((row) => {
-                    const zoneId = row.zoneId ?? firstZoneId;
-                    const zoneMeta = row.action !== 'draw' && zones.length > 1 ? zones.find((z) => z.id === zoneId)?.name : undefined;
-                    const act = destinationAction({ group: 'zone', action: row.action, zoneId: row.zoneId }, panelMissingElements, zones, destinationHooks);
+                  <div className="elements-panel__group-heading"><span>To check</span><span>{shownCheckItems.length}</span></div>
+                  {shownCheckItems.map((item, index) => {
+                    const go = checkItemAction(item.target);
+                    const messageId = `${panelId}-check-${index}`;
                     return (
-                      <button key={row.key} type="button" title={row.message} aria-label={row.label}
-                        className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-blocking element-pill--missing-cta"
-                        disabled={!act}
-                        onClick={() => act?.()}>
-                        <span>{row.label}</span>
-                        {zoneMeta ? (
-                          <>
-                            <span className="element-pill__missing-separator" aria-hidden="true">·</span>
-                            <span className="element-pill__missing-meta">{zoneMeta}</span>
-                          </>
-                        ) : null}
-                      </button>
+                    <Tooltip key={item.id} tier="hint" text={item.message}>
+                    <div className="element-pill element-pill--missing element-pill--missing-info element-pill--check">
+                      <span id={messageId} className="field-issue-sr-only">{item.message}</span>
+                      {go ? (
+                        <button type="button" className="element-pill__go" aria-label={`Go to ${item.label}`} aria-describedby={messageId} onClick={() => go()}>
+                          {item.label}
+                        </button>
+                      ) : <span className="element-pill__label">{item.label}</span>}
+                      <span className="element-pill__missing-separator" aria-hidden="true">·</span>
+                      <span className="element-pill__missing-meta">{item.detail}</span>
+                      {sourceComparisonPort.markChecked ? (
+                        <button type="button" className="files-dropdown-action-pill element-pill__check"
+                          aria-label={`Mark ${item.label} checked`} aria-describedby={messageId} onClick={() => sourceComparisonPort.markChecked!(item.id)}>Mark checked</button>
+                      ) : null}
+                    </div>
+                    </Tooltip>
                     );
                   })}
                 </>
               ) : null}
-              {preflightRowsShown && preflightGroups.model.length > 0 ? (
+              {/* The steps, in the order to build the model. Each problem shows once, in its step; the next step is marked. */}
+              {listedSteps.map((step, index) => {
+                const rowsHere = shownRows.filter((row) => row.kind !== 'model' && row.step === step);
+                const faultKeys = new Set(rowsHere.flatMap((row) => row.kind === 'element' ? [getElementEntryKey(row.entry)] : []));
+                const allEntries = entriesByStep.get(step) ?? [];
+                const entriesHere = allEntries.filter((entry) => filteredEntryKeys.has(getElementEntryKey(entry)) && !faultKeys.has(getElementEntryKey(entry)));
+                if (filtering && rowsHere.length + entriesHere.length === 0) return null;
+                const counted = problemRows.filter((row) => row.kind !== 'model' && row.step === step);
+                const red = counted.filter((row) => row.severity === 'error').length;
+                const amber = counted.length - red;
+                // Before the first wall the checks wait: a later step has no count yet, only its notices.
+                const waiting = !hasDrawnElements && step !== 'drawing' && counted.length === 0;
+                // Nothing entered is not done: it says None added. Spaces and Global Settings hold no elements, so they never do.
+                const none = !waiting && counted.length === 0 && allEntries.length === 0 && step !== 'spaces' && step !== 'settings';
+                const name = step === 'other' ? stepName(step, refusedTypes) : `${index + 1} ${stepName(step, refusedTypes)}`;
+                // A step that holds no elements opens on the way to its values, so its heading works as the others do. A
+                // zone's warning goes to the zone, so Spaces keeps its way to the Space Labeller.
+                const goTo = rowsHere.every((row) => row.kind === 'zone' && row.severity === 'warning') && !waiting && !filtering ? stepDestination(step) : null;
+                const hasRows = rowsHere.length + entriesHere.length > 0 || !!goTo;
+                const open = hasRows && isStepOpen(step);
+                const elements = `${allEntries.length} element${allEntries.length === 1 ? '' : 's'}`;
+                const hint = waiting ? 'Draw the walls first.' : red ? `${red} to fix, ${elements}` : amber ? `${amber} warning${amber === 1 ? '' : 's'}, ${elements}` : elements;
+                const heading = (
+                  <div className="elements-panel__group-heading">
+                    <span>{name}</span>
+                    <span>
+                      <span className={red ? 'elements-panel__step-count--error' : amber ? 'elements-panel__step-count--warning' : undefined}>
+                        {waiting ? '—' : none ? <><span className="field-issue-sr-only">, </span>None added</> : red || amber || '✓'}
+                      </span>
+                      {hasRows ? <span aria-hidden="true"> {open ? '▾' : '▸'}</span> : null}
+                    </span>
+                  </div>
+                );
+                return (
+                  <Fragment key={step}>
+                    {/* At the left: below the heading it would cover the row under it, and the click would miss. */}
+                    <Tooltip tier="hint" text={hint} position="left">
+                      {hasRows ? (
+                        <button type="button" className="btn-bare" aria-expanded={open} onClick={() => toggleStep(step)}>{heading}</button>
+                      ) : heading}
+                    </Tooltip>
+                    {open ? (
+                      <>
+                        {rowsHere.map((row) => renderStepRow(row))}
+                        {entriesHere.map((entry) => renderEntry(entry, null))}
+                        {goTo ? (
+                          <div className="element-pill">
+                            <button type="button" className="element-pill__main" onClick={goTo.act}>
+                              <div className="element-pill__content"><span className="element-pill__name">{goTo.label}</span></div>
+                            </button>
+                          </div>
+                        ) : null}
+                      </>
+                    ) : hasRows && nextRow && rowsHere.includes(nextRow) ? renderStepRow(nextRow) : null}
+                  </Fragment>
+                );
+              })}
+              {/* A whole-model fault with no place of its own: today's note row, after the last step. */}
+              {shownRows.some((row) => row.kind === 'model') ? (
                 <>
-                  <div className="elements-panel__group-heading"><span>Model</span><span>{preflightGroups.model.length}</span></div>
-                  {preflightGroups.model.map((row) => (
-                    <div key={row.key} title={row.message}
-                      className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-blocking element-pill--missing-cta element-pill--note">
-                      {row.message}
-                    </div>
+                  <div className="elements-panel__group-heading"><span>Model</span>
+                    <span className={`elements-panel__step-count--${problemRows.some((row) => row.kind === 'model' && row.severity === 'error') ? 'error' : 'warning'}`}>{problemRows.filter((row) => row.kind === 'model').length}</span></div>
+                  {shownRows.filter((row) => row.kind === 'model').map((row) => (
+                    <Tooltip key={row.key} tier="hint" text={row.message}>
+                      <div className="element-pill element-pill--note" tabIndex={0}>
+                        {row.message}
+                      </div>
+                    </Tooltip>
                   ))}
                 </>
               ) : null}
-              {preflightRowsShown && overheatingGroupRows.length > 0 ? (
+              {validationFilter !== 'warning' && validationFilter !== 'info' && shownOverheatingRows.length > 0 ? (
                 <>
-                  <div className="elements-panel__group-heading"><span>{overheatingIssues!.heading}</span><span>{overheatingGroupRows.length}</span></div>
-                  {overheatingGroupRows.map((row) => (
-                    <button key={row.key} type="button" title={row.message} disabled={!row.select}
-                      aria-label={row.location ? `${row.location}: ${row.message}` : row.message}
-                      className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-blocking element-pill--missing-cta"
-                      onClick={() => row.select?.()}>
-                      <span>{row.message}</span>
-                      {row.location ? (
-                        <>
+                  <div className="elements-panel__group-heading"><span>{overheatingIssues!.heading}</span><span>{shownOverheatingRows.length}</span></div>
+                  {shownOverheatingRows.map((row) => (
+                    <Tooltip key={row.key} tier="hint" text={row.message}>
+                      {row.toAdd ? (
+                        <button type="button" aria-disabled={!row.select || undefined}
+                          aria-label={`Add ${row.toAdd.label} · ${row.toAdd.detail}`}
+                          className="element-pill element-pill--missing element-pill--missing-cta element-pill--missing-required element-pill--missing-blocking"
+                          onClick={() => row.select?.()}>
+                          <span>+ {row.toAdd.label}</span>
                           <span className="element-pill__missing-separator" aria-hidden="true">·</span>
-                          <span className="element-pill__missing-meta">{row.location}</span>
-                        </>
-                      ) : null}
-                    </button>
+                          <span className="element-pill__missing-meta">{row.toAdd.detail}</span>
+                        </button>
+                      ) : (
+                        <button type="button" disabled={!row.select}
+                          aria-label={row.location ? `${row.location}: ${row.message}` : row.message}
+                          className="element-pill element-pill--missing element-pill--missing-required element-pill--missing-blocking element-pill--missing-cta"
+                          onClick={() => row.select?.()}>
+                          <span>{row.message}</span>
+                          {row.location ? (
+                            <>
+                              <span className="element-pill__missing-separator" aria-hidden="true">·</span>
+                              <span className="element-pill__missing-meta">{row.location}</span>
+                            </>
+                          ) : null}
+                        </button>
+                      )}
+                    </Tooltip>
                   ))}
                 </>
               ) : null}
-              {sortedElementEntries.length > 0 && (filteredPanelMissingElements.length > 0
-                || (preflightRowsShown && (preflightGroups.dwelling.length + preflightGroups.zone.length + preflightGroups.model.length + overheatingRows.length) > 0)) ? (
-                <div className="elements-panel__group-heading"><span>Drawn</span><span>{sortedElementEntries.length}</span></div>
-              ) : null}
-
-              {sortedElementEntries
-                .map((entry) => {
-                  const element = entry.representative;
-                  const entryKey = getElementEntryKey(entry);
-                  const summary: ElementsPanelEntrySummary | undefined = elementEntrySummaries.get(entryKey);
-                  const dormerBundleName = entry.isDormerBundle ? getDormerBundleName(element) : null;
-                  const dormerBundleId = getDormerBundleInfo(element)?.bundle_id ?? null;
-                  const isSelected = getElementEntrySelectionState(
-                    entry,
-                    selection,
-                    selectedElementIdSet,
-                    dormerBundleId,
-                  );
-                  const validation = summary?.validation ?? EMPTY_VALIDATION_RESULT;
-                  const hasComparisonInfo = summary?.hasComparisonInfo ?? false;
-                  const elementFloorZ = summary?.elementFloorZ ?? 0;
-                  const isCurrentFloor = summary?.isCurrentFloor ?? false;
-                  const isFullySelected = areAllEntryMembersSelected(entry, selectedElementIdSet);
-                  const allMembersIndividuallyHidden = entry.memberIds.every((id) => hiddenElementIds.has(id));
-                  const colleagues = colleaguesByEntry.get(entryKey) ?? NO_COLLEAGUES;
-                  return (
-                    <ElementEntryRow
-                      key={entryKey}
-                      entry={entry}
-                      dormerBundleName={dormerBundleName}
-                      isSelected={isSelected}
-                      isFullySelected={isFullySelected}
-                      validation={validation}
-                      hasComparisonInfo={hasComparisonInfo}
-                      elementFloorZ={elementFloorZ}
-                      isCurrentFloor={isCurrentFloor}
-                      currentFloorZ={currentFloorZ}
-                      allMembersIndividuallyHidden={allMembersIndividuallyHidden}
-                      colleagues={colleagues}
-                      onEntryClick={handleElementEntryClick}
-                      onEntryDoubleClick={handleElementEntryDoubleClick}
-                      onToggleEntryHidden={handleToggleEntryHidden}
-                      onEntryHover={setHoveredElementId}
-                    />
-                  );
-                })}
               {leftOutPlots && leftOutPlots.stems.length > 0 && (
                 <div className="element-editor-note" role="note">
                   Left out:{' '}
@@ -1331,14 +1438,13 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
                 <>
                   {sourceMissingItems.map((missing) => {
                     const zone = zones.find((z) => z.id === missing.zoneId);
-                    const zoneName = zone?.name || 'Unknown Zone';
+                    const zoneName = zone?.name || 'Unknown zone';
                     const isAssigning = sourceAssignTargetKey === missing.id;
                     const assignCandidates = isAssigning ? getSourceAssignCandidates(missing.id) : [];
                     return (
                       <div
                         key={missing.id}
                         className="element-pill element-pill--missing element-pill--missing-info"
-                        title={missing.message}
                       >
                         <div className="element-pill__missing-body element-pill__missing-body--wrap">
                           <div className="element-pill__missing-line">
@@ -1359,49 +1465,52 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
                             )}
                           </div>
                           <div className="element-pill__missing-actions">
-                            <button
-                              className="files-dropdown-action-pill"
-                              onClick={async () => {
-                                try {
-                                  // The To add rows' add: the dwelling's lowest storey, the source's values, selected.
-                                  const elementId = geometryStore.getState().addMissingElement(
-                                    { type: missing.elementType as ElementType, zoneId: missing.zoneId },
-                                    toAddNear(),
-                                    (sourceComparisonPort.prefillMissingItem(missing.id) ?? {}) as Partial<Element>,
-                                  );
-                                  await handleAssignSource(missing.id, elementId);
-                                } catch (error) {
-                                  console.error(error);
-                                  alert(shownErrorText(error, 'The element was not added. Try again.'));
-                                }
-                              }}
-                              title="Create element"
-                            >
-                              Create
-                            </button>
-                            <button
-                              className="files-dropdown-action-pill"
-                              onClick={() => {
-                                onDrawMissingElement(missing.elementType as ElementType, missing.drawMode, {
-                                  prefill: sourceComparisonPort.prefillMissingItem(missing.id) ?? undefined,
-                                  onCreated: (elementId) => handleAssignSource(missing.id, elementId),
-                                });
-                              }}
-                              title="Draw this element on the canvas"
-                            >
-                              Draw
-                            </button>
-                            {missing.canAssign && (
-                              <button
+                            <Tooltip tier="hint" text={missing.message}>
+                              <button type="button"
+                                className="files-dropdown-action-pill"
+                                onClick={async () => {
+                                  try {
+                                    // The To add rows' add: the dwelling's lowest storey, the source's values, selected.
+                                    const elementId = geometryStore.getState().addMissingElement(
+                                      { type: missing.elementType as ElementType, zoneId: missing.zoneId },
+                                      toAddNear(),
+                                      (sourceComparisonPort.prefillMissingItem(missing.id) ?? {}) as Partial<Element>,
+                                    );
+                                    if (elementId) await handleAssignSource(missing.id, elementId);
+                                  } catch (error) {
+                                    console.error(error);
+                                    showNotice(shownErrorText(error, 'The element was not added. Try again.'), { error: true });
+                                  }
+                                }}
+                              >
+                                Create
+                              </button>
+                            </Tooltip>
+                            <Tooltip tier="hint" text="Draw this element on the canvas">
+                              <button type="button"
                                 className="files-dropdown-action-pill"
                                 onClick={() => {
-                                  setSourceAssignSelectionId('');
-                                  setSourceAssignTargetKey(isAssigning ? null : missing.id);
+                                  onDrawMissingElement(missing.elementType as ElementType, missing.drawMode, {
+                                    prefill: sourceComparisonPort.prefillMissingItem(missing.id) ?? undefined,
+                                    onCreated: (elementId) => handleAssignSource(missing.id, elementId),
+                                  });
                                 }}
-                                title="Assign to existing element"
                               >
-                                Assign
+                                Draw
                               </button>
+                            </Tooltip>
+                            {missing.canAssign && (
+                              <Tooltip tier="hint" text="Assign to existing element">
+                                <button type="button"
+                                  className="files-dropdown-action-pill"
+                                  onClick={() => {
+                                    setSourceAssignSelectionId('');
+                                    setSourceAssignTargetKey(isAssigning ? null : missing.id);
+                                  }}
+                                >
+                                  Assign
+                                </button>
+                              </Tooltip>
                             )}
                           </div>
                         </div>
@@ -1420,14 +1529,14 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
                                 label: `${el.name || el.id} • ${getElementTypeDisplayName(el.type as ElementType)}`,
                               }))}
                             />
-                            <button
+                            <button type="button"
                               className="files-dropdown-action-pill"
                               disabled={!sourceAssignSelectionId}
                               onClick={() => handleAssignSource(missing.id, sourceAssignSelectionId)}
                             >
                               Link
                             </button>
-                            <button
+                            <button type="button"
                               className="files-dropdown-action-pill"
                               onClick={() => {
                                 setSourceAssignTargetKey(null);
@@ -1444,25 +1553,28 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
                 </>
               )}
 
-              <ElementTypePicker
-                value={null}
-                options={addElementTypeOptions}
-                waiting={placementWait}
-                onOpen={retryTargetChoices}
-                valueLabel="+ Element"
-                ariaLabel="+ Element"
-                triggerClassName="add-button"
-                onChange={(type) => {
-                  try {
-                    // Inside the dwelling on the storey being viewed, not drawn until the user moves it.
-                    geometryStore.getState().addMissingElement({ type, zoneId: zones[0]?.id }, toAddNear(), undefined, true);
-                  } catch (error) {
-                    console.error(error);
-                    alert(shownErrorText(error, 'The element was not added. Try again.'));
-                  }
-                }}
-              />
             </div>
+            {/* Under the list, not in it: in view however long the list is. */}
+            <ElementTypePicker
+              value={null}
+              options={addElementTypeOptions}
+              refused={refusedTypes}
+              waiting={placementWait}
+              onOpen={retryTargetChoices}
+              valueLabel="+ Element"
+              ariaLabel="+ Element"
+              triggerClassName="add-button"
+              className="elements-panel__add"
+              onChange={(type) => {
+                try {
+                  // Inside the dwelling on the storey being viewed, not drawn until the user moves it.
+                  geometryStore.getState().addMissingElement({ type, zoneId: zones[0]?.id }, toAddNear(), undefined, true);
+                } catch (error) {
+                  console.error(error);
+                  showNotice(shownErrorText(error, 'The element was not added. Try again.'), { error: true });
+                }
+              }}
+            />
           </div>
         </div>
       </div>

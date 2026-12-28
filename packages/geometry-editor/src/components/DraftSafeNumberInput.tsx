@@ -4,8 +4,12 @@
 import React, { forwardRef, useId } from 'react';
 import './StandardInput.css';
 import { unreadableNumberMessage, useNumericTextInput } from './numericDraftInput';
+import { Tooltip } from './Tooltip';
 
-type DraftSafeNumberInputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> & {
+// No `title`: a native pop-up reaches no keyboard or screen-reader user. The input's note is `hint`.
+type DraftSafeNumberInputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'title'> & {
+  /** The input's note on hover and focus (`Tooltip tier="hint"`). */
+  hint?: string;
   /** Show the message under the input; without it the message is read out only (a compact row). */
   messageBelow?: boolean;
   /** Reads only whole numbers; unreadable text asks for one. */
@@ -21,7 +25,7 @@ type DraftSafeNumberInputProps = Omit<React.InputHTMLAttributes<HTMLInputElement
  * read out only.
  */
 export const DraftSafeNumberInput = forwardRef<HTMLInputElement, DraftSafeNumberInputProps>(
-  ({ inputMode, value, onFocus, onChange, onBlur, onKeyDown, messageBelow = false, integer = false, onUnreadableChange,
+  ({ inputMode, value, onFocus, onChange, onBlur, onKeyDown, messageBelow = false, integer = false, onUnreadableChange, hint,
     'aria-invalid': ariaInvalid, 'aria-describedby': ariaDescribedBy, ...props }, forwardedRef) => {
     const messageId = useId();
     const numberText = useNumericTextInput(value, { onFocus, onChange, onBlur, onKeyDown, onUnreadableChange }, { integer });
@@ -29,6 +33,7 @@ export const DraftSafeNumberInput = forwardRef<HTMLInputElement, DraftSafeNumber
 
     return (
       <>
+        <Tooltip tier="hint" text={hint ?? null}>
         <input
           ref={forwardedRef}
           type="text"
@@ -42,6 +47,7 @@ export const DraftSafeNumberInput = forwardRef<HTMLInputElement, DraftSafeNumber
           aria-describedby={describedBy}
           {...props}
         />
+        </Tooltip>
         {numberText.unreadable && (
           <span id={messageId} className={messageBelow ? 'standard-input-error-text' : 'number-input-message-hidden'}
             style={messageBelow ? { display: 'block' } : undefined}>

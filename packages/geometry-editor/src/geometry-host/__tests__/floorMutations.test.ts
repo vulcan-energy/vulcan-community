@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGeometryStore } from '../../stores/geometryStore';
+import type { BuildingElementOpaque } from '../../geometry/types';
 
 function seedWindow(hosted: boolean, securityRisk?: boolean) {
   const store = createGeometryStore({ defaultDefaultsPath: null });
@@ -22,7 +23,8 @@ function seedWindow(hosted: boolean, securityRisk?: boolean) {
     width: 1, area: 1.2, pitch: 90, base_height: 0.8,
     parent_element: hosted ? store.getState().elementsById[wallId].name : null,
     coordinates: [{ x: 1, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }],
-    extra_json: securityRisk === undefined ? {} : { security_risk: securityRisk },
+    // A stated one is the assessor's.
+    ...(securityRisk === undefined ? { extra_json: {} } : { extra_json: { security_risk: securityRisk }, _windowSecurityRiskUserOverride: true }),
   });
   return { store, wallId, windowId: store.getState().elementIds.at(-1)! };
 }
@@ -93,19 +95,11 @@ describe('floor mutation invariants', () => {
     addElement(wall('Lower wall', retained.id, 0, 2.4, 0));
     addElement(wall('Upper wall', retained.id, 1, 2.4, 3));
     const upperId = store.getState().elementIds.at(-1)!;
-    expect(store.getState().elementsById[upperId].base_height).toBe(3);
+    expect((store.getState().elementsById[upperId] as BuildingElementOpaque).base_height).toBe(3);
     if (mode === 'zone') store.getState().removeZone(removed.id);
     else store.getState().removeElement(tallId);
-    expect(store.getState().elementsById[upperId].base_height).toBe(2.4);
+    expect((store.getState().elementsById[upperId] as BuildingElementOpaque).base_height).toBe(2.4);
     expect(store.getState().elementsById[upperId].coordinates[0].z).toBe(1);
-  });
-
-  it.each([false, true])('refreshes automatic window security risk when moving floors (hosted: %s)', (hosted) => {
-    const { store, wallId, windowId } = seedWindow(hosted);
-    expect(store.getState().elementsById[windowId].extra_json?.security_risk).toBe(true);
-    store.getState().updateElementsFloor([hosted ? wallId : windowId], 1);
-    expect(store.getState().elementsById[windowId].coordinates[0].z).toBe(1);
-    expect(store.getState().elementsById[windowId].extra_json?.security_risk).toBe(false);
   });
 
   it.each([false, true])('preserves a manual window security-risk override (hosted: %s)', (hosted) => {
@@ -113,45 +107,6 @@ describe('floor mutation invariants', () => {
     store.getState().updateElementsFloor([hosted ? wallId : windowId], 1);
     expect(store.getState().elementsById[windowId].coordinates[0].z).toBe(1);
     expect(store.getState().elementsById[windowId].extra_json?.security_risk).toBe(false);
-  });
-
-  it('migrates a legacy manual security-risk value before CSV save and floor round-trip', () => {
-    const { store } = seedWindow(false, false);
-    const legacyCsv = store.getState()
-      .generateCSV()
-      .replace('VulcanCsvVersion,6', 'VulcanCsvVersion,2\nProvenanceMarkers,2')
-      .replace(',""_window_security_risk_user_override"":true', '');
-    expect(legacyCsv).not.toContain('_window_security_risk_user_override');
-
-    const reloaded = createGeometryStore({ defaultDefaultsPath: null });
-    reloaded.getState().loadFromCSV(legacyCsv);
-    const loadedWindowId = reloaded.getState().elementIds.find(
-      (id) => reloaded.getState().elementsById[id].name === 'Window',
-    )!;
-    const loadedWindow = reloaded.getState().elementsById[loadedWindowId];
-
-    expect(loadedWindow._windowSecurityRiskUserOverride).toBe(true);
-    const savedAgain = reloaded.getState().generateCSV();
-    expect(savedAgain).toContain('ProvenanceMarkers,2');
-    expect(savedAgain).toContain('VulcanCsvVersion,2');
-    expect(savedAgain).toContain('_window_security_risk_user_override');
-
-    const savedReload = createGeometryStore({ defaultDefaultsPath: null });
-    savedReload.getState().loadFromCSV(savedAgain);
-    const savedReloadWindowId = savedReload.getState().elementIds.find(
-      (id) => savedReload.getState().elementsById[id].name === 'Window',
-    )!;
-    const savedReloadWindow = savedReload.getState().elementsById[savedReloadWindowId];
-    expect(savedReloadWindow._windowSecurityRiskUserOverride).toBe(true);
-
-    savedReload.getState().updateElement(savedReloadWindowId, {
-      coordinates: savedReloadWindow.coordinates.map((point) => ({ ...point, z: 1 })),
-    });
-    expect(savedReload.getState().elementsById[savedReloadWindowId].extra_json?.security_risk).toBe(false);
-    savedReload.getState().updateElement(savedReloadWindowId, {
-      coordinates: savedReloadWindow.coordinates.map((point) => ({ ...point, z: 0 })),
-    });
-    expect(savedReload.getState().elementsById[savedReloadWindowId].extra_json?.security_risk).toBe(false);
   });
 
   it('cascades changes to wall-derived storey heights after a floor move', () => {
@@ -178,7 +133,6 @@ describe('floor mutation invariants', () => {
     expect(store.getState().elementsById[wallId]._v).toBe(previousVersion + 1);
     const moved = store.getState().elementsById[windowId];
     expect(moved.coordinates).toEqual([{ x: 1, y: 0, z: 1 }, { x: 2, y: 0, z: 1 }]);
-    expect(moved.extra_json?.security_risk).toBe(false);
   });
 
   it('undoes and redoes a new floor and its element values together', () => {
@@ -188,17 +142,14 @@ describe('floor mutation invariants', () => {
     store.getState().updateElementsFloor([windowId], 2);
     vi.advanceTimersByTime(300);
     expect(store.getState().floors.some((floor) => floor.zIndex === 2)).toBe(true);
-    expect(store.getState().elementsById[windowId].extra_json?.security_risk).toBe(false);
 
     store.getState().undo();
     expect(store.getState().floors.some((floor) => floor.zIndex === 2)).toBe(false);
     expect(store.getState().elementsById[windowId].coordinates[0].z).toBe(0);
-    expect(store.getState().elementsById[windowId].extra_json?.security_risk).toBe(true);
 
     store.getState().redo();
     expect(store.getState().floors.some((floor) => floor.zIndex === 2)).toBe(true);
     expect(store.getState().elementsById[windowId].coordinates[0].z).toBe(2);
-    expect(store.getState().elementsById[windowId].extra_json?.security_risk).toBe(false);
   });
 
   it.each([['individual', 1], ['bulk', 1], ['individual', -1], ['bulk', -1]] as const)(
@@ -220,7 +171,7 @@ describe('floor mutation invariants', () => {
         floorId: store.getState().floors.find((floor) => floor.zIndex === targetZ)!.id,
         base_height: targetZ === 1 ? 3.2 : -1.6,
         mid_height: targetZ === 1 ? 3.8 : -1,
-        extra_json: { security_risk: false, window_part_list: [{ mid_height_air_flow_path: targetZ === 1 ? 3.7 : -1.1 }] },
+        extra_json: { window_part_list: [{ mid_height_air_flow_path: targetZ === 1 ? 3.7 : -1.1 }] },
       });
   });
 

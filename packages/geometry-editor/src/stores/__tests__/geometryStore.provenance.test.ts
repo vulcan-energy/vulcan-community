@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import type { BuildingElementTransparent } from '../../geometry/types';
 import { createGeometryStore } from '../geometryStore';
 import { HISTORY_CAPTURE_QUIET_MS } from '../geometryStore/slices/historySlice';
 import { provenanceOf } from '../../lib/provenance';
@@ -139,7 +140,7 @@ it('an entry for one of two elements that share a name in a zone is neither save
   // A file can name two elements alike (the editor itself refuses it).
   const twins = open(saved.replaceAll('Side window', 'Front window'));
   expect(twins.getState().provenance).toEqual({});
-  const first = twins.getState().elementIds.find((id) => twins.getState().elementsById[id]?.frame_area_fraction === 0.3);
+  const first = twins.getState().elementIds.find((id) => (twins.getState().elementsById[id] as BuildingElementTransparent | undefined)?.frame_area_fraction === 0.3);
   twins.getState().updateElement(first!, { frame_area_fraction: defaultValue(twins) } as never);
   expect(Object.keys(twins.getState().provenance)).toEqual([first]);
   expect(twins.getState().getDocumentCsv()).not.toContain('Provenance,');

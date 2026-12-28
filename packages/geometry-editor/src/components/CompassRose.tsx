@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { PanelTitleHelp } from './Tooltip';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   useGeometryStore,
@@ -86,18 +87,20 @@ export const CompassRose: React.FC<CompassRoseProps> = ({ headerAccessory }) => 
   return (
     <div className="compass-rose-control">
       <div className="compass-rose-header">
-        <div
+        <h2
           className="controls-label compass-rose-title"
         >
-          Compass
-        </div>
+          <PanelTitleHelp id="compass" title="Compass" />
+        </h2>
         {headerAccessory ? (
           <div className="compass-rose-header-accessory">
             {headerAccessory}
           </div>
         ) : null}
       </div>
+      {/* Drag to turn; the offset field is the keyboard control. */}
       <div
+        role="presentation"
         ref={dialRef}
         data-testid="compass-rose-dial"
         className="compass-rose"
@@ -186,6 +189,8 @@ export const CompassRose: React.FC<CompassRoseProps> = ({ headerAccessory }) => 
             if (e.key === 'Enter') {
               e.currentTarget.blur();
             } else if (e.key === 'Escape') {
+              // The field takes Escape (it puts its value back): the canvas does not also leave the field.
+              e.preventDefault();
               syncOffset(currentOffset);
             }
           }}

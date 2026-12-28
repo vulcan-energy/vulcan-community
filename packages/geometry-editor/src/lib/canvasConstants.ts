@@ -33,7 +33,8 @@ export const CANVAS_CONSTANTS = {
   },
 
   VIEW: {
-    MIN_SCALE: 0.5,
+    // 10 px a metre: the editor shows External shading objects up to 40 m from the home on a laptop screen.
+    MIN_SCALE: 0.2,
     MAX_SCALE: 9,
   },
 

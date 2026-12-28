@@ -45,8 +45,7 @@ export function proposeFlatRoofEdgeThermalBridges(
     if (!isFlatRoofDeckLineForTb(o)) continue;
     const c = o.coordinates;
     if (!c || c.length < 2) continue;
-    const h = typeof o.height === 'number' && o.height > 0 ? o.height : 0;
-    if (h <= 0) continue;
+    if (typeof o.height !== 'number' || !(o.height > 0)) continue;
     const z = flatRoofDeckElevationMForTb(o, floors);
     const junctionCode = 'E14';
 

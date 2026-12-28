@@ -7,6 +7,7 @@ import { canonicalGeometrySchemaPort } from '../../lib/geometrySchemaPort';
 import { unsetMetadataInputIssues } from '../../lib/globalSettingsValidation';
 import { setFabricPresetRules } from '../../lib/fabricPreset';
 import { fakeFabricPresetRules } from '../../lib/__tests__/fakeFabricPresets';
+import { hemieRowSummary, noRoofLocationNote, parseHemieConstruction } from '../../lib/hemieFabric';
 import { A7_AREAL_HEAT_CAPACITY_INPUT, A7_TARGET_BUNDLE_ID, type ArealHeatCapacityInput } from '../../../../geometry-editor-host/src/schemaPort';
 
 it('never writes a model-input metadata row with a blank value', () => {
@@ -26,6 +27,17 @@ it('reads the pin from the Metadata rows only, and identical repeats are not a c
   expect(pinOf(`Metadata,,\nTargetBundleId,${id},\nTargetBundleId,${id},\n`)).toBe(id);
   expect(pinOf('Metadata,,\nVulcanCsvVersion,3\n\nZone,,\nName,Type,volume,floor_area,height,simplified thermal bridging\nZone 1,Zone,10,4,2.5,FALSE\n\nLighting,,\nName,Zone,efficacy,count,power,base_height,coords,extra_json\nTargetBundleId,Zone 1,,,,,,\n')).toBeUndefined();
   expect(() => pinOf(`Metadata,,\nTargetBundleId,${id},\nTargetBundleId,other,\n`)).toThrow('different TargetBundleId values');
+});
+
+it('refuses a file with two different Postcode rows on open, and names the fix', () => {
+  const postcodeOf = (csv: string) => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().loadFromCSV(csv);
+    return store.getState().propertyPostcode;
+  };
+  expect(postcodeOf('Metadata,,\nPostcode,MK42 0AA,\nPostcode,MK42 0AA,\n')).toBe('MK42 0AA');
+  expect(() => postcodeOf('Metadata,,\nPostcode,MK42 0AA,\nPostcode,EC2A 4NE,\n'))
+    .toThrow('The file has different Postcode values. Keep one Postcode row and open the file again.');
 });
 
 it('a document with no pin saves the a7 pin, except the core mode, and reads back the same', () => {
@@ -119,19 +131,19 @@ Partition,Living,BuildingElementAdjacentConditionedSpace,10,90,4,2.5,90,0,FALSE,
     store.getState().loadFromCSV(csv(target));
     // Save and load again: the derived values are stable.
     store.getState().loadFromCSV(store.getState().generateCSV({ allowUnresolvedMigration: true }));
-    const extra = (name: string) => Object.values(store.getState().elementsById).find((e) => e.name === name)!.extra_json as Record<string, any>;
+    const extra = (name: string) => Object.values(store.getState().elementsById).find((e) => e.name === name)!.extra_json as Record<string, unknown>;
     return { cavity: extra('Cavity'), chosen: extra('Chosen'), partition: extra('Partition') };
   };
   const a7 = load('a7');
   expect(a7.cavity.areal_heat_capacity).toBe('Very heavy');
-  expect(a7.cavity.vulcan_assembly_v1.arealHeatCapacityWrittenToElement_J_m2K).toBe(250000);
+  expect(a7.cavity.vulcan_assembly_v1).toMatchObject({ arealHeatCapacityWrittenToElement_J_m2K: 250000 });
   expect(a7.partition.areal_heat_capacity).toBe('Light');
   const onA9 = load('a9');
   expect(onA9.cavity.areal_heat_capacity).toBe('Very light');
-  expect(onA9.cavity.vulcan_assembly_v1.arealHeatCapacityWrittenToElement_J_m2K).toBe(240000);
+  expect(onA9.cavity.vulcan_assembly_v1).toMatchObject({ arealHeatCapacityWrittenToElement_J_m2K: 240000 });
   // a9 takes a number on a partition: the half layer sum, which the converter doubles.
   expect(onA9.partition.areal_heat_capacity).toBe(85000);
-  expect(onA9.partition.vulcan_assembly_v1.arealHeatCapacityWrittenToElement_J_m2K).toBe(85000);
+  expect(onA9.partition.vulcan_assembly_v1).toMatchObject({ arealHeatCapacityWrittenToElement_J_m2K: 85000 });
   expect(onA9.chosen.areal_heat_capacity).toBe('Very heavy');
   // HEM:EPC takes a number on every element.
   const onEpc = load('epc');
@@ -142,12 +154,12 @@ Partition,Living,BuildingElementAdjacentConditionedSpace,10,90,4,2.5,90,0,FALSE,
   // Changing the target in the session re-derives them the same way: a7 → a9 → a7.
   const store = createGeometryStore({ defaultDefaultsPath: null, arealHeatCapacityForPin: (id) => targets[id] });
   store.getState().loadFromCSV(csv('a7'));
-  const extra = (name: string) => Object.values(store.getState().elementsById).find((e) => e.name === name)!.extra_json as Record<string, any>;
+  const extra = (name: string) => Object.values(store.getState().elementsById).find((e) => e.name === name)!.extra_json as Record<string, unknown>;
   store.getState().setTargetBundleId('a9');
   expect([extra('Cavity').areal_heat_capacity, extra('Partition').areal_heat_capacity, extra('Chosen').areal_heat_capacity]).toEqual(['Very light', 85000, 'Very heavy']);
   store.getState().setTargetBundleId('a7');
   expect([extra('Cavity').areal_heat_capacity, extra('Partition').areal_heat_capacity, extra('Chosen').areal_heat_capacity]).toEqual(['Very heavy', 'Light', 'Very heavy']);
-  expect(extra('Partition').vulcan_assembly_v1.arealHeatCapacityWrittenToElement_J_m2K).toBe(75000);
+  expect((extra('Partition').vulcan_assembly_v1 as Record<string, unknown>).arealHeatCapacityWrittenToElement_J_m2K).toBe(75000);
 });
 
 // A target switch never changes what the user typed: a number where the new target takes a class
@@ -336,13 +348,13 @@ it('keeps a typed storeys in dwelling through an existing building save, so it i
   expect(reopened.getState().generateCSV({ allowUnresolvedMigration: true })).toMatch(/^General_storeys_in_dwelling,3,/m);
 });
 
-it("gives a saved existing building's blank loft insulation location 'unknown' on open, and keeps a stated one", () => {
+it("keeps a saved existing building's blank loft insulation location, and the Fabric tab says the roof has no insulation", () => {
   const epc = { ...canonicalGeometrySchemaPort, targetRules: (settings: Record<string, unknown>) => ({ constructionBands: settings.IsExistingBuilding === true }) };
-  const open = (row: string, own = '') => {
-    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: epc });
-    const result = store.getState().loadFromCSV(`Metadata,,
+  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: epc });
+  // A file saved before new models started the loft at Not known (25 Nov): it runs as no insulation.
+  const result = store.getState().loadFromCSV(`Metadata,,
 IsExistingBuilding,TRUE
-HEMIE_construction_unheated_pitched_roof,"${row}"
+HEMIE_construction_unheated_pitched_roof,"{""joist_depth"":100}"
 
 Zone,,
 Name,Type,volume,floor_area,height,simplified thermal bridging
@@ -350,25 +362,14 @@ Living,Zone,60,25,2.4,FALSE
 
 Exposed Elements,,
 Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
-Loft,Living,BuildingElementOpaque,14,45,5,2.8,180,2.4,TRUE,FALSE,,"0,0,2.4|5,0,2.4|5,2,4.4|0,2,4.4","${own}"
+Loft,Living,BuildingElementOpaque,14,45,5,2.8,180,2.4,TRUE,FALSE,,"0,0,2.4|5,0,2.4|5,2,4.4|0,2,4.4",
 `);
-    return { result, row: JSON.parse(store.getState().complianceSettings.hemieSettings!.HEMIE_construction_unheated_pitched_roof!), csv: store.getState().generateCSV({ allowUnresolvedMigration: true }) };
-  };
-  // The old saved blank: the run took no insulation.
-  const blank = open('{""joist_depth"":100}');
-  expect(blank.row).toEqual({ joist_depth: 100, insulation_location: 'unknown' });
-  expect(blank.result.notices.join('\n')).toMatch(/Loft insulation location is now unknown, because the file states no insulation location, U-value or build-up for the loft/);
-  expect(blank.csv).toMatch(/^HEMIE_construction_unheated_pitched_roof,.*""insulation_location"":""unknown""/m);
-  // A location the user chose, on the setting or the loft, stays.
-  expect(open('{""insulation_location"":""at_rafters""}').row).toEqual({ insulation_location: 'at_rafters' });
-  // A stated U-value needs no location, on the setting or the loft.
-  expect(open('{""u_value"":0.2}').row).toEqual({ u_value: 0.2 });
-  const ownU = open('{""joist_depth"":100}', '{""u_value"":0.2}');
-  expect(ownU.row).toEqual({ joist_depth: 100 });
-  expect(ownU.result.notices.join('\n')).not.toMatch(/Loft insulation/);
-  const ownLocation = open('{""joist_depth"":100}', '{""insulation_location"":""at_joists""}');
-  expect(ownLocation.row).toEqual({ joist_depth: 100 });
-  expect(ownLocation.result.notices.join('\n')).not.toMatch(/Loft insulation/);
+  expect(result.notices.join('\n')).not.toMatch(/Loft insulation/);
+  const row = parseHemieConstruction(store.getState().complianceSettings.hemieSettings!.HEMIE_construction_unheated_pitched_roof!)!;
+  expect(row).toEqual({ joist_depth: 100 });
+  // The Fabric tab's row (HemieSettings.tsx) and the field's help (noRoofLocationNote).
+  expect(hemieRowSummary('unheated_pitched_roof', row)).toContainEqual({ text: 'No location, so no insulation', tone: 'warning' });
+  expect(noRoofLocationNote('unheated_pitched_roof', row.insulation_location)).toMatch(/^With no location, the roof has no insulation/);
 });
 
 it("moves a saved roof insulation location that does not describe the roof to its equivalent on open, now or when the rules arrive", () => {

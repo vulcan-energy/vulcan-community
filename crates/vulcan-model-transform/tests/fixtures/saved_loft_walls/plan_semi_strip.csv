@@ -1,0 +1,52 @@
+Metadata,,
+VulcanCsvVersion,4
+HEMIE_age_band,C
+HEMIE_construction_external_wall,"{""retrofit_insulation"":false,""wall_construction_type"":""cavity""}"
+General_storeys_in_dwelling,2
+General_build_type,semi_detached_end_terrace
+NumberOfHabitableRooms,4
+HEMIE_number_of_open_fireplaces,0
+HEMIE_double_glazing_installation_period,double_glazing_pre_2002
+HEMIE_distant_shading,"{""reference_segment_reference_orientation_plus_180"":{""reference_orientation"":180.0,""roof_shading"":true,""shading_fraction"":""Moderate""},""reference_segment_reference_orientation_plus_270"":{""reference_orientation"":180.0,""roof_shading"":false,""shading_fraction"":""Very light""},""reference_segment_reference_orientation_plus_90"":{""reference_orientation"":180.0,""roof_shading"":false,""shading_fraction"":""Light""},""shading_segment_reference_orientation"":{""reference_orientation"":180.0,""roof_shading"":false,""shading_fraction"":""Very light""}}"
+HEMIE_construction_sheltered_wall,"{""wall_construction_type"":""timber frame""}"
+HEMIE_construction_unheated_pitched_roof,"{""insulation_location"":""at_joists"",""insulation_thickness"":270.0}"
+
+Zone,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Zone 1,Zone,,,,FALSE,26.18,78.54
+
+Exposed Elements,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Wall 0-0,Zone 1,BuildingElementOpaque,19.64,90,8.4,2.65,270,0,FALSE,FALSE,,"-2.700,4.200,0.000|-2.700,-4.200,0.000","{}"
+Wall 0-1,Zone 1,BuildingElementOpaque,10.77,90,5.4,2.65,180,0,FALSE,FALSE,,"-2.700,-4.200,0.000|2.700,-4.200,0.000","{}"
+Wall 0-3,Zone 1,BuildingElementOpaque,12.62,90,5.4,2.65,0,0,FALSE,FALSE,,"2.700,4.200,0.000|-2.700,4.200,0.000","{}"
+Wall 1-4,Zone 1,BuildingElementOpaque,17.54,90,8.4,2.4,270,2.65,FALSE,FALSE,,"-2.700,4.200,1.000|-2.700,-4.200,1.000","{}"
+Wall 1-5,Zone 1,BuildingElementOpaque,11.27,90,5.4,2.4,180,2.65,FALSE,FALSE,,"-2.700,-4.200,1.000|2.700,-4.200,1.000","{}"
+Wall 1-7,Zone 1,BuildingElementOpaque,11.27,90,5.4,2.4,0,2.65,FALSE,FALSE,,"2.700,4.200,1.000|-2.700,4.200,1.000","{}"
+Door 1,Zone 1,BuildingElementOpaque,1.85,90,0.9,2.056,180,0,FALSE,TRUE,Wall 0-1,"-2.600,-4.200,0.000|-1.700,-4.200,0.000","{""is_front_door"":true}"
+Roof 1,Zone 1,BuildingElementOpaque,,,,,,,,FALSE,,,"{""hemie_bundle"":{""bundle_id"":""roof-1"",""bundle_name"":""Roof 1"",""kind"":""roof"",""room_slopes"":""dual"",""parameters"":{""at"":{""x"":0.0,""y"":0.0},""ceilingWidth"":3.0,""edges"":{""Party Wall 1-6"":""gable"",""Wall 1-4"":""gable"",""Wall 1-5"":""eaves"",""Wall 1-7"":""eaves""},""kneeWallHeight"":1.79,""level"":1,""maxCeilingHeight"":2.27,""pitchChoice"":40.0,""roomLength"":3.39,""roomPosition"":""Party Wall 1-6"",""roomWalls"":""set-in"",""roomWidth"":4.13,""use"":""room""},""role"":""slope:Wall 1-7""}}"
+
+Window Elements,,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json
+Window 2,Zone 1,BuildingElementTransparent,2.16,90,1.8,1.2,270,0.9,Wall 0-0,,,,,"-2.700,4.100,0.000|-2.700,2.300,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 3,Zone 1,BuildingElementTransparent,0.465,90,0.387,1.2,270,0.9,Wall 0-0,,,,,"-2.700,2.200,0.000|-2.700,1.813,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 4,Zone 1,BuildingElementTransparent,1.688,90,1.406,1.2,180,0.9,Wall 0-1,,,,,"-1.600,-4.200,0.000|-0.194,-4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 5,Zone 1,BuildingElementTransparent,1.688,90,1.406,1.2,0,0.9,Wall 0-3,,,,,"2.600,4.200,0.000|1.194,4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 6,Zone 1,BuildingElementTransparent,2.16,90,1.8,1.2,270,3.55,Wall 1-4,,,,,"-2.700,4.100,1.000|-2.700,2.300,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 7,Zone 1,BuildingElementTransparent,0.465,90,0.387,1.2,270,3.55,Wall 1-4,,,,,"-2.700,2.200,1.000|-2.700,1.813,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 8,Zone 1,BuildingElementTransparent,1.688,90,1.406,1.2,180,3.55,Wall 1-5,,,,,"-2.600,-4.200,1.000|-1.194,-4.200,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 9,Zone 1,BuildingElementTransparent,1.688,90,1.406,1.2,0,3.55,Wall 1-7,,,,,"2.600,4.200,1.000|1.194,4.200,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
+
+Ground Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
+Floor,Zone 1,BuildingElementGround,45.36,,,,19.2,Suspended_floor,,0.3,,,"-2.700,4.200,0.000|-2.700,-4.200,0.000|2.700,-4.200,0.000|2.700,4.200,0.000","{}"
+
+Non-Exposed Elements,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
+Party Wall 0-2,Zone 1,BuildingElementPartyWall,22.26,90,8.4,2.65,,,"2.700,-4.200,0.000|2.700,4.200,0.000","{""party_wall_cavity_type"":""unfilled_unsealed""}"
+Party Wall 1-6,Zone 1,BuildingElementPartyWall,20.16,90,8.4,2.4,,,"2.700,-4.200,1.000|2.700,4.200,1.000","{""party_wall_cavity_type"":""unfilled_unsealed""}"
+Internal Floor 1,Zone 1,BuildingElementAdjacentConditionedSpace,90.72,180,6.735,6.735,,,"-2.700,4.200,1.000|-2.700,-4.200,1.000|2.700,-4.200,1.000|2.700,4.200,1.000","{""internal_partition_area_basis"":""both_faces""}"
+
+Systems,,
+Name,Zone,Type
+Boiler,Zone 1,System

@@ -288,7 +288,7 @@ describe('B3 box bay as tall as the bungalow wall, under a hipped house roof at 
     expect(eaves('E11').reduce((s, l) => s + l, 0)).toBeCloseTo(11.08 - 2.4, 2);
   });
 
-  it('warm: a hand edit that keeps the area moves a tagged valley off the house slope: no R10 there, and the outline shows changed', () => {
+  it('warm: a hand edit that keeps the area moves a tagged valley off the house slope: no R10 there, and the roof is kept as drawn', () => {
     const { store } = bayUnder('vaulted');
     const all = () => Object.values(store.getState().elementsById);
     const left = elementNamed(store, 'Bay 1 roof left side slope');
@@ -296,7 +296,7 @@ describe('B3 box bay as tall as the bungalow wall, under a hipped house roof at 
     expect(roofOutlineChanged(anchor(), all())).toBe(false);
     // The left slope moved 0.30 m north: the same area, its valley edge off the house slope.
     store.getState().updateElementsBulk({ [left.id]: { coordinates: left.coordinates.map((q) => ({ ...q, y: q.y + 0.3 })) } as Partial<Element> });
-    expect(roofOutlineChanged(anchor(), all())).toBe(true);
+    expect(roofParameters(anchor())!.drawn).toBe(true);
     const rows = schedule(store.getState().generateCSV({ allowUnresolvedMigration: true }));
     const valleys = of(rows, 'R10').filter((r) => r.openingName.endsWith('↔ Roof 1 Wall (S) slope'));
     expect(valleys.map((r) => r.parentElementForTb)).toEqual(['Bay 1 roof right side slope']);

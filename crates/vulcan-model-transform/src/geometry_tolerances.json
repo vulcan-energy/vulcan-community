@@ -1,0 +1,44 @@
+{
+  "about": "Distances and counts of the drawing rules the converter and the editor both apply: one copy, read by builder.rs, shared_walls.rs, hemie_parts.rs and hemie.rs, and by geometry-editor geometry/constants.ts (and through it lib/fitRoof.ts), lib/dormerGeometry.ts, lib/effectiveDwellingDetails.ts, lib/groundExposedPerimeter.ts, lib/suspendedFloorGeometry.ts, lib/opaqueFabricVariant.ts, lib/roofPart.ts, lib/zoneDerivation.ts and geometry/validation/validateElement.ts, and by the address estimate (ridge_point_m and fit_on_line_m: fitRoof.ts and the estimate's mono room section; angle_limits along_ridge and slope_away: the walls and slopes of its roof parts; party_side: the map's built form).",
+  "min_bearing_segment_m": 0.0005,
+  "plan_mm": 0.001,
+  "exact_m": 1e-9,
+  "room_above_storey_behind_m": 0.1,
+  "outline_tol_m": 0.1,
+  "roof_line_tol_m": 0.3,
+  "roof_edge_join_m": 0.05,
+  "ridge_point_m": 0.3,
+  "fit_on_line_m": 0.02,
+  "roof_short_wall_m": 0.3,
+  "host_wall_tol_m": 0.05,
+  "drawn_at_zero_tolerance_m": 0.25,
+  "shared_line_side_probe_m": 0.1,
+  "floor_snap_m": 0.3,
+  "floor_reach_m": 0.35,
+  "wall_along_edge_sine": 0.08,
+  "wall_under_floor_samples": 20,
+  "wall_under_floor_side_offset_m": 0.05,
+  "roof_variant": {
+    "about": "A sloped opaque element takes the roof defaults: not a vertical wall, nor a floor (floor_deg within eps).",
+    "floor_deg": 180.0,
+    "eps": 0.001
+  },
+  "angle_limits": {
+    "about": "Limits (degrees) between two ways in plan. A limit between two kinds (along_ridge, high_side, slope_away, faces, party_side's opposite) counts the rounding_deg in: a way no more than the limit + rounding_deg from another is within it (hemie.rs turned_within, shared_tables.rs within_limit; constants.ts turnedWithin, withinLimit). A limit that groups ways (nearer, party_side's sides) counts it out: a way short of the limit by more than rounding_deg is in the group (shared_tables.rs short_of_limit, nearer; constants.ts shortOfLimit, nearer, nearerLine). Either way, a wall or slope drawn at the limit, as a part turned 30°, 45° or 60° draws it, goes one way at every bearing (a centimetre on a 0.6 m wall is about 1°). along_ridge: a wall runs along a ridge (a knee wall or a high wall), else across it (a gable), and an edge of a one-way room's outline is on its high side (roofPart.ts runsAlongRidge; hemie.rs across_ridge, storeys_behind). high_side: a wall is in the line of a one-way room's high wall (hemie.rs high_wall). nearer: a way is nearer another, or its opposite, than the way square to it when less than nearer_deg - rounding_deg apart, so a way at 45° to another is never with it (hemie.rs nearer, nearer_line; constants.ts nearerLine): the sides a roof's slopes face, a roof's ridge slope, a plane's eaves, a hip end, two pieces of one gable end, a pyramid roof's sides along its ridge (fitRoof.ts), a line up a slope (roofPart.ts runsUpSlope), the slopes over a room (roofPart.ts slopesOneWayOf). join_along: a join runs along a wing's ridge, for the fitted roof's cut order: a limit between two kinds, the rounding counted in, so a part turned 45° counts its join along the ridge (fitRoof.ts joinAlongRidge). party_side: party walls facing short of it apart are on one side of the dwelling, and two sides within it of opposite are opposite (epc_mappings.rs built form). faces: two drawn roof planes face each other past it (roofPart.ts, a plane that rises past another). same_way: a bay's one roof slope faces the way the bay faces (hemie_bundles.rs bay roof, shared_tables.rs same_way). slope_away: a slope over a room in the roof faces away from the room's ridge slope, so the room slopes two ways (roofPart.ts slopesOneWay; hemie.rs room_in_roof for a room drawn by hand, roof for a loft roof's two ways).",
+    "rounding_deg": 1.0,
+    "along_ridge_deg": 60.0,
+    "high_side_deg": 30.0,
+    "nearer_deg": 45.0,
+    "slope_away_deg": 135.0,
+    "party_side_deg": 30.0,
+    "faces_deg": 120.0,
+    "join_along_deg": 45.0,
+    "same_way_deg": 0.0
+  },
+  "dormer_front_window": {
+    "about": "A dormer's front window: its least sill and height, and the gap the editor leaves between its top and the top of the front wall. The converter refuses a saved window above its front wall and names the fixes from these.",
+    "min_sill_m": 0.05,
+    "min_height_m": 0.25,
+    "head_clearance_m": 0.15
+  }
+}

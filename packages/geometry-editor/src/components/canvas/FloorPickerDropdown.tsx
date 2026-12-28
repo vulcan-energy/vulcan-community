@@ -1,19 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
 import { DeleteConfirmModal } from '../DeleteConfirmModal';
 import { DraftSafeNumberInput } from '../DraftSafeNumberInput';
 import { readNumberText } from '../numericDraftInput';
 import { ValidationIndicator } from '../ValidationIndicator';
+import { Tooltip } from '../Tooltip';
 import { getElementCanvasFloorZValue } from '../../lib/elementCanvasFloor';
 import { deletionSet } from '../../lib/deletionSet';
 import type { Element, Floor } from '../../geometry/types';
 import type { ValidationIssue, ValidationResult } from '../../geometry/validation/types';
 import {
   FLOOR_STACK_WARNING_FIELD_KEY,
-  FLOOR_STACK_WARNING_MESSAGE,
+  FLOOR_STACK_FLOOR_MESSAGE,
 } from '../../geometry/validation/validateElement';
 import {
   floorsWithEffectiveZones,
@@ -34,6 +35,7 @@ import {
 } from '../../lib/storeySemantics';
 import '../FilesDropdownPrimitives.css';
 import './FloorPickerDropdown.css';
+import { ContainedClickLabel } from '../ContainedClickLabel';
 
 interface FloorPickerDropdownProps {
   currentFloorZ: number;
@@ -58,6 +60,8 @@ interface FloorPickerDropdownProps {
   addDisabled?: boolean;
   /** An existing building on HEM:EPC (construction bands): it takes the converter's floor zone, shown as fixed. */
   existingBuilding?: boolean;
+  /** A storey's label in this model (`useFloorLabel`). */
+  floorLabel?: (zIndex: number) => string;
 }
 
 type FloorRow = {
@@ -67,14 +71,10 @@ type FloorRow = {
 };
 
 const TOAST_DURATION_MS = 2400;
-const FLOOR_STACK_WARNING = FLOOR_STACK_WARNING_MESSAGE;
+const FLOOR_STACK_WARNING = FLOOR_STACK_FLOOR_MESSAGE;
 
 function isFloorStackWarning(warning: ValidationIssue): boolean {
   return warning.source === 'geometry' && warning.fieldKey === FLOOR_STACK_WARNING_FIELD_KEY;
-}
-
-function floorLabel(zIndex: number): string {
-  return fhsFloorLabelForCanvasFloor(zIndex);
 }
 
 function floorCountLabel(count: number): string {
@@ -88,6 +88,13 @@ function roundMetres(m: number): number {
 function formatMetres(m: number): string {
   return roundMetres(m).toString();
 }
+
+/** A floor's heights in the floor list: the column name, the field's name and its hover title. */
+export const FLOOR_FIELDS = {
+  base: { name: 'Base', aria: 'Base height', title: 'Base' },
+  height: { name: 'Ceiling height', aria: 'Ceiling height', title: 'Ceiling height (floor to ceiling)' },
+  zone: { name: 'Floor zone', aria: 'Floor zone', title: 'Floor zone (ceiling to the floor above)' },
+} as const;
 
 export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
   currentFloorZ,
@@ -103,7 +110,9 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
   getElementValidation,
   addDisabled = false,
   existingBuilding = false,
+  floorLabel = fhsFloorLabelForCanvasFloor,
 }) => {
+  const addInputId = useId();
   const [isOpen, setIsOpen] = useState(false);
   const [newFloorZInput, setNewFloorZInput] = useState('');
   // The floor number's text is not a whole number: nothing is added and nothing is previewed.
@@ -236,7 +245,7 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
       const rounded = roundMetres(parsed);
       const targetFloorId = existing?.id ?? onEnsureFloorForZ?.(rowFloor.zIndex);
       if (!targetFloorId) {
-        setToastMessage(`${field === 'base' ? 'Base' : field === 'height' ? 'Ceiling height' : 'Floor zone'} cannot be saved until this floor exists`);
+        setToastMessage(`${FLOOR_FIELDS[field].name} cannot be saved until this floor exists`);
         return;
       }
       onUpdateFloor?.(
@@ -376,19 +385,13 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
             const heightTyped = row.floor.heightUserOverride === true && row.floor.height > 0 ? formatMetres(row.floor.height) : '';
             const zoneTyped = !existingBuilding && typeof realFloor?.floorZone === 'number' ? formatMetres(realFloor.floorZone) : '';
             const hasFloorStackWarning = floorStackWarningsByFloorId.has(row.floor.id);
-            const METRIC = {
-              base: { name: 'Base', aria: 'Base height', title: 'Base' },
-              height: { name: 'Ceiling height', aria: 'Ceiling height', title: 'Ceiling height (floor to ceiling)' },
-              zone: { name: 'Floor zone', aria: 'Floor zone', title: 'Floor zone (ceiling to the floor above)' },
-            } as const;
             const metric = (field: 'base' | 'height' | 'zone', typed: string, derived: number | null) => {
-              const { name, aria, title } = METRIC[field];
+              const { name, aria, title } = FLOOR_FIELDS[field];
               const key = `${field}:${row.floor.id}`;
               return (
-                <label
+                <ContainedClickLabel
                   className="floor-picker-height-shell"
                   title={`${title} of ${floorLabel(row.floor.zIndex)}, in metres${field === 'height' && ceiling === 0 ? ' (default until typed or drawn)' : ''}`}
-                  onClick={(event) => event.stopPropagation()}
                 >
                   <span className="floor-picker-metric-label">{name}</span>
                   <DraftSafeNumberInput
@@ -407,50 +410,53 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
                     }}
                   />
                   <span className="floor-picker-height-unit">m</span>
-                </label>
+                </ContainedClickLabel>
               );
             };
             // HEM:EPC fixes an existing building's floor zone: it reads as text.
             const fixedZone = (
-              <span
-                className="floor-picker-height-shell floor-picker-height-shell-fixed"
-                title={`Floor zone of ${floorLabel(row.floor.zIndex)}: HEM:EPC fixes it for an existing building`}
-                onClick={(event) => event.stopPropagation()}
-              >
-                <span className="floor-picker-metric-label">Floor zone</span>
-                <output className="floor-picker-metric-value" aria-label={`Floor zone for ${floorLabel(row.floor.zIndex)} in metres`}>{zone === undefined ? '—' : formatMetres(zone)}</output>
-                <span className="floor-picker-height-unit">m</span>
-              </span>
+              <Tooltip tier="hint" text={`Floor zone of ${floorLabel(row.floor.zIndex)}: HEM:EPC fixes it for an existing building`}>
+                <span
+                  role="presentation"
+                  className="floor-picker-height-shell floor-picker-height-shell-fixed"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <span className="floor-picker-metric-label">Floor zone</span>
+                  <output className="floor-picker-metric-value" aria-label={`Floor zone for ${floorLabel(row.floor.zIndex)} in metres`}>{zone === undefined ? '—' : formatMetres(zone)}</output>
+                  <span className="floor-picker-height-unit">m</span>
+                </span>
+              </Tooltip>
             );
 
             return (
               <div key={row.floor.id} className="floor-picker-row-shell">
-                <button
-                  type="button"
-                  className={`floor-picker-row ${isActive ? 'floor-picker-row-active' : ''}`}
-                  onClick={() => {
-                    onSelectFloor(row.floor.zIndex);
-                    setIsOpen(false);
-                  }}
-                  role="option"
-                  aria-selected={isActive}
-                  title={`Switch to ${floorLabel(row.floor.zIndex)}`}
-                >
-                  <div className="floor-picker-row-main">
-                    <div className="floor-picker-row-summary">
-                      <span className="floor-picker-row-title">{floorLabel(row.floor.zIndex)}</span>
-                      <span className="floor-picker-row-meta">{floorCountLabel(row.elementCount)}</span>
-                      {hasFloorStackWarning ? (
-                        <ValidationIndicator
-                          hasIssues
-                          issues={[FLOOR_STACK_WARNING]}
-                          variant="warning"
-                          size="small"
-                        />
-                      ) : null}
+                <Tooltip tier="hint" text={`Switch to ${floorLabel(row.floor.zIndex)}`}>
+                  <button
+                    type="button"
+                    className={`floor-picker-row ${isActive ? 'floor-picker-row-active' : ''}`}
+                    onClick={() => {
+                      onSelectFloor(row.floor.zIndex);
+                      setIsOpen(false);
+                    }}
+                    role="option"
+                    aria-selected={isActive}
+                  >
+                    <div className="floor-picker-row-main">
+                      <div className="floor-picker-row-summary">
+                        <span className="floor-picker-row-title">{floorLabel(row.floor.zIndex)}</span>
+                        <span className="floor-picker-row-meta">{floorCountLabel(row.elementCount)}</span>
+                        {hasFloorStackWarning ? (
+                          <ValidationIndicator
+                            hasIssues
+                            issues={[FLOOR_STACK_WARNING]}
+                            variant="warning"
+                            size="small"
+                          />
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                </button>
+                  </button>
+                </Tooltip>
                 {onUpdateFloor ? (
                   <>
                     {metric('base', baseTyped, baseElevation)}
@@ -459,14 +465,11 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
                     {!hasZone ? null : existingBuilding ? fixedZone : metric('zone', zoneTyped, zone ?? null)}
                   </>
                 ) : null}
-                {!isPlaceholderFloor && <button
+                {!isPlaceholderFloor && <Tooltip tier="hint" text={row.elementCount > 0
+                      ? `Delete ${floorLabel(row.floor.zIndex)} and ${floorCountLabel(row.elementCount)}`
+                      : `Delete ${floorLabel(row.floor.zIndex)}`}><button
                   type="button"
                   className="files-dropdown-action-btn floor-picker-delete-btn"
-                  title={
-                    row.elementCount > 0
-                      ? `Delete ${floorLabel(row.floor.zIndex)} and ${floorCountLabel(row.elementCount)}`
-                      : `Delete ${floorLabel(row.floor.zIndex)}`
-                  }
                   aria-label={`Delete ${floorLabel(row.floor.zIndex)}`}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -478,7 +481,7 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
                     <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" stroke="currentColor" strokeWidth="2" />
                     <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" stroke="currentColor" strokeWidth="2" />
                   </svg>
-                </button>}
+                </button></Tooltip>}
               </div>
             );
           })}
@@ -489,11 +492,13 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
       <div className="floor-picker-footer">
         <div className="floor-picker-add-row">
           <label
+            htmlFor={addInputId}
             className={`floor-picker-add-label ${addDisabled ? 'floor-picker-input-shell-disabled' : ''}`}
-            title="FHS floor number: F1 is ground, F0 is basement 1"
           >
             Add F
+            <Tooltip tier="hint" text="Floor number: F1 is the ground floor. F0 is the first basement.">
             <DraftSafeNumberInput
+              id={addInputId}
               ref={addInputRef}
               integer
               onUnreadableChange={setAddUnreadable}
@@ -501,7 +506,7 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
               value={newFloorZInput}
               onChange={(event) => setNewFloorZInput(event.target.value)}
               placeholder={String(suggestedNextStorey)}
-              aria-label="FHS floor number to add"
+              aria-label="Floor number to add"
               disabled={addDisabled}
               style={{ width: `${Math.max(1, (newFloorZInput || String(suggestedNextStorey)).length) + 0.5}ch` }}
               onKeyDown={(event) => {
@@ -511,29 +516,32 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
                 }
               }}
             />
+            </Tooltip>
           </label>
           <span className="floor-picker-add-preview floor-picker-add-preview-existing">
             {pendingAddExists && !addUnreadable ? `${pendingAddLabel} exists` : null}
           </span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm floor-picker-add-button"
-            onClick={() => handleAddFloor(false)}
-            disabled={addDisabled || addUnreadable}
-            title={addDisabled ? 'Add floor is unavailable in 3D view' : `Add ${pendingAddLabel}, empty`}
-          >
-            Empty
-          </button>
-          {canCopy ? (
+          <Tooltip tier="hint" text={addDisabled ? 'Switch to 2D view to add a floor' : `Add ${pendingAddLabel}, empty`}>
             <button
               type="button"
-              className="btn btn-primary btn-sm floor-picker-add-button"
-              onClick={() => handleAddFloor(true)}
-              disabled={addDisabled || addUnreadable}
-              title={addDisabled ? 'Add floor is unavailable in 3D view' : `Add ${pendingAddLabel} as a copy of ${fhsFloorCodeForCanvasFloor(copySourceZ)}`}
+              className="btn btn-secondary btn-sm floor-picker-add-button"
+              onClick={() => { if (!addDisabled && !addUnreadable) handleAddFloor(false); }}
+              aria-disabled={addDisabled || addUnreadable || undefined}
             >
-              {`Copy of ${fhsFloorCodeForCanvasFloor(copySourceZ)}`}
+              Empty
             </button>
+          </Tooltip>
+          {canCopy ? (
+            <Tooltip tier="hint" text={addDisabled ? 'Switch to 2D view to add a floor' : `Add ${pendingAddLabel} as a copy of ${fhsFloorCodeForCanvasFloor(copySourceZ)}`}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm floor-picker-add-button"
+                onClick={() => { if (!addDisabled && !addUnreadable) handleAddFloor(true); }}
+                aria-disabled={addDisabled || addUnreadable || undefined}
+              >
+                {`Copy of ${fhsFloorCodeForCanvasFloor(copySourceZ)}`}
+              </button>
+            </Tooltip>
           ) : null}
         </div>
         {canCopy ? (
@@ -553,30 +561,31 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
   return (
     <>
       <div className="floor-picker-container">
-        <button
-          ref={triggerRef}
-          type="button"
-          className={`standard-dropdown standard-dropdown-sm standard-dropdown-ghost floor-picker-trigger ${isOpen ? 'floor-picker-trigger-open' : ''}`}
-          onClick={() => {
-            if (!isOpen) setNewFloorZInput('');
-            setIsOpen(!isOpen);
-          }}
-          aria-expanded={isOpen}
-          aria-haspopup="listbox"
-          title="Current floor"
-        >
-          <span className="floor-picker-trigger-label" title={currentFloor ? floorLabel(currentFloor.zIndex) : floorLabel(currentFloorZ)}>
-            {currentFloor ? floorLabel(currentFloor.zIndex) : floorLabel(currentFloorZ)}
-          </span>
-          {floorStackWarningsByFloorId.size > 0 ? (
-            <ValidationIndicator
-              hasIssues
-              issues={[FLOOR_STACK_WARNING]}
-              variant="warning"
-              size="small"
-            />
-          ) : null}
-        </button>
+        <Tooltip tier="hint" text="Current floor">
+          <button
+            ref={triggerRef}
+            type="button"
+            className={`standard-dropdown standard-dropdown-sm standard-dropdown-ghost floor-picker-trigger ${isOpen ? 'floor-picker-trigger-open' : ''}`}
+            onClick={() => {
+              if (!isOpen) setNewFloorZInput('');
+              setIsOpen(!isOpen);
+            }}
+            aria-expanded={isOpen}
+            aria-haspopup="listbox"
+          >
+            <span className="floor-picker-trigger-label" title={currentFloor ? floorLabel(currentFloor.zIndex) : floorLabel(currentFloorZ)}>
+              {currentFloor ? floorLabel(currentFloor.zIndex) : floorLabel(currentFloorZ)}
+            </span>
+            {floorStackWarningsByFloorId.size > 0 ? (
+              <ValidationIndicator
+                hasIssues
+                issues={[FLOOR_STACK_WARNING]}
+                variant="warning"
+                size="small"
+              />
+            ) : null}
+          </button>
+        </Tooltip>
         {typeof window !== 'undefined' && dropdownElement ? ReactDOM.createPortal(dropdownElement, document.body) : null}
       </div>
 
@@ -584,7 +593,7 @@ export const FloorPickerDropdown: React.FC<FloorPickerDropdownProps> = ({
         isOpen={pendingDeleteFloor !== null}
         onClose={() => setPendingDeleteFloor(null)}
         onConfirm={handleDeleteConfirm}
-        title="Delete Floor"
+        title="Delete floor"
         message={(() => {
           if (!pendingDeleteFloor) return 'Are you sure you want to delete this floor?';
           const labels = Object.values(spaceLabelsById ?? {}).filter((label) => label.storey === pendingDeleteFloor.floor.zIndex).length;

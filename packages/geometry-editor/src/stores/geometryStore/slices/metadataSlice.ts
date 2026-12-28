@@ -2,19 +2,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { StateCreator } from 'zustand';
-import type { GuideOverlay, GuideOverlaySource } from '../../../geometry/guideOverlay';
+import type { GuideOverlay, GuideOverlayScale, GuideOverlaySource } from '../../../geometry/guideOverlay';
 import {
   resolveGuideOverlayForFloor,
   resolveGuideOverlaySourceForFloor,
   type GuideOverlayByFloor,
   type GuideOverlaySourceByFloor,
 } from '../../../geometry/guideOverlayByFloor';
+import { UNCALIBRATED_OVERLAY_PX_PER_M } from '../../../lib/planCorners';
 import type { GeometryState } from '../../geometryStore';
 import type { OpenedDevelopment } from '../../../lib/developmentContextShading';
 import type { BundledAssemblyLibrary } from '../../../lib/assemblyLibrary';
 import { fillLayerMaterialProperties } from '../../../lib/assemblyUserLibrary';
 import { refitDerivedFabricValues } from '../../../lib/assemblyFabric';
-import { openedNotice } from './ioSlice';
+import { appendedLateNotice, openedNotice } from './ioSlice';
 import type { CreationDefaultAssemblyIds } from '../../../lib/multiSelectAssemblyApply';
 import type { FabricPreset, UnusableFabricPreset } from '../../../lib/fabricPreset';
 import type { ExternalDetailProfileLink } from '../../../lib/assemblyTypes';
@@ -26,8 +27,8 @@ export interface MetadataSlice {
   defaultsPath?: string;
   setDefaultsPath: (path: string | undefined) => void;
   /** Loaded defaults JSON from this editor's defaultsPath file. */
-  defaultsJson: any | null;
-  setDefaultsJson: (json: any | null) => void;
+  defaultsJson: unknown;
+  setDefaultsJson: (json: unknown) => void;
   defaultsLoading: boolean;
   setDefaultsLoading: (loading: boolean) => void;
   /** Host-defined metadata rows preserved without giving the public editor feature semantics. */
@@ -53,9 +54,16 @@ export interface MetadataSlice {
   guideOverlaySource: GuideOverlaySource | null;
   guideOverlayByFloor: GuideOverlayByFloor;
   guideOverlaySourceByFloor: GuideOverlaySourceByFloor;
-  setGuideOverlay: (overlay: GuideOverlay | null) => void;
-  setGuideOverlaySource: (source: GuideOverlaySource | null) => void;
-  updateGuideOverlay: (updates: Partial<GuideOverlay>) => void;
+  /** These three write to the floor on show, or the one given. */
+  setGuideOverlay: (overlay: GuideOverlay | null, floorZ?: number) => void;
+  setGuideOverlaySource: (source: GuideOverlaySource | null, floorZ?: number) => void;
+  updateGuideOverlay: (updates: Partial<GuideOverlay>, floorZ?: number) => void;
+  /**
+   * Gives a plan its scale on every floor that shows one of its pictures (`paths`), in one edit.
+   * The picture whose corner is at `corner_m` keeps it there; another floor's position moves so that
+   * the same point of its picture stays over that corner, and the floors stay lined up.
+   */
+  scaleGuideOverlays: (paths: readonly string[], corner_m: GuideOverlay['pos_m'], scale: GuideOverlayScale) => void;
   clearGuideOverlay: () => void;
   /** Drop the active floor's own overlay record so it falls back to inheritance. */
   resetGuideOverlayForActiveFloor: () => void;
@@ -106,6 +114,23 @@ export type MetadataSliceOptions = Readonly<{
   schemaPort: GeometrySchemaPort;
 }>;
 
+/**
+ * The source records without a floor's own. Another floor that still shows its picture (moved, so with no
+ * source of its own) takes it.
+ */
+const withoutFloorSource = (
+  byFloor: GuideOverlayByFloor,
+  sourceByFloor: GuideOverlaySourceByFloor,
+  floorZ: number,
+): GuideOverlaySourceByFloor => {
+  const { [floorZ]: leaving, ...rest } = sourceByFloor;
+  if (!leaving) return rest;
+  for (const [key, overlay] of Object.entries(byFloor)) {
+    if (Number(key) !== floorZ && overlay.path === leaving.derived_overlay_path) rest[Number(key)] ??= leaving;
+  }
+  return rest;
+};
+
 /** Recompute the active-floor denormalized fields from the by-floor maps + currentFloorZ. */
 const computeActiveOverlayView = (
   byFloor: GuideOverlayByFloor,
@@ -145,10 +170,11 @@ export const createMetadataSlice = (
     const derived = refitDerivedFabricValues(
       Object.values(get().elementsById),
       targetRules(options.schemaPort, get().complianceSettings).arealHeatCapacity,
+      lib.materialsById,
     );
     if (Object.keys(derived.changed).length > 0) set({ elementsById: { ...get().elementsById, ...derived.changed } });
     const lines = [...fill.lines, ...derived.lines];
-    if (lines.length > 0) set({ lateLoadNotice: openedNotice(lines, [])[0] });
+    if (lines.length > 0) set({ lateLoadNotice: appendedLateNotice(get().lateLoadNotice, openedNotice(lines, [])[0]!) });
   },
   setBundledAssemblyLibraryLoading: (loading: boolean) => set({ bundledAssemblyLibraryLoading: loading }),
   setBundledAssemblyLibraryError: (message: string | null) => set({ bundledAssemblyLibraryError: message }),
@@ -199,43 +225,56 @@ export const createMetadataSlice = (
     set({ modelVersion: version });
   },
   resetModelId: () => set({ modelId: undefined, modelVersion: undefined }),
-  setGuideOverlay: (overlay: GuideOverlay | null) => {
+  setGuideOverlay: (overlay: GuideOverlay | null, floor?: number) => {
     set((state) => {
-      const floorZ = state.currentFloorZ ?? 0;
+      const floorZ = floor ?? state.currentFloorZ ?? 0;
       const nextByFloor: GuideOverlayByFloor = { ...state.guideOverlayByFloor };
       if (overlay) {
         nextByFloor[floorZ] = overlay;
       } else {
         delete nextByFloor[floorZ];
       }
-      const view = computeActiveOverlayView(nextByFloor, state.guideOverlaySourceByFloor, floorZ);
+      const view = computeActiveOverlayView(nextByFloor, state.guideOverlaySourceByFloor, state.currentFloorZ ?? 0);
       return { guideOverlayByFloor: nextByFloor, ...view };
     });
   },
-  setGuideOverlaySource: (source: GuideOverlaySource | null) => {
+  setGuideOverlaySource: (source: GuideOverlaySource | null, floor?: number) => {
     set((state) => {
-      const floorZ = state.currentFloorZ ?? 0;
-      const nextByFloor: GuideOverlaySourceByFloor = { ...state.guideOverlaySourceByFloor };
-      if (source) {
-        nextByFloor[floorZ] = source;
-      } else {
-        delete nextByFloor[floorZ];
-      }
-      const view = computeActiveOverlayView(state.guideOverlayByFloor, nextByFloor, floorZ);
+      const floorZ = floor ?? state.currentFloorZ ?? 0;
+      const nextByFloor = withoutFloorSource(state.guideOverlayByFloor, state.guideOverlaySourceByFloor, floorZ);
+      if (source) nextByFloor[floorZ] = source;
+      const view = computeActiveOverlayView(state.guideOverlayByFloor, nextByFloor, state.currentFloorZ ?? 0);
       return { guideOverlaySourceByFloor: nextByFloor, ...view };
     });
   },
-  updateGuideOverlay: (updates) => {
+  updateGuideOverlay: (updates, floor) => {
     set((state) => {
-      const floorZ = state.currentFloorZ ?? 0;
+      const floorZ = floor ?? state.currentFloorZ ?? 0;
       // Materialize from inheritance on first write so partial patches don't quietly mutate
       // the floor-below record.
       const resolved = resolveGuideOverlayForFloor(state.guideOverlayByFloor, floorZ);
       if (!resolved.value) return state;
       const next: GuideOverlay = { ...resolved.value, ...updates } as GuideOverlay;
       const nextByFloor: GuideOverlayByFloor = { ...state.guideOverlayByFloor, [floorZ]: next };
-      const view = computeActiveOverlayView(nextByFloor, state.guideOverlaySourceByFloor, floorZ);
+      const view = computeActiveOverlayView(nextByFloor, state.guideOverlaySourceByFloor, state.currentFloorZ ?? 0);
       return { guideOverlayByFloor: nextByFloor, ...view };
+    });
+  },
+  scaleGuideOverlays: (paths, corner_m, scale) => {
+    set((state) => {
+      const guideOverlayByFloor: GuideOverlayByFloor = Object.fromEntries(
+        Object.entries(state.guideOverlayByFloor).map(([floorZ, overlay]) => {
+          if (!paths.includes(overlay.path)) return [floorZ, overlay];
+          const ratio = (overlay.pxPerM ?? UNCALIBRATED_OVERLAY_PX_PER_M) / scale.pxPerM;
+          const pos_m = {
+            x: corner_m.x + (overlay.pos_m.x - corner_m.x) * ratio,
+            y: corner_m.y + (overlay.pos_m.y - corner_m.y) * ratio,
+          };
+          return [floorZ, { ...overlay, ...scale, pos_m }];
+        }),
+      );
+      const view = computeActiveOverlayView(guideOverlayByFloor, state.guideOverlaySourceByFloor, state.currentFloorZ ?? 0);
+      return { guideOverlayByFloor, ...view };
     });
   },
   clearGuideOverlay: () => {
@@ -253,9 +292,8 @@ export const createMetadataSlice = (
       const ownsSource = Object.prototype.hasOwnProperty.call(state.guideOverlaySourceByFloor, floorZ);
       if (!ownsOverlay && !ownsSource) return state;
       const nextOverlayByFloor: GuideOverlayByFloor = { ...state.guideOverlayByFloor };
-      const nextSourceByFloor: GuideOverlaySourceByFloor = { ...state.guideOverlaySourceByFloor };
       delete nextOverlayByFloor[floorZ];
-      delete nextSourceByFloor[floorZ];
+      const nextSourceByFloor = withoutFloorSource(nextOverlayByFloor, state.guideOverlaySourceByFloor, floorZ);
       const view = computeActiveOverlayView(nextOverlayByFloor, nextSourceByFloor, floorZ);
       return {
         guideOverlayByFloor: nextOverlayByFloor,

@@ -35,6 +35,9 @@ export function encodePointerToken(token: string): string {
   return token.replace(/~/g, '~0').replace(/\//g, '~1');
 }
 
+/** The JSON pointer of a field from its path's parts (`['HotWaterSource', 'hw', 'volume']` → `/HotWaterSource/hw/volume`). */
+export const fieldPointer = (...parts: readonly string[]): string => parts.map((part) => `/${encodePointerToken(part)}`).join('');
+
 /**
  * Walk an internal ref ("#", "#/", "#/a/b") from the schema root.
  * Traverses plain objects and arrays; returns undefined for a non-internal ref

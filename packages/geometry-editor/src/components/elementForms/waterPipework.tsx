@@ -18,7 +18,9 @@
 // parent-element field.
 
 import { useState } from 'react';
+import { SourceNote } from '../FieldSource';
 import type { Element } from '../../geometry/types';
+import { useTargetRules } from '../../hooks/useTargetRules';
 import { StandardDropdown } from '../StandardDropdown';
 import { CompactSegmentedControl } from '../WindowDetailControls';
 import {
@@ -41,6 +43,8 @@ export interface WaterPipeworkFormState {
   /** Shared with ThermalBridgeLinear/MechanicalVentilationDuctwork — see
    * module header comment. */
   serviceLine: ServiceLineFormGroup;
+  /** HEM:FHS and HEM:EPC work out the distribution pipes themselves: only Core uses drawn ones. */
+  primaryOnly: boolean;
 }
 
 function useFormState(ctx: ElementFormStateCtx): WaterPipeworkFormState {
@@ -53,6 +57,7 @@ function useFormState(ctx: ElementFormStateCtx): WaterPipeworkFormState {
     pipeworkType,
     setPipeworkType,
     serviceLine: ctx.serviceLine,
+    primaryOnly: useTargetRules().modelProfile !== 'core',
   };
 }
 
@@ -74,15 +79,16 @@ export const waterPipeworkFormModule: ElementFormModule<WaterPipeworkFormState> 
   },
 
   renderPanel(state, ctx) {
-    const { location, setLocation, pipeworkType, setPipeworkType, serviceLine } = state;
-    const { elementType, renderFieldLabel, registerBaseFieldRefs, commitExistingElementDraft, hemDatabaseProducts } = ctx;
+    const { location, setLocation, pipeworkType, setPipeworkType, serviceLine, primaryOnly } = state;
+    const { elementType, fieldId, renderFieldLabel, registerBaseFieldRefs, commitExistingElementDraft } = ctx;
 
+    const onlyPrimary = primaryOnly && pipeworkType !== 'distribution';
     return (
       <>
-        {renderFieldLabel('Location:', elementType)}
+        {renderFieldLabel({ group: fieldId('location') }, 'Location:', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs('location')}>
           <CompactSegmentedControl<'' | 'internal' | 'external'>
-            ariaLabel="Location"
+            labelledBy={fieldId('location')}
             value={location}
             onChange={(value) => {
               if (value === location) return;
@@ -96,9 +102,10 @@ export const waterPipeworkFormModule: ElementFormModule<WaterPipeworkFormState> 
             ]}
           />
         </div>
-        {renderFieldLabel('Pipework Type:', elementType)}
+        {renderFieldLabel(fieldId('pipework_type'), 'Pipework type:', elementType, undefined, onlyPrimary && pipeworkType === 'primary' ? <SourceNote>the only type</SourceNote> : undefined)}
         <div className="element-input" ref={registerBaseFieldRefs('pipework_type')}>
           <StandardDropdown
+            id={fieldId('pipework_type')}
             value={pipeworkType}
             onChange={(value) => {
               const nextValue = value as ElementOfType<'WaterPipework'>['pipework_type'];
@@ -108,8 +115,7 @@ export const waterPipeworkFormModule: ElementFormModule<WaterPipeworkFormState> 
             options={[
               { value: '', label: 'Choose' },
               { value: 'primary', label: 'Primary' },
-              // A products target reads primary pipework only; distribution pipework is not read there.
-              ...(hemDatabaseProducts && pipeworkType !== 'distribution' ? [] : [{ value: 'distribution', label: 'Distribution' }]),
+              ...(onlyPrimary ? [] : [{ value: 'distribution', label: 'Distribution' }]),
             ]}
             variant="ghost"
             size="md"

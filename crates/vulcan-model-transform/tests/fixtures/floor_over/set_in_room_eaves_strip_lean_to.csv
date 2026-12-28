@@ -24,12 +24,12 @@ W13,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"4,6,1|4,9,1",
 W14,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"4,9,1|0,9,1",
 W15,Z,BuildingElementOpaque,1,90,1,2.8,0,0,FALSE,FALSE,,"0,9,1|0,0,1",
 Void S,Z,BuildingElementOpaque,10,45,1,1,180,5.6,TRUE,FALSE,,"0,0,2|8,0,2|8,1,2|0,1,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""void:S""}}"
-Slope S,Z,BuildingElementOpaque,10,45,1,1,180,5.6,FALSE,FALSE,,"0,1,2|8,1,2|8,2.5,2|0,2.5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""slope:S""}}"
-Over S,Z,BuildingElementOpaque,10,45,1,1,180,5.6,TRUE,FALSE,,"0,2.5,2|8,2.5,2|8,3,2|0,3,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""over:S""}}"
+Slope S,Z,BuildingElementOpaque,10,45,1,1,180,6.6,FALSE,FALSE,,"0,1,2|8,1,2|8,2.5,2|0,2.5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""slope:S""}}"
+Over S,Z,BuildingElementOpaque,10,45,1,1,180,8.1,TRUE,FALSE,,"0,2.5,2|8,2.5,2|8,3,2|0,3,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""over:S""}}"
 Knee S,Z,BuildingElementAdjacentUnconditionedSpace_Simple,1,90,1,1,0,5.6,FALSE,FALSE,,"0,1,2|8,1,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""knee:S:set-in""}}"
 Void N,Z,BuildingElementOpaque,10,45,1,1,0,5.6,TRUE,FALSE,,"8,6,2|0,6,2|0,5,2|8,5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""void:N""}}"
-Slope N,Z,BuildingElementOpaque,10,45,1,1,0,5.6,FALSE,FALSE,,"8,5,2|0,5,2|0,3.5,2|8,3.5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""slope:N""}}"
-Over N,Z,BuildingElementOpaque,10,45,1,1,0,5.6,TRUE,FALSE,,"8,3.5,2|0,3.5,2|0,3,2|8,3,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""over:N""}}"
+Slope N,Z,BuildingElementOpaque,10,45,1,1,0,6.6,FALSE,FALSE,,"8,5,2|0,5,2|0,3.5,2|8,3.5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""slope:N""}}"
+Over N,Z,BuildingElementOpaque,10,45,1,1,0,8.1,TRUE,FALSE,,"8,3.5,2|0,3.5,2|0,3,2|8,3,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""over:N""}}"
 Knee N,Z,BuildingElementAdjacentUnconditionedSpace_Simple,1,90,1,1,0,5.6,FALSE,FALSE,,"8,5,2|0,5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""knee:N:set-in""}}"
 Gable W,Z,BuildingElementOpaque,1,90,1,2.5,0,5.6,FALSE,FALSE,,"0,5,2|0,1,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""x""},""geometry_face"":{""top_profile"":[{""t"":0,""h"":1},{""t"":0.375,""h"":2.5},{""t"":0.625,""h"":2.5},{""t"":1,""h"":1}]}}"
 Gable E,Z,BuildingElementOpaque,1,90,1,2.5,0,5.6,FALSE,FALSE,,"8,1,2|8,5,2","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""x""},""geometry_face"":{""top_profile"":[{""t"":0,""h"":1},{""t"":0.375,""h"":2.5},{""t"":0.625,""h"":2.5},{""t"":1,""h"":1}]}}"

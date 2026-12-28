@@ -2,253 +2,97 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Community-owned static-analysis ratchet. Both the runner and its baseline live in this
-// repository so every checkout enforces the same floor.
-// Existing debt is allowed; a regression in any recorded metric is not.
+// Static-analysis gate: ESLint and React Doctor, pass/fail, no baseline. Any finding fails.
+// The rules each tool checks live in its own config (eslint.config.js, doctor.config.jsonc).
 //
-//   node scripts/quality-gate.mjs            # report movement; invalid reports still fail
-//   node scripts/quality-gate.mjs --enforce  # fail if any metric worsened
-//   node scripts/quality-gate.mjs --update   # lower the baseline to current results
+//   node scripts/quality-gate.mjs
+//
+// With LINT_BASE (a commit; a pull request sets it), ESLint checks only the files changed since it, as each of its
+// rules reads one file. It checks every file when a config, a rule's word list or a package manifest changed. React
+// Doctor always checks them all: some of its rules follow an import into another file.
 
-import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { execFile, execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const TARGET = {
-  eslintRoot: '.',
-  doctorRoot: 'packages/geometry-editor',
-  baseline: 'quality-baseline.json',
-}
-
-function runJson(cmd, args, cwd) {
-  // Both tools exit non-zero when they find problems, which is the normal case here, so
-  // status is ignored and only unparseable output is treated as a runner failure.
-  return new Promise((resolve, reject) => {
-    const child = execFile(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error && !stdout.trim()) {
-        reject(new Error(`${cmd} produced no output in ${cwd}: ${stderr || error.message}`))
-        return
-      }
-      try {
-        resolve(JSON.parse(stdout))
-      } catch (parseError) {
-        reject(parseError)
-      }
+function run(cmd, args, cwd) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }, (error, stdout, stderr) => {
+      resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr })
     })
-    child.stdin.end()
   })
 }
 
-// ESLint and React Doctor run concurrently. Every run is awaited before a failure is thrown,
-// so none is left running after the gate exits.
-async function all(runs) {
-  const settled = await Promise.allSettled(runs)
-  const failure = settled.find(({ status }) => status === 'rejected')
-  if (failure) throw failure.reason
-  return settled.map(({ value }) => value)
+const LINT_RULES = /(^|\/)(eslint\.config\.\w+|quality-gate\.mjs|synonyms\.json|package(-lock)?\.json)$/
+
+// The absolute paths ESLint checks, or null for the whole tree.
+export function changedFiles(base, cwd) {
+  if (!base) return null
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).split('\n').filter(Boolean)
+  const [root] = git('rev-parse', '--show-toplevel')
+  const changed = [...git('diff', '--name-only', '--no-renames', base), ...git('ls-files', '--others', '--exclude-standard', '--full-name', root)]
+  if (changed.some((path) => LINT_RULES.test(path))) return null
+  return changed.filter((path) => /\.[cm]?[jt]sx?$/.test(path)).map((path) => join(root, path)).filter((path) => existsSync(path))
 }
 
-async function measureEslint(root) {
-  const results = await runJson('npx', ['eslint', '.', '-f', 'json'], join(REPO_ROOT, root))
-  if (!Array.isArray(results)) {
-    throw new Error('quality-gate: eslint output must be a JSON array')
+async function eslint({ args: allArgs, cwd }) {
+  let args = allArgs
+  const changed = changedFiles(process.env.LINT_BASE, cwd)
+  if (changed) {
+    // The last argument is the tree.
+    const tree = resolve(cwd, allArgs.at(-1))
+    const files = changed.map((path) => relative(tree, path)).filter((path) => !path.startsWith('..'))
+    console.log(`quality-gate: ESLint checks the ${files.length} changed files in ${tree}`)
+    if (files.length === 0) return []
+    args = [...allArgs.slice(0, -1), '--no-warn-ignored', ...files.map((path) => join(allArgs.at(-1), path))]
   }
-  let errors = 0
-  let warnings = 0
-  let filesWithProblems = 0
-  const byRule = {}
-  for (const result of results) {
-    if (result.messages.length > 0) filesWithProblems += 1
-    for (const message of result.messages) {
-      const rule = message.ruleId ?? '(no rule)'
-      byRule[rule] = (byRule[rule] ?? 0) + 1
-      if (message.severity === 2) errors += 1
-      else warnings += 1
-    }
-  }
-  return { errors, warnings, filesWithProblems, byRule }
+  const { code, stdout, stderr } = await run('npx', ['eslint', ...args, '--max-warnings', '0'], cwd)
+  return code === 0 ? [] : [`eslint ${args.join(' ')} (exit ${code})\n${stdout}${stderr}`]
 }
 
-async function measureReactDoctor(root) {
-  const report = await runJson(
-    'npx',
-    ['react-doctor', '--json', '--no-dead-code', '-y', '.'],
-    join(REPO_ROOT, root),
+async function reactDoctor(cwd) {
+  const { stdout, stderr } = await run('npx', ['react-doctor', '--json', '--no-dead-code', '--no-telemetry', '-y', '.'], cwd)
+  let report
+  try {
+    report = JSON.parse(stdout)
+  } catch {
+    return [`react-doctor printed no JSON report in ${cwd}\n${stdout}${stderr}`]
+  }
+  if (report.error) return [`react-doctor failed in ${cwd}: ${JSON.stringify(report.error)}`]
+  if (!Array.isArray(report.diagnostics)) return [`react-doctor report has no diagnostics list in ${cwd}`]
+  // A lint pass that crashed still reports ok and no diagnostics; only the project's skipped checks say so.
+  if (!Array.isArray(report.projects) || report.projects.length === 0) return [`react-doctor scanned no project in ${cwd}`]
+  const skipped = report.projects.filter(
+    (p) => (p.skippedChecks ?? []).length > 0 || Object.keys(p.skippedCheckReasons ?? {}).length > 0,
   )
-  if (!report || typeof report !== 'object' || !report.summary || typeof report.summary !== 'object') {
-    throw new Error('quality-gate: react-doctor output is missing summary')
+  if (skipped.length > 0) {
+    return skipped.map((p) => `react-doctor skipped checks in ${p.directory ?? cwd}: ${JSON.stringify({ skippedChecks: p.skippedChecks, skippedCheckReasons: p.skippedCheckReasons })}`)
   }
-  if (!Array.isArray(report.diagnostics)) {
-    throw new Error('quality-gate: react-doctor output is missing diagnostics')
-  }
-  const summary = report.summary
-  const byRule = {}
-  for (const diagnostic of report.diagnostics) {
-    const rule = diagnostic.rule ?? '(no rule)'
-    byRule[rule] = (byRule[rule] ?? 0) + 1
-  }
-  return {
-    score: summary.score,
-    errors: summary.errorCount,
-    warnings: summary.warningCount,
-    affectedFiles: summary.affectedFileCount,
-    byRule,
-  }
+  return report.diagnostics.map(
+    (d) => `react-doctor ${d.filePath}:${d.line}:${d.column} ${d.plugin}/${d.rule}: ${d.message}`,
+  )
 }
 
-// Score rises as quality improves; every other metric falls. Comparing in the wrong
-// direction would make the gate celebrate a regression, so direction is explicit per key.
-const METRICS = [
-  ['eslint', 'errors', 'lower'],
-  ['eslint', 'warnings', 'lower'],
-  ['reactDoctor', 'errors', 'lower'],
-  ['reactDoctor', 'warnings', 'lower'],
-  ['reactDoctor', 'score', 'higher'],
-]
-
-const RULE_GROUPS = ['eslint', 'reactDoctor']
-
-function validateSnapshot(snapshot, label) {
-  for (const [group, key] of METRICS) {
-    const value = snapshot?.[group]?.[key]
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-      throw new Error(
-        `quality-gate: ${label} metric ${group}.${key} must be a finite number; received ${String(value)}`,
-      )
-    }
-  }
-  for (const group of RULE_GROUPS) {
-    const byRule = snapshot?.[group]?.byRule
-    if (!byRule || typeof byRule !== 'object' || Array.isArray(byRule)) {
-      throw new Error(`quality-gate: ${label} metric ${group}.byRule must be an object`)
-    }
-    for (const [rule, count] of Object.entries(byRule)) {
-      if (typeof count !== 'number' || !Number.isFinite(count)) {
-        throw new Error(
-          `quality-gate: ${label} metric ${group}.byRule.${rule} must be a finite number; received ${String(count)}`,
-        )
-      }
-    }
-  }
-}
-
-function compare(baseline, current) {
-  const regressions = []
-  const improvements = []
-  for (const [group, key, better] of METRICS) {
-    const was = baseline[group][key]
-    const now = current[group][key]
-    if (was === now) continue
-    const worse = better === 'lower' ? now > was : now < was
-    const entry = { label: `${group}.${key}`, was, now }
-    if (worse) regressions.push(entry)
-    else improvements.push(entry)
-  }
-  for (const group of RULE_GROUPS) {
-    const rules = new Set([
-      ...Object.keys(baseline[group].byRule),
-      ...Object.keys(current[group].byRule),
-    ])
-    for (const rule of rules) {
-      const was = baseline[group].byRule[rule] ?? 0
-      const now = current[group].byRule[rule] ?? 0
-      if (was === now) continue
-      const entry = { label: `${group}.byRule.${rule}`, was, now }
-      if (now > was) regressions.push(entry)
-      else improvements.push(entry)
-    }
-  }
-  return { regressions, improvements }
-}
-
-const flags = process.argv.slice(2)
-const unknownFlags = flags.filter((flag) => flag !== '--enforce' && flag !== '--update')
-if (unknownFlags.length > 0) {
-  console.error('Usage: quality-gate.mjs [--enforce] [--update]')
-  process.exit(2)
-}
-const enforce = flags.includes('--enforce')
-const update = flags.includes('--update')
-
-console.log('quality-gate: community')
-const [eslint, reactDoctor] = await all([
-  measureEslint(TARGET.eslintRoot),
-  measureReactDoctor(TARGET.doctorRoot),
-])
-const current = { eslint, reactDoctor }
-validateSnapshot(current, 'current')
-
-console.log(
-  `  eslint        ${current.eslint.errors} errors, ${current.eslint.warnings} warnings ` +
-    `across ${current.eslint.filesWithProblems} files (${TARGET.eslintRoot})`,
-)
-console.log(
-  `  react-doctor  score ${current.reactDoctor.score}, ${current.reactDoctor.errors} errors, ` +
-    `${current.reactDoctor.warnings} warnings across ${current.reactDoctor.affectedFiles} files ` +
-    `(${TARGET.doctorRoot})`,
-)
-
-const baselinePath = join(REPO_ROOT, TARGET.baseline)
-
-if (update) {
-  const next = {
-    recorded: new Date().toISOString().slice(0, 10),
-    note:
-      'Recorded by scripts/quality-gate.mjs. Counts are a ratchet, not a target: they exist ' +
-      'so new problems are visible against a known floor, and are expected to fall.',
-    eslintRoot: TARGET.eslintRoot,
-    doctorRoot: TARGET.doctorRoot,
-    eslint: {
-      errors: current.eslint.errors,
-      warnings: current.eslint.warnings,
-      filesWithProblems: current.eslint.filesWithProblems,
-      byRule: current.eslint.byRule,
-    },
-    reactDoctor: {
-      score: current.reactDoctor.score,
-      errors: current.reactDoctor.errors,
-      warnings: current.reactDoctor.warnings,
-      affectedFiles: current.reactDoctor.affectedFiles,
-      byRule: current.reactDoctor.byRule,
-    },
-  }
-  writeFileSync(baselinePath, `${JSON.stringify(next, null, 2)}\n`)
-  console.log(`  baseline written to ${TARGET.baseline}`)
-  process.exit(0)
-}
-
-if (!existsSync(baselinePath)) {
-  const message = `quality-gate: no baseline at ${TARGET.baseline}; run with --update to record one`
-  if (enforce) {
-    console.error(message)
+// eslintRuns: [{ args, cwd }]; doctorRoot: the directory React Doctor scans. Exits the process.
+export async function runGate(label, eslintRuns, doctorRoot) {
+  console.log(`quality-gate: ${label}`)
+  const results = await Promise.all([...eslintRuns.map(eslint), reactDoctor(doctorRoot)])
+  const findings = results.flat()
+  for (const finding of findings) console.error(finding)
+  if (findings.length > 0) {
+    console.error(`quality-gate: ${label} FAILED (${findings.length} reported)`)
     process.exit(1)
   }
-  console.log(message)
+  console.log(`quality-gate: ${label} passed (eslint and react-doctor report nothing)`)
   process.exit(0)
 }
 
-const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'))
-validateSnapshot(baseline, 'baseline')
-const { regressions, improvements } = compare(baseline, current)
-
-for (const { label, was, now } of improvements) {
-  console.log(`  improved  ${label}: ${was} -> ${now}`)
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv.length > 2) {
+    console.error('Usage: quality-gate.mjs')
+    process.exit(2)
+  }
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+  await runGate('community', [{ args: ['.'], cwd: root }], join(root, 'packages/geometry-editor'))
 }
-for (const { label, was, now } of regressions) {
-  console.log(`  WORSE     ${label}: ${was} -> ${now}`)
-}
-if (regressions.length === 0 && improvements.length === 0) {
-  console.log('  unchanged against baseline')
-}
-
-if (improvements.length > 0 && regressions.length === 0) {
-  console.log('  run: node scripts/quality-gate.mjs --update  to lower the ratchet')
-}
-
-if (regressions.length > 0 && enforce) {
-  console.error('quality-gate: refusing — static analysis got worse against the recorded baseline')
-  process.exit(1)
-}
-process.exit(0)

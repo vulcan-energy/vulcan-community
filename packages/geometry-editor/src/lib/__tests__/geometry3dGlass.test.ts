@@ -6,7 +6,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { Element } from '../../geometry/types';
 import { createGeometryStore } from '../../stores/geometryStore';
+import { buildGeometry3DEditHandleModel } from '../geometry3dEditHandles';
 import { buildGeometry3DPrimitives } from '../geometry3dMapper';
 import { GLASS_OPACITY, lineMeshFloorDimmingProps } from '../elementCanvasFloor3dMaterial';
 import { getHemieBundle } from '../hemieBundles';
@@ -36,5 +38,20 @@ describe('glazing in 3D', () => {
     expect(lines.filter((p) => /^Conservatory 1 .* glazing$/.test(elementsById[p.elementId]!.name))).toHaveLength(5);
     for (const p of lines) expect(lineMeshFloorDimmingProps(p.elementType === 'BuildingElementTransparent', false, p.isCurrentFloor)).toMatchObject({ opacity: GLASS_OPACITY, depthWrite: false });
     expect(lineMeshFloorDimmingProps(false, false, true)).toMatchObject({ opacity: 1, depthWrite: true });
+  });
+
+  it('roof glazing saved with no face of its own lies in its roof, so no handle lifts it; a wall window keeps its handle', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().loadFromCSV(readFileSync(join(import.meta.dirname, '../../geometry/__fixtures__/conservatory_footprints/victorian.csv'), 'utf8'));
+    const { elementsById, floors } = store.getState();
+    const primitives = buildGeometry3DPrimitives({ elementsById, elementIds: Object.keys(elementsById), floors, currentFloorZ: 0, globalOrientationOffset: 0 });
+    const handle = (e: Element) => buildGeometry3DEditHandleModel(e, primitives, elementsById)?.elementElevationHandle;
+    const windows = Object.values(elementsById).filter((e) => e.type === 'BuildingElementTransparent');
+    const inRoof = windows.filter((e) => /roof .*glazing/.test(e.name) && !e.extra_json?.geometry_face);
+    expect(inRoof.length).toBeGreaterThan(0);
+    for (const e of inRoof) expect(handle(e), e.name).toBeNull();
+    const inWall = windows.filter((e) => !getHemieBundle(e));
+    expect(inWall.length).toBeGreaterThan(0);
+    for (const e of inWall) expect(handle(e), e.name).not.toBeNull();
   });
 });

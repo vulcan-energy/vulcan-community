@@ -6,7 +6,7 @@ export const toCamelCase = (value: string) => value.replace(/_([a-z0-9])/g, (_, 
 
 /**
  * The row a field's control sits in: the form marks it `data-field-key`, `data-field-keys` (each key
- * `registerBaseFieldRefs` was given) or, for a host field, `data-host-field-key`. The field messages and Select both
+ * `registerBaseFieldRefs` was given) or, for a host field, `data-host-field-key`. The field messages and their links both
  * find a field's row here.
  */
 export const fieldRowNode = (root: ParentNode, fieldKey: string): HTMLElement | null => {
@@ -27,8 +27,8 @@ export const fieldControl = (row: ParentNode): HTMLElement | null =>
 
 /**
  * Goes to a field's row: scrolls it to the centre, focuses its control and outlines the row for a moment
- * (`data-signposted`, as Global Settings marks the field a signpost or error sent the user to). The editor's Select,
- * its issue badges and More's focus request all go to a field here.
+ * (`data-signposted`, as Global Settings marks the field a signpost or error sent the user to). A message's link,
+ * the editor's issue badges and More's focus request all go to a field here.
  */
 const signpostTimers = new WeakMap<HTMLElement, number>();
 export const goToFieldRow = (row: HTMLElement): void => {

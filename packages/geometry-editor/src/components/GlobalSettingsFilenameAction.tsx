@@ -31,6 +31,7 @@ export function GlobalSettingsFilenameAction({
           />
         ) : context.defaultsInvalid ? (
           <span
+            data-variant="error"
             style={{
               width: 8,
               height: 8,

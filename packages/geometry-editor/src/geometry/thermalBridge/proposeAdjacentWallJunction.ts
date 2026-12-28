@@ -241,7 +241,7 @@ export function horizontalConditionedFloorSlabPlanEdgesForPartyWallTb(
 }
 
 /** Horizontal pitch-0 or pitch-180 floor line (two plan points, same Z) — conditioned host for P2/P3. */
-export function isHorizontalConditionedFloorAdjacentLine(el: Element): el is BuildingElementAdjacentConditionedSpace {
+function isHorizontalConditionedFloorAdjacentLine(el: Element): el is BuildingElementAdjacentConditionedSpace {
   if (el.type !== 'BuildingElementAdjacentConditionedSpace' || el.isPlaceholder) return false;
   const c = el.coordinates;
   if (!c || c.length !== 2) return false;
@@ -291,9 +291,8 @@ export function isAdjacentVerticalEnvelopeLine(
   const pitch = el.pitch;
   if (typeof pitch === 'number' && Number.isFinite(pitch) && !isVerticalPitch(pitch)) return false;
   const w = dist2XY(coords[0], coords[1]);
-  const h = typeof el.height === 'number' && el.height > 0 ? el.height : 0;
-  if (w < MIN_WALL_LEN_XY_M || h <= 0) return false;
-  return true;
+  // A wall with no height has no face to bridge.
+  return w >= MIN_WALL_LEN_XY_M && typeof el.height === 'number' && el.height > 0;
 }
 
 /**
@@ -400,7 +399,7 @@ export function polygonOnWallOuterSide(area: Pick<Element, 'coordinates'>, wall:
  * An exposed floor drawn as an area: a horizontal unheated-adjacent polygon (a floor over a garage)
  * or an opaque floor to outside air (pitch 180, an overhang).
  */
-export function isExposedFloorPolygon(el: Element): boolean {
+function isExposedFloorPolygon(el: Element): boolean {
   if (el.isPlaceholder) return false;
   const c = el.coordinates;
   if (!c || c.length < 3) return false;

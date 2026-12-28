@@ -7,7 +7,7 @@ import './ExperimentalPill.css';
 
 /** Default copy for thermal-bridge suggester and similar experimental geometry tools. */
 export const DEFAULT_EXPERIMENTAL_TOOLTIP =
-  'This feature is still being improved. It may not catch every case or may suggest lines you need to change. Please review the results carefully before relying on them for a formal assessment.';
+  'This feature is still being improved. Check the results before you use them in a formal assessment.';
 
 export interface ExperimentalPillProps {
   /** Shown inside the pill (default: Experimental). */
@@ -44,6 +44,7 @@ export const ExperimentalPill: React.FC<ExperimentalPillProps> = ({
 
   return (
     <>
+      {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- a tooltip, which waits for its own design (help-a11y audit, 1.4.13) */}
       <span
         className={['experimental-pill', className].filter(Boolean).join(' ')}
         aria-describedby={open ? tipId : undefined}

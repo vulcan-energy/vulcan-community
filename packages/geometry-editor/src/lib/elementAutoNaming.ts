@@ -6,7 +6,7 @@ import { isVerticalPitch, pitchFacing } from '../geometry/constants';
 
 export const SYSTEM_SUBCATEGORY_AUTO_NAME_LABELS: Record<System['subcategory'], string> = {
   HeatSourceWarmAir: 'Warm air heater',
-  HeatSourceWet: 'Heat source wet',
+  HeatSourceWet: 'Heat source',
   HotWaterSource: 'Hot water',
   HotWaterDemand: 'Hot water demand',
   InfiltrationVentilation: 'Infiltration ventilation',
@@ -18,6 +18,7 @@ export const SYSTEM_SUBCATEGORY_AUTO_NAME_LABELS: Record<System['subcategory'], 
 };
 
 const AUTO_NAME_ACRONYM_MAP: Record<string, string> = {
+  hiu: 'HIU',
   mvhr: 'MVHR',
   mev: 'MEV',
   ufh: 'UFH',

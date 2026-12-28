@@ -17,7 +17,7 @@ export function fhsStoreyToCanvasFloor(storey: number): number {
   return Math.floor(storey) - 1;
 }
 
-export function formatStoreyNumber(value: number): string {
+function formatStoreyNumber(value: number): string {
   if (Number.isInteger(value)) return String(value);
   return value.toFixed(1).replace(/\.0$/, '');
 }
@@ -33,8 +33,10 @@ export function fhsFloorDescriptorForCanvasFloor(zIndex: number): string | undef
   return undefined;
 }
 
-export function fhsFloorLabelForCanvasFloor(zIndex: number): string {
+/** `plain`: the code alone, where the drawing's F1 is not the building's ground storey (`drawnBelowItsStorey`). A message names a storey by its code. */
+export function fhsFloorLabelForCanvasFloor(zIndex: number, plain = false): string {
   const code = fhsFloorCodeForCanvasFloor(zIndex);
+  if (plain) return code;
   const descriptor = fhsFloorDescriptorForCanvasFloor(zIndex);
   return descriptor ? `${code}: ${descriptor}` : code;
 }

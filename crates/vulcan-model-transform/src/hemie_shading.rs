@@ -10,7 +10,7 @@
 //!   `side_fin_right`, `obstacle`), stated on the window row. A measured Window Shading row
 //!   needs the category of its kind. Reveals are left out (see `NO_REVEAL`).
 
-use super::{default_shown, error, notice, quoted, Ctx, El, Settings, SETTING, STOREY_GAP};
+use super::{default_shown, error, notice, quoted, storey_gap, Ctx, El, Settings, SETTING};
 use crate::finalization::SchemaOmission;
 use crate::ValidationError;
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,7 @@ fn cuts(objects: &[Object], centre: f64) -> Vec<f64> {
     cuts
 }
 
+/// method-note: epc-distant-shading-bands
 /// DESNZ-defined: the share of a segment's sky dome the objects block, the mean of the blocked
 /// elevation over the segment's azimuths. Exact: the blocked elevation changes only at a cut.
 fn blocked(objects: &[Object], centre: f64) -> f64 {
@@ -149,10 +150,15 @@ pub struct HemieQuadrant {
     pub centre: f64,
     /// The level sent, and where it comes from: "stated", "drawn" or "none" (nothing drawn).
     pub shading_fraction: String,
+    /// The level sent, in the words the editor shows (`plain`).
+    pub level_label: String,
     pub source: String,
     /// The level the drawing gives; absent when nothing is drawn in the segment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawn: Option<String>,
+    /// The drawing's level in the words the editor shows (`plain`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn_label: Option<String>,
     /// Roof shading sent, and its source as for the level.
     pub roof_shading: bool,
     pub roof_source: String,
@@ -212,16 +218,18 @@ pub(super) fn stated(settings: &Settings) -> Result<Map<String, Value>, Box<Vali
                 })
         })
     });
-    valid.ok_or_else(|| Box::new(error("SHADING", "/Metadata".into(), format!("Vulcan cannot read the distant shading in the model. Choose each side's band again on the canvas, or give a JSON object keyed by side, for example {{\"{}\": {{\"shading_fraction\": \"Light\"}}}}, with levels {}.", SEGMENTS[0], LEVELS.join(", ")))))
+    valid.ok_or_else(|| Box::new(error("SHADING", "/Metadata".into(), "Vulcan cannot read the distant shading in the model. Choose each side's band again on the canvas.".to_string())))
 }
 
 /// HEMIE's distant shading input and the editor's view of it. Per segment, the level and roof
 /// shading are each the stated value, else what the Context Shading drawn around `geometry`
 /// gives, else very light and not shaded (nothing drawn). Notices name each segment's source,
 /// and warn where a stated value is far from the drawing or the front door has moved since.
+/// Without `sides` (no front door, so none is stated) the notices name no side.
 pub(super) fn distant(
     settings: &Settings,
     geometry: &Value,
+    sides: bool,
     errors: &mut Vec<ValidationError>,
     notices: &mut Vec<SchemaOmission>,
 ) -> Option<(Value, HemieShading)> {
@@ -253,7 +261,7 @@ pub(super) fn distant(
                 .flatten()
                 .filter_map(|s| s["ceiling_height"].as_f64())
                 .collect();
-            ceilings.iter().sum::<f64>() + STOREY_GAP * (ceilings.len() as f64 - 1.0)
+            ceilings.iter().sum::<f64>() + storey_gap() * (ceilings.len() as f64 - 1.0)
         })
         .fold(0.0, f64::max);
     let orientation = geometry["reference_orientation"]
@@ -281,7 +289,10 @@ pub(super) fn distant(
     let mut objects = Vec::new();
     let mut unused = Vec::new();
     let mut below = false;
-    for row in rows {
+    for row in rows
+        .iter()
+        .filter(|row| !crate::builder::context_shading_left_out(row))
+    {
         let name = text(row, &["Name"]).unwrap_or_default();
         let kind = text(row, &["shading_type", "Type"]);
         let (Some(start), Some(end), Some(kind @ ("obstacle" | "overhang"))) = (
@@ -317,7 +328,7 @@ pub(super) fn distant(
             if wholly_stated {
                 continue;
             }
-            errors.push(error("SHADING", super::json_pointer(&["Context Shading", name]), format!("Context Shading row '{name}' has no height, or no distance above 0, so Vulcan cannot measure its distant shading. Give both, or choose the band of each side it lies in.")));
+            errors.push(error("SHADING", super::json_pointer(&["Context Shading", name]), format!("External shading '{name}' has no height, or no distance above 0, so Vulcan cannot measure its distant shading. Give both, or choose the band of each side that the shading lies in.")));
             continue;
         };
         // DESNZ-defined: objects below the lowest storey are ignored, an overhang as well as an
@@ -353,7 +364,7 @@ pub(super) fn distant(
         });
         if stated.contains_key(*key) && turned {
             let name = NAMES[k];
-            notices.push(notice(&format!("{SHADING_POINTER}/{name}"), format!("Front door changed: check the stated band of {name}. It is relative to the front door, so it now faces another compass direction. Choose it again, or reset it to the drawing.")));
+            notices.push(notice(&format!("{SHADING_POINTER}/{name}"), format!("Front door changed: check the stated band of {name}. It is relative to the front door, so it now faces another compass direction. Choose the band again, or reset the band to the drawing.")));
         }
     }
 
@@ -426,17 +437,25 @@ pub(super) fn distant(
                         "roof not shaded"
                     }
                 };
-                notices.push(notice(&path, format!("{name}: stated {}, the drawing gives {}. Check roof shading or reset it to the drawing.", says(r), says(d))));
+                notices.push(notice(&path, format!("{name}: stated {}, the drawing gives {}. Check the roof shading, or reset the roof shading to the drawing.", says(r), says(d))));
             }
         }
         segments.insert(
             (*key).into(),
             json!({"shading_fraction": shading, "roof_shading": roof}),
         );
-        described.push(format!(
-            "{name} ({:.0}–{:.0}°) {}, {}; roof {}, {}",
+        let range = format!(
+            "{:.0}–{:.0}°",
             (centre - 45.0).rem_euclid(360.0),
-            (centre + 45.0).rem_euclid(360.0),
+            (centre + 45.0).rem_euclid(360.0)
+        );
+        described.push(format!(
+            "{} {}, {}; roof {}, {}",
+            if sides {
+                format!("{name} ({range})")
+            } else {
+                range
+            },
             plain(&shading),
             match source {
                 "drawn" => format!("from drawing ({:.0}% of the sky blocked)", fraction * 100.0),
@@ -459,8 +478,10 @@ pub(super) fn distant(
             key: (*key).into(),
             name: name.into(),
             centre,
+            level_label: plain(&shading).to_string(),
             shading_fraction: shading,
             source: source.into(),
+            drawn_label: drawn.as_deref().map(|level| plain(level).to_string()),
             drawn,
             roof_shading: roof,
             roof_source: roof_source.into(),
@@ -472,9 +493,14 @@ pub(super) fn distant(
         .all(|q| q.source == "none" && q.roof_source == "none");
     // Objects all below the dwelling are said to be left out, which nothing else shows.
     if nothing_anywhere && below {
-        notices.push(notice(SHADING_POINTER, "Everything drawn sits below the dwelling, so Vulcan leaves it out of distant shading, and each side stays Very light. Draw what shades a side, or choose its band.".into()));
+        let message = if sides {
+            "Everything drawn sits below the dwelling, so Vulcan leaves it out of distant shading, and each side stays Very light. Draw what shades a side, or choose its band."
+        } else {
+            "Everything drawn sits below the dwelling, so Vulcan leaves it out of distant shading, which stays Very light all round. Draw what shades the home."
+        };
+        notices.push(notice(SHADING_POINTER, message.into()));
     } else if !nothing_anywhere {
-        let replace = if quadrants.iter().any(|q| q.source == "drawn") {
+        let replace = if sides && quadrants.iter().any(|q| q.source == "drawn") {
             " Choose a side's band to replace what the drawing gives."
         } else {
             ""
@@ -488,7 +514,14 @@ pub(super) fn distant(
         .filter(|q| q.source == "none")
         .map(|q| q.name.to_lowercase())
         .collect();
-    if let (Some((last, rest)), false) = (unset.split_last(), nothing_anywhere && below) {
+    if !sides {
+        if unset.len() == SEGMENTS.len() && !below {
+            notices.push(default_shown(
+                &format!("/Metadata/{SETTING}distant_shading"),
+                "Distant shading is not set, so it is Very light (open sky) all round.".into(),
+            ));
+        }
+    } else if let (Some((last, rest)), false) = (unset.split_last(), nothing_anywhere && below) {
         let (sides, they) = if rest.is_empty() {
             (format!("{last} side"), "it takes")
         } else {
@@ -534,8 +567,7 @@ const KINDS: [(&str, &str, &str); 4] = [
 /// WindowShadingType: reveal": its daylight step does not ask HEM Core to expand reveals). No
 /// other category matches a reveal's size, so a drawn or stated reveal is left out with a notice.
 /// method-note: epc-window-reveals
-const NO_REVEAL: &str =
-    "the existing-building EPC does not take a reveal, so the run leaves it out";
+const NO_REVEAL: &str = "HEM:EPC does not take a reveal, so the run leaves it out";
 
 /// The window's close-shading categories. Stated categories are the assessor's; a measured
 /// Window Shading row needs the category of its kind (what the feature is: a canopy or a
@@ -572,7 +604,7 @@ pub(super) fn close(ctx: &mut Ctx, e: &El, w: &mut Value) {
             ctx.errors.push(error("SHADING", 
                 e.path(),
                 format!(
-                    "Window '{}' has Window Shading of type '{kind}', which the existing-building EPC does not take. Change the type to overhang, side fin or object.",
+                    "Window '{}' has Window Shading of type '{kind}', which HEM:EPC does not take. Change the type to overhang, side fin or object.",
                     e.name
                 ),
             ));
@@ -588,9 +620,14 @@ pub(super) fn close(ctx: &mut Ctx, e: &El, w: &mut Value) {
             Some(stated) => shown.push(format!(
                 "the drawn {measured} takes the stated {what} {stated}"
             )),
-            None => {
-                ctx.errors.push(error("SHADING", e.path(), format!("Window '{}' has a drawn {measured}. Choose what it is in the window's {what} field ({choices}); its size alone does not say.", e.name)))
-            }
+            None => ctx.errors.push(error(
+                "SHADING",
+                format!("{}/{field}", e.path()),
+                format!(
+                    "Window '{}' has a drawn {measured}. Choose what the {what} is: {choices}.",
+                    e.name
+                ),
+            )),
         }
     }
     if !shown.is_empty() {
@@ -647,7 +684,7 @@ mod tests {
             )
         };
         let text = format!(
-            "{metadata}Context Shading\nName,Type,shading_type,start_angle,end_angle,distance,height\n{}\n",
+            "{metadata}Context Shading\nName,Type,shading_type,start_angle,end_angle,distance,height,extra_json\n{}\n",
             rows.join("\n")
         );
         let csv = crate::parser::CSVParser::new()
@@ -656,11 +693,13 @@ mod tests {
         let settings = Settings {
             csv: &csv,
             missing: Default::default(),
+            needed_by: Default::default(),
         };
         let (mut errors, mut notices) = (Vec::new(), Vec::new());
         let (value, shading) = distant(
             &settings,
             &geometry(reference, base),
+            true,
             &mut errors,
             &mut notices,
         )
@@ -676,6 +715,20 @@ mod tests {
 
     fn derive(rows: &[&str], reference: f64) -> Out {
         derive_all(rows, reference, 0.0, "")
+    }
+
+    #[test]
+    fn an_object_left_out_of_the_run_counts_toward_no_band() {
+        // The block alone makes the front Moderate and shades the roof.
+        let row = "Block,ContextShading,obstacle,135,225,10,10";
+        assert_eq!(derive(&[row], 180.0).level(0), "Moderate");
+        // Left out (a tree Vulcan found), the front is as with nothing drawn.
+        let out = derive(&[&format!(r#"{row},"{{""_in_run"":false}}""#)], 180.0);
+        assert_eq!((out.level(0), out.roof(0)), ("Very light", false));
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        // Included by the assessor, it counts again.
+        let out = derive(&[&format!(r#"{row},"{{""_in_run"":true}}""#)], 180.0);
+        assert_eq!((out.level(0), out.roof(0)), ("Moderate", true));
     }
 
     #[test]
@@ -803,6 +856,22 @@ mod tests {
         let out = derive(&[], 180.7);
         assert_eq!(out.shading.quadrants[0].centre, 180.0);
         assert_eq!(out.shading.reference_orientation, 180.7);
+    }
+
+    #[test]
+    fn the_editor_gets_each_level_in_its_words_moderate_reads_average() {
+        let out = derive_all(
+            &["Block,ContextShading,obstacle,135,225,10,10"],
+            180.0,
+            0.0,
+            r#"{"shading_segment_reference_orientation":{"shading_fraction":"Light","reference_orientation":180}}"#,
+        );
+        let q = &out.shading.quadrants[0];
+        assert_eq!(
+            (q.drawn.as_deref(), q.drawn_label.as_deref()),
+            (Some("Moderate"), Some("Average"))
+        );
+        assert_eq!(q.level_label, "Light");
     }
 
     #[test]
@@ -1045,10 +1114,17 @@ mod tests {
             let settings = Settings {
                 csv: &csv,
                 missing: Default::default(),
+                needed_by: Default::default(),
             };
             let (mut errors, mut notices) = (Vec::new(), Vec::new());
-            let (value, _) = distant(&settings, &geometry(180.0, 0.0), &mut errors, &mut notices)
-                .unwrap_or_default();
+            let (value, _) = distant(
+                &settings,
+                &geometry(180.0, 0.0),
+                true,
+                &mut errors,
+                &mut notices,
+            )
+            .unwrap_or_default();
             (
                 value["DwellingShadingSegments"][SEGMENTS[0]]["shading_fraction"].clone(),
                 errors,
@@ -1126,21 +1202,23 @@ mod tests {
         assert!(errors.is_empty(), "{errors:#?}");
         assert!(window_of(&model).get("reveal").is_none());
         assert!(notices.iter().any(|n| n.message
-            == "Window 'W1' close shading: reveal 0.2 m deep: the existing-building EPC does not take a reveal, so the run leaves it out."));
+            == "Window 'W1' close shading: reveal 0.2 m deep: HEM:EPC does not take a reveal, so the run leaves it out."));
         let (model, errors, notices) = run(&window_house(r#","reveal":"deep window""#, ""));
         assert!(errors.is_empty(), "{errors:#?}");
         assert!(window_of(&model).get("reveal").is_none());
         assert!(notices.iter().any(|n| n.message
-            == "Window 'W1' close shading: reveal \"deep window\": the existing-building EPC does not take a reveal, so the run leaves it out."));
+            == "Window 'W1' close shading: reveal \"deep window\": HEM:EPC does not take a reveal, so the run leaves it out."));
     }
 
     #[test]
     fn a_measured_overhang_needs_its_stated_category() {
         let (_, errors, _) = run(&window_house("", "C,Z,overhang,W1,0.6,,0.1,"));
         assert!(
-            errors.iter().any(|e| e.path == "/Zone/Z/BuildingElement/W1"
-                && e.message.contains("drawn overhang 0.6 m deep")
-                && e.message.contains("the window's overhang field")),
+            errors
+                .iter()
+                .any(|e| e.path == "/Zone/Z/BuildingElement/W1/overhang"
+                    && e.message.contains("drawn overhang 0.6 m deep")
+                    && e.message.contains("Choose what the overhang is:")),
             "{errors:#?}"
         );
         let (model, errors, notices) = run(&window_house(

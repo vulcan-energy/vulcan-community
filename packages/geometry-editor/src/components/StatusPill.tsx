@@ -4,7 +4,7 @@
 import React from 'react';
 import './StatusPill.css';
 
-export type StatusPillType =
+type StatusPillType =
   | 'custom'
   | 'calculated'
   | 'default-used'

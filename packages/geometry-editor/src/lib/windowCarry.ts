@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { Element } from '../geometry/types';
-import { CLOSE_SHADING_KINDS } from './windowOpenings';
-import { windowSections } from './hemieBundles';
+import { CLOSE_SHADING_KINDS, OPENING_CHOICE_KEYS } from './windowOpenings';
+import { openingTypeLabel, windowSections } from './hemieBundles';
 import { readProfiledLineFace } from './profileLineFace';
+import { isSecurityRiskChosen } from './windowSecurityRisk';
 
 /**
  * The next window starts from the last one: the values an assessor states on a window (its
@@ -23,17 +24,18 @@ export function openingKind(element: Element | undefined): OpeningKind | null {
 
 const THERMAL_KEYS = ['u_value', 'g_value', 'thermal_resistance_construction'] as const;
 const TOP_KEYS: Record<OpeningKind, readonly string[]> = {
-  window: ['height', 'base_height', 'frame_area_fraction', 'free_area_height', ...THERMAL_KEYS],
+  window: ['height', 'base_height', 'frame_area_fraction', 'free_area_height'],
   // A rooflight's size and height come from the shape drawn on the roof.
   // Its free area height would outgrow a smaller rooflight, so that stays its own too.
-  rooflight: ['frame_area_fraction', ...THERMAL_KEYS],
+  rooflight: ['frame_area_fraction'],
 };
 const EXTRA_KEYS: readonly string[] = [
   'window_sections',
   'glazing_type', 'frame_material', 'glazing_gap', 'areal_heat_capacity', 'age_band',
   ...THERMAL_KEYS,
-  'has_trickle_vent',
   ...CLOSE_SHADING_KINDS.map(({ kind }) => kind),
+  // How its one opening opens: Part that opens, How it opens, Opens to and Width (a share, so it fits any width).
+  ...OPENING_CHOICE_KEYS,
 ];
 
 const stated = (value: unknown) => value !== undefined && value !== null && value !== '';
@@ -51,8 +53,7 @@ export function openingCarry(element: Element | undefined, hostKeys: readonly st
   const carriedExtra = Object.fromEntries([...EXTRA_KEYS, ...hostKeys].flatMap((key) => (stated(extra[key]) ? [[key, structuredClone(extra[key])]] : [])));
   // Security risk follows the storey unless the assessor changed it: only a stated one carries,
   // and it carries as stated, so the new window's storey does not reset it.
-  const riskFlag = (element as { _windowSecurityRiskUserOverride?: boolean })._windowSecurityRiskUserOverride;
-  const riskStated = riskFlag === true || (riskFlag === undefined && extra._window_security_risk_user_override === true);
+  const riskStated = isSecurityRiskChosen(element);
   if (riskStated && typeof extra.security_risk === 'boolean') {
     carriedExtra.security_risk = extra.security_risk;
     top._windowSecurityRiskUserOverride = true;
@@ -111,7 +112,6 @@ const metres = (value: unknown) => `${Number(value).toFixed(2)} m`;
 export function openingCarrySummary(carry: Partial<Element>): string {
   const record = carry as unknown as Record<string, unknown>;
   const extra = (carry.extra_json ?? {}) as Record<string, unknown>;
-  const value = (key: string) => (stated(extra[key]) ? extra[key] : record[key]);
   const sections = windowSections({ extra_json: extra } as unknown as Element);
   const statedOf = (keys: readonly string[]) => keys.flatMap((key) => (stated(extra[key]) ? [capital(extra[key])] : []));
   const glazing = statedOf(['glazing_type', 'frame_material', 'glazing_gap']);
@@ -119,12 +119,11 @@ export function openingCarrySummary(carry: Partial<Element>): string {
   return [
     stated(record.height) ? `${metres(record.height)} high` : '',
     stated(record.base_height) ? `sill ${metres(record.base_height)}` : '',
-    sections.flatMap((section) => (stated(section.windowType) ? [capital(section.windowType)] : [])).join(' + '),
+    sections.flatMap((section) => (stated(section.windowType) ? [openingTypeLabel(section.windowType)] : [])).join(' + '),
     glazing.join(', '),
-    stated(value('u_value')) ? `U ${value('u_value')}` : '',
-    stated(value('g_value')) ? `g ${value('g_value')}` : '',
+    stated(extra.u_value) ? `U ${extra.u_value}` : '',
+    stated(extra.g_value) ? `g ${extra.g_value}` : '',
     shading.length ? `shading: ${shading.join(', ')}` : '',
-    extra.has_trickle_vent === true ? 'trickle vent' : '',
     typeof extra.security_risk === 'boolean' ? `security risk: ${extra.security_risk ? 'yes' : 'no'}` : '',
   ].filter(Boolean).join(' · ');
 }
@@ -198,11 +197,10 @@ const CHANGE_NAMES: Record<string, string> = {
   height: 'height', base_height: 'sill', window_sections: 'opening type', free_area_height: 'free area height',
   frame_area_fraction: GLAZING, u_value: GLAZING, g_value: GLAZING, thermal_resistance_construction: GLAZING,
   glazing_type: GLAZING, frame_material: GLAZING, glazing_gap: GLAZING, areal_heat_capacity: GLAZING, age_band: GLAZING,
-  has_trickle_vent: 'trickle vent',
   ...Object.fromEntries(CLOSE_SHADING_KINDS.map(({ kind }) => [kind, 'close shading'])),
   security_risk: 'security risk', _windowSecurityRiskUserOverride: 'security risk',
 };
-const CHANGE_ORDER = ['height', 'sill', 'opening type', 'free area height', GLAZING, 'trickle vent', 'close shading', 'security risk'];
+const CHANGE_ORDER = ['height', 'sill', 'opening type', 'free area height', GLAZING, 'close shading', 'security risk'];
 
 /** "Height 1.3 m" for one size change; "Height and sill" or "Height, glazing and close shading" otherwise. */
 export function carryChangeLabel(keys: readonly string[], source: Element): string {

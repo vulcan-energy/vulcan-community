@@ -74,11 +74,38 @@ it('waits while the target is checked, and after a failed check opening it asks 
   const user = userEvent.setup();
   const { rerender } = render(<ElementTypePicker value={null} options={options} valueLabel="+ Element" ariaLabel="+ Element" onChange={vi.fn()} waiting={{ reason: 'Checking which choices this HEM version can run.' }} />);
   const trigger = screen.getByRole('button', { name: '+ Element' });
-  expect(trigger).toBeDisabled();
-  expect(trigger).toHaveAttribute('title', 'Checking which choices this HEM version can run.');
+  expect(trigger).toHaveAttribute('aria-disabled', 'true');
+  expect(trigger).toHaveAccessibleDescription('Checking which choices this HEM version can run.');
   const retry = vi.fn();
   rerender(<ElementTypePicker value={null} options={options} valueLabel="+ Element" ariaLabel="+ Element" onChange={vi.fn()} waiting={{ reason: 'Vulcan could not check.', retry }} />);
   await user.click(screen.getByRole('button', { name: '+ Element' }));
   expect(retry).toHaveBeenCalledOnce();
   expect(screen.queryByRole('listbox')).toBeNull();
+});
+
+it('opens above a trigger low in the window with its bottom on the trigger, sized to the room above', async () => {
+  const user = userEvent.setup();
+  vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(720);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 100, right: 300, top: 600, bottom: 630, width: 200, height: 30, x: 100, y: 600, toJSON: () => ({}) });
+  render(addElement());
+  await user.click(screen.getByRole('button', { name: '+ Element' }));
+  const menu = screen.getByRole('listbox', { name: '+ Element' }).closest<HTMLElement>('[style]')!;
+  // The old placement sized it to the larger side and clamped its top to 8 px, over the trigger and the top bar.
+  expect(menu.style.top).toBe('');
+  expect(menu.style.bottom).toBe('124px');
+  expect(menu.style.maxHeight).toBe('520px');
+});
+
+it('lists a type the target does not take in its group, with the reason in place of its subtitle, and does not pick it', async () => {
+  const user = userEvent.setup();
+  const onChange = vi.fn();
+  const reason = 'HEM:EPC works out the lighting of an existing building: enter no lamps.';
+  render(<ElementTypePicker value={null} options={options} refused={{ Lighting: { reason } }} ariaLabel="+ Element" onChange={onChange} />);
+  await user.click(screen.getByRole('button', { name: '+ Element' }));
+  const lighting = within(screen.getByRole('group', { name: 'Lighting & Appliances' })).getByRole('option');
+  expect(lighting.textContent).toBe(`Lighting${reason}`);
+  expect(lighting).toHaveAttribute('aria-disabled', 'true');
+  await user.click(lighting);
+  expect(onChange).not.toHaveBeenCalled();
+  expect(screen.getByRole('listbox')).toBeInTheDocument();
 });

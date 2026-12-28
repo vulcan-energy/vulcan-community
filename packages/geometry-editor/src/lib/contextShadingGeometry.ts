@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import modelFileWords from '../../../../crates/vulcan-model-transform/src/model_file_words.json';
 import { isVerticalPitch, roundToTwoDecimals } from '../geometry/constants';
 import type { ContextShading, ContextShadingPart, Element, Floor } from '../geometry/types';
 import { isPointInPolygon2D } from './pointInPolygon';
@@ -10,8 +11,117 @@ import { calculatePolygonArea } from './polygonSync';
 import { elementBaseElevationMForTb } from './geometry3dMapper';
 import { isWalkableFloorHorizontalPolygon, withEffectiveStoreyHeights } from './zoneDerivation';
 import { getElementCanvasFloorZValue } from './elementCanvasFloor';
+import { openNoticeLeftOut, openNoticeLine } from './openNoticeLine';
 
 type PlanPoint = { x: number; y: number };
+
+/**
+ * The `extra_json` key that says what an External shading object is: `tree` for a tree group the address estimate
+ * draws. Absent is a building. The editor draws and counts by it; HEM takes every object as an opaque obstacle, so the
+ * converter ignores it (a `_` key).
+ */
+export const CONTEXT_SHADING_KIND_KEY = '_shading_kind';
+
+/** The `extra_json` key that names the objects a host joined into one when it added it (a list of names): the editor says so under the header. */
+export const CONTEXT_SHADING_JOINED_FROM_KEY = '_joined_from';
+
+/** "Joined from Building 3 and Building 4", for an object a host joined into one; null for any other. */
+export function contextShadingJoinedNote(element: Pick<Element, 'extra_json'>): string | null {
+  const names = (element.extra_json as Record<string, unknown> | undefined)?.[CONTEXT_SHADING_JOINED_FROM_KEY];
+  if (!Array.isArray(names) || names.length < 2 || !names.every((name) => typeof name === 'string')) return null;
+  return `Joined from ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** Whether an External shading object is a tree group ({@link CONTEXT_SHADING_KIND_KEY}): the one test of it. */
+export function contextShadingIsTree(element: Pick<Element, 'type' | 'extra_json'>): boolean {
+  const extra = element.extra_json as Record<string, unknown> | undefined;
+  return element.type === 'ContextShading' && extra?.[CONTEXT_SHADING_KIND_KEY] === 'tree';
+}
+
+/**
+ * The `extra_json` key that says whether an External shading object is in the run: `false` leaves it out, and absent
+ * or `true` sends it. Vulcan writes `false` on a tree it finds (the address estimate), because HEM takes every object
+ * as a solid block all year; the assessor includes a tree that shades all year. The converter reads it
+ * (`context_shading_left_out`), so the key is the converter's (`model_file_words.json`).
+ */
+export const CONTEXT_SHADING_IN_RUN_KEY = modelFileWords.keys.shading_in_run;
+
+/** The plan's dash for an object left out of the run; `LEFT_OUT_SHADING_OPACITY` (shading3dFromElements) is its 3D half. */
+export const LEFT_OUT_DASH = [5, 4] as const;
+
+/** Whether an External shading object is left out of the run ({@link CONTEXT_SHADING_IN_RUN_KEY}): the one test of it. */
+export function contextShadingLeftOut(element: Pick<Element, 'type' | 'extra_json'>): boolean {
+  const extra = element.extra_json as Record<string, unknown> | undefined;
+  return element.type === 'ContextShading' && extra?.[CONTEXT_SHADING_IN_RUN_KEY] === false;
+}
+
+/** Whether an External shading object has the In the run control: a tree, or any object left out. One test for the editor and the multi-select panel. */
+export function contextShadingTakesInRun(element: Pick<Element, 'type' | 'extra_json'>): boolean {
+  return contextShadingLeftOut(element) || contextShadingIsTree(element);
+}
+
+/**
+ * Opening a model: an address estimate before writer 30 sent its tree groups to the run as solid blocks all year. Each
+ * tree with no {@link CONTEXT_SHADING_IN_RUN_KEY} (only the estimate writes the tree mark, or {@link estimatedTreesOnOpen}
+ * from its names) is left out of the run. One open-notice line says so and tells the assessor how to include one,
+ * counted as one value, as {@link estimatedTreesOnOpen} counts its own.
+ */
+export function estimatedTreesLeftOutOnOpen(elements: readonly Element[]): { lines: string[]; changed: Record<string, Element> } {
+  const changed: Record<string, Element> = {};
+  for (const tree of elements) {
+    if (!contextShadingIsTree(tree) || (tree.extra_json as Record<string, unknown> | undefined)?.[CONTEXT_SHADING_IN_RUN_KEY] !== undefined) continue;
+    changed[tree.id] = { ...tree, extra_json: { ...tree.extra_json, [CONTEXT_SHADING_IN_RUN_KEY]: false } } as Element;
+  }
+  const names = Object.values(changed).map((tree) => tree.name);
+  if (names.length === 0) return { lines: [], changed };
+  const line = openNoticeLeftOut({
+    what: nameList(names), many: names.length > 1, of: 'the run',
+    why: 'HEM takes a tree as a solid block all year',
+    fix: 'Select a tree group that shades all year, or one you drew, and set In the run to Yes',
+  });
+  return { lines: [line], changed };
+}
+
+/** Names as one phrase: a run of "Tree 3", "Tree 4", "Tree 5" reads "Tree 3 to Tree 5"; "A, B and C". */
+function nameList(names: readonly string[]): string {
+  const num = (name: string) => (ESTIMATED_TREE_NAME.test(name) ? Number(name.slice(5)) : NaN);
+  // A list, not a set: two trees with one name are both named.
+  const numbered = names.filter((name) => Number.isInteger(num(name))).sort((a, b) => num(a) - num(b));
+  const parts = names.filter((name) => !Number.isInteger(num(name)));
+  for (let i = 0; i < numbered.length;) {
+    let j = i;
+    while (j + 1 < numbered.length && num(numbered[j + 1]!) === num(numbered[j]!) + 1) j++;
+    if (j - i >= 2) parts.push(`${numbered[i]} to ${numbered[j]}`);
+    else parts.push(...numbered.slice(i, j + 1));
+    i = j + 1;
+  }
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]!;
+}
+
+/** The name the address estimate gives a tree group before it wrote {@link CONTEXT_SHADING_KIND_KEY}. */
+const ESTIMATED_TREE_NAME = /^Tree \d+$/;
+
+/**
+ * Opening a model: an address estimate before writer 19 named its tree groups "Tree 1", "Tree 2" and so on, with no
+ * {@link CONTEXT_SHADING_KIND_KEY}, so 3D drew them as buildings. Each such object takes the tree mark. One open-notice
+ * line says so, counted as one value: HEM takes no part of it, so the run does not change.
+ */
+export function estimatedTreesOnOpen(elements: readonly Element[]): { lines: string[]; changed: Record<string, Element> } {
+  const changed: Record<string, Element> = {};
+  const names: string[] = [];
+  for (const element of elements) {
+    if (element.type !== 'ContextShading' || !ESTIMATED_TREE_NAME.test(element.name)) continue;
+    if ((element.extra_json as Record<string, unknown> | undefined)?.[CONTEXT_SHADING_KIND_KEY] !== undefined) continue;
+    changed[element.id] = { ...element, extra_json: { ...element.extra_json, [CONTEXT_SHADING_KIND_KEY]: 'tree' } } as Element;
+    names.push(element.name);
+  }
+  if (names.length === 0) return { lines: [], changed };
+  const why = 'the address estimate drew';
+  const line = names.length === 1
+    ? openNoticeLine({ what: names[0]!, after: 'drawn as a tree in 3D', why: `${why} it from the tree height data` })
+    : `Vulcan now draws ${names.length} estimated trees as trees in 3D, because ${why} them from the tree height data`;
+  return { lines: [line], changed };
+}
 
 /**
  * A point as the CSV writes it (formatCoords, 3 dp). Every derivation reads coordinates this way,
@@ -137,7 +247,7 @@ const isVerticalWall = (element: ModelElement) =>
   element.coordinates.length === 2 || (Number.isFinite(element.pitch) && isVerticalPitch(element.pitch!));
 
 /** Where the outside-face offset of the closest wall came from. */
-export type ContextShadingWallThickness =
+type ContextShadingWallThickness =
   | { thicknessM: number; source: 'wall_layers'; name: string }
   | { thicknessM: number; source: 'floor' }
   | { thicknessM: number; source: 'ground_floor'; name: string }
@@ -447,13 +557,21 @@ export function contextShadingCentre(drawnPlates: readonly ContextShadingPlate[]
 /**
  * The Metadata row that lets the converter join neighbouring parts of an object at the nearer
  * distance when the model needs more shaded segments than HEM takes. The converter's over-limit
- * error names it, so a fix action can key on {@link isContextShadingJoinPartsError}.
+ * error names it, so a fix action can key on {@link offersContextShadingJoinParts}.
  */
 export const CONTEXT_SHADING_JOIN_PARTS_METADATA_KEY = 'ContextShadingJoinParts';
 
-/** True for the converter's over-limit error that offers joining parts. */
-export const isContextShadingJoinPartsError = (message: string | undefined): boolean =>
-  !!message?.includes(`${CONTEXT_SHADING_JOIN_PARTS_METADATA_KEY} to TRUE`);
+/** The setting's label in Global Settings, which the converter's over-limit error names (`builder.rs`). */
+export const CONTEXT_SHADING_JOIN_PARTS_LABEL = modelFileWords.context_shading_join_parts_label;
+
+/**
+ * True for a converter error whose fix is to set Join shading parts to Yes: the over-limit error
+ * (E027) and an open flat-roof sky on HEM:EPC (E_SKY_SUM) that offer it. Keyed on the code, then on
+ * the setting's label, which both messages name (`builder.rs`), whatever the sentence's case.
+ */
+export const offersContextShadingJoinParts = (issue: { code?: string; message?: string }): boolean =>
+  (issue.code === 'E027' || issue.code === 'E_SKY_SUM')
+  && !!issue.message?.includes(`${CONTEXT_SHADING_JOIN_PARTS_LABEL} to Yes`);
 
 /** Plates within this height of each other are on one storey. */
 export const SAME_FLOOR_TOLERANCE_M = 0.25;
@@ -521,7 +639,7 @@ export function resolveContextShadingCentre(
     : { issue: CONTEXT_SHADING_PARENT_NOT_FLOOR };
 }
 
-export type ContextShadingDerivedPart = ContextShadingPart & {
+type ContextShadingDerivedPart = ContextShadingPart & {
   /** Index of the object's edge this part sees (from the first coordinate). */
   face: number;
   /** The measured points: on the wall's outside face, and on the visible face. */
@@ -544,11 +662,11 @@ export type ContextShadingDerivation =
   }
   | { issue: string };
 
-export const CONTEXT_SHADING_CROSSES_ITSELF = 'The outline crosses itself. Redraw it so that no edges cross.';
+const CONTEXT_SHADING_CROSSES_ITSELF = 'The outline crosses itself. Redraw it so that no edges cross.';
 export const CONTEXT_SHADING_NO_AREA = 'The points are on one straight line, so the outline has no area. Move a point off the line, or draw a line.';
 export const CONTEXT_SHADING_COVERS_CENTRE = "The object covers the shading centre. Draw it outside the dwelling.";
 export const CONTEXT_SHADING_NO_WALLS = "The dwelling's floor has no outside edge to measure the distance from. Check the floor outline.";
-export const CONTEXT_SHADING_LINE_TOO_WIDE = 'A line covers less than 180° seen from the shading centre, clockwise from From to To. Check From and To, draw a second line, or draw the object as a polygon.';
+const CONTEXT_SHADING_LINE_TOO_WIDE = 'A line covers less than 180° seen from the shading centre, clockwise from From to To. Check From and To, draw a second line, or draw the object as a polygon.';
 export const CONTEXT_SHADING_TOO_NARROW = "This object is narrower than 1° seen from the shading centre, so HEM can't take it.";
 
 const direction = (azimuth: number): PlanPoint => ({ x: Math.sin(azimuth * Math.PI / 180), y: Math.cos(azimuth * Math.PI / 180) });

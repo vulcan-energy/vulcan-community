@@ -8,6 +8,7 @@ import {
   impliedPlanSpanMForLinearTbHost,
 } from '../thermalBridgeInventory';
 import { proposeAutoThermalBridges } from '../autoThermalBridgePipeline';
+import { findLinearThermalBridgeIssues } from '../findLinearThermalBridgeIssues';
 import { annotateProposalsWithDedupe } from '../proposeFacadeOpenings';
 import type {
   BuildingElementGround,
@@ -23,6 +24,8 @@ describe('classifyThermalBridgeForInventory', () => {
     const tb = {
       id: 'tb1',
       type: 'ThermalBridgeLinear',
+      length: 1,
+      linear_thermal_transmittance: 0.1,
       name: '',
       zoneId: 'z',
       parent_element: 'Wall',
@@ -41,10 +44,45 @@ describe('classifyThermalBridgeForInventory', () => {
     expect(row.notes.some((n) => n.includes('Unnamed'))).toBe(true);
   });
 
+  it('a corner linked to walls the model lacks gets one note, in plain words', () => {
+    const tb = {
+      id: 'tbc', type: 'ThermalBridgeLinear', name: 'Corner', zoneId: 'z', parent_element: '',
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 2.4 }],
+      extra_json: { junction_type: 'E16', thermal_bridge_source: { host_wall_id: 'gone-a', host_wall_b_id: 'gone-b' } },
+    } as unknown as ThermalBridgeLinear;
+    const issues = new Map([[tb.id, findLinearThermalBridgeIssues([tb], [])]]);
+    const row = classifyThermalBridgeForInventory(tb, {}, [{ id: 'z', name: 'Zone 1' }], issues, undefined);
+    expect(row.notes).toEqual(['This corner thermal bridge is linked to two walls or roofs, which are not in the model.']);
+  });
+
+  it('an eaves line whose roof slope was deleted does not say that a wall is missing', () => {
+    const tb = {
+      id: 'tbe', type: 'ThermalBridgeLinear', name: 'Eaves', zoneId: 'z', parent_element: null,
+      coordinates: [{ x: 0, y: 0, z: 5 }, { x: 4, y: 0, z: 5 }],
+      extra_json: { junction_type: 'E10', thermal_bridge_source: { host_wall_id: 'deleted-slope' } },
+    } as unknown as ThermalBridgeLinear;
+    expect(findLinearThermalBridgeIssues([tb], []).map((issue) => issue.message))
+      .toEqual(['This thermal bridge is linked to a wall or roof, which is not in the model. Delete it, or draw what it joins again.']);
+  });
+
+  it('a line keeps its missing-wall note beside its other faults, and names the wall as the file saved it', () => {
+    const tb = {
+      id: 'tbs', type: 'ThermalBridgeLinear', name: 'Sill', zoneId: 'z', parent_element: 'Gone',
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }],
+      extra_json: { junction_type: 'E3', thermal_bridge_source: { host_wall_name: 'Wall (S)' } },
+    } as unknown as ThermalBridgeLinear;
+    const issues = new Map([[tb.id, findLinearThermalBridgeIssues([tb], [])]]);
+    expect(issues.get(tb.id)).toHaveLength(1);
+    const row = classifyThermalBridgeForInventory(tb, {}, [{ id: 'z', name: 'Zone 1' }], issues, undefined);
+    expect(row.notes).toContain('This line is linked to "Wall (S)", which is not in the model.');
+    expect(row.notes).toHaveLength(2);
+  });
+
   it('validated when junction auto-suggested and no issues', () => {
     const tb = {
       id: 'tb2',
       type: 'ThermalBridgeLinear',
+      linear_thermal_transmittance: 0.1,
       name: 'TB',
       zoneId: 'z',
       parent_element: 'Wall',
@@ -96,6 +134,7 @@ describe('classifyThermalBridgeForInventory', () => {
     const tb = {
       id: 'tb-e22',
       type: 'ThermalBridgeLinear',
+      linear_thermal_transmittance: 0.1,
       name: 'E22',
       zoneId: 'z',
       parent_element: 'Basement slab',
@@ -133,6 +172,7 @@ describe('classifyThermalBridgeForInventory', () => {
     const tb = {
       id: 'tb-e4-j',
       type: 'ThermalBridgeLinear',
+      linear_thermal_transmittance: 0.1,
       name: 'TB E4',
       zoneId: 'z',
       parent_element: 'Window',
@@ -170,6 +210,7 @@ describe('classifyThermalBridgeForInventory', () => {
     const tb = {
       id: 'tb3',
       type: 'ThermalBridgeLinear',
+      linear_thermal_transmittance: 0.1,
       name: 'TB E10',
       zoneId: 'z',
       parent_element: 'Pitched Roof (S)',
@@ -224,6 +265,7 @@ describe('classifyThermalBridgeForInventory', () => {
     const tb = {
       id: 'tb-r8',
       type: 'ThermalBridgeLinear',
+      linear_thermal_transmittance: 0.1,
       name: 'TB R8',
       zoneId: 'z',
       parent_element: 'Pitched Roof (S)',
@@ -283,6 +325,7 @@ describe('classifyThermalBridgeForInventory', () => {
     const tb = {
       id: 'tb-r10',
       type: 'ThermalBridgeLinear',
+      linear_thermal_transmittance: 0.1,
       name: 'TB R10',
       zoneId: 'z',
       parent_element: 'Pitched Roof (S)',
@@ -321,7 +364,7 @@ describe('inventory length check and the proposer agree', () => {
     coordinates: [{ x: 1, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }], width: 1, height: 2.1, area: 2.1, pitch: 90, isPlaceholder: false,
   } as BuildingElementTransparent;
   const e5 = (id: string, x0: number, x1: number): ThermalBridgeLinear => ({
-    type: 'ThermalBridgeLinear', id, name: id, zoneId: 'z', parent_element: 'South wall', isPlaceholder: false,
+    type: 'ThermalBridgeLinear', id, name: id, zoneId: 'z', parent_element: 'South wall', isPlaceholder: false, linear_thermal_transmittance: 0.1,
     coordinates: [{ x: x0, y: 0, z: 0 }, { x: x1, y: 0, z: 0 }], length: x1 - x0, extra_json: { junction_type: 'E5' },
   } as ThermalBridgeLinear);
   const rowFor = (fabric: Element[], tb: ThermalBridgeLinear) => {
@@ -401,8 +444,8 @@ describe('inventory length check and the proposer agree', () => {
     const jamb = proposals.find((p) => p.edgeRole === 'jamb_first')!;
     const [a, b] = jamb.coordinates;
     const half = {
-      type: 'ThermalBridgeLinear', id: 'half', name: 'half', zoneId: 'z', parent_element: 'Patio door', isPlaceholder: false,
-      coordinates: [a, { ...b, z: (a.z + b.z) / 2 }], extra_json: { junction_type: jamb.junctionCode },
+      type: 'ThermalBridgeLinear', id: 'half', name: 'half', zoneId: 'z', parent_element: 'Patio door', isPlaceholder: false, linear_thermal_transmittance: 0.1,
+      coordinates: [a, { ...b, z: (a.z + b.z) / 2 }], length: (b.z - a.z) / 2, extra_json: { junction_type: jamb.junctionCode },
     } as ThermalBridgeLinear;
     expect(rowFor([ground, wall, doorWindow], half).notes).toEqual([
       'The lines cover 1.05 m of this 2.10 m junction. Change the lines to cover the whole junction.',
@@ -431,7 +474,7 @@ describe('inventory length check and the proposer agree', () => {
     expect(jambs).toHaveLength(2);
     for (const [k, p] of [...lintels, ...jambs].entries()) {
       const tb = {
-        type: 'ThermalBridgeLinear', id: `lintel${k}`, name: `lintel${k}`, zoneId: 'z', parent_element: 'Apex window', isPlaceholder: false,
+        type: 'ThermalBridgeLinear', id: `lintel${k}`, name: `lintel${k}`, zoneId: 'z', parent_element: 'Apex window', isPlaceholder: false, linear_thermal_transmittance: 0.1,
         coordinates: p.coordinates, length: p.suggestedLengthM, extra_json: { junction_type: p.junctionCode },
       } as ThermalBridgeLinear;
       const row = rowFor([ground, wall, apex], tb);

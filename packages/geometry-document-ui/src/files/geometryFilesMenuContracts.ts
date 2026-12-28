@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { ReactNode } from 'react';
+import type { GeometryFilesHint } from './geometryFilesHint';
 import type {
   GeometryDocumentCatalogueEntry,
   GeometryDocumentCatalogueFilter,
   GeometryProjectGroupCatalogueEntry,
 } from '../../../geometry-document/src/providerContracts';
 
-export type GeometryFilesMenuDocumentSummary = Readonly<{
+type GeometryFilesMenuDocumentSummary = Readonly<{
   elements: number;
   zones?: number;
   spaces?: number;
@@ -27,12 +28,12 @@ export type GeometryFilesMenuDocument = GeometryDocumentCatalogueEntry &
 
 export type GeometryFilesMenuProject = GeometryProjectGroupCatalogueEntry;
 
-export type GeometryFilesMenuProjectPresentationContext = Readonly<{
+type GeometryFilesMenuProjectPresentationContext = Readonly<{
   isBusy: boolean;
   closeMenu: () => void;
 }>;
 
-export type GeometryFilesMenuWorkspace =
+type GeometryFilesMenuWorkspace =
   | Readonly<{ status: 'disconnected'; canChoose: boolean }>
   | Readonly<{
       status: 'restoring';
@@ -50,7 +51,7 @@ export type GeometryFilesMenuWorkspace =
       directoryName: string;
     }>;
 
-export type GeometryFilesMenuProjectPresentation = Readonly<{
+type GeometryFilesMenuProjectPresentation = Readonly<{
   renderCreateFields?: (
     context: GeometryFilesMenuProjectPresentationContext,
   ) => ReactNode;
@@ -86,7 +87,8 @@ export type GeometryFilesMenuAction = Readonly<{
   /** `anchor`: the button the menu hangs from, for a dialog that anchors to it. */
   onSelect?: (anchor: HTMLElement) => void;
   disabled?: boolean;
-  title?: string;
+  /** A note on hover and focus that also describes the entry. */
+  hint?: string;
   /** Short muted text at the right of the label. */
   meta?: string;
   /** Destructive: shown in the error colour. */
@@ -102,9 +104,9 @@ export type GeometryFilesMenuEntry =
   | Readonly<{ kind: 'divider'; id: string }>
   | Readonly<{ kind: 'note'; id: string; text: string }>;
 
-export type GeometryFilesMenuActionOutcome = 'close-menu' | 'keep-menu-open';
+type GeometryFilesMenuActionOutcome = 'close-menu' | 'keep-menu-open';
 
-export type GeometryFilesMenuProjectPanelState =
+type GeometryFilesMenuProjectPanelState =
   | Readonly<{ status: 'hidden' }>
   | Readonly<{ status: 'workspace-required'; message: string }>
   | Readonly<{ status: 'loading' }>
@@ -116,6 +118,8 @@ export type GeometryFilesMenuProjectPanelState =
   | Readonly<{ status: 'ready' }>;
 
 export type GeometryFilesMenuProps = Readonly<{
+  /** The host's hint on a control (`geometryFilesHint.tsx`). */
+  hint: GeometryFilesHint;
   workspace: GeometryFilesMenuWorkspace;
   documents: readonly GeometryFilesMenuDocument[];
   projects: readonly GeometryFilesMenuProject[];
@@ -149,7 +153,8 @@ export type GeometryFilesMenuProps = Readonly<{
   onDuplicateDocument?: (
     document: GeometryFilesMenuDocument,
   ) => void | GeometryFilesMenuActionOutcome | Promise<void | GeometryFilesMenuActionOutcome>;
-  onDeleteDocument?: (document: GeometryFilesMenuDocument) => void;
+  /** With `host` confirmation, resolves `false` when the model was not deleted (cancelled or failed). */
+  onDeleteDocument?: (document: GeometryFilesMenuDocument) => void | Promise<boolean>;
   /**
    * `shared` renders the public confirmation dialog. `host` delegates directly
    * when an existing host lifecycle already owns confirmation.

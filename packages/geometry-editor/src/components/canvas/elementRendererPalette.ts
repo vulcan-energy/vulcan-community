@@ -6,7 +6,7 @@ import { readRootCssVar } from '../../lib/cssVars';
 import { CANVAS_CONSTANTS } from '../../lib/canvasConstants';
 
 /** `labelText` strokes point-element icons; read here once rather than per element render. */
-export type CanvasElementRendererPalette = ElementCanvasPalette & { hover: string; labelText: string };
+export type CanvasElementRendererPalette = ElementCanvasPalette & { labelText: string };
 
 export interface CanvasInteractionPalette {
   snap: string;
@@ -21,7 +21,7 @@ export interface CanvasInteractionPalette {
   warningOnFill: string;
 }
 
-export function getHexRelativeLuminance(hex: string): number | null {
+function getHexRelativeLuminance(hex: string): number | null {
   const match = /^#([0-9a-f]{6})$/i.exec(hex.trim());
   if (!match) return null;
   const channel = (index: number) => {
@@ -96,7 +96,6 @@ function readThemedCanvasElementPalette(): Omit<CanvasElementRendererPalette, 'l
     const lightAdjacentUnconditionedStroke = readRootCssVar('--canvas-element-light-adjacent-unconditioned-stroke', adjacentUnconditionedStroke);
     return {
       selected: accent,
-      hover: readRootCssVar('--accent-hover', '#004f46'),
       externalWallStroke: lightExternalWallStroke,
       externalWallFill: withCanvasAlpha(lightExternalWallStroke, '#50676b', '29'),
       internalWallStroke: lightInternalWallStroke,
@@ -135,7 +134,6 @@ function readThemedCanvasElementPalette(): Omit<CanvasElementRendererPalette, 'l
   }
   return {
     selected: readRootCssVar('--canvas-element-selected', '#00a2ff'),
-    hover: readRootCssVar('--canvas-element-hover', accent),
     ...readBaseCanvasElementPalette(),
   };
 }
@@ -158,5 +156,17 @@ export function readCanvasInteractionPalette(): CanvasInteractionPalette {
 /** The glow that draws the eye to an element a colleague has selected. */
 export const ATTENTION_GLOW = { shadowBlur: 16, shadowOpacity: 0.9 } as const;
 
-/** A hovered element: a faint hint beside the thicker stroke, not a halo. */
-export const HOVER_GLOW = { shadowBlur: 8, shadowOpacity: 0.7 } as const;
+/**
+ * The one glow for an element a hover or a link lights (`hoveredElementIds`, the selection's links): one colour
+ * token, the guide colour, far from every element colour (`linkGlow.test.ts`). The 2D view reads it as a Konva shadow
+ * round the element's own stroke, and draws the hovered element itself `headStroke` px bolder than its links; the 3D
+ * view reads it as a halo overlay and an outline. It never recolours the element, so its own colour and label stay;
+ * selection and faults keep their own looks.
+ */
+export const LINK_GLOW = {
+  cssVar: '--canvas-link-glow', fallback: '#ddee63', shadowBlur: 10, shadowOpacity: 0.75, headStroke: 2,
+  overlayOpacity: 0.4, thermalBridgeOverlayOpacity: 0.5, outlineWidth: 2,
+} as const;
+export const linkGlowColor = (): string => readRootCssVar(LINK_GLOW.cssVar, LINK_GLOW.fallback);
+/** The 2D glow, as Konva shadow props. */
+export const linkGlowShadow = () => ({ shadowColor: linkGlowColor(), shadowBlur: LINK_GLOW.shadowBlur, shadowOpacity: LINK_GLOW.shadowOpacity });

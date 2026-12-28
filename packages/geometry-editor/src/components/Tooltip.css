@@ -2,14 +2,12 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-.tooltip-container {
-  position: relative;
-  display: inline-block;
-}
-
 .tooltip {
-  position: absolute;
-  z-index: 9999;
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  visibility: hidden;
+  z-index: 300000; /* over every window and its panels */
   background: var(--bg-primary);
   color: var(--text-secondary);
   border: 1px solid var(--accent-primary);
@@ -23,12 +21,6 @@
   max-height: min(420px, calc(100vh - 24px));
   overflow: auto;
   word-wrap: break-word;
-  pointer-events: none;
-}
-
-/* Fixed positioning variant for specific use cases */
-.tooltip-fixed {
-  position: fixed;
 }
 
 .tooltip::before {
@@ -39,28 +31,29 @@
   border: 6px solid transparent;
 }
 
-.tooltip-bottom::before {
+/* The side the tip was placed on (Tooltip.tsx `useTipPlacement`): after a flip it is not the asked side. */
+.tooltip[data-side='bottom']::before {
   top: -12px;
   left: 50%;
   transform: translateX(-50%);
   border-bottom-color: var(--accent-primary);
 }
 
-.tooltip-top::before {
+.tooltip[data-side='top']::before {
   bottom: -12px;
   left: 50%;
   transform: translateX(-50%);
   border-top-color: var(--accent-primary);
 }
 
-.tooltip-left::before {
+.tooltip[data-side='left']::before {
   right: -12px;
   top: 50%;
   transform: translateY(-50%);
   border-left-color: var(--accent-primary);
 }
 
-.tooltip-right::before {
+.tooltip[data-side='right']::before {
   left: -12px;
   top: 50%;
   transform: translateY(-50%);
@@ -236,18 +229,146 @@
   color: var(--text-secondary);
 }
 
-/* Hover effect for tooltip trigger */
-.tooltip-container:hover {
+/* ===== Field and panel help (Tooltip tier="field" | "panel") ===== */
+
+/* The label's or title's own words open help: a faint dotted underline in their own colour, no size change. */
+.help-trigger {
+  cursor: help;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 42%, transparent);
+  border-radius: 3px;
+}
+
+.help-trigger:hover {
+  text-decoration-color: color-mix(in srgb, currentColor 80%, transparent);
+}
+
+.help-trigger--open {
+  text-decoration-style: solid;
+  text-decoration-color: color-mix(in srgb, currentColor 70%, transparent);
+}
+
+.help-tip {
+  min-width: 0;
+  width: 280px;
+  padding: 10px 34px 10px 12px;
+}
+
+.help-tip--panel {
+  width: 300px;
+}
+
+/* A tip with a diagram is wider and taller: its diagram is cut to the field's part, which the web app's diagram check
+   (checkDiagrams.mjs TIP) holds to 11 px labels or more and to a height that fits here with the text. */
+.help-tip--diagram {
+  width: 560px;
+  max-width: calc(100vw - 16px);
+  max-height: min(480px, calc(100vh - 24px));
+}
+
+.help-tip__diagram {
+  margin-top: 8px;
+}
+
+.help-tip__diagram svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+/* Everything but the field's part: faded, in the theme's own colours. Above a diagram's own scoped rules. */
+.help-tip .help-tip__diagram .help-diagram__faded {
+  opacity: 0.25;
+}
+
+/* A choice shown whole, all its options to compare (`data-tip="whole"`): the others fade less, and the chosen one's
+   label takes the accent. Every other diagram is cut to the chosen option, whose labels keep their own colours. */
+.help-tip .help-tip__diagram svg[data-tip="whole"] .help-diagram__option.help-diagram__faded,
+.help-tip .help-tip__diagram svg[data-tip="whole"] .help-diagram__option .help-diagram__faded {
+  opacity: 0.6;
+}
+
+.help-tip .help-tip__diagram svg[data-tip="whole"] .help-diagram__chosen text {
+  fill: var(--accent-text);
+}
+
+.help-tip__diagram-note {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+}
+
+.help-tip__text strong,
+.help-tip__lead {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.help-tip__guide {
+  display: inline-block;
+  margin-top: 7px;
+  color: var(--accent-text);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.help-tip__guide:hover,
+.help-tip__guide:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* The ring, then × in the same 24 px box at the top right. */
+.help-tip__corner {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.help-tip__ring-track {
+  stroke: color-mix(in srgb, var(--text-secondary) 30%, transparent);
+}
+
+.help-tip__ring-fill {
+  stroke: var(--text-secondary);
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  transform: rotate(-90deg);
+  transform-origin: 50% 50%;
+  animation: help-tip-ring 2s linear forwards;
+}
+
+/* Reduced motion: the ring does not move; × still shows at 2 s. */
+.help-tip__ring--still .help-tip__ring-fill {
+  animation: none;
+}
+
+@keyframes help-tip-ring {
+  to { stroke-dashoffset: 0; }
+}
+
+.help-tip__close {
+  font-size: 16px;
+  line-height: 1;
+  font-family: var(--font-family);
   cursor: pointer;
 }
 
-/* Ensure tooltip doesn't interfere with other elements */
-.tooltip-container * {
-  pointer-events: auto;
-}
-
-.tooltip * {
-  pointer-events: none;
+.help-tip__close:hover {
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  color: var(--text-primary);
 }
 
 /* Schema tooltip content styling */
@@ -287,4 +408,25 @@
   color: var(--text-secondary, var(--text-secondary));
   font-style: italic;
   font-size: var(--font-size-xs);
+}
+
+/* A hint: a short line, as wide as its words. */
+.tooltip-hint {
+  min-width: 0;
+  padding: 6px 10px;
+}
+.help-tip__text p { margin: 0; }
+
+/* A hint's words for a screen reader: hidden, outside the control's row, they describe the control at all times
+   (Tooltip.tsx `HintTip`). */
+.tooltip-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }

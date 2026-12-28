@@ -1,0 +1,38 @@
+{
+  "background ventilator": {
+    "use": "air vent",
+    "decided": "Owner, 15 Dec (#2014): the Vents element is an air vent everywhere it shows (its type label); trickle vent only on the window row."
+  },
+  "background vent": {
+    "use": "air vent",
+    "decided": "Owner, 15 Dec (#2014): the Vents element is an air vent everywhere it shows (its type label); trickle vent only on the window row."
+  },
+  "vent": {
+    "use": "air vent",
+    "keep": [
+      "trickle vent",
+      "vent area per perimeter"
+    ],
+    "decided": "Owner, 15 Dec (#2014): the Vents element is an air vent everywhere it shows; the window row keeps 'Trickle vents'. A fan or terminal is named by its own type label (Ventilation system, MVHR terminal); a floor's vent area per perimeter is its underfloor openings, another thing."
+  },
+  "DESNZ default": {
+    "use": "default",
+    "decided": "Owner, 14 Nov: shown text says 'default', never 'DESNZ default'."
+  },
+  "TB": {
+    "use": "thermal bridge",
+    "decided": "Owner, 16 Dec: shown text says 'thermal bridge' in full, never 'TB'."
+  },
+  "hot water heat pump": {
+    "use": "hot-water-only heat pump",
+    "decided": "Systems round 7 review, 16 Dec: one name for the heat pump that heats only a cylinder (HeatPump_HWOnly), as the editor's heater list names it."
+  },
+  "heat pump, hot water only": {
+    "use": "hot-water-only heat pump",
+    "decided": "Systems round 7 review, 16 Dec: one name for the heat pump that heats only a cylinder (HeatPump_HWOnly), as the editor's heater list names it."
+  },
+  "Context Shading": {
+    "use": "External shading",
+    "decided": "Shading design review, 22 Dec (UI_Conventions §7, one name per term): shown text says 'External shading', as the element's name in the editor; 'Context Shading' is only the CSV section name."
+  }
+}

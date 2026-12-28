@@ -22,7 +22,10 @@ import {
   fabricPresetRulesFailure,
   hasFabricPresetRules,
   ownFabricClear,
+  isBuildUpValue,
   ownFabricKeys,
+  ownValue,
+  presetValueFor,
   parseFabricPreset,
   PRESET_ID_KEY,
   type FabricPreset,
@@ -43,6 +46,7 @@ import {
   withPresetChange,
   withPresetRemoved,
   withPresetValues,
+  giveFirstPreset,
   type PresetBase,
   type PresetEntry,
 } from "../lib/modelPresets";
@@ -56,14 +60,21 @@ import {
   type PresetFile,
 } from "../lib/elementPresetFiles";
 import type { PresetField, PresetKind } from "../lib/elementPresetFields";
+import { fieldUnitForAdornment, resolveFieldPresentation } from "../lib/fieldPresentation";
+import { WIDTH_FRACTION_KEY } from "../lib/windowOpenArea";
+import { FieldHelpWords } from "./ResolvedFieldLabel";
+import { useGeometrySchemaPort } from "../../../geometry-editor-host/src/editorServicePorts";
+import { targetSchemaMode } from "../../../geometry-editor-host/src/schemaPort";
 import { AREAL_HEAT_CAPACITY_ENUM, MASS_DISTRIBUTION_CLASS_ENUM } from "../geometry/fieldTargets";
 import { MASS_CLASS_LABELS } from "../lib/assemblyAppliedUi";
+import { PARTY_WALL_LINING_OPTIONS, PARTY_WALL_PRESET_CAVITY_OPTIONS } from "../lib/assemblyMaterialFabric";
 import { fabricPresetRowRequest, subscribeFabricPresetRowRequests } from "../lib/fieldSource";
 import { StandardDropdown } from "./StandardDropdown";
-import { libraryRowFigure, type CreationDefaultAssemblyIds } from "../lib/multiSelectAssemblyApply";
+import { applyCreationDefaultAssemblyToElement, libraryRowFigure, type CreationDefaultAssemblyIds } from "../lib/multiSelectAssemblyApply";
 import type { AssemblyElementMode, AssemblyExample } from "../lib/assemblyTypes";
 import { useGeometryStore, useGeometryStoreApi } from "../stores/geometryStore";
 import { changeWithUndo, showNotice } from "../lib/undoToast";
+import { ask, askText } from "../lib/question";
 import { UndoToast } from "./UndoToast";
 import { csvMetadataValue } from "../geometry/io/csvSectionRows";
 import { FabricTabCloseContext } from "./fabricTabCloseContext";
@@ -80,6 +91,7 @@ import {
   samePresetName,
 } from "../geometry/parameterLibraryCatalog";
 import "./FabricTable.css";
+import { Tooltip } from "./Tooltip";
 
 type BuildUpKey = keyof CreationDefaultAssemblyIds;
 
@@ -158,7 +170,7 @@ type SavedPresets = { presets: { preset: FabricPreset; path: string }[]; problem
  * A count in a Fabric table: selecting it closes Global Settings and selects those elements, which
  * the canvas highlights in 2D and 3D and the multi-select panel opens on. Plain text at zero.
  */
-export function ShowElementsButton({ ids, label, children }: { ids: readonly string[]; label: string; children: ReactNode }) {
+export function ShowElementsButton({ ids, label, children }: { ids: readonly string[]; label: string; children: string | number }) {
   const close = use(FabricTabCloseContext);
   const { clearElementSelection, setSelectedElementIds, setSelection } = useGeometryStore(useShallow((state) => ({
     clearElementSelection: state.clearElementSelection,
@@ -167,10 +179,13 @@ export function ShowElementsButton({ ids, label, children }: { ids: readonly str
   })));
   if (!ids.length) return <>{children}</>;
   return (
+    // Its words then what it does, as its name; the hint shows what it does. The name holds both, so the hint adds
+    // no description: a row's or sentence's text stays its shown words.
+    <Tooltip tier="hint" content={label}>
     <button
       type="button"
       className="fabric-table__count"
-      title={label}
+      aria-label={`${children}. ${label}`}
       onClick={() => {
         clearElementSelection();
         setSelectedElementIds([...ids]);
@@ -180,6 +195,7 @@ export function ShowElementsButton({ ids, label, children }: { ids: readonly str
     >
       {children}
     </button>
+    </Tooltip>
   );
 }
 
@@ -202,8 +218,10 @@ const MISSING_BUILD_UP = "Missing from your assembly library: new elements take 
 /** What a table edit changes: the model, not a preset file. */
 const CHANGED_IN_MODEL = "Changed in this model only. Click Save fabric preset… to use the change in other models.";
 
-/** The toast after "Use the first preset". */
-const USE_FIRST_PRESET = "The elements now use the first preset of their kind.";
+/** A type's first preset that states no key value: elements get none from it. */
+const GIVES_NONE = "This preset gives no fabric values. Enter them in this row, or click Add from library…";
+/** The same preset with a build-up chosen: its elements hold the build-up's values (`bareTaking`), the rest is for the row. */
+const GIVES_BUILD_UP = "This preset gives no fabric values. Its elements take their values from the build-up. Enter the other values in this row.";
 
 const builtIn = (item: FabricPreset) => builtInFabricPresets().includes(item);
 
@@ -238,13 +256,8 @@ type TableRow = (typeof ROWS)[number];
  */
 function MissingPresetsLine({ elements }: { elements: readonly Element[] }) {
   const store = useGeometryStoreApi();
-  const updateElement = useGeometryStore((state) => state.updateElement);
   if (!elements.length) return null;
-  const useFirst = () => changeWithUndo(store, USE_FIRST_PRESET, () => elements.forEach((element) => {
-    const extra = { ...(element.extra_json ?? {}) } as Record<string, unknown>;
-    delete extra[PRESET_ID_KEY];
-    updateElement(element.id, { extra_json: extra } as Partial<Element>, true);
-  }), { at: "fabric" });
+  const useFirst = () => giveFirstPreset(store, elements.map((element) => element.id), "fabric");
   return (
     <p className="fabric-table__help fabric-table__help--error">
       <ShowElementsButton ids={elements.map((element) => element.id)} label="Show these elements on the drawing">
@@ -283,13 +296,22 @@ function usePresetFollowing(byRow: ReadonlyMap<FabricRow, Element[]>, preset: Fa
 
 /** A preset's Used by cell: the elements that use it, and those with values of their own; `children` below. */
 function UsedByCell({ elements, label, children }: { elements: readonly Element[]; label: string; children?: ReactNode }) {
-  const own = elements.filter((element) => ownFabricKeys(element).length > 0);
+  const { arealHeatCapacity } = useTargetRules();
+  // A build-up's values are its layers', not typed ones; an element with a build-up and a value typed over it is in both.
+  const layered = elements.filter((element) => (element.extra_json as Record<string, unknown> | undefined)?.vulcan_assembly_v1);
+  const typed = elements.filter((element) => {
+    const fromBuildUp = assemblySourceValuesFor(element, arealHeatCapacity);
+    return ownFabricKeys(element).some((key) => key !== "vulcan_assembly_v1"
+      && !isBuildUpValue(ownValue(element, key), fromBuildUp, key));
+  });
+  const note = (ids: readonly Element[], text: string) => ids.length ? (
+    <span className="fabric-table__note"> · <ShowElementsButton ids={ids.map((element) => element.id)} label="Show these elements on the drawing">{`${ids.length} ${text}`}</ShowElementsButton></span>
+  ) : null;
   return (
     <td>
       <ShowElementsButton ids={elements.map((element) => element.id)} label={label}>{elements.length}</ShowElementsButton>
-      {own.length ? (
-        <span className="fabric-table__note"> · <ShowElementsButton ids={own.map((element) => element.id)} label="Show these elements on the drawing">{own.length} with own values</ShowElementsButton></span>
-      ) : null}
+      {note(layered, "with a build-up")}
+      {note(typed, "with own values")}
       {children}
     </td>
   );
@@ -300,9 +322,8 @@ function UsedByCell({ elements, label, children }: { elements: readonly Element[
  * first preset's is the type's (`creationDefaultAssemblyIds`); another preset's is its own (`value`,
  * `onPick`). Null for a type with none.
  */
-function BuildUpPicker({ row, own }: { row: TableRow; own?: { value: string | undefined; onPick: (id: string | undefined) => void; name: string } }) {
+function BuildUpPicker({ row, own, onPickFirst }: { row: TableRow; own?: { value: string | undefined; onPick: (id: string | undefined) => void; name: string }; onPickFirst?: (id: string | undefined) => void }) {
   const { ids, library } = useGeometryStore(useShallow((state) => ({ ids: state.creationDefaultAssemblyIds, library: state.bundledAssemblyLibrary })));
-  const setIds = useGeometryStore((state) => state.setCreationDefaultAssemblyIds);
   const buildUp = row.buildUp;
   if (!buildUp) return null;
   const value = own ? own.value : ids[buildUp];
@@ -325,7 +346,7 @@ function BuildUpPicker({ row, own }: { row: TableRow; own?: { value: string | un
           triggerSize="sm"
           menuZIndex={13000}
           aria-label={own ? `Build-up, ${own.name}` : `Build-up, ${row.label}`}
-          onPick={(picked) => (own ? own.onPick(picked?.id) : setIds({ [buildUp]: picked?.id }))}
+          onPick={(picked) => (own ? own.onPick(picked?.id) : onPickFirst?.(picked?.id))}
         />
       </span>
   );
@@ -403,30 +424,22 @@ const presetText = (item: FabricPreset) => `${JSON.stringify(item, null, 2)}\n`;
 
 /** The name Save fabric preset… asks for; null when cancelled, a built-in's name, or a file the user keeps. */
 async function askPresetName(port: GeometryWorkspaceResourcePort, initial: string, saved: readonly SavedCopy[]): Promise<string | null> {
-  const name = prompt("Name of the fabric preset:", initial)?.trim();
+  const name = (await askText({ title: "Save fabric preset", message: "Vulcan saves the dwelling's presets under this name.", label: "Name", initial, answer: "Save" }))?.trim();
   if (!name) return null;
-  if (builtInFabricPresets().some((item) => samePresetName(item.name, name))) {
-    alert(libraryPresetNameMessage(name));
+  const refuse = (message: string) => {
+    showNotice(message, { at: "fabric", error: true });
     return null;
-  }
+  };
+  if (builtInFabricPresets().some((item) => samePresetName(item.name, name))) return refuse(libraryPresetNameMessage(name));
   const path = presetPath(name);
-  if (!path) {
-    alert(presetNameNoLettersMessage);
-    return null;
-  }
+  if (!path) return refuse(presetNameNoLettersMessage);
   // A name is one preset: a saved preset with this name in another file is not replaced here.
-  if (saved.some((item) => samePresetName(item.preset.name, name) && item.path !== path)) {
-    alert(presetNameExistsMessage(name));
-    return null;
-  }
+  if (saved.some((item) => samePresetName(item.preset.name, name) && item.path !== path)) return refuse(presetNameExistsMessage(name));
   if (!await port.exists(path)) return name;
   // The file holds a preset with another name ("Plot 7-8" for "Plot 7/8"): never replace it.
   const other = await readPresetLabel(port, path);
-  if (other !== null && !samePresetName(other, name)) {
-    alert(presetSameFileMessage(name, other));
-    return null;
-  }
-  return confirm("A preset with this name exists. Replace it?") ? name : null;
+  if (other !== null && !samePresetName(other, name)) return refuse(presetSameFileMessage(name, other));
+  return await ask({ title: "Replace preset", message: `A fabric preset named "${name}" exists. Replace it?`, answer: "Replace", danger: true }) ? name : null;
 }
 
 /**
@@ -521,7 +534,7 @@ function OwnPresetActions({ port, item, taken, reload }: {
   };
   const remove = async () => {
     try {
-      if (!confirm(deleteQuestion(name, await savedModelsUsing(port, item.preset)))) return;
+      if (!await ask({ title: "Delete fabric preset", message: deleteQuestion(name, await savedModelsUsing(port, item.preset)), answer: "Delete", danger: true })) return;
       await port.removeFile(item.path);
       setProblem(null);
     } catch (error: unknown) {
@@ -550,7 +563,7 @@ function OwnPresetActions({ port, item, taken, reload }: {
       ) : (
         <>
           <button type="button" className="btn btn-ghost btn-sm" aria-label={`Rename ${name}`} onClick={() => setRenaming(true)}>Rename</button>
-          <button type="button" className="btn btn-ghost btn-sm" aria-label={`Delete ${name}`} title="Delete the file" onClick={() => void remove()}>✕</button>
+          <Tooltip tier="hint"><button type="button" className="btn btn-ghost btn-sm" aria-label={`Delete ${name}`} onClick={() => void remove()}>✕</button></Tooltip>
         </>
       )}
       {problem ? <span className="fabric-table__help fabric-table__help--error" role="alert">{problem}</span> : null}
@@ -728,10 +741,11 @@ function NumberField({ label, value, placeholder, unit, onCommit, inputRef }: {
   );
 }
 
-/** Units of the open row's numbers, as the element editor shows them. */
-const UNITS: Readonly<Record<string, string>> = {
-  u_value: "W/m²·K", u_value_whole_wall: "W/m²·K", thermal_resistance_construction: "m²·K/W", thermal_resistance_floor_construction: "m²·K/W",
-  g_value: "fraction", frame_area_fraction: "fraction", free_area_height: "m", width: "m", height: "m", base_height: "m",
+/** The element type each kind of preset is for: its fields take that type's help and units. */
+const TYPE_OF_KIND: Readonly<Record<PresetKind, Element["type"]>> = {
+  wall: "BuildingElementOpaque", roof: "BuildingElementOpaque", door: "BuildingElementOpaque", window: "BuildingElementTransparent",
+  party_wall: "BuildingElementPartyWall", adjacent_wall: "BuildingElementAdjacentUnconditionedSpace_Simple",
+  internal_wall: "BuildingElementAdjacentConditionedSpace", ground_floor: "BuildingElementGround", pv: "OnSiteGeneration",
 };
 const NOT_STATED = "Not stated";
 const COLOURS = ["Light", "Intermediate", "Dark"];
@@ -756,7 +770,8 @@ function listWords(key: string, value: unknown): string {
  * choice, or a list in words with Clear (a list is saved from an element: Save as preset…, ↻).
  * Blank, the field reads "Not stated": the preset does not hold it.
  */
-function PresetFieldRow({ field, value, placeholder, prefix, onChange }: {
+function PresetFieldRow({ kind, field, value, placeholder, prefix, onChange }: {
+  kind: PresetKind;
   field: PresetField;
   value: unknown;
   /** The defaults file's value of a type's first preset, shown where it states none. */
@@ -765,7 +780,15 @@ function PresetFieldRow({ field, value, placeholder, prefix, onChange }: {
   prefix: string;
   onChange: (value: unknown) => void;
 }) {
-  const label = presetFieldLabel(field.key);
+  const schemaPort = useGeometrySchemaPort();
+  const label = presetFieldLabel(field.key, kind);
+  const presentation = resolveFieldPresentation({
+    mode: targetSchemaMode(schemaPort), propertyKey: field.key, elementType: TYPE_OF_KIND[kind], label,
+    opaqueFabricVariant: kind === "door" ? "external_door" : kind === "wall" || kind === "roof" ? kind : undefined,
+  }, schemaPort);
+  // The part's width is a share of the window: the element editor shows it in %.
+  const percent = field.key === WIDTH_FRACTION_KEY;
+  const unit = percent ? "%" : fieldUnitForAdornment(presentation);
   const aria = `${prefix} ${label}`;
   const choice = (options: readonly { value: string; label: string }[]) => (
     <StandardDropdown
@@ -785,6 +808,8 @@ function PresetFieldRow({ field, value, placeholder, prefix, onChange }: {
       ? <NumberField label={aria} value={value} placeholder={NOT_STATED} unit="J/m²·K" onCommit={(text) => onChange(text.trim() === "" ? undefined : Number(text.trim()))} />
       : choice(AREAL_HEAT_CAPACITY_ENUM.map((item) => ({ value: item, label: item })));
   } else if (field.key === "mass_distribution_class") control = choice(MASS_DISTRIBUTION_CLASS_ENUM.map((item) => ({ value: item, label: MASS_CLASS_LABELS[item] })));
+  else if (field.key === "party_wall_cavity_type") control = choice(PARTY_WALL_PRESET_CAVITY_OPTIONS);
+  else if (field.key === "party_wall_lining_type") control = choice(PARTY_WALL_LINING_OPTIONS);
   else if (field.key === "treatment" || field.key === "window_sections" || field.key === "shading") {
     control = (
       <span className="fabric-preset-field__control fabric-preset-field__list">
@@ -796,16 +821,16 @@ function PresetFieldRow({ field, value, placeholder, prefix, onChange }: {
     control = (
       <NumberField
         label={aria}
-        value={asNumber(value)}
+        value={percent && typeof value === "number" ? value * 100 : asNumber(value)}
         placeholder={placeholder ?? NOT_STATED}
-        unit={UNITS[field.key]}
-        onCommit={(text) => onChange(text.trim() === "" ? undefined : Number(text.trim()))}
+        unit={unit === "fraction" ? undefined : unit}
+        onCommit={(text) => onChange(text.trim() === "" ? undefined : Number(text.trim()) / (percent ? 100 : 1))}
       />
     );
   }
   return (
     <div className="fabric-preset-field">
-      <span className="fabric-preset-field__label">{label}</span>
+      <span className="fabric-preset-field__label"><FieldHelpWords presentation={presentation} words={label} /></span>
       {control}
     </div>
   );
@@ -867,9 +892,12 @@ function PresetEditor({ entry, defaults, onValue, onCopied, onRename, onRemove, 
       </div>
       <div className="fabric-preset-editor__subhead">Elements follow these</div>
       <p className="fabric-preset-editor__note">A value not stated is not in the preset: each element keeps its own value, or the default.</p>
+      {/* The converter takes these as the whole construction's (`construction_basis` full, `fabric_preset.rs`). */}
+      {entry.row === "internal_wall" ? <p className="fabric-preset-editor__note">The U-value and the heat capacity number are for the whole wall, not for half of it.</p> : null}
       {followed.map((field) => (
         <PresetFieldRow
           key={field.key}
+          kind={kind}
           field={field}
           value={entry.values[field.key]}
           placeholder={entry.id === null && defaults[field.key] !== undefined ? formatNumber(defaults[field.key]) : undefined}
@@ -885,7 +913,7 @@ function PresetEditor({ entry, defaults, onValue, onCopied, onRename, onRemove, 
         </div>
       ) : null}
       {entry.id === null ? null : copiedShown.map((field) => (
-        <PresetFieldRow key={field.key} field={field} value={entry.copied?.[field.key]} prefix={entry.name} onChange={(value) => onCopied(field.key, value)} />
+        <PresetFieldRow key={field.key} kind={kind} field={field} value={entry.copied?.[field.key]} prefix={entry.name} onChange={(value) => onCopied(field.key, value)} />
       ))}
       <div className="fabric-preset-editor__footer">
         <span className="fabric-table__note">
@@ -1047,7 +1075,9 @@ function PresetMenus({ port, choices, ownPresets, fileLabel, files, problems, pr
               const own = !builtIn(item) ? ownPresets.find((copy) => samePresetIdentity(copy.preset, item)) : undefined;
               return (
                 <div key={`${item.name}\u0000${item.id ?? ""}`} className="fabric-menu__row">
-                  <button type="button" role="menuitem" className="fabric-menu__item" title={BUILT_IN_FABRIC_PRESET_SOURCES[item.name]} onClick={() => { close(); onChoose(item); }}>{item.name}</button>
+                  <Tooltip tier="hint" text={BUILT_IN_FABRIC_PRESET_SOURCES[item.name] ?? null}>
+                    <button type="button" role="menuitem" className="fabric-menu__item" onClick={() => { close(); onChoose(item); }}>{item.name}</button>
+                  </Tooltip>
                   <span className="fabric-menu__badge">{own ? "Yours" : "Library"}</span>
                   {own ? <OwnPresetActions port={port} item={own} taken={presetNames} reload={reloadSaved} /> : null}
                 </div>
@@ -1063,7 +1093,7 @@ function PresetMenus({ port, choices, ownPresets, fileLabel, files, problems, pr
                 <button type="button" role="menuitem" className="fabric-menu__item" onClick={() => { close(); onAddFile(file); }}>{file.label}</button>
                 <span className="fabric-menu__badge">{file.source === "user" ? "Yours" : "Library"}</span>
                 {file.source === "user" ? (
-                  <button type="button" className="btn btn-ghost btn-sm" aria-label={`Delete ${file.label}`} title="Delete the file" onClick={() => onDeleteFile(file)}>✕</button>
+                  <Tooltip tier="hint"><button type="button" className="btn btn-ghost btn-sm" aria-label={`Delete ${file.label}`} onClick={() => onDeleteFile(file)}>✕</button></Tooltip>
                 ) : null}
               </div>
             ))}
@@ -1076,7 +1106,7 @@ function PresetMenus({ port, choices, ownPresets, fileLabel, files, problems, pr
 }
 
 /** One preset's row, and its open part when open (`PresetEditor`). */
-function PresetRow({ row, entry, index, open, onToggle, elements, shown, changedFile, revision, buildUpPicker, buildUpName, defaults, editCell, editor }: {
+function PresetRow({ row, entry, index, open, onToggle, elements, shown, changedFile, revision, buildUpPicker, buildUpName, hasBuildUp, defaults, editCell, editor }: {
   row: TableRow;
   entry: PresetEntry;
   index: number;
@@ -1089,6 +1119,8 @@ function PresetRow({ row, entry, index, open, onToggle, elements, shown, changed
   revision: number;
   buildUpPicker: ReactNode;
   buildUpName: ReactNode;
+  /** A build-up is chosen on this row. */
+  hasBuildUp: boolean;
   defaults: Readonly<Record<string, number>>;
   editCell: (key: string, text: string) => void;
   editor: Pick<Parameters<typeof PresetEditor>[0], "onValue" | "onCopied" | "onRename" | "onRemove">;
@@ -1096,6 +1128,8 @@ function PresetRow({ row, entry, index, open, onToggle, elements, shown, changed
   const first = entry.id === null;
   const held = heldSummary(row.key as PresetKind, entry, fabricPresetKeys(row.key));
   const cellLabel = first ? row.label : entry.name;
+  // A type's first preset with no key value (a defaults file with no fabric, such as the EPC template) gives new elements none.
+  const givesNone = first && fabricPresetKeys(row.key).length > 0 && fabricPresetKeys(row.key).every((valueKey) => !shown[valueKey]!.length);
   return (
     <>
       <tr
@@ -1110,6 +1144,7 @@ function PresetRow({ row, entry, index, open, onToggle, elements, shown, changed
             {entry.name}
           </button>
           {held ? <div className="fabric-table__held">{held}</div> : null}
+          {givesNone ? <div className="fabric-table__held">{hasBuildUp ? GIVES_BUILD_UP : GIVES_NONE}</div> : null}
         </td>
         <UsedByCell elements={elements} label={`Show the elements that use ${entry.name} on the drawing`}>
           {changedFile ? (
@@ -1214,7 +1249,7 @@ async function deletePresetFileWithUndo(port: GeometryWorkspaceResourcePort, sto
     text = await port.readText(path);
     await port.removeFile(path);
   } catch (error: unknown) {
-    alert(`Not deleted: ${presetFailureReason(error, "Vulcan could not delete the file. Try again")}.`);
+    showNotice(`Not deleted: ${presetFailureReason(error, "Vulcan could not delete the file. Try again")}.`, { at: "fabric", error: true });
     return;
   }
   reloadFiles();
@@ -1296,7 +1331,7 @@ function FabricPresetTable({ workspaceResourcePort, family, fileLabel }: FabricT
       setSaved(await loadSaved());
       setPreset(copy);
     } catch (error: unknown) {
-      alert(`The fabric preset was not saved: ${presetFailureReason(error, "Vulcan could not write the file. Try again")}.`);
+      showNotice(`The fabric preset was not saved: ${presetFailureReason(error, "Vulcan could not write the file. Try again")}.`, { at: "fabric", error: true });
     }
   };
 
@@ -1305,12 +1340,12 @@ function FabricPresetTable({ workspaceResourcePort, family, fileLabel }: FabricT
    * elements that follow it change with it. A preset with a file rewrites its file and the toast
    * names it; one without changes this model only.
    */
-  const commit = (changed: FabricPreset, entry: PresetEntry | null, message?: string, oldFile?: string): boolean => {
+  const commit = (changed: FabricPreset, entry: PresetEntry | null, message?: string, oldFile?: string, also?: () => void): boolean => {
     // The defaults file's own values with none left changed: the model takes the file's again.
     const next = !Object.keys(changed.values).length && !changed.presets?.length && !changed.id && !changed.buildUps && changed.name === fileLabel ? null : changed;
     const problem = next && fabricPresetProblem(next);
     if (problem) {
-      alert(`Not changed: ${problem.reason}.`);
+      showNotice(`Not changed: ${problem.reason}.`, { at: "fabric", error: true });
       setRevision((current) => current + 1);
       return false;
     }
@@ -1321,7 +1356,7 @@ function FabricPresetTable({ workspaceResourcePort, family, fileLabel }: FabricT
     const written = entry?.id ? next?.presets?.find((item) => item.id === entry.id) : undefined;
     const text = message ?? (written?.file ? `Changed ${written.name}.` : CHANGED_IN_MODEL);
     let fileUndo: (() => Promise<void>) | null = null;
-    const toast = changeWithUndo(store, text, () => setPreset(next), { at: "fabric", undone: () => { void fileUndo?.(); } });
+    const toast = changeWithUndo(store, text, () => { setPreset(next); also?.(); }, { at: "fabric", undone: () => { void fileUndo?.(); } });
     if (written?.file && ready) {
       void writePresetFile(workspaceResourcePort, written, { id: toast, message: text, at: "fabric" }, oldFile).then((done) => {
         fileUndo = done?.undo ?? null;
@@ -1336,7 +1371,7 @@ function FabricPresetTable({ workspaceResourcePort, family, fileLabel }: FabricT
     const next: Record<string, unknown> = { ...entry.values };
     if (value === undefined || (typeof value === "number" && Number.isNaN(value))) {
       if (value !== undefined) {
-        alert(`Not changed: the ${fabricValueLabel(key)} is not a number.`);
+        showNotice(`Not changed: the ${fabricValueLabel(key)} is not a number.`, { at: "fabric", error: true });
         setRevision((current) => current + 1);
         return;
       }
@@ -1356,17 +1391,58 @@ function FabricPresetTable({ workspaceResourcePort, family, fileLabel }: FabricT
     if (value === undefined) delete copied[key];
     else if (typeof value === "number" && (Number.isNaN(value) || (key === "base_height" ? value < 0 : value <= 0))) {
       // A sill may be 0 (a full-height window); a width or height must be more.
-      alert(`Not changed: the ${presetFieldLabel(key).toLowerCase()} must be a number ${key === "base_height" ? "of 0 or more" : "above 0"}.`);
+      showNotice(`Not changed: the ${presetFieldLabel(key).toLowerCase()} must be a number ${key === "base_height" ? "of 0 or more" : "above 0"}.`, { at: "fabric", error: true });
       setRevision((current) => current + 1);
       return;
     } else copied[key] = value;
     commit(withPresetChange(preset!, entry.id, { copied: Object.keys(copied).length ? copied : undefined }), entry);
   };
 
-  /** Another preset's own build-up, which an element drawn with it takes; none takes it out. */
-  const editBuildUp = (entry: PresetEntry, id: string | undefined) => {
+  /**
+   * The elements that follow a preset with no fabric of their own, as they are with the build-up `id` (`row.buildUp`)
+   * written in, and the toast that counts them. An element that would lose a value its preset gives (the build-up keeps
+   * it off) takes nothing: the preset stays in force. Empty for none.
+   */
+  const bareTaking = (row: TableRow, presetId: string | null, id: string | undefined) => {
+    const state = store.getState();
+    const example = id ? state.bundledAssemblyLibrary?.examples.find((item) => item.id === id) : undefined;
+    const bare = example ? followers(row.key, presetId).flatMap((element) => {
+      if (ownFabricKeys(element).length) return [];
+      const taken = applyCreationDefaultAssemblyToElement(element, { library: state.bundledAssemblyLibrary, ids: { [row.buildUp!]: id }, arealHeatCapacity });
+      if (taken === element) return [];
+      // A value the preset gave that the build-up keeps off (its U-value under AD L 2026) stays: no write.
+      const after = presetValueFor(taken, preset);
+      return Object.keys(presetValueFor(element, preset)).some((key) => !(key in after)) ? [] : [taken];
+    }) : [];
+    const info = rowInfo(row.key);
+    const text = bare.length ? `${bare.length === 1 ? `1 ${info.one} with no fabric of its own takes` : `${bare.length} ${info.plural} with no fabric of their own take`} the build-up ${example!.name}.` : "";
+    const write = () => bare.forEach((element, index) => updateElement(element.id, { extra_json: element.extra_json } as Partial<Element>, index < bare.length - 1));
+    return { text, write };
+  };
+
+  /**
+   * A type's first preset's build-up, which each new element of the type takes. The elements that follow the preset
+   * with no fabric of their own take it too, in the same undo step (`bareTaking`).
+   */
+  const pickFirstBuildUp = (row: TableRow, id: string | undefined) => {
+    const state = store.getState();
+    const { text, write } = bareTaking(row, null, id);
+    if (!text) {
+      state.setCreationDefaultAssemblyIds({ [row.buildUp!]: id });
+      return;
+    }
+    changeWithUndo(store, text, () => {
+      state.setCreationDefaultAssemblyIds({ [row.buildUp!]: id });
+      write();
+    }, { at: "fabric" });
+  };
+
+  /** Another preset's own build-up, which an element drawn with it takes, and its bare followers (`bareTaking`); none takes it out. */
+  const editBuildUp = (row: TableRow, entry: PresetEntry, id: string | undefined) => {
     if (entry.id === null || id === entry.buildUp) return;
-    commit(withPresetChange(preset!, entry.id, { buildUp: id }), entry);
+    const { text, write } = bareTaking(row, entry.id, id);
+    const changed = entry.file ? `Changed ${entry.name}.` : CHANGED_IN_MODEL;
+    commit(withPresetChange(preset!, entry.id, { buildUp: id }), entry, text ? `${changed} ${text}` : undefined, undefined, write);
   };
 
   /** A new name for one more preset: one name per type, and, with a file, the file takes the name. */
@@ -1374,7 +1450,7 @@ function FabricPresetTable({ workspaceResourcePort, family, fileLabel }: FabricT
     if (entry.id === null) return;
     const problem = await presetNameProblem(entry.file ? workspaceResourcePort : null, name, entry.row, preset, base, entry);
     if (problem) {
-      alert(`Not renamed: ${problem}`);
+      showNotice(`Not renamed: ${problem}`, { at: "fabric", error: true });
       setRevision((current) => current + 1);
       return;
     }
@@ -1418,7 +1494,7 @@ function FabricPresetTable({ workspaceResourcePort, family, fileLabel }: FabricT
   const addFromFile = (file: PresetFile) => {
     const row = file.entry.row;
     if (rowPresets(preset, row, base).some((entry) => samePresetName(entry.name, file.label))) {
-      alert(`Not added: this model has a preset named ${file.label} for ${rowInfo(row).plural}.`);
+      showNotice(`Not added: this model has a preset named ${file.label} for ${rowInfo(row).plural}.`, { at: "fabric", error: true });
       return;
     }
     const entry: TypePreset = { id: crypto.randomUUID(), name: file.label, ...file.entry, ...(file.source === "user" ? { file: file.file } : {}) };
@@ -1436,7 +1512,7 @@ function FabricPresetTable({ workspaceResourcePort, family, fileLabel }: FabricT
   /** Add from library…, a fabric preset (`chosenFabricPreset`), in one undo step. */
   const choose = (item: FabricPreset | null) => {
     const chosen = chosenFabricPreset(item, preset, ids, { name: fileLabel, family, values: {} }, (entry) => followers(entry.row, entry.id).length > 0);
-    if (typeof chosen === "string") alert(chosen);
+    if (typeof chosen === "string") showNotice(chosen, { at: "fabric", error: true });
     else if (!samePreset(storedPreset, chosen.next) || unusable) changeWithUndo(store, chosen.message, () => setPreset(chosen.next), { at: "fabric" });
   };
 
@@ -1444,8 +1520,8 @@ function FabricPresetTable({ workspaceResourcePort, family, fileLabel }: FabricT
     const key = entryKey(entry);
     const first = entry.id === null;
     const file = entry.file ? presetFiles.files.find((item) => item.source === "user" && item.file === entry.file) : undefined;
-    const buildUpPicker = !row.buildUp ? null : first ? <BuildUpPicker row={row} /> : (
-      <BuildUpPicker row={row} own={{ value: entry.buildUp, name: entry.name, onPick: (id) => editBuildUp(entry, id) }} />
+    const buildUpPicker = !row.buildUp ? null : first ? <BuildUpPicker row={row} onPickFirst={(id) => pickFirstBuildUp(row, id)} /> : (
+      <BuildUpPicker row={row} own={{ value: entry.buildUp, name: entry.name, onPick: (id) => editBuildUp(row, entry, id) }} />
     );
     return (
       <PresetRow
@@ -1461,6 +1537,7 @@ function FabricPresetTable({ workspaceResourcePort, family, fileLabel }: FabricT
         revision={revision}
         buildUpPicker={buildUpPicker}
         buildUpName={buildUpName(!row.buildUp ? undefined : first ? ids[row.buildUp] : entry.buildUp)}
+        hasBuildUp={!!row.buildUp && !!(first ? ids[row.buildUp] : entry.buildUp)}
         defaults={first ? fileDefaults(lookup, row.key) : {}}
         editCell={(valueKey, text) => editCell(entry, valueKey, text)}
         editor={{

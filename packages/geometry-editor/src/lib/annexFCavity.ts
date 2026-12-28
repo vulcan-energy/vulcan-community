@@ -43,7 +43,7 @@ export function defaultAnnexFAirVoidLevelForCavityType(
 }
 
 /** Effective Table F.1 level for a cavity layer (override or library default). */
-export function effectiveAnnexFAirVoidLevelForCavityLayer(
+function effectiveAnnexFAirVoidLevelForCavityLayer(
   layer: AssemblyLayerCavity,
   cavityRows: CavityRow[],
 ): 0 | 1 | 2 {
@@ -101,7 +101,7 @@ export function annexFEnvelopeInputs(
   const airVoidLevel = effectiveAnnexFAirVoidLevelForStack(layers, cavityRows, primaryCavityIndex);
   const stated = airVoidLevel > 0
     || layers.some((L) => L.kind === 'cavity' && L.annexFAirVoidLevelOverride !== undefined)
-    || inputs.nf > 0 || inputs.chi > 0 || inputs.invertedRoof
+    || inputs.nf !== 0 || inputs.chi !== 0 || inputs.invertedRoof
     || Math.abs(inputs.pMm - ISO6946_DEFAULT_UK_PRECIPITATION_HEATING_SEASON_MM_PER_DAY) > 1e-9
     || Math.abs(inputs.fTimesX - ISO6946_DEFAULT_INVERTED_ROOF_F_TIMES_X) > 1e-9;
   if (!stated) return undefined;

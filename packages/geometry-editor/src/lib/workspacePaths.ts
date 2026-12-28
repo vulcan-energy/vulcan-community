@@ -5,7 +5,7 @@
 export const DEFAULT_DEFAULTS_PATH = 'input/defaults/defaults_template.json';
 
 /** Pre–Phase-0 path; still accepted for reads (canonical location is tried first). */
-export const LEGACY_DEFAULT_DEFAULTS_PATH =
+const LEGACY_DEFAULT_DEFAULTS_PATH =
   'input/batch_parameters/base_json/defaults_template.json';
 
 export function isLegacyDefaultsTemplatePath(p: string): boolean {
@@ -20,7 +20,7 @@ const LEGACY_SUFFIX = 'batch_parameters/base_json/defaults_template.json';
 const CANONICAL_SUFFIX = 'defaults/defaults_template.json';
 
 /** Same folder depth as the legacy path but under `input/defaults/` (supports `../input/...` and absolute paths). */
-export function siblingCanonicalDefaultsPathForRead(legacyPath: string): string {
+function siblingCanonicalDefaultsPathForRead(legacyPath: string): string {
   const n = legacyPath.trim().replace(/\\/g, '/');
   const idx = n.lastIndexOf(LEGACY_SUFFIX);
   if (idx >= 0) {

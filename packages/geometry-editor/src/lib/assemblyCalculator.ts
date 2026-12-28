@@ -7,25 +7,19 @@
  * (`lib/assemblyFabric.ts`).
  */
 
+import fabricValues from '../../../../crates/vulcan-model-transform/src/fabric_values.json';
 import type { AssemblyLayer } from './assemblyTypes';
 import type { ArealHeatCapacityInput, ArealHeatCapacityScale } from '../../../geometry-editor-host/src/schemaPort';
 import { migrateLegacyCavityLayer } from './assemblyCavityModel';
 
-/** Mirror hem_engine/src/core/space_heat_demand/building_element.rs */
-const H_RI = 5.13;
-const H_CI_UPWARDS = 5.0;
-const H_CI_HORIZONTAL = 2.5;
-const H_CI_DOWNWARDS = 0.7;
-const H_CE = 20.0;
-const H_RE = 4.14;
+/** hem_engine/src/core/space_heat_demand/building_element.rs: `fabric_values.json`, which the converter reads too. */
+const { h_ri: H_RI, h_ci_upwards: H_CI_UPWARDS, h_ci_horizontal: H_CI_HORIZONTAL, h_ci_downwards: H_CI_DOWNWARDS, h_ce: H_CE, h_re: H_RE,
+  pitch_limit_horiz_ceiling: PITCH_LIMIT_HORIZ_CEILING, pitch_limit_horiz_floor: PITCH_LIMIT_HORIZ_FLOOR } = fabricValues.surface_coefficients;
 
 const R_SI_HORIZONTAL = 1.0 / (H_RI + H_CI_HORIZONTAL);
 const R_SI_UPWARDS = 1.0 / (H_RI + H_CI_UPWARDS);
 const R_SI_DOWNWARDS = 1.0 / (H_RI + H_CI_DOWNWARDS);
 export const R_SE = 1.0 / (H_CE + H_RE);
-
-const PITCH_LIMIT_HORIZ_CEILING = 60.0;
-const PITCH_LIMIT_HORIZ_FLOOR = 120.0;
 
 export type FhsArealHeatCapacityBand =
   | 'Very light'
@@ -42,10 +36,13 @@ export type FhsArealHeatCapacityBand =
  * (`ArealHeatCapacity.as_core_value`, epc_wrapper enums.py at 18032feb), which count the full
  * depth of the element. A target names its scale (`ArealHeatCapacityInput.classes`).
  */
-export const AREAL_HEAT_CAPACITY_CLASSES: Readonly<Record<ArealHeatCapacityScale, Readonly<Record<FhsArealHeatCapacityBand, number>>>> = {
-  surface: { 'Very light': 50_000, Light: 75_000, Medium: 110_000, Heavy: 175_000, 'Very heavy': 250_000 },
-  full_depth: { 'Very light': 240_000, Light: 450_000, Medium: 650_000, Heavy: 850_000, 'Very heavy': 1_350_000 },
-};
+export const AREAL_HEAT_CAPACITY_CLASSES: Readonly<Record<ArealHeatCapacityScale, Readonly<Record<FhsArealHeatCapacityBand, number>>>> = (() => {
+  // `fabric_values.json`, which the converter reads too: the classes lightest first, and each scale's value per class.
+  const { classes, surface, full_depth: fullDepth } = fabricValues.areal_heat_capacity;
+  const byClass = (values: readonly number[]) =>
+    Object.fromEntries(classes.map((name, i) => [name, values[i]])) as Record<FhsArealHeatCapacityBand, number>;
+  return { surface: byClass(surface), full_depth: byClass(fullDepth) };
+})();
 
 const AHC_MATCH_EPS = 1e-3;
 

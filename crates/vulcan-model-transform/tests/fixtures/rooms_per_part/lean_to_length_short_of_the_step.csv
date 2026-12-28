@@ -1,0 +1,68 @@
+Metadata,,,,,,,,,,,,,
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+VulcanCsvVersion,1,,,,,,,,,,,,,
+VulcanWriter,6,,,,,,,,,,,,,
+DesignFactsStated,TRUE,,,,,,,,,,,,,
+TypedHeightIsCeiling,TRUE,,,,,,,,,,,,,
+TargetBundleId,python-epc-0.13.2-6367f1ec-18032feb,,,,,,,,,,,,,
+DefaultsPath,input/defaults/defaults_template.json,,,,,,,,,,,,,
+Postcode,MK40 1AA,,,,,,,,,,,,,
+DefaultAssemblyWall,,,,,,,,,,,,,,
+DefaultAssemblyRoof,,,,,,,,,,,,,,
+DefaultAssemblyGroundFloor,,,,,,,,,,,,,,
+_floor_area_user_override,Z,,,,,,,,,,,,,
+Provenance,"{""e:Z/Ext floor"":{""total_area"":""user""}}",,,,,,,,,,,,,
+GroundFloorArea,64,,,,,,,,,,,,,
+HeatingControlType,SeparateTempControl,,,,,,,,,,,,,
+PartGcompliance,TRUE,,,,,,,,,,,,,
+AirPermeability_test_pressure,Standard,,,,,,,,,,,,,
+AirPermeability_ventilation_zone_height,5.6,,,,,,,,,,,,,
+Ventilation_shield_class,Normal,,,,,,,,,,,,,
+Ventilation_altitude,30,,,,,,,,,,,,,
+Ventilation_noise_nuisance,FALSE,,,,,,,,,,,,,
+BuildingLength,9,,,,,,,,,,,,,
+BuildingWidth,9,,,,,,,,,,,,,
+General_build_type,house,,,,,,,,,,,,,
+General_storeys_in_dwelling,1,,,,,,,,,,,,,
+IsExistingBuilding,TRUE,,,,,,,,,,,,,
+HEMIE_age_band,I,,,,,,,,,,,,,
+HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}",,,,,,,,,,,,,
+HEMIE_construction_sheltered_wall,"{""wall_construction_type"":""cavity""}",,,,,,,,,,,,,
+HEMIE_construction_window,"{""frame_material"":""wood"",""glazing_gap"":""16"",""glazing_type"":""double""}",,,,,,,,,,,,,
+,,,,,,,,,,,,
+Zone,,,,,,,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Z,Zone,213.81,80,2.78,FALSE,20,60
+
+Exposed Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+G0,Z,BuildingElementOpaque,20.4,90,8,2.8,180,0,FALSE,FALSE,,"0.000,0.000,0.000|8.000,0.000,0.000","{""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+G1,Z,BuildingElementOpaque,16.1,90,5.75,2.8,90,0,FALSE,FALSE,,"8.000,0.000,0.000|8.000,5.750,0.000","{""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+G2,Z,BuildingElementOpaque,5.6,90,2,2.8,0,0,FALSE,FALSE,,"8.000,5.750,0.000|6.000,5.750,0.000","{""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+G3,Z,BuildingElementOpaque,9.1,90,3.25,2.8,90,0,FALSE,FALSE,,"6.000,5.750,0.000|6.000,9.000,0.000","{""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+G4,Z,BuildingElementOpaque,16.8,90,6,2.8,0,0,FALSE,FALSE,,"6.000,9.000,0.000|0.000,9.000,0.000","{""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+G5,Z,BuildingElementOpaque,24.45,90,9,2.72,270,0,FALSE,FALSE,,"0.000,9.000,0.000|0.000,0.000,0.000","{""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":2.55},{""t"":0.333333,""h"":2.55},{""t"":0.333334,""h"":2.8},{""t"":1,""h"":2.8}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}],""set_by"":""floor-zone""},""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Up0,Z,BuildingElementOpaque,22.4,90,8,2.8,180,2.8,FALSE,FALSE,,"0.000,0.000,1.000|8.000,0.000,1.000","{""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Up1,Z,BuildingElementOpaque,16.1,90,5.75,2.8,90,2.8,FALSE,FALSE,,"8.000,0.000,1.000|8.000,5.750,1.000","{""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Up2,Z,BuildingElementOpaque,14,90,5,2.8,0,2.8,FALSE,FALSE,,"8.000,5.750,1.000|3.000,5.750,1.000","{""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Up3,Z,BuildingElementOpaque,0.7,90,0.25,2.8,90,2.8,FALSE,FALSE,,"3.000,5.750,1.000|3.000,6.000,1.000","{""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Up4,Z,BuildingElementOpaque,8.4,90,3,2.8,0,2.8,FALSE,FALSE,,"3.000,6.000,1.000|0.000,6.000,1.000","{""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Up5,Z,BuildingElementOpaque,16.8,90,6,2.8,270,2.8,FALSE,FALSE,,"0.000,6.000,1.000|0.000,0.000,1.000","{""age_band"":""B"",""colour"":""Intermediate"",""u_value"":0.18,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Front,Z,BuildingElementOpaque,2,90,1,2,180,0,FALSE,TRUE,G0,"0.500,0.000,0.000|1.500,0.000,0.000","{""is_front_door"":true,""colour"":""Intermediate"",""u_value"":1,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Roof 1 Up0 slope,Z,BuildingElementOpaque,14.73,40,5.13,3.75,180,5.6,TRUE,FALSE,,"0.000,0.000,2.000|8.000,0.000,2.000|5.125,2.875,2.000|2.875,2.875,2.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1-1"",""role"":""slope:Up0"",""shape"":""hipped"",""pitch_choice"":40,""parameters"":{""level"":1,""pitchChoice"":40,""at"":{""x"":1,""y"":1},""outline"":[{""x"":0,""y"":0},{""x"":8,""y"":0},{""x"":8,""y"":5.75},{""x"":0,""y"":5.75}],""eaves"":5.6},""bundle_name"":""Roof 1""},""_name_auto_sync"":false}"
+Roof 1 Up1 slope,Z,BuildingElementOpaque,8.27,40,2.88,3.75,90,5.6,TRUE,FALSE,,"8.000,0.000,2.000|8.000,5.750,2.000|5.125,2.875,2.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1-1"",""role"":""slope:Up1"",""shape"":""hipped"",""pitch_choice"":40},""_name_auto_sync"":false}"
+Roof 1 Up2 slope,Z,BuildingElementOpaque,14.73,40,5.13,3.75,0,5.6,TRUE,FALSE,,"8.000,5.750,2.000|0.000,5.750,2.000|2.875,2.875,2.000|5.125,2.875,2.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1-1"",""role"":""slope:Up2"",""shape"":""hipped"",""pitch_choice"":40},""_name_auto_sync"":false}"
+Roof 1 Up5 slope,Z,BuildingElementOpaque,8.27,40,2.88,3.75,270,5.6,TRUE,FALSE,,"0.000,5.750,2.000|0.000,0.000,2.000|2.875,2.875,2.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1-1"",""role"":""slope:Up5"",""shape"":""hipped"",""pitch_choice"":40},""_name_auto_sync"":false}"
+Roof 2 G4 slope,Z,BuildingElementOpaque,7,30.96,2,3.5,0,3.4,FALSE,FALSE,,"6.000,9.000,1.000|4.000,9.000,1.000|4.000,6.000,1.000|6.000,6.000,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:G4"",""shape"":""mono"",""pitch_choice"":35,""room_slopes"":""mono"",""parameters"":{""level"":0,""use"":""room"",""pitchChoice"":35,""roomWalls"":""common"",""kneeWallHeight"":0.6,""maxCeilingHeight"":2.4,""at"":{""x"":3,""y"":8},""edges"":{""G3"":""gable"",""G5"":""gable""},""roomLength"":2,""roomPosition"":""G3"",""outline"":[{""x"":0,""y"":6},{""x"":6,""y"":6},{""x"":6,""y"":9},{""x"":0,""y"":9}],""eaves"":2.8},""bundle_name"":""Roof 2""},""_name_auto_sync"":false}"
+Roof 2 G4 slope over the loft,Z,BuildingElementOpaque,12,30.96,4,3.5,0,3.4,TRUE,FALSE,,"4.000,9.000,1.000|0.000,9.000,1.000|0.000,6.000,1.000|4.000,6.000,1.000","{""_slope_pitch_axis"":""orientation"",""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""loft:G4"",""shape"":""mono"",""pitch_choice"":35},""_name_auto_sync"":false}"
+Roof 2 G4 knee wall,Z,BuildingElementOpaque,1.2,90,2,0.6,0,2.8,,FALSE,,"6.000,9.000,1.000|4.000,9.000,1.000","{""age_band"":""B"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""knee:G4"",""shape"":""mono"",""pitch_choice"":35},""_name_auto_sync"":false}"
+Roof 2 G3 gable,Z,BuildingElementOpaque,4.5,90,3,1.5,90,2.8,,FALSE,,"6.000,6.000,1.000|6.000,9.000,1.000","{""age_band"":""B"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:G3"",""shape"":""mono"",""pitch_choice"":35},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":2.4},{""t"":1,""h"":0.6}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
+
+Ground Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
+Main floor,Z,BuildingElementGround,46.75,,,,10,Slab_no_edge_insulation,,,,,"0.000,0.000,0.000|8.000,0.000,0.000|8.000,5.750,0.000|3.000,5.750,0.000|3.000,6.000,0.000|0.000,6.000,0.000","{""age_band"":""B"",""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,""mass_distribution_class"":""D: Mass equally distributed"",""psi_wall_floor_junc"":0.16,""_name_auto_sync"":false}"
+Ext floor,Z,BuildingElementGround,18.75,,,,10,Slab_no_edge_insulation,,,,,"0.000,6.000,0.000|3.000,6.000,0.000|3.000,5.750,0.000|6.000,5.750,0.000|6.000,9.000,0.000|0.000,9.000,0.000","{""age_band"":""K"",""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,""mass_distribution_class"":""D: Mass equally distributed"",""psi_wall_floor_junc"":0.16,""_name_auto_sync"":false}"
+
+Non-Exposed Elements,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
+Roof 2 wall to the loft,Z,BuildingElementAdjacentUnconditionedSpace_Simple,4.5,90,3,1.5,2.8,,"4.000,9.000,1.000|4.000,6.000,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:loft"",""shape"":""mono"",""pitch_choice"":35},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":0.6},{""t"":1,""h"":2.4}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
