@@ -25,6 +25,9 @@
   },
   "files": [
     "dist/cli.js",
+    "dist/vulcan_model_wasm.js",
+    "dist/vulcan_model_wasm_bg.wasm",
+    "dist/THIRD_PARTY_RUST_CRATES.md",
     "dist/THIRD_PARTY_NOTICES.md",
     "README.md",
     "LICENSE",

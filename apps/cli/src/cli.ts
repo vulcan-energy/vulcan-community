@@ -25,8 +25,7 @@ Commands:
   check <csv> [--profile <p>] [--summary|--json] [--fail-on=none|critical|warning]
       Validate a geometry CSV with the editor's checks, against the schema of its target
       (--profile overrides it). It does not check for missing inputs that the run needs.
-      Use convert or preflight to check for these. All three need a source build:
-      the npm package has no model WASM.
+      Use convert or preflight to check for these.
       Exits 1 when issues reach --fail-on (default critical).
   thermal-bridges <csv> [--summary|--json|--csv-section]
       Propose automatic thermal bridges for a geometry CSV.

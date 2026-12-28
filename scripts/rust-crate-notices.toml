@@ -1,0 +1,68 @@
+# SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# cargo-about configuration for the Rust crate notices that ship next to each
+# WASM build. rust-crate-notices.sh passes this file, with @LICENSES@ filled in.
+#
+# A crate whose licence is not on this list fails the WASM build. Add only
+# permissive licences here. A copyleft or unusual licence needs an owner
+# decision first, recorded as a per-crate exception below.
+
+accepted = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+]
+
+# Build-script and dev dependencies do not link into the WASM.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# First-party crates set `publish = false`. They are not third-party, so they are not listed.
+private = { ignore = true }
+
+# The FHS wrapper submodule checkout has no licence field and no licence file.
+# Upstream licenses it under MIT, "Copyright (c) 2026 Crown Copyright (Ministry
+# of Housing, Communities and Local Government)". LICENSES/ keeps that text.
+[home-energy-model-wrapper-fhs.clarify]
+license = "MIT"
+files = [
+    { path = "@LICENSES@/MIT-HEM-FHS-wrapper.txt", checksum = "068bba9f5d488da4591973767c857c5c31c275831a9a3e1a00fe8a07b87a67a5" },
+]
+
+# smartstring is MPL-2.0-or-later and is a direct dependency of the HEM engine
+# and the FHS wrapper (both pristine upstream), so every build links it. It is
+# used unmodified. MPL-2.0 is file-level copyleft: the notices print its text
+# and, for each MPL crate, its source at https://crates.io/crates/<name>/<version>,
+# which is what an unmodified copy needs. Accepted
+# for this crate only; do not add MPL-2.0 to the global list.
+[smartstring]
+accepted = ["MPL-2.0"]
+
+# These packages hold their real copyright notice in a file cargo-about does
+# not match to the declared licence, so it would print the placeholder MIT or
+# Zlib text. Each clarification names the in-package file. Clarifications are
+# keyed by crate name only: a new version with a different file fails the
+# notices script, and the checksum must be reviewed and updated.
+[chrono.clarify]
+license = "MIT"
+files = [{ path = "LICENSE.txt", checksum = "946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831" }]
+
+# libm's file also carries the musl and Sun notices, which must be kept.
+[libm.clarify]
+license = "MIT"
+files = [{ path = "LICENSE.txt", checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7" }]
+
+[num-cmp.clarify]
+license = "MIT"
+files = [{ path = "LICENSE.txt", checksum = "3bb1e548250b3acc43febde65a5cdba9f2e0a3288018aa41f009a3c59ffab51a" }]
+
+# wide is Zlib OR Apache-2.0 OR MIT and ships only LICENSE-ZLIB.md. Versions
+# 0.7.33 and 1.5.0 ship the same file, so one clarification covers both.
+[wide.clarify]
+license = "Zlib"
+files = [{ path = "LICENSE-ZLIB.md", checksum = "c43b9a9b1387ed53d2c49263838261129a010e280e3a174a792242c3e2c98db9" }]

@@ -5,8 +5,7 @@ name: npm publish
 
 # Publishes @vulcan-energy/community-cli with npm trusted publishing (no token):
 # configure this repository and workflow as the package's trusted publisher on npmjs.com.
-# The package carries cli.js and its notices only; convert and preflight need the model
-# WASM, built from source.
+# The package carries cli.js, the model WASM and their notices.
 
 on:
   workflow_dispatch:
@@ -32,6 +31,13 @@ jobs:
         with:
           submodules: recursive
 
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch; the toolchain input pins the nightly
+        with:
+          # Keep equal to wasm_toolchain in scripts/build-model-wasm.sh.
+          toolchain: nightly-2026-05-22
+          components: rust-src
+          targets: wasm32-unknown-unknown
+
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22.19.0
@@ -41,6 +47,17 @@ jobs:
 
       - name: Release licensing validation
         run: node scripts/validate-licensing.mjs --release
+
+      - name: Install the WASM build tools
+        run: |
+          cargo install --locked wasm-pack --version 0.14.0
+          cargo install --locked cargo-about --features cli --version 0.9.3
+
+      # The CLI build copies this folder next to cli.js.
+      - name: Build the model WASM and its Rust crate notices
+        run: |
+          ./scripts/build-model-wasm.sh
+          ./scripts/rust-crate-notices.sh crates/vulcan-model-wasm wasm32-unknown-unknown apps/geometry-editor/src/generated/model-wasm/THIRD_PARTY_RUST_CRATES.md
 
       - name: Build the CLI
         run: npm run build -w apps/cli
@@ -56,7 +73,7 @@ jobs:
           # List once: `tar | grep -q` fails under pipefail when grep exits early and tar
           # then cannot write to the closed pipe.
           contents="$(tar -tzf "$tarball")"
-          for file in package/dist/cli.js package/dist/THIRD_PARTY_NOTICES.md package/LICENSE package/NOTICE package/LICENSES/MIT-HEM-FHS-wrapper.txt; do
+          for file in package/dist/cli.js package/dist/THIRD_PARTY_NOTICES.md package/dist/THIRD_PARTY_RUST_CRATES.md package/LICENSE package/NOTICE package/LICENSES/MIT-HEM-FHS-wrapper.txt; do
             grep -qx "$file" <<< "$contents"
           done
           install_dir="$(mktemp -d)"
@@ -65,6 +82,7 @@ jobs:
           fixture=crates/vulcan-model-wasm/tests/fixtures/min_working.csv
           "$cli" check "$fixture" --json --fail-on=none > /dev/null
           "$cli" thermal-bridges "$fixture" --json > /dev/null
+          "$cli" convert "$fixture" --defaults data/defaults/defaults_template.json --json > /dev/null
           "$cli" version
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

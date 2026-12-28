@@ -62,7 +62,7 @@ function byId(elements: readonly Element[]): Record<string, Element> {
 }
 
 /**
- * The npm package holds no WASM, and a model with flat roofs only needs none here: one that needs a converter rule
+ * A source build can have no WASM, and a model with flat roofs only needs none here: one that needs a converter rule
  * stops with what to run (`loadModelWasm`), not with the rule's name.
  */
 async function withModelRules<T>(run: () => Promise<T>): Promise<T> {
