@@ -9,6 +9,7 @@ import { getElementEffectiveArea, getElementGrossArea, getOpaqueElementExportGeo
 import { calculateDirectionArrow } from '../directionArrows';
 import { orientation360SlopedFromFirstEdge } from '../openingSegmentOutward';
 import type { Element } from '../../geometry/types';
+import { elementFixture } from './elementFixture';
 import {
   buildDormerBundleDraft as buildDormerBundleDraftActual,
   buildDormerCutoutPolygon,
@@ -22,9 +23,11 @@ import {
   getDormerBundleName,
   getDormerCutoutProjectedArea,
   getDormerCutoutSurfaceArea,
+  type DormerBundleMetadata,
   getDormerPlacementDefaults,
   getDormerHostBaseElevationM,
   isValidDormerHost,
+  dormerHostAt,
   resolveDormerGeometry,
 } from '../dormerGeometry';
 import { deleteWithUndo, deletionMessage, deletionSet } from '../deletionSet';
@@ -94,11 +97,18 @@ function makeRotatedHostRoof(angleDeg: number): BuildingElementOpaque {
   };
 }
 
+// makeRotatedHostRoof stores the plan point the test places the dormer window at.
+const testWindowCenter = (host: BuildingElementOpaque) => host.extra_json!.testWindowCenter as { x: number; y: number };
+
+// A stored face: its kind and, for a planar face, its points.
+const geometryFace = (extraJson: Record<string, unknown> | undefined) =>
+  extraJson?.geometry_face as { kind?: string; points?: Array<{ x: number; y: number; z: number }> } | undefined;
+
 const ROTATED_HOST_ANGLES = [0, 45, 90, 180, 225, 315] as const;
 
 function getDormerInteriorPoint(host: BuildingElementOpaque, depth: number) {
   const basis = deriveDormerHostBasis(host);
-  const windowCenter = (host.extra_json as any)?.testWindowCenter as { x: number; y: number } | undefined;
+  const windowCenter = host.extra_json?.testWindowCenter as { x: number; y: number } | undefined;
   if (!basis || !windowCenter) {
     throw new Error('Expected dormer host basis and test window center');
   }
@@ -113,11 +123,11 @@ function expectArrowAwayFromInterior(
   coordinates: Array<{ x: number; y: number; z: number }>,
   interiorPoint: { x: number; y: number },
 ) {
-  const arrow = calculateDirectionArrow({
+  const arrow = calculateDirectionArrow(elementFixture({
     type: 'BuildingElementOpaque',
     coordinates,
     orientation360: 0,
-  } as any);
+  }));
 
   expect(arrow).not.toBeNull();
   const arrowVectorX = (arrow?.arrowX ?? 0) - (arrow?.centerX ?? 0);
@@ -131,11 +141,11 @@ function expectArrowAwayFromInterior(
 function getArrowVector(
   coordinates: Array<{ x: number; y: number; z: number }>,
 ): { x: number; y: number } {
-  const arrow = calculateDirectionArrow({
+  const arrow = calculateDirectionArrow(elementFixture({
     type: 'BuildingElementOpaque',
     coordinates,
     orientation360: 0,
-  } as any);
+  }));
 
   expect(arrow).not.toBeNull();
   return {
@@ -256,13 +266,26 @@ describe('dormerGeometry', () => {
       isUnheatedPitchedRoof: false,
       windowWidth: 1.2,
       windowHeight: 1.0,
-      windowSillHeight: 0.6,
+      windowSillHeight: 0.05,
       frameAreaFraction: 0.25,
     });
   });
 
   it('accepts a sloped opaque polygon as a valid dormer host', () => {
     expect(isValidDormerHost(makeHostRoof())).toBe(true);
+  });
+
+  it('a dormer\'s own roof holds no dormer: a click on it is refused with its name, not placed on the slope under it', () => {
+    const host = makeHostRoof();
+    const draft = buildDormerBundleDraft({ host, dormerType: 'mono-pitch', windowCenterPlanPoint: { x: 2, y: 1 } })!;
+    const dormerRoof = { ...draft.roof, id: 'dormer-roof', name: draft.names.roofs[0], type: 'BuildingElementOpaque' } as Element;
+    expect(isValidDormerHost(dormerRoof)).toBe(false);
+    const inRoof = dormerRoof.coordinates.reduce((s, q) => ({ x: s.x + q.x / dormerRoof.coordinates.length, y: s.y + q.y / dormerRoof.coordinates.length }), { x: 0, y: 0 });
+    // Top first, as the canvas draws them: the dormer's roof over its slope.
+    expect(dormerHostAt([dormerRoof, host], inRoof)).toEqual({ problem: `'${draft.bundleName}' is a dormer. Place the dormer on a roof slope.` });
+    // Beside the dormer: its slope.
+    expect(dormerHostAt([dormerRoof, host], { x: 0.2, y: 0.2 })).toEqual({ host });
+    expect(dormerHostAt([], inRoof)).toBeNull();
   });
 
   it('rejects line-based opaque elements as dormer hosts', () => {
@@ -438,8 +461,8 @@ describe('dormerGeometry', () => {
       { x: 2.6, y: 1, z: 0 },
     ]);
     expect(draft?.frontWall.extra_json?.parent_netting_area).toBeCloseTo(4.88, 2);
-    expect((draft?.frontWall.extra_json?.dormer_bundle as any)?.host_cutout_projected_area).toBeCloseTo(4, 6);
-    expect((draft?.frontWall.extra_json?.dormer_bundle as any)?.host_cutout_surface_area).toBeCloseTo(4.88, 2);
+    expect((draft?.frontWall.extra_json?.dormer_bundle as DormerBundleMetadata | undefined)?.host_cutout_projected_area).toBeCloseTo(4, 6);
+    expect((draft?.frontWall.extra_json?.dormer_bundle as DormerBundleMetadata | undefined)?.host_cutout_surface_area).toBeCloseTo(4.88, 2);
     expect(draft?.frontWall.base_height).toBeCloseTo(3.1, 1);
     expect(draft?.roof.base_height).toBeCloseTo(3.96, 2);
     expect(draft?.window.base_height).toBeCloseTo(3.15, 2);
@@ -452,7 +475,8 @@ describe('dormerGeometry', () => {
     expect(draft?.roof.is_unheated_pitched_roof).toBe(true);
     expect(draft?.window.width).toBeCloseTo(1.2, 6);
     expect(draft?.window.area).toBeCloseTo(0.798, 2);
-    expect(draft?.window.max_window_open_area).toBeCloseTo(draft?.window.area ?? 0, 6);
+    // No open area: the run reads it from Approved Document O once How it opens is chosen.
+    expect(draft?.window.max_window_open_area).toBeUndefined();
     expect(draft?.leftCheekWall.extra_json?.geometry_face).toMatchObject({
       kind: 'planar-face-3d',
     });
@@ -466,11 +490,11 @@ describe('dormerGeometry', () => {
       { x: 1, y: 1, z: 3.1 },
       { x: 1, y: 1, z: 3.965 },
     ]);
-    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json } as any)?.dormerWidth).toBe(2);
-    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json } as any)?.dormerDepth).toBeCloseTo(2, 2);
-    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json } as any)?.dormerRoofPitch).toBeCloseTo(15, 2);
-    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json } as any)?.isUnheatedPitchedRoof).toBe(true);
-    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json } as any)?.bundle_name).toBe('MainRoof Dormer 2');
+    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json })?.dormerWidth).toBe(2);
+    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json })?.dormerDepth).toBeCloseTo(2, 2);
+    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json })?.dormerRoofPitch).toBeCloseTo(15, 2);
+    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json })?.isUnheatedPitchedRoof).toBe(true);
+    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json })?.bundle_name).toBe('MainRoof Dormer 2');
   });
 
   it('falls back to the anchor name when older dormer metadata has no bundle name', () => {
@@ -481,16 +505,15 @@ describe('dormerGeometry', () => {
       bundleName: 'MainRoof Dormer 1',
     });
 
-    const legacyAnchor = {
+    const legacyBundle: Record<string, unknown> = {
+      ...(draft?.frontWall.extra_json?.dormer_bundle as Record<string, unknown>),
+    };
+    delete legacyBundle.bundle_name;
+    const legacyAnchor: BuildingElementOpaque = {
       ...makeHostRoof(),
       name: draft?.names.frontWall ?? 'MainRoof Dormer Front Wall',
-      extra_json: {
-        dormer_bundle: {
-          ...(draft?.frontWall.extra_json?.dormer_bundle as Record<string, unknown>),
-        },
-      },
-    } as any;
-    delete legacyAnchor.extra_json.dormer_bundle.bundle_name;
+      extra_json: { dormer_bundle: legacyBundle },
+    };
 
     expect(getDormerBundleName(legacyAnchor)).toBe(legacyAnchor.name);
     expect(getDormerBundleMetadata(legacyAnchor)?.bundle_name).toBe(legacyAnchor.name);
@@ -504,8 +527,9 @@ describe('dormerGeometry', () => {
       bundleName: 'MainRoof Dormer 1',
       bundleId: 'bundle-1',
     });
+    expect(draft).not.toBeNull();
 
-    const elementsById = {
+    const elementsById: Record<string, Element> = {
       anchor: {
         ...makeHostRoof(),
         id: 'anchor',
@@ -527,7 +551,7 @@ describe('dormerGeometry', () => {
       roof: {
         ...makeHostRoof(),
         id: 'roof',
-        name: draft?.names.roof ?? 'Roof',
+        name: draft!.roofs[0].name,
         extra_json: draft?.roof.extra_json,
       },
       window: {
@@ -537,7 +561,7 @@ describe('dormerGeometry', () => {
         name: draft?.names.window ?? 'Window',
         extra_json: draft?.window.extra_json,
       },
-    } as any;
+    };
 
     expect(getDormerBundleElementIds(elementsById, 'bundle-1').sort()).toEqual([
       'anchor',
@@ -738,19 +762,19 @@ describe('dormerGeometry', () => {
     expect(resolved).not.toBeNull();
     expect(draft?.names.roofs).toHaveLength(2);
     expect(draft?.roofs.map((roof) => roof.role)).toEqual(['left-roof', 'right-roof']);
-    expect((draft?.frontWall.extra_json as any)?.geometry_face?.kind).toBe('profiled-line-face');
-    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json } as any)?.roof_names).toHaveLength(2);
+    expect(geometryFace(draft?.frontWall.extra_json)?.kind).toBe('profiled-line-face');
+    expect(getDormerBundleMetadata({ ...makeHostRoof(), extra_json: draft?.frontWall.extra_json })?.roof_names).toHaveLength(2);
     expect(draft?.leftCheekWall.width).toBeLessThan(draft?.roofs[0]?.element.width ?? Number.POSITIVE_INFINITY);
     const leftRoof = draft?.roofs[0];
     const rightRoof = draft?.roofs[1];
-    const leftRoofPoints = (leftRoof?.element.extra_json as any)?.geometry_face?.points as Array<{ x: number; y: number; z: number }> | undefined;
-    const rightRoofPoints = (rightRoof?.element.extra_json as any)?.geometry_face?.points as Array<{ x: number; y: number; z: number }> | undefined;
+    const leftRoofPoints = geometryFace(leftRoof?.element.extra_json)?.points;
+    const rightRoofPoints = geometryFace(rightRoof?.element.extra_json)?.points;
     expectPointSetEqual((leftRoof?.element.coordinates as Array<{ x: number; y: number; z: number }>) ?? [], resolved?.leftRoofPolygon ?? []);
     expectPointSetEqual(leftRoofPoints ?? [], resolved?.leftRoofFacePoints ?? []);
     expectPointSetEqual((rightRoof?.element.coordinates as Array<{ x: number; y: number; z: number }>) ?? [], resolved?.rightRoofPolygon ?? []);
     expectPointSetEqual(rightRoofPoints ?? [], resolved?.rightRoofFacePoints ?? []);
-    expect((draft?.leftCheekWall.extra_json as any)?.geometry_face?.kind).toBe('planar-face-3d');
-    expectPointSetEqual((draft?.leftCheekWall.extra_json as any)?.geometry_face?.points ?? [], [
+    expect(geometryFace(draft?.leftCheekWall.extra_json)?.kind).toBe('planar-face-3d');
+    expectPointSetEqual(geometryFace(draft?.leftCheekWall.extra_json)?.points ?? [], [
       { x: resolved?.leftValleyPoint.x ?? 0, y: resolved?.leftValleyPoint.y ?? 0, z: resolved?.leftValleyPoint.elevation ?? 0 },
       { x: resolved?.frontLeft.x ?? 0, y: resolved?.frontLeft.y ?? 0, z: resolved?.frontBaseHeight ?? 0 },
       { x: resolved?.frontLeft.x ?? 0, y: resolved?.frontLeft.y ?? 0, z: resolved?.roofFrontBaseHeight ?? 0 },
@@ -782,7 +806,7 @@ describe('dormerGeometry', () => {
     // A level roof is never an unheated pitched roof, whatever the dormer's Space below says.
     const unheated = buildDormerBundleDraft({ host, dormerType: 'flat', windowCenterPlanPoint, placementDefaults: { dormerRoofPitch: 15, isUnheatedPitchedRoof: true } });
     expect(unheated?.roofs[0]?.element.is_unheated_pitched_roof).toBe(false);
-    const metadata = getDormerBundleMetadata({ ...host, extra_json: draft?.frontWall.extra_json } as any);
+    const metadata = getDormerBundleMetadata({ ...host, extra_json: draft?.frontWall.extra_json });
     expect(metadata?.dormerType).toBe('flat');
   });
 
@@ -804,12 +828,12 @@ describe('dormerGeometry', () => {
     expect(resolved).not.toBeNull();
     expect(draft?.names.roofs).toHaveLength(3);
     expect(draft?.roofs.map((roof) => roof.role)).toEqual(['front-roof', 'left-roof', 'right-roof']);
-    expect((draft?.roofs[0]?.element.extra_json as any)?.geometry_face?.kind).toBe('planar-face-3d');
-    expect((draft?.frontWall.extra_json as any)?.geometry_face).toBeUndefined();
+    expect(geometryFace(draft?.roofs[0]?.element.extra_json)?.kind).toBe('planar-face-3d');
+    expect(geometryFace(draft?.frontWall.extra_json)).toBeUndefined();
     const leftRoof = draft?.roofs.find((roof) => roof.role === 'left-roof');
     const rightRoof = draft?.roofs.find((roof) => roof.role === 'right-roof');
-    const leftRoofPoints = (leftRoof?.element.extra_json as any)?.geometry_face?.points as Array<{ x: number; y: number; z: number }> | undefined;
-    const rightRoofPoints = (rightRoof?.element.extra_json as any)?.geometry_face?.points as Array<{ x: number; y: number; z: number }> | undefined;
+    const leftRoofPoints = geometryFace(leftRoof?.element.extra_json)?.points;
+    const rightRoofPoints = geometryFace(rightRoof?.element.extra_json)?.points;
     expectPointSetEqual((leftRoof?.element.coordinates as Array<{ x: number; y: number; z: number }>) ?? [], resolved?.leftRoofPolygon ?? []);
     expectPointSetEqual(leftRoofPoints ?? [], resolved?.leftRoofFacePoints ?? []);
     expectPointSetEqual((rightRoof?.element.coordinates as Array<{ x: number; y: number; z: number }>) ?? [], resolved?.rightRoofPolygon ?? []);
@@ -827,7 +851,7 @@ describe('dormerGeometry', () => {
   it('keeps dormer wall and roof arrows facing outward across rotated mono-pitch hosts', () => {
     for (const angle of ROTATED_HOST_ANGLES) {
       const host = makeRotatedHostRoof(angle);
-      const windowCenter = (host.extra_json as any).testWindowCenter;
+      const windowCenter = testWindowCenter(host);
       const draft = buildDormerBundleDraft({
         host,
         dormerType: 'mono-pitch',
@@ -848,7 +872,7 @@ describe('dormerGeometry', () => {
 
   it('supports a flat mono-pitch dormer roof', () => {
     const host = makeRotatedHostRoof(0);
-    const windowCenter = (host.extra_json as any).testWindowCenter;
+    const windowCenter = testWindowCenter(host);
     const resolved = resolveDormerGeometry({
       host,
       dormerType: 'mono-pitch',
@@ -882,7 +906,7 @@ describe('dormerGeometry', () => {
   it('keeps the front wall and window outward arrows aligned across rotated mono-pitch hosts', () => {
     for (const angle of ROTATED_HOST_ANGLES) {
       const host = makeRotatedHostRoof(angle);
-      const windowCenter = (host.extra_json as any).testWindowCenter;
+      const windowCenter = testWindowCenter(host);
       const draft = buildDormerBundleDraft({
         host,
         dormerType: 'mono-pitch',
@@ -902,7 +926,7 @@ describe('dormerGeometry', () => {
     for (const dormerType of ['gable-front', 'hip'] as const) {
       for (const angle of ROTATED_HOST_ANGLES) {
         const host = makeRotatedHostRoof(angle);
-        const windowCenter = (host.extra_json as any).testWindowCenter;
+        const windowCenter = testWindowCenter(host);
         const draft = buildDormerBundleDraft({
           host,
           dormerType,
@@ -940,7 +964,7 @@ describe('dormerGeometry', () => {
   it('keeps gable-front roof member arrows outward for each roof role', () => {
     for (const angle of ROTATED_HOST_ANGLES) {
       const host = makeRotatedHostRoof(angle);
-      const windowCenter = (host.extra_json as any).testWindowCenter;
+      const windowCenter = testWindowCenter(host);
       const draft = buildDormerBundleDraft({
         host,
         dormerType: 'gable-front',
@@ -971,7 +995,7 @@ describe('dormerGeometry', () => {
 
   it('keeps equivalent gable-front dormer roof arrows diverging outward in plan', () => {
     const host = makeRotatedHostRoof(0);
-    const windowCenter = (host.extra_json as any).testWindowCenter;
+    const windowCenter = testWindowCenter(host);
     const draft = buildDormerBundleDraft({
       host,
       dormerType: 'gable-front',
@@ -1015,7 +1039,7 @@ describe('dormerGeometry', () => {
   it('keeps hip roof member arrows outward for each roof role', () => {
     for (const angle of ROTATED_HOST_ANGLES) {
       const host = makeRotatedHostRoof(angle);
-      const windowCenter = (host.extra_json as any).testWindowCenter;
+      const windowCenter = testWindowCenter(host);
       const draft = buildDormerBundleDraft({
         host,
         dormerType: 'hip',
@@ -1137,13 +1161,14 @@ describe('a pitched dormer on a slope too short for the front height asked for',
     const flat = draw('flat')!;
     const pitched = draw(dormerType);
     expect(pitched).not.toBeNull();
-    expect(pitched!.frontWall.height).toBeLessThan(1.2);
-    expect(pitched!.frontWall.height).toBeGreaterThan(0.1);
+    expect(pitched!.parameters.frontWallHeight).toBeLessThan(1.2);
+    expect(pitched!.parameters.frontWallHeight).toBeGreaterThan(0.1);
     expect(pitched!.roofs.every((roof) => (roof.element.pitch ?? 0) > 0)).toBe(true);
     expect(pitched!.roofs.map((roof) => roof.role)).not.toEqual(flat.roofs.map((roof) => roof.role));
   });
 
   it('keeps the front height asked for where the slope has room', () => {
-    for (const dormerType of ['hip', 'gable-front'] as const) expect(draw(dormerType, 0.4)!.frontWall.height).toBeCloseTo(0.4, 2);
+    // The front height is the parameter: a gable front wall holds its mean height, gable included.
+    for (const dormerType of ['hip', 'gable-front'] as const) expect(draw(dormerType, 0.4)!.parameters.frontWallHeight).toBeCloseTo(0.4, 2);
   });
 });

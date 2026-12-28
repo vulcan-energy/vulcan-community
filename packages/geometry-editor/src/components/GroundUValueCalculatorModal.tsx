@@ -18,8 +18,9 @@ import {
 import { useKeyedState } from '../hooks/useKeyedState';
 import { useTargetRules } from '../hooks/useTargetRules';
 import { fieldLabel } from '../lib/fieldPresentation';
+import { closeOnBackdropClick, notePressOnBackdrop } from '../lib/keyActivation';
 
-export interface GroundUValueCalculatorApplyPatch {
+interface GroundUValueCalculatorApplyPatch {
   u_value: number;
   /** BS EN ISO 13370 §7.2 ventilation term — stored in extra_json for suspended floors (default 5 m/s, the UK average BR 443 §9.2 gives). */
   wind_speed_mps?: number;
@@ -30,7 +31,8 @@ export interface GroundUValueCalculatorApplyPatch {
 interface GroundUValueCalculatorModalProps {
   isOpen: boolean;
   onClose: () => void;
-  currentData: any;
+  /** The element's row fields, read by name. */
+  currentData: object;
   advancedFieldsData: Record<string, unknown>;
   subtype?: string;
   /** The whole storey's ground floor the U-value takes (`groundUValueBasis`). */
@@ -71,18 +73,19 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
   }, [isOpen, onClose]);
 
   const model = useMemo(() => {
-    const totalArea = basis.totalArea ?? readFiniteNumber(currentData?.total_area);
-    const perimeter = basis.perimeter ?? readFiniteNumber(currentData?.perimeter);
-    const thicknessWalls = readFiniteNumber(currentData?.thickness_walls);
+    const cur = currentData as Readonly<Record<string, unknown>>;
+    const totalArea = basis.totalArea ?? readFiniteNumber(cur.total_area);
+    const perimeter = basis.perimeter ?? readFiniteNumber(cur.perimeter);
+    const thicknessWalls = readFiniteNumber(cur.thickness_walls);
     const rFloor = readFiniteNumber(advancedFieldsData?.thermal_resistance_floor_construction);
-    const depthBasementFloorM = readFiniteNumber(currentData?.depth_basement_floor);
+    const depthBasementFloorM = readFiniteNumber(cur.depth_basement_floor);
     const readGroundField = (key: string): number | null =>
-      readFiniteNumber(advancedFieldsData?.[key]) ?? readFiniteNumber(currentData?.[key]);
+      readFiniteNumber(advancedFieldsData?.[key]) ?? readFiniteNumber(cur[key]);
     const thermalTransmittanceFloorAboveBasement = readGroundField('thermal_transm_envi_base');
     const thermalTransmBasementWalls = readGroundField('thermal_transm_walls');
     const heightBasementWalls = readGroundField('height_basement_walls');
     const thermalResistanceBasementWalls = readGroundField('thermal_resist_walls_base');
-    const floorType = (currentData?.floor_type ?? subtype ?? 'Slab_no_edge_insulation') as
+    const floorType = (cur.floor_type ?? subtype ?? 'Slab_no_edge_insulation') as
       | 'Heated_basement'
       | 'Slab_no_edge_insulation'
       | 'Slab_edge_insulation'
@@ -103,7 +106,7 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
           }
         : undefined;
 
-    const edgeEntries = advancedFieldsData?.edge_insulation ?? currentData?.edge_insulation;
+    const edgeEntries = advancedFieldsData?.edge_insulation ?? cur.edge_insulation;
     // Each entry's thickness: stated, or 'from conductivity' when a conductivity gives it; null when the calculation cannot read the entry.
     const edgeThicknesses = (Array.isArray(edgeEntries) ? edgeEntries : []).map((entry: unknown): string | null => {
       const e = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
@@ -326,11 +329,10 @@ export const GroundUValueCalculatorModal: React.FC<GroundUValueCalculatorModalPr
   const missing = model.required.filter((item) => !item.ok);
 
   return ReactDOM.createPortal(
-    <div className="modal-backdrop" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" role="presentation" onMouseDown={notePressOnBackdrop} onClick={(event) => closeOnBackdropClick(event, onClose)}>
       <div
         className="modal-container"
         style={{ maxWidth: 560, width: '92vw', maxHeight: '85vh', display: 'flex', flexDirection: 'column' }}
-        onMouseDown={(e) => e.stopPropagation()}
       >
         <ModalHeader title="Ground floor U-value calculator" onClose={onClose} />
         <div style={{ overflow: 'auto', padding: '0 16px 16px', flex: 1, minHeight: 0 }}>

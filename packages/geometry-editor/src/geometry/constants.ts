@@ -1,11 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import fabricValues from '../../../../crates/vulcan-model-transform/src/fabric_values.json';
+import geometryTolerances from '../../../../crates/vulcan-model-transform/src/geometry_tolerances.json';
+
 // Utility function for consistent 2 decimal place rounding
 // Used to ensure numeric fields match ECaaS requirements and improve data quality
 export const roundToTwoDecimals = (value: number): number => {
   return Math.round(value * 100) / 100;
 };
+
+/** A number as a field shows it: without the noise a unit conversion leaves (37.152 L/s is 133.7472 m³/h, not 133.74720000000002). */
+export const shownFieldNumber = (value: number): string => String(Number(value.toPrecision(12)));
 
 /**
  * A pitch taken as a vertical wall: 90° to the nearest whole degree, as the converter reads it
@@ -17,6 +23,12 @@ export const roundToTwoDecimals = (value: number): number => {
  * applies. A drawn wall is vertical within rounding to the degree.
  */
 export const isVerticalPitch = (pitch: number): boolean => pitchFacing(pitch) === 'vertical';
+
+const { pitch_limit_horiz_ceiling: ROOF_UP_TO_DEG, pitch_limit_horiz_floor: FLOOR_FROM_DEG } = fabricValues.surface_coefficients;
+
+/** A line drawn between HEM's roof and floor limits (60° and 120°) leans, but is a wall: the converter's `envelope_wall` (shared_walls.rs). */
+export const isLeaningWallPitch = (pitch: unknown): boolean =>
+  typeof pitch === 'number' && pitch > ROOF_UP_TO_DEG && pitch < FLOOR_FROM_DEG && !isVerticalPitch(pitch);
 
 export type PitchFacing = 'up' | 'vertical' | 'down';
 
@@ -47,8 +59,8 @@ export const roundToFourDecimals = (value: number): number => {
 export const SUSPENDED_GROUND_DEFAULT_HEIGHT_UPPER_SURFACE_M = 0.15;
 
 /**
- * A storey's ceiling height before anything gives one (a typed height or its walls): RdSAP 10
- * §3.9's normal room height. A new model's first walls take it, and a wall under a storey or a
+ * A storey's ceiling height before anything gives one (a typed height or its walls): RdSAP 10's
+ * normal room height. A new model's first walls take it, and a wall under a storey or a
  * room in the roof takes it plus the floor zone (`storeyWallHeight`, `lib/zoneDerivation.ts`).
  */
 export const DEFAULT_CEILING_HEIGHT = 2.4;
@@ -59,7 +71,50 @@ export const DEFAULT_DOOR_HEIGHT = 2.0;
  * saved coordinate step (formatCoords keeps 1 mm): two points a saved file keeps apart are at least
  * 1 mm apart, so every saved line with two different points gives a bearing.
  */
-export const MIN_BEARING_SEGMENT_M = 0.0005;
+export const MIN_BEARING_SEGMENT_M = geometryTolerances.min_bearing_segment_m;
+
+/** Limits (degrees) between two ways in plan, and the drawing's rounding past each: `geometry_tolerances.json`, which the converter reads too. */
+export const ANGLE_LIMITS = geometryTolerances.angle_limits;
+/** A plan stores its corners to this (m): a fitted roof face's corner is on its plane, and none is below its eaves, to it. */
+export const PLAN_MM = geometryTolerances.plan_mm;
+/** A wing's ridge shorter than this (m) is a point: a hipped square wing has no ridge to run along (`geometry_tolerances.json`, which the estimate reads too). */
+export const RIDGE_POINT_M = geometryTolerances.ridge_point_m;
+/** Within this (m) of a line a corner of a fitted plan is on it (`fitRoof.ts`; the estimate's mono room section reads it too). */
+export const FIT_ON_LINE_M = geometryTolerances.fit_on_line_m;
+/** How far a floor's edge may be from the line of its wall (m), drawn to the wall's line or to either face: `geometry_tolerances.json`, which the converter reads too. */
+export const FLOOR_REACH_M = geometryTolerances.floor_reach_m;
+/** The last digits of a sum (m): a plan in whole centimetres just at a limit goes one way at every bearing, as in the converter. */
+export const EXACT_M = geometryTolerances.exact_m;
+
+/** The cosine of `deg` and the drawing's rounding past it: a way whose cosine to another is at least this is within `deg` of it, so a way drawn at the limit goes one way at every bearing (`hemie.rs` `limit_cos`). */
+export const limitCos = (deg: number): number => Math.cos(((deg + ANGLE_LIMITS.rounding_deg) * Math.PI) / 180);
+
+/** Two ways `gap` degrees apart are within the limit `deg`: a limit between two kinds, the drawing's rounding counted in, so a way at the limit is within it at every bearing (`shared_tables.rs` `within_limit`). */
+export const withinLimit = (gap: number, deg: number): boolean => gap <= deg + ANGLE_LIMITS.rounding_deg;
+
+/** Two ways `gap` degrees apart are short of the limit `deg` by more than the drawing's rounding: a limit that groups ways, so a way at the limit is in no group with the other (`shared_tables.rs` `short_of_limit`). */
+export const shortOfLimit = (gap: number, deg: number): boolean => gap < deg - ANGLE_LIMITS.rounding_deg;
+
+/** Two ways `gap` degrees apart are nearer each other than either is to the way square to the other: short of `nearer_deg` (45°) (`shared_tables.rs` `nearer`). */
+export const nearer = (gap: number): boolean => shortOfLimit(gap, ANGLE_LIMITS.nearer_deg);
+
+/** The angle (degrees, 0 to 180) between two ways in plan. */
+export const wayGap = (a: { x: number; y: number }, b: { x: number; y: number }): number =>
+  (Math.acos(Math.max(-1, Math.min(1, (a.x * b.x + a.y * b.y) / (Math.hypot(a.x, a.y) * Math.hypot(b.x, b.y))))) * 180) / Math.PI;
+
+/** Way `d` is turned from way `line`, or from its opposite, by no more than `deg` (`limitCos`; `hemie.rs` `turned_within`). */
+export function turnedWithin(d: { x: number; y: number }, line: { x: number; y: number }, deg: number): boolean {
+  return Math.abs(d.x * line.x + d.y * line.y) >= limitCos(deg) * Math.hypot(d.x, d.y) * Math.hypot(line.x, line.y);
+}
+
+/**
+ * Way `d` is nearer way `line`, or its opposite, than the way square to it: less than `nearer_deg` (45°) by more than
+ * the drawing's rounding, so a way at 45° to another is never with it, at every bearing (`hemie.rs` `nearer_line`).
+ */
+export function nearerLine(d: { x: number; y: number }, line: { x: number; y: number }): boolean {
+  const limit = ((ANGLE_LIMITS.nearer_deg - ANGLE_LIMITS.rounding_deg) * Math.PI) / 180;
+  return Math.abs(d.x * line.x + d.y * line.y) > Math.cos(limit) * Math.hypot(d.x, d.y) * Math.hypot(line.x, line.y);
+}
 
 /**
  * Compass degrees in [0, 360). JavaScript `%` keeps the sign of the dividend, so

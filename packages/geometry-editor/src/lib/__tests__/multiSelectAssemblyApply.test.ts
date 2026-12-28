@@ -129,7 +129,7 @@ describe('saved ventilated-cavity assembly', () => {
     const patched = opaque(90, wallLine, comp.patch);
     const warnings = validateElementCore(patched, { schemaPort: unavailableGeometrySchemaPort })
       .warnings.map((w) => w.message)
-      .filter((m) => m.includes('U/R mismatch'));
+      .filter((m) => m.includes('that its layers give'));
     expect(warnings).toEqual([]);
   });
 });

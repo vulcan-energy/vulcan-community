@@ -1,0 +1,276 @@
+{
+  "about": "Inputs and answers of window_open_area (Approved Document O Tables D1 to D9). tests/window_open_area_parity.rs checks them against Rust; the editor's stand-in answers from them.",
+  "cases": [
+    {
+      "input": {
+        "style": "side_hung",
+        "width_m": 1.2,
+        "height_m": 1.1,
+        "angle": 30
+      },
+      "expected": {
+        "area_m2": 0.89,
+        "table": 3
+      }
+    },
+    {
+      "input": {
+        "style": "side_hung",
+        "width_m": 0.9,
+        "height_m": 0.95,
+        "angle": 30
+      },
+      "expected": {
+        "area_m2": 0.55,
+        "table": 3
+      }
+    },
+    {
+      "input": {
+        "style": "side_hung",
+        "width_m": 0.6,
+        "height_m": 1.1,
+        "angle": 90
+      },
+      "expected": {
+        "area_m2": 0.57,
+        "table": 9
+      }
+    },
+    {
+      "input": {
+        "style": "side_hung",
+        "width_m": 0.6,
+        "height_m": 1.1,
+        "angle": 30
+      },
+      "expected": {
+        "area_m2": 0.41,
+        "table": 3
+      }
+    },
+    {
+      "input": {
+        "style": "side_hung",
+        "width_m": 0.5,
+        "height_m": 0.5,
+        "angle": 10
+      },
+      "expected": {
+        "area_m2": 0.08,
+        "table": 1
+      }
+    },
+    {
+      "input": {
+        "style": "side_hung",
+        "width_m": 1.5,
+        "height_m": 3.0,
+        "angle": 90
+      },
+      "expected": {
+        "area_m2": 3.85,
+        "table": 9
+      }
+    },
+    {
+      "input": {
+        "style": "top_hung",
+        "width_m": 1.2,
+        "height_m": 0.4,
+        "angle": 30
+      },
+      "expected": {
+        "none": "outside_tables"
+      }
+    },
+    {
+      "input": {
+        "style": "top_hung",
+        "width_m": 2.0,
+        "height_m": 1.0,
+        "angle": 30
+      },
+      "expected": {
+        "area_m2": 1.21,
+        "table": 3
+      }
+    },
+    {
+      "input": {
+        "style": "bottom_hung",
+        "width_m": 1.0,
+        "height_m": 0.6,
+        "angle": 20
+      },
+      "expected": {
+        "area_m2": 0.3,
+        "table": 2
+      }
+    },
+    {
+      "input": {
+        "style": "centre_pivot",
+        "width_m": 1.0,
+        "height_m": 1.2,
+        "angle": 30
+      },
+      "expected": {
+        "area_m2": 0.74,
+        "table": 3
+      }
+    },
+    {
+      "input": {
+        "style": "centre_pivot",
+        "width_m": 1.14,
+        "height_m": 0.98,
+        "angle": 30
+      },
+      "expected": {
+        "none": "outside_tables"
+      }
+    },
+    {
+      "input": {
+        "style": "sash",
+        "width_m": 1.0,
+        "height_m": 1.0
+      },
+      "expected": {
+        "area_m2": 0.88,
+        "table": 9
+      }
+    },
+    {
+      "input": {
+        "style": "sash",
+        "width_m": 0.9,
+        "height_m": 0.6
+      },
+      "expected": {
+        "area_m2": 0.5,
+        "table": 9
+      }
+    },
+    {
+      "input": {
+        "style": "sliding",
+        "width_m": 1.0,
+        "height_m": 1.0
+      },
+      "expected": {
+        "none": "typed_only"
+      }
+    },
+    {
+      "input": {
+        "style": "tilt_and_turn",
+        "width_m": 1.0,
+        "height_m": 1.0
+      },
+      "expected": {
+        "none": "typed_only"
+      }
+    },
+    {
+      "input": {
+        "style": "side_hung",
+        "width_m": 1.0,
+        "height_m": 1.0
+      },
+      "expected": {
+        "none": "no_angle"
+      }
+    },
+    {
+      "input": {
+        "style": "side_hung",
+        "width_m": 0.0,
+        "height_m": 1.0,
+        "angle": 30
+      },
+      "expected": {
+        "none": "no_size"
+      }
+    },
+    {
+      "input": {
+        "width_m": 1.0,
+        "height_m": 1.0
+      },
+      "expected": {
+        "none": "no_style"
+      }
+    },
+    {
+      "input": {
+        "width_m": 1.2,
+        "height_m": 1.1
+      },
+      "expected": {
+        "none": "no_style"
+      }
+    },
+    {
+      "input": {
+        "style": "top_hung",
+        "angle": 10,
+        "width_m": 1.5,
+        "height_m": 1
+      },
+      "expected": {
+        "area_m2": 0.45,
+        "table": 1
+      }
+    },
+    {
+      "input": {
+        "style": "top_hung",
+        "angle": 30,
+        "width_m": 1.5,
+        "height_m": 1
+      },
+      "expected": {
+        "area_m2": 0.96,
+        "table": 3
+      }
+    },
+    {
+      "input": {
+        "style": "top_hung",
+        "angle": 40,
+        "width_m": 1.5,
+        "height_m": 1
+      },
+      "expected": {
+        "area_m2": 1.09,
+        "table": 4
+      }
+    },
+    {
+      "input": {
+        "style": "top_hung",
+        "angle": 10,
+        "width_m": 1,
+        "height_m": 0.9
+      },
+      "expected": {
+        "area_m2": 0.27,
+        "table": 1
+      }
+    },
+    {
+      "input": {
+        "style": "side_hung",
+        "angle": 30,
+        "width_m": 1,
+        "height_m": 1
+      },
+      "expected": {
+        "area_m2": 0.64,
+        "table": 3
+      }
+    }
+  ]
+}

@@ -5,7 +5,7 @@ import { act, renderHook } from '@testing-library/react';
 import type { ChangeEvent, FocusEvent } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { useDecimalInput, useIntegerInput } from '../elementForms/formPrimitives';
-import { numericInputProps, readNumberText, unreadableNumberMessage, useNumericDraftInput, useNumericTextInput } from '../numericDraftInput';
+import { numericInputAttributesFromSchema, numericInputProps, readNumberText, unreadableNumberMessage, useNumericDraftInput, useNumericTextInput } from '../numericDraftInput';
 
 const typed = (value: string) => ({ target: { value } }) as ChangeEvent<HTMLInputElement>;
 const left = (value: string) => ({ currentTarget: { value } }) as FocusEvent<HTMLInputElement>;
@@ -225,5 +225,16 @@ describe('unreadableNumberMessage', () => {
     expect(unreadableNumberMessage('fraction')).toBe('Enter a number.');
     expect(unreadableNumberMessage(undefined)).toBe('Enter a number.');
     expect(unreadableNumberMessage('m', true)).toBe('Enter a whole number.');
+  });
+});
+
+describe('numericInputAttributesFromSchema: pattern', () => {
+  // A browser compiles `pattern` with the v flag, where an unescaped `-` in a class is invalid and the check is dropped.
+  it.each([false, true])('compiles under the v flag (integer %s) and reads a signed number', (integer) => {
+    const { pattern } = numericInputAttributesFromSchema({}, { integer });
+    const regex = new RegExp(`^(?:${pattern})$`, 'v');
+    expect(regex.test('-12')).toBe(true);
+    expect(regex.test('+3')).toBe(true);
+    expect(regex.test('1-2')).toBe(false);
   });
 });

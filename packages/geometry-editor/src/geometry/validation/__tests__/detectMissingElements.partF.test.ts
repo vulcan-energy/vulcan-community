@@ -8,6 +8,10 @@
 
 import { describe, it, expect } from 'vitest';
 import { detectMissingElements } from '../detectMissingElements';
+import { evaluatePartF } from '../partF/rules';
+import { ELEMENT_TYPE_COMPACT_LABELS } from '../../../lib/elementTypeMetadata';
+// @ts-expect-error the lint config is plain JavaScript
+import { synonymHit } from '../../../../../../eslint.config.js';
 import { createGeometryStore } from '../../../stores/geometryStore';
 import type {
   Element,
@@ -199,7 +203,9 @@ describe('detectMissingElements + Part F', () => {
     expect(missing.find((m) => m.path === '/Zone/Zone 1/SpaceHeatSystem')).toBeUndefined();
   });
 
-  it('multi-storey FHS compliance requires a shower even when a bath exists', () => {
+  it('multi-storey FHS compliance runs with a bath and no shower', () => {
+    // The notional's WWHRS goes on every shower and on none when there is none: the FHS wrapper
+    // runs a bath-only house of two storeys.
     const z1 = zone();
     const wall = realWall(z1.id);
     const bath = hotWater('Bath');
@@ -211,13 +217,39 @@ describe('detectMissingElements + Part F', () => {
       partFCtx({ storeys: 2 }),
     );
 
-    const row = missing.find((m) => m.path === '/HotWaterDemand/Shower');
-    expect(row).toBeTruthy();
-    expect(row!.type).toBe('HotWaterDemand');
-    expect(row!.pillQualifier).toBe('Shower');
+    expect(missing.find((m) => m.path === '/HotWaterDemand/Shower')).toBeUndefined();
+    expect(missing.find((m) => m.path === '/HotWaterDemand/ShowerOrBath')).toBeUndefined();
   });
 
-  it('single-storey FHS compliance does not require the notional WWHRS shower', () => {
+  it('multi-storey FHS compliance asks for a shower or a bath when there is neither', () => {
+    const z1 = zone();
+    const wall = realWall(z1.id);
+
+    const missing = detectMissingElements(
+      [z1],
+      elementsById([wall]),
+      { complianceValidationEnabled: true, partOActiveCoolingRequired: false },
+      partFCtx({ storeys: 2 }),
+    );
+
+    expect(missing.find((m) => m.path === '/HotWaterDemand/Shower')).toBeUndefined();
+    expect(missing.find((m) => m.path === '/HotWaterDemand/ShowerOrBath')).toMatchObject({ blocksRun: true });
+  });
+
+  // The HEM:EPC wrapper stops the same way (DESNZ question E141): every target that requires a tap gets the row.
+  it('a target that requires a tap asks for a shower or a bath, naming its calculation', () => {
+    const z1 = zone();
+    const missing = detectMissingElements(
+      [z1],
+      elementsById([realWall(z1.id), hotWater('OtherWaterUseDetails')]),
+      { complianceValidationEnabled: false, buildingRegulationsChecks: false, modelValidityChecks: true, requiresHotWaterTap: true, targetLabel: 'HEM:EPC' },
+    );
+
+    expect(missing.find((m) => m.path === '/HotWaterDemand/ShowerOrBath')).toMatchObject({
+      blocksRun: true, message: 'Add a shower or a bath, because HEM:EPC cannot run without one.' });
+  });
+
+  it('single-storey FHS compliance runs with a bath and no shower', () => {
     const z1 = zone();
     const wall = realWall(z1.id);
     const bath = hotWater('Bath');
@@ -233,35 +265,15 @@ describe('detectMissingElements + Part F', () => {
     expect(missing.find((m) => m.path === '/HotWaterDemand/ShowerOrBath')).toBeUndefined();
   });
 
-  it('multi-storey FHS compliance accepts an authored mixer shower', () => {
+  it.each(['MixerShower', 'InstantElecShower'] as const)('FHS compliance accepts an authored %s as the shower or bath', (subcategory) => {
     const z1 = zone();
-    const wall = realWall(z1.id);
-    const shower = hotWater('MixerShower');
-
     const missing = detectMissingElements(
       [z1],
-      elementsById([wall, shower]),
+      elementsById([realWall(z1.id), hotWater(subcategory)]),
       { complianceValidationEnabled: true, partOActiveCoolingRequired: false },
       partFCtx({ storeys: 2 }),
     );
 
-    expect(missing.find((m) => m.path === '/HotWaterDemand/Shower')).toBeUndefined();
-    expect(missing.find((m) => m.path === '/HotWaterDemand/ShowerOrBath')).toBeUndefined();
-  });
-
-  it('multi-storey FHS compliance accepts an authored instantaneous electric shower', () => {
-    const z1 = zone();
-    const wall = realWall(z1.id);
-    const shower = hotWater('InstantElecShower');
-
-    const missing = detectMissingElements(
-      [z1],
-      elementsById([wall, shower]),
-      { complianceValidationEnabled: true, partOActiveCoolingRequired: false },
-      partFCtx({ storeys: 2 }),
-    );
-
-    expect(missing.find((m) => m.path === '/HotWaterDemand/Shower')).toBeUndefined();
     expect(missing.find((m) => m.path === '/HotWaterDemand/ShowerOrBath')).toBeUndefined();
   });
 
@@ -288,7 +300,7 @@ describe('detectMissingElements + Part F', () => {
     expect(row.type).toBe('Vents');
     expect(row.requiredBy).toBe('fhs');
     expect(row.path).toBe('/InfiltrationVentilation/background_area_continuous');
-    expect(row.pillQualifier).toMatch(/0 \/ 6 vents · 0 \/ 200 cm²/);
+    expect(row.pillQualifier).toMatch(/0 \/ 6 air vents · 0 \/ 200 cm²/);
     expect(row.batchPlan).toBeTruthy();
     expect(row.batchPlan!.drafts).toHaveLength(6); // bedrooms (4) + 2
   });
@@ -478,6 +490,34 @@ describe('detectMissingElements + Part F', () => {
     ]);
   });
 
+  // A message that counts air vents builds its noun from the type's label, the word the Elements panel shows
+  // (one name per thing: the synonyms list the lint and the converter's copy scan read).
+  it('Part F rows, their fix plans and the MVHR finding name air vents by the type label', () => {
+    const noun = ELEMENT_TYPE_COMPACT_LABELS.Vents.toLowerCase();
+    const z1 = zone();
+    const window1 = window(z1.id, 'W1', 0, 0);
+    const missing = detectMissingElements(
+      [z1],
+      elementsById([realWall(z1.id), window1, mv('Intermittent MEV', 5), mv('Centralised continuous MEV', 5)]),
+      { complianceValidationEnabled: true, partOActiveCoolingRequired: false },
+      partFCtx({ bedrooms: 4, habitableRooms: 5, wetRooms: 3, bathrooms: 2, storeys: 2 }),
+    );
+    const rows = missing.filter((m) => m.path.includes('background_'));
+    const vent = { id: 'v', name: 'V', type: 'Vents', area_cm2: 40, mid_height_air_flow_path: 1.5, parent_element: 'W1',
+      coordinates: [{ x: 0, y: 0, z: 0 }], isPlaceholder: false } as Vents;
+    const mvhr = evaluatePartF({ bedrooms: 1, habitableRooms: 2, wetRooms: 1, bathrooms: 1, utilityRooms: 0, sanitaryAccommodations: 0,
+      storeys: 1, isKitchenVentExternal: true, totalFloorAreaM2: 50, vents: [vent], mechanicalVentilation: [mv('MVHR', 200) as MechanicalVentilation] })
+      .filter((f) => f.rule === 'mvhr_no_background_vents');
+    const texts = [...rows.flatMap((r) => [r.pillQualifier, r.message, r.batchPlan?.summary]),
+      ...mvhr.flatMap((f) => [f.shortLabel, f.fullMessage])];
+    expect(rows).toHaveLength(2);
+    expect(mvhr).toHaveLength(1);
+    for (const text of texts) {
+      expect(text?.toLowerCase()).toContain(noun);
+      expect(synonymHit(text), text).toBeUndefined();
+    }
+  });
+
   it('Orphan count finding without an area partner passes through unmerged', () => {
     // If a model has plenty of vent area but too few vents (e.g. one big vent, only 1 of 5
     // required), only the count rule fires for that pathway. The merge logic should leave it
@@ -533,7 +573,7 @@ describe('detectMissingElements + Part F', () => {
     // Exactly one merged background pill — not two.
     const bgRows = partFRows.filter((m) => m.path.includes('background_'));
     expect(bgRows).toHaveLength(1);
-    expect(bgRows[0]!.pillQualifier).toMatch(/\d+ \/ \d+ vents · \d+ \/ \d+ cm²/);
+    expect(bgRows[0]!.pillQualifier).toMatch(/\d+ \/ \d+ air vents · \d+ \/ \d+ cm²/);
   });
 
   it('imev_count finding still emits a MissingElement (add another iMEV is the right action)', () => {
@@ -586,7 +626,7 @@ describe('detectMissingElements — MVHR ductwork row', () => {
       coordinates: [{ x: 0, y: 0, z: 0 }],
     });
     addSpaceLabel({
-      zoneId, storey: 0, room_type: 'kitchen',
+      zoneId, room_type: 'kitchen',
       coordinates: [{ x: 4, y: 2, z: 0 }, { x: 6, y: 2, z: 0 }, { x: 6, y: 4, z: 0 }, { x: 4, y: 4, z: 0 }],
     });
 

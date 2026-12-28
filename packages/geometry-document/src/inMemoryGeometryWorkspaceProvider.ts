@@ -41,14 +41,14 @@ import {
   type GeometryWorkspaceSnapshot,
 } from './providerContracts';
 
-export type InMemoryGeometryWorkspaceDocumentSeed = Readonly<{
+type InMemoryGeometryWorkspaceDocumentSeed = Readonly<{
   id: string;
   contents: GeometryDocumentInput;
   projectGroupIds?: readonly string[];
   modifiedAt?: string | null;
 }>;
 
-export type InMemoryGeometryWorkspaceProjectGroupSeed = Readonly<{
+type InMemoryGeometryWorkspaceProjectGroupSeed = Readonly<{
   id: string;
   name: string;
   description?: string;

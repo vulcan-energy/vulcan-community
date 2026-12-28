@@ -3,9 +3,10 @@
 
 import React from 'react';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { GeometryFilesMenu } from '../files/GeometryFilesMenu';
+import { Tooltip } from '../../../geometry-editor/src/components/Tooltip';
 import { formatModifiedAt, placeActionMenu } from '../files/geometryFilesMenuModel';
 import type { GeometryFilesMenuDocument, GeometryFilesMenuProps } from '../files/geometryFilesMenuContracts';
 
@@ -29,6 +30,8 @@ const documents = Object.freeze([
 ]) satisfies readonly GeometryFilesMenuDocument[];
 
 const defaultProps = {
+  // The editor's hint, as both hosts pass it.
+  hint: (props: { text?: string | null; children: React.ReactElement<{ 'aria-label'?: string }> }) => <Tooltip tier="hint" {...props} />,
   workspace: Object.freeze({
     status: 'connected' as const,
     directoryName: 'My Models',
@@ -322,6 +325,19 @@ describe('shared Geometry Files menu', () => {
     expect(screen.queryByRole('menuitemradio', { name: /Shared/ })).not.toBeInTheDocument();
   });
 
+  it('keeps a row\'s ⋯ menu open for a scroll that does not move its row, and closes it when the row moves', () => {
+    renderMenu();
+    const more = screen.getByRole('button', { name: 'Actions for Flat.csv' });
+    openActions('Flat.csv');
+    const list = document.querySelector('.files-dropdown-content')!;
+    // The scroll that brought the row into view can arrive after the click that opened the menu.
+    fireEvent.scroll(list);
+    expect(screen.getByRole('menu', { name: 'Actions for Flat.csv' })).toBeInTheDocument();
+    vi.spyOn(more, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 40, 24, 24));
+    fireEvent.scroll(list);
+    expect(screen.queryByRole('menu', { name: 'Actions for Flat.csv' })).not.toBeInTheDocument();
+  });
+
   it('offers only Share… on a cloud-only row, and no ⋯ on a row with nothing to offer', () => {
     renderMenu({
       documents: [documents[0], { ...documents[1], cloudOnly: true }],
@@ -363,6 +379,32 @@ describe('shared Geometry Files menu', () => {
     expect(menuLabels(menu)).toEqual(['Duplicate', '—', 'Move to Trash…']);
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Move to Trash…' }));
     expect(onDeleteDocument).toHaveBeenCalledWith(documents[1]);
+  });
+
+  it('after a host Delete the row goes, and focus goes back to Search; a reload or a cancelled Delete leaves focus alone', async () => {
+    let settle!: (deleted: boolean) => void;
+    const onDeleteDocument = vi.fn(() => new Promise<boolean>((resolve) => { settle = resolve; }));
+    const props = { ...defaultProps, onDeleteDocument, documentDeleteConfirmation: 'host' } satisfies GeometryFilesMenuProps;
+    const without = documents.filter((document) => document !== documents[1]);
+    const { rerender } = render(<GeometryFilesMenu {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Files menu' }));
+    const search = screen.getByRole('textbox', { name: 'Search models' });
+    // A reload with nothing focused: focus stays where it is.
+    search.blur();
+    rerender(<GeometryFilesMenu {...props} documents={[...documents]} />);
+    expect(search).not.toHaveFocus();
+    // The host cancels; later the row goes for another reason (another tab): focus stays where it is.
+    fireEvent.click(within(openActions('Flat.csv')).getByRole('menuitem', { name: 'Delete…' }));
+    await act(async () => settle(false));
+    rerender(<GeometryFilesMenu {...props} documents={without} />);
+    expect(search).not.toHaveFocus();
+    // Delete… focuses the row's ⋯; the host deletes, and the row (with its ⋯) goes.
+    rerender(<GeometryFilesMenu {...props} documents={documents} />);
+    fireEvent.click(within(openActions('Flat.csv')).getByRole('menuitem', { name: 'Delete…' }));
+    expect(onDeleteDocument).toHaveBeenLastCalledWith(documents[1]);
+    rerender(<GeometryFilesMenu {...props} documents={without} />);
+    expect(search).toHaveFocus();
+    await act(async () => settle(true));
   });
 
   it('lists only shared documents under the Shared filter, and search still applies', () => {
@@ -684,7 +726,9 @@ describe('shared Geometry Files menu', () => {
     const add = screen.getByRole('button', {
       name: 'Save this model before you add it to Retrofit',
     });
-    expect(add).toBeDisabled();
+    // Off, and still reached by a keyboard: its name says why.
+    expect(add).toHaveAttribute('aria-disabled', 'true');
+    expect(add).not.toBeDisabled();
     fireEvent.click(add);
     expect(onSetDocumentMembership).not.toHaveBeenCalled();
   });

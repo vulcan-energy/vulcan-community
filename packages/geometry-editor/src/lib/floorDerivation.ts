@@ -15,6 +15,7 @@ import {
   FLOOR_BASE_HEIGHT_OVERRIDE_DESCRIPTOR,
   FLOOR_HEIGHT_OVERRIDE_DESCRIPTOR,
 } from './overrideProvenance';
+import { runOpenFix } from '../geometry/io/openFixes';
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -107,8 +108,10 @@ export function applyFloorZones(floors: Floor[], rows: readonly FloorZoneRow[]):
 /**
  * A parsed CSV as the editor holds it after `loadFromCSV`: storeys from the storey-index elements
  * (metre-z ducts, pipes, terminals and TBs never invent one), the persisted height and base
- * overrides, and the load-time duct lift. Validation outside the store (CLI, lodge table, support
- * bot) starts from it so connectivity agrees with the editor on the same file.
+ * overrides, and the load-time duct lift. Tools that read a file's storeys without opening it in a
+ * store (target preparation, the overheating run, the CLI's thermal bridges) start from it, so they
+ * agree with the editor on the same file. The model's checks open the file in a store instead
+ * (`openedModelChecks`).
  * ponytail: a storey holding only metre-z elements (by `extra_json.floor_id`) is not created; the
  * store creates it, but it carries no height, so no base below it changes.
  */
@@ -122,6 +125,7 @@ export function editorFloorsAndElementsForParsedCsv(
     ),
     parsed.metadata.floorBaseHeightOverrides,
   ), parsed.metadata.floorZones);
-  const elements = liftStoreyIndexDuctsToMetres(parsed.elements, withEffectiveStoreyHeights(floors, parsed.elements));
+  const elements = runOpenFix('liftStoreyIndexDuctsToMetres', parsed.metadata.vulcanWriter,
+    () => liftStoreyIndexDuctsToMetres(parsed.elements, withEffectiveStoreyHeights(floors, parsed.elements)), parsed.elements);
   return { floors, elements };
 }

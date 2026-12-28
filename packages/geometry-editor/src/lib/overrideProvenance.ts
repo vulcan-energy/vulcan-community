@@ -23,6 +23,7 @@ export const SLOPED_WIDTH_OVERRIDE_DESCRIPTOR = {
   since: 1,
 } as const satisfies OverrideDescriptor;
 
+/** A height the user typed: on a sloped polygon, and on a roof part's knee wall (`roofPart.ts`, `kneeHeightTyped`). */
 export const SLOPED_HEIGHT_OVERRIDE_DESCRIPTOR = {
   flag: '_heightUserOverride',
   key: '_height_user_override',
@@ -30,21 +31,21 @@ export const SLOPED_HEIGHT_OVERRIDE_DESCRIPTOR = {
   since: 1,
 } as const satisfies OverrideDescriptor;
 
-export const PV_BASE_HEIGHT_OVERRIDE_DESCRIPTOR = {
+const PV_BASE_HEIGHT_OVERRIDE_DESCRIPTOR = {
   flag: '_baseHeightUserOverride',
   key: '_pv_base_height_user_override',
   positiveSense: true,
   since: 1,
 } as const satisfies OverrideDescriptor;
 
-export const PV_PITCH_OVERRIDE_DESCRIPTOR = {
+const PV_PITCH_OVERRIDE_DESCRIPTOR = {
   flag: '_pitchUserOverride',
   key: '_pv_pitch_user_override',
   positiveSense: true,
   since: 1,
 } as const satisfies OverrideDescriptor;
 
-export const PV_ORIENTATION_OVERRIDE_DESCRIPTOR = {
+const PV_ORIENTATION_OVERRIDE_DESCRIPTOR = {
   flag: '_orientationUserOverride',
   key: '_pv_orientation_user_override',
   positiveSense: true,
@@ -66,11 +67,37 @@ export const GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR = {
   since: 2,
 } as const satisfies OverrideDescriptor;
 
+/** A window's security risk that the assessor picked: in a form, Edit multiple, a batch edit or a dormer's window field. */
 export const WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR = {
   flag: '_windowSecurityRiskUserOverride',
-  key: '_window_security_risk_user_override',
+  key: '_security_risk_chosen',
   positiveSense: true,
-  since: 3,
+  since: 7,
+} as const satisfies OverrideDescriptor;
+
+/**
+ * A type the user gave a roof part's member (`typeChangePatch`): the next draw keeps it (`typeIsTheUsers`). A missing
+ * marker is never read as automatic here: a file an older writer saved takes its marker on open (`typedPartMembersOnOpen`).
+ */
+export const PART_MEMBER_TYPE_OVERRIDE_DESCRIPTOR = {
+  flag: '_typeUserOverride',
+  key: '_type_user_override',
+  positiveSense: true,
+  since: 6,
+  absentIsAuthoritative: false,
+} as const satisfies OverrideDescriptor;
+
+/**
+ * A roof's wall over a storey wall (a gable, a knee wall) with a construction of its own: the user's, or the address
+ * estimate's. Without it the wall holds what its storey wall states (`roofWallConstruction.ts`). A missing marker is
+ * never read as automatic here: a wall saved with other values than its storey wall's takes it on open (`roofWallConstructionsOnOpen`).
+ */
+export const ROOF_WALL_CONSTRUCTION_OVERRIDE_DESCRIPTOR = {
+  flag: '_constructionUserOverride',
+  key: '_construction_user_override',
+  positiveSense: true,
+  since: 6,
+  absentIsAuthoritative: false,
 } as const satisfies OverrideDescriptor;
 
 export const ZONE_FLOOR_AREA_OVERRIDE_DESCRIPTOR = {
@@ -125,6 +152,8 @@ export const PARSE_PROMOTED_ELEMENT_OVERRIDE_DESCRIPTORS = [
   ELEMENT_NAME_AUTO_SYNC_DESCRIPTOR,
   GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR,
   WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR,
+  PART_MEMBER_TYPE_OVERRIDE_DESCRIPTOR,
+  ROOF_WALL_CONSTRUCTION_OVERRIDE_DESCRIPTOR,
 ] as const satisfies readonly OverrideDescriptor[];
 
 /**
@@ -142,6 +171,8 @@ export const OVERRIDE_PROVENANCE_REGISTRY = {
     ELEMENT_NAME_AUTO_SYNC_DESCRIPTOR,
     GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR,
     WINDOW_SECURITY_RISK_OVERRIDE_DESCRIPTOR,
+    PART_MEMBER_TYPE_OVERRIDE_DESCRIPTOR,
+    ROOF_WALL_CONSTRUCTION_OVERRIDE_DESCRIPTOR,
   ],
   zone: [
     ZONE_FLOOR_AREA_OVERRIDE_DESCRIPTOR,
@@ -280,3 +311,16 @@ export const DEFAULT_COORDS_KEY = '_default_coords';
 export const defaultCoordsMarker = (coordinates: ReadonlyArray<{ x: number; y: number; z?: number }>) => ({
   [DEFAULT_COORDS_KEY]: coordinates.map(({ x, y, z }) => [x, y, z ?? 0].map((v) => Number(v.toFixed(3)))),
 });
+
+/** Whether the element still has the coords the editor gave it (the converter's `at_default_coords`): not yet placed by the user. */
+export const atEditorDefaultCoords = (element: { coordinates?: ReadonlyArray<{ x: number; y: number; z?: number }>; extra_json?: unknown }): boolean => {
+  const extra = element.extra_json;
+  const marker = extra && typeof extra === 'object' && !Array.isArray(extra) ? (extra as Record<string, unknown>)[DEFAULT_COORDS_KEY] : undefined;
+  if (!Array.isArray(marker)) return false;
+  const coordinates = element.coordinates ?? [];
+  // The converter's tolerance (`at_default_coords`): the CSV writes coordinates to 3 decimals.
+  return coordinates.length === marker.length && coordinates.every(({ x, y, z }, i) => {
+    const stated = marker[i] as unknown;
+    return Array.isArray(stated) && stated.length === 3 && [x, y, z ?? 0].every((v, k) => Math.abs(v - Number(stated[k])) < 0.0015);
+  });
+};

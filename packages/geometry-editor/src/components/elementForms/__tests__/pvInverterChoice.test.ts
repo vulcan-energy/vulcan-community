@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { expect, it } from 'vitest';
-import { inverterChoice, sharedInverterOptions, withInverterChoice } from '../onSiteGeneration';
+import { inverterChoice, sharedInverterOptions, withInverterChoice } from '../../../lib/pvInverter';
 
 it('states the inverter as one choice, and blank leaves both fields to the defaults', () => {
   expect(inverterChoice({})).toBe('');

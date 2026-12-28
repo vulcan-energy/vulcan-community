@@ -8,6 +8,7 @@ import { ModalHeader } from './ModalHeader';
 import { UnheatedSpaceRuCalculator } from './UnheatedSpaceRuCalculator';
 import type { RuCalculatorStateV1 } from '../lib/unheatedSpaceRu';
 import type { GeometryWorkspaceResourcePort } from '../../../geometry-editor-host/src/workspaceResourcePort';
+import { closeOnBackdropClick, notePressOnBackdrop } from '../lib/keyActivation';
 
 export interface UnheatedSpaceRuCalculatorModalProps {
   isOpen: boolean;
@@ -41,12 +42,9 @@ export const UnheatedSpaceRuCalculatorModal: React.FC<UnheatedSpaceRuCalculatorM
 
   if (!isOpen || typeof document === 'undefined') return null;
 
-  const handleBackdrop = (e: React.MouseEvent) => {
-    if (e.target === e.currentTarget) onClose();
-  };
 
   return ReactDOM.createPortal(
-    <div className="modal-backdrop" role="presentation" onMouseDown={handleBackdrop}>
+    <div className="modal-backdrop" role="presentation" onMouseDown={notePressOnBackdrop} onClick={(event) => closeOnBackdropClick(event, onClose)}>
       <div
         className="modal-container"
         style={{
@@ -56,7 +54,6 @@ export const UnheatedSpaceRuCalculatorModal: React.FC<UnheatedSpaceRuCalculatorM
           display: 'flex',
           flexDirection: 'column',
         }}
-        onMouseDown={(e) => e.stopPropagation()}
       >
         <ModalHeader title="Unheated space thermal resistance" onClose={onClose} />
         <div style={{ overflow: 'auto', padding: '0 16px 16px', flex: 1, minHeight: 0 }}>

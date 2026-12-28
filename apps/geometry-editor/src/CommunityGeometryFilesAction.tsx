@@ -24,10 +24,15 @@ import {
 import {
   GeometryFilesMenu,
   GeometryPortableDownloadDialog,
+  type GeometryFilesHint,
   type GeometryFilesMenuDocument,
   type GeometryPortableDownloadSource,
 } from '../../../packages/geometry-document-ui/src';
+import { Tooltip } from '../../../packages/geometry-editor/src/components/Tooltip';
 import { CommunityIfcImportDialog } from './CommunityIfcImportDialog';
+
+/** The editor's hint on the files menu's controls. */
+const FILES_HINT: GeometryFilesHint = (props) => <Tooltip tier="hint" {...props} />;
 
 export type CommunityGeometryDownload = Readonly<{
   blob: Blob;
@@ -68,7 +73,7 @@ function browserDownload(download: CommunityGeometryDownload): void {
   const createObjectUrl = globalThis.URL?.createObjectURL;
   const revokeObjectUrl = globalThis.URL?.revokeObjectURL;
   if (typeof createObjectUrl !== 'function' || typeof revokeObjectUrl !== 'function') {
-    throw new Error('Browser Blob downloads are not supported');
+    throw new Error('Browser blob downloads are not supported');
   }
   const url = createObjectUrl.call(globalThis.URL, download.blob);
   const anchor = document.createElement('a');
@@ -293,6 +298,7 @@ export function CommunityGeometryFilesAction({
   return (
     <>
       <GeometryFilesMenu
+        hint={FILES_HINT}
         workspace={snapshot.workspace}
         documents={snapshot.documents}
         projects={snapshot.projects}

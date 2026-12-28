@@ -3,6 +3,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import ReactDOM from 'react-dom';
+import { ask } from '../lib/question';
 import { useGeometryWorkspaceResourcePort } from '../../../geometry-editor-host/src/editorServicePorts';
 import { isRecord } from '../lib/jsonTypes';
 import { presetFailureReason } from '../geometry/parameterLibraryCatalog';
@@ -11,6 +12,7 @@ import { FabricDefaultsEditorPanel } from './FabricDefaultsEditor';
 import type { GlobalSettingsDefaultsCompatibility } from './GlobalSettingsModal';
 import { ModalHeader } from './ModalHeader';
 import { useKeyedState } from '../hooks/useKeyedState';
+import { closeOnBackdropClick, notePressOnBackdrop } from '../lib/keyActivation';
 
 export type DefaultsEditorModalProps = Readonly<{
   isOpen: boolean;
@@ -145,10 +147,9 @@ export function DefaultsEditorModal({
   }, [compatibility, inspectCompatibility, rawParseResult.error, text]);
   const dirty = mode === 'fabric' ? fabricDirty : text !== baselineText;
 
-  const confirmDiscard = useCallback((): boolean => (
+  const confirmDiscard = useCallback(async (): Promise<boolean> => (
     !dirty
-    || typeof window === 'undefined'
-    || window.confirm('Discard unsaved defaults changes?')
+    || ask({ title: 'Discard changes', message: 'Discard the changes to the defaults that are not saved?', answer: 'Discard', danger: true })
   ), [dirty]);
 
   const resetToBaseline = useCallback(() => {
@@ -169,9 +170,9 @@ export function DefaultsEditorModal({
     setText,
   ]);
 
-  const changeMode = useCallback((nextMode: EditorMode) => {
+  const changeMode = useCallback(async (nextMode: EditorMode) => {
     if (nextMode === mode) return;
-    if (!confirmDiscard()) return;
+    if (!await confirmDiscard()) return;
     if (dirty) resetToBaseline();
     setSaveError(null);
     setMode(nextMode);
@@ -237,8 +238,8 @@ export function DefaultsEditorModal({
     }
   }, [persist, rawParseResult.error, rawParseResult.root]);
 
-  const handleClose = useCallback(() => {
-    if (confirmDiscard()) onClose();
+  const handleClose = useCallback(async () => {
+    if (await confirmDiscard()) onClose();
   }, [confirmDiscard, onClose]);
 
   if (!isOpen || typeof window === 'undefined') return null;
@@ -255,9 +256,7 @@ export function DefaultsEditorModal({
   return ReactDOM.createPortal(
     <div
       className="modal-backdrop"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) handleClose();
-      }}
+      onMouseDown={notePressOnBackdrop} onClick={(event) => closeOnBackdropClick(event, handleClose)}
       role="presentation"
     >
       <div
@@ -265,7 +264,6 @@ export function DefaultsEditorModal({
         role="dialog"
         aria-modal="true"
         aria-label={`Defaults — ${baseName}`}
-        onClick={(event) => event.stopPropagation()}
         style={{
           display: 'flex',
           flexDirection: 'column',

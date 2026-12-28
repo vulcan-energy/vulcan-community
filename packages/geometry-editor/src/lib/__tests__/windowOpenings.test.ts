@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { StackFloor } from '../elementCanvasFloor';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { calculateBaseHeightPatchForFloorMove } from '../zoneDerivation';
 import { buildGeometry3DPrimitives } from '../geometry3dMapper';
 import { convertGroundRelativeWindowExtraJsonForCsv, parseCsvToGeometry } from '../../geometry/io/parseCsvToGeometry';
@@ -23,7 +23,16 @@ import {
   classifyWindowOpenings,
   syncWindowPartListToMidHeight,
   windowOpeningsUseTable,
+  buildOpeningChoicePatch,
+  openAreaIsOldRule,
+  openAreasToCheck,
+  openingChoiceOf,
+  openingWidth,
+  statedOpeningValues,
+  windowTargetInputs,
 } from '../windowOpenings';
+import { OPENING_ANGLE_KEY, OPENING_STYLE_KEY, WIDTH_FRACTION_KEY, setWindowOpenAreaRule } from '../windowOpenArea';
+import { fakeWindowOpenArea } from './fakeWindowOpenArea';
 
 const columns = { free_area_height: 0.95, mid_height: 1.65, max_window_open_area: 0.8 };
 const part = (mid: number) => ({ free_area_height: 0.5, mid_height: mid, max_window_open_area: 0.4 });
@@ -45,10 +54,12 @@ describe('classifyWindowOpenings mirrors map_window', () => {
     ['F no list with columns', columns, { kind: 'rows', source: 'columns', rows: [columns] }],
     ['G free blank and area 0 is not a deliberate closure', { max_window_open_area: 0, mid_height: 1 }, { kind: 'needs_input', missing: ['free_area_height'] }],
     ['G with free height set and area 0', { ...columns, max_window_open_area: 0 }, { kind: 'closed' }],
-    ['G2 no list and blank columns', {}, { kind: 'needs_input', missing: ['free_area_height', 'mid_height', 'max_window_open_area'] }],
+    // A blank mid height is the converter's to work out from the drawing.
+    ['G2 no list and blank columns', {}, { kind: 'needs_input', missing: ['free_area_height', 'max_window_open_area'] }],
     ['H empty list', withList([]), { kind: 'closed' }],
     ['I partial new-style row', withList([{ free_area_height: 1, mid_height: 1 }]), { kind: 'repair', reason: 'incomplete_parts', partIssues: ['Part 1 needs open area'] }],
-    ['J empty row', withList([{}]), { kind: 'repair', reason: 'incomplete_parts', partIssues: ['Part 1 needs free height, mid height and open area'] }],
+    // A part's is too.
+    ['J empty row', withList([{}]), { kind: 'repair', reason: 'incomplete_parts', partIssues: ['Part 1 needs free height and open area'] }],
     ['K mixed list', withList([legacy(1), part(1)]), { kind: 'repair', reason: 'unsupported_list' }],
     ['non-array list', withList({ a: 1 }), { kind: 'repair', reason: 'unsupported_list' }],
     ['legacy row with an extra key', withList([{ mid_height_air_flow_path: 1, other: 2 }]), { kind: 'repair', reason: 'unsupported_list' }],
@@ -274,7 +285,7 @@ describe('review findings: write-path faults', () => {
     const patch = buildWindowOpeningFieldPatch(row, 'mid_height', '');
     expect(patch.mid_height).toBe('');
     expect(patch.extra_json).toEqual({});
-    expect(classifyWindowOpenings({ ...row, ...patch })).toMatchObject({ kind: 'needs_input', missing: ['mid_height'] });
+    expect(classifyWindowOpenings({ ...row, ...patch })).toEqual({ kind: 'rows', source: 'columns', rows: [{ free_area_height: 0.5, max_window_open_area: 0.4 }] });
   });
 
   it('keeps a partial single part when adding an opening', () => {
@@ -410,5 +421,86 @@ describe('window close shading', () => {
     expect(closeShadingKindOf('sidefinleft')).toBe('side_fin_left');
     expect(closeShadingKindOf('')).toBe('obstacle');
     expect(closeShadingKindOf('reveal')).toBeUndefined();
+  });
+});
+
+describe('the open area from Approved Document O', () => {
+  afterEach(() => setWindowOpenAreaRule(null));
+  // The design example: 1.20 m wide, 1.30 m high, free area height 1.10 m.
+  const window = (extra: Record<string, unknown> = {}, row: Record<string, unknown> = {}) => ({
+    type: 'BuildingElementTransparent', name: 'W1', width: 1.2, height: 1.3, free_area_height: 1.1, mid_height: 1.65, ...row, extra_json: extra,
+  });
+  const sideHung30 = { [OPENING_STYLE_KEY]: 'side_hung', [OPENING_ANGLE_KEY]: 30 };
+
+  it('a blank open area with How it opens is not missing: the run takes the table value', () => {
+    setWindowOpenAreaRule(fakeWindowOpenArea);
+    expect(classifyWindowOpenings(window(sideHung30))).toMatchObject({ kind: 'rows', rows: [{ max_window_open_area: 0.89 }] });
+    // The value the window states stays blank: the table value is never written.
+    expect(statedOpeningValues(window(sideHung30)).max_window_open_area).toBeUndefined();
+    // With no How it opens, the open area is asked for.
+    expect(classifyWindowOpenings(window())).toMatchObject({ kind: 'needs_input', missing: ['max_window_open_area'] });
+    // A typed value is always kept.
+    expect(classifyWindowOpenings(window(sideHung30, { max_window_open_area: 0.95 }))).toMatchObject({ rows: [{ max_window_open_area: 0.95 }] });
+  });
+
+  it('a part may leave its mid height and open area blank, and states its own choice and width share', () => {
+    setWindowOpenAreaRule(fakeWindowOpenArea);
+    const part = { free_area_height: 1.1, [OPENING_STYLE_KEY]: 'side_hung', [OPENING_ANGLE_KEY]: 90 };
+    // Two equal shares of 1.20 m: 0.60 m each.
+    expect(classifyWindowOpenings(window({ window_part_list: [part, part] }))).toMatchObject({
+      kind: 'rows', source: 'parts', rows: [{ free_area_height: 1.1 }, { free_area_height: 1.1 }],
+    });
+    expect(openingWidth(openingChoiceOf(part), 1.2, 2)).toBe(0.6);
+    expect(openingWidth(openingChoiceOf({ [WIDTH_FRACTION_KEY]: 0.75 }), 1.2, 2)).toBe(0.9);
+    expect(openingChoiceOf({ _vulcan_ui_opening_part: 'top', [OPENING_STYLE_KEY]: 'nonsense' })).toEqual({ part: 'top' });
+  });
+
+  it('choosing How it opens clears an open area the old width × free height rule wrote, and keeps a typed one', () => {
+    // 1.20 × 1.10 = 1.32: the old rule's value (the converter's check, through its stand-in).
+    expect(openAreaIsOldRule(1.32, { part: 'whole' }, { width: 1.2, height: 1.3, freeHeight: 1.1 })).toBe(true);
+    const old = window({}, { max_window_open_area: 1.32 });
+    expect(buildOpeningChoicePatch(old, OPENING_STYLE_KEY, 'side_hung')).toMatchObject({
+      max_window_open_area: '', extra_json: { [OPENING_STYLE_KEY]: 'side_hung' },
+    });
+    const typed = window({}, { max_window_open_area: 0.95 });
+    expect(buildOpeningChoicePatch(typed, OPENING_STYLE_KEY, 'side_hung')).toEqual({ extra_json: { [OPENING_STYLE_KEY]: 'side_hung' } });
+    // Opens to, or a blank choice, never clears it.
+    expect(buildOpeningChoicePatch(old, OPENING_ANGLE_KEY, 30)).toEqual({ extra_json: { [OPENING_ANGLE_KEY]: 30 } });
+    expect(buildOpeningChoicePatch(window(sideHung30), OPENING_STYLE_KEY, undefined)).toEqual({ extra_json: { [OPENING_ANGLE_KEY]: 30 } });
+  });
+
+  it('lists a saved old-rule open area to check, one line per window; a typed or chosen one is not listed', () => {
+    const elements = [
+      { ...window({}, { max_window_open_area: 1.32 }), id: 'a' },
+      { ...window({}, { max_window_open_area: 0.95 }), id: 'b', name: 'W2' },
+      { ...window(sideHung30, { max_window_open_area: 1.32 }), id: 'c', name: 'W3' },
+    ] as unknown as Element[];
+    expect(openAreasToCheck(elements)).toEqual([
+      'W1 open area (1.32 m²) needs a check: choose how it opens, because Vulcan now takes the open area from Approved Document O',
+    ]);
+  });
+
+  it('lists a part that holds the whole window\'s old-rule value: Add opening once copied it into part 1', () => {
+    // 1.20 m × 1.10 m = 1.32 m², in part 1 of two equal parts (0.60 m each): the window's width, not the part's.
+    const parts = window({ window_part_list: [{ free_area_height: 1.1, mid_height: 1.65, max_window_open_area: 1.32 }, { free_area_height: 1.1, mid_height: 1.65, max_window_open_area: 0.3 }] });
+    expect(openAreasToCheck([{ ...parts, id: 'p' }] as unknown as Element[])).toEqual([
+      'W1 open area (1.32 m²) needs a check: choose how it opens, because Vulcan now takes the open area from Approved Document O',
+    ]);
+  });
+
+  it('adding a part moves the window\'s choice onto part 1, never the table value', () => {
+    setWindowOpenAreaRule(fakeWindowOpenArea);
+    const patch = buildAddWindowOpeningPatch(window({ ...sideHung30, [WIDTH_FRACTION_KEY]: 0.5, _vulcan_ui_opening_part: 'top' }));
+    expect(patch.extra_json).toEqual({
+      window_part_list: [
+        { free_area_height: 1.1, mid_height: 1.65, [OPENING_STYLE_KEY]: 'side_hung', [OPENING_ANGLE_KEY]: 30, [WIDTH_FRACTION_KEY]: 0.5, _vulcan_ui_opening_part: 'top' },
+        {},
+      ],
+    });
+  });
+
+  it('the form and multi-select offer How it opens on every window a target takes an open area for', () => {
+    expect(windowTargetInputs(false)).toEqual(['opening']);
+    expect(windowTargetInputs(true)).not.toContain('opening');
   });
 });

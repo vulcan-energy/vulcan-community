@@ -6,8 +6,10 @@ import type {
   BuildingElementGround,
   Element,
 } from '../geometry/types';
+import { FLOOR_REACH_M } from '../geometry/constants';
 
-export const GROUND_SLAB_PERIM_LINK_TOL_M = 0.25;
+/** A wall this near a floor's edge is on it (m). */
+export const GROUND_SLAB_PERIM_LINK_TOL_M = FLOOR_REACH_M;
 
 type LineGroundHost = {
   zoneId?: string;
@@ -31,7 +33,7 @@ function supportsGroundElevationOffset(g: BuildingElementGround): boolean {
   );
 }
 
-export function readGroundLocalElevationOffsetM(g: BuildingElementGround): number | null {
+function readGroundLocalElevationOffsetM(g: BuildingElementGround): number | null {
   if (!supportsGroundElevationOffset(g)) return null;
   const raw = (g as { _base_height?: unknown })._base_height;
   return isFiniteNumber(raw) ? raw : null;
@@ -118,6 +120,7 @@ function minDistancePointToEdgesM(px: number, py: number, edges: Array<[[number,
   return minD;
 }
 
+/** The top of a suspended floor above ground (m), as stated on it; null when it states none. */
 export function readSuspendedGroundHeightUpperSurfaceM(g: BuildingElementGround): number | null {
   if (g.floor_type !== 'Suspended_floor') return null;
   const raw = g.extra_json?.height_upper_surface;
@@ -247,29 +250,29 @@ export function findLinkedAdjacentConditionedFloorForLineElement(
   return best?.floor ?? null;
 }
 
+/**
+ * The storey an element is on: the floor of its lowest coordinate z. The one storey rule for which
+ * ground floor a wall or opening stands on (a suspended floor, a basement, a facade opening's foot).
+ */
+export function storeyOfPoints(points: ReadonlyArray<{ z?: number }> | undefined): number {
+  const zs = (points ?? []).map((p) => (typeof p.z === 'number' && Number.isFinite(p.z) ? p.z : 0));
+  return Math.floor(zs.length ? Math.min(...zs) : 0);
+}
+
+/**
+ * The suspended floor a wall stands on, and its surface: a suspended floor on the wall's own
+ * storey only. A wall on a storey above stands on the storey below it, not on the ground floor.
+ */
 export function findSuspendedGroundSurfaceForLineElement(
   line: LineGroundHost,
   elements: Element[],
 ): { ground: BuildingElementGround; surfaceM: number } | null {
+  const lineStorey = storeyOfPoints(line.coordinates);
   const suspendedGrounds = elements.filter((e): e is BuildingElementGround => {
     if (e.type !== 'BuildingElementGround') return false;
-    return readSuspendedGroundHeightUpperSurfaceM(e) !== null;
+    return readSuspendedGroundHeightUpperSurfaceM(e) !== null && storeyOfPoints(e.coordinates) === lineStorey;
   });
   const ground = findLinkedGroundSlabForLineElement(line, suspendedGrounds);
-  if (!ground) return null;
-  const surfaceM = nonBasementGroundSurfaceElevationM(ground);
-  return surfaceM === null ? null : { ground, surfaceM };
-}
-
-export function findNonBasementGroundSurfaceForLineElement(
-  line: LineGroundHost,
-  elements: Element[],
-): { ground: BuildingElementGround; surfaceM: number } | null {
-  const surfaceGrounds = elements.filter((e): e is BuildingElementGround => {
-    if (e.type !== 'BuildingElementGround') return false;
-    return nonBasementGroundSurfaceElevationM(e) !== null;
-  });
-  const ground = findLinkedGroundSlabForLineElement(line, surfaceGrounds);
   if (!ground) return null;
   const surfaceM = nonBasementGroundSurfaceElevationM(ground);
   return surfaceM === null ? null : { ground, surfaceM };

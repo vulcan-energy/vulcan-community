@@ -197,7 +197,7 @@ export type GeometryDocumentMembershipReceipt = Readonly<{
   snapshot: GeometryWorkspaceSnapshot;
 }>;
 
-export interface GeometryWorkspaceDocumentOperations {
+interface GeometryWorkspaceDocumentOperations {
   open(request: GeometryDocumentOpenRequest): Promise<GeometryStoredDocument>;
   create(
     request: GeometryDocumentCreateRequest,
@@ -246,7 +246,7 @@ export type GeometryProjectGroupDeleteReceipt = Readonly<{
   snapshot: GeometryWorkspaceSnapshot;
 }>;
 
-export interface GeometryWorkspaceProjectGroupOperations {
+interface GeometryWorkspaceProjectGroupOperations {
   create(
     request: GeometryProjectGroupCreateRequest,
   ): Promise<GeometryProjectGroupMutationReceipt>;

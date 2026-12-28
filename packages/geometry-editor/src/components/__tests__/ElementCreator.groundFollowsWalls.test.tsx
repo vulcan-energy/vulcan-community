@@ -75,6 +75,31 @@ describe('ground perimeter follows the walls only on edits', () => {
     expect(store.getState().getDocumentCsv()).toBe(store.getState().lastSavedCsv);
   });
 
+  it('a floor with no outside wall says so beside the field, until a wall round it is an outside wall', () => {
+    const store = openedModel();
+    const issue = () => {
+      const { container, unmount } = render(
+        <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+          <GeometryStoreProvider store={store}>
+            <ElementCreator selection={{ type: 'element', id: idOf(store, 'Floor') } as never} setSelection={vi.fn()}
+              useCard={false} inspectorContributions={emptyGeometryInspectorContributions} />
+          </GeometryStoreProvider>
+        </GeometryEditorServicePortsProvider>,
+      );
+      const shown = container.querySelectorAll('[title^="The exposed perimeter of the whole floor is 0 m, and HEM needs more than 0 m."]').length;
+      unmount();
+      return shown;
+    };
+    expect(issue()).toBe(0);
+    const walls = ['Wall (S)', 'Wall (N)', 'Wall (W)'].map((name) => idOf(store, name));
+    for (const id of walls) store.getState().updateElement(id, { type: 'BuildingElementPartyWall' } as never);
+    expect(perimeterOf(store)).toBe(0);
+    expect(issue()).toBe(1);
+    store.getState().updateElement(walls[0]!, { type: 'BuildingElementOpaque' } as never);
+    expect(perimeterOf(store)).toBe(4);
+    expect(issue()).toBe(0);
+  });
+
   it('a wall edit updates a perimeter that follows the drawing', () => {
     const store = openedModel();
     expect(perimeterOf(store)).toBe(16.9);
@@ -338,5 +363,37 @@ describe('a suspended floor follows what its walls weigh', () => {
     setWall(store, 'Wall (N)', { u_value: 0.2 });
     // (9.6 × 0.3 + 10.4 × 0.2 + 23.14 × 0.6) / 43.14.
     expect(ttw(store)).toBe(0.44);
+  });
+});
+
+// A park home's ground floor is a park home floor whatever its floor type (`hemie.rs` floor): HEM:EPC
+// takes no other, so its type reads as text from Built form.
+describe('a park home floor', () => {
+  const show = (buildType: string, constructionBands: boolean) => {
+    const store = openedModel();
+    store.setState({ complianceSettings: { ...store.getState().complianceSettings, build_type: buildType } } as never);
+    const schemaPort: GeometrySchemaPort = { ...canonicalGeometrySchemaPort, targetRules: () => ({ constructionBands }) as never };
+    return render(
+      <GeometryEditorServicePortsProvider schemaPort={schemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <GeometryStoreProvider store={store}>
+          <ElementCreator selection={{ type: 'element', id: idOf(store, 'Floor') } as never} setSelection={vi.fn()}
+            useCard={false} inspectorContributions={emptyGeometryInspectorContributions} />
+        </GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>,
+    );
+  };
+
+  it('reads Park home from Built form on an existing building', () => {
+    const view = show('park home', true);
+    expect(view.getByRole('status', { name: 'Floor type' })).toHaveTextContent('Park home');
+    expect(view.getByText('from Built form')).toBeInTheDocument();
+  });
+
+  it('keeps the choice for a house and off an existing building', () => {
+    for (const [buildType, bands] of [['house', true], ['park home', false]] as const) {
+      const view = show(buildType, bands);
+      expect(view.queryByRole('status', { name: 'Floor type' })).toBeNull();
+      view.unmount();
+    }
   });
 });

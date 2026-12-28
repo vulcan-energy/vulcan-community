@@ -207,6 +207,16 @@ describe('stored hosted bearings on open', () => {
     expect(bearings['Free vent']).toBe(77);
     expect(notices).not.toMatch(/orientation changed/);
   });
+
+  it('opens a model an older editor saved in whole degrees, off its drawing by under 0.5°, with no orientation line', () => {
+    // A north offset of 30.3° turns every drawn bearing 0.3° off the whole degree the older editor saved
+    // (walls, a sloped roof, the array on it). The editor now keeps decimals; the saved values stand.
+    // A file without override markers, as above, so the flat-roof array's typed bearing stays.
+    const { bearings, notices } = open(savedBeforeTheFix(330, 150, 1).replace('GlobalOrientationOffset,30,', 'GlobalOrientationOffset,30.3,'));
+    expect(notices).not.toMatch(/orientation/);
+    expect(bearings['Front wall']).toBe(150);
+    expect(bearings['PV drawn upslope']).toBe(150);
+  });
 });
 
 describe('a hosted opening in the session', () => {
@@ -346,14 +356,14 @@ describe('a short wall', () => {
   it('saved facing 0 by an older editor opens facing as drawn, its automatic name renamed, and the notice says so', () => {
     const { bearings, notices, csv } = open(shortWalls('0', 'Wall (N)'));
     expect(Object.values(bearings)).toEqual([60, 60, 59.93, 59.93]);
-    expect(notices).toContain('Wall (N) orientation changed from 0° to 60°, because it takes the direction of its drawing');
+    expect(notices).toContain('Wall (N) orientation changed from 0° to 59.93°, because it takes the direction of its drawing');
     expect(notices).not.toMatch(/Wall \(NE\)( 1)? orientation/);
     expect(notices).toContain('Wall (N) name is now Wall (NE) 2, because its automatic name follows its type and place');
     expect(csv).not.toMatch(/\nWall \(N\),/);
     // A window's automatic name has no bearing ("Window 2"), so a typed "Window (N)" stays; it follows its wall.
-    expect(notices).toContain("Window (N) orientation changed from 0° to 60°, because it takes its wall's direction");
+    expect(notices).toContain("Window (N) orientation changed from 0° to 59.93°, because it takes its wall's direction");
     expect(csv).toMatch(/\nWindow \(N\),Zone 1,BuildingElementTransparent,[^\n]*,Wall \(NE\) 2,/);
-    expect(csv).toMatch(/\nWall \(NE\) 2,Zone 1,BuildingElementOpaque,[^\n]*,0\.1,[^\n]*,60,/);
+    expect(csv).toMatch(/\nWall \(NE\) 2,Zone 1,BuildingElementOpaque,[^\n]*,0\.1,[^\n]*,59\.93,/);
     expect(csv).not.toMatch(/\nWall \(NE\) 2,[^\n]*_name_auto_sync/);
   });
 

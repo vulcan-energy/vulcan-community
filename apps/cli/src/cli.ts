@@ -5,7 +5,8 @@ import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 
 import { checkExitCode, checkGeometryCsv, printCheckSummary, type FailOn } from './check';
-import { cliModelProfile, convertCsv, printValidationErrors } from './convert';
+import { convertCsv, printValidationErrors } from './convert';
+import { cliModelProfile } from './profiles';
 import { preflightModel, preflightPassed } from './preflight';
 import { sizeModel, sizingExitCode, sizingText } from './sizing';
 import {
@@ -22,7 +23,11 @@ const HELP = `Usage: vulcan-community <command> [options]
 
 Commands:
   check <csv> [--profile <p>] [--summary|--json] [--fail-on=none|critical|warning]
-      Validate a geometry CSV. Exits 1 when issues reach --fail-on (default critical).
+      Validate a geometry CSV with the editor's checks, against the schema of its target
+      (--profile overrides it). It does not check for missing inputs that the run needs.
+      Use convert or preflight to check for these. All three need a source build:
+      the npm package has no model WASM.
+      Exits 1 when issues reach --fail-on (default critical).
   thermal-bridges <csv> [--summary|--json|--csv-section]
       Propose automatic thermal bridges for a geometry CSV.
   thermal-bridges <csv> --validate [--with-auto] [--summary|--json]
@@ -33,7 +38,7 @@ Commands:
       the bundled template. Exits 1 when the model fails schema validation.
   preflight <csv|json> [--schema <file>] [--defaults <file>] [--profile <p>] [--json]
       Run FHS preflight (no simulation) on a HEM JSON, or on a CSV after convert.
-      With --profile epc, convert the CSV and check it against the HEM:EPC schema.
+      For an EPC model, convert the CSV and check it against the HEM:EPC schema.
       Exits 1 on any issue.
   sizing <model.json> --design-heat-loss <file> [--json]
       Size the heat sources and space heating of a preprocessed HEM core model
@@ -46,9 +51,13 @@ Commands:
       coldestHourC, setpointC, weatherName, zoneCount, systems[], heatSources[], notes[]
       (sized only).
 
-  --profile core|fhs|epc selects the input: by default FHS, or core when the CSV has
-  ComplianceValidationEnabled,FALSE. epc is HEM:EPC input: new build, or an existing
-  building (HEMIE) when the CSV's Metadata states IsExistingBuilding,TRUE.
+  --profile core|fhs|epc selects the input. By default it is the CSV's TargetBundleId:
+  epc for a HEM:EPC 0.13.2 pin, fhs for a HEM:FHS 1.0.0a7 pin. A CSV with no pin is FHS,
+  or core when it has ComplianceValidationEnabled,FALSE. On another pin, check stops
+  unless you give --profile; convert and preflight stop, and also on a --profile that is
+  not the pin's.
+  epc is HEM:EPC input: new build, or an existing building (HEMIE) when the CSV's
+  Metadata states IsExistingBuilding,TRUE.
   version [--json]
       Print the version and legal notices.
 
@@ -65,7 +74,7 @@ function singleCsv(positionals: string[], usage: string): string {
   return positionals[0]!;
 }
 
-function runCheck(args: string[]): number {
+async function runCheck(args: string[]): Promise<number> {
   const usage = 'vulcan-community check <csv> [--profile <p>] [--summary|--json] [--fail-on=none|critical|warning]';
   const { values, positionals } = parseArgs({
     args,
@@ -80,13 +89,13 @@ function runCheck(args: string[]): number {
   const profile = cliModelProfile(values.profile);
   const failOn = values['fail-on'] as FailOn;
   if (!FAIL_ON.includes(failOn)) throw new Error(`Unknown --fail-on value: ${failOn}`);
-  const result = checkGeometryCsv(singleCsv(positionals, usage), profile);
+  const result = await checkGeometryCsv(singleCsv(positionals, usage), profile);
   if (values.json) console.log(JSON.stringify(result, null, 2));
   else printCheckSummary(result);
   return checkExitCode(result, failOn);
 }
 
-function runThermalBridges(args: string[]): number {
+async function runThermalBridges(args: string[]): Promise<number> {
   const usage =
     'vulcan-community thermal-bridges <csv> [--summary|--json|--csv-section] [--validate [--with-auto]]';
   const { values, positionals } = parseArgs({
@@ -104,14 +113,14 @@ function runThermalBridges(args: string[]): number {
 
   if (values.validate) {
     if (values['csv-section']) throw new Error('--csv-section cannot be combined with --validate');
-    const result = validateThermalBridges(csvPath, values['with-auto'] === true);
+    const result = await validateThermalBridges(csvPath, values['with-auto'] === true);
     if (values.json) console.log(JSON.stringify(result, null, 2));
     else printValidationSummary(result);
     return 0;
   }
 
   if (values['with-auto']) throw new Error('--with-auto requires --validate');
-  const result = autoThermalBridges(csvPath);
+  const result = await autoThermalBridges(csvPath);
   if (values.json) console.log(JSON.stringify(result.proposals, null, 2));
   else if (values['csv-section']) printAutoCsvSection(result);
   else printAutoSummary(result);
@@ -153,7 +162,7 @@ async function runPreflight(args: string[]): Promise<number> {
   const usage = 'vulcan-community preflight <csv|json> [--schema <file>] [--defaults <file>] [--profile <p>] [--json]';
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: MODEL_OPTIONS });
   const result = await preflightModel(singleCsv(positionals, usage), values);
-  const passed = preflightPassed(result, values);
+  const passed = preflightPassed(result);
   if (values.json) {
     console.log(JSON.stringify(result, null, 2));
     return passed ? 0 : 1;
@@ -165,7 +174,7 @@ async function runPreflight(args: string[]): Promise<number> {
   for (const error of result.preflight?.errors ?? []) {
     console.error(`  [${error.code}] ${error.path}: ${error.message}`);
   }
-  const name = values.profile === 'epc' ? 'EPC preflight' : 'FHS preflight';
+  const name = result.profile === 'epc' ? 'EPC preflight' : 'FHS preflight';
   console.log(`${name} ${passed ? 'passed' : 'failed'}`);
   return passed ? 0 : 1;
 }
@@ -198,8 +207,8 @@ export async function main(argv: string[]): Promise<number> {
   // check keeps the old validate-geometry-csv contract: 1 = findings, 2 = could not run.
   const errorExitCode = command === 'check' ? 2 : 1;
   try {
-    if (command === 'check') return runCheck(rest);
-    if (command === 'thermal-bridges') return runThermalBridges(rest);
+    if (command === 'check') return await runCheck(rest);
+    if (command === 'thermal-bridges') return await runThermalBridges(rest);
     if (command === 'convert') return await runConvert(rest);
     if (command === 'preflight') return await runPreflight(rest);
     if (command === 'sizing') return await runSizing(rest);

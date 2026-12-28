@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import coreSchema from '../../../../../data/schemas/core-input.schema.json';
 import fhsSchema from '../../../../../data/schemas/input_fhs.schema.json';
@@ -17,11 +17,14 @@ import { UndoToast } from '../UndoToast';
 import type { Element } from '../../geometry/types';
 import type { FabricPreset } from '../../lib/fabricPreset';
 import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
-import { dismissUndoToast } from '../../lib/undoToast';
+import { currentUndoToast, dismissUndoToast } from '../../lib/undoToast';
 import { fabricPresetRowRequest } from '../../lib/fieldSource';
+import { elementFabricU } from '../../lib/assemblyFabric';
+import { registerFakeAssemblyFabric } from '../../lib/__tests__/fakeAssemblyFabric';
 import { registerFakeFabricPresets, STATED_FABRIC_VALUES } from '../../lib/__tests__/fakeFabricPresets';
 
 registerFakeFabricPresets();
+registerFakeAssemblyFabric();
 
 beforeAll(async () => {
   configureGeometrySchemaAssetSource({ loadText: async (mode) => JSON.stringify(mode === 'fhs' ? fhsSchema : coreSchema) });
@@ -70,12 +73,12 @@ function workspace(files: Record<string, string> = {}): GeometryWorkspaceResourc
   };
 }
 
-function open(elements: Record<string, Element>, selected: string, port = workspace()) {
-  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
-  store.setState({
+function open(elements: Record<string, Element>, selected: string, port = workspace(), opened?: ReturnType<typeof createGeometryStore>) {
+  const store = opened ?? createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+  if (!opened) store.setState({
     elementsById: elements, elementIds: Object.keys(elements), defaultsLoading: false, defaultsJson: FILE as never,
     defaultsPath: 'input/defaults/defaults_template.json', fabricPreset: model,
-    zones: [{ id: 'z', name: 'Zone', floorArea: 30, height: 2.4 }], zoneIds: ['z'],
+    zones: [{ id: 'z', name: 'Zone', floorArea: 30, height: 2.4 }],
   } as never);
   render(
     <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={port}>
@@ -163,6 +166,126 @@ describe('the preset chooser in the name row', () => {
     expect(store.getState().fabricPreset?.presets?.[0]?.values).toEqual({ u_value: 0.22, colour: 'Light' });
   });
 
+  // A wall with its own four layers in the tester's session: the layers write its heat capacity and mass distribution.
+  const layered = {
+    vulcan_assembly_v1: {
+      schemaVersion: 1, assemblyId: 'own', appliedAt: '2026-12-25T00:00:00.000Z', calculationEngineVersion: 'test',
+      assemblySnapshot: { layers: [{ kind: 'solid', materialId: 'brick', thickness_m: 0.1, lambda_W_mK: 0.04 }], pitchDegrees: 90, elementMode: 'BuildingElementOpaque' },
+      arealHeatCapacityWrittenToElement_J_m2K: 110000, massDistributionClass: 'I: Mass concentrated at internal side',
+    },
+    areal_heat_capacity: 'Medium', mass_distribution_class: 'I: Mass concentrated at internal side',
+  };
+
+  it('updates its preset with the U-value its layers give and its typed values: the wall keeps its layers and every value', async () => {
+    const { store, extra } = open({ s: wall('s', { preset_id: 'tc', ...layered, colour: 'Dark' }) }, 's');
+    fireEvent.click(within(await menu()).getByRole('menuitem', { name: '↻ Update Timber-clad wall from this wall' }));
+    fireEvent.click(within(toast()).getByRole('button', { name: 'Update' }));
+    expect(store.getState().fabricPreset?.presets?.[0]?.values).toEqual({
+      u_value: elementFabricU(store.getState().elementsById.s!), colour: 'Dark',
+      areal_heat_capacity: 'Medium', mass_distribution_class: layered.mass_distribution_class,
+    });
+    expect(extra('s')).toEqual({ preset_id: 'tc', ...layered, colour: 'Dark' });
+    expect(toast()).toHaveTextContent('Updated Timber-clad wall from Wall (S). The preset holds the U-value, not the layers. Wall (S) keeps its own colour.');
+  });
+
+  it('updates a preset with no U-value from a wall with layers and no typed value, and then has nothing to update', async () => {
+    const { store } = open({ s: wall('s', { preset_id: 'old', ...layered }) }, 's');
+    act(() => store.getState().setFabricPreset({ ...model, presets: [{ id: 'old', row: 'wall', name: 'Old wall', values: { areal_heat_capacity: 'Medium', mass_distribution_class: layered.mass_distribution_class } }] }));
+    fireEvent.click(within(await menu()).getByRole('menuitem', { name: '↻ Update Old wall from this wall' }));
+    expect(toast()).toHaveTextContent(/^Update Old wall from Wall \(S\)\? The preset's U-value /);
+    fireEvent.click(within(toast()).getByRole('button', { name: 'Update' }));
+    expect(store.getState().fabricPreset?.presets?.[0]?.values.u_value).toBe(elementFabricU(store.getState().elementsById.s!));
+    expect(within(await menu()).queryByRole('menuitem', { name: /Update/ })).not.toBeInTheDocument();
+  });
+
+  it('updates a ground floor preset with the resistance its layers give, and does not call it the floor\'s own', async () => {
+    const floor = { ...wall('g', { ...layered, thermal_resistance_floor_construction: 2.5, vulcan_assembly_v1: { ...layered.vulcan_assembly_v1, thermalResistanceConstruction_m2K_W: 2.5 } }),
+      name: 'Floor', type: 'BuildingElementGround', pitch: 180, coordinates: [...line, { x: 4, y: 4, z: 0 }] } as unknown as Element;
+    const { store } = open({ g: floor }, 'g');
+    fireEvent.click(within(await menu()).getByRole('menuitem', { name: /Update/ }));
+    fireEvent.click(within(toast()).getByRole('button', { name: 'Update' }));
+    expect(store.getState().fabricPreset?.values.ground_floor).toMatchObject({ thermal_resistance_floor_construction: 2.5 });
+    expect(toast()).toHaveTextContent('from Floor. The preset holds the resistance, not the layers.');
+    expect(toast()).not.toHaveTextContent('keeps its own');
+  });
+
+  const saveAs = async (value: string) => {
+    fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Save as preset…' }));
+    const name = screen.getByRole('textbox', { name: 'Name of the new preset' });
+    fireEvent.change(name, { target: { value } });
+    fireEvent.keyDown(name, { key: 'Enter' });
+  };
+
+  // The tester's roof: the next slope took the preset's heat capacity and no U-value.
+  it('gives the next slope the U-value that the layers of the first give; the first keeps its layers and every value', async () => {
+    const slope = (id: string, extra: Record<string, unknown> = {}) => ({ ...wall(id, extra), name: `Slope ${id}`, pitch: 40,
+      coordinates: [{ x: 0, y: 0, z: 2 }, { x: 4, y: 0, z: 2 }, { x: 4, y: 3, z: 4 }, { x: 0, y: 3, z: 4 }] }) as unknown as Element;
+    // Layers with no density give no heat capacity and no typed mass class: both are the slope's own.
+    const { arealHeatCapacityWrittenToElement_J_m2K: _none, ...light } = layered.vulcan_assembly_v1;
+    const own = { vulcan_assembly_v1: light, areal_heat_capacity: 'Medium', mass_distribution_class: 'E: Mass concentrated at external side', colour: 'Dark' };
+    const { store, extra } = open({ a: slope('a', own), b: slope('b') }, 'a');
+    await saveAs('Insulated rafters');
+    await waitFor(() => expect(store.getState().fabricPreset?.presets).toHaveLength(4));
+    const added = store.getState().fabricPreset!.presets![3]!;
+    const u = elementFabricU(store.getState().elementsById.a!);
+    expect(u).toBeGreaterThan(0);
+    expect(added.values).toMatchObject({ u_value: u, areal_heat_capacity: 'Medium', mass_distribution_class: own.mass_distribution_class });
+    expect(added).not.toHaveProperty('copied');
+    expect(extra('a')).toEqual({ ...own, preset_id: added.id });
+    expect(toast()).toHaveTextContent('The preset holds the U-value, not the layers.');
+    cleanup();
+    open({}, 'b', workspace(), store);
+    fireEvent.click(within(await menu()).getByRole('menuitemradio', { name: /Insulated rafters/ }));
+    expect(extra('b')).toEqual({ preset_id: added.id });
+  });
+
+  it('does not save a preset from layers that give no U-value, and says why', async () => {
+    const blank = { ...layered.vulcan_assembly_v1, assemblySnapshot: { ...layered.vulcan_assembly_v1.assemblySnapshot, layers: [{ kind: 'solid', materialId: 'brick', thickness_m: 0.1 }] } };
+    const { store } = open({ s: wall('s', { preset_id: 'tc', vulcan_assembly_v1: blank, colour: 'Dark' }) }, 's');
+    fireEvent.click(within(await menu()).getByRole('menuitem', { name: /Update/ }));
+    expect(toast()).toHaveTextContent('Timber-clad wall was not updated: the layers of Wall (S) give no U-value. Layer 1: its material has no conductivity.');
+    expect(store.getState().fabricPreset).toBe(model);
+    await saveAs('Brick wall');
+    await waitFor(() => expect(toast()).toHaveTextContent('Brick wall was not saved: the layers of Wall (S) give no U-value. Layer 1: its material has no conductivity.'));
+    expect(store.getState().fabricPreset?.presets).toHaveLength(3);
+    // A preset saved with none, before this, shows what it lacks.
+    act(() => store.getState().setFabricPreset({ ...model, presets: [{ id: 'old', row: 'wall', name: 'Old wall', values: { areal_heat_capacity: 'Medium' } }] }));
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Name of the new preset' }), { key: 'Escape' });
+    expect(within(await menu()).getByRole('menuitemradio', { name: /Old wall/ })).toHaveTextContent('no U-value');
+  });
+
+  it('saves a wall with layers as a preset: the wall keeps its layers', async () => {
+    const { store, extra } = open({ s: wall('s', { ...layered, colour: 'Dark' }) }, 's');
+    await saveAs('Brick wall');
+    await waitFor(() => expect(store.getState().fabricPreset?.presets).toHaveLength(4));
+    const added = store.getState().fabricPreset!.presets![3]!;
+    expect(added.values).toMatchObject({ colour: 'Dark', areal_heat_capacity: 'Medium' });
+    expect(extra('s')).toEqual({ preset_id: added.id, ...layered, colour: 'Dark' });
+    fireEvent.click(within(toast()).getByRole('button', { name: 'Undo' }));
+    expect(extra('s')).toEqual({ ...layered, colour: 'Dark' });
+    expect(store.getState().fabricPreset?.presets).toHaveLength(3);
+  });
+
+  it('a typed U-value over layers set aside goes to the preset, and the wall does not go back to those layers', async () => {
+    const { store, extra } = open({ s: wall('s', { preset_id: 'tc', u_value: 0.2, _vulcan_assembly_v1_overridden: layered.vulcan_assembly_v1 }) }, 's');
+    fireEvent.click(within(await menu()).getByRole('menuitem', { name: '↻ Update Timber-clad wall from this wall' }));
+    fireEvent.click(within(toast()).getByRole('button', { name: 'Update' }));
+    expect(store.getState().fabricPreset?.presets?.[0]?.values).toMatchObject({ u_value: 0.2 });
+    expect(extra('s').vulcan_assembly_v1).toBeUndefined();
+    expect(toast()).toHaveTextContent('Updated Timber-clad wall from Wall (S). Wall (S) keeps its own U-value.');
+  });
+
+  it('Clear own values with a U-value typed over layers set aside gives the wall the preset\'s U-value, not those layers', async () => {
+    const { store, extra } = open({ s: wall('s', { preset_id: 'tc', u_value: 0.2, _vulcan_assembly_v1_overridden: layered.vulcan_assembly_v1 }) }, 's');
+    fireEvent.click(within(await menu()).getByRole('menuitemradio', { name: /Render wall/ }));
+    const chosen = extra('s');
+    fireEvent.click(within(toast()).getByRole('button', { name: 'Clear own values' }));
+    expect(toast()).toHaveTextContent('Wall (S) now uses Render wall for every value the preset holds.');
+    expect(extra('s')).toEqual({ preset_id: 'rw' });
+    act(() => store.getState().undo());
+    expect(extra('s')).toEqual(chosen);
+  });
+
   it('updates nothing when the element took another preset before the answer', async () => {
     const { store } = open({ s: wall('s', { preset_id: 'tc', u_value: 0.2 }), n: wall('n', { preset_id: 'tc' }) }, 's');
     fireEvent.click(within(await menu()).getByRole('menuitem', { name: '↻ Update Timber-clad wall from this wall' }));
@@ -202,13 +325,12 @@ describe('the preset chooser in the name row', () => {
   });
 
   it('refuses a preset name the kind has, keeping the name box open', async () => {
-    const alert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
     open({ s: wall('s') }, 's');
     fireEvent.click(within(await menu()).getByRole('menuitem', { name: 'Save as preset…' }));
     const name = screen.getByRole('textbox', { name: 'Name of the new preset' });
     fireEvent.change(name, { target: { value: 'render wall' } });
     fireEvent.keyDown(name, { key: 'Enter' });
-    await waitFor(() => expect(alert).toHaveBeenCalledWith('A preset named "render wall" already exists. Choose another name.'));
+    await waitFor(() => expect(currentUndoToast()).toMatchObject({ message: 'A preset named "render wall" already exists. Choose another name.', error: true }));
     expect(screen.getByRole('textbox', { name: 'Name of the new preset' })).toHaveValue('render wall');
   });
 

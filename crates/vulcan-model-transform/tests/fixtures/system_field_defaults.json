@@ -1,0 +1,44 @@
+{
+  "epc": [
+    {
+      "pattern": [
+        "SpaceHeatSystem",
+        "*"
+      ],
+      "type": "WetDistribution",
+      "field": "bypass_fraction_recirculated",
+      "value": 0
+    },
+    {
+      "pattern": [
+        "HeatSourceWet",
+        "*"
+      ],
+      "type": "DirectFeed",
+      "field": "power_max",
+      "value": 15.0
+    },
+    {
+      "pattern": [
+        "HotWaterDemand",
+        "Shower",
+        "*"
+      ],
+      "type": "MixerShower",
+      "field": "flowrate",
+      "value": 9.0,
+      "unless": "product_id"
+    }
+  ],
+  "other": [
+    {
+      "pattern": [
+        "SpaceHeatSystem",
+        "*"
+      ],
+      "type": "WetDistribution",
+      "field": "bypass_fraction_recirculated",
+      "value": 0
+    }
+  ]
+}

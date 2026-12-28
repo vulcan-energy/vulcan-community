@@ -196,7 +196,7 @@ export function remapZoneSpaceLabelsFromInference(
   return { labels: built, roomTypesCleared };
 }
 
-export function spaceLabelCoordsFingerprint(label: SpaceLabel): string {
+function spaceLabelCoordsFingerprint(label: SpaceLabel): string {
   return label.coordinates
     .map((c) => `${c.x.toFixed(6)},${c.y.toFixed(6)},${c.z}`)
     .join('|');

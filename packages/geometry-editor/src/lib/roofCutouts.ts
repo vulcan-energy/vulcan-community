@@ -18,7 +18,8 @@
  *    roof any wall (an extension's front wall on the floor past the eaves); on the roof only a wall
  *    that rises through its surface there (the house wall behind a room on an extension's deck,
  *    not the extension's own walls below the deck), joined mid-span where a chain end meets it.
- *    Internal partitions never stand or join; party walls and walls to unheated space do.
+ *    Internal partitions never stand or join; party walls and walls to unheated space do. Two ends
+ *    of no height on the roof outline take no join: a dormer's cheeks do not close round the house.
  * 4. A chain that is still open closes where both ends stop on the roof:
  *    - both at a wall end of no height (the wall meets the roof above it, as a dormer cheek does):
  *      along the line where the roofs drawn above those ends meet this roof (the valleys of a
@@ -28,29 +29,42 @@
  *      walls' inside within it (a tie is reported).
  *    Any other case is reported with the ends, never guessed. A wall that faces into the footprint
  *    it encloses is named (the majority of the walls chose the side).
- * 5. A bay roof slope the roof owner ran on over the roof (a bay's hipped roof into a warm house
- *    roof, tagged `run_on` 'roof') covers the roof under it, as walls standing on it do.
- * 6. The closed footprints are clipped to the roof's plan outline.
+ * 5. A slope the roof owner ran on over the roof (the roof of a bay or a lower extension into a
+ *    warm house roof, tagged `run_on` 'roof') covers the roof under it, as walls standing on it do.
+ * 6. The closed footprints are clipped to the roof's plan outline. One that the walls on a slope do not close themselves (it
+ *    goes round a corner of the outline, or through other walls) stops where the roof over it comes down onto the slope,
+ *    as above a dormer that goes from gable to gable. In 4 and 6 only a roof whose plan is over that footprint takes part.
  */
+import geometryTolerances from '../../../../crates/vulcan-model-transform/src/geometry_tolerances.json';
 import type { StackFloor } from './elementCanvasFloor';
-import polygonClipping, { type MultiPolygon, type Polygon } from 'polygon-clipping';
-import { roofCoversPlanPoint } from './fitRoof';
+import type { MultiPolygon, Polygon } from 'polygon-clipping';
+import { clipOr, roofCoversPlanPoint, robustClipping } from './fitRoof';
 import { elementBaseElevationMForTb, opaquePolygonBaseElevationMForTb } from './geometry3dMapper';
 import { isPointInPolygon2D } from './pointInPolygon';
 import { calculatePolygonArea } from './polygonSync';
 import { interpolateProfileHeight, lineFaceEdgesAt, normalizeProfilePoints, readProfiledLineFace } from './profileLineFace';
-import { isRoofLikeOpaqueElement, isSlopedPitchedRoofElementForEavesGable } from './roofElement';
-import { inwardNormal2DForSlopedRoof, roofTopElevationAtPlanM } from './roofTopElevationAtPlanM';
+import { isColdRoofPlane, isRoofLikeOpaqueElement, isRoofPlane, isSlopedPitchedRoofElementForEavesGable } from './roofElement';
+import { inwardNormal2DForSlopedRoof, roofTopElevationAtPlanM, roofTopPlane } from './roofTopElevationAtPlanM';
 import { isOrientationPitchAxis } from './slopePitchAxis';
 import { isVerticalLineWall, withEffectiveStoreyHeights } from './zoneDerivation';
 import type { BuildingElementOpaque, Element, Floor } from '../geometry/types';
 
 type P = { x: number; y: number };
 
+const planOf = (ring: ReadonlyArray<P>): Polygon => [ring.map((p) => [p.x, p.y] as [number, number])];
+/** Plan area less holes; polygon-clipping closes its rings, which adds nothing to the area. */
+const planAreaOf = (polygons: MultiPolygon): number => polygons.reduce((sum, polygon) => sum + polygon.reduce((s, ring, k) =>
+  s + (k === 0 ? 1 : -1) * calculatePolygonArea(ring.map(([x, y]) => ({ x, y, z: 0 }))), 0), 0);
+
 /** A bottom edge this far above the foot is off the floor; this close to a roof surface it is on that roof. */
 const ON_ROOF_TOL_M = 0.05;
 /** Wall ends this close are joined; a chain end this close to the roof outline stops on it. */
 const JOIN_TOL_M = 0.1;
+/** The mean width of a strip: twice its area over its outline. */
+const widthOf = (piece: Polygon): number => (2 * planAreaOf([piece]))
+  / piece.reduce((sum, ring) => sum + ring.reduce((s, [x, y], k) => (k === 0 ? 0 : s + Math.hypot(x - ring[k - 1]![0], y - ring[k - 1]![1])), 0), 0);
+/** False for a strip as narrow as a drawn edge can be off. */
+const isWide = (piece: Polygon): boolean => widthOf(piece) > JOIN_TOL_M;
 /** A wall end this low (top − bottom) meets the roof above it. */
 const END_GAP_TOL_M = 0.05;
 /** How far to the inside of a wall its inside is sampled: past the outline tolerance. */
@@ -61,24 +75,19 @@ const zonesCompatible = (a: string | undefined, b: string | undefined) => a === 
 /** Pitched roofs a wall can stand on (the R8/R9 proposer uses the same set). */
 export function pitchedRoofsForWalls(elements: Element[], globalOrientationOffset: number | undefined): BuildingElementOpaque[] {
   return elements.filter((e): e is BuildingElementOpaque => {
-    if (e.type !== 'BuildingElementOpaque' || e.isPlaceholder) return false;
-    if (isOrientationPitchAxis(e) && !inwardNormal2DForSlopedRoof(e, globalOrientationOffset)) return false;
-    return isSlopedPitchedRoofElementForEavesGable(e);
+    if (!isRoofPlane(e) || e.isPlaceholder) return false;
+    const plane = e as BuildingElementOpaque;
+    if (isOrientationPitchAxis(plane) && !inwardNormal2DForSlopedRoof(plane, globalOrientationOffset)) return false;
+    return isSlopedPitchedRoofElementForEavesGable(plane);
   });
 }
 
-/**
- * True for a **horizontal flat roof** line: roof-like, pitch exactly 0, and we can tell it is a roof
- * (name or HEM unheated-pitched flag), not an arbitrary pitch-0 opaque.
- */
-export function isFlatRoofDeckLineForTb(o: BuildingElementOpaque): boolean {
-  if (o.isPlaceholder) return false;
-  if (!isRoofLikeOpaqueElement(o)) return false;
-  if (o.pitch !== 0) return false;
-  if ((o as { is_unheated_pitched_roof?: boolean }).is_unheated_pitched_roof) return true;
-  const n = (o.name ?? '').trim().toLowerCase();
-  return n === 'roof' || n.includes('roof');
-}
+/** The one owner of "is this a flat roof": a roof (`isRoofLikeOpaqueElement`, never by name) at pitch 0. */
+export const isFlatRoofDeckLineForTb = (o: BuildingElementOpaque): boolean =>
+  !o.isPlaceholder && o.pitch === 0 && isRoofLikeOpaqueElement(o);
+
+/** A flat roof, or one drawn with its fall: `withUncut` reads it over a slope, and `drawnRoofFaults` each steeper roof. */
+export const isLowRoof = (o: BuildingElementOpaque): boolean => !o.isPlaceholder && (o.pitch ?? 90) <= 5 && isRoofLikeOpaqueElement(o);
 
 /**
  * Deck elevation (m) of a flat roof, shared with the flat-roof edge and party-wall P4 proposals. It
@@ -124,29 +133,35 @@ const partOfRoofPlane = (e: Element): string | null => {
   return tag?.kind === 'roof' && typeof tag.part === 'string' ? tag.part : null;
 };
 
-/** True when a cut-out could exist: some wall bottom is raised, the model has a flat roof deck, or a bay roof runs on. */
+/** Whether two planes are of one roof part: a roof does not run on over itself. */
+const sameRoofPart = (a: Element, b: Element): boolean => {
+  const id = (e: Element) => (e.extra_json?.hemie_bundle as { bundle_id?: string } | undefined)?.bundle_id;
+  return id(a) !== undefined && id(a) === id(b);
+};
+
+/** True when a cut-out could exist: some wall bottom is raised, the model has a flat roof or one with a fall, or a roof runs on into another. */
 export function modelMayHaveRoofCutouts(elements: Element[]): boolean {
-  return memo(elements, 'mayHave', () => elements.some((e) => (e.type === 'BuildingElementOpaque' && isFlatRoofDeckLineForTb(e))
+  return memo(elements, 'mayHave', () => elements.some((e) => (e.type === 'BuildingElementOpaque' && isLowRoof(e))
     || (readProfiledLineFace(e.extra_json)?.bottom_profile.some((p) => p.h > ON_ROOF_TOL_M) ?? false)
     || partRoofRunOn(e)?.runOn === 'roof'));
 }
 
 /**
- * What the roof owner made of a bay roof plane that runs on into the house roof (`roofPart.ts`
+ * What the roof owner made of a plane of a bay's or a lower part's roof that runs on into the house roof (`roofPart.ts`
  * `intoHouseRoof`), from its tag: 'roof', a slope over a warm house slope, with the edges that are
  * valleys on it; 'loft', the piece behind the wall over a cold loft. Null for any other plane. The
  * cover and valley rules read this; they do not find it again from where planes meet.
  */
 export function partRoofRunOn(e: Element): { runOn: 'roof' | 'loft'; valleys: number[] } | null {
-  const tag = e.extra_json?.hemie_bundle as { kind?: string; part?: string; run_on?: string; valleys?: unknown } | undefined;
-  if (tag?.kind !== 'roof' || !tag.part || (tag.run_on !== 'roof' && tag.run_on !== 'loft')) return null;
+  const tag = e.extra_json?.hemie_bundle as { kind?: string; run_on?: string; valleys?: unknown } | undefined;
+  if (tag?.kind !== 'roof' || (tag.run_on !== 'roof' && tag.run_on !== 'loft')) return null;
   return { runOn: tag.run_on, valleys: Array.isArray(tag.valleys) ? tag.valleys.filter((i): i is number => Number.isInteger(i)) : [] };
 }
 
 const VALLEY_TOL_M = 0.05;
 
 /** Distance in plan from q to the ring's boundary. */
-function distToRing(q: P, ring: ReadonlyArray<P>): number {
+export function distToRing(q: P, ring: ReadonlyArray<P>): number {
   return Math.min(...ring.map((a, i) => {
     const b = ring[(i + 1) % ring.length]!;
     const [ex, ey] = [b.x - a.x, b.y - a.y];
@@ -167,22 +182,22 @@ export function partRoofValleyHouses(
   elements: Element[],
   floors?: StackFloor[],
   globalOrientationOffset?: number,
-): Array<{ edge: number; house: BuildingElementOpaque | null }> {
+): Array<{ edge: number; house: Element | null }> {
   const valleys = partRoofRunOn(slope)?.valleys ?? [];
-  if (!valleys.length || slope.type !== 'BuildingElementOpaque') return [];
+  if (!valleys.length || !isRoofPlane(slope)) return [];
   const level = slope.coordinates[0]?.z;
-  const houses = elements.filter((e): e is BuildingElementOpaque => e.type === 'BuildingElementOpaque' && partOfRoofPlane(e) === null
-    && isSlopedPitchedRoofElementForEavesGable(e) && !e.is_unheated_pitched_roof && e.coordinates.length >= 3 && e.coordinates[0]!.z === level);
+  const houses = elements.filter((e) => isRoofPlane(e) && partOfRoofPlane(e) === null && !sameRoofPart(e, slope)
+    && isSlopedPitchedRoofElementForEavesGable(e as BuildingElementOpaque) && !isColdRoofPlane(e, elements) && e.coordinates.length >= 3 && e.coordinates[0]!.z === level);
   const c = slope.coordinates;
   return valleys.flatMap((edge) => {
     const [p, q] = [c[edge], c[(edge + 1) % c.length]];
     // An edge the ring no longer has (a corner deleted by hand) lies on no house slope.
     if (!p || !q) return [{ edge, house: null }];
     const mid = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
-    const z = roofTopElevationAtPlanM(slope, mid.x, mid.y, floors, globalOrientationOffset);
+    const z = roofTopElevationAtPlanM(slope as BuildingElementOpaque, mid.x, mid.y, floors, globalOrientationOffset);
     const house = z === null ? undefined : houses.find((h) => {
       if (!zonesCompatible(h.zoneId, slope.zoneId) || (!isPointInPolygon2D(mid, h.coordinates) && distToRing(mid, h.coordinates) > VALLEY_TOL_M)) return false;
-      const zh = roofTopElevationAtPlanM(h, mid.x, mid.y, floors, globalOrientationOffset);
+      const zh = roofTopElevationAtPlanM(h as BuildingElementOpaque, mid.x, mid.y, floors, globalOrientationOffset);
       return zh !== null && Math.abs(z - zh) <= VALLEY_TOL_M;
     });
     return [{ edge, house: house ?? null }];
@@ -195,15 +210,19 @@ export function partRoofValleyHouses(
  * the loft ceiling stays whole under a bay roof's piece over the loft.
  */
 function partRoofsOver(roof: BuildingElementOpaque, elements: Element[]): Array<{ plane: Element; under: MultiPolygon }> {
-  if (partOfRoofPlane(roof) !== null || roof.coordinates.length < 3 || roof.is_unheated_pitched_roof) return [];
-  const ring: Polygon = [roof.coordinates.map((p) => [p.x, p.y] as [number, number])];
-  const level = roof.coordinates[0]!.z;
-  return elements.flatMap((plane) => {
-    if (plane.type !== 'BuildingElementOpaque' || partRoofRunOn(plane)?.runOn !== 'roof' || (plane.coordinates?.length ?? 0) < 3 || plane.coordinates[0]!.z !== level) return [];
-    const under = polygonClipping.intersection(ring, [plane.coordinates.map((p) => [p.x, p.y] as [number, number])]);
-    const area = under.reduce((s, pg) => s + calculatePolygonArea(pg[0]!.slice(0, -1).map(([x, y]) => ({ x, y, z: 0 }))), 0);
-    return area > 1e-4 ? [{ plane, under }] : [];
+  const ring = planOf(roof.coordinates);
+  return runOnSlopes(roof, elements).flatMap((plane) => {
+    const under = robustClipping('intersection', ring, planOf(plane.coordinates));
+    return planAreaOf(under) > 1e-4 ? [{ plane, under }] : [];
   });
+}
+
+/** The bay roof slopes the roof owner ran on over `roof`'s storey, before any cut (`partRoofsOver`). */
+function runOnSlopes(roof: BuildingElementOpaque, elements: Element[]): Element[] {
+  if (partOfRoofPlane(roof) !== null || roof.coordinates.length < 3 || roof.is_unheated_pitched_roof) return [];
+  const level = roof.coordinates[0]!.z;
+  return elements.filter((plane) => isRoofPlane(plane) && partRoofRunOn(plane)?.runOn === 'roof'
+    && !sameRoofPart(plane, roof) && (plane.coordinates?.length ?? 0) >= 3 && plane.coordinates[0]!.z === level);
 }
 
 /**
@@ -243,7 +262,7 @@ export function bottomEdgeRoofRuns(
     const t1 = bottom[i + 1]!.t;
     const tm = (t0 + t1) / 2;
     const h = interpolateProfileHeight(bottom, tm);
-    // A bottom edge on no roof is a stale fit: validation says "re-fit its shape".
+    // A bottom edge on no roof has no fit: validation says "No roof is under this wall now".
     const roof = roofAt({ x: A.x + (B.x - A.x) * tm, y: A.y + (B.y - A.y) * tm }, foot + h, h > ON_ROOF_TOL_M);
     if (!roof) continue;
     const last = runs[runs.length - 1];
@@ -267,8 +286,16 @@ export type RoofFootprintIssue = { wallNames: string[] } & (
   | { kind: 'mixed'; ends: [NamedPoint, NamedPoint] }
   /** Both ends meet a roof above them, but no drawn roof above joins them. */
   | { kind: 'noRoofAbove'; ends: [NamedPoint, NamedPoint] }
+  /** The roof over these walls is on their outer side, and none is drawn over the space inside them. */
+  | { kind: 'noRoofInside' }
+  /** A heated flat roof is over this heated slope, and no walls cut the slope under it. */
+  | { kind: 'uncut'; flatName: string }
   /** The one wall named faces into the footprint it encloses. */
   | { kind: 'facing' }
+  /** Vulcan could not cut out the part under what covers the roof (polygon-clipping failed): its area is not known, so the run stops. `wallNames`: the walls and run-on slopes. */
+  | { kind: 'cannotCut' }
+  /** The cutout is known, but Vulcan could not cut it out of the roof's drawing: the 3D view draws the whole roof. `wallNames`: what covers it. */
+  | { kind: 'cannotDraw' }
 );
 
 export type RoofCutout = {
@@ -276,6 +303,8 @@ export type RoofCutout = {
   polygons: MultiPolygon;
   /** Plan area of `polygons`. */
   planArea: number;
+  /** The roof's plan less `polygons` (open rings: outer, then holes), as the 3D view draws it. Absent when nothing is cut out, or the cut failed (`cannotDraw`). */
+  surface?: Array<Array<Array<[number, number]>>>;
   /** What covers the roof: walls standing on it that close a footprint, and bay roof slopes run on over it, sorted. */
   coverNames: string[];
   /** Stretches (t ranges) of those walls that stand on the roof. */
@@ -345,10 +374,10 @@ export const isFootprintWall = (e: Element): boolean =>
   && isVerticalLineWall(e)
   && e.type !== 'BuildingElementAdjacentConditionedSpace'
   && (e as { location?: string }).location !== 'internal'
-  && !(e.type === 'BuildingElementOpaque' && isRoofLikeOpaqueElement(e));
+  && !isRoofLikeOpaqueElement(e);
 
 /** Distance from p to the segment a–b. */
-function distToSegment(p: P, a: P, b: P): number {
+export function distToSegment(p: P, a: P, b: P): number {
   const ex = b.x - a.x;
   const ey = b.y - a.y;
   const len2 = ex * ex + ey * ey;
@@ -554,14 +583,31 @@ function clipWhereNonNegative(ring: ReadonlyArray<P>, f: (p: P) => number): P[] 
   return out;
 }
 
+/** The part of each of `roofs` that is over `host`, the part of `host` that is over its plane (`below`), and its height
+ * over `host`: linear in p, as each plane runs on past its eaves. */
+function partsOver(host: BuildingElementOpaque, roofs: BuildingElementOpaque[], floors: StackFloor[], globalOrientationOffset: number | undefined) {
+  const heightOf = (r: BuildingElementOpaque): ((p: P) => number) => {
+    if (r.pitch === 0) return () => flatRoofDeckElevationMForTb(r, floors);
+    if (r.pitch === 180) return () => elementBaseElevationMForTb(r, floors);
+    const plane = roofTopPlane(r, floors, globalOrientationOffset);
+    return (p) => (plane ? plane.base + ((p.x - plane.foot.x) * plane.up.x + (p.y - plane.foot.y) * plane.up.y) * Math.tan((plane.pitch * Math.PI) / 180) : NaN);
+  };
+  const hostZ = heightOf(host);
+  return roofs.flatMap((r) => {
+    const z = heightOf(r);
+    const over = (p: P) => z(p) - hostZ(p);
+    const ring = clipWhereNonNegative(r.coordinates, over);
+    return ring.length >= 3 ? [{ over, ring, below: clipWhereNonNegative(host.coordinates, (p) => -over(p)) }] : [];
+  });
+}
+
 /**
- * Closes a chain whose two ends have no height (the walls meet a roof above them) along the line
- * where the roofs drawn above those ends meet `host`: the valleys of a gable or hipped dormer, the
- * back edge of a flat-roofed one. Those roofs are cut back to where they are over `host`, so a
- * roof drawn on into the slope still meets it there; of the two ways round their outline between
- * the ends, the one on `host`'s surface is taken, never the way round eaves that overhang the
- * walls. Null when no roof is above an end, the roofs above the two ends do not join, or not
- * exactly one way round lies on `host`.
+ * Closes a chain whose two ends have no height (the walls meet a roof above them) along the line where the roofs drawn
+ * above those ends meet `host`: the valleys of a gable or hipped dormer, the back edge of a flat-roofed one. A roof beside
+ * the walls takes no part (`overInside`). The others are cut back to where they are over `host`, so a roof drawn on into
+ * the slope still meets it there; of the two ways round their outline between the ends, the one on `host`'s surface is
+ * taken, never the way round eaves that overhang the walls. Null when no roof is above an end, the roofs above the two
+ * ends do not join, or not exactly one way round lies on `host`.
  */
 function closeUnderRoofsAbove(
   chain: Chain,
@@ -570,12 +616,13 @@ function closeUnderRoofsAbove(
   floors: StackFloor[],
   globalOrientationOffset: number | undefined,
 ): P[] | null {
+  const overInside = roofs.filter((r) => chain.segs.some((s) => s.probes.some((q) => isPointInPolygon2D(q, r.coordinates) || ringPosition(q, r.coordinates).d <= JOIN_TOL_M)));
   const above = (end: End, p: P) => {
     const { a, b, el } = end.seg;
     const len = Math.hypot(b.x - a.x, b.y - a.y);
     const dir = { x: (b.x - a.x) / len, y: (b.y - a.y) / len };
     const topZ = elementBaseElevationMForTb(el, floors) + lineFaceEdgesAt(el, end.t).top;
-    return roofs.filter((r) => {
+    return overInside.filter((r) => {
       if (!roofCoversPlanPoint(r.coordinates, p, dir) && ringPosition(p, r.coordinates).d > JOIN_TOL_M) return false;
       const z = roofSurfaceZ(r, p, floors, globalOrientationOffset);
       return z !== null && Math.abs(z - topZ) <= JOIN_TOL_M;
@@ -586,18 +633,9 @@ function closeUnderRoofsAbove(
   const overHead = above(chain.head, head);
   const overTail = above(chain.tail, tail);
   if (overHead.length === 0 || overTail.length === 0) return null;
-  const upper = [...new Set([...overHead, ...overTail])];
-  // Height of roof r over host at p: linear in p for planar roofs (a pitched roof is held flat
-  // below its eaves anchor, which a dormer's crossing line does not reach).
-  const over = (r: BuildingElementOpaque, p: P) =>
-    (roofSurfaceZ(r, p, floors, globalOrientationOffset) ?? NaN) - (roofSurfaceZ(host, p, floors, globalOrientationOffset) ?? NaN);
-  const clipped = upper.flatMap((r) => {
-    const ring = clipWhereNonNegative(r.coordinates, (p) => over(r, p));
-    return ring.length >= 3 ? [{ r, ring }] : [];
-  });
+  const clipped = partsOver(host, [...new Set([...overHead, ...overTail])], floors, globalOrientationOffset);
   if (clipped.length === 0) return null;
-  const planes = clipped.map(({ ring }): Polygon => [ring.map((p) => [p.x, p.y] as [number, number])]);
-  const outline = polygonClipping.union(...(planes as [Polygon, ...Polygon[]]))
+  const outline = robustClipping('union', ...(clipped.map(({ ring }) => planOf(ring)) as [Polygon, ...Polygon[]]))
     .map((polygon) => polygon[0]!.slice(0, -1).map(([x, y]) => ({ x, y })))
     .find((r) => [head, tail].every((p) => isPointInPolygon2D(p, r) || ringPosition(p, r).d <= JOIN_TOL_M));
   if (!outline) return null;
@@ -607,7 +645,7 @@ function closeUnderRoofsAbove(
   const onHost = (path: P[]) => {
     for (let k = 1; k < path.length; k += 1) {
       const m = { x: (path[k - 1]!.x + path[k]!.x) / 2, y: (path[k - 1]!.y + path[k]!.y) / 2 };
-      if (!clipped.some(({ r, ring }) => ringPosition(m, ring).d <= JOIN_TOL_M && Math.abs(over(r, m)) <= JOIN_TOL_M)) return false;
+      if (!clipped.some(({ over, ring }) => ringPosition(m, ring).d <= JOIN_TOL_M && Math.abs(over(m)) <= JOIN_TOL_M)) return false;
     }
     return true;
   };
@@ -629,11 +667,52 @@ export function deriveRoofCutout(
   floors: StackFloor[],
   globalOrientationOffset: number | undefined,
 ): RoofCutout | null {
-  if (roof.type !== 'BuildingElementOpaque' || !modelMayHaveRoofCutouts(elements)) return null;
+  if (!isRoofPlane(roof) || !modelMayHaveRoofCutouts(elements)) return null;
   // Elements are replaced, never changed in place, so one derivation serves every caller of a model.
   const byRoof = memo(elements, `cutouts|${globalOrientationOffset}|${JSON.stringify(floors)}`, () => new WeakMap<Element, RoofCutout | null>());
-  if (!byRoof.has(roof)) byRoof.set(roof, computeRoofCutout(roof, elements, floors, globalOrientationOffset));
+  if (!byRoof.has(roof)) byRoof.set(roof, withUncut(roof as BuildingElementOpaque, withSurface(roof as BuildingElementOpaque, computeRoofCutout(roof as BuildingElementOpaque, elements, floors, globalOrientationOffset)), elements, floors, globalOrientationOffset));
   return byRoof.get(roof)!;
+}
+
+/** The cutout with the roof's drawn plan (`surface`), or a `cannotDraw` issue where that cut fails. */
+function withSurface(roof: BuildingElementOpaque, cutout: RoofCutout | null): RoofCutout | null {
+  if (!cutout || cutout.polygons.length === 0) return cutout;
+  const ring = planOf(roof.coordinates);
+  return clipOr(
+    () => ({ ...cutout, surface: robustClipping('difference', ring, cutout.polygons).map((polygon) => polygon.map((r) => r.slice(0, -1))) }),
+    (failure) => {
+      console.warn('[Roof cutout] polygon-clipping failed:', failure);
+      return { ...cutout, issues: [...cutout.issues, { kind: 'cannotDraw', wallNames: cutout.coverNames }] };
+    },
+  );
+}
+
+/** The plans of the floors with the outside under them over `roof`, each where it is higher than the roof: a floor between two heated rooms is between no two roofs. */
+export const floorsOver = (roof: Element, elements: Element[], floors: StackFloor[], globalOrientationOffset: number | undefined): Polygon[] =>
+  partsOver(roof as BuildingElementOpaque, elements.filter((e) => (e as { pitch?: number }).pitch === 180 && e.type !== 'BuildingElementAdjacentConditionedSpace' && e.coordinates.length >= 3) as BuildingElementOpaque[], floors, globalOrientationOffset)
+    .map(({ ring }) => planOf(ring));
+
+/**
+ * The cutout with an issue for each heated flat roof (`isLowRoof`) over a heated slope that no walls cut: a dormer whose walls start at the
+ * floor or are not drawn, or one roof drawn on over the other. Not where a floor is between them, nor a dormer of the dormer
+ * tool, which takes its own part off the slope, nor a strip as narrow as a dormer's eaves over the slope drawn round it
+ * (`roof_line_tol_m`). Two pitched roofs over the same area are `drawnRoofFaults`'.
+ */
+function withUncut(
+  roof: BuildingElementOpaque,
+  cutout: RoofCutout | null,
+  elements: Element[],
+  floors: StackFloor[],
+  globalOrientationOffset: number | undefined,
+): RoofCutout | null {
+  if (roof.pitch === 0 || isColdRoofPlane(roof, elements) || cutout?.issues.length) return cutout;
+  const slabs = floorsOver(roof, elements, floors, globalOrientationOffset);
+  const isUncut = (part: Polygon) => robustClipping('difference', robustClipping('intersection', planOf(roof.coordinates), part), ...slabs)
+    .some((piece) => widthOf(piece) > geometryTolerances.roof_line_tol_m && !robustClipping('intersection', [piece], cutout?.polygons ?? []).some(isWide));
+  const issues = roofsWallsStandOn(elements, globalOrientationOffset).filter((flat) => flat.id !== roof.id && isLowRoof(flat) && !flat.is_unheated_pitched_roof
+    && !flat.extra_json?.dormer_bundle && zonesCompatible(flat.zoneId, roof.zoneId) && clipOr(() => partsOver(roof, [flat], floors, globalOrientationOffset).some(({ ring }) => isUncut(planOf(ring))), () => false))
+    .map((flat): RoofFootprintIssue => ({ kind: 'uncut', flatName: flat.name, wallNames: [] }));
+  return issues.length > 0 ? { ...(cutout ?? { polygons: [], planArea: 0, coverNames: [], standing: [] }), issues } : cutout;
 }
 
 function computeRoofCutout(
@@ -675,131 +754,167 @@ function computeRoofCutout(
     runs.forEach(({ t0, t1 }) => standing.push({ wall: el, t0, t1 }));
     segs.push({ el, a, b, onRoof: true, probes });
   }
-  const over = partRoofsOver(roof, elements);
-  if (segs.length === 0 && over.length === 0) return null;
+  // Where polygon-clipping cannot cut, the roof names what covers it: the walls on it and the bay
+  // roof slopes run on over it. Its area is not known, so the run stops (`cannotCut`).
+  return clipOr(() => {
+    const over = partRoofsOver(roof, elements);
+    if (segs.length === 0 && over.length === 0) return null;
 
-  const issues: RoofFootprintIssue[] = [];
-  const names = (list: Seg[]) => [...new Set(list.map((s) => s.el.name))].sort();
-  const branches = branchPoints(segs);
-  if (branches.length > 0) {
-    for (const { at, segs: meeting } of branches) issues.push({ kind: 'branch', at, wallNames: names(meeting) });
-    return { polygons: [], planArea: 0, coverNames: [], standing: [], issues };
-  }
+    const issues: RoofFootprintIssue[] = [];
+    const underParts = (p: P) => over.some(({ under }) => under.some((polygon) =>
+      isPointInPolygon2D(p, polygon[0]!.map(([x, y]) => ({ x, y })))
+      && !polygon.slice(1).some((hole) => isPointInPolygon2D(p, hole.map(([x, y]) => ({ x, y }))))));
+    const names = (list: Seg[]) => [...new Set(list.map((s) => s.el.name))].sort();
+    const branches = branchPoints(segs);
+    if (branches.length > 0) {
+      for (const { at, segs: meeting } of branches) issues.push({ kind: 'branch', at, wallNames: names(meeting) });
+      return { polygons: [], planArea: 0, coverNames: [], standing: [], issues };
+    }
 
-  // 3. Join open chain ends through walls of the zone that rise through the roof, shortest first.
-  const firstChains = buildChains(segs);
-  const openEnds = firstChains.flatMap((c) => (isClosed(c) ? [] : [c.pts[0]!, last(c.pts)]));
-  const joins = openEnds.length === 0
-    ? []
-    : shortestJoins(openEnds, linkSegments(roof, elements, segs, openEnds, floors, globalOrientationOffset));
-  const usedEnds = new Set<number>();
-  const usedLinks = new Set<Seg>();
-  for (const join of joins.sort((x, y) => x.length - y.length || x.i - y.i || x.j - y.j)) {
-    if (usedEnds.has(join.i) || usedEnds.has(join.j) || join.path.some((l) => usedLinks.has(l))) continue;
-    usedEnds.add(join.i);
-    usedEnds.add(join.j);
-    join.path.forEach((l) => usedLinks.add(l));
-  }
-  const allSegs = [...segs, ...usedLinks];
-  const linkBranches = branchPoints(allSegs);
-  if (linkBranches.length > 0) {
-    for (const { at, segs: meeting } of linkBranches) issues.push({ kind: 'branch', at, wallNames: names(meeting) });
-    return { polygons: [], planArea: 0, coverNames: [], standing: [], issues };
-  }
+    const noHeight = ({ seg, t }: End) => {
+      const { bottom, top } = lineFaceEdgesAt(seg.el, t);
+      return seg.onRoof && top - bottom <= END_GAP_TOL_M;
+    };
+    const onOutline = (p: P) => !inRoof(p) || ringPosition(p, ring).d <= JOIN_TOL_M;
 
-  // 4. Close each chain.
-  const stopKind = (end: End, p: P): 'outline' | 'zero' | null => {
-    if (!inRoof(p) || ringPosition(p, ring).d <= JOIN_TOL_M) return 'outline';
-    if (end.seg.onRoof) {
-      const { bottom, top } = lineFaceEdgesAt(end.seg.el, end.t);
-      if (top - bottom <= END_GAP_TOL_M) return 'zero';
+    // 3. Join open chain ends through walls of the zone that rise through the roof, shortest first.
+    const firstChains = buildChains(segs);
+    const openChains = firstChains.filter((c) => !isClosed(c));
+    const openEnds = openChains.flatMap((c) => [c.pts[0]!, last(c.pts)]);
+    const closesOnOutline = openChains.flatMap((c) => [c.head, c.tail]).map((end, i) => noHeight(end) && onOutline(openEnds[i]!));
+    const joins = openEnds.length === 0
+      ? []
+      : shortestJoins(openEnds, linkSegments(roof, elements, segs, openEnds, floors, globalOrientationOffset));
+    const usedEnds = new Set<number>();
+    const usedLinks = new Set<Seg>();
+    for (const join of joins.sort((x, y) => x.length - y.length || x.i - y.i || x.j - y.j)) {
+      if ((closesOnOutline[join.i] && closesOnOutline[join.j]) || usedEnds.has(join.i) || usedEnds.has(join.j) || join.path.some((l) => usedLinks.has(l))) continue;
+      usedEnds.add(join.i);
+      usedEnds.add(join.j);
+      join.path.forEach((l) => usedLinks.add(l));
     }
-    return null;
-  };
-  const footprints: Polygon[] = [];
-  const closingWalls = new Set<Seg>();
-  const loose: Array<NamedPoint & { chainWalls: string[] }> = [];
-  // A footprint is kept; each wall in it whose inside is not within it faces into it.
-  const accept = (onRoof: Seg[], pts: P[]) => {
-    onRoof.forEach((s) => {
-      closingWalls.add(s);
-      if (s.probes.some((probe) => !isPointInPolygon2D(probe, pts))) issues.push({ kind: 'facing', wallNames: [s.el.name] });
-    });
-    footprints.push([pts.map((p) => [p.x, p.y] as [number, number])]);
-  };
-  for (const chain of buildChains(allSegs)) {
-    const onRoof = chain.segs.filter((s) => s.onRoof);
-    if (isClosed(chain)) {
-      accept(onRoof, chain.pts);
-      continue;
+    const allSegs = [...segs, ...usedLinks];
+    const linkBranches = branchPoints(allSegs);
+    if (linkBranches.length > 0) {
+      for (const { at, segs: meeting } of linkBranches) issues.push({ kind: 'branch', at, wallNames: names(meeting) });
+      return { polygons: [], planArea: 0, coverNames: [], standing: [], issues };
     }
-    const head = chain.pts[0]!;
-    const tail = last(chain.pts);
-    const ends: [NamedPoint, NamedPoint] = [{ wallName: chain.head.seg.el.name, p: head }, { wallName: chain.tail.seg.el.name, p: tail }];
-    const kinds = [stopKind(chain.head, head), stopKind(chain.tail, tail)];
-    if (kinds[0] === null || kinds[1] === null) {
-      kinds.forEach((k, n) => { if (k === null) loose.push({ ...ends[n]!, chainWalls: names(onRoof) }); });
-      continue;
-    }
-    if (kinds[0] !== kinds[1]) {
-      issues.push({ kind: 'mixed', ends, wallNames: names(onRoof) });
-      continue;
-    }
-    if (kinds[0] === 'zero') {
-      const closed = closeUnderRoofsAbove(chain, roof, roofs.filter((r) => r.id !== roof.id), floors, globalOrientationOffset);
-      if (closed) accept(onRoof, closed);
-      else issues.push({ kind: 'noRoofAbove', ends, wallNames: names(onRoof) });
-      continue;
-    }
-    // Along the outline: cut the chain where it crosses the outline, then take the way round
-    // that has more of the walls' inside probes within it.
-    const pts = cutHeadAtRing([...cutHeadAtRing(chain.pts, ring)].reverse(), ring).reverse();
-    const from = ringPosition(last(pts), ring).s;
-    const to = ringPosition(pts[0]!, ring).s;
-    const probes = onRoof.flatMap((s) => s.probes);
-    const ways = ([1, -1] as const).map((dir) => {
-      const polygon = [...pts, ...ringVerticesBetween(ring, from, to, dir)];
-      return { polygon, inside: probes.filter((probe) => isPointInPolygon2D(probe, polygon)).length };
-    });
-    if (ways[0]!.inside === ways[1]!.inside) {
-      issues.push({ kind: 'side', ends, wallNames: names(onRoof) });
-      continue;
-    }
-    accept(onRoof, ways[0]!.inside > ways[1]!.inside ? ways[0]!.polygon : ways[1]!.polygon);
-  }
-  // Each loose end is paired with the nearest other one: the gap a wall would close.
-  while (loose.length > 0) {
-    const a = loose.shift()!;
-    let k = -1;
-    loose.forEach((b, i) => {
-      if (k < 0 || Math.hypot(b.p.x - a.p.x, b.p.y - a.p.y) < Math.hypot(loose[k]!.p.x - a.p.x, loose[k]!.p.y - a.p.y)) k = i;
-    });
-    const b = k >= 0 ? loose.splice(k, 1)[0]! : null;
-    issues.push({
-      kind: 'gap',
-      wallNames: [...new Set([...a.chainWalls, ...(b?.chainWalls ?? [])])].sort(),
-      ends: b ? [{ wallName: a.wallName, p: a.p }, { wallName: b.wallName, p: b.p }] : [{ wallName: a.wallName, p: a.p }],
-    });
-  }
 
-  // 5. A part's roof over this one covers what is under it.
-  for (const { under } of over) footprints.push(...under);
-  // 6. Clip to the roof outline. Degenerate rings clip to nothing.
-  const polygons = footprints.length === 0
-    ? []
-    : polygonClipping.intersection(polygonClipping.union(...(footprints as [Polygon, ...Polygon[]])), [ring.map((p) => [p.x, p.y] as [number, number])]);
-  const planArea = polygons.reduce((sum, polygon) => sum + polygon.reduce((s, r, k) => {
-    const a = calculatePolygonArea(r.map(([x, y]) => ({ x, y, z: 0 })));
-    return k === 0 ? s + a : s - a;
-  }, 0), 0);
-  const closing = planArea > 1e-6 ? [...closingWalls] : [];
-  return {
-    polygons,
-    planArea,
-    coverNames: [...names(closing), ...over.map(({ plane }) => plane.name)].sort(),
-    standing: standing.filter((s) => closing.some((c) => c.el === s.wall)),
-    issues,
-  };
+    // 4. Close each chain.
+    const stopKind = (end: End, p: P): 'outline' | 'zero' | null =>
+      (onOutline(p) ? 'outline' : noHeight(end) ? 'zero' : null);
+    const footprints: Polygon[] = [];
+    const closingWalls = new Set<Seg>();
+    const loose: Array<NamedPoint & { chainWalls: string[] }> = [];
+    const higher = partsOver(roof, roofs.filter((r) => r.id !== roof.id), floors, globalOrientationOffset);
+    const roofedOutside = ({ a, b }: Seg) => {
+      const k = INSIDE_PROBE_M / Math.hypot(b.x - a.x, b.y - a.y);
+      const p = { x: (a.x + b.x) / 2 + (b.y - a.y) * k, y: (a.y + b.y) / 2 - (b.x - a.x) * k };
+      return higher.some((r) => isPointInPolygon2D(p, r.ring));
+    };
+    // A footprint is kept; each wall in it whose inside is not within it faces into it. Where its walls do not close it on
+    // the slope (`loosely`), it stops where a roof over it comes down onto the slope. `flatEnds`: ends that need that roof.
+    const accept = (onRoof: Seg[], pts: P[], loosely = false, flatEnds?: [NamedPoint, NamedPoint]) => {
+      const whole = robustClipping('intersection', planOf(pts), planOf(ring));
+      const above = higher.filter((r) => robustClipping('intersection', planOf(r.ring), whole).some(isWide));
+      const less = (parts: MultiPolygon) => (parts.length === 0 ? whole : robustClipping('difference', whole, ...parts).filter(isWide));
+      const sky = loosely && roof.pitch !== 0 ? less(above.map((r) => planOf(r.ring))) : [];
+      const at = ([x, y]: [number, number]) => above.filter((r) => ringPosition({ x, y }, r.ring).d <= JOIN_TOL_M).map((r) => ({ r, down: Math.abs(r.over({ x, y })) <= JOIN_TOL_M }));
+      const past = sky.flatMap((piece) => [...new Set(piece.flat().map(at).filter((there) => there.every(({ down }) => down)).flat().map(({ r }) => r))]
+        .flatMap((r) => (r.below.length < 3 ? [] : robustClipping('intersection', piece, planOf(r.below)))));
+      const open = sky.length > 0 && less(sky).length === 0;
+      if (flatEnds && sky.length > 0 && (open || past.length === 0)) {
+        issues.push({ kind: 'noRoofAbove', ends: flatEnds, wallNames: names(onRoof) });
+        return;
+      }
+      if (open && onRoof.every(roofedOutside)) {
+        issues.push({ kind: 'noRoofInside', wallNames: names(onRoof) });
+        return;
+      }
+      onRoof.forEach((s) => {
+        closingWalls.add(s);
+        if (s.probes.some((probe) => !isPointInPolygon2D(probe, pts))) issues.push({ kind: 'facing', wallNames: [s.el.name] });
+      });
+      footprints.push(...(open ? whole : less(past)));
+    };
+    for (const chain of buildChains(allSegs)) {
+      const onRoof = chain.segs.filter((s) => s.onRoof);
+      if (isClosed(chain)) {
+        accept(onRoof, chain.pts, onRoof.length < chain.segs.length);
+        continue;
+      }
+      // Walls whose inside is all under a part's roof run on over this one (a bay roof's side
+      // walls): step 5 cuts that part, so the open chain leaves nothing out.
+      if (onRoof.length > 0 && onRoof.every((s) => s.probes.every((probe) => underParts(probe)))) continue;
+      const head = chain.pts[0]!;
+      const tail = last(chain.pts);
+      const ends: [NamedPoint, NamedPoint] = [{ wallName: chain.head.seg.el.name, p: head }, { wallName: chain.tail.seg.el.name, p: tail }];
+      const kinds = [stopKind(chain.head, head), stopKind(chain.tail, tail)];
+      if (kinds[0] === null || kinds[1] === null) {
+        kinds.forEach((k, n) => { if (k === null) loose.push({ ...ends[n]!, chainWalls: names(onRoof) }); });
+        continue;
+      }
+      const noHeights = noHeight(chain.head) && noHeight(chain.tail);
+      if (kinds[0] !== kinds[1] && !noHeights) {
+        issues.push({ kind: 'mixed', ends, wallNames: names(onRoof) });
+        continue;
+      }
+      if (kinds.includes('zero')) {
+        const closed = closeUnderRoofsAbove(chain, roof, roofs.filter((r) => r.id !== roof.id), floors, globalOrientationOffset);
+        if (closed) accept(onRoof, closed);
+        else issues.push({ kind: 'noRoofAbove', ends, wallNames: names(onRoof) });
+        continue;
+      }
+      // Along the outline: cut the chain where it crosses the outline, then take the way round
+      // that has more of the walls' inside probes within it.
+      const pts = cutHeadAtRing([...cutHeadAtRing(chain.pts, ring)].reverse(), ring).reverse();
+      const from = ringPosition(last(pts), ring).s;
+      const to = ringPosition(pts[0]!, ring).s;
+      const probes = onRoof.flatMap((s) => s.probes);
+      const ways = ([1, -1] as const).map((dir) => {
+        const corners = ringVerticesBetween(ring, from, to, dir);
+        const polygon = [...pts, ...corners];
+        return { polygon, corners, inside: probes.filter((probe) => isPointInPolygon2D(probe, polygon)).length };
+      });
+      if (ways[0]!.inside === ways[1]!.inside) {
+        issues.push({ kind: 'side', ends, wallNames: names(onRoof) });
+        continue;
+      }
+      const { polygon, corners } = ways[0]!.inside > ways[1]!.inside ? ways[0]! : ways[1]!;
+      accept(onRoof, polygon, corners.some((p) => !near(p, head) && !near(p, tail)), noHeights ? ends : undefined);
+    }
+    // Each loose end is paired with the nearest other one: the gap a wall would close.
+    while (loose.length > 0) {
+      const a = loose.shift()!;
+      let k = -1;
+      loose.forEach((b, i) => {
+        if (k < 0 || Math.hypot(b.p.x - a.p.x, b.p.y - a.p.y) < Math.hypot(loose[k]!.p.x - a.p.x, loose[k]!.p.y - a.p.y)) k = i;
+      });
+      const b = k >= 0 ? loose.splice(k, 1)[0]! : null;
+      issues.push({
+        kind: 'gap',
+        wallNames: [...new Set([...a.chainWalls, ...(b?.chainWalls ?? [])])].sort(),
+        ends: b ? [{ wallName: a.wallName, p: a.p }, { wallName: b.wallName, p: b.p }] : [{ wallName: a.wallName, p: a.p }],
+      });
+    }
+
+    // 5. A part's roof over this one covers what is under it.
+    for (const { under } of over) footprints.push(...under);
+    const polygons = footprints.length === 0 ? [] : robustClipping('union', ...(footprints as [Polygon, ...Polygon[]]));
+    const planArea = planAreaOf(polygons);
+    const closing = planArea > 1e-6 ? [...closingWalls] : [];
+    return {
+      polygons,
+      planArea,
+      coverNames: [...names(closing), ...over.map(({ plane }) => plane.name)].sort(),
+      standing: standing.filter((s) => closing.some((c) => c.el === s.wall)),
+      issues,
+    };
+  }, (failure): RoofCutout => {
+    console.warn('[Roof cutout] polygon-clipping failed:', failure);
+    const covers = [...new Set([...segs.map((seg) => seg.el.name), ...runOnSlopes(roof, elements).map((plane) => plane.name)])].sort();
+    return { polygons: [], planArea: 0, coverNames: [], standing: [], issues: [{ kind: 'cannotCut', wallNames: covers }] };
+  });
 }
 
 const fmt = (p: P) => `(${p.x.toFixed(2)}, ${p.y.toFixed(2)})`;
@@ -812,9 +927,9 @@ export function roofFootprintIssueMessage(roofName: string, issue: RoofFootprint
     case 'gap': {
       const [a, b] = issue.ends;
       const where = b
-        ? `the gap is between "${a.wallName}" at ${fmt(a.p)} and "${b.wallName}" at ${fmt(b.p)}. Add a wall there`
-        : `"${a.wallName}" ends at ${fmt(a.p)} without meeting another wall or the roof edge. Extend it to a wall or the roof edge`;
-      return `${lead} do not close a footprint: ${where} or set their bottoms to Flat.`;
+        ? `the gap is between "${a.wallName}" at ${fmt(a.p)} and "${b.wallName}" at ${fmt(b.p)}. Add a wall there.`
+        : `"${a.wallName}" ends at ${fmt(a.p)} without meeting another wall or the roof edge. Extend it to a wall or the roof edge.`;
+      return `${lead} do not close a footprint: ${where}`;
     }
     case 'branch':
       return `${lead} meet at ${fmt(issue.at)}, so the footprint is not clear. Make only two walls meet at each point.`;
@@ -824,13 +939,21 @@ export function roofFootprintIssueMessage(roofName: string, issue: RoofFootprint
     }
     case 'noRoofAbove': {
       const [a, b] = issue.ends;
-      return `${lead} meet a roof above them at ${fmt(a.p)} and ${fmt(b.p)}, but no roof drawn above those ends joins them. Draw the roof over these walls, or add a wall between these ends.`;
+      return `${lead} meet a roof above them at ${fmt(a.p)} and ${fmt(b.p)}, but no roof drawn above those ends joins them. Draw the roof over these walls with "roof" in its name.`;
     }
+    case 'noRoofInside':
+      return `No roof is drawn over the space inside ${walls} on "${roofName}". Flip each wall that faces the wrong way, or draw the roof with "roof" in its name.`;
+    case 'uncut':
+      return `'${issue.flatName}' is over '${roofName}', with no walls on '${roofName}' between them. Set the bottoms of a dormer's walls to On roof and draw any that are missing, or end one roof where the other starts.`;
     case 'facing':
       return `"${issue.wallNames[0]}" faces into the space it encloses on "${roofName}". Flip the wall so it faces outward.`;
     case 'mixed': {
       const [a, b] = issue.ends;
       return `${lead} do not close a footprint: one end meets the roof and one stops at the roof edge (${fmt(a.p)} and ${fmt(b.p)}). Add a wall between these ends.`;
     }
+    case 'cannotCut':
+      return `Vulcan cannot find the part of "${roofName}" under ${walls}, so it cannot work out the roof's area. Move a corner of these a little, onto the roof edge or clear of it.`;
+    case 'cannotDraw':
+      return `Vulcan cannot draw "${roofName}" without the part under ${walls}, so the 3D view shows the whole roof. Its area leaves that part out. Move a corner of these a little, onto the roof edge or clear of it.`;
   }
 }

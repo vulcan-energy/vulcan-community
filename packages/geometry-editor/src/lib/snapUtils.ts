@@ -3,9 +3,15 @@
 
 import type { StackFloor } from './elementCanvasFloor';
 import type { Element } from '../geometry/types';
-import { isStoreyIndexPoint, networkPoint3, normalizeStoreyIndex, parseExtraJsonRecord, physicalZUsesFloorId } from './elementCanvasFloor';
+import { getElementCanvasFloorZValue, isStoreyIndexPoint, networkPoint3, normalizeStoreyIndex, parseExtraJsonRecord, physicalZUsesFloorId, type CanvasFloorListEntry } from './elementCanvasFloor';
 import type { SnapEvent } from './snapEvent';
+import type { PlanCornerHit } from './planCorners';
 import { roundToTwoDecimals } from '../geometry/constants';
+import { fhsFloorCodeForCanvasFloor } from './storeySemantics';
+import { keptTargetName } from './keptValues';
+import { glazingHost, isConservatoryGlazing } from './hemieBundles';
+import { isRoofHost } from './pvHostDerivation';
+import type { TargetRules } from '../../../geometry-editor-host/src/schemaPort';
 
 /** Two-point “wall line” types that participate in mutual segment snapping while drawing. */
 export const LINE_WALL_SNAP_TYPES: ReadonlySet<string> = new Set<string>([
@@ -119,7 +125,7 @@ function isBuildingElement(element: ConnectivityElement): boolean {
 }
 
 /** Half the 0.01 m grid service-line ends are rounded to: absorbs that rounding, invisible on screen. */
-export const SERVICE_POINT_COINCIDENCE_EPS_M = 0.005;
+const SERVICE_POINT_COINCIDENCE_EPS_M = 0.005;
 
 /** Same canvas storey: building elements snap in plan, so their z only has to share a storey. */
 function sameStorey(aZ: unknown, bZ: unknown): boolean {
@@ -181,7 +187,7 @@ function isPlacedSystem(element: Element, subcategory: string): boolean {
 
 /**
  * Names of the HeatSourceWet a cylinder heats from: the HeatSourceWet heat sources of its
- * StorageTank entries, wrapped (`HotWaterSource.<name>`) or the legacy flat payload the model
+ * storage tank and smart hot water tank entries, wrapped (`HotWaterSource.<name>`) or the legacy flat payload the model
  * transform wraps under the row name.
  */
 function cylinderHeatSourceNames(cylinder: Element): Set<string> {
@@ -191,8 +197,8 @@ function cylinderHeatSourceNames(cylinder: Element): Set<string> {
   const tanks = wrapped ? Object.values(wrapped) : extra?.type ? [extra] : [];
   for (const tank of tanks) {
     const record = parseExtraJsonRecord(tank);
-    // The model transform attaches primary pipework to StorageTank sources only; a combi has none.
-    if (record?.type !== 'StorageTank') continue;
+    // The model transform attaches primary pipework to a storage tank and a smart hot water tank only; a combi has none.
+    if (record?.type !== 'StorageTank' && record?.type !== 'SmartHotWaterTank') continue;
     for (const [key, source] of Object.entries(parseExtraJsonRecord(record.HeatSource) ?? {})) {
       const heatSource = parseExtraJsonRecord(source);
       if (heatSource?.type !== 'HeatSourceWet') continue;
@@ -203,7 +209,7 @@ function cylinderHeatSourceNames(cylinder: Element): Set<string> {
 }
 
 /**
- * Each placed cylinder (a HotWaterSource System row with a StorageTank) with each placed
+ * Each placed cylinder (a HotWaterSource System row with a storage tank or a smart hot water tank) with each placed
  * HeatSourceWet System row it heats from. Sorted by cylinder then heat source id.
  */
 export function primaryPipeworkPlantPairs(elements: ReadonlyArray<Element>): Array<{ heatSource: Element; cylinder: Element }> {
@@ -223,7 +229,7 @@ export function primaryPipeworkPlantPairs(elements: ReadonlyArray<Element>): Arr
 }
 
 /** Ids of the plant a primary pipe ends on: every heat source and cylinder of a pair (never a combi). */
-export function pairedPrimaryPlantIds(elements: ReadonlyArray<Element>): Set<string> {
+function pairedPrimaryPlantIds(elements: ReadonlyArray<Element>): Set<string> {
   return new Set(primaryPipeworkPlantPairs(elements).flatMap(({ heatSource, cylinder }) => [heatSource.id, cylinder.id]));
 }
 
@@ -394,7 +400,7 @@ export function buildGeometrySnapCacheFromTargets(
   };
 }
 
-export function getNearbySnapCornerTargets(
+function getNearbySnapCornerTargets(
   snapCache: GeometrySnapCache,
   point: { x: number; y: number },
   tolerance: number,
@@ -508,7 +514,7 @@ export function buildGeometrySnapCache(
     if ((edgeOnly && !(el && isExtraEdge?.(el))) || coords.length !== 2) continue;
     wallSegments.push({
       elementId: id,
-      elementName: (el as any).name || '',
+      elementName: el.name || '',
       order: wallOrder++,
       A: coords[0],
       B: coords[1],
@@ -517,6 +523,62 @@ export function buildGeometrySnapCache(
   }
 
   return buildGeometrySnapCacheFromTargets(cornerTargets, wallSegments);
+}
+
+/** What is drawn or dragged, for the other storeys' elements it lines up with. */
+export type SnapSubject = 'label' | 'fabric' | 'opening' | 'onRoof' | 'onWindow' | 'junction' | 'service' | 'object';
+
+const SERVICE_TYPES: ReadonlySet<unknown> = new Set(['System', 'MechanicalVentilation', 'MechanicalVentilationDuctwork', 'MechanicalVentilationTerminal', 'WaterPipework']);
+
+/** What the Shading tool puts a window's shading on (`GeometryCanvas`), on any storey: a window on a wall. */
+export const isShadingHost = (element: Element | undefined): element is Element =>
+  element?.type === 'BuildingElementTransparent' && element.coordinates?.length === 2;
+
+/** Stands on a roof plane (`findHostRoofId`): a solar panel or a rooflight. */
+const isOnRoof = (type: string | undefined, polygon: boolean) => type === 'OnSiteGeneration' || (type === 'BuildingElementTransparent' && polygon);
+
+/** `polygon`: it is drawn as an outline, not a line or a point. `door`: an opaque element that is an external door. */
+export function snapSubject(type: string | undefined, polygon = false, door = false): SnapSubject {
+  if (isOnRoof(type, polygon)) return 'onRoof';
+  if (type === 'BuildingElementTransparent' || door) return 'opening';
+  if (type === 'WindowShading') return 'onWindow';
+  if (type === 'ThermalBridgeLinear' || type === 'ThermalBridgePoint') return 'junction';
+  if (SERVICE_TYPES.has(type)) return 'service';
+  return type?.startsWith('BuildingElement') ? 'fabric' : 'object';
+}
+
+/**
+ * Whether a point drawn or dragged on `storey` can snap to `target`: the one storey rule, for drawing and dragging in 2D
+ * and 3D. A target belongs to that storey, or is what the subject goes on, stands on or joins on another one:
+ * - a panel or a rooflight goes on a roof of any storey, beside what is on it, and window shading on any window: what
+ *   their host finders find. Every other host (a door's or window's wall, a dormer's slope, a bay's, fan's, vent's or
+ *   terminal's wall) is found on the storey drawn on only;
+ * - fabric stands on the walls of the storey below (a basement is drawn under the walls above it), and an opening also
+ *   lines up with the windows and doors there;
+ * - a thermal bridge runs where the fabric of two storeys meets;
+ * - a duct or pipe goes on from one on any storey, with the plant and terminals it joins.
+ * A space label and any other object take only their own storey: a ridge or a partition upstairs is no corner of a room.
+ */
+export function snapsAcrossStoreys(
+  subject: SnapSubject,
+  target: Element,
+  storey: number,
+  floors?: readonly CanvasFloorListEntry[],
+): boolean {
+  const own = Math.floor(storey);
+  const other = getElementCanvasFloorZValue(target, floors);
+  if (other === undefined || other === own) return true;
+  const standsOn = other === own - 1 || (own < 0 && other === own + 1);
+  const wall = isLineWallElementForSnap(target) && target.coordinates?.length === 2;
+  switch (subject) {
+    case 'fabric': return standsOn && wall;
+    case 'opening': return standsOn && (wall || target.type === 'BuildingElementTransparent');
+    case 'onRoof': return (standsOn && wall) || isRoofHost(target) || isOnRoof(target.type, (target.coordinates?.length ?? 0) >= 3);
+    case 'onWindow': return isShadingHost(target);
+    case 'junction': return Math.abs(other - own) === 1 && isBuildingElement(target);
+    case 'service': return SERVICE_TYPES.has(target.type);
+    default: return false;
+  }
 }
 
 function forEachCachedWallSegmentXY(
@@ -537,7 +599,7 @@ function forEachCachedWallSegmentXY(
 }
 
 /** Orthogonal draw ray from `last` toward `mouse` (same rule as constrainPointOrthogonally). */
-export function pointOnOrthogonalRayForDraw(
+function pointOnOrthogonalRayForDraw(
   last: { x: number; y: number },
   mouse: { x: number; y: number },
   p: { x: number; y: number },
@@ -553,7 +615,7 @@ export function pointOnOrthogonalRayForDraw(
 /**
  * Closest point on segment AB to the axis-aligned infinite ray from `last` through `mouse`.
  */
-export function intersectOrthogonalRayWithSegment(
+function intersectOrthogonalRayWithSegment(
   last: { x: number; y: number },
   mouse: { x: number; y: number },
   A: { x: number; y: number },
@@ -628,7 +690,7 @@ export const translateShapeToSnapFromCache = (
   return { coords: movedCoords, snappedIndex: null };
 };
 
-export const snapCornerToOtherCorners = (
+const snapCornerToOtherCorners = (
   point: {x:number,y:number},
   selfElementId: string,
   elementsById: Record<string, Element>,
@@ -734,9 +796,11 @@ export const projectSegmentOntoParent = (
   const vx = PB.x - PA.x; const vy = PB.y - PA.y;
   const vlen = Math.hypot(vx, vy) || 1; const ux = vx / vlen; const uy = vy / vlen;
   const tRaw = ((cx - PA.x) * vx + (cy - PA.y) * vy) / (vlen * vlen);
-  const t = Math.min(1, Math.max(0, tRaw));
-  const px = PA.x + t * vx; const py = PA.y + t * vy;
   const half = length / 2;
+  // The whole opening stays on the wall when it fits; one wider than the wall keeps its middle on it.
+  const end = length <= vlen ? half / vlen : 0;
+  const t = Math.min(1 - end, Math.max(end, tRaw));
+  const px = PA.x + t * vx; const py = PA.y + t * vy;
   const A = { x: px - half * ux, y: py - half * uy, z: CA.z };
   const B = { x: px + half * ux, y: py + half * uy, z: CB.z };
   return [A, B];
@@ -753,25 +817,74 @@ type CachedWallProjectionOptions = {
   isCandidate?: (segment: SnapWallSegmentTarget) => boolean;
 };
 
-/** A window's host: an external wall. */
+/** A window's host: an external wall. HEM:FHS's window is always to outside air. */
 const WINDOW_HOST_TYPES: ReadonlySet<string> = new Set(['BuildingElementOpaque']);
-const PARTY_OR_SHELTERED_DOOR_HOST_TYPES: ReadonlySet<string> = new Set([
+/**
+ * On an existing building on HEM:EPC (construction bands) a window also goes in a wall to an
+ * unheated space (a window to a garage) or a party wall: HEMIE takes a window in a sheltered or party
+ * wall (`window.py` `building_element`), and `hemie.rs` sends one with its wall.
+ */
+const EXISTING_EPC_WINDOW_HOST_TYPES: ReadonlySet<string> = new Set(['BuildingElementOpaque', 'BuildingElementAdjacentUnconditionedSpace_Simple', 'BuildingElementPartyWall']);
+/**
+ * A door's host walls on every target: an external wall, a party wall or a wall to an unheated space
+ * (a flat's front door to its corridor). The converter sends a door in a party or unheated-space wall
+ * as its own element of that wall's kind (`builder.rs` `openings_in_party_or_sheltered_walls_as_their_walls`;
+ * HEMIE's `party_or_sheltered_door` on an existing building).
+ */
+export const DOOR_HOST_TYPES: ReadonlySet<string> = new Set([
   'BuildingElementOpaque',
   'BuildingElementPartyWall',
   'BuildingElementAdjacentUnconditionedSpace_Simple',
 ]);
+
+/** The wall types a window (or a door) goes in on this pathway; `existingEpc` is the target's construction bands. */
+export const openingHostTypes = (kind: 'window' | 'door' | null | undefined, existingEpc: boolean): ReadonlySet<string> =>
+  kind === 'door' ? DOOR_HOST_TYPES : existingEpc ? EXISTING_EPC_WINDOW_HOST_TYPES : WINDOW_HOST_TYPES;
+
 /**
- * A door's host walls. Every target takes a door on an external wall; HEM:EPC's existing-building
- * converter also takes one on a party or sheltered wall (a flat's front door onto a corridor). FHS
- * does not: it would export that door as external and leave the host wall's area un-netted.
+ * A window that takes a trickle vent, from the window form's Add trickle vent or the Part F vent plan: one to
+ * outside air, not in a party wall or a wall to an unheated space (which only an existing building on
+ * HEM:EPC takes), and not a conservatory's glazing.
  */
-export const doorHostTypes = (partyOrShelteredDoors: boolean): ReadonlySet<string> =>
-  partyOrShelteredDoors ? PARTY_OR_SHELTERED_DOOR_HOST_TYPES : WINDOW_HOST_TYPES;
+export function opensToOutsideAir(window: Element, elements: readonly Element[]): boolean {
+  const host = glazingHost(window, elements);
+  return host?.type !== 'BuildingElementPartyWall' && host?.type !== 'BuildingElementAdjacentUnconditionedSpace_Simple'
+    && !isConservatoryGlazing(window, elements);
+}
+
+type WindowTarget = Pick<TargetRules, 'targetLabel' | 'constructionBands' | 'modelProfile' | 'pathwayUnstated'>;
+
+/**
+ * Why the target takes no window in `wall`, a party wall or a wall to an unheated space off an existing
+ * building, with the fix; null for any other wall. The one wording: the Window tool says it as it
+ * refuses the line (`windowWallRefusalAt`), and validation on a window saved there.
+ */
+export function windowWallRefusal(wall: Element, rules: WindowTarget): string | null {
+  if (wall.coordinates?.length !== 2 || !DOOR_HOST_TYPES.has(wall.type) || openingHostTypes('window', rules.constructionBands).has(wall.type)) return null;
+  const party = wall.type === 'BuildingElementPartyWall';
+  const is = `'${wall.name}' is ${party ? 'a party wall' : 'an unheated boundary wall'}.`;
+  // A party wall stays one: the fix is the window's place, not the wall's kind.
+  const fix = `Put the window in an outside wall${party ? '' : `, or make '${wall.name}' an outside wall`}`;
+  // HEM:EPC before the dwelling is a new build or existing: an existing building takes the window.
+  if (rules.pathwayUnstated) return `${is} ${rules.targetLabel} takes a window in it only on an existing building. Put the window in an outside wall, ${party ? '' : `make '${wall.name}' an outside wall, `}or make the dwelling an existing building in Global Settings.`;
+  const route = keptTargetName(rules) ?? rules.targetLabel;
+  return `${is} ${route[0]!.toUpperCase()}${route.slice(1)} takes no window in it. ${fix}.`;
+}
+
+/** What the Window tool says when it places no window because the line is on a wall the target takes none in (`windowWallRefusal`); null otherwise. */
+export function windowWallRefusalAt(
+  childCoords: Array<{x:number,y:number,z:number}>,
+  snapCache: GeometrySnapCache,
+  elementsById: Record<string, Element>,
+  tolerance: number,
+  rules: WindowTarget,
+): string | null {
+  const hit = resolveOpeningSegmentParentFromCache(childCoords, snapCache, elementsById, '', tolerance, DOOR_HOST_TYPES);
+  return hit ? windowWallRefusal(elementsById[hit.parentId]!, rules) : null;
+}
 
 /** What the Door tool says when the drawn line is not on a wall a door can go in. */
-export const doorOffWallMessage = (partyOrShelteredDoors: boolean): string => (partyOrShelteredDoors
-  ? 'Draw the door along an outside, party or sheltered wall. A door between two rooms is not drawn.'
-  : 'Draw the door along an outside wall. Leave out a door onto a corridor or between two rooms: it counts as part of that wall.');
+export const DOOR_OFF_WALL_MESSAGE = 'Draw the door along an outside wall, a party wall or a wall to an unheated space. Do not draw a door between two rooms.';
 
 function isOpaqueLineWallParent(
   hit: OpeningParentHit | null,
@@ -787,7 +900,7 @@ function floorStoreyIndex(value: unknown): number | null {
   return Number.isFinite(numeric) ? Math.floor(numeric) : null;
 }
 
-function isSameOpeningStorey(
+export function isSameOpeningStorey(
   childCoords: Array<{x:number,y:number,z:number}>,
   parent: Element | undefined,
 ): boolean {
@@ -809,6 +922,35 @@ function isOpeningParentCandidate(
     parent.coordinates?.length === 2 &&
     isSameOpeningStorey(childCoords, parent) &&
     (!accepts || accepts(parent));
+}
+
+/**
+ * What the Door tool says when it places no door (`resolveOpeningSegmentParentFromCache` found no host). A line over
+ * a wall of its own floor (one that takes no door, as that resolver refused it) or over no wall is off every wall a
+ * door goes in (`DOOR_OFF_WALL_MESSAGE`). Only where its own floor has no wall there, a door wall on another floor
+ * under the line, by plan position, is named with the floor's code (`fhsFloorCodeForCanvasFloor`).
+ */
+export function doorOffWallMessage(
+  childCoords: Array<{x:number,y:number,z:number}>,
+  snapCache: GeometrySnapCache,
+  elementsById: Record<string, Element>,
+  tolerance: number,
+): string {
+  const [A, B] = childCoords;
+  if (!A || !B) return DOOR_OFF_WALL_MESSAGE;
+  const midpoint = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
+  const wallUnder = (onOwnFloor: boolean) => findNearestWallProjectionFromCache(midpoint, snapCache, '', tolerance, {
+    isCandidate: (segment) => {
+      const wall = elementsById[segment.elementId];
+      if (!isLineWallElementForSnap(wall) || wall!.coordinates?.length !== 2) return false;
+      return onOwnFloor ? isSameOpeningStorey(childCoords, wall) : !isSameOpeningStorey(childCoords, wall) && DOOR_HOST_TYPES.has(wall!.type as string);
+    },
+  });
+  if (wallUnder(true)) return DOOR_OFF_WALL_MESSAGE;
+  const other = wallUnder(false);
+  if (!other) return DOOR_OFF_WALL_MESSAGE;
+  const floor = fhsFloorCodeForCanvasFloor(Math.floor(Number(elementsById[other.parentId]!.coordinates![0]!.z)));
+  return `Show ${floor}, then draw the door on ${other.parentName}.`;
 }
 
 export const resolveOpeningSegmentParentFromCache = (
@@ -858,13 +1000,16 @@ export const resolveOpeningSegmentParentFromCache = (
   };
 };
 
-export const findNearestWallProjection = (
+/** The canvas's snap tolerance (m) and angle-snap tolerance (degrees): the one owner for every canvas. */
+export const CANVAS_TOLERANCES = { snapTol: 0.1, angleTol: 2 } as const;
+
+const findNearestWallProjection = (
   point: {x:number,y:number},
   elementsById: Record<string, Element>,
   excludeElementId: string,
   tolerance: number
 ): { parentId: string, parentName: string, proj: {x:number,y:number}, t: number } | null => {
-  let best: any = null;
+  let best: { parentId: string, parentName: string, proj: {x:number,y:number}, t: number } | null = null;
   let bestD = Infinity;
   for (const id of Object.keys(elementsById)) {
     if (id === excludeElementId) continue;
@@ -872,7 +1017,7 @@ export const findNearestWallProjection = (
     if (!isLineWallElementForSnap(el)) continue;
     const cc = el!.coordinates || [];
     if (cc.length === 2) {
-      const [A,B] = cc as any;
+      const [A,B] = cc;
       const vx = B.x - A.x; const vy = B.y - A.y;
       const v2 = vx*vx + vy*vy; if (v2 === 0) continue;
       const tRaw = ((point.x - A.x)*vx + (point.y - A.y)*vy) / v2;
@@ -881,7 +1026,7 @@ export const findNearestWallProjection = (
       const d = Math.hypot(point.x - px, point.y - py);
       if (d <= tolerance && d < bestD) {
         bestD = d;
-        best = { parentId: id, parentName: (el as any).name || '', proj: { x: px, y: py }, t };
+        best = { parentId: id, parentName: el!.name || '', proj: { x: px, y: py }, t };
       }
     }
   }
@@ -926,7 +1071,7 @@ export const findNearestWallProjectionFromCache = (
 
 // Closest point on each candidate wall segment to fixedPoint (clamped to segment); picks the hit
 // nearest to the mouse (same preference order as draw snap “perpendicular” edge snap).
-export const findPerpendicularFootOnWallInfinite = (
+const findPerpendicularFootOnWallInfinite = (
   fixedPoint: {x:number,y:number},
   mouseWorld: {x:number,y:number},
   elementsById: Record<string, Element>,
@@ -940,7 +1085,7 @@ export const findPerpendicularFootOnWallInfinite = (
     const mouseD = Math.hypot(mouseWorld.x - foot.x, mouseWorld.y - foot.y);
     if (mouseD <= tolerance && mouseD < bestMouseDist) {
       bestMouseDist = mouseD;
-      best = { parentId: id, parentName: (el as any).name || '', foot };
+      best = { parentId: id, parentName: el.name || '', foot };
     }
   });
   return best;
@@ -980,6 +1125,8 @@ export type DrawSnapResult = {
   /** Shift-held orthogonal axis lock from last point */
   orthogonalAxisLock: boolean;
   snap?: SnapEvent;
+  /** The two plan lines of a plan-corner snap. */
+  planLines?: PlanCornerHit['lines'];
 };
 
 /**
@@ -999,8 +1146,9 @@ function resolveOrthogonalDrawSnap(params: {
   snapCache?: GeometrySnapCache;
   excludeElementId: string;
   snapTol: number;
+  snapCorners: boolean;
 }): DrawSnapResult {
-  const { mouseWorld, lastPoint, elementsById, snapCache, excludeElementId, snapTol } = params;
+  const { mouseWorld, lastPoint, elementsById, snapCache, excludeElementId, snapTol, snapCorners } = params;
   const orthoPoint = constrainPointOrthogonally(mouseWorld, lastPoint).point;
   const rayEps = Math.max(1e-9, snapTol * 1e-5);
   const snapTolSq = snapTol * snapTol;
@@ -1024,7 +1172,9 @@ function resolveOrthogonalDrawSnap(params: {
 
   // Tier 1: corners on orthogonal ray
   let hit1: Hit | null = null;
-  if (snapCache) {
+  if (!snapCorners) {
+    // The switch is off: a corner is not a target.
+  } else if (snapCache) {
     for (const v of getNearbySnapCornerTargets(snapCache, mouseWorld, snapTol)) {
       if (v.elementId === excludeElementId) continue;
       if (!pointOnOrthogonalRayForDraw(lastPoint, mouseWorld, v, rayEps)) continue;
@@ -1139,9 +1289,15 @@ function resolveOrthogonalDrawSnap(params: {
   };
 }
 
+/** A drawn corner or wall this near a plan corner is the same corner: the drawn one wins. */
+const DRAWN_OVER_PLAN_M = 0.05;
+/** A wall this near square as it ends at a plan corner stays square. */
+const PLAN_SQUARE_M = 0.02;
+
 /**
- * Unified plan snap for line / polygon / room drawing: corners beat edges; perpendicular foot on
- * segment beats general edge glide; orthogonal mode snaps only to targets on the axis-aligned ray.
+ * Where a draw click goes. A drawn corner beats a plan corner, a plan corner beats the square foot
+ * on a wall, then the wall's edge, then 0/90 degrees; with the axis lock held, only targets on the
+ * axis-aligned ray count.
  */
 export function resolveDrawSnapPoint(params: {
   mouseWorld: { x: number; y: number };
@@ -1152,6 +1308,14 @@ export function resolveDrawSnapPoint(params: {
   snapTol: number;
   orthogonalModifierHeld: boolean;
   angleTolDeg: number;
+  /** The imported plan's corner in reach of the pointer (`nearestPlanCorner`). */
+  planCorner?: PlanCornerHit | null;
+  /** An opening, which goes on a wall: a plan corner only sets how far along the wall. */
+  staysOnWall?: boolean;
+  snapCorners?: boolean;
+  snapAngles?: boolean;
+  /** The no-snap key is held: no target counts, and the axis lock still does. */
+  ignoreSnaps?: boolean;
 }): DrawSnapResult {
   const {
     mouseWorld,
@@ -1162,119 +1326,87 @@ export function resolveDrawSnapPoint(params: {
     snapTol,
     orthogonalModifierHeld,
     angleTolDeg,
+    staysOnWall = false,
+    snapCorners = true,
+    snapAngles = true,
+    ignoreSnaps = false,
   } = params;
+  // The corner the line starts from is not where it ends: a double click would make a line with no length.
+  const planCorner = params.planCorner && (!lastPoint || distanceSq(params.planCorner.point, lastPoint) > DRAWN_OVER_PLAN_M ** 2)
+    ? { ...params.planCorner, point: { x: roundToTwoDecimals(params.planCorner.point.x), y: roundToTwoDecimals(params.planCorner.point.y) } }
+    : null;
+  // A drawn point is on the 0.01 m grid, so 2 cm is two whole steps of it.
+  const nearSquare = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.sqrt(distanceSq(a, b)) <= PLAN_SQUARE_M + 1e-9;
+  const free: DrawSnapResult = { point: mouseWorld, geometrySnap: false, cardinalSnap: false, orthogonalAxisLock: false };
+  const onto = (point: { x: number; y: number }, snap: SnapEvent): DrawSnapResult =>
+    ({ ...free, point: { x: point.x, y: point.y }, geometrySnap: true, snap });
 
-  if (!lastPoint) {
-    const corner = snapCache
-      ? snapCornerToOtherCornersFromCache(mouseWorld, excludeElementId, snapCache, snapTol)
-      : snapCornerToOtherCorners(mouseWorld, excludeElementId, elementsById, snapTol);
-    if (corner) {
-      return {
-        point: { x: corner.x, y: corner.y },
-        geometrySnap: true,
-        cardinalSnap: false,
-        orthogonalAxisLock: false,
-        snap: {
-          kind: 'corner',
-          sourceElementId: corner.elementId,
-          sourceVertexOrder: corner.sourceVertexOrder,
-        },
-      };
-    }
-    const edge = snapCache
-      ? findNearestWallProjectionFromCache(mouseWorld, snapCache, excludeElementId, snapTol)
-      : findNearestWallProjection(mouseWorld, elementsById, excludeElementId, snapTol);
-    if (edge) {
-      return {
-        point: edge.proj,
-        geometrySnap: true,
-        cardinalSnap: false,
-        orthogonalAxisLock: false,
-        snap: { kind: 'parent-edge', sourceElementId: edge.parentId },
-      };
-    }
-    return {
-      point: mouseWorld,
-      geometrySnap: false,
-      cardinalSnap: false,
-      orthogonalAxisLock: false,
-    };
+  if (ignoreSnaps) {
+    return lastPoint && orthogonalModifierHeld
+      ? { ...free, point: constrainPointOrthogonally(mouseWorld, lastPoint).point, orthogonalAxisLock: true }
+      : free;
+  }
+  if (lastPoint && orthogonalModifierHeld) {
+    const locked = resolveOrthogonalDrawSnap({ mouseWorld, lastPoint, elementsById, snapCache, excludeElementId, snapTol, snapCorners });
+    if (locked.geometrySnap || !planCorner) return locked;
+    const level = constrainPointOrthogonally(planCorner.point, lastPoint).point;
+    const ray = locked.point;
+    const onRay = (level.x === lastPoint.x) === (ray.x === lastPoint.x) && nearSquare(level, planCorner.point);
+    return onRay
+      ? { ...locked, point: level, geometrySnap: true, snap: { kind: 'plan-corner' }, planLines: planCorner.lines }
+      : locked;
   }
 
-  if (orthogonalModifierHeld) {
-    return resolveOrthogonalDrawSnap({
-      mouseWorld,
-      lastPoint,
-      elementsById,
-      snapCache,
-      excludeElementId,
-      snapTol,
-    });
-  }
+  const cornerNear = (at: { x: number; y: number }, reach: number) => (snapCache
+    ? snapCornerToOtherCornersFromCache(at, excludeElementId, snapCache, reach)
+    : snapCornerToOtherCorners(at, excludeElementId, elementsById, reach));
+  const wallNear = (at: { x: number; y: number }, reach: number, only?: string) => (snapCache
+    ? findNearestWallProjectionFromCache(at, snapCache, excludeElementId, reach, only ? { isCandidate: (s) => s.elementId === only } : undefined)
+    : findNearestWallProjection(at, elementsById, excludeElementId, reach));
+  const footNear = (at: { x: number; y: number }, reach: number) => (lastPoint && snapAngles
+    ? snapCache
+      ? findPerpendicularFootOnWallInfiniteFromCache(lastPoint, at, snapCache, excludeElementId, reach)
+      : findPerpendicularFootOnWallInfinite(lastPoint, at, elementsById, excludeElementId, reach)
+    : null);
 
-  const corner = snapCache
-    ? snapCornerToOtherCornersFromCache(mouseWorld, excludeElementId, snapCache, snapTol)
-    : snapCornerToOtherCorners(mouseWorld, excludeElementId, elementsById, snapTol);
+  const corner = snapCorners
+    ? cornerNear(mouseWorld, snapTol) ?? (planCorner && cornerNear(planCorner.point, DRAWN_OVER_PLAN_M))
+    : null;
   if (corner) {
-    return {
-      point: { x: corner.x, y: corner.y },
-      geometrySnap: true,
-      cardinalSnap: false,
-      orthogonalAxisLock: false,
-      snap: {
-        kind: 'corner',
-        sourceElementId: corner.elementId,
-        sourceVertexOrder: corner.sourceVertexOrder,
-      },
-    };
+    return onto(corner, { kind: 'corner', sourceElementId: corner.elementId, sourceVertexOrder: corner.sourceVertexOrder });
   }
 
-  const perp = snapCache
-    ? findPerpendicularFootOnWallInfiniteFromCache(
-        lastPoint,
-        mouseWorld,
-        snapCache,
-        excludeElementId,
-        snapTol,
-      )
-    : findPerpendicularFootOnWallInfinite(
-        lastPoint,
-        mouseWorld,
-        elementsById,
-        excludeElementId,
-        snapTol,
-      );
-  if (perp) {
-    return {
-      point: perp.foot,
-      geometrySnap: true,
-      cardinalSnap: false,
-      orthogonalAxisLock: false,
-      snap: { kind: 'perp-foot', sourceElementId: perp.parentId },
-    };
+  if (planCorner) {
+    const hostId = staysOnWall ? wallNear(mouseWorld, snapTol)?.parentId : undefined;
+    const wall = staysOnWall
+      ? hostId && wallNear(planCorner.point, Math.hypot(planCorner.point.x - mouseWorld.x, planCorner.point.y - mouseWorld.y) + snapTol, hostId)
+      : wallNear(planCorner.point, DRAWN_OVER_PLAN_M);
+    if (wall) {
+      const foot = footNear(wall.proj, PLAN_SQUARE_M);
+      // Square to the wall, else level or plumb where that line meets it.
+      const ends = elementsById[wall.parentId]?.coordinates;
+      const level = lastPoint && snapAngles && ends?.length === 2 ? intersectOrthogonalRayWithSegment(lastPoint, wall.proj, ends[0], ends[1]) : null;
+      const end = foot?.parentId === wall.parentId ? foot.foot : level && nearSquare(level, wall.proj) ? level : wall.proj;
+      return onto(end, { kind: 'parent-edge', sourceElementId: wall.parentId });
+    }
+    if (!staysOnWall) {
+      const level = lastPoint && snapAngles ? constrainPointOrthogonally(planCorner.point, lastPoint).point : null;
+      const point = level && nearSquare(level, planCorner.point) ? level : planCorner.point;
+      return { ...onto(point, { kind: 'plan-corner' }), planLines: planCorner.lines };
+    }
   }
 
-  const edge = snapCache
-    ? findNearestWallProjectionFromCache(mouseWorld, snapCache, excludeElementId, snapTol)
-    : findNearestWallProjection(mouseWorld, elementsById, excludeElementId, snapTol);
-  if (edge) {
-    return {
-      point: edge.proj,
-      geometrySnap: true,
-      cardinalSnap: false,
-      orthogonalAxisLock: false,
-      snap: { kind: 'parent-edge', sourceElementId: edge.parentId },
-    };
-  }
+  const perp = footNear(mouseWorld, snapTol);
+  if (perp) return onto(perp.foot, { kind: 'perp-foot', sourceElementId: perp.parentId });
 
+  const edge = wallNear(mouseWorld, snapTol);
+  if (edge) return onto(edge.proj, { kind: 'parent-edge', sourceElementId: edge.parentId });
+
+  if (!lastPoint || !snapAngles) return free;
   const res = applyAngleSnapIfClose(mouseWorld, lastPoint, angleTolDeg);
-  return {
-    point: res.point,
-    geometrySnap: false,
-    cardinalSnap: res.snapped,
-    orthogonalAxisLock: false,
-    snap: res.snapped ? { kind: 'cardinal', value: res.cardinal } : undefined,
-  };
+  return res.snapped
+    ? { ...free, point: res.point, cardinalSnap: true, snap: { kind: 'cardinal', value: res.cardinal } }
+    : free;
 }
 
 export const findClosestPointOnPolygon = (
@@ -1336,7 +1468,7 @@ export type GetExactSnappedVerticesOptions = {
  * and, for a primary pipe, the paired heat source and cylinder (`pairedPlantIds`, called lazily).
  * Undefined (any partner) for every other type, so TBs still count wall corners.
  */
-export function snapPartnerFilter(
+function snapPartnerFilter(
   element: Element,
   pairedPlantIds: () => ReadonlySet<string>,
 ): ((other: Element) => boolean) | undefined {
@@ -1434,7 +1566,7 @@ export function planOrthogonalBend(
 /** Drawn ends sit on the 0.01 m grid, so a tee on a diagonal segment can land up to ~7 mm off its line in plan. */
 const TEE_ON_SEGMENT_TOL_M = 0.01;
 /** Closer than this to a segment end, a tee would leave a stub: the drawn end lands on that end instead. */
-export const TEE_MIN_STUB_M = 0.05;
+const TEE_MIN_STUB_M = 0.05;
 
 export type ServiceLineTeeSplit = {
   /** Index into `ends` of the drawn end that tees in; the caller moves that end onto `point`. */
@@ -1703,7 +1835,7 @@ const DEFAULT_WALL_SUPPORTED_VERTEX_TOLERANCE_M = 0.01;
  * `p` lies on two-point `wall`'s span in plan, same storey: within `tolerance` of the segment and
  * between its ends (a point just past an end is not on it).
  */
-function onLineWallSpan(
+export function onLineWallSpan(
   p: ConnectivityPoint,
   wall: Element,
   tolerance = DEFAULT_WALL_SUPPORTED_VERTEX_TOLERANCE_M,
@@ -1753,7 +1885,7 @@ export const getWallSupportedSnappedVertices = (
 };
 
 // Helper to calculate angle between two line segments sharing a vertex
-export const calculateAngleBetweenSegments = (
+const calculateAngleBetweenSegments = (
   element1: Element,
   element2: Element,
   vertexIndex: number

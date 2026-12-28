@@ -67,6 +67,10 @@ const NAMED_UI_ONLY_EXTRA_JSON_KEYS: &[&str] = &[
     "thermal_bridge_solver",
 ];
 
+/// The editor's tags of a bay, conservatory or roof part, and of the wall it cuts. The converter reads
+/// them from the rows, so the browser keeps them (they are not in `EXTRA_JSON_UI_KEYS`); HEM never does.
+const PART_TAG_KEYS: &[&str] = &["hemie_bundle", "hemie_host_split"];
+
 /// Whether a window (`linked_wall`) or door (`parent_element`) of zone `zone` is in element `name`.
 fn hosts_openings(
     csv: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
@@ -134,44 +138,101 @@ fn move_radiator_mass_to_circuit(
     }
 }
 
+/// An emitter's link to a space heating the model does not have: the one text for E052.
+fn unknown_space_heating_message(emitter: &str, system: &str) -> String {
+    format!(
+        "Wet emitter '{emitter}' names space heating '{system}', which the model does not have. Choose its space heating, or add '{system}'."
+    )
+}
+
+/// The name of the first emitter of a space heating's linked emitters.
+fn emitter_name(emitters: &[BTreeMap<String, Value>]) -> &str {
+    emitters
+        .first()
+        .and_then(|row| row.get("Name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
 /// A message naming a system by its model key, named instead by the row the user wrote. A type
 /// word in front that the row name already starts with goes ("Back boiler 'back boiler'" on the
 /// row "Back boiler" reads "'Back boiler'"), so the name is not said twice. One word before the
 /// type phrase goes with it ("Direct electric boiler 'eb'" on the row "Electric boiler" reads
 /// "'Electric boiler'"); two or more words before it stay ("The data has no 'Heat pump'").
-fn name_row(message: &str, key: &str, row: &str) -> String {
-    let quoted = format!("'{key}'");
-    let Some(at) = message.find(&quoted) else {
-        return message.to_string();
-    };
-    let before = &message[..at];
-    let words: Vec<&str> = before.split_whitespace().collect();
-    let lower_row = row.to_lowercase();
-    let cut = (1..=words.len().min(3))
-        .rev()
-        .find(|&k| {
-            let phrase = words[words.len() - k..].join(" ").to_lowercase();
-            lower_row == phrase || lower_row.starts_with(&format!("{phrase} "))
-        })
-        .map(|k| {
-            let phrase = words[words.len() - k..].join(" ");
-            before.trim_end().len() - phrase.len()
-        });
-    // A single word left in front starts the same type phrase.
-    let cut = cut.map(|end| {
-        if before[..end].split_whitespace().count() == 1 {
-            0
-        } else {
-            end
+///
+/// One pass over `message`: each token in single or double quotes that `row_of` knows is named
+/// by its row, with the type phrase in front cut as above. A row written in is never
+/// read again, so one rename cannot feed another (row "hp" holding key "boiler", row "Boiler"
+/// holding key "hp").
+fn name_keys<'r>(message: &str, row_of: impl Fn(&str) -> Option<&'r str>) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(at) = rest.find(['\'', '"']) {
+        let quote = &rest[at..at + 1];
+        let after = &rest[at + 1..];
+        let renamed = after
+            .find(quote)
+            .and_then(|end| Some((end, row_of(&after[..end])?)));
+        let Some((end, row)) = renamed else {
+            // Not a key (an apostrophe, or a name no row holds): its closing quote may open one.
+            out.push_str(&rest[..=at]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..at]);
+        let words: Vec<&str> = out.split_whitespace().collect();
+        let lower_row = row.to_lowercase();
+        let cut = (1..=words.len().min(3))
+            .rev()
+            .find(|&k| {
+                let phrase = words[words.len() - k..].join(" ").to_lowercase();
+                lower_row == phrase || lower_row.starts_with(&format!("{phrase} "))
+            })
+            .map(|k| {
+                let phrase = words[words.len() - k..].join(" ");
+                out.trim_end().len() - phrase.len()
+            });
+        // A single word left in front starts the same type phrase.
+        if let Some(end) = cut {
+            out.truncate(if out[..end].split_whitespace().count() == 1 {
+                0
+            } else {
+                end
+            });
         }
-    });
-    let head = cut.map_or(before, |end| &before[..end]);
-    format!("{head}'{row}'{}", &message[at + quoted.len()..]).replace(&quoted, &format!("'{row}'"))
+        out.push_str(quote);
+        out.push_str(row);
+        out.push_str(quote);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The one renaming of a message: `name_keys` with the row of the system the message is on
+/// (`own`: its key and row) first, then the keys one row holds (`keys`: a key two rows hold maps
+/// to `None` and stays). A message that starts with its system's key ("Heat source wet: …") starts
+/// with the row instead.
+fn name_system_keys_in(
+    message: &str,
+    own: Option<(&str, &str)>,
+    keys: &BTreeMap<String, Option<&str>>,
+) -> String {
+    let row_of = |key: &str| match own {
+        Some((own_key, row)) if key == own_key => Some(row),
+        _ => keys.get(key).copied().flatten(),
+    };
+    match own.and_then(|(key, row)| Some((row, message.strip_prefix(&format!("{key}: "))?))) {
+        Some((row, rest)) => format!("'{row}': {}", name_keys(rest, row_of)),
+        None => name_keys(message, row_of),
+    }
 }
 
 #[cfg(test)]
 mod name_row_tests {
-    use super::name_row;
+    fn name_row(message: &str, key: &str, row: &str) -> String {
+        super::name_keys(message, |token| (token == key).then_some(row))
+    }
 
     #[test]
     fn a_row_name_is_said_once() {
@@ -221,6 +282,54 @@ mod name_row_tests {
             "It names a 'Attic'."
         );
     }
+
+    #[test]
+    fn keys_are_named_in_one_pass() {
+        use std::collections::BTreeMap;
+        let keys: BTreeMap<String, Option<&str>> = [
+            ("hp".to_string(), Some("Boiler")),
+            ("boiler".to_string(), Some("hp")),
+            ("hw".to_string(), Some("Cylinder")),
+            ("shared".to_string(), None),
+        ]
+        .into();
+        let name = |message: &str| super::name_system_keys_in(message, None, &keys);
+        // One rename never feeds another.
+        assert_eq!(name("'hp' and 'boiler'."), "'Boiler' and 'hp'.");
+        // Double quotes too; an apostrophe does not swallow the key after it.
+        assert_eq!(
+            name(r#"It has 2: "hw", "hp". The assessor's 'hw' too."#),
+            r#"It has 2: "Cylinder", "Boiler". The assessor's 'Cylinder' too."#
+        );
+        // A key two rows hold stays.
+        assert_eq!(name("'shared' and 'hw'."), "'shared' and 'Cylinder'.");
+    }
+
+    /// Row "Boiler" holds key `Heat source wet`; a second row named "Heat source wet" holds key
+    /// `Heat source wet 2`. A message on the second names it once, by its own row.
+    #[test]
+    fn a_message_on_a_system_is_renamed_once() {
+        use std::collections::BTreeMap;
+        let keys: BTreeMap<String, Option<&str>> = [
+            ("Heat source wet".to_string(), Some("Boiler")),
+            ("Heat source wet 2".to_string(), Some("Heat source wet")),
+        ]
+        .into();
+        let own = Some(("Heat source wet 2", "Heat source wet"));
+        let name = |message: &str| super::name_system_keys_in(message, own, &keys);
+        assert_eq!(
+            name("'Heat source wet 2' needs a product."),
+            "'Heat source wet' needs a product."
+        );
+        assert_eq!(
+            name("Heat source wet 2: heat network has no answer."),
+            "'Heat source wet': heat network has no answer."
+        );
+        assert_eq!(
+            name("'Heat source wet 2' and 'Heat source wet'."),
+            "'Heat source wet' and 'Boiler'."
+        );
+    }
 }
 
 fn builtin_energy_supply(name: &str) -> Option<Value> {
@@ -233,6 +342,10 @@ fn builtin_energy_supply(name: &str) -> Option<Value> {
 
 /// A blank heat network factor's code (`build_heat_network_supplies`).
 pub(crate) const HEAT_NETWORK_FACTOR: &str = "E_HEAT_NETWORK_FACTOR";
+
+/// A zone with no volume or rest of dwelling area, or whose thermal bridging the others' cannot join,
+/// when FHS merges the zones (`consolidate_zones_for_fhs`).
+pub(crate) const MERGED_ZONE_INPUT: &str = "E_MERGED_ZONE_INPUT";
 
 /// The factors a heat network declares, keyed as HEM names them (`CustomEnergySourceFactor`,
 /// input.rs), with their words in a message.
@@ -269,6 +382,82 @@ fn collect_referenced_energy_supplies(value: &Value, referenced: &mut BTreeSet<S
     }
 }
 
+/// Every energy supply a model entry names (`EnergySupply`, `EnergySupply_aux`) must be one the
+/// model defines: the engine stops on any other. Each is an error at the field that names it, so
+/// the editor shows it on that row, with the supplies the model has. One check for every
+/// referencing field (appliances, heat sources, hot water, ventilation, PV, batteries).
+pub(crate) fn check_energy_supply_references(model: &Value, errors: &mut Vec<ValidationError>) {
+    fn walk(value: &Value, path: &mut Vec<String>, found: &mut Vec<(Vec<String>, String)>) {
+        match value {
+            Value::Object(obj) => {
+                for (key, child) in obj {
+                    path.push(key.clone());
+                    match child.as_str() {
+                        Some(name)
+                            if matches!(key.as_str(), "EnergySupply" | "EnergySupply_aux") =>
+                        {
+                            found.push((path.clone(), name.to_string()))
+                        }
+                        _ => walk(child, path, found),
+                    }
+                    path.pop();
+                }
+            }
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    path.push(i.to_string());
+                    walk(item, path, found);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let defined: Vec<&str> = model["EnergySupply"]
+        .as_object()
+        .map(|supplies| supplies.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let mut found = Vec::new();
+    walk(model, &mut Vec::new(), &mut found);
+    for (path, name) in found {
+        if path.first().map(String::as_str) == Some("EnergySupply")
+            || defined.contains(&name.as_str())
+        {
+            continue;
+        }
+        // The entry that names it: the last path part before the field that is not an index.
+        let owner = path[..path.len() - 1]
+            .iter()
+            .rev()
+            .find(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+            .cloned()
+            .unwrap_or_default();
+        let quoted: Vec<String> = defined
+            .iter()
+            .map(|supply| format!("'{}'", crate::metadata_labels::supply_label(supply)))
+            .collect();
+        let fix = match quoted.split_last() {
+            None => "Add an energy supply.".to_string(),
+            Some((only, [])) => format!("Choose energy supply {only}."),
+            Some((last, rest)) => format!("Choose energy supply {} or {last}.", rest.join(", ")),
+        };
+        errors.push(ValidationError {
+            row_path: None,
+            code: "E_EPC_SYSTEM_REFERENCE".into(),
+            path: crate::json_pointer(&path.iter().map(String::as_str).collect::<Vec<_>>()),
+            message: format!(
+                "'{owner}' uses energy supply '{}', which the model does not have. {fix}",
+                crate::metadata_labels::supply_label(&name)
+            ),
+            schema_path: None,
+            keyword: None,
+            setting: None,
+            alternatives: Vec::new(),
+            fix: None,
+        });
+    }
+}
+
 /// The supply a battery row charges from: the one its `extra_json` names, else mains
 /// electricity. The editor's battery form reads the same rule (`batteryEnergySupply`,
 /// `electricBattery.tsx`), held to this one by `batteryEnergySupply.test.ts`.
@@ -278,6 +467,75 @@ pub(crate) fn battery_energy_supply(extra_json: Option<&Value>) -> &str {
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
         .unwrap_or(BATTERY_DEFAULT_ENERGY_SUPPLY)
+}
+
+/// Whether a Systems row is a battery, as `merge_systems` routes it.
+pub(crate) fn is_battery_row(row: &BTreeMap<String, Value>) -> bool {
+    ["Type", "system_type", "subcategory"]
+        .into_iter()
+        .find_map(|key| row.get(key)?.as_str())
+        == Some("ElectricBattery")
+}
+
+/// The key of a battery row in its supply's map of batteries, where HEM:EPC has two or more on the
+/// supply: its place among them and its name. The number keeps it apart from the words that the run
+/// reads as its own there (`diverter`, `battery_age`, `ElectricBatteryEV`).
+fn battery_key(
+    systems: &[BTreeMap<String, Value>],
+    row: &BTreeMap<String, Value>,
+    profile: ModelProfile,
+) -> Option<String> {
+    let supply =
+        |row: &BTreeMap<String, Value>| battery_energy_supply(row.get("extra_json")).to_string();
+    let on_supply: Vec<_> = systems
+        .iter()
+        .filter(|other| is_battery_row(other) && supply(other) == supply(row))
+        .collect();
+    if !profile.takes_batteries_by_name() || on_supply.len() < 2 {
+        return None;
+    }
+    let place = on_supply
+        .iter()
+        .position(|other| std::ptr::eq(*other, row))?;
+    let name = row.get("Name").and_then(Value::as_str).unwrap_or_default();
+    Some(format!("{} {name}", place + 1))
+}
+
+/// Where a battery row's object is in the model: on its supply, or at its `battery_key` there. The
+/// one owner of that rule.
+pub(crate) fn battery_path(
+    systems: &[BTreeMap<String, Value>],
+    row: &BTreeMap<String, Value>,
+    profile: ModelProfile,
+) -> String {
+    let supply = battery_energy_supply(row.get("extra_json"));
+    let key = battery_key(systems, row, profile);
+    let path = ["EnergySupply", supply, "ElectricBattery"].into_iter();
+    crate::json_pointer(&path.chain(key.as_deref()).collect::<Vec<_>>())
+}
+
+/// Each battery on the supply `name`: its `battery_key` where the supply holds several, its model path
+/// (`battery_path`) and its fields.
+pub(crate) fn supply_batteries<'a>(
+    name: &str,
+    supply: &'a mut serde_json::Map<String, Value>,
+) -> Vec<(&'a str, String, &'a mut serde_json::Map<String, Value>)> {
+    let path = crate::json_pointer(&["EnergySupply", name, "ElectricBattery"]);
+    match supply
+        .get_mut("ElectricBattery")
+        .and_then(Value::as_object_mut)
+    {
+        None => vec![],
+        // A battery's own fields are never objects.
+        Some(held) if held.values().any(Value::is_object) => held
+            .iter_mut()
+            .filter_map(|(name, battery)| {
+                let path = format!("{path}{}", crate::json_pointer(&[name]));
+                Some((name.as_str(), path, battery.as_object_mut()?))
+            })
+            .collect(),
+        Some(battery) => vec![("", path, battery)],
+    }
 }
 
 /// The supply a battery that names none charges from.
@@ -319,6 +577,20 @@ pub fn add_builtin_energy_supplies(model: &mut Value) {
     }
 }
 
+/// An element of the area that SAP's simplified thermal bridging counts (`simplified_thermal_bridging_area`).
+fn loses_heat_outside(element: &Value) -> bool {
+    matches!(
+        element["type"].as_str(),
+        Some(
+            "BuildingElementOpaque"
+                | "BuildingElementTransparent"
+                | "BuildingElementGround"
+                | "BuildingElementAdjacentUnconditionedSpace_Simple"
+                | "BuildingElementAdjacentUnconditionedZone"
+        )
+    )
+}
+
 /// Every zone's bulbs survive consolidation into one FHS zone; colliding bulb names take the zone.
 fn merge_zone_lighting(
     into: Option<Value>,
@@ -344,7 +616,7 @@ fn merge_zone_lighting(
         _ => {
             return Err(BuildError::new(
                 "E064",
-                &format!("Zone '{other_zone}' lighting cannot be combined with the first zone's: their bulb lists differ in shape."),
+                &format!("Zone '{other_zone}' lighting cannot be combined with the first zone's: their bulb lists differ in shape. Give the lighting of both zones the same bulbs."),
             ))
         }
     }
@@ -352,7 +624,9 @@ fn merge_zone_lighting(
 }
 
 pub(crate) fn is_ui_only_extra_json_key(key: &str) -> bool {
-    key.starts_with('_') || NAMED_UI_ONLY_EXTRA_JSON_KEYS.contains(&key)
+    key.starts_with('_')
+        || NAMED_UI_ONLY_EXTRA_JSON_KEYS.contains(&key)
+        || PART_TAG_KEYS.contains(&key)
 }
 
 /// Depth-blind strip, for the callers that hand over a single HEM field's value: every key below
@@ -566,8 +840,16 @@ fn merge_csv_owned_entries(
                 return Err(BuildError::new(
                     "E060",
                     &format!(
-                        "Systems rows '{previous_row}' and '{row_name}' both define {section} \
-                         '{name}' differently — remove one of them, or make them identical."
+                        "Systems '{previous_row}' and '{row_name}' both set {} '{name}', to \
+                         different values. {}",
+                        crate::metadata_labels::section_words(section),
+                        // A rename gives a row its own name (the editor's `withSystemKeys`); a model takes
+                        // one hot water source, which keeps its name.
+                        if section == "HotWaterSource" {
+                            "A model takes one hot water source. Remove one of the two systems."
+                        } else {
+                            "Rename or remove one of the two systems."
+                        }
                     ),
                 ));
             }
@@ -578,6 +860,22 @@ fn merge_csv_owned_entries(
         target.insert(name, value);
     }
     Ok(())
+}
+
+/// Each hot water source and pre-heated tank of the model: its section, its key and its entry.
+fn tanks_and_hot_water(
+    model: &serde_json::Map<String, Value>,
+) -> impl Iterator<Item = (&'static str, &str, &Value)> {
+    ["HotWaterSource", "PreHeatedWaterSource"]
+        .into_iter()
+        .flat_map(|section| {
+            model
+                .get(section)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .map(move |(name, entry)| (section, name.as_str(), entry))
+        })
 }
 
 /// A Systems row's entries for `section`: the wrapped `{"<section>": {name: {...}}}` cell as is,
@@ -660,8 +958,8 @@ fn strip_ui_only_extra_json_descend<'a>(
 /// A pitch taken as a vertical wall: 90° to the nearest whole degree. The editor's
 /// `isVerticalPitch` (geometry/constants.ts) is the same rule; every "is this a vertical wall"
 /// test here uses this one. HEM has no vertical test of its own: its one pitch band is the 60° to
-/// 120° wall range for the inside surface resistance (`PITCH_LIMIT_HORIZ_CEILING` and
-/// `PITCH_LIMIT_HORIZ_FLOOR`), which `assembly_u_value.rs` applies.
+/// 120° wall range for the inside surface resistance (`fabric_values.json`
+/// `pitch_limit_horiz_ceiling` and `pitch_limit_horiz_floor`), which `assembly_u_value.rs` applies.
 pub(crate) fn is_vertical_pitch(deg: f64) -> bool {
     pitch_facing(deg) == PitchFacing::Vertical
 }
@@ -706,113 +1004,93 @@ fn ground_floor_group_key(element_row: &BTreeMap<String, Value>) -> String {
     "z:0".to_string()
 }
 
-/// The `total_area` HEM is sent for each ground row (by `ground_row_key`) when none is typed: in
-/// a one-zone model each row's own area; with more zones, the sum of the areas of every row on its
-/// storey (`ground_floor_group_key`), rounded to 0.01 m². The editor restates this rule
-/// (`groundFloorArea.ts` `deriveAutomaticGroundTotalAreas`); `tests/fixtures/ground_total_area_parity.json`
-/// holds the two to the same answers. The U-value takes the whole storey in every model
-/// (`derive_ground_u_values`).
-fn automatic_ground_total_areas(
-    rows: &[BTreeMap<String, Value>],
-) -> Result<HashMap<String, f64>, BuildError> {
-    let zone_count = rows
-        .iter()
-        .filter_map(|row| row.get("Zone").and_then(Value::as_str))
-        .filter(|zone| !zone.trim().is_empty())
-        .collect::<HashSet<_>>()
-        .len();
-    let mut totals_by_floor = HashMap::<String, f64>::new();
-    if zone_count > 1 {
-        for row in rows {
-            // A row with no area is its own error (E055 on the element), and adds nothing.
-            let Some(area) = row
-                .get("area")
-                .and_then(Value::as_f64)
-                .filter(|value| value.is_finite() && *value > 0.0)
-            else {
-                continue;
-            };
-            *totals_by_floor
-                .entry(ground_floor_group_key(row))
-                .or_default() += area;
-        }
-    }
-    Ok(rows
-        .iter()
-        .map(|row| {
-            let area = row.get("area").and_then(Value::as_f64).unwrap_or_default();
-            let total = if zone_count > 1 {
-                totals_by_floor
-                    .get(&ground_floor_group_key(row))
-                    .copied()
-                    .unwrap_or(area)
-            } else {
-                area
-            };
-            (ground_row_key(row), (total * 100.0).round() / 100.0)
-        })
-        .collect())
+/// A heated or unheated basement floor type.
+fn is_basement(floor_type: Option<&str>) -> bool {
+    matches!(floor_type, Some("Heated_basement" | "Unheated_basement"))
 }
 
 /// The storey whose whole ground floor a ground row is part of (`ground_floor_group_key`). None
-/// for a drawn basement, whose walls below ground give its perimeter only later
+/// for a basement, drawn or typed on its row alone, which takes its own area and perimeter
 /// (`absorb_basements`), and for the floor of a part the model does not enter (a separated or
 /// unheated conservatory, `hemie::part_entered`), which is not part of the dwelling.
 fn ground_piece_storey(row: &BTreeMap<String, Value>, floor_type: Option<&str>) -> Option<String> {
-    let drawn_basement = matches!(floor_type, Some("Heated_basement" | "Unheated_basement"))
-        && coords_of(row).len() >= 3;
+    let basement = is_basement(floor_type);
     let entered = crate::hemie::part_entered(
         row.get("extra_json")
             .and_then(|extra| extra.get("hemie_bundle")),
     );
-    (!drawn_basement && entered).then(|| ground_floor_group_key(row))
+    (!basement && entered).then(|| ground_floor_group_key(row))
 }
 
 /// One ground element as HEM takes it, for the whole storey floor its U needs.
 struct GroundPiece {
-    /// `ground_floor_group_key`; None for a drawn basement, which is no part of a storey's floor.
+    /// `ground_floor_group_key`; None for a basement, which is no part of a storey's floor.
     storey: Option<String>,
     zone: String,
     name: String,
     area: f64,
+    /// The piece's own exposed perimeter, typed or drawn: a hand-written CSV states each piece's
+    /// own edges, which `ground_u_bases` sums for the whole floor.
     perimeter: f64,
-    /// The total area typed on the piece, which is the floor's.
+    /// The total area typed on the piece, which is the storey's floor's.
     typed_total_area: Option<f64>,
 }
 
-/// The total area and exposed perimeter each piece's floor calculation takes: BS EN ISO 13370's B'
-/// belongs to the whole floor on the ground, so every piece of a storey's ground floor, in any
-/// zone, takes the storey's total area (rounded to 0.01 m²) and the sum of its pieces' exposed
-/// perimeters. Each piece's exposed perimeter leaves out the edges it shares with another piece
-/// (the editor's `computeGroundExposedPerimeterDetails`), so the sum is the floor's. A typed total
-/// area is the floor's, so it is the area. A drawn basement takes its own. The editor's
-/// `groundUValueBasis` restates this; `tests/fixtures/ground_total_area_parity.json` holds both.
+/// The total area and exposed perimeter HEM is sent for each piece, and its floor calculation
+/// takes. HEM defines both for the whole ground floor (`total_area`, `perimeter`: BS EN ISO 13370's
+/// B' and the periodic terms of the ground temperature), so every piece of a storey's ground floor,
+/// in one zone or more, takes the storey's total area (rounded to 0.01 m²) and the sum of its
+/// pieces' exposed perimeters. Each piece's exposed perimeter leaves out the edges it shares with
+/// another piece (the editor's `computeGroundExposedPerimeterDetails`), so the sum is the floor's.
+/// A total area typed on a piece is the storey's: the storey's other pieces take it too. When two
+/// differ, they take the one typed on the largest piece (`storey_typed_piece`, which does not
+/// depend on row order); `derive_ground_u_values` names the difference. A basement takes
+/// its own. The editor's `deriveGroundUValueBases` restates this;
+/// `tests/fixtures/ground_total_area_parity.json` holds both.
 fn ground_u_bases(pieces: &[GroundPiece]) -> Vec<(f64, f64)> {
-    let mut storeys = HashMap::<&str, (f64, f64)>::new();
+    let mut storeys = HashMap::<&str, (f64, f64, Option<f64>)>::new();
     for piece in pieces {
         if let Some(storey) = &piece.storey {
             let sums = storeys.entry(storey.as_str()).or_default();
             sums.0 += piece.area;
             sums.1 += piece.perimeter;
+            sums.2 = storey_typed_piece(pieces, storey).and_then(|p| p.typed_total_area);
         }
     }
     pieces
         .iter()
         .map(|piece| {
-            let (area, perimeter) = piece
+            let (area, perimeter, typed) = piece
                 .storey
                 .as_ref()
-                .map_or((piece.area, piece.perimeter), |storey| {
+                .map_or((piece.area, piece.perimeter, None), |storey| {
                     storeys[storey.as_str()]
                 });
             (
                 piece
                     .typed_total_area
+                    .or(typed)
                     .unwrap_or((area * 100.0).round() / 100.0),
                 perimeter,
             )
         })
         .collect()
+}
+
+/// The piece whose typed total area the storey's floor takes: of the pieces with one, the largest
+/// by area, then the larger typed value, so the answer does not depend on row order. The editor's
+/// `deriveGroundUValueBases` makes the same choice.
+fn storey_typed_piece<'a>(pieces: &'a [GroundPiece], storey: &str) -> Option<&'a GroundPiece> {
+    pieces
+        .iter()
+        .filter(|p| p.storey.as_deref() == Some(storey) && p.typed_total_area.is_some())
+        .max_by(|a, b| {
+            a.area.total_cmp(&b.area).then(
+                a.typed_total_area
+                    .unwrap_or_default()
+                    .total_cmp(&b.typed_total_area.unwrap_or_default()),
+            )
+        })
 }
 
 /// A ground floor whose U comes from the floor calculation once every piece of its storey is
@@ -829,20 +1107,6 @@ struct DerivedGroundU {
     /// The element's inputs to the floor calculation, before its edge insulation loses the
     /// thickness and conductivity HEM does not take.
     element: serde_json::Map<String, Value>,
-}
-
-fn ground_row_key(element_row: &BTreeMap<String, Value>) -> String {
-    format!(
-        "{}\0{}",
-        element_row
-            .get("Zone")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-        element_row
-            .get("Name")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    )
 }
 
 /// Wall-default pitch 90 is invalid for a coplanar horizontal 3+ vertex adjacent polygon; use 0°.
@@ -902,14 +1166,71 @@ fn derive_blank_csv_pitch(
     if coords_of(row).len() == 2 {
         return Ok(Some(90));
     }
-    Err(BuildError::new(
+    Err(BuildError::at(
         "E061",
+        row_pointer(section_name, row, &["pitch"]),
         &format!(
-            "{section_name} element '{element_name}' ({schema_element_type}) has no pitch, and \
-             its coords do not determine one (only a two-point base line is read as a vertical \
-             wall). Enter the pitch in degrees: 0 faces up, 90 is vertical, 180 faces down."
+            "{section_name} element '{element_name}' has no pitch, and its drawn points do not \
+             give one (only a two-point base line is read as a vertical wall). Enter the pitch \
+             in degrees: 0 faces up, 90 is vertical, 180 faces down."
         ),
     ))
+}
+
+/// The roof parts saved as their measurements only, by bundle id: a roof bundle's anchor (its row
+/// with the parameters) whose bundle has no plane (no row with 3 or more points). The editor draws
+/// them when it opens the model; its rule for the same state is `parametersOnlyRoofAnchors`
+/// (roofPart.ts). One still in that state reached the conversion because the editor could not draw
+/// it (the open notice and the roof editor say why). It is not a surface: the builder names it
+/// (E_ROOF_PART_NOT_DRAWN), and the rest of the model converts.
+pub(crate) fn undrawn_roof_parts(
+    csv: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+) -> BTreeSet<String> {
+    let rows = || {
+        [
+            "Exposed Elements",
+            "Window Elements",
+            "Ground Elements",
+            "Non-Exposed Elements",
+        ]
+        .into_iter()
+        .filter_map(|section| csv.get(section))
+        .flatten()
+    };
+    let drawn: BTreeSet<&str> = rows()
+        .filter(|row| coords_of(row).len() >= 3)
+        .filter_map(|row| roof_bundle(row)?["bundle_id"].as_str())
+        .collect();
+    rows()
+        .filter_map(roof_part_anchor)
+        .filter(|id| !drawn.contains(id))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A row's roof bundle tag.
+fn roof_bundle(row: &BTreeMap<String, Value>) -> Option<&Value> {
+    row.get("extra_json")?
+        .get("hemie_bundle")
+        .filter(|t| t["kind"] == "roof")
+}
+
+/// The bundle id of a roof part's anchor: the row with the parameters.
+fn roof_part_anchor(row: &BTreeMap<String, Value>) -> Option<&str> {
+    roof_bundle(row).filter(|t| t["parameters"].is_object())?["bundle_id"].as_str()
+}
+
+/// What the assessor does about a roof part Vulcan could not draw (`undrawn_roof_parts`). The
+/// editor puts the roof editor's reason in place of "Its roof editor says why: ..."
+/// (`withRoofPartReasons`, roofPart.ts): only the editor can fit the roof.
+fn roof_part_not_drawn_message(element_name: &str, row: &BTreeMap<String, Value>) -> String {
+    let name = roof_bundle(row)
+        .and_then(|t| t["bundle_name"].as_str())
+        .unwrap_or(element_name);
+    format!(
+        "Vulcan could not draw roof part '{name}' from its measurements. Its roof editor says \
+         why: change the measurements there, or delete the roof part and draw the roof."
+    )
 }
 
 /// Whether an opaque element is an unheated pitched roof is geometry for a surface that cannot be
@@ -932,6 +1253,26 @@ fn derive_blank_unheated_pitched_roof(
     Ok((flat || coords_of(row).len() == 2).then_some(false))
 }
 
+/// Whether a roof slope leaves "Unheated pitched roof" blank where the run reads the answer: on a
+/// pitch HEM asks it for (`roof_up_to`), and on an existing building's any slope (`hemie::is_plane`),
+/// which has a loft's insulation or a room's by it. No target has a default for it.
+fn unanswered_roof_slope(
+    schema_element_type: &str,
+    row: &BTreeMap<String, Value>,
+    hemie_form: bool,
+) -> Result<bool, BuildError> {
+    let blank = !row
+        .get("is_unheated_pitched_roof")
+        .is_some_and(csv_cell_is_set);
+    let roof_up_to = crate::engine_facts::defaults().wall_pitch.roof_up_to;
+    Ok(schema_element_type == "BuildingElementOpaque"
+        && blank
+        && parse_csv_number_cell(row.get("pitch"), "pitch")?.is_some_and(|pitch| {
+            pitch > 0.0
+                && (pitch <= roof_up_to || (hemie_form && pitch_facing(pitch) == PitchFacing::Up))
+        }))
+}
+
 /// The crate's one parser of number text: clippy's `disallowed-methods` (`clippy.toml`) sends
 /// every other `str::parse` here, so each caller says what a bad value does. Read an f64 with
 /// [`parse_finite`].
@@ -948,7 +1289,10 @@ pub(crate) fn parse_finite(text: &str) -> Option<f64> {
 /// Parse an optional CSV cell as a finite f64, failing loudly on garbage.
 /// Empty / absent → Ok(None); a non-empty unparseable value → E055 (a silently
 /// skipped value would let the defaults profile win over what the user typed).
-fn parse_csv_number_cell(value: Option<&Value>, field: &str) -> Result<Option<f64>, BuildError> {
+pub(crate) fn parse_csv_number_cell(
+    value: Option<&Value>,
+    field: &str,
+) -> Result<Option<f64>, BuildError> {
     let Some(v) = value else { return Ok(None) };
     match v {
         Value::Null => Ok(None),
@@ -962,15 +1306,19 @@ fn parse_csv_number_cell(value: Option<&Value>, field: &str) -> Result<Option<f6
                 BuildError::new(
                     "E055",
                     &format!(
-                        "'{field}' has unparseable numeric value '{trimmed}'. \
-                         Fix the value or clear it to use the default."
+                        "The {} '{trimmed}' is not a number. Correct the value, or clear the value to use \
+                         the default.",
+                        crate::metadata_labels::field_words(field)
                     ),
                 )
             })
         }
         other => Err(BuildError::new(
             "E055",
-            &format!("'{field}' has non-numeric value '{other}'"),
+            &format!(
+                "The {} '{other}' is not a number. Correct the value.",
+                crate::metadata_labels::field_words(field)
+            ),
         )),
     }
 }
@@ -985,13 +1333,18 @@ pub(crate) struct CsvPoint3 {
 fn json_number(value: f64, field: &str) -> Result<Value, BuildError> {
     serde_json::Number::from_f64(value)
         .map(Value::Number)
-        .ok_or_else(|| BuildError::new("E055", &format!("'{field}' has non-finite numeric value")))
+        .ok_or_else(|| {
+            BuildError::new(
+                "E055",
+                &format!("Vulcan could not work out the {field}: the result is not a number. Correct each value that gives the {field} and is far too large."),
+            )
+        })
 }
 
 /// The one reader of a `coords` cell: points `x,y,z` separated by `|`, where a trailing `|` ends
 /// the list. Blank or absent is no points. `Err` holds the first point (or the whole cell) that is
 /// not three finite numbers. `check_cells` runs it on every row before any reader.
-fn parse_coords_points(value: Option<&Value>) -> Result<Vec<CsvPoint3>, String> {
+pub(crate) fn parse_coords_points(value: Option<&Value>) -> Result<Vec<CsvPoint3>, String> {
     let coords = match value {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::String(s)) => s.trim(),
@@ -1014,6 +1367,59 @@ fn parse_coords_points(value: Option<&Value>) -> Result<Vec<CsvPoint3>, String> 
             }
         })
         .collect()
+}
+
+/// A row's storey (the floor of its lowest point; a line's first) and its plan points.
+fn row_plan(row: &BTreeMap<String, Value>) -> Option<(i64, Vec<[f64; 2]>)> {
+    let points = coords_of(row);
+    let first = points.first()?;
+    let level = if points.len() == 2 {
+        first.z
+    } else {
+        points.iter().map(|p| p.z).fold(f64::INFINITY, f64::min)
+    };
+    Some((
+        level.floor() as i64,
+        points.iter().map(|p| [p.x, p.y]).collect(),
+    ))
+}
+
+/// `E_BELOW_GROUND`'s words for `name`, which starts at `base` (m, below 0).
+fn below_ground_message(name: &str, base: f64) -> String {
+    let depth = (-base * 100.0).round() / 100.0;
+    format!("'{name}' starts {depth} m below ground, and HEM takes walls, windows and doors from ground level up. Choose Heated basement or Unheated basement as the floor type of the floor under '{name}', or start '{name}' at ground level.")
+}
+
+/// Whether `p` lies within 0.05 m of `ring`'s outline.
+fn near_ring(ring: &[[f64; 2]], p: &[f64; 2]) -> bool {
+    (0..ring.len()).any(|i| {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let length2 = dx * dx + dy * dy;
+        let t = if length2 > 0.0 {
+            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy) < 0.05
+    })
+}
+
+/// A wall of the basement floors' outlines: a line on their storey whose ends and midpoint each
+/// lie within 0.05 m of one floor's outline, so a wall along a basement drawn as several floors
+/// (an L as two rectangles) is theirs, and a line across a basement's corner is not
+/// (`absorb_basements`, `cut_basement_walls_at_ground`).
+fn on_basement_outline(floors: &[(i64, Vec<[f64; 2]>)], wall: &(i64, Vec<[f64; 2]>)) -> bool {
+    let [a, b] = wall.1[..] else {
+        return false;
+    };
+    [a, b, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]]
+        .iter()
+        .all(|p| {
+            floors
+                .iter()
+                .any(|(level, ring)| *level == wall.0 && near_ring(ring, p))
+        })
 }
 
 /// A row's points. Only after `check_cells` has read every coords cell of the model.
@@ -1100,14 +1506,6 @@ const NUMBER_COLUMNS: [(&str, &[&str]); 6] = [
 const NUMBER_COLUMN_ALIASES: [(&str, &str); 2] =
     [("start angle", "start_angle"), ("end angle", "end_angle")];
 
-/// The sections whose rows are building elements of a zone.
-const ELEMENT_SECTIONS: [&str; 4] = [
-    "Exposed Elements",
-    "Window Elements",
-    "Ground Elements",
-    "Non-Exposed Elements",
-];
-
 /// The faults of a row's cells that every reader takes as read: an element with no zone or a zone
 /// the model does not have, a coords point that is not three numbers, and text in a number
 /// column. (code, field, message) each.
@@ -1118,12 +1516,12 @@ fn cell_faults(
 ) -> Vec<(&'static str, &'static str, String)> {
     let name = csv_string_cell(row, "Name").unwrap_or_default();
     let mut faults = Vec::new();
-    if ELEMENT_SECTIONS.contains(&section) {
+    if crate::shared_tables::holds(&crate::shared_tables::MODEL_FILE.element_sections, section) {
         match csv_string_cell(row, "Zone") {
             None => faults.push((
                 "E009",
                 "Zone",
-                format!("'{name}' in {section} has no zone. Enter the zone it is in."),
+                format!("'{name}' in {section} has no zone. Enter its zone."),
             )),
             Some(zone) if !zones.contains(zone) => faults.push((
                 "E011",
@@ -1160,10 +1558,24 @@ fn cell_faults(
                 Value::Bool(b) => b.to_string().to_uppercase(),
                 other => other.to_string(),
             };
-            faults.push(("E055", field, format!("'{name}' has '{text}' as its {field}, which is not a number. Correct the value in the file and open the model again.")));
+            faults.push(("E055", field, format!("'{name}' has '{text}' as its {}, which is not a number. Correct the value in the file and open the model again.", crate::metadata_labels::field_words(field))));
         }
     }
     faults
+}
+
+/// The path of a CSV row's object, then `fields`: a row the editor keeps in a zone names the zone
+/// (`/Zone/<zone>/BuildingElement/<name>`), any other row its section (`/<section>/<name>`), so
+/// the editor finds it (`resolveIssueTarget`).
+fn row_pointer(section: &str, row: &BTreeMap<String, Value>, fields: &[&str]) -> String {
+    let name = csv_string_cell(row, "Name").unwrap_or_default();
+    let zone = csv_string_cell(row, "Zone")
+        .filter(|_| section.ends_with(" Elements") || section == "Window Shading");
+    let object = match zone {
+        Some(zone) => vec!["Zone", zone, "BuildingElement", name],
+        None => vec![section, name],
+    };
+    crate::json_pointer(&[&object[..], fields].concat())
 }
 
 /// Every element row names a zone of the model, every coords cell reads as points
@@ -1182,23 +1594,14 @@ fn check_cells(csv: &BTreeMap<String, Vec<BTreeMap<String, Value>>>) -> Result<(
         .iter()
         .flat_map(|(section, rows)| rows.iter().map(move |row| (section, row)))
         .flat_map(|(section, row)| {
-            let name = csv_string_cell(row, "Name").unwrap_or_default();
-            // A row the editor keeps in a zone: its path names the zone, so the editor finds it.
-            let zone = csv_string_cell(row, "Zone")
-                .filter(|_| section.ends_with(" Elements") || section == "Window Shading");
             cell_faults(section, row, &zones)
                 .into_iter()
                 .map(move |(code, field, message)| {
-                    let path = match zone {
-                        Some(zone) => {
-                            crate::json_pointer(&["Zone", zone, "BuildingElement", name, field])
-                        }
-                        None => crate::json_pointer(&[section, name, field]),
-                    };
-                    (code, path, message)
+                    (code, row_pointer(section, row, &[field]), message)
                 })
         })
         .map(|(code, path, message)| ValidationError {
+            row_path: None,
             code: code.into(),
             path,
             message,
@@ -1232,19 +1635,23 @@ fn normalize_orientation360(value: f64) -> f64 {
 }
 
 /// A two-point line shorter than this (m) has no direction, so it gives no bearing: half the saved
-/// 1 mm coordinate step, so every saved line with two different points gives one. The editor's
-/// MIN_BEARING_SEGMENT_M (geometry/constants.ts); drawn_bearings.json holds both to it.
-const MIN_BEARING_SEGMENT_M: f64 = 0.0005;
+/// 1 mm coordinate step, so every saved line with two different points gives one
+/// (`geometry_tolerances.json`, which the editor reads too; drawn_bearings.json holds both to it).
+fn min_bearing_segment_m() -> f64 {
+    crate::shared_tables::GEOMETRY.min_bearing_segment_m
+}
 
 /// How far (degrees) a stated bearing may be from a two-point line's drawn bearing and still be
-/// the drawing's: 1°, or more for a short line, since a save keeps points to 1 mm and each end can
-/// move up to √2 × 0.5 mm across the line. The editor's drawnBearingToleranceDeg.
+/// the drawing's: 1° (a save keeps the bearing to 1°) plus asin(√2 mm / length), since a save keeps
+/// points to 1 mm, so the line between them can move √2 mm. A line no longer than √2 mm can face
+/// any way, so every stated bearing is kept. The editor's drawnBearingToleranceDeg.
 fn drawn_bearing_tolerance_deg(points: &[CsvPoint3]) -> f64 {
     let length = ((points[1].x - points[0].x).powi(2) + (points[1].y - points[0].y).powi(2)).sqrt();
-    (std::f64::consts::SQRT_2 * 0.001 / length)
-        .atan()
-        .to_degrees()
-        .max(1.0)
+    let moved = std::f64::consts::SQRT_2 * 0.001 / length;
+    if moved >= 1.0 {
+        return 180.0;
+    }
+    1.0 + moved.asin().to_degrees()
 }
 
 fn orientation360_from_first_segment(points: &[CsvPoint3]) -> Option<f64> {
@@ -1256,7 +1663,7 @@ fn orientation360_from_first_segment(points: &[CsvPoint3]) -> Option<f64> {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
     let len = (dx * dx + dy * dy).sqrt();
-    if len < MIN_BEARING_SEGMENT_M {
+    if len < min_bearing_segment_m() {
         return None;
     }
     let tx = dx / len;
@@ -1303,19 +1710,21 @@ fn mvhr_terminal_mid_height(
     } else {
         let terminal_points = coords_of(terminal_row);
         terminal_points.first().map(|point| point.z).ok_or_else(|| {
-            BuildError::new(
+            BuildError::at(
                 "E040",
+                row_pointer("Ventilation Systems", terminal_row, &["mid_height_air_flow_path"]),
                 &format!(
-                    "MVHR terminal '{terminal_name}' has no height. Enter its height, or place it on the drawing."
+                    "MVHR terminal '{terminal_name}' has no height. Enter its height, or place the terminal on the drawing."
                 ),
             )
         })?
     };
     if !(1.0..=60.0).contains(&mid_height) {
-        return Err(BuildError::new(
+        return Err(BuildError::at(
             "E040",
+            row_pointer("Ventilation Systems", terminal_row, &["mid_height_air_flow_path"]),
             &format!(
-                "MVHR terminal '{terminal_name}' is {mid_height} m high. Its height must be 1 to 60 m."
+                "MVHR terminal '{terminal_name}' is {mid_height} m high. Move the terminal to a height of 1 to 60 m."
             ),
         ));
     }
@@ -1330,16 +1739,19 @@ fn mvhr_terminal_position_object(
     let mut position = serde_json::Map::new();
     position.insert(
         "mid_height_air_flow_path".to_string(),
-        json_number(mid_height, "mid_height_air_flow_path")?,
+        json_number(mid_height, "MVHR terminal's mid height air flow path")?,
     );
     position.insert(
         "orientation360".to_string(),
         json_number(
-            normalize_orientation360(orientation360).round(),
-            "orientation360",
+            normalize_orientation360(orientation360),
+            "MVHR terminal's orientation",
         )?,
     );
-    position.insert("pitch".to_string(), json_number(pitch.round(), "pitch")?);
+    position.insert(
+        "pitch".to_string(),
+        json_number(pitch, "MVHR terminal's pitch")?,
+    );
     Ok(position)
 }
 
@@ -1351,27 +1763,30 @@ fn mvhr_terminal_manual_position_values(
     let orientation360 =
         parse_csv_number_cell(terminal_row.get("orientation360"), "orientation360")?.ok_or_else(
             || {
-                BuildError::new(
+                BuildError::at(
                     "E040",
+                    row_pointer("Ventilation Systems", terminal_row, &["orientation360"]),
                     &format!(
-                        "MVHR terminal '{terminal_name}' is not on a wall or window and has no orientation. Choose the wall or window it is on, or enter its orientation."
+                        "MVHR terminal '{terminal_name}' is not on a wall or window and has no orientation. Choose the wall or window that holds the terminal, or enter its orientation."
                     ),
                 )
             },
         )?;
     let pitch = parse_csv_number_cell(terminal_row.get("pitch"), "pitch")?.ok_or_else(|| {
-        BuildError::new(
+        BuildError::at(
             "E040",
+            row_pointer("Ventilation Systems", terminal_row, &["pitch"]),
             &format!(
-                "MVHR terminal '{terminal_name}' is not on a wall or window and has no pitch. Choose the wall or window it is on, or enter its pitch."
+                "MVHR terminal '{terminal_name}' is not on a wall or window and has no pitch. Choose the wall or window that holds the terminal, or enter its pitch."
             ),
         )
     })?;
     if !(0.0..=360.0).contains(&orientation360) || !(0.0..=180.0).contains(&pitch) {
-        return Err(BuildError::new(
+        return Err(BuildError::at(
             "E040",
+            row_pointer("Ventilation Systems", terminal_row, &[]),
             &format!(
-                "MVHR terminal '{terminal_name}': the orientation must be 0 to 360° and the pitch 0 to 180°."
+                "MVHR terminal '{terminal_name}' has an orientation or pitch out of range. Enter an orientation of 0 to 360° and a pitch of 0 to 180°."
             ),
         ));
     }
@@ -1388,17 +1803,19 @@ fn mvhr_terminal_host_position_values(
     let is_window = host_section == "Window Elements" && host_type == "BuildingElementTransparent";
     let is_wall = host_section == "Exposed Elements" && host_type == "BuildingElementOpaque";
     if !is_window && !is_wall {
-        return Err(BuildError::new(
+        return Err(BuildError::at(
             "E040",
-            &format!("MVHR terminal '{terminal_name}' must be on an outside wall or window."),
+            row_pointer("Ventilation Systems", terminal_row, &["host_element"]),
+            &format!("MVHR terminal '{terminal_name}' is not on an outside wall or window. Place the terminal on an outside wall or window."),
         ));
     }
     if is_wall
         && parse_csv_bool_cell(host_row.get("is_external_door"), "is_external_door")?
             .unwrap_or(false)
     {
-        return Err(BuildError::new(
+        return Err(BuildError::at(
             "E040",
+            row_pointer("Ventilation Systems", terminal_row, &["host_element"]),
             &format!(
                 "MVHR terminal '{terminal_name}' cannot be on a door. Choose an outside wall or window."
             ),
@@ -1407,10 +1824,11 @@ fn mvhr_terminal_host_position_values(
 
     let host_points = coords_of(host_row);
     if is_wall && host_points.len() != 2 {
-        return Err(BuildError::new(
+        return Err(BuildError::at(
             "E040",
+            row_pointer("Ventilation Systems", terminal_row, &["host_element"]),
             &format!(
-                "MVHR terminal '{terminal_name}' must be on a wall drawn as a line, or on a window."
+                "MVHR terminal '{terminal_name}' is not on a wall drawn as a line or on a window. Place the terminal on a wall drawn as a line, or on a window."
             ),
         ));
     }
@@ -1420,8 +1838,9 @@ fn mvhr_terminal_host_position_values(
     let orientation360 = parse_csv_number_cell(host_row.get("orientation360"), "orientation360")?
         .or_else(|| orientation360_from_first_segment(&host_points))
         .ok_or_else(|| {
-            BuildError::new(
+            BuildError::at(
                 "E040",
+                row_pointer(host_section, host_row, &["orientation360"]),
                 &format!(
                     "MVHR terminal '{terminal_name}': Vulcan cannot find which way its wall or window faces. Enter the orientation of the wall or window."
                 ),
@@ -1436,18 +1855,20 @@ fn mvhr_terminal_host_position_values(
             }
         })
         .ok_or_else(|| {
-            BuildError::new(
+            BuildError::at(
                 "E040",
+                row_pointer(host_section, host_row, &["pitch"]),
                 &format!(
                     "MVHR terminal '{terminal_name}': Vulcan cannot find the pitch of its wall or window. Enter the pitch of the wall or window."
                 ),
             )
         })?;
     if !(0.0..=360.0).contains(&orientation360) || !(0.0..=180.0).contains(&pitch) {
-        return Err(BuildError::new(
+        return Err(BuildError::at(
             "E040",
+            row_pointer(host_section, host_row, &[]),
             &format!(
-                "MVHR terminal '{terminal_name}': the orientation of its wall or window must be 0 to 360° and the pitch 0 to 180°."
+                "The wall or window of MVHR terminal '{terminal_name}' has an orientation or pitch out of range. Enter an orientation of 0 to 360° and a pitch of 0 to 180° on the wall or window."
             ),
         ));
     }
@@ -1466,17 +1887,22 @@ fn parse_csv_bool_cell(value: Option<&Value>, field: &str) -> Result<Option<bool
             "" => Ok(None),
             "TRUE" => Ok(Some(true)),
             "FALSE" => Ok(Some(false)),
-            other => Err(BuildError::new(
+            _ => Err(BuildError::new(
                 "E055",
                 &format!(
-                    "'{field}' has unparseable boolean value '{other}'. \
-                     Use TRUE or FALSE, or clear it to use the default."
+                    "The {} field holds '{}', which is not yes or no. Use TRUE or FALSE, \
+                     or clear the value to use the default.",
+                    crate::metadata_labels::field_words(field),
+                    s.trim()
                 ),
             )),
         },
         other => Err(BuildError::new(
             "E055",
-            &format!("'{field}' has non-boolean value '{other}'"),
+            &format!(
+                "The {} field holds '{other}', which is not yes or no. Use TRUE or FALSE.",
+                crate::metadata_labels::field_words(field)
+            ),
         )),
     }
 }
@@ -1493,8 +1919,9 @@ const RADIATOR_THERMAL_MASS: f64 = 51.8 / 3600.0;
 /// minimum and maximum flow rates only for variable flow. The flow limit is 65 °C, the notional
 /// dwelling's (`future_homes_standard_notional.rs`, line 926).
 /// - Heat pump: the FHS notional dwelling's heat pump circuit, 5 K, 12
-///   l/min, ecodesign class 2 at 0 to 20 °C outdoors and 21 °C minimum flow
-///   (`edit_space_heating_system`, lines 1394-1405, `replace_space_heating_system` lines 891-926).
+///   l/min, ecodesign class 2 (`edit_space_heating_system`, lines 1394-1405,
+///   `replace_space_heating_system` lines 891-926). Not its weather compensation temperatures:
+///   the assessor enters them (`ask_weather_compensation`; owner, 17 Dec).
 /// - Heat interface unit: the notional dwelling's HIU circuit, 20 K, 8 l/min, class 1 (lines
 ///   1376-1386).
 /// - Boiler or heat battery: HEM:EPC's 10 K and 3.6 l/min (DESNZ-defined). HEM:EPC has no
@@ -1521,12 +1948,7 @@ fn circuit_method_values(source_type: &str) -> Option<[(&'static str, Option<Val
             ("design_flow_rate", Some(serde_json::json!(12.0))),
             (
                 "ecodesign_controller",
-                Some(serde_json::json!({
-                    "ecodesign_control_class": 2,
-                    "min_outdoor_temp": 0.0,
-                    "max_outdoor_temp": 20.0,
-                    "min_flow_temp": 21.0,
-                })),
+                Some(serde_json::json!({"ecodesign_control_class": 2})),
             ),
         ],
         // Any other source (an electric boiler) has no sourced values: the assessor states them.
@@ -1590,9 +2012,9 @@ fn service_line_ask(kind: &str, noun: &str, name: &str, words: &str) -> String {
             "{kind} '{name}' does not say if its insulation surface is reflective. Choose Yes or No on the {noun}."
         ),
         "insulation thickness" => format!(
-            "{kind} '{name}' has no insulation thickness. Enter it on the {noun}, or 0 for no insulation."
+            "{kind} '{name}' has no insulation thickness. Enter the insulation thickness on the {noun}, or 0 for no insulation."
         ),
-        _ => format!("{kind} '{name}' has no {words}. Enter it on the {noun}."),
+        _ => format!("{kind} '{name}' has no {words}. Enter the {words} on the {noun}."),
     }
 }
 
@@ -1646,9 +2068,15 @@ fn insulation_facts(
 /// rules (`editorTargetRules`) leave it optional and show it as the field's default.
 const WINDOW_FRAME_AREA_FRACTION: f64 = 0.3;
 
-/// A radiator's rated output at a 50 K mean water-to-air difference (W): the editor's simple
-/// input for c. Never written into the model.
-const RADIATOR_OUTPUT_DT50_KEY: &str = "heat_output_dt50";
+/// The key of a radiator's rated output at a 50 K mean water-to-air difference (W): the editor's
+/// simple input for c (`model_file_words.json`). Never written into the model.
+fn radiator_output_dt50_key() -> &'static str {
+    &crate::shared_tables::MODEL_FILE.keys.radiator_output_dt50
+}
+
+/// The emitter object's key for its FHS underfloor heating product, moved to
+/// `metadata.underfloor_heating_products` before the object goes in the model.
+const FHS_UFH_PRODUCT_KEY: &str = "_fhs_ufh_product_id";
 
 fn csv_cell_is_set(v: &Value) -> bool {
     !(v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()))
@@ -1787,6 +2215,221 @@ fn overlay_row_onto_seed(
     }
 
     seed
+}
+
+/// What `openings_in_party_or_sheltered_walls_as_their_walls` did that the model must say.
+#[derive(Default)]
+struct InnerWallOpenings {
+    /// The walls left out, as their openings cover them: zone, name.
+    covered: Vec<(String, String)>,
+    /// The windows sent as their wall, other than those in a conservatory's wall: zone, name, wall, and
+    /// whether it is a party wall.
+    windows: Vec<(String, String, String, bool)>,
+}
+
+/// A door in a party wall or in a wall to an unheated space (a flat's front door to its corridor)
+/// goes to HEM as its own element of its wall's kind, as HEMIE sends a `party_or_sheltered_door`
+/// on an existing building: HEM has no door in such a wall, and a door row is otherwise an opaque
+/// element to outside air. Its row becomes a Non-Exposed row before the build, so every reader
+/// (the y-value area, the target mapping, the messages) sees the element HEM gets:
+/// - in a party wall, a party element next to a heated space (`Party`: one face, the next dwelling
+///   is not part of this one, as a party floor);
+/// - in a wall to an unheated space, the wall's kind with the wall's thermal resistance of that
+///   space, or on HEM:EPC new build the wall's unconditioned zone.
+///
+/// The door keeps its own area, pitch, U-value or resistance, heat capacity and mass distribution
+/// (with its preset's, `fabric_preset::follow`); HEM takes no bearing, height, colour or host for
+/// it. The wall's area is net of its doors, as an outside wall's is (the editor's
+/// `getElementEffectiveArea`). The FHS notional home gives such a door to an unheated space the
+/// notional wall U-value: its wrapper reads `is_external_door` on an opaque element only.
+///
+/// Glass in such a wall (a conservatory's side against a neighbour: the editor glazes every side)
+/// goes the same way, as HEMIE sends it (`window.py` `_party_window_building_element`,
+/// `_sheltered_window_building_element`): it is not to outside air, so the sun and the weather do
+/// not reach it. It keeps its area and U-value, with HEMIE's heat capacity of a window where it
+/// states none. A wall that its openings cover has no fabric of its own, and is left out.
+/// method-note: fhs-party-sheltered-door, fhs-sheltered-door-notional
+fn openings_in_party_or_sheltered_walls_as_their_walls(
+    csv_data: &mut BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+    glass_heat_capacity: impl Fn(&str) -> Value,
+) -> InnerWallOpenings {
+    const SHELTERED: [&str; 2] = [
+        "BuildingElementAdjacentUnconditionedSpace_Simple",
+        "BuildingElementAdjacentUnconditionedZone",
+    ];
+    // The fields that name the unheated space, which the door shares with its wall.
+    const SPACE: [&str; 2] = [
+        "thermal_resistance_unconditioned_space",
+        "ZoneUnconditioned",
+    ];
+    // A door's own columns and extra fields that an element next to a space does not take.
+    const DOOR_ONLY: [&str; 8] = [
+        "orientation360",
+        "base_height",
+        "is_unheated_pitched_roof",
+        "is_external_door",
+        "parent_element",
+        "colour",
+        "solar_absorption_coeff",
+        "is_front_door",
+    ];
+    // The columns and extra fields of glass that an element next to a space takes.
+    const GLASS_COLUMNS: [&str; 8] = [
+        "Name", "Zone", "area", "pitch", "width", "height", "coords", "u_value",
+    ];
+    const GLASS_FABRIC: [&str; 4] = [
+        "u_value",
+        "thermal_resistance_construction",
+        "areal_heat_capacity",
+        "mass_distribution_class",
+    ];
+    let text = |row: &BTreeMap<String, Value>, key: &str| {
+        csv_string_cell(row, key).unwrap_or_default().to_string()
+    };
+    // A host wall's zone and name, and the door's row Type with the space fields the wall states.
+    type DoorHost = (&'static str, serde_json::Map<String, Value>);
+    let hosts: HashMap<(String, String), DoorHost> = csv_data
+        .get("Non-Exposed Elements")
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let door_type = match csv_string_cell(row, "Type")? {
+                "BuildingElementPartyWall" => "Party",
+                kind => *SHELTERED.iter().find(|s| **s == kind)?,
+            };
+            let space = SPACE
+                .iter()
+                .filter_map(|key| {
+                    let value = row
+                        .get(*key)
+                        .filter(|v| !v.is_null() && *v != "")
+                        .or_else(|| row.get("extra_json")?.get(*key))?;
+                    Some((key.to_string(), value.clone()))
+                })
+                .collect();
+            Some(((text(row, "Zone"), text(row, "Name")), (door_type, space)))
+        })
+        .collect();
+    // The conservatory's own walls, by their tag, as the editor reads them (`isConservatoryGlazing`):
+    // a window added to one by hand has no tag.
+    let conservatory_walls: BTreeSet<(String, String)> = csv_data
+        .get("Non-Exposed Elements")
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("extra_json")
+                .and_then(|extra| extra.pointer("/hemie_bundle/kind"))
+                .is_some_and(|kind| kind == "conservatory")
+        })
+        .map(|row| (text(row, "Zone"), text(row, "Name")))
+        .collect();
+    // An opening's row as its wall's kind of element, with the fields it keeps in `extra`.
+    let as_wall = |mut row: BTreeMap<String, Value>,
+                   mut extra: serde_json::Map<String, Value>,
+                   (kind, space): &DoorHost| {
+        row.insert("Type".into(), Value::from(*kind));
+        if *kind == "Party" {
+            // A party element's area is one face, the opening's own, and its U-value is the whole
+            // opening's, not half a wall's (`target_mappings::map_partition`).
+            extra.insert(
+                "internal_partition_area_basis".into(),
+                Value::from("single_face"),
+            );
+            extra.insert("construction_basis".into(), Value::from("full"));
+        } else {
+            // The wall's own error names a missing space.
+            for (key, value) in space {
+                extra.insert(key.clone(), value.clone());
+            }
+        }
+        row.insert("extra_json".into(), Value::Object(extra));
+        row
+    };
+    let mut moved = Vec::new();
+    let number = |row: &BTreeMap<String, Value>, key: &str| row.get(key).and_then(Value::as_f64);
+    let area_of = |row: &BTreeMap<String, Value>| {
+        number(row, "area").or_else(|| Some(number(row, "width")? * number(row, "height")?))
+    };
+    let mut opening_area: HashMap<(String, String), f64> = HashMap::new();
+    let mut said = InnerWallOpenings::default();
+    if let Some(windows) = csv_data.get_mut("Window Elements") {
+        windows.retain(|row| {
+            let at = (text(row, "Zone"), text(row, "linked_wall"));
+            let Some(host) = hosts.get(&at) else {
+                return true;
+            };
+            let mut glass = row.clone();
+            glass.retain(|key, _| GLASS_COLUMNS.contains(&key.as_str()));
+            if !conservatory_walls.contains(&at) {
+                let (zone, wall) = at.clone();
+                let name = text(row, "Name");
+                said.windows.push((zone, name, wall, host.0 == "Party"));
+            }
+            if let Some(area) = area_of(row) {
+                glass.insert("area".into(), Value::from(area));
+                *opening_area.entry(at).or_default() += area;
+            }
+            let mut extra = match row.get("extra_json") {
+                Some(Value::Object(extra)) => extra.clone(),
+                _ => serde_json::Map::new(),
+            };
+            extra.retain(|key, _| GLASS_FABRIC.contains(&key.as_str()));
+            extra
+                .entry("areal_heat_capacity")
+                .or_insert_with(|| glass_heat_capacity(host.0));
+            extra
+                .entry("mass_distribution_class")
+                .or_insert_with(|| coerce_mass_distribution_class_for_fhs("D").into());
+            moved.push(as_wall(glass, extra, host));
+            false
+        });
+    }
+    if let Some(exposed) = csv_data.get_mut("Exposed Elements") {
+        exposed.retain(|row| {
+            let at = (text(row, "Zone"), text(row, "parent_element"));
+            let host = JSONBuilder::row_external_door_flag(row)
+                .then(|| hosts.get(&at))
+                .flatten();
+            let Some(host) = host else {
+                return true;
+            };
+            *opening_area.entry(at).or_default() += area_of(row).unwrap_or(0.0);
+            let mut door = row.clone();
+            let mut extra = match door.remove("extra_json") {
+                Some(Value::Object(extra)) => extra,
+                _ => serde_json::Map::new(),
+            };
+            for key in DOOR_ONLY {
+                door.remove(key);
+                extra.remove(key);
+            }
+            moved.push(as_wall(door, extra, host));
+            false
+        });
+    }
+    if let Some(walls) = csv_data.get_mut("Non-Exposed Elements") {
+        walls.retain(|row| {
+            let at = (text(row, "Zone"), text(row, "Name"));
+            // Its area is net of its openings: blank or 0 when they cover it.
+            let covered = number(row, "area").unwrap_or(0.0) <= 0.0
+                && opening_area.get(&at).is_some_and(|openings| {
+                    number(row, "width")
+                        .zip(number(row, "height"))
+                        .is_some_and(|(w, h)| *openings >= w * h - 0.02)
+                });
+            if covered {
+                said.covered.push(at);
+            }
+            !covered
+        });
+    }
+    if !moved.is_empty() {
+        csv_data
+            .entry("Non-Exposed Elements".into())
+            .or_default()
+            .extend(moved);
+    }
+    said
 }
 
 /// The one place the merge decides that a *cleared* `extra_json` field is not an input.
@@ -1980,6 +2623,9 @@ const KNOWN_METADATA_FIELD_NAMES: &[&str] = &[
     "IsExistingBuilding",
     "HasElectricitySmartMeter",
     "ElectricitySmartMeterGUID",
+    crate::electricity_supply::EXPORT,
+    crate::electricity_supply::EXPORT_LIMIT,
+    crate::electricity_supply::PRIORITY,
     crate::epc_products::RADIATOR_SETTING,
     crate::epc_products::UFH_SETTING,
     crate::epc_products::RADIATOR_LENGTH_SETTING,
@@ -1989,40 +2635,18 @@ const KNOWN_METADATA_FIELD_NAMES: &[&str] = &[
 ];
 
 /// Metadata rows that set a model input. A present row with no value is E066: it must never
-/// leave the defaults template's value in place. An absent row keeps the template value.
-const METADATA_INPUT_FIELD_NAMES: &[&str] = &[
-    "NumberOfBedrooms",
-    "NumberOfWetRooms",
-    "GroundFloorArea",
-    "HeatingControlType",
-    "PartGcompliance",
-    "PartO_active_cooling_required",
-    "AirPermeability_test_pressure",
-    "AirPermeability_test_result",
-    "AirPermeability_ventilation_zone_height",
-    "Ventilation_shield_class",
-    "Ventilation_terrain_class",
-    "Ventilation_altitude",
-    "Ventilation_ventilation_zone_base_height",
-    "Ventilation_noise_nuisance",
-    "Ventilation_cross_vent_possible",
-    "BuildingLength",
-    "BuildingWidth",
-    "NumberOfHotTappedRooms",
-    "NumberOfUtilityRooms",
-    "NumberOfBathrooms",
-    "NumberOfSanitaryAccommodations",
-    "NumberOfHabitableRooms",
-    "KitchenExtractorHoodExternal",
-    "General_build_type",
-    "General_built_form",
-    "General_storeys_in_dwelling",
-    "General_storey_of_dwelling",
-    "General_storeys_in_building",
-    "IsExistingBuilding",
-    "HasElectricitySmartMeter",
-    "ElectricitySmartMeterGUID",
-];
+/// leave the defaults template's value in place. An absent row keeps the template value. The
+/// appliance rows are inputs only on a target that takes them (`epc_input` below).
+fn metadata_input_rows() -> impl Iterator<Item = &'static str> {
+    crate::metadata_labels::METADATA_INPUTS
+        .iter()
+        .map(|(row, _)| *row)
+        .filter(|row| {
+            !crate::epc_mappings::APPLIANCE_PRESENCE
+                .iter()
+                .any(|(_, appliance, _)| appliance == row)
+        })
+}
 
 const COLD_WATER_SOURCE_MAINS: &str = "mains water";
 const COLD_WATER_SOURCE_HEADER_TANK: &str = "header tank";
@@ -2050,17 +2674,133 @@ pub(crate) fn extract_metadata_field(
     (name.map(str::to_string), value.cloned())
 }
 
+/// Global Settings rows whose value is the root input of the same name (`merge_compliance_settings`).
+const ROOT_BOOLEAN_SETTINGS: &[&str] = &[
+    "PartO_active_cooling_required",
+    "PartGcompliance",
+    "KitchenExtractorHoodExternal",
+    "IsExistingBuilding",
+    "HasElectricitySmartMeter",
+];
+const ROOT_COUNT_SETTINGS: &[&str] = &[
+    "NumberOfBedrooms",
+    "NumberOfWetRooms",
+    "NumberOfHabitableRooms",
+    "NumberOfHotTappedRooms",
+    "NumberOfUtilityRooms",
+    "NumberOfBathrooms",
+    "NumberOfSanitaryAccommodations",
+];
+
+/// Whether `value` is one the root Global Settings row `name` takes: the rows the conversion works
+/// other values out from. It works none out from the sizes (`GroundFloorArea`).
+pub fn is_root_setting(name: &str, value: &Value) -> bool {
+    (ROOT_BOOLEAN_SETTINGS.contains(&name) && value.is_boolean())
+        || (ROOT_COUNT_SETTINGS.contains(&name) && value.is_u64())
+        || (name == "HeatingControlType" && value.is_string())
+}
+
+/// Types each value of `presets`, a part of the model, into the Global Settings row that sets it,
+/// over the model's row: the conversion reads some rows again after the presets go in. A null or a
+/// list clears the row, so the model takes the preset's value. A root value that its row does not
+/// take (`is_root_setting`) is left for the caller, whose merge and schema check say what is wrong.
+pub(crate) fn type_settings(
+    csv_data: &mut BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+    presets: &Value,
+) {
+    use crate::electricity_supply::{EXPORT, EXPORT_LIMIT, PRIORITY};
+    let inputs = crate::metadata_labels::METADATA_INPUTS.iter();
+    let names = inputs.map(|(row, _)| *row);
+    let others = ["AirPermeability_env_area", EXPORT, EXPORT_LIMIT, PRIORITY];
+    for name in names.chain(others) {
+        let pointer = metadata_row_pointer(name);
+        let Some(value) = presets.pointer(&pointer).filter(|v| !v.is_object()) else {
+            continue;
+        };
+        if pointer.matches('/').count() == 1 && !is_root_setting(name, value) {
+            continue;
+        }
+        let rows = csv_data.entry("Metadata".into()).or_default();
+        rows.retain(|row| row.get("Field").and_then(Value::as_str) != Some(name));
+        if !value.is_null() && !value.is_array() {
+            rows.push(BTreeMap::from([
+                ("Field".to_string(), Value::from(name)),
+                ("Value".to_string(), value.clone()),
+            ]));
+        }
+    }
+}
+
+/// Turns every `orientation360` in `value` by `degrees`, into [0, 360).
+pub fn turn_bearings(value: &mut Value, degrees: f64) {
+    match value {
+        Value::Object(map) => map
+            .iter_mut()
+            .for_each(|(key, child)| turn_named(key, child, degrees)),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| turn_bearings(item, degrees)),
+        _ => {}
+    }
+}
+
+fn turn_named(key: &str, value: &mut Value, degrees: f64) {
+    match value.as_f64() {
+        Some(bearing) if key == "orientation360" => {
+            let turned = (bearing + degrees).rem_euclid(360.0);
+            // A whole bearing stays a whole number, as it is typed.
+            *value = match turned.fract() == 0.0 {
+                true => Value::from(turned as i64),
+                false => Value::from(turned),
+            };
+        }
+        _ => turn_bearings(value, degrees),
+    }
+}
+
+/// Turns the model as the compass in the editor does: the global offset, which the drawing is
+/// read against, and every stated bearing. External shading keeps its compass angles. An offset
+/// that is not a number stays, for the conversion to refuse.
+pub(crate) fn turn_model(csv: &mut BTreeMap<String, Vec<BTreeMap<String, Value>>>, degrees: f64) {
+    const OFFSET: &str = "GlobalOrientationOffset";
+    let Ok(offset) = parse_csv_number_cell(metadata_field_value(csv, OFFSET).as_ref(), OFFSET)
+    else {
+        return;
+    };
+    let rows = csv.entry("Metadata".into()).or_default();
+    rows.retain(|row| row.get("Field").and_then(Value::as_str) != Some(OFFSET));
+    rows.push(BTreeMap::from([
+        ("Field".to_string(), Value::from(OFFSET)),
+        (
+            "Value".to_string(),
+            Value::from(offset.unwrap_or(0.0) - degrees),
+        ),
+    ]));
+    for row in csv.values_mut().flatten() {
+        for (column, cell) in row {
+            turn_named(column, cell, degrees);
+        }
+    }
+}
+
 const VULCAN_CSV_VERSION: &str = "VulcanCsvVersion";
+
 /// Metadata setting (TRUE/FALSE, absent is FALSE): when Context Shading makes more segments than
-/// the schema takes, join neighbouring parts of one object (`build_context_shading`).
+/// the schema takes, join neighbouring parts of one object (`build_context_shading`). Its label in
+/// Global Settings, which the over-limit error names, is `model_file_words.json`
+/// `context_shading_join_parts_label`.
 const CONTEXT_SHADING_JOIN_PARTS: &str = "ContextShadingJoinParts";
 
 /// A Context Shading row as merged: its arcs in whole degrees (`from`, `to`, distance).
-struct ShadingObject<'r> {
-    name: &'r str,
+#[derive(Clone)]
+struct ShadingObject {
+    name: String,
     shading_type: &'static str,
     height: Option<Value>,
     pieces: Vec<(u32, u32, Option<Value>)>,
+    /// The editor previews it from the map (`_nearby_added` in the row's extra_json): only such
+    /// objects join in `nearby_sky_joins`.
+    nearby: bool,
 }
 
 /// The `type` names one schema form states: a string or a list (`["number", "null"]`).
@@ -2116,6 +2856,333 @@ fn shading_segments_of(objects: &[ShadingObject]) -> Vec<(u32, u32, Vec<Value>)>
     segments
 }
 
+/// The segments sent for the objects. The schema may need a minimum number of segments: halving
+/// the widest keeps its shading, so the result does not change. `map_contract_unobstructed_shading`
+/// later keeps the Python flat-sky sum at most 1 where a neutral change can.
+fn sent_segments(objects: &[ShadingObject], min_segments: Option<usize>) -> Vec<Value> {
+    let mut segments = shading_segments_of(objects);
+    while segments.len() < min_segments.unwrap_or(1) {
+        let i = (0..segments.len())
+            .max_by_key(|&i| (segments[i].1 - segments[i].0, std::cmp::Reverse(i)))
+            .unwrap();
+        let at = segments[i].0 + (segments[i].1 - segments[i].0) / 2;
+        let tail = (at, segments[i].1, segments[i].2.clone());
+        segments[i].1 = at;
+        segments.insert(i + 1, tail);
+    }
+    segments
+        .into_iter()
+        .map(|(from, to, shading)| {
+            let mut segment = serde_json::json!({"start360": from, "end360": to});
+            if !shading.is_empty() {
+                segment["shading"] = Value::Array(shading);
+            }
+            segment
+        })
+        .collect()
+}
+
+/// Joins part `j` of object `i` with the next at the nearer distance; returns both arcs and it.
+fn join_parts_at(
+    objects: &mut [ShadingObject],
+    i: usize,
+    j: usize,
+) -> ((u32, u32), (u32, u32), Option<f64>) {
+    let object = &mut objects[i];
+    let (a, b) = (object.pieces[j].clone(), object.pieces.remove(j + 1));
+    let nearer = [&a.2, &b.2]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .min_by(f64::total_cmp);
+    object.pieces[j] = (
+        a.0,
+        b.1,
+        nearer
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number),
+    );
+    ((a.0, a.1), (b.0, b.1), nearer)
+}
+
+/// The parts of the objects as sent, for the editor.
+fn sent_parts(objects: &[ShadingObject]) -> Vec<crate::SentShadingPart> {
+    objects
+        .iter()
+        .flat_map(|object| {
+            object
+                .pieces
+                .iter()
+                .map(|(from, to, distance)| crate::SentShadingPart {
+                    name: object.name.clone(),
+                    from: *from,
+                    to: *to,
+                    distance: distance.as_ref().and_then(Value::as_f64),
+                })
+        })
+        .collect()
+}
+
+/// Whether HEM:EPC runs the model with these objects: sent as the converter sends them, the
+/// neutral reshape done, and no flat element's sum past 1.
+fn sky_fits(
+    model: &Value,
+    objects: &[ShadingObject],
+    min_segments: Option<usize>,
+    contract: crate::InputContract,
+) -> bool {
+    let mut sky = serde_json::json!({"ExternalConditions": {"shading_segments": sent_segments(objects, min_segments)}});
+    crate::target_mappings::map_contract_unobstructed_shading(&mut sky, contract);
+    let segments = sky["ExternalConditions"]["shading_segments"].as_array();
+    !segments.is_some_and(|s| crate::target_mappings::epc_open_flat_sky(model, s))
+}
+
+/// The degrees an arc covers, clockwise from `from` to `to` (whole degrees, as the parts hold
+/// them): 0 to 360, or a start equal to its end, is the whole circle.
+fn arc_degrees((from, to): (u32, u32)) -> [bool; 360] {
+    let (from, to) = (from % 360, to % 360);
+    let mut degrees = [from == to; 360];
+    let mut d = from;
+    while d != to {
+        degrees[d as usize] = true;
+        d = (d + 1) % 360;
+    }
+    degrees
+}
+
+/// The one arc that covers exactly the degrees of both arcs: their union, which is the whole
+/// circle (0 to 360) when they cover it. When they neither touch nor overlap, the union leaves
+/// two gaps, and the arc also covers the smaller one (on a tie, the one that starts at the
+/// smaller angle); the bool says so.
+fn covering_arc(a: (u32, u32), b: (u32, u32)) -> ((u32, u32), bool) {
+    let (da, db) = (arc_degrees(a), arc_degrees(b));
+    // The gaps: runs of degrees neither arc covers, as (start, length), by start.
+    let mut gaps: Vec<(usize, usize)> = (0..360)
+        .filter(|&d| !da[d] && !db[d] && (da[(d + 359) % 360] || db[(d + 359) % 360]))
+        .map(|start| {
+            let length = (0..360)
+                .take_while(|&k| !da[(start + k) % 360] && !db[(start + k) % 360])
+                .count();
+            (start, length)
+        })
+        .collect();
+    assert!(gaps.len() <= 2, "two arcs leave at most two gaps");
+    let gap = gaps.len() == 2;
+    // The arc runs round the gap it leaves open: the larger, or on a tie the later start.
+    gaps.sort_by_key(|&(start, length)| (length, start));
+    let Some(&(open, length)) = gaps.last() else {
+        return ((0, 360), gap);
+    };
+    let from = (open + length) % 360;
+    (
+        (from as u32, if open == 0 { 360 } else { open as u32 }),
+        gap,
+    )
+}
+
+/// A step of the fix `epc_sky_fix` names.
+enum SkyStep {
+    /// Make one object from these two (named as the first), as tall as the taller and at the
+    /// nearer distance.
+    /// True when the two arcs neither touch nor overlap: the object also covers the smaller gap
+    /// between them.
+    Join(String, String, bool),
+    /// Make the one object left go all the way around.
+    Around(String),
+    /// Set Join shading parts to Yes: Vulcan joins parts until the sum fits.
+    JoinParts,
+}
+
+/// Whether the objects fit as Vulcan sends them with Join shading parts set to Yes: it joins
+/// parts (`cheapest_part_join`) until they fit or no join is left.
+fn fits_joining_parts(objects: &[ShadingObject], fits: &dyn Fn(&[ShadingObject]) -> bool) -> bool {
+    let mut objects = objects.to_vec();
+    loop {
+        if fits(&objects) {
+            return true;
+        }
+        let Some((i, j)) = cheapest_part_join(&objects) else {
+            return false;
+        };
+        join_parts_at(&mut objects, i, j);
+    }
+}
+
+/// The nearest distance of an object's parts.
+fn nearest_distance(o: &ShadingObject) -> Option<f64> {
+    o.pieces
+        .iter()
+        .filter_map(|p| p.2.as_ref().and_then(Value::as_f64))
+        .min_by(f64::total_cmp)
+}
+
+/// An object's arc: from its first part's start to its last part's end. A single arc at one
+/// distance covers any gap between parts, as the assessor's one object does.
+fn object_span(o: &ShadingObject) -> (u32, u32) {
+    (o.pieces[0].0, o.pieces[o.pieces.len() - 1].1)
+}
+
+/// The cheapest pair of neighbouring objects clockwise that `may_join` allows, the objects sorted
+/// by start: the narrower arc times the change in its angle, atan(height / distance), as
+/// `cheapest_part_join` costs a join. Ties go to the first pair clockwise from north.
+fn cheapest_object_join(
+    objects: &mut [ShadingObject],
+    may_join: &dyn Fn(&ShadingObject, &ShadingObject) -> bool,
+) -> Option<(usize, usize)> {
+    objects.sort_by_key(|o| o.pieces[0].0);
+    let arc = |o: &ShadingObject| arc_degrees(object_span(o)).iter().filter(|&&d| d).count() as u32;
+    // A missing height or distance gives no angle: such a pair costs most, never least.
+    let angle = |o: &ShadingObject| {
+        let height = o.height.as_ref().and_then(Value::as_f64)?;
+        Some((height / nearest_distance(o)?).atan())
+    };
+    let cost = |(a, b): (usize, usize)| {
+        let change = angle(&objects[a])
+            .zip(angle(&objects[b]))
+            .map(|(p, q)| (p - q).abs());
+        change.map_or(f64::INFINITY, |c| {
+            f64::from(arc(&objects[a]).min(arc(&objects[b]))) * c
+        })
+    };
+    let n = objects.len();
+    (0..n)
+        .map(|k| (k, (k + 1) % n))
+        .filter(|&(a, b)| n > 1 && may_join(&objects[a], &objects[b]))
+        .min_by(|x, y| cost(*x).total_cmp(&cost(*y)))
+}
+
+/// Makes one object, named as `a`, from objects `a` and `b`, in place of both: the arc that
+/// covers both (`covering_arc`), as tall as the taller and at the nearer distance, with no parts.
+/// True when the two arcs neither touch nor overlap, so it also covers the smaller gap.
+fn join_objects(objects: &mut Vec<ShadingObject>, a: usize, b: usize) -> bool {
+    // As the message says: the union of the two arcs, so no degree of either is lost.
+    let ((from, to), gap) = covering_arc(object_span(&objects[a]), object_span(&objects[b]));
+    let distance = nearest_distance(&objects[a])
+        .into_iter()
+        .chain(nearest_distance(&objects[b]))
+        .min_by(f64::total_cmp);
+    let heights = [&objects[a].height, &objects[b].height];
+    let taller = heights
+        .into_iter()
+        .flatten()
+        .filter(|h| h.as_f64().is_some())
+        .max_by(|x, y| {
+            x.as_f64()
+                .expect("filtered")
+                .total_cmp(&y.as_f64().expect("filtered"))
+        })
+        .cloned();
+    // Both are obstacles in practice. An overhang's term is seg * (1 - cos(alpha)), with
+    // alpha = atan(h / d) below 90 degrees, so it is below seg by seg * cos(alpha); that keeps
+    // the sum under 1 unless cos(alpha) is below about 1e-14 (h / d above about 1e14).
+    objects[a].height = taller;
+    objects[a].pieces = vec![(
+        from,
+        to,
+        distance
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number),
+    )];
+    objects.remove(b);
+    gap
+}
+
+/// The fix for a sky HEM:EPC stops on, checked step by step: join the cheapest pair of
+/// neighbouring objects clockwise (`cheapest_object_join`) until the sky fits, or until it fits
+/// with Join shading parts set to Yes. Each join leaves one object fewer, and one object all the
+/// way around is eight exact 45-degree segments, so the steps end with a fix that works.
+fn epc_sky_fix(
+    objects: &[ShadingObject],
+    fits: &dyn Fn(&[ShadingObject]) -> bool,
+    joining_parts: bool,
+) -> Vec<SkyStep> {
+    let mut objects: Vec<ShadingObject> = objects
+        .iter()
+        .filter(|o| !o.pieces.is_empty())
+        .cloned()
+        .collect();
+    let mut steps = Vec::new();
+    loop {
+        if fits(&objects) {
+            return steps;
+        }
+        if !joining_parts && fits_joining_parts(&objects, fits) {
+            steps.push(SkyStep::JoinParts);
+            return steps;
+        }
+        if objects.len() == 1 {
+            let distance = nearest_distance(&objects[0])
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number);
+            objects[0].pieces = vec![(0, 360, distance)];
+            // One shading for the whole sky is sent as eight 45-degree segments: 45/360 = 0.125 is
+            // exact, so the eight add to exactly 1, and an object's term only lowers a segment's.
+            assert!(
+                fits(&objects),
+                "one object all the way around sums to at most 1"
+            );
+            steps.push(SkyStep::Around(objects[0].name.clone()));
+            return steps;
+        }
+        let (a, b) =
+            cheapest_object_join(&mut objects, &|_, _| true).expect("two objects make a pair");
+        let names = (objects[a].name.clone(), objects[b].name.clone());
+        let gap = join_objects(&mut objects, a, b);
+        steps.push(SkyStep::Join(names.0, names.1, gap));
+    }
+}
+
+/// The joins among the objects the editor previews (`ShadingObject::nearby`) that make the sky
+/// fit with every other object as drawn, chosen and made as `epc_sky_fix` joins: the cheapest pair
+/// of neighbours clockwise, both previewed, until the sky fits. With Join shading parts set to
+/// Yes, `fits` is as Vulcan sends the model with it. Empty when the sky fits, or when no such
+/// joins make it fit.
+fn nearby_sky_joins(
+    objects: &[ShadingObject],
+    fits: &dyn Fn(&[ShadingObject]) -> bool,
+) -> Vec<crate::ShadingJoin> {
+    let mut objects: Vec<ShadingObject> = objects
+        .iter()
+        .filter(|o| !o.pieces.is_empty())
+        .cloned()
+        .collect();
+    // Each previewed object's name to the names of the objects it is made of, in join order.
+    let mut made_of: BTreeMap<String, Vec<String>> = objects
+        .iter()
+        .filter(|o| o.nearby)
+        .map(|o| (o.name.clone(), vec![o.name.clone()]))
+        .collect();
+    loop {
+        if fits(&objects) {
+            return objects
+                .iter()
+                .filter_map(|o| {
+                    let names = made_of.remove(&o.name).filter(|n| n.len() > 1)?;
+                    let (from, to) = object_span(o);
+                    Some(crate::ShadingJoin {
+                        names,
+                        from,
+                        to,
+                        distance: nearest_distance(o),
+                        height: o.height.as_ref().and_then(Value::as_f64),
+                    })
+                })
+                .collect();
+        }
+        let Some((a, b)) = cheapest_object_join(&mut objects, &|x, y| x.nearby && y.nearby) else {
+            return Vec::new();
+        };
+        let tail = made_of
+            .remove(&objects[b].name)
+            .expect("a previewed object");
+        made_of
+            .get_mut(&objects[a].name)
+            .expect("a previewed object")
+            .extend(tail);
+        join_objects(&mut objects, a, b);
+    }
+}
+
 /// The neighbouring parts (object, first part) whose join costs least: the width of the farther
 /// part times the change in its angle, atan(height / distance), as it takes the nearer distance.
 /// Only a join that removes a segment boundary counts: the shared end is not north, no other arc
@@ -2166,6 +3233,17 @@ pub(crate) struct ShadingPart {
     pub distance: f64,
 }
 
+/// Whether a Context Shading row is left out of the run: its `extra_json` says `false` under the
+/// editor's in-run key (`shading_in_run`). Vulcan writes it on a tree it finds, because HEM takes
+/// every object as a solid block all year; the assessor includes the tree in the editor. A row
+/// without the key is in the run. The one test of it: every path that sends shading reads it.
+// method-note: estimate-trees-left-out
+pub(crate) fn context_shading_left_out(row: &BTreeMap<String, Value>) -> bool {
+    row.get("extra_json")
+        .and_then(|extra| extra.get(&crate::shared_tables::MODEL_FILE.keys.shading_in_run))
+        == Some(&Value::Bool(false))
+}
+
 /// The `parts` cell of a Context Shading row (`start:end:distance;...`). `None` when blank, so
 /// the row reads as one arc. Otherwise the parts, or the E027 message: unreadable, fewer than two,
 /// over 360 degrees, out of clockwise order or overlapping (gaps are allowed), or not matching the
@@ -2179,7 +3257,7 @@ pub(crate) fn context_shading_parts(
     let cell = row.get("parts").filter(|v| csv_cell_is_set(v))?;
     let fail = |problem: &str, fix: &str| {
         Some(Err(format!(
-            "Context Shading row '{name}' {problem}, so its shading is not in the model. {fix}"
+            "External shading '{name}' {problem}, so its shading is not in the model. {fix}"
         )))
     };
     let parts: Option<Vec<ShadingPart>> = cell.as_str().and_then(|text| {
@@ -2229,7 +3307,7 @@ pub(crate) fn context_shading_parts(
     if swept > 360.0 + 1e-9 {
         return fail(
             "has parts out of clockwise order or overlapping",
-            "List them clockwise from start_angle, with no overlaps.",
+            "List them clockwise from the start angle, with no overlaps.",
         );
     }
     let degree = |a: f64| a.round().rem_euclid(360.0);
@@ -2244,36 +3322,49 @@ pub(crate) fn context_shading_parts(
         || degree(end) != degree(parts[parts.len() - 1].end)
         || distance != Some(nearest)
     {
-        return Some(Err(format!("Context Shading row '{name}' is not in the model: start_angle, end_angle or distance differs from its parts. Update both, or clear parts.")));
+        return Some(Err(format!("External shading '{name}' is not in the model: its start angle, end angle or distance differs from its parts. Make the shading and its parts agree, or clear the parts.")));
     }
     Some(Ok(parts))
 }
-const LEGACY_VULCAN_CSV_VERSION: u64 = 1;
-/// The newest model file version the converter reads. The editor writes
-/// `CURRENT_VULCAN_CSV_VERSION` in `parseCsvToGeometry.ts`; a test keeps the two equal, and the
-/// app's development start-up refuses a WASM whose `vulcan_csv_version` is not this.
-pub const CURRENT_VULCAN_CSV_VERSION: u64 = 6;
+/// The oldest model file version (`model_file_words.json`).
+fn legacy_vulcan_csv_version() -> u64 {
+    crate::shared_tables::MODEL_FILE.csv_version.legacy
+}
+/// The newest model file version the converter reads, which the editor writes
+/// (`model_file_words.json`, read by `parseCsvToGeometry.ts` too). The app's development start-up
+/// refuses a WASM whose `vulcan_csv_version` is not the editor's.
+pub fn current_vulcan_csv_version() -> u64 {
+    crate::shared_tables::MODEL_FILE.csv_version.current
+}
 
 /// Ours: a bay roof that runs on past the house wall over a cold loft encloses loft there: the
 /// editor draws that piece behind the wall line on its own (`hemie_bundle.run_on` "loft"). By the
 /// loft roof rule (`loft_roof_openings`: a loft roof is not the dwelling's envelope) it is not
 /// entered; the loft ceiling under it, which is not netted, is the envelope there. The one owner of
-/// the rule; HEMIE leaves the piece out with it (`hemie_bundles::left_out`).
+/// the rule; HEMIE leaves the piece out with it (`hemie_bundles::left_out`). So is another part's roof over the slopes of a
+/// room in the roof, on a roof that is no bay's (no `part`): the room's slopes are the envelope there (`roofPart.ts` `roofPieces`).
+/// method-note: epc-room-slope-covered, fhs-room-slope-covered
 pub(crate) fn loft_run_on_notice(name: &str, extra_json: Option<&Value>) -> Option<String> {
-    let run_on = extra_json?.get("hemie_bundle")?.get("run_on")?.as_str()?;
-    (run_on == "loft").then(|| format!("Vulcan does not enter '{name}' in the model. It is the part of the bay roof over the loft, behind the house wall. The loft ceiling under it is entered."))
+    let tag = extra_json?.get("hemie_bundle")?;
+    let entered = if tag.get("part").is_some() {
+        "It is the part of the roof over the loft, behind the house wall. The loft ceiling under it is entered."
+    } else {
+        "It is the part of the roof over the room in the roof. The room's slope under it is entered."
+    };
+    (tag.get("run_on")?.as_str()? == "loft")
+        .then(|| format!("Vulcan does not enter '{name}' in the model. {entered}"))
 }
 
 /// The one owner of the loft roof rule: a loft roof (an unheated pitched roof) is not the
 /// dwelling's envelope, so a roof window in it lights the loft and a dormer on it opens into the
 /// loft. Returns each refused opening's pointer (a window, or a dormer's front-wall anchor) and
-/// message. `hemie_refuses_loft_windows`: the existing-building HEMIE conversion runs and refuses a
-/// window in a plain loft slope itself (E_EPC_HEMIE_ROOF); it refuses no dormer on a loft and no
+/// message. `hemie_leaves_out_loft_windows`: the existing-building HEMIE conversion runs and leaves
+/// a window in a plain loft slope out itself, with a notice; it takes no dormer on a loft and no
 /// opening in a room's slope over its ceiling or in its void slope, so those are returned. The
 /// builder reports them (E_LOFT_ROOF_OPENING); HEMIE gives them no opening advice.
 pub(crate) fn loft_roof_openings(
     csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
-    hemie_refuses_loft_windows: bool,
+    hemie_leaves_out_loft_windows: bool,
 ) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let text = |row: &BTreeMap<String, Value>, key: &str| {
@@ -2311,7 +3402,7 @@ pub(crate) fn loft_roof_openings(
         })
         .collect();
     let fix = |room: Option<&str>, what: &str| match room {
-        Some(where_) => format!("Move it onto the room's slope, {where_}."),
+        Some(where_) => format!("Move the {what} onto the room's slope, {where_}."),
         None => format!(
             "Make the roof heated (a room in the roof or a vaulted ceiling), or remove the {what}."
         ),
@@ -2329,7 +3420,7 @@ pub(crate) fn loft_roof_openings(
             .unwrap_or_else(|| text(row, "parent_element"));
         let (zone, name) = (text(row, "Zone"), text(row, "Name"));
         if let Some(&room) = lofts.get(&(zone.clone(), host.clone())) {
-            if hemie_refuses_loft_windows && room.is_none() {
+            if hemie_leaves_out_loft_windows && room.is_none() {
                 continue;
             }
             out.push((
@@ -2358,7 +3449,135 @@ pub(crate) fn loft_roof_openings(
     out
 }
 
-fn metadata_field_value(
+/// The one owner of the dormer placement rules, on every target. Returns each refused dormer's
+/// code, front-wall pointer and message.
+/// - A dormer's front wall names the roof slope it stands on (`parent_element`, its
+///   `host_element_name`). A redrawn roof with no place for it at its sizes leaves it on no slope
+///   (the editor's `dormerOnHost`), and its walls, roof and window are then on no part of the
+///   dwelling (E_DORMER_NOT_PLACED).
+/// - Its front window's head (sill and height, `parameters`) is no higher than the front wall's
+///   top. An earlier editor drew the window above a front wall under 0.3 m high, which a saved file
+///   can hold; no one value fixes it, so the run stops with both fixes (E_DORMER_WINDOW_ABOVE_WALL).
+pub(crate) fn dormer_problems(
+    csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+) -> Vec<(&'static str, String, String)> {
+    let text = |row: &BTreeMap<String, Value>, key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let windows: BTreeSet<(String, String)> = csv_data
+        .get("Window Elements")
+        .into_iter()
+        .flatten()
+        .chain(
+            csv_data
+                .get("Exposed Elements")
+                .into_iter()
+                .flatten()
+                .filter(|row| text(row, "Type") == "BuildingElementTransparent"),
+        )
+        .map(|row| (text(row, "Zone"), text(row, "Name")))
+        .collect();
+    // The rows a dormer can stand on, as far as the CSV tells (the editor's `isValidDormerHost`):
+    // an opaque plane facing up, not a loft roof and not part of a dormer.
+    let number = |row: &BTreeMap<String, Value>, key: &str| {
+        row.get(key)
+            .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(parse_finite)))
+    };
+    let slopes: BTreeSet<String> = csv_data
+        .get("Exposed Elements")
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            text(row, "Type") == "BuildingElementOpaque"
+                && !matches!(row.get("is_unheated_pitched_roof"), Some(Value::Bool(true)))
+                && !text(row, "is_unheated_pitched_roof").eq_ignore_ascii_case("true")
+                && row
+                    .get("extra_json")
+                    .and_then(|e| e.get("dormer_bundle"))
+                    .is_none()
+                && text(row, "coords")
+                    .split('|')
+                    .filter(|p| !p.trim().is_empty())
+                    .count()
+                    >= 3
+                && number(row, "pitch")
+                    .is_some_and(|p| p > 0.0 && pitch_facing(p) == PitchFacing::Up)
+        })
+        .map(|row| text(row, "Name"))
+        .collect();
+    let mut out = Vec::new();
+    for row in csv_data.get("Exposed Elements").into_iter().flatten() {
+        let Some(bundle) = row.get("extra_json").and_then(|e| e.get("dormer_bundle")) else {
+            continue;
+        };
+        if bundle.get("role").and_then(Value::as_str) != Some("front-wall-anchor") {
+            continue;
+        }
+        let (zone, name) = (text(row, "Zone"), text(row, "Name"));
+        let path = crate::json_pointer(&["Zone", &zone, "BuildingElement", &name]);
+        let dormer = bundle
+            .get("bundle_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&name);
+        let host = bundle
+            .get("host_element_name")
+            .and_then(Value::as_str)
+            .map(str::trim);
+        if !host.is_some_and(|h| !h.is_empty() && h == text(row, "parent_element")) {
+            // Worded as the editor's notice (`dormerNotPlacedLine`): the slope it names, where it is still drawn.
+            let fix = match host.filter(|h| !h.is_empty() && slopes.contains(*h)) {
+                Some(slope) => format!("Open the dormer and choose '{slope}' in On."),
+                None => "Move the dormer onto a roof slope, then open the dormer and choose the slope in On, or delete the dormer.".to_string(),
+            };
+            out.push((
+                "E_DORMER_NOT_PLACED",
+                path,
+                format!("'{dormer}' is on no roof slope. {fix} The run stops until the dormer fits on a roof slope."),
+            ));
+            continue;
+        }
+        let window = bundle
+            .get("window_name")
+            .and_then(Value::as_str)
+            .map(str::trim);
+        let size = |key: &str| bundle.get("parameters")?.get(key)?.as_f64();
+        let (Some(window), Some(front), Some(sill), Some(height)) = (
+            window,
+            size("frontWallHeight"),
+            size("windowSillHeight"),
+            size("windowHeight"),
+        ) else {
+            continue;
+        };
+        if windows.contains(&(zone.clone(), window.to_string())) && sill + height > front + 0.0005 {
+            // Up to the next centimetre, as the editor's own refusal names it.
+            // The editor's least window and the gap above it (`geometry_tolerances.json`).
+            let least = &crate::shared_tables::GEOMETRY.dormer_front_window;
+            let needed = ((sill + height + least.head_clearance_m) * 100.0 - 1e-6).ceil() / 100.0;
+            // Under a front wall lower than the smallest window the editor takes, a lower window
+            // does not fit either: only a higher front wall does.
+            let lower = if front >= least.min_sill_m + least.min_height_m - 0.0005 {
+                " Or make the window lower."
+            } else {
+                ""
+            };
+            out.push((
+                "E_DORMER_WINDOW_ABOVE_WALL",
+                path,
+                format!("The front window of '{dormer}' reaches above its front wall. Open the dormer and make the front height {needed} m or more.{lower}"),
+            ));
+        }
+    }
+    out
+}
+
+pub(crate) fn metadata_field_value(
     csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
     target: &str,
 ) -> Option<Value> {
@@ -2370,6 +3589,18 @@ fn metadata_field_value(
     })
 }
 
+/// The plan's north offset (`GlobalOrientationOffset`, degrees): a plan bearing is a true bearing
+/// plus it. No row is no offset.
+pub(crate) fn global_orientation_offset(
+    csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+) -> Result<f64, BuildError> {
+    Ok(parse_csv_number_cell(
+        metadata_field_value(csv_data, "GlobalOrientationOffset").as_ref(),
+        "GlobalOrientationOffset",
+    )?
+    .unwrap_or(0.0))
+}
+
 /// The model's ventilation zone base height. Every target requires it, so a model without one is
 /// already blocked by the schema and the 0 here never reaches an engine.
 fn ventilation_zone_base_height(model: &Value) -> f64 {
@@ -2379,15 +3610,18 @@ fn ventilation_zone_base_height(model: &Value) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Within this a drawn height is "at" 0 or at the base (the editor's DRAWN_AT_ZERO_TOLERANCE_M).
-const DRAWN_AT_ZERO_TOLERANCE_M: f64 = 0.25;
+/// Within this a drawn height is "at" 0 or at the base (`geometry_tolerances.json`, which the
+/// editor reads too).
+fn drawn_at_zero_tolerance_m() -> f64 {
+    crate::shared_tables::GEOMETRY.drawn_at_zero_tolerance_m
+}
 
 /// Where the ventilation zone base sits in the drawing. HEM measures window, vent and MechVent
 /// mid-heights from the ventilation zone and the base and a building element's or PV array's
 /// base_height from ground (`ventilation.rs`, `building_element.rs`), so a drawn height z is
 /// `z - drawing_z` above the base and `z - drawing_z + base` above ground.
 ///
-/// The dwelling's level is the lowest base_height (blank as 0) of the Exposed Elements
+/// The dwelling's level is the lowest stated base_height of the Exposed Elements
 /// BuildingElementOpaque rows other than roofs. A roof (pitch below 60°) is not where the drawing
 /// starts: a flat roof saved with a blank or 0 base sits on the walls. With a base within 0.25 m of 0, or no wall, the drawing is in ground coordinates
 /// (`drawing_z` = base). Otherwise a level within 0.25 m of 0 (and not of the base) is a dwelling
@@ -2398,8 +3632,8 @@ fn ventilation_zone_base_drawing_z(
     csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
     ventilation_base_height: f64,
 ) -> Result<f64, BuildError> {
-    // A wall without a base height is drawn at 0 (the editor's getAreaBasedBaseHeight).
-    // `check_cells` has refused a cell that does not parse.
+    // A wall without a base height stands nowhere: it is named (`report_opaque_without_base`), and
+    // does not set the level. `check_cells` has refused a cell that does not parse.
     let walls: Vec<(&str, f64)> = csv_data
         .get("Exposed Elements")
         .into_iter()
@@ -2409,34 +3643,41 @@ fn ventilation_zone_base_drawing_z(
             !matches!(parse_csv_number_cell(row.get("pitch"), "pitch"), Ok(Some(pitch)) if pitch < 60.0)
         })
         .filter_map(|row| {
-            let base = parse_csv_number_cell(row.get("base_height"), "base_height").ok()?;
+            let base = parse_csv_number_cell(row.get("base_height"), "base_height").ok()??;
             let name = row.get("Name").and_then(Value::as_str).unwrap_or_default();
-            Some((name, base.unwrap_or(0.0)))
+            Some((name, base))
         })
         .collect();
     let Some(level) = walls.iter().map(|(_, z)| *z).reduce(f64::min) else {
         return Ok(ventilation_base_height);
     };
-    if ventilation_base_height.abs() <= DRAWN_AT_ZERO_TOLERANCE_M {
+    if ventilation_base_height.abs() <= drawn_at_zero_tolerance_m() {
         return Ok(ventilation_base_height);
     }
-    let at_zero = level.abs() <= DRAWN_AT_ZERO_TOLERANCE_M;
-    let at_base = (level - ventilation_base_height).abs() <= DRAWN_AT_ZERO_TOLERANCE_M;
+    let at_zero = level.abs() <= drawn_at_zero_tolerance_m();
+    let at_base = (level - ventilation_base_height).abs() <= drawn_at_zero_tolerance_m();
     match (at_zero, at_base) {
         (true, false) => Ok(level),
         (false, true) => Ok(ventilation_base_height),
         (both, _) => {
             let names: Vec<&str> = walls
                 .iter()
-                .filter(|(_, z)| (z - level).abs() <= DRAWN_AT_ZERO_TOLERANCE_M)
+                .filter(|(_, z)| (z - level).abs() <= drawn_at_zero_tolerance_m())
                 .map(|(name, _)| *name)
                 .collect();
             let names = names.join(", ");
-            let level = (level * 100.0).round() / 100.0;
+            // As the editor rounds them (`ventilationZoneBaseFrame`).
+            let shown = |m: f64| (m * 100.0).round() / 100.0;
+            let (level, base) = (shown(level), shown(ventilation_base_height));
             let message = if both {
-                format!("The lowest walls ({names}) are drawn at {level} m, near both 0 and the ventilation zone base height ({ventilation_base_height} m), so heights cannot be measured. Draw the dwelling at 0 or at its base height.")
+                format!("The lowest walls ({names}) are drawn at {level} m, near both 0 and the ventilation zone base height ({base} m), so heights cannot be measured. Draw the dwelling at 0 or at its base height.")
             } else {
-                format!("The lowest walls ({names}) are drawn at {level} m, but the ventilation zone base height is {ventilation_base_height} m. Draw the dwelling at 0 or at its base height.")
+                let action = if level > 0.0 {
+                    format!("Draw the dwelling at 0, or set the ventilation zone base height to {level} m in Global Settings.")
+                } else {
+                    "Draw the dwelling at 0 or at its base height.".to_string()
+                };
+                format!("The lowest walls ({names}) are drawn at {level} m, but the ventilation zone base height is {base} m. {action}")
             };
             Err(BuildError::new("E069", &message))
         }
@@ -2445,11 +3686,12 @@ fn ventilation_zone_base_drawing_z(
 
 /// method-note: fhs-ventilation-zone-height
 /// The drawn walls' height, from the lowest wall base to the highest wall top, over the built
-/// model's opaque zone elements (not windows) with pitch 60° or more and a height (types, pitches and heights as the
+/// model's opaque zone elements (not windows) with pitch 60° or more, a base and a height (types, pitches and heights as the
 /// conversion resolved them); `None` with no such wall.
-// ponytail: the editor saves its own sum of storey heights (`calculateSuggestedVentilationHeight`),
-// which counts a room in the roof; this serves only a file with no row (CLI, MCP, Analyst). One
-// owner needs the storey rule in Rust (DESIGN_PRINCIPLES.md findings).
+// ponytail: the editor saves its own height, from the lowest floor to the top of the heated space
+// (`calculateSuggestedVentilationHeight`), which counts a room in the roof and a vaulted ceiling;
+// this serves only a file with no row (CLI, MCP, Analyst). One owner needs the storey rule in Rust,
+// with the zone floor area (`zonesFromDrawing`).
 fn drawn_wall_height(model: &Value) -> Option<f64> {
     let spans: Vec<(f64, f64)> = model
         .get("Zone")
@@ -2465,7 +3707,8 @@ fn drawn_wall_height(model: &Value) -> Option<f64> {
                 .is_some_and(|p| p >= 60.0)
         })
         .filter_map(|e| {
-            let base = e.get("base_height").and_then(Value::as_f64).unwrap_or(0.0);
+            // One with no base is named (`report_opaque_without_base`) and measures nothing.
+            let base = e.get("base_height").and_then(Value::as_f64)?;
             let height = e
                 .get("height")
                 .and_then(Value::as_f64)
@@ -2497,14 +3740,14 @@ fn window_mid_height_to_hem_reference(
     ventilation_base_height: f64,
 ) -> Result<Value, BuildError> {
     let converted = ((value - ventilation_base_height) * 100.0).round() / 100.0;
-    json_number(converted, "mid_height")
+    json_number(converted, "window's mid height")
 }
 
-fn vulcan_csv_version(
+pub(crate) fn vulcan_csv_version(
     csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
 ) -> Result<u64, BuildError> {
     let Some(raw_version) = metadata_field_value(csv_data, VULCAN_CSV_VERSION) else {
-        return Ok(LEGACY_VULCAN_CSV_VERSION);
+        return Ok(legacy_vulcan_csv_version());
     };
     let version = raw_version
         .as_u64()
@@ -2516,10 +3759,10 @@ fn vulcan_csv_version(
             .map_or_else(|| raw_version.to_string(), str::to_string);
         return Err(BuildError::new(
             "E055",
-            &format!("The file version of this model file is \"{shown}\", not a whole number. Correct it in the file and open it again."),
+            &format!("The file version of this model file is \"{shown}\", not a whole number. Correct the file version in the file and open the file again."),
         ));
     };
-    if version > CURRENT_VULCAN_CSV_VERSION {
+    if version > current_vulcan_csv_version() {
         return Err(BuildError::new(
             "E055",
             &format!(
@@ -2527,10 +3770,10 @@ fn vulcan_csv_version(
             ),
         ));
     }
-    if version < LEGACY_VULCAN_CSV_VERSION {
+    if version < legacy_vulcan_csv_version() {
         return Err(BuildError::new(
             "E055",
-            &format!("The file version of this model file is {version}. File versions start at {LEGACY_VULCAN_CSV_VERSION}. Correct it in the file and open it again."),
+            &format!("The file version of this model file is {version}. File versions start at {}. Correct the file version in the file and open the file again.", legacy_vulcan_csv_version()),
         ));
     }
     Ok(version)
@@ -2630,7 +3873,8 @@ fn vent_heights_to_hem_reference(
 }
 
 /// Upgrade every supported Vulcan CSV version to the current persisted semantics before the
-/// schema merge. Add future migrations here in ascending version order.
+/// schema merge. Add future migrations here in ascending version order. The editor's CSV reader
+/// (`parseCsvToGeometry.ts`) holds the version 4 vent height reference too.
 fn migrate_vulcan_csv_to_current(
     csv_data: &mut BTreeMap<String, Vec<BTreeMap<String, Value>>>,
     zone_base_z: f64,
@@ -2664,10 +3908,16 @@ fn migrate_vulcan_csv_to_current(
                     && !matches!(interpretation, Some("whole_wall" | "half_construction")))
                     || changed_after_legacy_review)
             {
-                return Err(BuildError::new("E_CSV_MIGRATION", &format!(
-                    "Party wall '{}' has unresolved legacy U-value meaning. Explicitly select whole_wall or half_construction before finalizing CSV version 3.",
-                    row.get("Name").and_then(Value::as_str).unwrap_or("unnamed")
-                )));
+                // On the wall: the meaning is chosen when the model is saved (FilenameBar's
+                // review), in the editor's words for the same fault (`csvUValueMeaningMessage`).
+                return Err(BuildError::at(
+                    "E_CSV_MIGRATION",
+                    row_pointer("Non-Exposed Elements", row, &[]),
+                    &format!(
+                        "{} has a U-value from an older version of Vulcan. Save the model in Geometry and choose what the U-value covers.",
+                        row.get("Name").and_then(Value::as_str).unwrap_or("unnamed")
+                    ),
+                ));
             }
         }
     }
@@ -2754,19 +4004,33 @@ fn derive_pv_dimensions_from_coords(
     Some((width, height))
 }
 
+/// The codes of an app fault (`BuildError::is_app_fault`): its message names the fault and gives no
+/// fix. `E_INTERNAL` is a state the converter's own steps never leave, such as a section that is not
+/// an object.
+pub const APP_FAULT_CODES: &[&str] = &[
+    "E002",
+    "E003",
+    "E005",
+    "E006",
+    "E025",
+    "E_NO_LABEL",
+    "E_INTERNAL",
+];
+
+/// The schema checks' codes: their messages carry a schema or parser library's text.
+pub const SCHEMA_CHECK_CODES: &[&str] = &["E046", "E047", "E048", "E049"];
+
 impl BuildError {
-    /// A fault in the target's own files (its schema or defaults), not in the model: the person cannot fix it.
+    /// A fault in Vulcan or in the target's own files (its schema or defaults), not in the model:
+    /// the person cannot fix it.
     pub fn is_app_fault(&self) -> bool {
-        matches!(
-            self.code.as_str(),
-            "E002" | "E003" | "E005" | "E006" | "E025"
-        )
+        APP_FAULT_CODES.contains(&self.code.as_str())
     }
 
     /// Whether `message` is the converter's own sentence for the person. Not for an app fault, nor for the
     /// schema checks (E046-E049), whose messages carry a schema or parser library's text, JSON paths or HEM keys.
     pub fn is_plain(&self) -> bool {
-        !self.is_app_fault() && !matches!(self.code.as_str(), "E046" | "E047" | "E048" | "E049")
+        !self.is_app_fault() && !SCHEMA_CHECK_CODES.contains(&self.code.as_str())
     }
 
     pub(crate) fn new(code: &str, message: &str) -> Self {
@@ -2775,6 +4039,23 @@ impl BuildError {
             message: message.to_string(),
             validation_errors: Vec::new(),
         }
+    }
+
+    /// A fault on one object of the model: `path` names it (and the field the fix names), so the
+    /// editor shows it on that object's row (`resolveIssueTarget`).
+    pub(crate) fn at(code: &str, path: String, message: &str) -> Self {
+        let error = ValidationError {
+            row_path: None,
+            code: code.to_string(),
+            path,
+            message: message.to_string(),
+            schema_path: None,
+            keyword: None,
+            setting: None,
+            alternatives: Vec::new(),
+            fix: None,
+        };
+        Self::with_validation_errors(code, message, vec![error])
     }
 
     pub(crate) fn with_validation_errors(
@@ -2822,9 +4103,13 @@ pub struct JSONBuilder {
     /// problems surface in the save's `ValidationResult` for the UI to show.
     /// RefCell because most merge passes take `&self`.
     non_fatal_errors: RefCell<Vec<ValidationError>>,
-    /// Model path of each built wet emitter and PV system and the CSV row it came from, so
-    /// schema errors on it name the row.
-    csv_rows: RefCell<Vec<(String, String)>>,
+    /// Model path of each built wet emitter, drawn primary pipe, PV system and battery, the CSV row it came
+    /// from in words, and the path that names the row (`/Wet Emitters/<row>`), so an issue on it
+    /// names the row and the editor shows it on the row (`csv_row_path`, an issue's `row_path`).
+    csv_rows: RefCell<Vec<(String, String, String)>>,
+    /// Each wet heat source's System element, by its key in the model, so a link message names
+    /// the element the assessor sees.
+    heat_source_elements: RefCell<BTreeMap<String, String>>,
     /// Exact upstream core version supplied by the host for FHS input metadata.
     hem_core_version: String,
     /// The target's HEM Database products, for profiles that reference them.
@@ -2834,6 +4119,15 @@ pub struct JSONBuilder {
     product_slots: RefCell<Vec<crate::ProductSlot>>,
     product_candidates: RefCell<BTreeMap<String, Vec<crate::ProductCandidate>>>,
     hemie_shading: RefCell<Option<crate::HemieShading>>,
+    /// Each solar panel array's close shading worked out from the drawing (`pv_shading::derive`).
+    pv_shading: RefCell<BTreeMap<String, Vec<crate::PvShadingItem>>>,
+    context_shading: RefCell<Vec<crate::SentShadingPart>>,
+    /// The Context Shading objects as sent, for `refuse_epc_open_sky`.
+    context_shading_objects: RefCell<Vec<ShadingObject>>,
+    /// The model's Join shading parts setting, for `refuse_epc_open_sky`.
+    context_shading_join_parts: std::cell::Cell<bool>,
+    /// See [`crate::TransformOutput::shading_joins`].
+    shading_joins: RefCell<Vec<crate::ShadingJoin>>,
     building_parts: RefCell<Vec<crate::BuildingPartElements>>,
     /// Basement floors (zone, name) whose U-value `absorb_basements` derives once the drawing has
     /// filled their inputs.
@@ -2844,14 +4138,21 @@ pub struct JSONBuilder {
     /// See [`crate::TransformOutput::omitted_elements`].
     omitted_elements: RefCell<BTreeSet<String>>,
     derived_defaults: RefCell<Vec<crate::DerivedDefault>>,
+    /// The model's electricity supplies before the unused ones go: the candidates of a blank
+    /// electric-only supply (`fill_single_candidates`), as the editor offers them.
+    electric_supplies: RefCell<serde_json::Map<String, Value>>,
     /// Model path of each object a Geometry CSV row authored (Systems, wet emitter and
     /// mechanical ventilation rows) and the row's Name, so each product slot names its row.
     slot_rows: RefCell<Vec<(String, String)>>,
+    /// Underfloor heating rows whose area is the typed `emitter_floor_area` (no outline drawn), so
+    /// an area error names that field.
+    typed_ufh_rows: RefCell<BTreeSet<String>>,
 }
 
 /// The model input a Metadata row sets: `General_storeys_in_dwelling` is `/General/storeys_in_dwelling`,
 /// an air test row is under `/InfiltrationVentilation/Leaks`, a ventilation row under
-/// `/InfiltrationVentilation`, any other row the top-level input of its name.
+/// `/InfiltrationVentilation`, an electricity supply row on mains electricity, any other row the
+/// top-level input of its name.
 pub(crate) fn metadata_row_pointer(name: &str) -> String {
     if let Some(key) = name.strip_prefix("General_") {
         format!("/General/{key}")
@@ -2859,6 +4160,8 @@ pub(crate) fn metadata_row_pointer(name: &str) -> String {
         format!("/InfiltrationVentilation/Leaks/{key}")
     } else if let Some(key) = name.strip_prefix("Ventilation_") {
         format!("/InfiltrationVentilation/{key}")
+    } else if let Some(key) = name.strip_prefix("ElectricitySupply_") {
+        format!("/EnergySupply/{}/{key}", crate::electricity_supply::SUPPLY)
     } else {
         format!("/{name}")
     }
@@ -2877,8 +4180,20 @@ impl JSONBuilder {
         std::mem::take(&mut *self.product_slots.borrow_mut())
     }
 
+    pub fn take_context_shading(&self) -> Vec<crate::SentShadingPart> {
+        self.context_shading.take()
+    }
+
+    pub fn take_shading_joins(&self) -> Vec<crate::ShadingJoin> {
+        self.shading_joins.take()
+    }
+
     pub fn take_hemie_shading(&self) -> Option<crate::HemieShading> {
         self.hemie_shading.borrow_mut().take()
+    }
+
+    pub fn take_pv_shading(&self) -> BTreeMap<String, Vec<crate::PvShadingItem>> {
+        self.pv_shading.take()
     }
 
     /// An existing building's parts and their elements, for the editor's "Select this part".
@@ -2896,6 +4211,22 @@ impl JSONBuilder {
 
     pub fn take_joined_elements(&self) -> BTreeMap<String, String> {
         self.joined_elements.take()
+    }
+
+    /// Lists the element as left out of the model: its openings cover it.
+    fn leave_out_all_openings(&self, zone: &str, name: &str) {
+        let path = crate::json_pointer(&["Zone", zone, "BuildingElement", name]);
+        self.omitted_elements.borrow_mut().insert(path.clone());
+        self.schema_omissions
+            .borrow_mut()
+            .push(crate::finalization::SchemaOmission {
+                row_path: None,
+                condition: None,
+                label: None,
+                code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
+                path,
+                message: format!("'{name}' is all openings, so it is not sent to HEM as an opaque element: its openings are."),
+            });
     }
 
     pub fn take_omitted_elements(&self) -> BTreeSet<String> {
@@ -2960,19 +4291,27 @@ impl JSONBuilder {
             cold_water_source: COLD_WATER_SOURCE_DEFAULT.to_string(),
             non_fatal_errors: RefCell::new(Vec::new()),
             csv_rows: RefCell::new(Vec::new()),
+            heat_source_elements: RefCell::new(BTreeMap::new()),
             hem_core_version: hem_upstream::HEM_VERSION.to_string(),
             product_database: None,
             product_settings: RefCell::default(),
             product_slots: RefCell::new(Vec::new()),
             product_candidates: RefCell::default(),
             hemie_shading: RefCell::default(),
+            pv_shading: RefCell::default(),
+            context_shading: RefCell::default(),
+            context_shading_objects: RefCell::default(),
+            context_shading_join_parts: std::cell::Cell::default(),
+            shading_joins: RefCell::default(),
             building_parts: RefCell::default(),
             deferred_basement_u: RefCell::default(),
             provenance: RefCell::default(),
             joined_elements: RefCell::default(),
             omitted_elements: RefCell::default(),
             derived_defaults: RefCell::default(),
+            electric_supplies: RefCell::default(),
             slot_rows: RefCell::new(Vec::new()),
+            typed_ufh_rows: RefCell::new(BTreeSet::new()),
         };
 
         builder.index_templates();
@@ -3009,19 +4348,27 @@ impl JSONBuilder {
             cold_water_source: COLD_WATER_SOURCE_DEFAULT.to_string(),
             non_fatal_errors: RefCell::new(Vec::new()),
             csv_rows: RefCell::new(Vec::new()),
+            heat_source_elements: RefCell::new(BTreeMap::new()),
             hem_core_version: version_metadata.hem_core_version.clone(),
             product_database: None,
             product_settings: RefCell::default(),
             product_slots: RefCell::new(Vec::new()),
             product_candidates: RefCell::default(),
             hemie_shading: RefCell::default(),
+            pv_shading: RefCell::default(),
+            context_shading: RefCell::default(),
+            context_shading_objects: RefCell::default(),
+            context_shading_join_parts: std::cell::Cell::default(),
+            shading_joins: RefCell::default(),
             building_parts: RefCell::default(),
             deferred_basement_u: RefCell::default(),
             provenance: RefCell::default(),
             joined_elements: RefCell::default(),
             omitted_elements: RefCell::default(),
             derived_defaults: RefCell::default(),
+            electric_supplies: RefCell::default(),
             slot_rows: RefCell::new(Vec::new()),
+            typed_ufh_rows: RefCell::new(BTreeSet::new()),
         };
         builder.index_templates();
         Ok(builder)
@@ -3032,7 +4379,19 @@ impl JSONBuilder {
     /// save's `ValidationResult`, so users always get a JSON plus a visible
     /// front-end build error — never a silent fallback, never a blocked save.
     fn push_non_fatal(&self, code: &str, path: &str, message: &str) {
+        self.push_non_fatal_with(code, path, message, None);
+    }
+
+    /// `push_non_fatal`, with the one action that resolves it (`ValidationError::fix`).
+    fn push_non_fatal_with(
+        &self,
+        code: &str,
+        path: &str,
+        message: &str,
+        fix: Option<crate::IssueFix>,
+    ) {
         self.non_fatal_errors.borrow_mut().push(ValidationError {
+            row_path: None,
             code: code.to_string(),
             path: path.to_string(),
             message: message.to_string(),
@@ -3040,37 +4399,15 @@ impl JSONBuilder {
             keyword: None,
             setting: None,
             alternatives: Vec::new(),
-            fix: None,
+            fix,
         });
     }
 
     /// Prefix each error on a built wet emitter or PV system with the CSV row it came from, in
-    /// place of a prefix that names the system alone. An error on a system whose model key is not
-    /// its row's name (a cell keyed `hp` on the row `Heat pump`) names the row the user wrote.
+    /// place of a prefix that names the system alone. `name_message` names systems by their rows.
     pub fn name_csv_rows(&self, errors: &mut [ValidationError]) {
-        for error in errors.iter_mut() {
-            if let Some((path, row)) = self
-                .slot_rows
-                .borrow()
-                .iter()
-                .filter(|(path, _)| {
-                    error.path == *path || error.path.starts_with(&format!("{path}/"))
-                })
-                .max_by_key(|(path, _)| path.len())
-            {
-                let key = path
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or_default()
-                    .replace("~1", "/")
-                    .replace("~0", "~");
-                if key != *row {
-                    error.message = name_row(&error.message, &key, row);
-                }
-            }
-        }
         for error in errors {
-            if let Some((path, row)) = self.csv_rows.borrow().iter().find(|(path, _)| {
+            if let Some((path, row, _)) = self.csv_rows.borrow().iter().find(|(path, ..)| {
                 error.path == *path || error.path.starts_with(&format!("{path}/"))
             }) {
                 let name = path
@@ -3088,6 +4425,79 @@ impl JSONBuilder {
         }
     }
 
+    /// A message naming systems by their model keys ("Cylinder 'hw cylinder' is heated by
+    /// 'boiler'"), named once by the Systems rows the user sees: the system at `at` (the innermost
+    /// one holding it) by its own row, any other by the one row that holds its key. Only the system
+    /// sections' keys are names.
+    pub fn name_message(&self, at: &str, message: &str) -> String {
+        const SYSTEMS: [&str; 6] = [
+            "HeatSourceWet",
+            "HotWaterSource",
+            "SpaceHeatSystem",
+            "SpaceCoolSystem",
+            "MechanicalVentilation",
+            "WWHRS",
+        ];
+        let unescape = |key: &str| key.replace("~1", "/").replace("~0", "~");
+        let rows = self.slot_rows.borrow();
+        let holding: Vec<&(String, String)> = rows
+            .iter()
+            .filter(|(path, _)| at == path || at.starts_with(&format!("{path}/")))
+            .collect();
+        let innermost = holding.iter().map(|(path, _)| path.len()).max();
+        let own_rows: Vec<&(String, String)> = holding
+            .into_iter()
+            .filter(|(path, _)| Some(path.len()) == innermost)
+            .collect();
+        // Two rows that hold one slot (E_WWHRS_SAME_NAME) give it no own row.
+        let own = own_rows
+            .first()
+            .filter(|(_, first)| own_rows.iter().all(|(_, row)| row == first))
+            .map(|(path, row)| {
+                (
+                    unescape(path.rsplit('/').next().unwrap_or_default()),
+                    row.as_str(),
+                )
+            })
+            .filter(|(key, row)| key != row);
+        let mut keys: BTreeMap<String, Option<&str>> = BTreeMap::new();
+        for (path, row) in rows.iter() {
+            let segments: Vec<&str> = path.split('/').skip(1).collect();
+            let [section, key] = segments.as_slice() else {
+                continue;
+            };
+            let key = unescape(key);
+            if !SYSTEMS.contains(section) || key == *row {
+                continue;
+            }
+            keys.entry(key)
+                .and_modify(|seen| {
+                    if *seen != Some(row.as_str()) {
+                        *seen = None;
+                    }
+                })
+                .or_insert(Some(row.as_str()));
+        }
+        // A Systems row's name is already a name (`choose_heat_source`): left as written.
+        for (path, row) in rows.iter() {
+            if path.split('/').nth(1).is_some_and(|s| SYSTEMS.contains(&s)) {
+                keys.insert(row.clone(), None);
+            }
+        }
+        let mut named = name_system_keys_in(
+            message,
+            own.as_ref().map(|(key, row)| (key.as_str(), *row)),
+            &keys,
+        );
+        for key in self.heat_source_elements.borrow().keys() {
+            let marked = crate::epc_mappings::heat_source_ref(key);
+            if named.contains(&marked) {
+                named = named.replace(&marked, &self.heat_source_name(key));
+            }
+        }
+        named.replace(crate::epc_mappings::KEY_MARK, "")
+    }
+
     fn note_emitter_row(&self, system: &str, index: usize, row: &BTreeMap<String, Value>) {
         let name = row.get("Name").and_then(Value::as_str).unwrap_or_default();
         let path =
@@ -3095,9 +4505,22 @@ impl JSONBuilder {
         self.slot_rows
             .borrow_mut()
             .push((path.clone(), name.to_string()));
+        self.csv_rows.borrow_mut().push((
+            path,
+            format!("Emitter '{name}' on '{system}'"),
+            crate::json_pointer(&["Wet Emitters", name]),
+        ));
+    }
+
+    /// The row path of a path into an object a CSV row built (a wet emitter, a drawn primary pipe,
+    /// a PV system, a battery): `/Wet Emitters/<row>/…`, the row the editor shows the issue on. None for any
+    /// other path. The one owner of which row an object came from.
+    pub fn csv_row_path(&self, path: &str) -> Option<String> {
         self.csv_rows
-            .borrow_mut()
-            .push((path, format!("Emitter '{name}' on '{system}'")));
+            .borrow()
+            .iter()
+            .find(|(at, ..)| path == at || path.starts_with(&format!("{at}/")))
+            .map(|(at, _, row)| format!("{row}{}", &path[at.len()..]))
     }
 
     /// Drain the non-fatal merge problems collected during `build_json`.
@@ -3160,8 +4583,8 @@ impl JSONBuilder {
         let path = Path::new(schema_path);
         if !path.exists() {
             return Err(BuildError::new(
-                "E001",
-                &format!("Schema file not found: {schema_path}"),
+                "E002",
+                &format!("The schema file {schema_path} is not there."),
             ));
         }
 
@@ -3346,28 +4769,41 @@ impl JSONBuilder {
         out
     }
 
+    /// A house (a stated build type that is not a flat or a maisonette) with no element facing up
+    /// (a roof, a ceiling or a roof window) runs with no heat loss through its roof: a notice, on
+    /// every target that states a build type.
+    fn note_house_without_roof(&self, result: &Value) {
+        let house = result["General"]["build_type"]
+            .as_str()
+            .is_some_and(|t| !crate::is_flat_or_maisonette(t));
+        let roofed = result["Zone"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .flat_map(|(_, zone)| zone["BuildingElement"].as_object().into_iter().flatten())
+            .filter_map(|(_, element)| element["pitch"].as_f64())
+            .any(|pitch| pitch_facing(pitch) == PitchFacing::Up);
+        if house && !roofed {
+            self.schema_omissions
+                .borrow_mut()
+                .push(crate::finalization::SchemaOmission {
+                    row_path: None,
+                    condition: None,
+                    label: None,
+                    code: crate::target_mappings::NO_ROOF_WARNING.into(),
+                    path: "/Zone".into(),
+                    message: "Add a roof over the house.".into(),
+                });
+        }
+    }
+
     /// HEM:FHS asks for each element's fabric values the template's element of its kind held:
     /// one error per value the element does not state, on its own field. A ground floor's U-value
     /// comes from the floor calculation, and a U-value has an alternative where the element
     /// states its construction resistance. A saved model opened in the editor states the values
     /// it ran with (`templateFabricOnOpen`).
     fn name_missing_fabric(&self, result: &Value) {
-        fn label(field: &str) -> &str {
-            match field {
-                "u_value" => "U-value",
-                "colour" => "colour",
-                "areal_heat_capacity" => "heat capacity",
-                "mass_distribution_class" => "mass distribution",
-                "g_value" => "g-value",
-                "security_risk" => "security risk",
-                "thermal_resistance_floor_construction" => "floor construction resistance",
-                "psi_wall_floor_junc" => "wall to floor junction psi",
-                "thermal_resist_walls_base" => "basement wall resistance",
-                "party_wall_cavity_type" => "party wall cavity",
-                "thermal_resistance_unconditioned_space" => "unheated space resistance",
-                other => other,
-            }
-        }
+        let label = crate::metadata_labels::field_words;
         for (zone, zone_value) in result["Zone"].as_object().into_iter().flatten() {
             for (name, element) in zone_value["BuildingElement"]
                 .as_object()
@@ -3430,7 +4866,10 @@ impl JSONBuilder {
                     self.push_non_fatal(
                         "E_REQUIRED_INPUT",
                         &crate::json_pointer(&["Zone", zone, "BuildingElement", name, field]),
-                        &format!("'{name}' has no {}. Enter it on the element.", label(field)),
+                        &format!(
+                            "'{name}' has no {}. Enter the {0} on the element.",
+                            label(field)
+                        ),
                     );
                 }
             }
@@ -3441,15 +4880,16 @@ impl JSONBuilder {
     /// walls (~90°) and horizontal floors (~180°); includes typical pitched roofs (e.g. 45°) and
     /// near-flat decks (0°).
     pub(crate) fn pitch_degrees_matches_roof_variant(deg: f64) -> bool {
-        const FLOOR_DEG: f64 = 180.0;
-        const EPS: f64 = 1e-3;
+        // The floor pitch and the tolerance: `geometry_tolerances.json`, which the editor reads too.
+        let crate::shared_tables::RoofVariant { floor_deg, eps } =
+            crate::shared_tables::GEOMETRY.roof_variant;
         if !deg.is_finite() {
             return false;
         }
-        if is_vertical_pitch(deg) || (deg - FLOOR_DEG).abs() < EPS {
+        if is_vertical_pitch(deg) || (deg - floor_deg).abs() < eps {
             return false;
         }
-        (-EPS..=180.0 + EPS).contains(&deg)
+        (-eps..=180.0 + eps).contains(&deg)
     }
 
     fn value_as_pitch_degrees_f64(value: &Value) -> Option<f64> {
@@ -3551,7 +4991,7 @@ impl JSONBuilder {
     /// points, so a stated orientation360 off the drawing (drawn_bearing_tolerance_deg) comes from a
     /// hand-written file or from an older editor, which saved a wall under 0.2 m at its old value
     /// or 0; it is replaced, with a W_TARGET_INPUT notice naming both. A blank one is filled.
-    /// A segment shorter than MIN_BEARING_SEGMENT_M has no direction: it gives no bearing and keeps
+    /// A segment shorter than `min_bearing_segment_m` has no direction: it gives no bearing and keeps
     /// the row's (orientation360_from_first_segment).
     fn derive_drawn_orientation(&self, csv: &mut BTreeMap<String, Vec<BTreeMap<String, Value>>>) {
         let offset = parse_csv_number_cell(
@@ -3600,11 +5040,11 @@ impl JSONBuilder {
                     let zone = csv_string_cell(row, "Zone").unwrap_or_default();
                     self.schema_omissions
                     .borrow_mut()
-                    .push(crate::finalization::SchemaOmission { condition: None,
+                    .push(crate::finalization::SchemaOmission { row_path: None, condition: None,
                         label: None,
                         code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
                         path: crate::json_pointer(&["Zone", zone, "BuildingElement", name, "orientation360"]),
-                        message: format!("{name} faces {drawn}° as drawn; its stated orientation of {stated}° is not used. Open and save the model to store it."),
+                        message: format!("{name} faces {drawn}° as drawn; its stated orientation of {stated}° is not used. Open and save the model to store the drawn orientation."),
                     });
                 }
                 row.insert("orientation360".into(), Value::from(drawn));
@@ -3622,7 +5062,7 @@ impl JSONBuilder {
     /// parent_element is bundle membership (bay, conservatory, dormer), not a host. A window or
     /// door in a Non-Exposed wall keeps its own values (that wall states no orientation). A fan
     /// given its position as `position_exhaust` alone takes the values there, so the object and
-    /// its height are kept.
+    /// its height are kept. The editor's `hostFacing` holds this rule too.
     fn derive_hosted_orientation(&self, csv: &mut BTreeMap<String, Vec<BTreeMap<String, Value>>>) {
         type Key = (&'static str, usize);
         const SECTIONS: [&str; 3] = ["Exposed Elements", "Window Elements", "Ventilation Systems"];
@@ -3665,7 +5105,8 @@ impl JSONBuilder {
                         ("Door", cell("parent_element"), Some(cell("Zone")))
                     }
                     "Ventilation Systems" if row_type == "Vents" => {
-                        ("Vent", cell("parent_element"), None)
+                        let drawn_in = || crate::hemie::party_wall_at(row, csv);
+                        ("Air vent", cell("parent_element").or_else(drawn_in), None)
                     }
                     "Ventilation Systems"
                         if row_type == "MechanicalVentilation"
@@ -3699,7 +5140,7 @@ impl JSONBuilder {
                 };
                 let name = cell("Name").unwrap_or_default();
                 let (noun, preposition, kind) = match (noun, coords_of(row).len()) {
-                    ("Vent", _) => (noun, "on", "wall"),
+                    ("Air vent", _) => (noun, "on", "wall"),
                     ("Fan", _) => (noun, "on", "wall or roof"),
                     ("Window", points) if points > 2 => ("Rooflight", "in", "roof"),
                     (_, points) if points > 2 => (noun, "in", "roof"),
@@ -3708,7 +5149,8 @@ impl JSONBuilder {
                 let link = match found.as_slice() {
                     [host] => Ok(Some(*host)),
                     [] if zone.is_some() && !named("Non-Exposed Elements", host, zone.flatten()).is_empty() => Ok(None),
-                    [] => Err(format!("{noun} '{name}' is {preposition} '{host}', which is not in the model. Pick the {kind} it is {preposition}, or detach it to give it its own orientation.")),
+                    [] if zone.is_none() && !named("Non-Exposed Elements", host, None).is_empty() => Err(format!("{noun} '{name}' is {preposition} '{host}', which is not an outside wall. Place the {} {preposition} an outside {kind}.", noun.to_lowercase())),
+                    [] => Err(format!("{noun} '{name}' is {preposition} '{host}', which is not in the model. Pick its {kind}, or detach '{name}' so that its orientation is its own.")),
                     several => Err(format!("{noun} '{name}' is {preposition} '{host}', which is the name of {} elements. Rename one.", several.len())),
                 };
                 links.insert((section, index), (noun, preposition, link));
@@ -3825,10 +5267,23 @@ impl JSONBuilder {
         &mut self,
         csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
     ) -> Result<Value, BuildError> {
+        self.build_json_with(csv_data, &|_| {})
+    }
+
+    /// [`Self::build_json`] with `change` applied to the stated model, before any default is worked
+    /// out from it (`process_root_level_sections`).
+    pub fn build_json_with(
+        &mut self,
+        csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+        change: &dyn Fn(&mut Value),
+    ) -> Result<Value, BuildError> {
         // Cleared Advanced Fields must not reach the merged HEM JSON. One pass at the single
         // merge entry point, so no downstream loop has to remember — and so the NESTED case is
         // covered, which no per-loop guard can reach. See `sanitize_csv_extra_json`.
         check_cells(csv_data)?;
+        self.non_fatal_errors
+            .borrow_mut()
+            .extend(crate::hemie::walls_in_walls(csv_data));
         let mut sanitized_csv_data = sanitize_csv_extra_json(csv_data);
         let mut result = self.defaults.clone();
         if let Some(terrain) = self.profile.default_terrain_class() {
@@ -3861,10 +5316,18 @@ impl JSONBuilder {
         self.derive_hosted_orientation(&mut sanitized_csv_data);
         // An applied build-up gives its element U, R and heat capacity (`assembly_u_value.rs`).
         // Reported after an existing building's conversion, which reads these rows too.
-        let derived_from_layers = crate::assembly_u_value::derive_assembly_rows(
-            &mut sanitized_csv_data,
-            self.input_contract.areal_heat_capacity,
-        );
+        let (derived_from_layers, refused_annex_inputs) =
+            crate::assembly_u_value::derive_assembly_rows(
+                &mut sanitized_csv_data,
+                self.input_contract.areal_heat_capacity,
+            );
+        for (zone, name, message) in refused_annex_inputs {
+            self.push_non_fatal(
+                "E074",
+                &crate::json_pointer(&["Zone", &zone, "BuildingElement", &name]),
+                &message,
+            );
+        }
         // Every reader below, an existing building's parts included, sees each wall less its
         // length between two treated floors of its storey.
         let existing_building = metadata_field_value(&sanitized_csv_data, "IsExistingBuilding")
@@ -3888,6 +5351,44 @@ impl JSONBuilder {
                 &message,
             );
         }
+        // An existing building's doors are HEMIE's, which takes them (`party_or_sheltered_door`).
+        if !existing_hemie {
+            let said = openings_in_party_or_sheltered_walls_as_their_walls(
+                &mut sanitized_csv_data,
+                |kind| {
+                    let capacity = crate::hemie::WINDOW_HEAT_CAPACITY;
+                    let kind = map_csv_type_to_schema_type(kind);
+                    match self.input_contract.areal_heat_capacity {
+                        Some(input)
+                            if self.profile != ModelProfile::Core && !input.takes_number(&kind) =>
+                        {
+                            Value::from(input.nearest_class(capacity))
+                        }
+                        _ => Value::from(capacity),
+                    }
+                },
+            );
+            for (zone, name) in said.covered {
+                self.leave_out_all_openings(&zone, &name);
+            }
+            for (zone, name, wall, party) in said.windows {
+                let kind = if party {
+                    "a party wall"
+                } else {
+                    "a wall to an unheated space"
+                };
+                self.schema_omissions
+                    .borrow_mut()
+                    .push(crate::finalization::SchemaOmission {
+                        row_path: None,
+                        condition: None,
+                        label: None,
+                        code: crate::target_mappings::WINDOW_IN_INNER_WALL.into(),
+                        path: crate::json_pointer(&["Zone", &zone, "BuildingElement", &name]),
+                        message: format!("Window '{name}' is in '{wall}', {kind}, so HEM takes it as part of that wall, with no sun. If it opens to outside air, put it in an outside wall."),
+                    });
+            }
+        }
         let shared_walls =
             crate::shared_walls::take_out_shared_walls(&mut sanitized_csv_data, existing_hemie);
         if !existing_hemie {
@@ -3906,7 +5407,7 @@ impl JSONBuilder {
         let merged_base_height = ventilation_zone_base_height(&result);
         if merged_base_height != ventilation_base_height {
             return Err(BuildError::new(
-                "E034",
+                "E_INTERNAL",
                 &format!("Heights were measured from a ventilation zone base of {ventilation_base_height} m, but the merged model's is {merged_base_height} m."),
             ));
         }
@@ -3928,11 +5429,16 @@ impl JSONBuilder {
                         || crate::epc_mappings::APPLIANCE_PRESENCE
                             .iter()
                             .any(|(_, row, _)| *row == name));
-                if METADATA_INPUT_FIELD_NAMES.contains(&name.as_str()) || epc_input {
+                if metadata_input_rows().any(|row| row == name) || epc_input {
                     self.push_non_fatal(
                         "E066",
-                        "Metadata",
-                        &format!("Metadata row '{name}' has no value. Enter the value."),
+                        &format!("/Metadata/{name}"),
+                        &format!(
+                            "'{label}' has no value. {} '{label}' in {}.",
+                            crate::metadata_labels::verb(&name),
+                            crate::metadata_labels::place(&name),
+                            label = crate::metadata_labels::label(&name)?
+                        ),
                     );
                 }
             }
@@ -3965,7 +5471,7 @@ impl JSONBuilder {
             && csv_data.get("Zone").is_none_or(|rows| rows.is_empty())
         {
             result["Zone"] = Value::Object(serde_json::Map::new());
-            // An existing building's HEMIE conversion names the missing walls itself.
+            // An existing building's HEMIE conversion names the missing walls itself (E_EPC_NO_ZONE too).
             if !existing_hemie {
                 self.push_non_fatal(
                     "E_EPC_NO_ZONE",
@@ -3977,9 +5483,10 @@ impl JSONBuilder {
 
         // Process zone-centric sections
         self.build_zone_structure(&mut result, csv_data)?;
+        self.report_opaque_without_base(&result);
         if !self.profile.weights_basement_walls_into_floor_u() {
             self.absorb_basements(&mut result, csv_data);
-            self.report_elements_below_ground(&result);
+            self.report_elements_below_ground(&result, csv_data);
         }
 
         // Consolidate zones for FHS schema (FHS only supports single zone)
@@ -3993,31 +5500,48 @@ impl JSONBuilder {
             self.push_non_fatal(
                 "E_EPC_MULTI_ZONE",
                 "/Zone",
-                &format!("The model has several zones ({}). HEM:EPC needs the order in which they are heated (ZoneProcessingOrder), which Vulcan cannot state yet, and zones are never merged. Model the dwelling as one zone.", zones.join(", ")),
+                &format!("The model has several zones ({}). HEM:EPC needs the order in which they are heated, which Vulcan cannot state yet, and zones are never merged. Model the dwelling as one zone.", zones.join(", ")),
             );
         } else if self.profile.consolidates_to_single_zone() {
             self.consolidate_zones_for_fhs(&mut result)?;
         }
 
         // Process root-level sections (includes merge_ventilation_systems, merge_water_pipework, merge_wet_emitters)
-        self.process_root_level_sections(&mut result, csv_data)?;
+        self.process_root_level_sections(&mut result, csv_data, change)?;
         self.complete_wet_circuits(&mut result, csv_data);
 
         if self.profile.uses_wrapper_field_shapes() {
             self.apply_wrapper_cold_water_source(&mut result);
+            if self.profile == ModelProfile::Fhs {
+                self.link_shower_wwhrs(&mut result);
+            }
             self.sanitize_wrapper_output(&mut result);
         }
         self.apply_epc_field_shapes(&mut result, csv_data);
+        if self.profile == ModelProfile::Epc {
+            self.feed_water_heater_from_wwhrs(&mut result, |name| {
+                match name {
+                    "WWHRS A" => "To the shower and the water heater (System A)",
+                    _ => "To the water heater only (System C)",
+                }
+                .into()
+            });
+        }
         // After an existing building's conversion, which keeps none of the zone's own notices.
-        self.report_shared_walls(&shared_walls, existing_hemie);
+        self.report_shared_walls(&shared_walls);
         self.schema_omissions
             .borrow_mut()
             .extend(derived_from_layers);
 
         crate::target_mappings::map_contract_unobstructed_shading(&mut result, self.input_contract);
+        self.refuse_epc_open_sky(&mut result);
         crate::target_mappings::map_flat_exhaust_position(&mut result, self.input_contract);
         crate::target_mappings::map_named_cold_appliances(&mut result, self.input_contract);
+        crate::target_mappings::map_bare_ground_under_void(&mut result, self.profile);
 
+        if self.profile.references_products() {
+            crate::epc_mappings::drop_mvhr_vent_type(&mut result);
+        }
         // Schema-based cleanup: removes properties not allowed by the schema
         // This replaces hardcoded cleanup functions with a programmatic approach
         self.cleanup_against_schema(&mut result)?;
@@ -4029,8 +5553,9 @@ impl JSONBuilder {
     }
 
     /// Each wet heating circuit's design facts are the assessor's, named when not stated: its
-    /// design flow temperature, its minimum and maximum flow rates when its flow is variable, and a
-    /// boiler's or heat battery's ecodesign controller. The method values it does not state come
+    /// design flow temperature, its minimum and maximum flow rates when its flow is variable, a
+    /// boiler's or heat battery's ecodesign controller, and the temperatures of weather compensation
+    /// (`ask_weather_compensation`). The method values it does not state come
     /// from its heat source's type (`circuit_method_values`), shown in the editor as the circuit's
     /// defaults. HEM:EPC states its own (`epc_mappings`). The template gives none of them
     /// (`template_classes.json`).
@@ -4039,9 +5564,16 @@ impl JSONBuilder {
         result: &mut Value,
         csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
     ) {
-        // HEM:EPC states its own; Core takes its template whole.
-        if self.profile != ModelProfile::Fhs {
-            return;
+        // HEM:EPC states its own (`apply_weather_curves` for the curve); Core takes its template whole.
+        match self.profile {
+            ModelProfile::Epc => return,
+            ModelProfile::Core => {
+                for (name, circuit) in result["SpaceHeatSystem"].as_object().into_iter().flatten() {
+                    self.ask_weather_compensation(name, circuit);
+                }
+                return;
+            }
+            ModelProfile::Fhs => {}
         }
         // The circuits Systems rows author, by the key their fragment gives (a row's name may differ).
         let authored: HashSet<String> =
@@ -4071,22 +5603,16 @@ impl JSONBuilder {
                 continue;
             };
             let path = crate::json_pointer(&["SpaceHeatSystem", name]);
-            // Emitters with no circuit row (an older file): one fault, the missing circuit.
-            if !authored.contains(name.as_str()) && !circuit.contains_key("design_flow_temp") {
-                self.push_non_fatal(
-                    "E_REQUIRED_INPUT",
-                    &format!("{path}/design_flow_temp"),
-                    &format!("The emitters of '{name}' have no heating circuit. Link them to a heating circuit, and enter its design flow temperature."),
-                );
-            }
             let ask = |field: &str, what: &str| {
                 if authored.contains(name.as_str()) {
                     self.push_non_fatal(
                         "E_REQUIRED_INPUT",
                         &format!("{path}/{field}"),
-                        &format!(
-                            "Heating circuit '{name}' has no {what}. Enter it on the circuit."
-                        ),
+                        &if field == "ecodesign_controller" {
+                            format!("Heating circuit '{name}' has no ecodesign control class. Choose the ecodesign control class on the circuit.")
+                        } else {
+                            format!("Heating circuit '{name}' has no {what}. Enter the {what} on the circuit.")
+                        },
                     );
                 }
             };
@@ -4115,7 +5641,13 @@ impl JSONBuilder {
             self.derived_defaults.borrow_mut().extend(
                 std::mem::take(&mut derived)
                     .into_iter()
-                    .map(|(path, field, value)| crate::DerivedDefault { path, field, value }),
+                    .map(|(path, field, value)| crate::DerivedDefault {
+                        path,
+                        field,
+                        value,
+                        from: None,
+                        stated: false,
+                    }),
             );
             // A circuit with no heat source, or one the model lacks, has its link named
             // (`report_unresolved_space_heat_links`): no values stand in for the source's.
@@ -4130,7 +5662,7 @@ impl JSONBuilder {
             let Some(values) = circuit_method_values(source_type) else {
                 for (field, what) in [
                     ("temp_diff_emit_dsgn", "design temperature difference"),
-                    ("ecodesign_controller", "ecodesign controller class"),
+                    ("ecodesign_controller", "ecodesign control class"),
                 ] {
                     if !circuit.contains_key(field) {
                         ask(field, what);
@@ -4139,6 +5671,7 @@ impl JSONBuilder {
                 if !variable && !circuit.contains_key("design_flow_rate") {
                     ask("design_flow_rate", "design flow rate");
                 }
+                self.ask_weather_compensation(name, system);
                 continue;
             };
             for (field, value) in values {
@@ -4146,7 +5679,7 @@ impl JSONBuilder {
                     continue;
                 }
                 let Some(value) = value else {
-                    ask(field, "ecodesign controller class");
+                    ask(field, "ecodesign control class");
                     continue;
                 };
                 circuit.insert(field.into(), value.clone());
@@ -4171,17 +5704,63 @@ impl JSONBuilder {
                     ));
                 }
             }
-            self.derived_defaults.borrow_mut().extend(
-                derived
-                    .into_iter()
-                    .map(|(path, field, value)| crate::DerivedDefault { path, field, value }),
-            );
+            self.derived_defaults
+                .borrow_mut()
+                .extend(
+                    derived
+                        .into_iter()
+                        .map(|(path, field, value)| crate::DerivedDefault {
+                            path,
+                            field,
+                            value,
+                            from: None,
+                            stated: false,
+                        }),
+                );
+            self.ask_weather_compensation(name, system);
+        }
+    }
+
+    /// Ecodesign classes II, III, VI and VII set the flow temperature by the weather, and the engine
+    /// stops the run unless the circuit states all three temperatures of that line
+    /// (`temp_flow_return`, the engine's `emitters.rs`); its schema does not ask for them.
+    fn ask_weather_compensation(&self, name: &str, circuit: &Value) {
+        let controller = &circuit["ecodesign_controller"];
+        let class = controller["ecodesign_control_class"].as_f64();
+        if circuit["type"] != "WetDistribution"
+            || ![2.0, 3.0, 6.0, 7.0].iter().any(|c| class == Some(*c))
+        {
+            return;
+        }
+        for (field, what) in [
+            ("min_flow_temp", "lowest flow temperature"),
+            (
+                "max_outdoor_temp",
+                "outdoor temperature for the lowest flow",
+            ),
+            (
+                "min_outdoor_temp",
+                "outdoor temperature for the highest flow",
+            ),
+        ] {
+            if controller[field].is_null() {
+                self.push_non_fatal(
+                    "E_REQUIRED_INPUT",
+                    &crate::json_pointer(&["SpaceHeatSystem", name, "ecodesign_controller", field]),
+                    &format!("Heating circuit '{name}' has weather compensation and no {what}. Enter the {what} on the circuit, or choose ecodesign control class I, IV, V or VIII."),
+                );
+            }
         }
     }
 
     /// method-note: fhs-heated-basement
-    /// A basement as the editor draws it, on a target whose basement floor U-value is the floor's
-    /// own (FHS, Core): HEM's ground element of a basement floor type carries the basement.
+    /// A basement, drawn in the editor or typed on its row with no points, on a target whose
+    /// basement floor U-value is the floor's own (FHS, Core): HEM's ground element of a basement
+    /// floor type carries the basement. A row with no points has no walls drawn, so its own
+    /// inputs give the ground element; a heated one cuts at ground level each vertical opaque wall
+    /// of its zone's exposed-element rows that starts below ground, as base height is the only
+    /// evidence of which walls are the basement's, and the notice names each wall cut
+    /// (`cut_basement_walls_at_ground`).
     /// - A stated U-value means what HEM takes as the element's steady U over total_area: on a
     ///   heated basement the floor's own (the walls below ground join it), on an unheated one the
     ///   whole basement's (§7.4), sent as stated, as the editor's calculator writes them. Without
@@ -4235,15 +5814,8 @@ impl JSONBuilder {
                             .map(|(k, _)| k.clone()),
                     );
                 }
-                let points = coords_of(row);
-                if let Some(first) = points.first() {
-                    let level = if points.len() == 2 {
-                        first.z
-                    } else {
-                        points.iter().map(|p| p.z).fold(f64::INFINITY, f64::min)
-                    };
-                    let plan = points.iter().map(|p| [p.x, p.y]).collect();
-                    plans.insert((zone.clone(), name.clone()), (level.floor() as i64, plan));
+                if let Some(plan) = row_plan(row) {
+                    plans.insert((zone.clone(), name.clone()), plan);
                 }
                 let host = Some(text(row, "linked_wall"))
                     .filter(|h| !h.is_empty())
@@ -4272,31 +5844,27 @@ impl JSONBuilder {
                 )
                 .collect();
             let mut cut = false;
+            // Every basement floor's outline in the zone, as `cut_basement_walls_at_ground` reads them.
+            let rings: Vec<(i64, Vec<[f64; 2]>)> = basements
+                .iter()
+                .filter_map(|(floor, _)| plans.get(&(zone.clone(), floor.clone())).cloned())
+                .collect();
             for (floor, heated) in basements {
-                let Some((level, ring)) = plans.get(&(zone.clone(), floor.clone())).cloned() else {
-                    continue;
-                };
+                // A basement typed on its row with no plan (a blank coords cell) has no walls
+                // drawn (`near_ring` finds none on an empty ring): its own inputs give the same
+                // ground element.
+                let outline = plans
+                    .get(&(zone.clone(), floor.clone()))
+                    .cloned()
+                    .unwrap_or_default();
+                let (level, ring) = (outline.0, &outline.1);
                 let num = |e: &Value, key: &str| e.get(key).and_then(Value::as_f64);
                 let elements = result["Zone"][&zone]["BuildingElement"]
                     .as_object()
                     .unwrap();
-                // A point on the floor's outline, within 0.05 m of one of its edges.
-                let on_outline = |p: &[f64; 2]| {
-                    (0..ring.len()).any(|i| {
-                        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-                        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-                        let length2 = dx * dx + dy * dy;
-                        let t = if length2 > 0.0 {
-                            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy) < 0.05
-                    })
-                };
-                // The basement's walls: those that start below ground on the floor's outline.
-                // Walls of the storey that stand on the ground, or on another part's outline,
-                // are not the basement's.
+                // The basement's walls: those that start below ground on the basement floors'
+                // outlines and touch this floor's. Walls of the storey that stand on the ground,
+                // or on another part's outline, are not the basement's.
                 let walls: Vec<String> = elements
                     .iter()
                     .filter(|(name, e)| {
@@ -4304,11 +5872,12 @@ impl JSONBuilder {
                             && e.get("is_external_door") != Some(&Value::Bool(true))
                             && num(e, "pitch").is_some_and(|p| p > 60.0 && p < 120.0)
                             && num(e, "base_height").is_some_and(|b| b < 0.0)
-                            && plans.get(&(zone.clone(), (*name).clone())).is_some_and(
-                                |(l, plan)| {
-                                    *l == level && plan.len() == 2 && plan.iter().all(on_outline)
-                                },
-                            )
+                            && plans
+                                .get(&(zone.clone(), (*name).clone()))
+                                .is_some_and(|plan| {
+                                    on_basement_outline(&rings, plan)
+                                        && plan.1.iter().any(|p| near_ring(ring, p))
+                                })
                     })
                     .map(|(name, _)| name.clone())
                     .collect();
@@ -4572,16 +6141,28 @@ impl JSONBuilder {
                             }
                         }
                         None => {
-                            let mut missing =
-                                crate::ground_u_value::basement_missing(element, heated);
-                            if u_bf.is_none() && !missing.contains(&"construction resistance") {
-                                missing.insert(0, "its U-value or construction resistance");
+                            let mut missing = crate::ground_u_value::refused_inputs(element, true);
+                            if u_bf.is_none()
+                                && !missing
+                                    .contains(&crate::ground_u_value::CONSTRUCTION_RESISTANCE)
+                            {
+                                missing.insert(
+                                    0,
+                                    "its U-value or floor construction thermal resistance",
+                                );
                             }
+                            // A floor with no outline takes no drawn walls, so drawing them is
+                            // no fix for it.
+                            let draw = if ring.is_empty() {
+                                ""
+                            } else {
+                                ", or draw the basement's walls down to its floor"
+                            };
                             self.push_non_fatal(
                                 "E072",
                                 &at("u_value"),
                                 &format!(
-                                    "The {} basement '{floor}' cannot be worked out: it needs {}. Enter them on the row of '{floor}', or draw the basement's walls down to its floor.",
+                                    "The {} basement '{floor}' cannot be worked out: it needs {}. Enter the missing values on '{floor}'{draw}.",
                                     if heated { "heated" } else { "unheated" },
                                     missing.join(", ")
                                 ),
@@ -4604,6 +6185,7 @@ impl JSONBuilder {
                     self.schema_omissions
                         .borrow_mut()
                         .push(crate::finalization::SchemaOmission {
+                            row_path: None,
                             condition: None,
                             label: None,
                             code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
@@ -4622,16 +6204,70 @@ impl JSONBuilder {
         }
     }
 
-    /// HEM takes every wall, window and door from ground level up (a base height of 0 or more),
-    /// and one below ground would face outside air. A target that does not carry a heated
-    /// basement's walls in its floor (`ModelProfile::weights_basement_walls_into_floor_u`) has
-    /// no way to send the walls the editor draws down to a basement floor, so each is named.
-    fn report_elements_below_ground(&self, result: &Value) {
+    /// A wall, door, roof or floor with no base height: HEM needs one, and 0, the ground, is not where
+    /// an upstairs wall stands, so each is named. The editor writes a drawn wall's storey base on open.
+    fn report_opaque_without_base(&self, result: &Value) {
+        // HEM:EPC names every missing element field itself (`check_element_fields`).
+        if self.profile.checks_element_fields() {
+            return;
+        }
         for (zone, zone_value) in result["Zone"].as_object().into_iter().flatten() {
             let elements = zone_value["BuildingElement"]
                 .as_object()
                 .into_iter()
                 .flatten();
+            for (name, element) in elements {
+                if element.get("type") != Some(&Value::from("BuildingElementOpaque"))
+                    || element.get("base_height").and_then(Value::as_f64).is_some()
+                {
+                    continue;
+                }
+                self.push_non_fatal(
+                    "E_NO_BASE_HEIGHT",
+                    &crate::json_pointer(&["Zone", zone, "BuildingElement", name, "base_height"]),
+                    &format!("'{name}' has no base height. Enter its base height."),
+                );
+            }
+        }
+    }
+
+    /// HEM takes every wall, window and door from ground level up (a base height of 0 or more),
+    /// and one below ground would face outside air. A target that does not carry a heated
+    /// basement's walls in its floor (`ModelProfile::weights_basement_walls_into_floor_u`) has
+    /// no way to send the walls the editor draws down to a basement floor, so each is named.
+    fn report_elements_below_ground(
+        &self,
+        result: &Value,
+        csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+    ) {
+        // Doors by their rows: HEM's element may not keep `is_external_door`.
+        let doors: HashSet<(&str, &str)> = csv_data
+            .get("Exposed Elements")
+            .into_iter()
+            .flatten()
+            .filter(|row| Self::row_external_door_flag(row))
+            .filter_map(|row| Some((csv_string_cell(row, "Zone")?, csv_string_cell(row, "Name")?)))
+            .collect();
+        for (zone, zone_value) in result["Zone"].as_object().into_iter().flatten() {
+            let elements = zone_value["BuildingElement"]
+                .as_object()
+                .into_iter()
+                .flatten();
+            // A heated basement takes no door or window (`cut_basement_walls_at_ground` cuts
+            // walls only), so one left below ground in its zone can only move up or go. A wall
+            // the cut refused (E055) has that error's fix, not a second message.
+            let has_basement = zone_value["BuildingElement"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .any(|(_, e)| e.get("floor_type") == Some(&Value::from("Heated_basement")));
+            let area_refused: HashSet<String> = self
+                .non_fatal_errors
+                .borrow()
+                .iter()
+                .filter(|e| e.code == "E055")
+                .map(|e| e.path.clone())
+                .collect();
             for (name, element) in elements {
                 if element.get("type") == Some(&Value::from("BuildingElementGround")) {
                     continue;
@@ -4642,48 +6278,67 @@ impl JSONBuilder {
                 if base >= 0.0 {
                     continue;
                 }
-                let depth = (-base * 100.0).round() / 100.0;
-                self.push_non_fatal(
-                    "E_BELOW_GROUND",
-                    &crate::json_pointer(&["Zone", zone, "BuildingElement", name, "base_height"]),
-                    &format!("'{name}' starts {depth} m below ground. HEM takes walls, windows and doors from ground level up, and would take one below ground as open to outside air, so a basement drawn below ground cannot run on this target yet."),
-                );
+                let opening = element.get("type")
+                    == Some(&Value::from("BuildingElementTransparent"))
+                    || doors.contains(&(zone.as_str(), name.as_str()));
+                let at =
+                    |key: &str| crate::json_pointer(&["Zone", zone, "BuildingElement", name, key]);
+                if has_basement && !opening && area_refused.contains(&at("area")) {
+                    continue;
+                }
+                let message = if has_basement && opening {
+                    let depth = (-base * 100.0).round() / 100.0;
+                    format!("'{name}' starts {depth} m below ground, and HEM takes walls, windows and doors from ground level up. Start '{name}' at ground level, or delete '{name}'.")
+                } else {
+                    below_ground_message(name, base)
+                };
+                self.push_non_fatal("E_BELOW_GROUND", &at("base_height"), &message);
             }
         }
     }
 
-    /// A notice for each wall that lost length between two treated floors, and an error for each
+    /// A notice for each wall taken out whole between two treated floors, and an error for each
     /// it could not change. An existing building's part outline takes each wall as one edge, so
-    /// a wall left outside on both sides of an extension must first be split there.
-    fn report_shared_walls(&self, outcome: &crate::shared_walls::Outcome, one_edge_per_wall: bool) {
+    /// a wall left outside on both sides of an extension must first be split there: the
+    /// extension's walls then end part-way along it, and the outline's one message
+    /// (`hemie.rs` `open_outline_fix`) names where to split.
+    fn report_shared_walls(&self, outcome: &crate::shared_walls::Outcome) {
         let path =
             |zone: &str, name: &str| crate::json_pointer(&["Zone", zone, "BuildingElement", name]);
         for wall in &outcome.walls {
-            if one_edge_per_wall && wall.change == crate::shared_walls::Change::Split {
-                let [a, b] = &wall.floors;
-                self.push_non_fatal(
-                    "E_SHARED_WALL",
-                    &path(&wall.zone, &wall.name),
-                    &format!("Wall '{}' runs past both ends of the line where floors '{a}' and '{b}' meet, inside the dwelling. Split it into lines at the ends of that line and delete the part between the floors, so each building part's outline has its own walls.", wall.name),
-                );
+            let Some(message) = crate::shared_walls::notice(wall) else {
                 continue;
-            }
+            };
             self.schema_omissions
                 .borrow_mut()
                 .push(crate::finalization::SchemaOmission {
+                    row_path: None,
                     condition: None,
                     label: None,
                     code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
                     path: path(&wall.zone, &wall.name),
-                    message: crate::shared_walls::notice(wall),
+                    message,
                 });
         }
-        for blocked in &outcome.blocked {
-            self.push_non_fatal(
-                "E_SHARED_WALL",
-                &path(&blocked.zone, &blocked.name),
-                &blocked.message,
-            );
+        for [zone, name, message] in &outcome.against_roofs {
+            self.schema_omissions
+                .borrow_mut()
+                .push(crate::finalization::SchemaOmission {
+                    row_path: None,
+                    condition: None,
+                    label: None,
+                    code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
+                    path: path(zone, name),
+                    message: message.clone(),
+                });
+        }
+        for (code, blocked) in [
+            ("E_SHARED_WALL", &outcome.blocked),
+            ("E_SHARED_FLOOR", &outcome.doubled_floors),
+        ] {
+            for found in blocked {
+                self.push_non_fatal(code, &path(&found.zone, &found.name), &found.message);
+            }
         }
     }
 
@@ -4701,6 +6356,7 @@ impl JSONBuilder {
             self.schema_omissions
                 .borrow_mut()
                 .push(crate::finalization::SchemaOmission {
+                    row_path: None,
                     condition: None,
                     label: None,
                     code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
@@ -4710,6 +6366,46 @@ impl JSONBuilder {
         }
         for [zone, bay, code, message] in outcome.refused {
             self.push_non_fatal(&code, &path(&zone, &bay), &message);
+        }
+    }
+
+    /// The PV diverter and the Global Settings electricity rows, on the supply each system names:
+    /// run after `fill_single_candidates` gives a blank one the only electricity supply.
+    fn map_electricity_supply(
+        &self,
+        result: &mut Value,
+        csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+        errors: &mut Vec<ValidationError>,
+    ) {
+        if self.profile.uses_wrapper_field_shapes() {
+            crate::epc_mappings::map_pv_diverter(result, errors);
+        }
+        if self.profile.states_electricity_supply_rows() {
+            let row = |name| {
+                csv_data
+                    .get("Metadata")
+                    .into_iter()
+                    .flatten()
+                    .find_map(|row| match extract_metadata_field(row) {
+                        (Some(field), value) if field == name => value,
+                        _ => None,
+                    })
+            };
+            let (export, limit, priority) = (
+                row(crate::electricity_supply::EXPORT),
+                row(crate::electricity_supply::EXPORT_LIMIT),
+                row(crate::electricity_supply::PRIORITY),
+            );
+            crate::electricity_supply::apply(
+                result,
+                crate::electricity_supply::Rows {
+                    export: export.as_ref(),
+                    limit: limit.as_ref(),
+                    priority: priority.as_ref(),
+                },
+                crate::electricity_supply::schema_takes_export_limit(&self.schema),
+                errors,
+            );
         }
     }
 
@@ -4760,7 +6456,6 @@ impl JSONBuilder {
             crate::epc_mappings::drop_epc_pv_inputs(result);
         }
         if self.profile.states_cylinder_coil_and_tank_controls() {
-            crate::epc_mappings::map_pv_diverter(result, &mut errors);
             crate::epc_mappings::map_cylinder_coils(
                 result,
                 &mut errors,
@@ -4769,12 +6464,7 @@ impl JSONBuilder {
             );
         }
         if self.profile.references_products() {
-            crate::epc_mappings::report_ventilation_defaults(
-                result,
-                csv_data,
-                &mut errors,
-                &mut notices,
-            );
+            crate::epc_mappings::check_ventilation_inputs(result, &mut errors, &mut notices);
         }
         if self.profile.derives_build_type_from_party_walls() {
             let stated = csv_data.get("Metadata").into_iter().flatten().any(|row| {
@@ -4784,6 +6474,7 @@ impl JSONBuilder {
                 match crate::epc_mappings::build_type_from_party_walls(
                     csv_data,
                     &self.schema_build_types(),
+                    self.existing_hemie,
                 ) {
                     // The Build type field shows it "from the party walls": no note repeats it.
                     Ok((build_type, _)) => {
@@ -4797,6 +6488,7 @@ impl JSONBuilder {
                             general.remove("build_type");
                         }
                         errors.push(ValidationError {
+                            row_path: None,
                             code: "E_EPC_BUILD_TYPE".into(),
                             path: "/General/build_type".into(),
                             message,
@@ -4816,6 +6508,7 @@ impl JSONBuilder {
                 .product_database
                 .as_ref()
                 .expect("transform_geometry_csv sets the product database for this profile");
+            crate::epc_products::heat_network_supplies(result, db, &mut notices);
             let slots = crate::epc_products::resolve_products(
                 result,
                 db,
@@ -4825,7 +6518,14 @@ impl JSONBuilder {
                 &mut self.product_candidates.borrow_mut(),
             );
             crate::epc_products::apply_weather_curves(result, db, &mut errors, &mut notices);
-            crate::epc_products::check_product_fuels(result, db, &mut errors);
+            crate::epc_products::fill_single_candidates(
+                result,
+                Some(db),
+                &self.electric_supplies.borrow(),
+                &mut self.derived_defaults.borrow_mut(),
+            );
+            self.map_electricity_supply(result, csv_data, &mut errors);
+            crate::epc_products::check_product_fuels(result, db, &mut errors, &mut notices);
             // Blank inputs take their defaults before the zone fractions read them.
             crate::epc_mappings::new_build_solar_loop_defaults(
                 result,
@@ -4835,6 +6535,7 @@ impl JSONBuilder {
             );
             crate::epc_mappings::apply_input_defaults(
                 result,
+                &self.schema,
                 &mut errors,
                 &mut self.derived_defaults.borrow_mut(),
             );
@@ -4843,7 +6544,13 @@ impl JSONBuilder {
                 &mut errors,
                 &mut self.derived_defaults.borrow_mut(),
             );
-            crate::epc_products::derive_zone_frac_convective(result, db, &slots, &mut errors);
+            crate::epc_products::derive_zone_frac_convective(
+                result,
+                db,
+                &slots,
+                &mut errors,
+                &mut notices,
+            );
             crate::epc_products::derive_zone_frac_convective_cooling(result, &mut errors);
             let rows = self.slot_rows.borrow();
             *self.product_slots.borrow_mut() = slots
@@ -4865,6 +6572,15 @@ impl JSONBuilder {
                     }
                 })
                 .collect();
+        } else {
+            // A target with no products still fills an electric-only system's only supply.
+            crate::epc_products::fill_single_candidates(
+                result,
+                None,
+                &self.electric_supplies.borrow(),
+                &mut self.derived_defaults.borrow_mut(),
+            );
+            self.map_electricity_supply(result, csv_data, &mut errors);
         }
         if self.profile.checks_party_wall_lining() {
             crate::epc_mappings::check_party_wall_lining(result, &mut errors);
@@ -4872,12 +6588,16 @@ impl JSONBuilder {
         if self.profile == ModelProfile::Fhs {
             self.name_missing_fabric(result);
         }
+        // An existing building's conversion stops on each building part with no roof (NO_ROOF).
+        if !self.existing_hemie {
+            self.note_house_without_roof(result);
+        }
         if self
             .profile
             .required_metadata_rows()
             .contains(&"HasElectricitySmartMeter")
         {
-            crate::epc_mappings::check_smart_meter_guid(result, &mut errors);
+            crate::epc_mappings::check_smart_meter_guid(result, &mut errors, &mut notices);
         }
         if self.profile.uses_solar_absorption_coeff() {
             crate::epc_mappings::check_solar_absorption(result, &mut errors);
@@ -4890,6 +6610,17 @@ impl JSONBuilder {
                 &mut self.derived_defaults.borrow_mut(),
             );
         }
+        // HEM:FHS 1.0.0a9: a flat's HIU states its building-level distribution losses and a
+        // house's states none, or the run fails; named here, at the field, before the run.
+        if self.input_contract.hiu_losses_follow_build_type {
+            crate::epc_mappings::check_hiu_distribution_losses(
+                result,
+                &["flat"],
+                &["house"],
+                false,
+                &mut errors,
+            );
+        }
         if self.profile.checks_system_catalogue() {
             let db = self
                 .product_database
@@ -4897,7 +6628,25 @@ impl JSONBuilder {
                 .expect("transform_geometry_csv sets the product database for this profile");
             crate::epc_mappings::check_system_catalogue(result, db, &mut errors);
         }
-        if self.profile.checks_party_wall_lining() {
+        // The EPC shapes above write supplies (the cooking appliances') after the builder added
+        // the referenced ones it has a default for: add theirs the same way, then name the rest.
+        let mut referenced = BTreeSet::new();
+        collect_referenced_energy_supplies(result, &mut referenced);
+        if let Err(e) = self.ensure_referenced_energy_supplies(result, &referenced) {
+            errors.push(ValidationError {
+                row_path: None,
+                code: e.code,
+                path: "/EnergySupply".into(),
+                message: e.message,
+                schema_path: None,
+                keyword: None,
+                setting: None,
+                alternatives: Vec::new(),
+                fix: None,
+            });
+        }
+        check_energy_supply_references(result, &mut errors);
+        if self.profile.checks_element_fields() {
             crate::epc_mappings::check_element_fields(result, &self.schema, &mut errors);
             let from = notices.len();
             crate::epc_mappings::check_primary_pipework(
@@ -4905,14 +6654,27 @@ impl JSONBuilder {
                 &self.schema,
                 &mut errors,
                 &mut notices,
+                &mut self.derived_defaults.borrow_mut(),
             );
-            // A drawn pipe's notice names its row, as its errors do.
-            for notice in &mut notices[from..] {
-                if let Some((_, row)) = self
+            // The row's own fields show these defaults, so a drawn pipe's are reported on its row.
+            for default in self.derived_defaults.borrow_mut().iter_mut() {
+                let row_path = self
                     .csv_rows
                     .borrow()
                     .iter()
-                    .find(|(p, _)| *p == notice.path)
+                    .find(|(p, ..)| *p == default.path)
+                    .map(|(.., row_path)| row_path.clone());
+                if let Some(row_path) = row_path.filter(|p| p.starts_with("/Water Pipework/")) {
+                    default.path = row_path;
+                }
+            }
+            // A drawn pipe's notice names its row, as its errors do.
+            for notice in &mut notices[from..] {
+                if let Some((_, row, _)) = self
+                    .csv_rows
+                    .borrow()
+                    .iter()
+                    .find(|(p, ..)| *p == notice.path)
                 {
                     notice.message = format!("{row}: {}", notice.message);
                 }
@@ -4937,6 +6699,7 @@ impl JSONBuilder {
             })
         {
             errors.push(ValidationError {
+                row_path: None,
                 code: "E_EPC_ZONE_LIGHTING".into(),
                 path: crate::json_pointer(&["Zone", zone, "Lighting"]),
                 message: format!("Add at least one light to '{zone}'."),
@@ -4952,10 +6715,22 @@ impl JSONBuilder {
             // An element HEMIE cannot hold (the catalogue's unsupported systems) still fails:
             // HEMIE takes no wall next to an unconditioned zone, so it would drop it unsaid.
             let full_zone = |path: &str| path.starts_with("/Zone/");
-            // A loft roof opening is refused before HEMIE: HEMIE refuses only some of them.
-            self.non_fatal_errors
-                .borrow_mut()
-                .retain(|e| e.code == "E_LOFT_ROOF_OPENING" || !full_zone(&e.path));
+            // A loft roof opening is refused before HEMIE: HEMIE refuses only some of them. A roof
+            // part the editor could not draw is not a surface HEMIE can take, nor a line in a wall
+            // that is not a door (`hemie::walls_in_walls`), nor a dormer on no slope or with its
+            // window above its front wall (`dormer_problems`), which HEMIE would take as it is; and
+            // HEMIE would take a slope with no answer for its loft as heated.
+            self.non_fatal_errors.borrow_mut().retain(|e| {
+                matches!(
+                    e.code.as_str(),
+                    "E_LOFT_ROOF_OPENING"
+                        | "E_ROOF_PART_NOT_DRAWN"
+                        | "E_WALL_IN_WALL"
+                        | "E_DORMER_NOT_PLACED"
+                        | "E_DORMER_WINDOW_ABOVE_WALL"
+                ) || e.path.ends_with("/is_unheated_pitched_roof")
+                    || !full_zone(&e.path)
+            });
             self.schema_omissions
                 .borrow_mut()
                 .retain(|o| !full_zone(&o.path));
@@ -4970,16 +6745,25 @@ impl JSONBuilder {
                 &mut self.building_parts.borrow_mut(),
                 &mut self.derived_defaults.borrow_mut(),
             ) {
-                *self.hemie_shading.borrow_mut() = Some(shading);
+                *self.hemie_shading.borrow_mut() = shading;
                 *self.provenance.borrow_mut() = provenance;
             }
+            // A system field a full-input check already names (an MVHR's missing terminal, E040)
+            // is not named again in the existing-building form's words.
+            let reported = self.non_fatal_errors.borrow();
+            errors.retain(|e| {
+                e.code != "E_EPC_HEMIE_SYSTEM"
+                    || !reported
+                        .iter()
+                        .any(|r| crate::hemie::same_or_nested(&r.path, &e.path))
+            });
         }
         for zone in no_living_room_area {
-            errors.push(ValidationError {
+            errors.push(ValidationError { row_path: None,
                 code: "E_EPC_SPACE_LABELS".into(),
                 path: crate::json_pointer(&["Zone", &zone, "livingroom_area"]),
                 message: format!(
-                    "'{zone}' has no living room area. Enter it on the zone, or label the living room."
+                    "'{zone}' has no living room area. Enter the living room area on the zone, or label the living room."
                 ),
                 schema_path: None,
                 keyword: None,
@@ -5064,7 +6848,7 @@ impl JSONBuilder {
                 let zone_name = zone_row
                     .get("Name")
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| BuildError::new("E007", "Zone missing required 'Name' field"))?;
+                    .ok_or_else(|| BuildError::new("E007", "A zone has no name. Name the zone."))?;
 
                 tracing::debug!("Creating zone '{}'", zone_name);
 
@@ -5130,7 +6914,9 @@ impl JSONBuilder {
                                     if area > 0.0 {
                                         zone_obj["volume"] = json_number(
                                             area * h,
-                                            &format!("Zone {zone_name} volume (area x height)"),
+                                            &format!(
+                                                "volume of zone '{zone_name}' (area × height)"
+                                            ),
                                         )?;
                                     }
                                 }
@@ -5209,22 +6995,20 @@ impl JSONBuilder {
         ];
 
         let valid_types = self.schema_building_element_type_values();
-        // Zones whose heated basement floor takes its U-value from the floor calculation.
-        let mut derived_basement_zones = BTreeSet::new();
         // Every ground element's storey, area and exposed perimeter as HEM takes them, and the
         // floors whose U comes from the floor calculation: that U needs the whole storey's floor
         // (`derive_ground_u_values`).
         let mut ground_pieces = Vec::new();
         let mut derived_ground_u = Vec::new();
 
+        let undrawn = undrawn_roof_parts(csv_data);
+        let hemie_form = self.converts_to_hemie(csv_data);
+        // The building's ground floor, for each window's security risk: an existing building's
+        // conversion takes the base height for it too (`hemie::ground_floor`).
+        let ground_level = (!hemie_form && self.profile != ModelProfile::Core)
+            .then(|| crate::hemie::ground_floor(csv_data, None));
         for section_name in &building_element_sections {
             if let Some(section_data) = csv_data.get(*section_name) {
-                let automatic_ground_totals = if *section_name == "Ground Elements" {
-                    Some(automatic_ground_total_areas(section_data)?)
-                } else {
-                    None
-                };
-
                 tracing::debug!(
                     "Processing {} section with {} elements",
                     section_name,
@@ -5237,7 +7021,9 @@ impl JSONBuilder {
                         .ok_or_else(|| {
                             BuildError::new(
                                 "E008",
-                                &format!("{section_name} missing required 'Name' field"),
+                                &format!(
+                                    "An element in {section_name} has no name. Name the element."
+                                ),
                             )
                         })?;
 
@@ -5251,7 +7037,7 @@ impl JSONBuilder {
                         .ok_or_else(|| {
                             BuildError::new(
                                 "E010",
-                                &format!("{section_name} missing required 'Type' field"),
+                                &format!("Element '{element_name}' has no type. Choose the type of '{element_name}'."),
                             )
                         })?;
 
@@ -5280,9 +7066,9 @@ impl JSONBuilder {
                                 element_name,
                             ]),
                             &format!(
-                                "Unknown building element type '{schema_element_type}' \
-                                 (element '{element_name}' in {section_name}) — check the \
-                                 'Type' column. Valid types: {}",
+                                "Element '{element_name}' in {section_name} has type \
+                                 '{schema_element_type}', which Vulcan does not know. Change \
+                                 its type to one of these: {}",
                                 {
                                     let mut sorted: Vec<&String> = valid_types.iter().collect();
                                     sorted.sort();
@@ -5313,6 +7099,7 @@ impl JSONBuilder {
                         self.omitted_elements.borrow_mut().insert(path.clone());
                         self.schema_omissions.borrow_mut().push(
                             crate::finalization::SchemaOmission {
+                                row_path: None,
                                 condition: None,
                                 label: None,
                                 code: crate::target_mappings::TARGET_ELEMENT_OMITTED.into(),
@@ -5320,6 +7107,18 @@ impl JSONBuilder {
                                 message,
                             },
                         );
+                        continue;
+                    }
+
+                    if roof_part_anchor(element_row).is_some_and(|id| undrawn.contains(id)) {
+                        let message = roof_part_not_drawn_message(element_name, element_row);
+                        let path = crate::json_pointer(&[
+                            "Zone",
+                            zone_name,
+                            "BuildingElement",
+                            element_name,
+                        ]);
+                        self.push_non_fatal("E_ROOF_PART_NOT_DRAWN", &path, &message);
                         continue;
                     }
 
@@ -5351,6 +7150,13 @@ impl JSONBuilder {
                         }
                         None => element_row,
                     };
+                    if unanswered_roof_slope(&schema_element_type, element_row, hemie_form)? {
+                        self.push_non_fatal(
+                            "E_REQUIRED_INPUT",
+                            &crate::json_pointer(&["Zone", zone_name, "BuildingElement", element_name, "is_unheated_pitched_roof"]),
+                            &format!("Roof slope '{element_name}' has no answer for Unheated pitched roof. Set Unheated pitched roof to Yes if a cold loft is under the slope, or to No if a heated space is under the slope."),
+                        );
+                    }
 
                     // Start with a default template for this element type
                     // For BuildingElementGround, we need to get the floor_type from CSV first to select the right variant
@@ -5438,7 +7244,7 @@ impl JSONBuilder {
                                 element_name,
                                 "floor_type",
                             ]),
-                            &format!("'{element_name}' has no floor type. Choose it on the floor."),
+                            &format!("'{element_name}' has no floor type. Choose the floor type on the floor."),
                         );
                     } else if allowed_building_element_props.is_empty() {
                         self.push_non_fatal(
@@ -5450,9 +7256,9 @@ impl JSONBuilder {
                                 element_name,
                             ]),
                             &format!(
-                                "No schema properties found for building element type \
-                                 '{schema_element_type}' (element '{element_name}') — \
-                                 check the 'Type' column"
+                                "Element '{element_name}' has type \
+                                 '{schema_element_type}', which this HEM version does not take. \
+                                 Choose another type for '{element_name}'."
                             ),
                         );
                     }
@@ -5498,6 +7304,7 @@ impl JSONBuilder {
                                             serde_json::json!(coeff),
                                         );
                                     }
+                                    // The colour choice is in the solar absorption's row.
                                     None => self.push_non_fatal(
                                         "E055",
                                         &crate::json_pointer(&[
@@ -5505,9 +7312,9 @@ impl JSONBuilder {
                                             zone_name,
                                             "BuildingElement",
                                             element_name,
-                                            "colour",
+                                            "solar_absorption_coeff",
                                         ]),
-                                        &format!("Element '{element_name}' colour {colour} must be Light, Intermediate or Dark."),
+                                        &format!("Element '{element_name}' colour {colour} is not a colour Vulcan knows. Choose Light, Intermediate or Dark for its colour."),
                                     ),
                                 }
                             }
@@ -5587,12 +7394,13 @@ impl JSONBuilder {
                                         | "u_value_interpreted_value"
                                         | "construction_basis"
                                         | "internal_partition_area_basis"
-                                        // The preset it follows: `fabric_preset::follow` has
-                                        // given the row its values. Not a UI-only key: the
-                                        // browser keeps it in the CSV, so it is not in
-                                        // NAMED_UI_ONLY_EXTRA_JSON_KEYS, which must match the browser's EXTRA_JSON_UI_KEYS.
-                                        | crate::fabric_preset::PRESET_ID_KEY
-                                ) && !csv_set_keys.contains(&storage_key)
+                                )
+                                    // The preset it follows: `fabric_preset::follow` has
+                                    // given the row its values. Not a UI-only key: the
+                                    // browser keeps it in the CSV, so it is not in
+                                    // NAMED_UI_ONLY_EXTRA_JSON_KEYS, which must match the browser's EXTRA_JSON_UI_KEYS.
+                                    && key != crate::fabric_preset::preset_id_key()
+                                    && !csv_set_keys.contains(&storage_key)
                                     && key != "position_xyz"
                                     && key != "pitch"
                                     && key != "is_external_door"
@@ -5614,29 +7422,62 @@ impl JSONBuilder {
                     }
 
                     // A blank frame area fraction takes the method convention, shown in the editor
-                    // as the field's default. HEM:EPC states its own (HEMIE takes it from the frame
-                    // material; a new build states it).
+                    // as the field's default; a stated one reports it for its reset chip. HEM:EPC
+                    // states its own (HEMIE takes it from the frame material; a new build states it).
                     if schema_element_type == "BuildingElementTransparent"
                         && !self.profile.references_products()
                     {
                         if let Some(element_obj_map) = element_obj.as_object_mut() {
-                            if !element_obj_map
+                            let stated = element_obj_map
                                 .get("frame_area_fraction")
-                                .is_some_and(csv_cell_is_set)
-                            {
-                                let value = serde_json::json!(WINDOW_FRAME_AREA_FRACTION);
+                                .is_some_and(csv_cell_is_set);
+                            let value = serde_json::json!(WINDOW_FRAME_AREA_FRACTION);
+                            if !stated {
                                 element_obj_map.insert("frame_area_fraction".into(), value.clone());
-                                self.derived_defaults
-                                    .borrow_mut()
-                                    .push(crate::DerivedDefault {
-                                        path: crate::json_pointer(&[
-                                            "Window Elements",
-                                            element_name,
-                                        ]),
-                                        field: "frame_area_fraction".into(),
-                                        value,
-                                    });
                             }
+                            self.derived_defaults
+                                .borrow_mut()
+                                .push(crate::DerivedDefault {
+                                    from: None,
+                                    stated,
+                                    path: crate::json_pointer(&["Window Elements", element_name]),
+                                    field: "frame_area_fraction".into(),
+                                    value,
+                                });
+                        }
+                    }
+
+                    // A window's security risk, from its storey in the building unless the assessor
+                    // chose one. A window with no drawing has no storey: it keeps the value it states.
+                    if let (Some(ground), "BuildingElementTransparent", Some(point)) = (
+                        ground_level,
+                        schema_element_type.as_str(),
+                        coords_of(element_row).first(),
+                    ) {
+                        // A value that is neither Yes nor No stays, for the schema to refuse.
+                        if let (Ok(stated), Some(fields)) = (
+                            parse_csv_bool_cell(element_obj.get("security_risk"), "security_risk"),
+                            element_obj.as_object_mut(),
+                        ) {
+                            let (risk, from, chosen) = crate::hemie::storey_security_risk(
+                                point.z.floor() as i64,
+                                ground,
+                                stated,
+                                element_row.get("extra_json"),
+                            );
+                            fields.insert(
+                                "security_risk".into(),
+                                Value::from(chosen.unwrap_or(risk)),
+                            );
+                            self.derived_defaults
+                                .borrow_mut()
+                                .push(crate::DerivedDefault {
+                                    path: crate::json_pointer(&["Window Elements", element_name]),
+                                    field: "security_risk".into(),
+                                    value: Value::from(risk),
+                                    from: Some(from.into()),
+                                    stated: chosen.is_some(),
+                                });
                         }
                     }
 
@@ -5648,21 +7489,7 @@ impl JSONBuilder {
                         && element_obj.get("area").and_then(Value::as_f64) == Some(0.0)
                         && hosts_openings(csv_data, zone_name, element_name)
                     {
-                        let path = crate::json_pointer(&[
-                            "Zone",
-                            zone_name,
-                            "BuildingElement",
-                            element_name,
-                        ]);
-                        self.omitted_elements.borrow_mut().insert(path.clone());
-                        self.schema_omissions.borrow_mut().push(
-                            crate::finalization::SchemaOmission { condition: None,
-                                label: None,
-                                code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
-                                path,
-                                message: format!("'{element_name}' is all openings, so it is not sent to HEM as an opaque element: its openings are."),
-                            },
-                        );
+                        self.leave_out_all_openings(zone_name, element_name);
                         continue;
                     }
 
@@ -5691,7 +7518,7 @@ impl JSONBuilder {
                                         "area".to_string(),
                                         json_number(
                                             width * height,
-                                            &format!("{element_name} area (width x height)"),
+                                            &format!("area of '{element_name}' (width × height)"),
                                         )?,
                                     );
                                 }
@@ -5709,11 +7536,13 @@ impl JSONBuilder {
                                     field,
                                 ])
                             };
-                            let auto_total_area = automatic_ground_totals
-                                .as_ref()
-                                .and_then(|totals| totals.get(&ground_row_key(element_row)))
-                                .copied()
-                                .filter(|value| value.is_finite() && *value > 0.0);
+                            // The piece's own area until every piece of its storey is known:
+                            // `derive_ground_u_values` then sends the whole floor's.
+                            let auto_total_area = element_row
+                                .get("area")
+                                .and_then(Value::as_f64)
+                                .filter(|value| value.is_finite() && *value > 0.0)
+                                .map(|area| (area * 100.0).round() / 100.0);
                             let extra_total_area = element_row
                                 .get("extra_json")
                                 .and_then(Value::as_object)
@@ -5743,7 +7572,7 @@ impl JSONBuilder {
                                 None if manual_total_area => self.push_non_fatal(
                                     "E055",
                                     &ground_path("total_area"),
-                                    &format!("Ground element '{element_name}' manual total_area must be a finite positive number"),
+                                    &format!("Floor '{element_name}' needs a total area above 0. Enter the total area."),
                                 ),
                                 None => self.push_non_fatal(
                                     "E055",
@@ -5768,16 +7597,13 @@ impl JSONBuilder {
                             let preset_r = preset_followed
                                 .is_some_and(|(_, keys)| keys.iter().any(|key| key == R_FLOOR));
                             let whole_basement = self.profile.weights_basement_walls_into_floor_u();
-                            // A drawn basement's floor takes its U once the drawing has filled
-                            // its inputs (`absorb_basements`).
-                            let drawn_basement = !whole_basement
-                                && matches!(
+                            // A basement's floor, drawn or not, takes its U once any drawing
+                            // has filled its inputs (`absorb_basements`).
+                            let basement = !whole_basement
+                                && is_basement(
                                     element_obj_map.get("floor_type").and_then(Value::as_str),
-                                    Some("Heated_basement" | "Unheated_basement")
-                                )
-                                && coords_of(element_row).len() >= 3;
-                            if !stated("u_value") && (stated(R_FLOOR) || preset_r) && drawn_basement
-                            {
+                                );
+                            if !stated("u_value") && (stated(R_FLOOR) || preset_r) && basement {
                                 self.deferred_basement_u
                                     .borrow_mut()
                                     .insert((zone_name.to_string(), element_name.to_string()));
@@ -5857,6 +7683,7 @@ impl JSONBuilder {
                     crate::target_mappings::map_window_own_airflow_height(
                         element_row,
                         &mut element_obj,
+                        ventilation_base_height,
                     );
                     let diagnostics = match contract.elements {
                         crate::ElementInputConvention::PhysicalOpeningFullPartition => {
@@ -5873,6 +7700,7 @@ impl JSONBuilder {
                                 element_row,
                                 &mut element_obj,
                                 &target_path,
+                                ventilation_base_height,
                             )
                         }
                     };
@@ -5884,6 +7712,7 @@ impl JSONBuilder {
                         .borrow_mut()
                         .extend(warnings.into_iter().map(|w| {
                             crate::finalization::SchemaOmission {
+                                row_path: None,
                                 condition: None,
                                 label: None,
                                 code: w.code,
@@ -5912,18 +7741,34 @@ impl JSONBuilder {
             }
         }
 
-        self.derive_ground_u_values(
-            result,
-            &ground_pieces,
-            derived_ground_u,
-            &mut derived_basement_zones,
-        )?;
+        // HEMIE measures an existing building's perimeter from its walls (`hemie_parts.rs` `ground_floor`).
+        let needs_perimeter = !self.converts_to_hemie(csv_data);
+        self.derive_ground_u_values(result, &ground_pieces, derived_ground_u, needs_perimeter)?;
         self.add_simplified_thermal_bridging(result, csv_data)?;
-        for zone in &derived_basement_zones {
-            self.cut_basement_walls_at_ground(result, csv_data, zone);
+        // The method takes a heated basement's U-value as the whole basement's, walls below ground
+        // included, whether Vulcan works it out or the assessor states it.
+        if self.profile.weights_basement_walls_into_floor_u() {
+            let zones: Vec<String> = result["Zone"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, z)| {
+                    z["BuildingElement"].as_object().is_some_and(|elements| {
+                        elements.values().any(|e| {
+                            e.get("floor_type").and_then(Value::as_str) == Some("Heated_basement")
+                        })
+                    })
+                })
+                .map(|(zone, _)| zone.clone())
+                .collect();
+            for zone in &zones {
+                self.cut_basement_walls_at_ground(result, csv_data, zone);
+            }
         }
-        self.refuse_doors_in_party_or_sheltered_walls(csv_data);
         self.refuse_loft_roof_openings(csv_data);
+        for (code, path, message) in dormer_problems(csv_data) {
+            self.push_non_fatal(code, &path, &message);
+        }
         Ok(())
     }
 
@@ -5931,46 +7776,95 @@ impl JSONBuilder {
     /// the floor calculation (`ground_u_value.rs`) from the whole storey's ground floor
     /// (`ground_u_bases`), so the U does not depend on how the floor is split (FHS guidance: the
     /// total area of the ground floor across the dwelling). A piece's own construction still gives
-    /// its d_t. HEM is still sent each piece's own exposed perimeter and its total area. A total
-    /// area typed on some pieces of a storey and not on others is named on each piece without one.
+    /// its d_t. Every piece of a storey's floor is also sent that whole floor's total area and
+    /// exposed perimeter, which HEM takes for its ground temperature. Two different total areas
+    /// typed on one storey are named.
     /// method-note: ground-floor-whole-floor-u
     fn derive_ground_u_values(
         &self,
         result: &mut Value,
         pieces: &[GroundPiece],
         floors: Vec<DerivedGroundU>,
-        derived_basement_zones: &mut BTreeSet<String>,
+        needs_perimeter: bool,
     ) -> Result<(), BuildError> {
         let whole_basement = self.profile.weights_basement_walls_into_floor_u();
         let bases = ground_u_bases(pieces);
-        let derived_storeys: HashSet<&str> = floors
-            .iter()
-            .filter_map(|floor| pieces[floor.piece].storey.as_deref())
-            .collect();
-        for piece in pieces.iter().filter(|p| {
-            p.typed_total_area.is_none()
-                && p.storey
-                    .as_deref()
-                    .is_some_and(|storey| derived_storeys.contains(storey))
-        }) {
-            let Some(typed) = pieces.iter().find(|other| {
-                other.storey.is_some()
-                    && other.storey == piece.storey
-                    && other.typed_total_area.is_some()
+        for (piece, (area, perimeter)) in pieces.iter().zip(&bases) {
+            // A basement takes its own (`absorb_basements`). A piece with no area or no
+            // perimeter keeps its own error (E055, the schema's) rather than taking the floor's.
+            let Some(element) = piece.storey.as_ref().and_then(|_| {
+                result
+                    .pointer_mut(&crate::json_pointer(&[
+                        "Zone",
+                        &piece.zone,
+                        "BuildingElement",
+                        &piece.name,
+                    ]))
+                    .and_then(Value::as_object_mut)
+                    .filter(|element| {
+                        element.contains_key("total_area") && element.contains_key("perimeter")
+                    })
             }) else {
                 continue;
             };
-            self.schema_omissions
-                .borrow_mut()
-                .push(crate::finalization::SchemaOmission { condition: None,
-                    label: None,
-                    code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
-                    path: crate::json_pointer(&["Zone", &piece.zone, "BuildingElement", &piece.name]),
-                    message: format!(
-                        "'{}' has no total area typed, but '{}' on the same storey has one, so their U-values are worked out from different floor areas. Type the same total area on each, or none.",
-                        piece.name, typed.name
-                    ),
-                });
+            element.insert(
+                "total_area".into(),
+                json_number(
+                    *area,
+                    &format!("total area of ground floor '{}'", piece.name),
+                )?,
+            );
+            element.insert(
+                "perimeter".into(),
+                json_number(
+                    (perimeter * 1e6).round() / 1e6,
+                    &format!("exposed perimeter of ground floor '{}'", piece.name),
+                )?,
+            );
+        }
+        // A piece may have no exposed perimeter (a hall in the middle); HEM stops on a whole floor
+        // with none. The editor's `groundPerimeterProblem` is the same rule, in the same words.
+        let mut refused = vec![false; pieces.len()];
+        for (i, (piece, (_, perimeter))) in pieces.iter().zip(&bases).enumerate() {
+            let path = [
+                "Zone",
+                &piece.zone,
+                "BuildingElement",
+                &piece.name,
+                "perimeter",
+            ];
+            let path = crate::json_pointer(&path);
+            if needs_perimeter && *perimeter <= 0.0 && result.pointer(&path).is_some() {
+                refused[i] = true;
+                self.push_non_fatal("E055", &path, &format!("Ground floor '{}': the exposed perimeter of the whole floor is 0 m, and HEM needs more than 0 m. Make sure that the floor has an outside wall or a wall to an unheated space, or enter the exposed perimeter.", piece.name));
+            }
+        }
+        // HEM takes one total area for a storey's floor: two pieces with different typed areas
+        // give it two, so each piece whose typed area differs from the storey's is named.
+        for piece in pieces {
+            let (Some(storey), Some(own)) = (piece.storey.as_deref(), piece.typed_total_area)
+            else {
+                continue;
+            };
+            let Some(first) = storey_typed_piece(pieces, storey) else {
+                continue;
+            };
+            if first
+                .typed_total_area
+                .is_some_and(|area| (area - own).abs() > 1e-3)
+            {
+                self.schema_omissions
+                    .borrow_mut()
+                    .push(crate::finalization::SchemaOmission { row_path: None, condition: None,
+                        label: None,
+                        code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
+                        path: crate::json_pointer(&["Zone", &piece.zone, "BuildingElement", &piece.name]),
+                        message: format!(
+                            "'{}' and '{}' are parts of one ground floor but have different total areas typed. Vulcan uses the total area of '{}' for the parts with no total area typed. Enter the same total area on each part, or enter the total area on one part only.",
+                            piece.name, first.name, first.name
+                        ),
+                    });
+            }
         }
         for floor in floors {
             let DerivedGroundU {
@@ -5982,17 +7876,15 @@ impl JSONBuilder {
                 mut element,
             } = floor;
             let (area, perimeter) = bases[piece];
+            if refused[piece] {
+                continue;
+            }
             element.insert("total_area".into(), Value::from(area));
             element.insert("perimeter".into(), Value::from(perimeter));
             match crate::ground_u_value::ground_floor_u_value(&element, wind, whole_basement) {
                 Some(u) => {
                     result["Zone"][&zone]["BuildingElement"][&name]["u_value"] =
-                        json_number(u, &format!("{name} u_value"))?;
-                    if whole_basement
-                        && element.get("floor_type") == Some(&Value::from("Heated_basement"))
-                    {
-                        derived_basement_zones.insert(zone);
-                    }
+                        json_number(u, &format!("U-value of ground floor '{name}'"))?;
                 }
                 // The schema names a missing or unknown floor type.
                 None if !element
@@ -6000,16 +7892,20 @@ impl JSONBuilder {
                     .and_then(Value::as_str)
                     .is_some_and(|t| crate::ground_u_value::FLOOR_TYPES.contains(&t)) => {}
                 None => {
-                    let floor_type = element
-                        .get("floor_type")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
+                    let missing = crate::ground_u_value::refused_inputs(&element, whole_basement);
+                    let fix = if missing.is_empty() {
+                        "The floor calculation gives no U-value from its inputs: check them, or enter the floor's U-value.".to_string()
+                    } else {
+                        format!(
+                            "Enter the {}, or enter the floor's U-value.",
+                            crate::epc_mappings::and_list(&missing)
+                        )
+                    };
                     self.push_non_fatal(
                         "E068",
                         &crate::json_pointer(&["Zone", &zone, "BuildingElement", &name, "u_value"]),
                         &format!(
-                            "Ground floor '{name}': the U-value cannot be worked out from the construction resistance {source} gives. The floor calculation needs {}. Draw the floor against its walls or enter them, or enter the floor's U-value.",
-                            crate::ground_u_value::required_inputs(floor_type, whole_basement)
+                            "Ground floor '{name}': the U-value cannot be worked out from the construction resistance {source} gives. {fix}"
                         ),
                     );
                 }
@@ -6018,85 +7914,34 @@ impl JSONBuilder {
         Ok(())
     }
 
-    /// A full-input zone has no door that is part of a party wall or of a wall to an unheated
-    /// space: the door row is an opaque element to outside air (and a hand-written CSV's host area
-    /// may still include it). So such a door stops the conversion, named, with what to draw instead. An existing building's zone is HEMIE's,
-    /// which takes it (`party_or_sheltered_door`); its `/Zone/` errors are dropped there.
-    fn refuse_doors_in_party_or_sheltered_walls(
-        &self,
-        csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
-    ) {
-        let text = |row: &BTreeMap<String, Value>, key: &str| {
-            row.get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default()
-                .to_string()
-        };
-        let hosts: Vec<(String, String, &str, &str)> = csv_data
-            .get("Non-Exposed Elements")
-            .into_iter()
-            .flatten()
-            .filter_map(|row| {
-                // What the host is, and what to draw instead of the door.
-                let (kind, action) = match text(row, "Type").as_str() {
-                    "BuildingElementPartyWall" => (
-                        "a party wall",
-                        "Delete the door: a door to the next dwelling is part of the party wall, which loses no heat.",
-                    ),
-                    "BuildingElementAdjacentUnconditionedSpace_Simple" => (
-                        "a wall to an unheated space",
-                        "Draw it as its own wall to the unheated space, with the door's U-value, in place of the door.",
-                    ),
-                    _ => return None,
-                };
-                Some((text(row, "Zone"), text(row, "Name"), kind, action))
-            })
-            .collect();
-        for row in csv_data.get("Exposed Elements").into_iter().flatten() {
-            let door = matches!(row.get("is_external_door"), Some(Value::Bool(true)))
-                || text(row, "is_external_door").eq_ignore_ascii_case("true");
-            if !door {
-                continue;
-            }
-            let (zone, name, parent) = (
-                text(row, "Zone"),
-                text(row, "Name"),
-                text(row, "parent_element"),
-            );
-            if let Some((_, _, kind, action)) =
-                hosts.iter().find(|(z, n, _, _)| *z == zone && *n == parent)
-            {
-                self.push_non_fatal(
-                    "E070",
-                    &crate::json_pointer(&["Zone", &zone, "BuildingElement", &name]),
-                    &format!("Door '{name}' is in '{parent}', {kind}, which this target cannot take as a door: it would go to HEM as a door to outside air. {action}"),
-                );
-            }
-        }
-    }
-
     /// A loft roof (an unheated pitched roof) is not the dwelling's envelope: each roof window in
     /// it and each dormer on it is a build error naming it (`loft_roof_openings`).
     fn refuse_loft_roof_openings(&self, csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>) {
-        // An existing building on a profile that converts it to HEMIE: that conversion refuses a
-        // roof window in a loft slope itself (E_EPC_HEMIE_ROOF), so that one is left to it.
-        let hemie_refuses_loft_windows = crate::takes_hemie_form(
-            self.profile,
-            metadata_field_value(csv_data, "IsExistingBuilding").is_some_and(|v| {
-                v == Value::Bool(true) || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("true"))
-            }),
-        );
-        for (path, message) in loft_roof_openings(csv_data, hemie_refuses_loft_windows) {
+        // An existing building on a profile that converts it to HEMIE: that conversion leaves a
+        // roof window in a loft slope out itself, with a notice, so that one is left to it.
+        let hemie_leaves_out_loft_windows = self.converts_to_hemie(csv_data);
+        for (path, message) in loft_roof_openings(csv_data, hemie_leaves_out_loft_windows) {
             self.push_non_fatal("E_LOFT_ROOF_OPENING", &path, &message);
         }
     }
 
-    /// On a target whose derived heated-basement U-value carries the basement walls below ground
+    /// Whether the rows are an existing building's, on a profile that converts it to HEMIE.
+    fn converts_to_hemie(&self, csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>) -> bool {
+        crate::takes_hemie_form(
+            self.profile,
+            metadata_field_value(csv_data, "IsExistingBuilding").is_some_and(|v| {
+                v == Value::Bool(true) || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("true"))
+            }),
+        )
+    }
+
+    /// On a target whose heated-basement U-value carries the basement walls below ground
     /// (`ModelProfile::weights_basement_walls_into_floor_u`, the DESNZ-defined area weighting). The editor draws those walls down to the
     /// basement floor, so each wall of the zone that starts below ground goes to HEM from ground
     /// level up only, and a wall wholly below ground is not sent. Openings and doors stay as drawn:
-    /// the wall's net area loses only its opaque part below ground.
+    /// the wall's net area loses only its opaque part below ground. Where the floor and the wall are
+    /// drawn, only a wall of a heated basement floor's outline (`on_basement_outline`) is the
+    /// basement's: another wall below ground, a step down to a garage say, goes as drawn.
     fn cut_basement_walls_at_ground(
         &self,
         result: &mut Value,
@@ -6115,6 +7960,29 @@ impl JSONBuilder {
             .flat_map(|section| csv_data.get(*section).into_iter().flatten())
             .filter(|row| text(row, "Zone") == zone)
             .collect();
+        let heated_basement = |name: &str| {
+            result
+                .pointer(&crate::json_pointer(&[
+                    "Zone",
+                    zone,
+                    "BuildingElement",
+                    name,
+                    "floor_type",
+                ]))
+                .and_then(Value::as_str)
+                == Some("Heated_basement")
+        };
+        let basements: Vec<(i64, Vec<[f64; 2]>)> = csv_data
+            .values()
+            .flatten()
+            .filter(|row| text(row, "Zone") == zone && heated_basement(&text(row, "Name")))
+            .filter_map(row_plan)
+            .collect();
+        // Undrawn (no outline on the floor or the wall), the base is the only evidence.
+        let of_basement = |row: &BTreeMap<String, Value>| match row_plan(row) {
+            Some(plan) if !basements.is_empty() => on_basement_outline(&basements, &plan),
+            _ => true,
+        };
         let exposed: HashSet<String> = csv_data
             .get("Exposed Elements")
             .into_iter()
@@ -6165,6 +8033,19 @@ impl JSONBuilder {
             {
                 continue;
             }
+            // Off the basement, HEM would take it below ground facing outside air. Core and FHS name it
+            // in `report_elements_below_ground`.
+            if !of_basement(row) {
+                if !self.profile.weights_basement_walls_into_floor_u() {
+                    continue;
+                }
+                self.push_non_fatal(
+                    "E_BELOW_GROUND",
+                    &crate::json_pointer(&["Zone", zone, "BuildingElement", &name, "base_height"]),
+                    &below_ground_message(&name, base),
+                );
+                continue;
+            }
             let below = (-base).min(height);
             if below >= height {
                 elements.remove(&name);
@@ -6203,7 +8084,7 @@ impl JSONBuilder {
         if !cut.is_empty() {
             self.schema_omissions
                 .borrow_mut()
-                .push(crate::finalization::SchemaOmission { condition: None, label: None,
+                .push(crate::finalization::SchemaOmission { row_path: None, condition: None, label: None,
                     code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
                     path: crate::json_pointer(&["Zone", zone, "BuildingElement"]),
                     message: format!(
@@ -6312,7 +8193,7 @@ impl JSONBuilder {
                         .ok_or_else(|| {
                             BuildError::new(
                                 "E012",
-                                "Thermal Bridging Elements missing required 'Name' field",
+                                "A thermal bridge has no name. Name the thermal bridge.",
                             )
                         })?;
                 let zone_name =
@@ -6321,9 +8202,9 @@ impl JSONBuilder {
                         .and_then(|v| v.as_str())
                         .ok_or_else(|| {
                             BuildError::new(
-                                "E013",
-                                "Thermal Bridging Elements missing required 'Zone' field",
-                            )
+                            "E013",
+                            "A thermal bridge has no zone. Choose the zone of the thermal bridge.",
+                        )
                         })?;
                 let bridge_type =
                     bridge_row
@@ -6331,9 +8212,9 @@ impl JSONBuilder {
                         .and_then(|v| v.as_str())
                         .ok_or_else(|| {
                             BuildError::new(
-                                "E014",
-                                "Thermal Bridging Elements missing required 'Type' field",
-                            )
+                            "E014",
+                            "A thermal bridge has no type. Choose the type of the thermal bridge.",
+                        )
                         })?;
                 // Skip if this zone uses simplified mode
                 if simplified_zones.contains(zone_name) {
@@ -6344,7 +8225,7 @@ impl JSONBuilder {
                     return Err(BuildError::new(
                         "E015",
                         &format!(
-                            "Zone '{zone_name}' referenced in Thermal Bridging Elements but not defined"
+                            "A thermal bridge names zone '{zone_name}', which the model does not have. Choose a zone of the model for the thermal bridge."
                         ),
                     ));
                 }
@@ -6406,7 +8287,7 @@ impl JSONBuilder {
             let y_area = self.simplified_thermal_bridging_area(result, csv_data, zone_name)?;
             result["Zone"][zone_name]["ThermalBridging"] = json_number(
                 0.2 * y_area,
-                &format!("Zone {zone_name} ThermalBridging (0.2 x exposed area)"),
+                &format!("thermal bridging of zone {zone_name} (0.2 × exposed area)"),
             )?;
         }
         Ok(())
@@ -6414,7 +8295,7 @@ impl JSONBuilder {
 
     /// SAP 10.2 Appendix K (K2): y = 0.20 times the total area of external elements (worksheet
     /// box 31, rows 26-30): walls, windows, roofs, ground and exposed floors, walls and floors to
-    /// an unheated space, and basement walls. Not party walls or other elements between heated
+    /// an unheated space (a lumped one or an unconditioned zone), and basement walls. Not party walls or other elements between heated
     /// spaces (box 32). Each element counts at the area HEM takes, as built.
     fn simplified_thermal_bridging_area(
         &self,
@@ -6430,19 +8311,11 @@ impl JSONBuilder {
             .map(|(_, e)| e);
         let mut total_area = 0.0;
         for elem in elements {
-            match elem.get("type").and_then(Value::as_str) {
-                Some(
-                    "BuildingElementOpaque"
-                    | "BuildingElementGround"
-                    | "BuildingElementAdjacentUnconditionedSpace_Simple",
-                ) => total_area += num(elem, "area").unwrap_or(0.0),
+            if loses_heat_outside(elem) {
                 // FHS and HEM:EPC windows carry width and height, not area.
-                Some("BuildingElementTransparent") => {
-                    total_area += num(elem, "area").unwrap_or_else(|| {
-                        num(elem, "width").unwrap_or(0.0) * num(elem, "height").unwrap_or(0.0)
-                    })
-                }
-                _ => {}
+                total_area += num(elem, "area").unwrap_or_else(|| {
+                    num(elem, "width").unwrap_or(0.0) * num(elem, "height").unwrap_or(0.0)
+                });
             }
         }
         let in_zone = |elem: &&BTreeMap<String, Value>| {
@@ -6472,10 +8345,12 @@ impl JSONBuilder {
                     let floor_name = elem.get("Name").and_then(|v| v.as_str()).unwrap_or("");
                     let number = |key: &str| {
                         elem.get(key).and_then(|v| v.as_f64()).ok_or_else(|| {
-                            BuildError::new(
+                            BuildError::at(
                                 "E071",
+                                row_pointer("Ground Elements", elem, &[key]),
                                 &format!(
-                                    "Zone '{zone_name}' uses simplified thermal bridging and its heated basement floor '{floor_name}' has no {key}: its basement walls' area is the perimeter times the depth. Enter the {key}, or draw the basement walls."
+                                    "Zone '{zone_name}' uses simplified thermal bridging and its heated basement floor '{floor_name}' has no {words}: its basement walls' area is the perimeter times the depth. Enter the {words}, or draw the basement walls.",
+                                    words = crate::metadata_labels::field_words(key)
                                 ),
                             )
                         })
@@ -6518,7 +8393,7 @@ impl JSONBuilder {
             _ => {
                 return Err(BuildError::new(
                     "E028",
-                    &format!("Unknown thermal bridge type: {bridge_type}"),
+                    &format!("Thermal bridge type '{bridge_type}' is not a linear or point thermal bridge. Change the thermal bridge type to linear or point."),
                 ));
             }
         }
@@ -6537,7 +8412,10 @@ impl JSONBuilder {
                     .get("Zone")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        BuildError::new("E029", "Window Shading missing required 'Zone' field")
+                        BuildError::new(
+                            "E029",
+                            "A window shading has no zone. Choose the zone of the window shading.",
+                        )
                     })?;
 
                 let linked_window = shading_row
@@ -6546,7 +8424,7 @@ impl JSONBuilder {
                     .ok_or_else(|| {
                         BuildError::new(
                             "E030",
-                            "Window Shading missing required 'linked_window' field",
+                            "A window shading names no window. Choose its window.",
                         )
                     })?;
 
@@ -6554,7 +8432,7 @@ impl JSONBuilder {
                 if !result["Zone"].as_object().unwrap().contains_key(zone_name) {
                     return Err(BuildError::new(
                         "E031",
-                        &format!("Zone '{zone_name}' referenced in Window Shading but not defined"),
+                        &format!("A window shading names zone '{zone_name}', which the model does not have. Choose a zone of the model for the window shading."),
                     ));
                 }
 
@@ -6572,7 +8450,7 @@ impl JSONBuilder {
                 if !building_element.contains_key(linked_window) {
                     return Err(BuildError::new(
                         "E032",
-                        &format!("Linked window '{linked_window}' not found in zone '{zone_name}'"),
+                        &format!("A window shading names window '{linked_window}', which zone '{zone_name}' does not have. Choose a window of zone '{zone_name}' for the shading."),
                     ));
                 }
 
@@ -6652,14 +8530,17 @@ impl JSONBuilder {
                     .get("Zone")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        BuildError::new("E016", "Lighting missing required 'Zone' field")
+                        BuildError::new(
+                            "E016",
+                            "A light has no zone. Choose the zone of the light.",
+                        )
                     })?;
 
                 // Check if zone exists
                 if !result["Zone"].as_object().unwrap().contains_key(zone_name) {
                     return Err(BuildError::new(
                         "E017",
-                        &format!("Zone '{zone_name}' referenced in Lighting but not defined"),
+                        &format!("A light names zone '{zone_name}', which the model does not have. Choose a zone of the model for the light."),
                     ));
                 }
 
@@ -6668,7 +8549,7 @@ impl JSONBuilder {
                 } else {
                     return Err(BuildError::new(
                         "E027",
-                        &format!("Lighting row '{row_name}' missing required 'efficacy' field"),
+                        &format!("Light '{row_name}' has no efficacy. Enter the efficacy."),
                     ));
                 };
 
@@ -6678,7 +8559,7 @@ impl JSONBuilder {
                     .ok_or_else(|| {
                         BuildError::new(
                             "E027",
-                            &format!("Lighting row '{row_name}' missing required 'count' field (explicit bulb objects are required)"),
+                            &format!("Light '{row_name}' has no number of lamps. Enter the number of lamps."),
                         )
                     })?;
                 let power = lighting_row
@@ -6687,7 +8568,7 @@ impl JSONBuilder {
                     .ok_or_else(|| {
                         BuildError::new(
                             "E027",
-                            &format!("Lighting row '{row_name}' missing required 'power' field (explicit bulb objects are required)"),
+                            &format!("Light '{row_name}' has no power. Enter the power."),
                         )
                     })?;
 
@@ -6718,13 +8599,16 @@ impl JSONBuilder {
                     .get_mut("Lighting")
                     .and_then(|v| v.as_object_mut())
                     .ok_or_else(|| {
-                        BuildError::new("E028", "Existing Lighting entry is not an object")
+                        BuildError::new("E_INTERNAL", "Existing Lighting entry is not an object")
                     })?;
                 let bulbs_value = lighting_map
                     .entry("bulbs".to_string())
                     .or_insert_with(|| Value::Array(vec![]));
                 let bulbs_array = bulbs_value.as_array_mut().ok_or_else(|| {
-                    BuildError::new("E028", "Existing Lighting.bulbs entry is not an array")
+                    BuildError::new(
+                        "E_INTERNAL",
+                        "Existing Lighting.bulbs entry is not an array",
+                    )
                 })?;
                 bulbs_array.push(Value::Object(bulb_obj));
             }
@@ -6758,25 +8642,25 @@ impl JSONBuilder {
 
         let result_obj = result
             .as_object_mut()
-            .ok_or_else(|| BuildError::new("E038", "Merged JSON root is not an object"))?;
+            .ok_or_else(|| BuildError::new("E_INTERNAL", "Merged JSON root is not an object"))?;
         let energy_supply = result_obj
             .entry("EnergySupply".to_string())
             .or_insert_with(|| Value::Object(serde_json::Map::new()))
             .as_object_mut()
-            .ok_or_else(|| BuildError::new("E038", "EnergySupply is not an object"))?;
+            .ok_or_else(|| {
+                BuildError::new(
+                    "E_INTERNAL",
+                    "Vulcan cannot read the model's energy supplies.",
+                )
+            })?;
 
         for name in referenced {
             if !energy_supply.contains_key(name) {
-                let entry = self
-                    .energy_supply_template_for_reference(name)
-                    .ok_or_else(|| {
-                        BuildError::new(
-                            "E038",
-                            &format!(
-                            "Referenced EnergySupply '{name}' is missing and has no defaults template"
-                        ),
-                        )
-                    })?;
+                // A name with no default stays undefined: `check_energy_supply_references` names
+                // it on the row that uses it.
+                let Some(entry) = self.energy_supply_template_for_reference(name) else {
+                    continue;
+                };
                 energy_supply.insert(name.clone(), entry);
             }
 
@@ -6784,7 +8668,10 @@ impl JSONBuilder {
                 .get_mut(name)
                 .and_then(Value::as_object_mut)
                 .ok_or_else(|| {
-                    BuildError::new("E038", &format!("EnergySupply '{name}' is not an object"))
+                    BuildError::new(
+                        "E_INTERNAL",
+                        &format!("Vulcan cannot read energy supply '{name}'."),
+                    )
                 })?;
             if self.profile.uses_wrapper_field_shapes() {
                 Self::clean_energy_supply_entry_for_fhs(entry);
@@ -6794,10 +8681,38 @@ impl JSONBuilder {
         Ok(())
     }
 
+    /// Marks each drawn door whose element has no `is_external_door` (HEM:EPC takes none), so that a
+    /// Simplified fabric preset gives it a door's values. Returns the marked elements' pointers.
+    fn mark_doors(
+        result: &mut Value,
+        csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+    ) -> Vec<String> {
+        let mut marked = Vec::new();
+        for row in csv_data.get("Exposed Elements").into_iter().flatten() {
+            let (Some(zone), Some(name)) =
+                (csv_string_cell(row, "Zone"), csv_string_cell(row, "Name"))
+            else {
+                continue;
+            };
+            let path = crate::json_pointer(&["Zone", zone, "BuildingElement", name]);
+            if !Self::row_external_door_flag(row) {
+                continue;
+            }
+            if let Some(element) = result.pointer_mut(&path).and_then(Value::as_object_mut) {
+                if !element.contains_key("is_external_door") {
+                    element.insert("is_external_door".into(), Value::Bool(true));
+                    marked.push(path);
+                }
+            }
+        }
+        marked
+    }
+
     fn process_root_level_sections(
         &mut self,
         result: &mut Value,
         csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+        change: &dyn Fn(&mut Value),
     ) -> Result<(), BuildError> {
         // Process Appliances
         self.build_appliances(result, csv_data)?;
@@ -6808,8 +8723,20 @@ impl JSONBuilder {
         // Process Context Shading
         self.build_context_shading(result, csv_data)?;
 
+        // A battery comes only from its Systems row: Core takes the template whole, its battery too.
+        for supply in result
+            .get_mut("EnergySupply")
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flat_map(|supplies| supplies.values_mut())
+            .filter_map(Value::as_object_mut)
+        {
+            supply.remove("ElectricBattery");
+        }
+
         // Process Systems before pipework so explicit HotWaterSource rows exist before primary pipework attaches.
         self.merge_systems(result, csv_data)?;
+        self.point_csv_systems_at_merged_zone(result, csv_data);
 
         // FHS: explicit dry `SpaceHeatSystem` presets from CSV must win over template `WetDistribution`
         // (otherwise reconciliation prefers radiators and leaves CSV dry plant orphaned / inconsistent).
@@ -6846,10 +8773,6 @@ impl JSONBuilder {
                 .into_values()
                 .collect();
         self.prune_unreferenced_space_heat_systems(result, &csv_authored_space_heat);
-        self.report_unresolved_space_heat_links(result);
-        self.report_fancoil_with_other_emitters(result);
-        self.report_fancoil_test_data(result);
-        self.build_heat_network_supplies(result);
 
         // Cleanup: Remove empty OnSiteGeneration section if no PV systems in CSV
         if csv_data.get("On-Site Generation").is_none()
@@ -6863,63 +8786,33 @@ impl JSONBuilder {
             }
         }
 
-        let mut referenced_energy_supplies = BTreeSet::new();
-        self.supply_fan_coil_systems(result);
-        collect_referenced_energy_supplies(result, &mut referenced_energy_supplies);
-        self.ensure_referenced_energy_supplies(result, &referenced_energy_supplies)?;
-
-        // Cleanup: keep ElectricBattery only when explicitly provided by CSV Systems rows.
-        let has_battery_rows = csv_data
-            .get("Systems")
-            .map(|rows| {
-                rows.iter().any(|row| {
-                    row.get("Type")
-                        .and_then(|v| v.as_str())
-                        .or_else(|| row.get("system_type").and_then(|v| v.as_str()))
-                        .or_else(|| row.get("subcategory").and_then(|v| v.as_str()))
-                        == Some("ElectricBattery")
-                })
-            })
-            .unwrap_or(false);
-
-        if !has_battery_rows {
-            if let Some(result_obj) = result.as_object_mut() {
-                if let Some(energy_supply) = result_obj.get_mut("EnergySupply") {
-                    if let Some(energy_supply_obj) = energy_supply.as_object_mut() {
-                        // Strip any ElectricBattery blocks that came from defaults.
-                        // Keep referenced EnergySupply entries themselves so they remain
-                        // available for appliances, PV, heat pumps, gas boilers, etc.
-                        for supply_value in energy_supply_obj.values_mut() {
-                            if let Some(supply_obj) = supply_value.as_object_mut() {
-                                supply_obj.remove("ElectricBattery");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // Remove unreferenced EnergySupply entries that are effectively empty (the defaults file
-        // offers one per fuel; only those a system or appliance names are kept).
-        if let Some(energy_supply_obj) = result
-            .get_mut("EnergySupply")
-            .and_then(Value::as_object_mut)
-        {
-            energy_supply_obj.retain(|key, value| {
-                key == "mains elec"
-                    || referenced_energy_supplies.contains(key.as_str())
-                    || value.as_object().is_none_or(|supply| {
-                        supply
-                            .keys()
-                            .any(|k| !matches!(k.as_str(), "fuel" | "is_export_capable"))
-                    })
-            });
-        }
-
         // Always calculate env_area from building elements (matching Python logic)
         // Only set env_area - don't override other fields that come from defaults file
         tracing::debug!("About to call calculate_env_area from process_root_level_sections");
-        let calculated_env_area = self.calculate_env_area(csv_data)?;
+        let mut calculated_env_area = self.calculate_env_area(csv_data)?;
+        // HEM:EPC's area is shown and reported: to 3 decimals, as an existing building's is.
+        if self.profile.references_products() {
+            calculated_env_area = (calculated_env_area * 1000.0).round() / 1000.0;
+        }
         tracing::debug!("calculate_env_area returned: {:?}", calculated_env_area);
+
+        // The editor shows the drawn area in the Envelope area field, and resets to it. An existing
+        // building's is HEMIE's (`hemie.rs` `infiltration`).
+        if self.profile.references_products() && calculated_env_area > 0.0 && !self.existing_hemie {
+            let stated = metadata_field_value(csv_data, "AirPermeability_env_area").is_some();
+            self.derived_defaults
+                .borrow_mut()
+                .push(crate::DerivedDefault {
+                    from: None,
+                    stated,
+                    path: "/InfiltrationVentilation/Leaks".into(),
+                    field: "env_area".into(),
+                    value: json_number(
+                        calculated_env_area,
+                        "envelope area (sum of element areas)",
+                    )?,
+                });
+        }
 
         // The envelope area is the drawn elements', never the template's.
         if let Some(leaks_obj) = result
@@ -6929,7 +8822,7 @@ impl JSONBuilder {
             if calculated_env_area > 0.0 {
                 leaks_obj.insert(
                     "env_area".to_string(),
-                    json_number(calculated_env_area, "env_area (sum of element areas)")?,
+                    json_number(calculated_env_area, "envelope area (sum of element areas)")?,
                 );
             } else {
                 leaks_obj.remove("env_area");
@@ -6960,9 +8853,80 @@ impl JSONBuilder {
                 (false, None) => self.push_non_fatal(
                     "E_REQUIRED_INPUT",
                     "/Metadata/AirPermeability_ventilation_zone_height",
-                    "The ventilation zone height is not stated, and the model has no walls to give it. Enter it in Global Settings.",
+                    "The ventilation zone height is not stated, and the model has no walls to give one. Enter the ventilation zone height in Global Settings.",
                 ),
             }
+        }
+
+        // The model as stated: a Scenario's presets go in here, and all that is worked out follows.
+        let doors = Self::mark_doors(result, csv_data);
+        change(result);
+        for door in doors {
+            if let Some(element) = result.pointer_mut(&door).and_then(Value::as_object_mut) {
+                element.remove("is_external_door");
+            }
+        }
+        // A battery's supply exports unless the model says not, and HEM:EPC's only battery kind is
+        // the schema's constant.
+        let takes_kind = self.profile == ModelProfile::Epc;
+        for (name, supply) in result
+            .get_mut("EnergySupply")
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(supply) = supply
+                .as_object_mut()
+                .filter(|supply| supply.contains_key("ElectricBattery"))
+            else {
+                continue;
+            };
+            for (.., battery) in supply_batteries(name, supply)
+                .into_iter()
+                .filter(|_| takes_kind)
+            {
+                battery
+                    .entry("type")
+                    .or_insert_with(|| Value::from("stationary"));
+            }
+            supply
+                .entry("is_export_capable")
+                .or_insert(Value::Bool(true));
+        }
+
+        self.report_unresolved_space_heat_links(result);
+        self.report_unheated_tanks(result);
+        self.report_fancoil_with_other_emitters(result);
+        self.report_fancoil_test_data(result);
+        self.report_heat_pump_figures(result);
+        self.report_ufh_area_over_zone(result);
+        self.build_heat_network_supplies(result);
+
+        let mut referenced_energy_supplies = BTreeSet::new();
+        self.supply_fan_coil_systems(result);
+        collect_referenced_energy_supplies(result, &mut referenced_energy_supplies);
+        self.ensure_referenced_energy_supplies(result, &referenced_energy_supplies)?;
+
+        // Remove unreferenced EnergySupply entries that are effectively empty (the defaults file
+        // offers one per fuel; only those a system or appliance names are kept).
+        if let Some(energy_supply_obj) = result
+            .get_mut("EnergySupply")
+            .and_then(Value::as_object_mut)
+        {
+            *self.electric_supplies.borrow_mut() = energy_supply_obj
+                .iter()
+                .filter(|(_, supply)| supply["fuel"] == "electricity")
+                .map(|(name, supply)| (name.clone(), supply.clone()))
+                .collect();
+            energy_supply_obj.retain(|key, value| {
+                key == "mains elec"
+                    || referenced_energy_supplies.contains(key.as_str())
+                    || value.as_object().is_none_or(|supply| {
+                        supply
+                            .keys()
+                            .any(|k| !matches!(k.as_str(), "fuel" | "is_export_capable"))
+                    })
+            });
         }
 
         if self.profile.uses_wrapper_field_shapes() {
@@ -6977,7 +8941,7 @@ impl JSONBuilder {
     fn merge_input_metadata(&self, result: &mut Value) -> Result<(), BuildError> {
         let result_obj = result
             .as_object_mut()
-            .ok_or_else(|| BuildError::new("E042", "Result JSON is not an object"))?;
+            .ok_or_else(|| BuildError::new("E_INTERNAL", "Result JSON is not an object"))?;
         let meta = result_obj
             .entry("metadata".to_string())
             .or_insert_with(|| serde_json::json!({}));
@@ -7004,7 +8968,10 @@ impl JSONBuilder {
                     .get("appliancekey")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        BuildError::new("E018", "Appliances missing required 'appliancekey' field")
+                        BuildError::new(
+                            "E018",
+                            "An appliance has no appliance type. Choose the type of the appliance.",
+                        )
                     })?;
 
                 // Use simplified approach with "Default" reference (like Python)
@@ -7068,7 +9035,7 @@ impl JSONBuilder {
                         .ok_or_else(|| {
                             BuildError::new(
                                 "E019",
-                                "Hot Water Outlets missing required 'Name' field",
+                                "A hot water outlet has no name. Name the hot water outlet.",
                             )
                         })?;
 
@@ -7078,7 +9045,7 @@ impl JSONBuilder {
                     .ok_or_else(|| {
                         BuildError::new(
                             "E020",
-                            "Hot Water Outlets missing required 'subcategory' field",
+                            "A hot water outlet has no outlet type. Choose the type of the hot water outlet.",
                         )
                     })?;
 
@@ -7087,9 +9054,12 @@ impl JSONBuilder {
                         .get("Type")
                         .and_then(|v| v.as_str())
                         .ok_or_else(|| {
-                            BuildError::new(
+                            BuildError::at(
                                 "E021",
-                                "Hot Water Outlets missing required 'Type' field",
+                                row_pointer("Hot Water Outlets", outlet_row, &[]),
+                                &format!(
+                                "Hot water outlet '{outlet_name}' has no type. Choose the type."
+                            ),
                             )
                         })?;
 
@@ -7102,7 +9072,7 @@ impl JSONBuilder {
                         self.push_non_fatal(
                             "E_HOT_WATER_OUTLET_INPUT",
                             &crate::json_pointer(&[&["HotWaterDemand"], path, &[key]].concat()),
-                            &format!("Hot water outlet '{outlet_name}': enter its {words}."),
+                            &format!("Hot water outlet '{outlet_name}' has no {words}. Enter its {words}."),
                         );
                     }
                     value
@@ -7129,14 +9099,23 @@ impl JSONBuilder {
                                 Value::Bool(allow_low_flowrate),
                             );
                         }
-                        // The shower's waste water heat recovery (`epc_mappings::map_shower_wwhrs`):
-                        // HEM:EPC only; another target takes no WWHRS from it.
-                        if let Some(config) = outlet_row
-                            .get("extra_json")
-                            .and_then(|extra| extra.get("WWHRS_configuration"))
-                            .filter(|config| config.is_string() && self.profile.lists_pv_panels())
-                        {
-                            outlet_obj.insert("WWHRS_configuration".to_string(), config.clone());
+                        // The shower's waste water heat recovery: HEM:EPC states where the heat
+                        // goes and adds the WWHRS for it (`epc_mappings::map_shower_wwhrs`);
+                        // HEM:FHS names its WWHRS Systems row too (`link_shower_wwhrs`). Core
+                        // takes neither.
+                        let wwhrs_keys: &[&str] = match self.profile {
+                            ModelProfile::Epc => &["WWHRS_configuration"],
+                            ModelProfile::Fhs => &["WWHRS", "WWHRS_configuration"],
+                            ModelProfile::Core => &[],
+                        };
+                        for key in wwhrs_keys {
+                            if let Some(value) = outlet_row
+                                .get("extra_json")
+                                .and_then(|extra| extra.get(*key))
+                                .filter(|value| value.is_string())
+                            {
+                                outlet_obj.insert((*key).to_string(), value.clone());
+                            }
                         }
                         outlet_obj.insert(
                             "ColdWaterSource".to_string(),
@@ -7147,11 +9126,9 @@ impl JSONBuilder {
                             .get_mut("Shower")
                             .and_then(|v| v.as_object_mut())
                         {
-                            // FHS hardcodes "mixer" as the singleton key for the
-                            // MixerShower entry under HotWaterDemand.Shower
-                            // (see hem_fhs_upstream input.rs:1026, future_homes_standard.rs:4838).
-                            // The CSV "Name" column is informational; canonicalize here.
-                            shower_obj.insert("mixer".to_string(), Value::Object(outlet_obj));
+                            // Keyed by its name, like every outlet: the wrappers cycle shower
+                            // events over every key (FHS `hw_events.rs`), so each shower runs.
+                            shower_obj.insert(outlet_name.to_string(), Value::Object(outlet_obj));
                         }
                     }
                     "InstantElecShower" => {
@@ -7168,9 +9145,16 @@ impl JSONBuilder {
                             "ColdWaterSource".to_string(),
                             Value::String(self.effective_cold_water_source().to_string()),
                         );
+                        // The shower's own electricity supply where its row names one, else mains electricity.
+                        let supply = outlet_row
+                            .get("extra_json")
+                            .and_then(|extra| extra.get("EnergySupply"))
+                            .and_then(Value::as_str)
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or("mains elec");
                         outlet_obj.insert(
                             "EnergySupply".to_string(),
-                            Value::String("mains elec".to_string()),
+                            Value::String(supply.to_string()),
                         );
 
                         if let Some(shower_obj) = hot_water_demand
@@ -7223,9 +9207,9 @@ impl JSONBuilder {
                             "E055",
                             &crate::json_pointer(&["HotWaterDemand", outlet_name]),
                             &format!(
-                                "Hot Water Outlets row '{outlet_name}' has unknown subcategory \
-                                 '{other}' and was skipped. Valid: MixerShower, \
-                                 InstantElecShower, Bath, OtherWaterUseDetails."
+                                "Hot water outlet '{outlet_name}' has an unknown type, \
+                                 '{other}', so it is not in the model. Choose a mixer shower, \
+                                 electric shower, bath or other outlet."
                             ),
                         );
                         continue;
@@ -7276,22 +9260,40 @@ impl JSONBuilder {
             // Each object shades its own arcs, at any size: one per part, else the row's. The
             // schema takes whole degrees (`from`, `to`; 0 to 360 is the whole circle).
             let mut objects: Vec<ShadingObject> = Vec::new();
-            for row in section_data {
+            for row in section_data
+                .iter()
+                .filter(|row| !context_shading_left_out(row))
+            {
                 let name = row.get("Name").and_then(Value::as_str).unwrap_or_default();
                 let start = Self::read_context_shading_angle(row, &["start angle", "start_angle"]);
                 let end = Self::read_context_shading_angle(row, &["end angle", "end_angle"]);
                 let (type_column, shading_type) = Self::read_context_shading_type(row);
-                for (column, given, accepted) in [
-                    ("start_angle", start.is_some(), "an angle in degrees"),
-                    ("end_angle", end.is_some(), "an angle in degrees"),
-                    (type_column, shading_type.is_some(), "obstacle or overhang"),
+                for (column, label, given, accepted) in [
+                    (
+                        "start_angle",
+                        "start angle",
+                        start.is_some(),
+                        "an angle in degrees",
+                    ),
+                    (
+                        "end_angle",
+                        "end angle",
+                        end.is_some(),
+                        "an angle in degrees",
+                    ),
+                    (
+                        type_column,
+                        "shading type",
+                        shading_type.is_some(),
+                        "obstacle or overhang",
+                    ),
                 ] {
                     if !given {
                         self.push_non_fatal(
                             "E027",
                             &crate::json_pointer(&["Context Shading", name, column]),
                             &format!(
-                                "Context Shading row '{name}' has no valid {column}, so its shading is not in the model. Enter {accepted} in {column}."
+                                "External shading '{name}' has no valid {label}, so its shading is not in the model. Enter {accepted} for the {label}."
                             ),
                         );
                     }
@@ -7333,87 +9335,62 @@ impl JSONBuilder {
                     self.push_non_fatal(
                         "E027",
                         &crate::json_pointer(&["Context Shading", name, "end_angle"]),
-                        &format!("Context Shading row '{name}' is narrower than 1 degree, so its shading is not in the model. Draw it wider or remove it."),
+                        &format!("External shading '{name}' is narrower than 1 degree, so its shading is not in the model. Draw the shading wider, or remove the shading."),
                     );
                     continue;
                 }
                 objects.push(ShadingObject {
-                    name,
+                    name: name.to_string(),
                     shading_type,
                     height: row.get("height").filter(|v| csv_cell_is_set(v)).cloned(),
                     pieces,
+                    nearby: row
+                        .get("extra_json")
+                        .and_then(|e| e.get("_nearby_added"))
+                        .and_then(Value::as_bool)
+                        == Some(true),
                 });
             }
             let mut segments = shading_segments_of(&objects);
             let (min_segments, max_segments) = self.shading_segment_limits();
             if let Some(max) = max_segments {
-                while join_parts && segments.len() > max {
-                    let Some((i, j)) = cheapest_part_join(&objects) else {
-                        break;
-                    };
-                    let object = &mut objects[i];
-                    let (a, b) = (object.pieces[j].clone(), object.pieces.remove(j + 1));
-                    let nearer = [&a.2, &b.2]
-                        .into_iter()
-                        .flatten()
-                        .min_by(|x, y| x.as_f64().partial_cmp(&y.as_f64()).unwrap())
-                        .cloned();
-                    let shown = |to: u32| if to == 0 { 360 } else { to };
-                    self.schema_omissions
-                        .borrow_mut()
-                        .push(crate::finalization::SchemaOmission { condition: None,
-                            label: None,
-                            code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
-                            path: crate::json_pointer(&["Context Shading", object.name, "parts"]),
-                            message: format!(
-                                "HEM takes at most {max} segments, so {} {}-{} and {}-{} are joined at the nearer distance, {} m.",
-                                object.name,
-                                a.0,
-                                shown(a.1),
-                                b.0,
-                                shown(b.1),
-                                nearer.as_ref().and_then(Value::as_f64).expect("joined parts have distances")
-                            ),
-                        });
-                    object.pieces[j] = (a.0, b.1, nearer);
+                let why = format!("HEM takes at most {max} segments");
+                while join_parts
+                    && segments.len() > max
+                    && self.join_cheapest_parts(&mut objects, &why)
+                {
                     segments = shading_segments_of(&objects);
                 }
                 if segments.len() > max {
                     let join = if !join_parts && objects.iter().any(|o| o.pieces.len() > 1) {
-                        format!(" Or set the Metadata row {CONTEXT_SHADING_JOIN_PARTS} to TRUE to join neighbouring parts of an object at the nearer distance.")
+                        format!(" Or, in Global Settings, set {} to Yes: Vulcan then joins neighbouring parts of an object at the nearer distance.", crate::shared_tables::MODEL_FILE.context_shading_join_parts_label)
                     } else {
                         String::new()
                     };
                     self.push_non_fatal(
                         "E027",
                         "/Context Shading",
-                        &format!("Context Shading makes {} segments, shaded and unshaded, and this HEM version's schema takes at most {max}. An arc across north counts twice. Combine neighbouring objects of similar height into one.{join}", segments.len()),
+                        &format!("External shading makes {} segments, shaded and unshaded, and this HEM version's schema takes at most {max}. An arc across north counts twice. Combine neighbouring objects of similar height into one.{join}", segments.len()),
                     );
                 }
             }
-            // The schema may need a minimum number of segments. Splitting a segment keeps its
-            // shading, so the result does not change. `map_contract_unobstructed_shading` keeps
-            // the pinned Python a8/a9 flat-sky sum at most 1.
-            while segments.len() < min_segments.unwrap_or(1) {
-                let i = (0..segments.len())
-                    .max_by_key(|&i| (segments[i].1 - segments[i].0, std::cmp::Reverse(i)))
-                    .unwrap();
-                let at = segments[i].0 + (segments[i].1 - segments[i].0) / 2;
-                let tail = (at, segments[i].1, segments[i].2.clone());
-                segments[i].1 = at;
-                segments.insert(i + 1, tail);
-            }
-            let shading_segments: Vec<Value> = segments
-                .into_iter()
-                .map(|(from, to, shading)| {
-                    let mut segment = serde_json::json!({"start360": from, "end360": to});
-                    if !shading.is_empty() {
-                        segment["shading"] = Value::Array(shading);
-                    }
-                    segment
+            *self.context_shading.borrow_mut() = objects
+                .iter()
+                .flat_map(|object| {
+                    object
+                        .pieces
+                        .iter()
+                        .map(|(from, to, distance)| crate::SentShadingPart {
+                            name: object.name.clone(),
+                            from: *from,
+                            to: *to,
+                            distance: distance.as_ref().and_then(Value::as_f64),
+                        })
                 })
                 .collect();
-
+            let shading_segments = sent_segments(&objects, min_segments);
+            *self.context_shading_objects.borrow_mut() = objects;
+            self.context_shading_join_parts.set(join_parts);
             tracing::debug!("Created {} shading segments", shading_segments.len());
             result["ExternalConditions"]["shading_segments"] = Value::Array(shading_segments);
         } else {
@@ -7438,6 +9415,109 @@ impl JSONBuilder {
         }
 
         Ok(())
+    }
+
+    /// Joins the cheapest neighbouring parts of one object (`cheapest_part_join`) at the nearer
+    /// distance, with a notice that gives `why`. False when no join is left.
+    fn join_cheapest_parts(&self, objects: &mut [ShadingObject], why: &str) -> bool {
+        let Some((i, j)) = cheapest_part_join(objects) else {
+            return false;
+        };
+        let (a, b, nearer) = join_parts_at(objects, i, j);
+        let shown = |to: u32| if to == 0 { 360 } else { to };
+        let name = &objects[i].name;
+        self.schema_omissions
+            .borrow_mut()
+            .push(crate::finalization::SchemaOmission {
+                row_path: None,
+                condition: None,
+                label: None,
+                code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
+                path: crate::json_pointer(&["Context Shading", name, "parts"]),
+                message: format!(
+                    "{why}, so {name} {}-{} and {}-{} are joined at the nearer distance, {} m.",
+                    a.0,
+                    shown(a.1),
+                    b.0,
+                    shown(b.1),
+                    nearer.expect("joined parts have distances")
+                ),
+            });
+        true
+    }
+
+    /// HEM:EPC's Python core stops on a flat roof, rooflight or solar panel whose sky sums past 1
+    /// (`target_mappings::epc_open_flat_sky`): only when the segments are many and no object
+    /// rises above the element. Vulcan changes no shading by itself. With Join shading parts set
+    /// to Yes it joins parts, as it does over the schema's limit, until the sum fits. Else it
+    /// refuses the model and names a fix it has checked: `epc_sky_fix`.
+    fn refuse_epc_open_sky(&self, result: &mut Value) {
+        if self.profile != ModelProfile::Epc || self.existing_hemie {
+            return;
+        }
+        let (min_segments, _) = self.shading_segment_limits();
+        let contract = self.input_contract;
+        let sent = result
+            .pointer("/ExternalConditions/shading_segments")
+            .and_then(Value::as_array);
+        if !sent.is_some_and(|s| crate::target_mappings::epc_open_flat_sky(result, s)) {
+            return;
+        }
+        // The flat elements, apart from the segments the checks replace.
+        let model = result.clone();
+        let fits = |objects: &[ShadingObject]| sky_fits(&model, objects, min_segments, contract);
+        let mut objects = self.context_shading_objects.borrow().clone();
+        let stops = "HEM:EPC stops when the external shading around a flat roof, rooflight or solar panel cuts its sky into too many small parts.";
+        if self.context_shading_join_parts.get() {
+            let why = stops.trim_end_matches('.');
+            while !fits(&objects) && self.join_cheapest_parts(&mut objects, why) {}
+            if fits(&objects) {
+                let mut model = serde_json::json!({"ExternalConditions": {"shading_segments": sent_segments(&objects, min_segments)}});
+                crate::target_mappings::map_contract_unobstructed_shading(&mut model, contract);
+                result["ExternalConditions"]["shading_segments"] =
+                    model["ExternalConditions"]["shading_segments"].take();
+                *self.context_shading.borrow_mut() = sent_parts(&objects);
+                *self.context_shading_objects.borrow_mut() = objects;
+                return;
+            }
+            objects = self.context_shading_objects.borrow().clone();
+        }
+        let joining_parts = self.context_shading_join_parts.get();
+        *self.shading_joins.borrow_mut() = nearby_sky_joins(&objects, &|o| {
+            if joining_parts {
+                fits_joining_parts(o, &fits)
+            } else {
+                fits(o)
+            }
+        });
+        let steps = epc_sky_fix(&objects, &fits, joining_parts);
+        let path = match steps.first() {
+            Some(SkyStep::Join(a, _, _) | SkyStep::Around(a)) => {
+                crate::json_pointer(&["Context Shading", a])
+            }
+            _ => "/Context Shading".to_string(),
+        };
+        let label = &crate::shared_tables::MODEL_FILE.context_shading_join_parts_label;
+        let sentences: Vec<String> = steps
+            .iter()
+            .map(|step| match step {
+                SkyStep::Join(a, b, false) => format!(
+                    "Make one object from '{a}' and '{b}' that covers the directions of both, as tall as the taller and at the nearer distance, with no parts."
+                ),
+                SkyStep::Join(a, b, true) => format!(
+                    "Make one object from '{a}' and '{b}' that covers the directions of both and the smaller gap between '{a}' and '{b}', as tall as the taller and at the nearer distance, with no parts."
+                ),
+                SkyStep::Around(a) => format!(
+                    "Make '{a}' go all the way around, at its nearest part's distance, with no parts."
+                ),
+                SkyStep::JoinParts => format!("Set {label} to Yes in Global Settings."),
+            })
+            .collect();
+        self.push_non_fatal(
+            "E_SKY_SUM",
+            &path,
+            &format!("{stops} {}", sentences.join(" ")),
+        );
     }
 
     /// `minItems` and `maxItems` of `ExternalConditions.shading_segments` in the target schema:
@@ -7513,8 +9593,8 @@ impl JSONBuilder {
                 .contains_key("InfiltrationVentilation")
             {
                 return Err(BuildError::new(
-                    "E027",
-                    "InfiltrationVentilation section not found in defaults template",
+                    "E_INTERNAL",
+                    "Vulcan's defaults have no ventilation section.",
                 ));
             }
             let inf_vent = result.get_mut("InfiltrationVentilation").unwrap();
@@ -7536,13 +9616,22 @@ impl JSONBuilder {
                     .get("Name")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        BuildError::new("E020", "Ventilation Systems missing required 'Name' field")
+                        BuildError::new(
+                            "E020",
+                            "A ventilation system has no name. Name the ventilation system.",
+                        )
                     })?;
                 let vent_type = vent_row
                     .get("Type")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        BuildError::new("E021", "Ventilation Systems missing required 'Type' field")
+                        BuildError::at(
+                            "E021",
+                            row_pointer("Ventilation Systems", vent_row, &[]),
+                            &format!(
+                                "Ventilation system '{vent_name}' has no type. Choose the type."
+                            ),
+                        )
                     })?;
                 match vent_type {
                     "Vents" => {
@@ -7612,24 +9701,61 @@ impl JSONBuilder {
                             });
 
                         let vt = csv_vent_type.as_deref().ok_or_else(|| {
-                            BuildError::new(
+                            BuildError::at(
                                 "E021",
-                                "MechanicalVentilation requires vent_type (CSV column or extra_json.vent_type)",
+                                crate::json_pointer(&[
+                                    "InfiltrationVentilation",
+                                    "MechanicalVentilation",
+                                    vent_name,
+                                    "vent_type",
+                                ]),
+                                &format!("Ventilation system '{vent_name}' has no ventilation type. Choose the ventilation type."),
                             )
                         })?;
 
+                        const VENT_TYPES: [&str; 5] = [
+                            "Intermittent MEV",
+                            "Centralised continuous MEV",
+                            "Decentralised continuous MEV",
+                            "MVHR",
+                            "Positive input ventilation",
+                        ];
+                        if !VENT_TYPES.contains(&vt) {
+                            // Name only the types this target's dropdown offers.
+                            let choices = if self.profile.checks_system_catalogue() {
+                                "Intermittent MEV, Centralised continuous MEV, Decentralised continuous MEV, MVHR or Positive input ventilation"
+                            } else {
+                                "Intermittent MEV, Centralised continuous MEV, Decentralised continuous MEV or MVHR"
+                            };
+                            return Err(BuildError::at(
+                                "E021",
+                                crate::json_pointer(&[
+                                    "InfiltrationVentilation",
+                                    "MechanicalVentilation",
+                                    vent_name,
+                                    "vent_type",
+                                ]),
+                                &format!("Ventilation system '{vent_name}' has ventilation type '{vt}', which Vulcan does not take. Choose {choices}."),
+                            ));
+                        }
                         if vt == "Positive input ventilation"
                             && !self.profile.checks_system_catalogue()
                         {
-                            return Err(BuildError::new(
+                            return Err(BuildError::at(
                                 "E009",
-                                &format!("Ventilation Systems row '{vent_name}' has vent_type 'Positive input ventilation', which only a HEM:EPC target converts. Pick Intermittent MEV, Centralised continuous MEV, Decentralised continuous MEV or MVHR."),
+                                crate::json_pointer(&[
+                                    "InfiltrationVentilation",
+                                    "MechanicalVentilation",
+                                    vent_name,
+                                    "vent_type",
+                                ]),
+                                &format!("Ventilation '{vent_name}' is positive input ventilation, which only HEM:EPC takes. Choose Intermittent MEV, Centralised continuous MEV, Decentralised continuous MEV or MVHR."),
                             ));
                         }
                         let m = default_mechvent_map.ok_or_else(|| {
                             BuildError::new(
-                                "E027",
-                                "Defaults template missing InfiltrationVentilation.MechanicalVentilation templates",
+                                "E_INTERNAL",
+                                "Vulcan's defaults have no mechanical ventilation.",
                             )
                         })?;
 
@@ -7644,9 +9770,9 @@ impl JSONBuilder {
                         }
                         let mut mv_obj = selected.ok_or_else(|| {
                             BuildError::new(
-                                "E027",
+                                "E_INTERNAL",
                                 &format!(
-                                    "Defaults template missing MechanicalVentilation template for vent_type='{vt}' (update input/defaults/defaults_template.json)"
+                                    "Vulcan's defaults have no {vt} ventilation."
                                 ),
                             )
                         })?;
@@ -7749,7 +9875,10 @@ impl JSONBuilder {
                         }
 
                         // Name the exhaust position columns the schema's `oneOf` would only hint at.
-                        if vt != "MVHR" && !mv_obj.contains_key("position_exhaust") {
+                        // An existing building's fan takes its position from the wall, window, door
+                        // or roof it sits in (`hemie_systems::host_vents`), whose own
+                        // message asks for that host: it needs no position of its own.
+                        if vt != "MVHR" && !mv_obj.contains_key("position_exhaust") && !self.existing_hemie {
                             let missing: Vec<&str> = flat_position_keys
                                 .into_iter()
                                 .filter(|key| !mv_obj.contains_key(*key))
@@ -7772,7 +9901,7 @@ impl JSONBuilder {
                                 self.push_non_fatal(
                                     "E027",
                                     &crate::json_pointer(&["Ventilation Systems", vent_name]),
-                                    &format!("'{vent_name}' is outside its roof '{roof}': move it onto the roof."),
+                                    &format!("'{vent_name}' is outside its roof '{roof}'. Move the fan onto the roof."),
                                 );
                             } else if !missing.is_empty() {
                                 // In the words the editor's fields use, not the CSV columns.
@@ -7808,9 +9937,9 @@ impl JSONBuilder {
                         // Validate base required fields from input_fhs.schema.json MechanicalVentilation.additionalProperties.required
                         // (Engine may accept extra keys with serde defaults; those are not listed as required in the FHS schema.)
                         // HEM:EPC estimates an unstated design outdoor air flow rate
-                        // (`epc_mappings::apply_desnz_defaults`).
-                        let required_fields =
-                            ["vent_type", "EnergySupply", "design_outdoor_air_flow_rate"];
+                        // (`epc_mappings::apply_desnz_defaults`). A blank energy supply takes the
+                        // only electricity supply (`fill_single_candidates`), else the schema asks.
+                        let required_fields = ["vent_type", "design_outdoor_air_flow_rate"];
                         for field in &required_fields {
                             if *field == "design_outdoor_air_flow_rate"
                                 && self.profile.references_products()
@@ -7827,10 +9956,9 @@ impl JSONBuilder {
                                         field,
                                     ]),
                                     &format!(
-                                        "Fan '{vent_name}' has no {}. Enter it on the fan.",
+                                        "Fan '{vent_name}' has no {}. Enter the {0} on the fan.",
                                         match *field {
                                             "vent_type" => "ventilation type",
-                                            "EnergySupply" => "energy supply",
                                             _ => "design outdoor air flow rate",
                                         }
                                     ),
@@ -7967,6 +10095,8 @@ impl JSONBuilder {
                                         }
                                         duct_obj.insert(field.into(), value.clone());
                                         self.derived_defaults.borrow_mut().push(crate::DerivedDefault {
+                                            from: None,
+                                            stated: false,
                                             path: crate::json_pointer(&["Ventilation Systems", duct_name]),
                                             field: field.into(),
                                             value,
@@ -7989,7 +10119,7 @@ impl JSONBuilder {
                                 "E040",
                                 &fan_path,
                                 &format!(
-                                    "MechanicalVentilation '{vent_name}' has linked ductwork, but vent_type='{vt}'. Ductwork is only valid for MVHR systems."
+                                    "Ventilation '{vent_name}' has ducts, but only MVHR takes them. Remove the ducts, or choose MVHR."
                                 ),
                             );
                         }
@@ -8008,7 +10138,7 @@ impl JSONBuilder {
                                 "E040",
                                 &fan_path,
                                 &format!(
-                                    "MechanicalVentilation '{vent_name}' has linked terminals, but vent_type='{vt}'. Terminals are only valid for MVHR systems."
+                                    "Ventilation '{vent_name}' has terminals, but only MVHR takes them. Remove the terminals, or choose MVHR."
                                 ),
                             );
                         }
@@ -8054,42 +10184,54 @@ impl JSONBuilder {
                                     .get("Name")
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("<unnamed terminal>");
+                                let terminal_path = |fields: &[&str]| {
+                                    row_pointer("Ventilation Systems", terminal_row, fields)
+                                };
                                 let position = (|| {
                                     let terminal_role = terminal_row
                                         .get("terminal_type")
                                         .and_then(|v| v.as_str())
                                         .map(str::trim)
                                         .ok_or_else(|| {
-                                            BuildError::new(
+                                            BuildError::at(
                                                 "E040",
+                                                terminal_path(&["terminal_type"]),
                                                 &format!(
                                                     "MVHR terminal '{terminal_name}' has no type. Choose intake or exhaust."
                                                 ),
                                             )
                                         })?;
                                     if terminal_role != "intake" && terminal_role != "exhaust" {
-                                        return Err(BuildError::new(
+                                        return Err(BuildError::at(
                                             "E040",
+                                            terminal_path(&["terminal_type"]),
                                             &format!(
                                                 "MVHR terminal '{terminal_name}' has the type '{terminal_role}'. Choose intake or exhaust."
                                             ),
                                         ));
                                     }
                                     if seen_terminal_roles.contains(terminal_role) {
-                                        return Err(BuildError::new(
+                                        return Err(BuildError::at(
                                             "E040",
+                                            terminal_path(&[]),
                                             &format!(
                                                 "MVHR '{vent_name}' has more than one {terminal_role} terminal. Keep one."
                                             ),
                                         ));
+                                    }
+                                    // An existing building's terminal takes its height from its Position in
+                                    // host (`hemie_systems`), never from where its point is drawn.
+                                    if existing && self.profile.references_products() {
+                                        return Ok((terminal_role.to_string(), None));
                                     }
                                     let position = match csv_string_cell(terminal_row, "host_element") {
                                         Some(host_name) => {
                                             let (host_section, host_row) =
                                                 find_mvhr_terminal_host(csv_data, host_name)
                                                     .ok_or_else(|| {
-                                                        BuildError::new(
+                                                        BuildError::at(
                                                             "E040",
+                                                            terminal_path(&["host_element"]),
                                                             &format!(
                                                                 "MVHR terminal '{terminal_name}' is on '{host_name}', which is not in the model. Choose an outside wall or window."
                                                             ),
@@ -8107,13 +10249,15 @@ impl JSONBuilder {
                                             terminal_name,
                                         )?,
                                     };
-                                    Ok((terminal_role.to_string(), position))
+                                    Ok((terminal_role.to_string(), Some(position)))
                                 })();
                                 let (terminal_role, position) = match position {
                                     Ok(found) => found,
                                     // A terminal that cannot be placed is its fan's error, on the
                                     // position it gives: the schema's missing position repeats it
                                     // (lib.rs keeps one). A role it already holds stays as placed.
+                                    // The editor shows it on the row its path names: the terminal's
+                                    // field, or its wall's or window's.
                                     Err(error) => {
                                         let role = terminal_row
                                             .get("terminal_type")
@@ -8130,7 +10274,15 @@ impl JSONBuilder {
                                         } else {
                                             fan_path.clone()
                                         };
-                                        self.push_non_fatal(&error.code, &path, &error.message);
+                                        match error.validation_errors.into_iter().next() {
+                                            Some(mut at) => {
+                                                // The terminal's own row, or the one it already names.
+                                                let own = std::mem::replace(&mut at.path, path);
+                                                at.row_path.get_or_insert(own);
+                                                self.non_fatal_errors.borrow_mut().push(at);
+                                            }
+                                            None => self.push_non_fatal(&error.code, &path, &error.message),
+                                        }
                                         continue;
                                     }
                                 };
@@ -8140,7 +10292,9 @@ impl JSONBuilder {
                                 } else {
                                     "position_exhaust"
                                 };
-                                mv_obj.insert(position_key.to_string(), Value::Object(position));
+                                if let Some(position) = position {
+                                    mv_obj.insert(position_key.to_string(), Value::Object(position));
+                                }
                             }
                             for required_role in ["intake", "exhaust"] {
                                 if !seen_terminal_roles.contains(required_role) {
@@ -8173,7 +10327,7 @@ impl JSONBuilder {
                     other => self.push_non_fatal(
                         "E065",
                         "Ventilation Systems",
-                        &format!("Ventilation Systems row '{vent_name}' has unknown Type '{other}', so it is not in the model. Correct the Type."),
+                        &format!("Ventilation '{vent_name}' has an unknown type, '{other}', so it is not in the model. Choose its type."),
                     ),
                 }
             }
@@ -8197,8 +10351,8 @@ impl JSONBuilder {
                 .contains_key("InfiltrationVentilation")
             {
                 return Err(BuildError::new(
-                    "E027",
-                    "InfiltrationVentilation section not found in defaults template",
+                    "E_INTERNAL",
+                    "Vulcan's defaults have no ventilation section.",
                 ));
             }
             let inf_vent = result.get_mut("InfiltrationVentilation").unwrap();
@@ -8212,8 +10366,8 @@ impl JSONBuilder {
                 inf_map.remove("cross_vent_factor");
             } else {
                 return Err(BuildError::new(
-                    "E027",
-                    "InfiltrationVentilation structure is not an object",
+                    "E_INTERNAL",
+                    "Vulcan cannot read the model's ventilation.",
                 ));
             }
         }
@@ -8242,13 +10396,13 @@ impl JSONBuilder {
             };
             self.schema_omissions
                 .borrow_mut()
-                .push(crate::finalization::SchemaOmission {
+                .push(crate::finalization::SchemaOmission { row_path: None,
                     condition: None,
                     label: None,
                     code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
                     path: crate::json_pointer(&["InfiltrationVentilation"]),
                     message: format!(
-                        "Combustion appliance {name} is left out, because no calculation uses combustion appliances. Open and save the model in Vulcan to remove the row."
+                        "Combustion appliance {name} is left out, because no calculation uses combustion appliances. Open and save the model in Vulcan to remove the appliance."
                     ),
                 });
         }
@@ -8313,7 +10467,7 @@ impl JSONBuilder {
                             "E027",
                             &crate::json_pointer(&["Water Pipework", name, "pipework_type"]),
                             &format!(
-                                "Water Pipework row '{name}' has pipework_type '{pipework_type}', so it is not in the model. Enter primary or distribution."
+                                "Pipe '{name}' has an unknown pipework type, '{pipework_type}', so it is not in the model. Choose primary or distribution."
                             ),
                         );
                         continue;
@@ -8374,6 +10528,8 @@ impl JSONBuilder {
                         self.derived_defaults
                             .borrow_mut()
                             .push(crate::DerivedDefault {
+                                from: None,
+                                stated: false,
                                 path: crate::json_pointer(&["Water Pipework", name]),
                                 field: field.into(),
                                 value,
@@ -8458,7 +10614,7 @@ impl JSONBuilder {
             };
             let tank_shaped = matches!(
                 system_obj.get("type").and_then(Value::as_str),
-                Some("hw cylinder" | "StorageTank")
+                Some("StorageTank" | "SmartHotWaterTank")
             );
             let pointer = crate::json_pointer(&["HotWaterSource", name, "primary_pipework"]);
             match stated.get(name.as_str()) {
@@ -8470,7 +10626,7 @@ impl JSONBuilder {
                 {
                     self.schema_omissions
                         .borrow_mut()
-                        .push(crate::finalization::SchemaOmission { condition: None, label: None,
+                        .push(crate::finalization::SchemaOmission { row_path: None, condition: None, label: None,
                             code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
                             path: pointer,
                             message: format!(
@@ -8479,7 +10635,7 @@ impl JSONBuilder {
                             ),
                         });
                 }
-                Some((row, false)) => {
+                Some((_, false)) => {
                     let agrees = system_obj
                         .get("primary_pipework")
                         .is_some_and(|own| same_json(own, &Value::Array(drawn.clone())));
@@ -8488,7 +10644,7 @@ impl JSONBuilder {
                             "E067",
                             &pointer,
                             &format!(
-                                "Cylinder '{name}' states primary_pipework on Systems row '{row}', and primary Water Pipework rows {} are drawn with different values. Keep one of them.",
+                                "Cylinder '{name}' states its own primary pipework, and the drawn primary pipes {} have different values. Keep either the cylinder's own pipework or the drawn primary pipes.",
                                 drawn_rows
                                     .iter()
                                     .map(|r| format!("'{r}'"))
@@ -8513,7 +10669,8 @@ impl JSONBuilder {
                                 "primary_pipework",
                                 &i.to_string(),
                             ]),
-                            format!("Water Pipework row '{row}'"),
+                            format!("Pipe '{row}'"),
+                            crate::json_pointer(&["Water Pipework", row]),
                         ));
                     }
                 }
@@ -8559,8 +10716,9 @@ impl JSONBuilder {
                         "E055",
                         "Metadata",
                         &format!(
-                            "'ColdWaterSource' must be '{COLD_WATER_SOURCE_MAINS}' or \
-                             '{COLD_WATER_SOURCE_HEADER_TANK}', got '{}'",
+                            "Cold water source must be '{COLD_WATER_SOURCE_MAINS}' or \
+                             '{COLD_WATER_SOURCE_HEADER_TANK}', not '{}'. Choose the cold water source in \
+                             Global Settings.",
                             value.trim()
                         ),
                     );
@@ -8656,6 +10814,251 @@ impl JSONBuilder {
         }
     }
 
+    /// HEM:FHS: each mixer shower's waste water heat recovery, as the shower states it: where the heat
+    /// goes (A, B or C) and its WWHRS, which a blank leaves to the model's only one. The engine applies a
+    /// WWHRS only through a shower that names it (`dhw_demand.rs` `shower_from_input`), so a WWHRS that
+    /// serves no shower is refused at its row, and a shower link that is not whole at the shower. The
+    /// notional and the FEE dwelling remove the actual WWHRS and replace the cylinder (wrapper
+    /// `remove_wwhrs_if_present`, `edit_storagetank`). Messages name the Systems row (`slot_rows`).
+    /// method-note: fhs-wwhrs
+    fn link_shower_wwhrs(&self, result: &mut Value) {
+        let Some(root) = result.as_object_mut() else {
+            return;
+        };
+        let systems: Vec<String> = root
+            .get("WWHRS")
+            .and_then(Value::as_object)
+            .map(|systems| systems.keys().cloned().collect())
+            .unwrap_or_default();
+        // The Systems rows that state each WWHRS. Two rows that state one name would merge into one
+        // system, so they are refused, as two rows that define one zone are (E060).
+        let rows_of = |key: &str| -> Vec<String> {
+            let path = crate::json_pointer(&["WWHRS", key]);
+            let mut rows: Vec<String> = self
+                .slot_rows
+                .borrow()
+                .iter()
+                .filter(|(p, _)| *p == path)
+                .map(|(_, row)| row.clone())
+                .collect();
+            rows.dedup();
+            rows
+        };
+        let row = |key: &str| {
+            rows_of(key)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| key.to_string())
+        };
+        for key in &systems {
+            if let [first, second, ..] = rows_of(key).as_slice() {
+                self.push_non_fatal(
+                    "E_WWHRS_SAME_NAME",
+                    &crate::json_pointer(&["WWHRS", key]),
+                    &format!("Systems '{first}' and '{second}' both define the waste water heat recovery system '{key}'. Remove one of the two systems."),
+                );
+            }
+        }
+        let shower_path = |shower: &str, field: &str| {
+            crate::json_pointer(&["HotWaterDemand", "Shower", shower, field])
+        };
+        // The showers that name a WWHRS in the model, with where the heat goes.
+        let mut links: Vec<(String, String, String)> = Vec::new();
+        // A shower whose WWHRS is still to choose: its message is the one fix, so a WWHRS row
+        // that serves no shower yet is not named as well.
+        let mut choosing = false;
+        for (name, shower) in root
+            .get_mut("HotWaterDemand")
+            .and_then(|demand| demand.get_mut("Shower"))
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(shower) = shower.as_object_mut() else {
+                continue;
+            };
+            let mut system = shower
+                .get("WWHRS")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let letter = shower
+                .get("WWHRS_configuration")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            // A blank system is the model's only one, shown in the editor as its default.
+            if let (None, Some(_), [only]) = (&system, &letter, systems.as_slice()) {
+                shower.insert("WWHRS".into(), Value::String(only.clone()));
+                self.derived_defaults
+                    .borrow_mut()
+                    .push(crate::DerivedDefault {
+                        path: crate::json_pointer(&["HotWaterDemand", "Shower", name]),
+                        field: "WWHRS".into(),
+                        value: Value::String(only.clone()),
+                        from: None,
+                        stated: false,
+                    });
+                system = Some(only.clone());
+            }
+            let problem = match (&system, &letter) {
+                (None, None) => continue,
+                (None, Some(_)) if systems.is_empty() => Some((
+                    "WWHRS_configuration",
+                    format!("Shower '{name}' has waste water heat recovery, and the model has no such system. Add a waste water heat recovery system in Systems, or choose None for waste water heat recovery."),
+                )),
+                (None, Some(_)) => Some((
+                    "WWHRS",
+                    format!("Shower '{name}' has no waste water heat recovery system. Choose its waste water heat recovery system."),
+                )),
+                (Some(system), _) if !systems.contains(system) => Some((
+                    "WWHRS",
+                    format!("The waste water heat recovery system '{system}' of shower '{name}' is not in the model. Choose another system, or choose None for waste water heat recovery."),
+                )),
+                (Some(_), None) => Some((
+                    "WWHRS_configuration",
+                    format!("Shower '{name}' does not say where its waste water heat recovery sends the heat. Choose where its waste water heat recovery sends the heat."),
+                )),
+                (Some(_), Some(_)) => None,
+            };
+            match (problem, system, letter) {
+                (Some((field, message)), _, _) => {
+                    choosing |= field == "WWHRS";
+                    shower.remove("WWHRS");
+                    shower.remove("WWHRS_configuration");
+                    self.push_non_fatal("E_SHOWER_WWHRS", &shower_path(name, field), &message);
+                }
+                (None, Some(system), Some(letter)) => links.push((name.clone(), system, letter)),
+                _ => {}
+            }
+        }
+
+        for system in &systems {
+            let used: Vec<&(String, String, String)> =
+                links.iter().filter(|(_, s, _)| s == system).collect();
+            let row_name = row(system);
+            if used.is_empty() {
+                if !choosing {
+                    self.push_non_fatal(
+                        "E_WWHRS_NO_SHOWER",
+                        &crate::json_pointer(&["WWHRS", system]),
+                        &format!("Waste water heat recovery system '{row_name}' serves no shower. Set waste water heat recovery on the mixer shower that the system serves, or remove the system."),
+                    );
+                }
+                continue;
+            }
+            let data = &root["WWHRS"][system.as_str()];
+            if data.get("system_a_efficiencies").is_none() {
+                self.push_non_fatal(
+                    "E_WWHRS_TEST_DATA",
+                    &crate::json_pointer(&["WWHRS", system, "system_a_efficiencies"]),
+                    &format!("Waste water heat recovery system '{row_name}' has no System A efficiencies. HEM:FHS needs them for every system, so it cannot use a product tested only as System B or C. Choose a product tested as System A, or enter its System A efficiencies, one for each test flow rate."),
+                );
+            }
+            // Where the assessor chooses the system type: the shower.
+            for (shower, _, letter) in &used {
+                let field = format!("system_{}_utilisation_factor", letter.to_lowercase());
+                if data.get(&field).is_none() {
+                    self.push_non_fatal(
+                        "E_WWHRS_TEST_DATA",
+                        &shower_path(shower, "WWHRS_configuration"),
+                        &format!("Shower '{shower}': '{row_name}' has no System {letter} utilisation factor, so HEM:FHS cannot use it as System {letter}. Choose the system type of the test, or enter its System {letter} utilisation factor in Systems."),
+                    );
+                }
+            }
+        }
+
+        self.feed_water_heater_from_wwhrs(result, row);
+    }
+
+    /// The WWHRS whose showers send heat to the water heater (A, C) feeds it. The one owner, for the
+    /// WWHRS that HEM:FHS showers name (`link_shower_wwhrs`) and those HEM:EPC adds for them
+    /// (`epc_mappings::map_shower_wwhrs`): the heat reaches the water heater only through its cold feed
+    /// (`resolve_cold_water_source` in the FHS engine's `corpus.rs` and the EPC engine's `project.py`),
+    /// and only one WWHRS can feed it. The pre-heated tank takes it where there is one, else the hot
+    /// water source. HEM:EPC takes it on every hot water source, HEM:FHS on a tank only (schema
+    /// `$defs/Tank`): another gets none, which the shower warns of. `choice` words a WWHRS as the
+    /// shower's choices do.
+    /// method-note: fhs-wwhrs-not-cylinder
+    fn feed_water_heater_from_wwhrs(&self, result: &mut Value, choice: impl Fn(&str) -> String) {
+        let to_heater: Vec<(String, String, String)> = result["HotWaterDemand"]["Shower"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, shower)| {
+                let letter = shower["WWHRS_configuration"]
+                    .as_str()
+                    .filter(|l| *l != "B")?;
+                Some((
+                    name.clone(),
+                    shower["WWHRS"].as_str()?.into(),
+                    letter.into(),
+                ))
+            })
+            .collect();
+        let Some((_, feed, _)) = to_heater.first() else {
+            return;
+        };
+        let shower_path = |shower: &str, field: &str| {
+            crate::json_pointer(&["HotWaterDemand", "Shower", shower, field])
+        };
+        let epc = self.profile == ModelProfile::Epc;
+        let takes_wwhrs = |source: &Value| {
+            epc || matches!(
+                source["type"].as_str(),
+                Some("StorageTank" | "SmartHotWaterTank")
+            )
+        };
+        // A model with no hot water source has its own error.
+        let Some(section) = ["PreHeatedWaterSource", "HotWaterSource"]
+            .into_iter()
+            .find(|section| result[*section].as_object().is_some_and(|s| !s.is_empty()))
+        else {
+            return;
+        };
+        let heater = result
+            .get_mut(section)
+            .and_then(Value::as_object_mut)
+            .and_then(|sources| sources.values_mut().find(|source| takes_wwhrs(source)));
+        let Some(heater) = heater else {
+            for (shower, _, letter) in &to_heater {
+                let message = if letter == "C" {
+                    format!("Shower '{shower}': the water heater is not a cylinder, so it gets none of the recovered heat, and on System C the shower gets none either. The system saves nothing.")
+                } else {
+                    format!("Shower '{shower}': the water heater is not a cylinder, so it gets none of the recovered heat: only the shower does.")
+                };
+                self.schema_omissions
+                    .borrow_mut()
+                    .push(crate::finalization::SchemaOmission {
+                        row_path: None,
+                        condition: None,
+                        label: None,
+                        code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
+                        path: shower_path(shower, "WWHRS_configuration"),
+                        message,
+                    });
+            }
+            return;
+        };
+        heater["ColdWaterSource"] = Value::String(feed.clone());
+        // An existing building's combi boiler in its HEMIE form takes only mains water or a header
+        // tank. The full form takes the WWHRS, and gives the engine the same boiler.
+        if let Some(combi) = heater
+            .as_object_mut()
+            .filter(|h| h["type"] == "CombiBoiler")
+        {
+            combi.remove("model_type");
+        }
+        let feed_choice = choice(feed);
+        for (shower, system, _) in &to_heater {
+            if system != feed {
+                self.push_non_fatal(
+                    "E_SHOWER_WWHRS",
+                    &shower_path(shower, if epc { "WWHRS_configuration" } else { "WWHRS" }),
+                    &format!("Shower '{shower}': only one waste water heat recovery system can send heat to the water heater, and '{feed_choice}' does. Choose '{feed_choice}', or choose 'To the shower only (System B)'."),
+                );
+            }
+        }
+    }
+
     fn replace_cold_water_source_string_references(value: &mut Value, source: &str) {
         match value {
             Value::Object(obj) => {
@@ -8694,7 +11097,7 @@ impl JSONBuilder {
         if let Some(metadata_rows) = csv_data.get("Metadata") {
             let result_obj = result
                 .as_object_mut()
-                .ok_or_else(|| BuildError::new("E026", "Result JSON is not an object"))?;
+                .ok_or_else(|| BuildError::new("E_INTERNAL", "Result JSON is not an object"))?;
 
             for row in metadata_rows {
                 let (field_name, field_value) = extract_metadata_field(row);
@@ -8764,7 +11167,7 @@ impl JSONBuilder {
                                         "E055",
                                         "Metadata",
                                         &format!(
-                                            "'General_build_type' must be {}, got '{str_val}'",
+                                            "Build type must be {}, not '{str_val}'. Choose the build type in Global Settings.",
                                             quoted.join(" or ")
                                         ),
                                     );
@@ -8779,7 +11182,7 @@ impl JSONBuilder {
                                         "E055",
                                         "Metadata",
                                         &format!(
-                                            "'General_built_form' must be a whole-number SAP Built-Form code from 1 to 6, got {num}"
+                                            "SAP built form must be a whole number from 1 to 6, not {num}. Choose the SAP built form in Global Settings."
                                         ),
                                     );
                                 } else {
@@ -8801,7 +11204,7 @@ impl JSONBuilder {
                             || name == "General_storeys_in_building"
                         {
                             let general_field = name.strip_prefix("General_").ok_or_else(|| {
-                                BuildError::new("E029", "Invalid General metadata field")
+                                BuildError::new("E_INTERNAL", "Invalid General metadata field")
                             })?;
                             if let Some(num) =
                                 self.csv_number_non_fatal(Some(&val), &name, "Metadata")
@@ -8810,7 +11213,7 @@ impl JSONBuilder {
                                     self.push_non_fatal(
                                         "E055",
                                         "Metadata",
-                                        &format!("'{name}' must be a whole number, got {num}"),
+                                        &format!("'{name}' is {num}, not a whole number. Enter a whole number for '{name}'."),
                                     );
                                 } else {
                                     let general = result_obj
@@ -8828,12 +11231,7 @@ impl JSONBuilder {
                             }
                         }
                         // Handle boolean fields
-                        else if name == "PartO_active_cooling_required"
-                            || name == "PartGcompliance"
-                            || name == "KitchenExtractorHoodExternal"
-                            || name == "IsExistingBuilding"
-                            || name == "HasElectricitySmartMeter"
-                        {
+                        else if ROOT_BOOLEAN_SETTINGS.contains(&name.as_str()) {
                             if let Some(bool_val) =
                                 self.csv_bool_non_fatal(Some(&val), &name, "Metadata")
                             {
@@ -8841,14 +11239,7 @@ impl JSONBuilder {
                             }
                         }
                         // Handle number fields
-                        else if name == "NumberOfBedrooms"
-                            || name == "NumberOfWetRooms"
-                            || name == "NumberOfHabitableRooms"
-                            || name == "NumberOfHotTappedRooms"
-                            || name == "NumberOfUtilityRooms"
-                            || name == "NumberOfBathrooms"
-                            || name == "NumberOfSanitaryAccommodations"
-                        {
+                        else if ROOT_COUNT_SETTINGS.contains(&name.as_str()) {
                             if let Some(num) =
                                 self.csv_number_non_fatal(Some(&val), &name, "Metadata")
                             {
@@ -8856,7 +11247,7 @@ impl JSONBuilder {
                                     self.push_non_fatal(
                                         "E055",
                                         "Metadata",
-                                        &format!("'{name}' must be a whole number, got {num}"),
+                                        &format!("'{name}' is {num}, not a whole number. Enter a whole number for '{name}'."),
                                     );
                                 } else {
                                     result_obj.insert(
@@ -8947,9 +11338,8 @@ impl JSONBuilder {
         let existing = result.get("IsExistingBuilding") == Some(&Value::Bool(true));
         // An existing building's HEM:EPC input counts its own storeys (Global Settings shows it).
         let counts_storeys = crate::takes_hemie_form(self.profile, existing);
-        let used: Vec<String> = METADATA_INPUT_FIELD_NAMES
-            .iter()
-            .filter(|name| !present.contains(**name) && !blank.contains(**name))
+        let used: Vec<String> = metadata_input_rows()
+            .filter(|name| !present.contains(*name) && !blank.contains(*name))
             .filter_map(|name| {
                 let pointer = metadata_row_pointer(name);
                 // A Systems row that states the setting is its source.
@@ -8960,21 +11350,24 @@ impl JSONBuilder {
                 {
                     return None;
                 }
-                if self.profile.required_metadata_rows().contains(name)
-                    || self.profile.desnz_default_rows().contains(name)
+                if self.profile.required_metadata_rows().contains(&name)
+                    || self.profile.desnz_default_rows().contains(&name)
                     // The party walls give it, and that note says so.
-                    || *name == "General_build_type"
+                    || name == "General_build_type"
                         && self.profile.derives_build_type_from_party_walls()
-                    || *name == "General_storeys_in_dwelling" && counts_storeys
+                    || name == "General_storeys_in_dwelling" && counts_storeys
                 {
                     return None;
                 }
-                Some(match result.pointer(&pointer)? {
-                    Value::String(text) => format!("{name} {text}"),
-                    value => format!("{name} {value}"),
-                })
+                let value = result.pointer(&pointer)?;
+                Some(crate::metadata_labels::label(name).map(|label| {
+                    format!(
+                        "{label}: {}",
+                        crate::metadata_labels::value_text(name, value)
+                    )
+                }))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         for name in self
             .profile
             .required_metadata_rows()
@@ -9010,19 +11403,24 @@ impl JSONBuilder {
             self.push_non_fatal(
                 "E_REQUIRED_INPUT",
                 &format!("/Metadata/{name}"),
-                &format!("{name} is not stated. Enter it in Global Settings."),
+                &format!(
+                    "'{label}' is not stated. {} '{label}' in Global Settings.",
+                    crate::metadata_labels::verb(name),
+                    label = crate::metadata_labels::label(name)?
+                ),
             );
         }
         if !used.is_empty() {
             self.schema_omissions
                 .borrow_mut()
-                .push(crate::finalization::SchemaOmission { condition: None, label: None,
+                .push(crate::finalization::SchemaOmission { row_path: None, condition: None, label: None,
                     code: crate::target_mappings::TARGET_INPUT_WARNING.to_string(),
                     path: "/Metadata".to_string(),
-                    message: format!(
-                        "The Metadata section has no row for these settings, so the model uses these values: {}. Add the rows to state them.",
-                        used.join(", ")
-                    ),
+                    message: if used.len() == 1 {
+                        format!("Global Settings does not state this input, so the model uses this value: {}. State this input in Global Settings.", used[0])
+                    } else {
+                        format!("Global Settings does not state these inputs, so the model uses these values: {}. State these inputs in Global Settings.", used.join("; "))
+                    },
                 });
         }
 
@@ -9052,7 +11450,7 @@ impl JSONBuilder {
         if let Some(metadata_rows) = csv_data.get("Metadata") {
             let result_obj = result
                 .as_object_mut()
-                .ok_or_else(|| BuildError::new("E031", "Result JSON is not an object"))?;
+                .ok_or_else(|| BuildError::new("E_INTERNAL", "Result JSON is not an object"))?;
 
             // Known air permeability field names. env_area is calculated from the elements; HEM:EPC
             // also takes it from the air test report (DESNZ-defined), which then wins.
@@ -9136,7 +11534,7 @@ impl JSONBuilder {
                                                             BuildError::new(
                                                                 "E032",
                                                                 &format!(
-                                                                    "Invalid number for {name}"
+                                                                    "{name} is not a number. Enter a number for {name}."
                                                                 ),
                                                             )
                                                         })?,
@@ -9199,7 +11597,9 @@ impl JSONBuilder {
 
                         let inf_vent = result
                             .as_object_mut()
-                            .ok_or_else(|| BuildError::new("E034", "Result JSON is not an object"))?
+                            .ok_or_else(|| {
+                                BuildError::new("E_INTERNAL", "Result JSON is not an object")
+                            })?
                             .entry("InfiltrationVentilation".to_string())
                             .or_insert_with(|| serde_json::json!({}));
 
@@ -9266,31 +11666,42 @@ impl JSONBuilder {
             let base = ventilation_zone_base_height(result);
             let ground_shift = base - ventilation_zone_base_drawing_z(csv_data, base)?;
             // Plan bearings are orientation360 plus the north offset; no row is no offset.
-            let north_offset = match parse_csv_number_cell(
-                metadata_field_value(csv_data, "GlobalOrientationOffset").as_ref(),
-                "GlobalOrientationOffset",
-            ) {
-                Ok(offset) => Some(offset.unwrap_or(0.0)),
+            let north_offset = match global_orientation_offset(csv_data) {
+                Ok(offset) => Some(offset),
                 Err(e) => {
                     self.push_non_fatal(&e.code, "/Metadata", &e.message);
                     None
                 }
             };
+            // method-note: pv-close-shading
+            // Close shading from the drawn walls beside and in front of each array. An existing
+            // building on HEM:EPC takes none yet (method-note: epc-pv-shading): its PV form lists
+            // none (`onSiteGeneration.tsx` existingPv).
+            let pv_shading = north_offset
+                .filter(|_| !self.existing_hemie)
+                .map(|offset| crate::pv_shading::derive(csv_data, offset, ground_shift))
+                .transpose()?
+                .unwrap_or_default();
             let result_obj = result
                 .as_object_mut()
-                .ok_or_else(|| BuildError::new("E029", "Result JSON is not an object"))?;
+                .ok_or_else(|| BuildError::new("E_INTERNAL", "Result JSON is not an object"))?;
 
             // Get or create OnSiteGeneration object
             let on_site_gen = result_obj
                 .entry("OnSiteGeneration".to_string())
                 .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
                 .as_object_mut()
-                .ok_or_else(|| BuildError::new("E030", "OnSiteGeneration is not an object"))?;
+                .ok_or_else(|| {
+                    BuildError::new("E_INTERNAL", "Vulcan cannot read the model's solar panels.")
+                })?;
 
             for row in section_data {
                 // Get element name (first column)
                 let element_name = row.get("Name").and_then(|v| v.as_str()).ok_or_else(|| {
-                    BuildError::new("E031", "On-Site Generation missing required 'Name' field")
+                    BuildError::new(
+                        "E031",
+                        "A solar panel or generator has no name. Name the generator.",
+                    )
                 })?;
 
                 // Get generation_type (should be "PhotovoltaicSystem")
@@ -9300,7 +11711,7 @@ impl JSONBuilder {
                     .ok_or_else(|| {
                         BuildError::new(
                             "E032",
-                            "On-Site Generation missing required 'generation_type' field",
+                            "A solar panel has no generation type. Choose its type.",
                         )
                     })?;
 
@@ -9308,7 +11719,7 @@ impl JSONBuilder {
                     return Err(BuildError::new(
                         "E033",
                         &format!(
-                            "Unsupported generation_type: {generation_type}. Only PhotovoltaicSystem is supported"
+                            "Generation type '{generation_type}' is not supported. Change the generation type to solar panels."
                         ),
                     ));
                 }
@@ -9339,8 +11750,8 @@ impl JSONBuilder {
                 );
 
                 // CSV columns (highest precedence; contract: CSV columns > extra_json
-                // > defaults profile). Pitch/orientation are rounded to integers for
-                // FHS only (an FHS schema requirement); core keeps fractional values.
+                // > defaults profile). FHS takes orientation360 in whole degrees
+                // (`requires_integer_orientation`); pitch is sent as it is.
                 let mut csv_set_keys: HashSet<String> = HashSet::new();
                 let pv_path = crate::json_pointer(&["OnSiteGeneration", element_name]);
                 for key in ["peak_power", "base_height", "width", "height"] {
@@ -9361,12 +11772,11 @@ impl JSONBuilder {
                 }
                 for key in ["pitch", "orientation360"] {
                     if let Some(num) = self.csv_number_non_fatal(row.get(key), key, &pv_path) {
-                        let value = if self.profile.requires_integer_orientation_and_pitch() {
-                            Value::Number(serde_json::Number::from(num.round() as i64))
+                        let value = Value::from(num);
+                        let value = if key == "orientation360" {
+                            self.orientation_for_target(&value)
                         } else {
-                            Value::Number(
-                                serde_json::Number::from_f64(num).expect("finiteness checked"),
-                            )
+                            value
                         };
                         pv_system.insert(key.to_string(), value);
                         csv_set_keys.insert(key.to_string());
@@ -9383,19 +11793,11 @@ impl JSONBuilder {
                         if csv_set_keys.contains(key) {
                             continue;
                         }
-                        // FHS schema requires integer orientation360/pitch.
-                        let processed_value =
-                            if self.profile.requires_integer_orientation_and_pitch()
-                                && (key == "orientation360" || key == "pitch")
-                            {
-                                if let Some(f) = value.as_f64() {
-                                    Value::Number(serde_json::Number::from(f.round() as i64))
-                                } else {
-                                    value.clone()
-                                }
-                            } else {
-                                value.clone()
-                            };
+                        let processed_value = if key == "orientation360" {
+                            self.orientation_for_target(value)
+                        } else {
+                            value.clone()
+                        };
                         pv_system.insert(
                             key.clone(),
                             strip_ui_only_extra_json_value(&processed_value),
@@ -9403,16 +11805,17 @@ impl JSONBuilder {
                     }
                 }
 
-                // The only energy supply the converter builds, and no obstacles. Every other PV
-                // input comes from the row or the template; the schema reports a missing one.
-                if !pv_system.contains_key("EnergySupply") {
-                    pv_system.insert(
-                        "EnergySupply".to_string(),
-                        Value::String("mains elec".to_string()),
-                    );
-                }
-                if !pv_system.contains_key("shading") {
-                    pv_system.insert("shading".to_string(), Value::Array(vec![]));
+                // The drawing's close shading, after any the row states. A blank supply takes the
+                // only electricity supply (`fill_single_candidates`); every other PV input comes
+                // from the row or the template, and the schema reports a missing one.
+                let shading = pv_system
+                    .entry("shading".to_string())
+                    .or_insert_with(|| Value::Array(vec![]));
+                if let Some(list) = shading.as_array_mut() {
+                    let drawn = pv_shading.get(element_name).into_iter().flatten();
+                    for item in drawn.filter(|item| !item.off) {
+                        crate::pv_shading::add_drawn(list, &item.shading);
+                    }
                 }
 
                 // Width / height precedence: explicit CSV column (applied above) >
@@ -9447,13 +11850,13 @@ impl JSONBuilder {
                         if needs_width {
                             pv_system.insert(
                                 "width".to_string(),
-                                json_number(derived_w, "width (from coords)")?,
+                                json_number(derived_w, "PV width from its drawn corners")?,
                             );
                         }
                         if needs_height {
                             pv_system.insert(
                                 "height".to_string(),
-                                json_number(derived_h, "height (from coords)")?,
+                                json_number(derived_h, "PV height from its drawn corners")?,
                             );
                         }
                     }
@@ -9473,6 +11876,8 @@ impl JSONBuilder {
                 self.csv_rows.borrow_mut().push((
                     crate::json_pointer(&["OnSiteGeneration", model_name]),
                     format!("On-Site Generation '{element_name}'"),
+                    // Under its own name, where it merges into the template's "Default PV".
+                    crate::json_pointer(&["OnSiteGeneration", element_name]),
                 ));
                 if should_merge_into_default {
                     // The row replaces the template entry: `pv_system` was seeded from the same
@@ -9493,6 +11898,7 @@ impl JSONBuilder {
                     }
                 }
             }
+            *self.pv_shading.borrow_mut() = pv_shading;
         }
         Ok(())
     }
@@ -9812,8 +12218,8 @@ impl JSONBuilder {
                     "E057",
                     &crate::json_pointer(&["SpaceHeatSystem", key.as_str()]),
                     &format!(
-                        "SpaceHeatSystem '{key}' was authored in the Systems CSV but is not \
-                         referenced by any zone. Set the row's Zone so the system heats a zone."
+                        "Space heating '{key}' heats no zone. Choose the zone that the space heating \
+                         heats."
                     ),
                 );
                 continue;
@@ -9847,6 +12253,133 @@ impl JSONBuilder {
     }
 
     // method-note: fhs-single-zone
+    /// HEM:FHS merges every zone into the first (`consolidate_zones_for_fhs`): a space heating or
+    /// cooling system that names a merged zone heats or cools the first one.
+    fn point_systems_at_merged_zone(result: &mut Value, merged: &[String], first: &str) {
+        for section in ["SpaceHeatSystem", "SpaceCoolSystem"] {
+            for system in result
+                .get_mut(section)
+                .and_then(Value::as_object_mut)
+                .into_iter()
+                .flat_map(|systems| systems.values_mut())
+                .filter_map(Value::as_object_mut)
+            {
+                if system
+                    .get("Zone")
+                    .and_then(Value::as_str)
+                    .is_some_and(|zone| merged.iter().any(|m| m == zone))
+                {
+                    system.insert("Zone".to_string(), Value::String(first.to_string()));
+                }
+            }
+        }
+    }
+
+    /// The Systems rows' space heating and cooling, which `merge_systems` adds after the zones are
+    /// merged, take the merged zone too: a circuit drawn in a merged zone is not refused (E054)
+    /// for naming it.
+    fn point_csv_systems_at_merged_zone(
+        &self,
+        result: &mut Value,
+        csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
+    ) {
+        if !self.profile.consolidates_to_single_zone() {
+            return;
+        }
+        let Some(first) = result
+            .get("Zone")
+            .and_then(Value::as_object)
+            .filter(|zones| zones.len() == 1)
+            .and_then(|zones| zones.keys().next().cloned())
+        else {
+            return;
+        };
+        let merged: Vec<String> = csv_data
+            .get("Zone")
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row.get("Name").and_then(Value::as_str))
+            .filter(|name| *name != first)
+            .map(String::from)
+            .collect();
+        Self::point_systems_at_merged_zone(result, &merged, &first);
+    }
+
+    /// The thermal bridging of the zones that HEM:FHS merges: the sum of their numbers (simplified),
+    /// or all their bridges. A number and drawn bridges are refused, and the merged zone states
+    /// none: Vulcan does not add a bridge that nobody drew, and a point bridge is 0 in the notional
+    /// dwelling (wrapper `edit_thermal_bridging`), which keeps a number.
+    fn merged_thermal_bridging(
+        &self,
+        zones: &serde_json::Map<String, Value>,
+        names: &[String],
+    ) -> Result<Option<Value>, BuildError> {
+        let stated: Vec<(&String, &Value)> = names
+            .iter()
+            .filter_map(|name| Some((name, zones.get(name)?.get("ThermalBridging")?)))
+            .collect();
+        let (simplified, drawn): (Vec<_>, Vec<_>) =
+            stated.into_iter().partition(|(_, value)| value.is_number());
+        let (bare, bridged): (Vec<_>, Vec<_>) = drawn
+            .iter()
+            .partition(|(_, value)| value.as_object().is_none_or(serde_json::Map::is_empty));
+        if let (Some((one, _)), Some((other, _))) = (simplified.first(), bridged.first()) {
+            self.push_non_fatal(
+                MERGED_ZONE_INPUT,
+                &crate::json_pointer(&["Zone", one.as_str(), "ThermalBridging"]),
+                &format!("Zone '{one}' uses simplified thermal bridging and zone '{other}' has thermal bridges. HEM:FHS joins the zones into one. Set Simplified thermal bridging to No in each zone, and add the thermal bridges of each zone."),
+            );
+            return Ok(None);
+        }
+        // The joined zone hides a zone with no bridges from the check of one zone
+        // (`E_ZONE_THERMAL_BRIDGING`). The other zones may hold its bridges, so it is a notice.
+        let has_outside_fabric = |zone: &str| {
+            let elements = zones[zone]["BuildingElement"].as_object();
+            elements.is_some_and(|elements| elements.values().any(loses_heat_outside))
+        };
+        if !simplified.is_empty() || !bridged.is_empty() {
+            let rest = if simplified.is_empty() || !self.input_contract.takes_thermal_bridging_total
+            {
+                ". Check that each of its junctions has a thermal bridge in one of the zones."
+            } else {
+                ", so the calculation adds no heat loss at its junctions. Set Simplified thermal bridging on this zone to Yes."
+            };
+            for (zone, _) in bare.iter().filter(|(zone, _)| has_outside_fabric(zone)) {
+                self.schema_omissions
+                    .borrow_mut()
+                    .push(crate::finalization::SchemaOmission {
+                        row_path: None,
+                        condition: None,
+                        label: None,
+                        code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
+                        path: crate::json_pointer(&["Zone", zone.as_str(), "ThermalBridging"]),
+                        message: format!("Zone '{zone}' has no thermal bridges{rest}"),
+                    });
+            }
+        }
+        if !simplified.is_empty() {
+            let total = simplified
+                .iter()
+                .filter_map(|(_, value)| value.as_f64())
+                .sum();
+            return json_number(total, "thermal bridging (sum of zones)").map(Some);
+        }
+        // A bridge whose name an earlier zone has takes its zone's name too, so none is dropped.
+        let mut merged: Option<serde_json::Map<String, Value>> = None;
+        for (zone, bridges) in drawn {
+            let merged = merged.get_or_insert_default();
+            for (name, bridge) in bridges.as_object().into_iter().flatten() {
+                let name = if merged.contains_key(name) {
+                    format!("{name} ({zone})")
+                } else {
+                    name.clone()
+                };
+                merged.insert(name, bridge.clone());
+            }
+        }
+        Ok(merged.map(Value::Object))
+    }
+
     fn consolidate_zones_for_fhs(&self, result: &mut Value) -> Result<(), BuildError> {
         // FHS schema only supports single zone - consolidate all zones into the first one
         // First, collect zone names and determine which to keep
@@ -9854,7 +12387,7 @@ impl JSONBuilder {
             .get("Zone")
             .and_then(|z| z.as_object())
             .map(|z| z.keys().cloned().collect())
-            .ok_or_else(|| BuildError::new("E027", "Zone section not found"))?;
+            .ok_or_else(|| BuildError::new("E_INTERNAL", "Zone section not found"))?;
 
         if zone_names.len() <= 1 {
             // No consolidation needed
@@ -9866,7 +12399,7 @@ impl JSONBuilder {
 
         let first_zone_name = sorted_zone_names
             .first()
-            .ok_or_else(|| BuildError::new("E028", "No zones found"))?
+            .ok_or_else(|| BuildError::new("E_INTERNAL", "No zones found"))?
             .clone();
         let other_zone_names: Vec<String> = sorted_zone_names.iter().skip(1).cloned().collect();
 
@@ -9884,43 +12417,30 @@ impl JSONBuilder {
         let zones_obj = result
             .get("Zone")
             .and_then(|z| z.as_object())
-            .ok_or_else(|| BuildError::new("E027", "Zone section not found"))?;
+            .ok_or_else(|| BuildError::new("E_INTERNAL", "Zone section not found"))?;
 
         let first_zone_data = zones_obj
             .get(&first_zone_name)
             .ok_or_else(|| {
-                BuildError::new("E029", &format!("First zone '{first_zone_name}' not found"))
+                BuildError::new(
+                    "E_INTERNAL",
+                    &format!("First zone '{first_zone_name}' not found"),
+                )
             })?
             .as_object()
             .ok_or_else(|| {
                 BuildError::new(
-                    "E030",
+                    "E_INTERNAL",
                     &format!("First zone '{first_zone_name}' is not an object"),
                 )
             })?;
 
-        // Initialize consolidated values from first zone
-        let mut total_area = first_zone_data
-            .get("area")
-            .and_then(|v| v.as_f64())
-            .unwrap_or_else(|| {
-                first_zone_data
-                    .get("livingroom_area")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0)
-                    + first_zone_data
-                        .get("restofdwelling_area")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0)
-            });
-        let mut total_volume = first_zone_data
-            .get("volume")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        // Every zone adds its rest-of-dwelling area; the living room is in the first zone, and a
-        // later zone without a living-room area has none. A zone without a rest-of-dwelling area,
-        // or a first zone without a living-room area, leaves that value out of the consolidated
-        // zone, so validation names it as it does for a single zone (E026); no 0.0 stands in for it.
+        // Every zone adds its volume and rest-of-dwelling area; the living room is in the first
+        // zone, and a later zone without a living-room area has none. A total that a zone lacks is
+        // left out of the merged zone, so no 0.0 stands in for it. The zone that lacks it is named
+        // on its own row (`MERGED_ZONE_INPUT`); the merged zone's schema error would name the
+        // first zone, so it is left out (`repeats_converter_error`). A first zone without a
+        // living-room area is the merged zone's own fault, so validation names it there (E026).
         let zone_values = |key: &'static str| {
             sorted_zone_names.iter().map(move |name| {
                 zones_obj
@@ -9929,25 +12449,45 @@ impl JSONBuilder {
                     .and_then(Value::as_f64)
             })
         };
+        let total_volume: Option<f64> = zone_values("volume").sum();
         let total_restofdwelling_area: Option<f64> = zone_values("restofdwelling_area").sum();
         let total_livingroom_area = first_zone_data
             .get("livingroom_area")
             .and_then(Value::as_f64)
             .map(|_| zone_values("livingroom_area").flatten().sum::<f64>());
-        let mut height_sum = first_zone_data
-            .get("height")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let mut height_count = if height_sum > 0.0 { 1 } else { 0 };
+        for (key, words, fix) in [
+            (
+                "volume",
+                "volume",
+                "Enter its volume, or its floor area and height.",
+            ),
+            (
+                "restofdwelling_area",
+                "rest of dwelling area",
+                "Enter the rest of dwelling area.",
+            ),
+        ] {
+            for (name, value) in sorted_zone_names.iter().zip(zone_values(key)) {
+                if value.is_none() {
+                    self.push_non_fatal(
+                        MERGED_ZONE_INPUT,
+                        &crate::json_pointer(&["Zone", name.as_str(), key]),
+                        &format!("Zone '{name}' has no {words}. {fix}"),
+                    );
+                }
+            }
+        }
 
-        // Get BuildingElement and ThermalBridging from first zone
+        let consolidated_thermal_bridging =
+            self.merged_thermal_bridging(zones_obj, &sorted_zone_names)?;
+
+        // Get BuildingElement from first zone
         let mut consolidated_elements = first_zone_data
             .get("BuildingElement")
             .and_then(|v| v.as_object())
             .cloned()
             .unwrap_or_else(serde_json::Map::new);
 
-        let mut consolidated_thermal_bridging = first_zone_data.get("ThermalBridging").cloned();
         let mut consolidated_lighting = first_zone_data.get("Lighting").cloned();
 
         // Collect data from other zones
@@ -9955,29 +12495,15 @@ impl JSONBuilder {
             let other_zone_obj = zones_obj
                 .get(other_zone_name)
                 .ok_or_else(|| {
-                    BuildError::new("E031", &format!("Zone '{other_zone_name}' not found"))
+                    BuildError::new("E_INTERNAL", &format!("Zone '{other_zone_name}' not found"))
                 })?
                 .as_object()
                 .ok_or_else(|| {
                     BuildError::new(
-                        "E032",
+                        "E_INTERNAL",
                         &format!("Zone '{other_zone_name}' is not an object"),
                     )
                 })?;
-
-            // Sum area and volume
-            if let Some(area) = other_zone_obj.get("area").and_then(|v| v.as_f64()) {
-                total_area += area;
-            }
-            if let Some(volume) = other_zone_obj.get("volume").and_then(|v| v.as_f64()) {
-                total_volume += volume;
-            }
-            if let Some(height) = other_zone_obj.get("height").and_then(|v| v.as_f64()) {
-                if height > 0.0 {
-                    height_sum += height;
-                    height_count += 1;
-                }
-            }
 
             // Merge BuildingElement objects
             if let Some(other_elements) = other_zone_obj
@@ -9995,46 +12521,6 @@ impl JSONBuilder {
                 }
             }
 
-            // Merge ThermalBridging
-            if let Some(other_tb) = other_zone_obj.get("ThermalBridging") {
-                match (&consolidated_thermal_bridging, other_tb) {
-                    (Some(Value::Number(a)), Value::Number(b)) => {
-                        // Both are numbers - sum them
-                        let a_val = a.as_f64().unwrap_or(0.0);
-                        let b_val = b.as_f64().unwrap_or(0.0);
-                        consolidated_thermal_bridging = Some(json_number(
-                            a_val + b_val,
-                            "ThermalBridging (sum of zones)",
-                        )?);
-                    }
-                    (Some(Value::Object(a_obj)), Value::Object(b_obj)) => {
-                        // Both are objects - merge them, disambiguating colliding
-                        // bridge names like the BuildingElement merge above (a plain
-                        // insert would silently drop one zone's bridge heat loss).
-                        let mut merged = a_obj.clone();
-                        for (key, value) in b_obj {
-                            let final_name = if merged.contains_key(key) {
-                                format!("{key} ({other_zone_name})")
-                            } else {
-                                key.clone()
-                            };
-                            merged.insert(final_name, value.clone());
-                        }
-                        consolidated_thermal_bridging = Some(Value::Object(merged));
-                    }
-                    (None, _) => {
-                        // First zone had no ThermalBridging, use other zone's
-                        consolidated_thermal_bridging = Some(other_tb.clone());
-                    }
-                    _ => {
-                        // Mismatched types - keep first zone's value
-                        tracing::warn!(
-                            "ThermalBridging type mismatch between zones, keeping first zone's value"
-                        );
-                    }
-                }
-            }
-
             if let Some(lighting) = other_zone_obj.get("Lighting") {
                 consolidated_lighting = Some(merge_zone_lighting(
                     consolidated_lighting,
@@ -10048,69 +12534,51 @@ impl JSONBuilder {
         let zones = result
             .get_mut("Zone")
             .and_then(|z| z.as_object_mut())
-            .ok_or_else(|| BuildError::new("E027", "Zone section not found"))?;
+            .ok_or_else(|| BuildError::new("E_INTERNAL", "Zone section not found"))?;
 
         let first_zone = zones
             .get_mut(&first_zone_name)
             .ok_or_else(|| {
-                BuildError::new("E029", &format!("First zone '{first_zone_name}' not found"))
+                BuildError::new(
+                    "E_INTERNAL",
+                    &format!("First zone '{first_zone_name}' not found"),
+                )
             })?
             .as_object_mut()
             .ok_or_else(|| {
                 BuildError::new(
-                    "E030",
+                    "E_INTERNAL",
                     &format!("First zone '{first_zone_name}' is not an object"),
                 )
             })?;
 
         // Update first zone with consolidated values
-        if !self.profile.zone_uses_living_and_rest_areas() {
-            first_zone.insert(
-                "area".to_string(),
-                Value::Number(serde_json::Number::from_f64(total_area).unwrap()),
-            );
-        }
-        first_zone.insert(
-            "volume".to_string(),
-            json_number(total_volume, "volume (sum of zones)")?,
-        );
-        for (key, total) in [
-            ("livingroom_area", total_livingroom_area),
-            ("restofdwelling_area", total_restofdwelling_area),
+        for (key, label, total) in [
+            ("volume", "volume (sum of zones)", total_volume),
+            (
+                "livingroom_area",
+                "living room area (sum of zones)",
+                total_livingroom_area,
+            ),
+            (
+                "restofdwelling_area",
+                "rest of dwelling area (sum of zones)",
+                total_restofdwelling_area,
+            ),
         ] {
             match total {
-                Some(total) => first_zone.insert(key.to_string(), json_number(total, key)?),
+                Some(total) => first_zone.insert(key.to_string(), json_number(total, label)?),
                 None => first_zone.remove(key),
             };
-        }
-        // Set height if we have any height values (even if only one zone had height)
-        // Skip inserting height for FHS schema (not allowed by FHS schema)
-        // Only single-zone profiles reach this function; the zone-area question is still asked here.
-        if !self.profile.zone_uses_living_and_rest_areas() {
-            if height_count > 0 {
-                let avg_height = height_sum / height_count as f64;
-                first_zone.insert(
-                    "height".to_string(),
-                    Value::Number(serde_json::Number::from_f64(avg_height).unwrap()),
-                );
-            } else {
-                // If no zones had height, calculate from volume/area if both are available
-                if total_area > 0.0 && total_volume > 0.0 {
-                    let calculated_height = total_volume / total_area;
-                    first_zone.insert(
-                        "height".to_string(),
-                        Value::Number(serde_json::Number::from_f64(calculated_height).unwrap()),
-                    );
-                }
-            }
         }
         first_zone.insert(
             "BuildingElement".to_string(),
             Value::Object(consolidated_elements),
         );
-        if let Some(tb) = consolidated_thermal_bridging {
-            first_zone.insert("ThermalBridging".to_string(), tb);
-        }
+        match consolidated_thermal_bridging {
+            Some(bridging) => first_zone.insert("ThermalBridging".to_string(), bridging),
+            None => first_zone.remove("ThermalBridging"),
+        };
         if let Some(lighting) = consolidated_lighting {
             first_zone.insert("Lighting".to_string(), lighting);
         }
@@ -10120,40 +12588,7 @@ impl JSONBuilder {
             zones.remove(other_zone_name);
         }
 
-        // Update all SpaceHeatSystem entries to reference the consolidated zone
-        if let Some(space_heat_systems) = result
-            .get_mut("SpaceHeatSystem")
-            .and_then(|s| s.as_object_mut())
-        {
-            for (_sys_name, sys_data) in space_heat_systems.iter_mut() {
-                if let Some(sys_obj) = sys_data.as_object_mut() {
-                    // Update Zone field to point to consolidated zone
-                    if let Some(sys_zone) = sys_obj.get("Zone").and_then(|v| v.as_str()) {
-                        if other_zone_names.contains(&sys_zone.to_string()) {
-                            sys_obj
-                                .insert("Zone".to_string(), Value::String(first_zone_name.clone()));
-                        }
-                    }
-                }
-            }
-        }
-
-        // Update SpaceCoolSystem references if present
-        if let Some(space_cool_systems) = result
-            .get_mut("SpaceCoolSystem")
-            .and_then(|s| s.as_object_mut())
-        {
-            for (_sys_name, sys_data) in space_cool_systems.iter_mut() {
-                if let Some(sys_obj) = sys_data.as_object_mut() {
-                    if let Some(sys_zone) = sys_obj.get("Zone").and_then(|v| v.as_str()) {
-                        if other_zone_names.contains(&sys_zone.to_string()) {
-                            sys_obj
-                                .insert("Zone".to_string(), Value::String(first_zone_name.clone()));
-                        }
-                    }
-                }
-            }
-        }
+        Self::point_systems_at_merged_zone(result, &other_zone_names, &first_zone_name);
 
         // Remove controls that reference merged zones
         // Controls follow the pattern "HeatingControls_{ZoneName}" where ZoneName is camelCase
@@ -10202,15 +12637,21 @@ impl JSONBuilder {
         row: &BTreeMap<String, Value>,
         csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
     ) -> Result<(), BuildError> {
-        let system_name = row.get("Name").and_then(|v| v.as_str()).ok_or_else(|| {
-            BuildError::new("E038", "SpaceHeatSystem missing required 'Name' field")
-        })?;
+        let system_name = row
+            .get("Name")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| BuildError::new("E038", "A space heating has no name. Enter a name."))?;
 
         let space_heat_systems = result_obj
             .entry("SpaceHeatSystem".to_string())
             .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
             .as_object_mut()
-            .ok_or_else(|| BuildError::new("E039", "SpaceHeatSystem is not an object"))?;
+            .ok_or_else(|| {
+                BuildError::new(
+                    "E_INTERNAL",
+                    "Vulcan cannot read the model's space heating.",
+                )
+            })?;
 
         let mut system =
             if let Some(template) = self.type_templates.get("SpaceHeatSystemWetDistribution") {
@@ -10278,6 +12719,48 @@ impl JSONBuilder {
         Ok(())
     }
 
+    /// Merges a Systems row's wrapped space heating (`{"SpaceHeatSystem": {name: {...}}}`) into the
+    /// model. Two rows are two heaters, so two that set one name are refused (E060), with the same
+    /// values too: one heater would stand for both. A heating circuit is one row: its emitters and
+    /// its heat source are rows of other sections.
+    fn merge_space_heat_row(
+        result_obj: &mut serde_json::Map<String, Value>,
+        row: &BTreeMap<String, Value>,
+        owned: &mut HashMap<String, HashMap<String, String>>,
+    ) -> Result<(), BuildError> {
+        let section = "SpaceHeatSystem";
+        let Some(extra_json) = row.get("extra_json").and_then(Value::as_object) else {
+            return Ok(());
+        };
+        let Some(systems) = extra_json.get(section).and_then(Value::as_object) else {
+            return Ok(());
+        };
+        let text = |key: &str| row.get(key).and_then(Value::as_str);
+        let row_name = text("Name").unwrap_or_default();
+        let owned = owned.entry(section.to_string()).or_default();
+        for name in systems.keys() {
+            if let Some(previous_row) = owned.insert(name.clone(), row_name.to_string()) {
+                return Err(BuildError::new(
+                    "E060",
+                    &format!("Systems '{previous_row}' and '{row_name}' both set {} '{name}'. Rename or remove one of the two systems.", crate::metadata_labels::section_words(section)),
+                ));
+            }
+        }
+        Self::merge_wrapped_system_fragment(result_obj, extra_json, section);
+        // InstantElecHeater / other presets often omit `Zone`. Zone linkage for
+        // `reconcile_zone_space_heat_system_references` is driven by this field.
+        if let Some(zone) = text("Zone").or_else(|| text("zone_reference")) {
+            let mut merged = result_obj.get_mut(section);
+            for name in systems.keys() {
+                let system = merged.as_mut().and_then(|systems| systems.get_mut(name));
+                if let Some(system) = system.and_then(Value::as_object_mut) {
+                    system.entry("Zone").or_insert_with(|| zone.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn merge_systems(
         &self,
         result: &mut Value,
@@ -10296,7 +12779,7 @@ impl JSONBuilder {
             {
                 let result_obj = result
                     .as_object_mut()
-                    .ok_or_else(|| BuildError::new("E034", "Result JSON is not an object"))?;
+                    .ok_or_else(|| BuildError::new("E_INTERNAL", "Result JSON is not an object"))?;
 
                 for row in section_data {
                     // Get system type – try new column layout first ("Type"), then legacy ("system_type")
@@ -10305,14 +12788,12 @@ impl JSONBuilder {
                         .into_iter()
                         .find_map(|key| Some((key, row.get(key)?.as_str()?)))
                         .ok_or_else(|| {
-                            BuildError::new(
-                                "E035",
-                                "Systems missing required 'Type' or 'system_type' field",
-                            )
+                            BuildError::new("E035", "A system has no type. Choose its type.")
                         })?;
 
                     // Handle ElectricBattery (nested under EnergySupply)
                     if system_type == "ElectricBattery" {
+                        let path = battery_path(section_data, row, self.profile);
                         let energy_supply_name = battery_energy_supply(row.get("extra_json"));
 
                         // Get or create EnergySupply object
@@ -10321,7 +12802,10 @@ impl JSONBuilder {
                             .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
                             .as_object_mut()
                             .ok_or_else(|| {
-                                BuildError::new("E036", "EnergySupply is not an object")
+                                BuildError::new(
+                                    "E_INTERNAL",
+                                    "Vulcan cannot read the model's energy supplies.",
+                                )
                             })?;
 
                         // Get or create specific EnergySupply entry
@@ -10334,15 +12818,14 @@ impl JSONBuilder {
                                     "fuel".to_string(),
                                     Value::String("electricity".to_string()),
                                 );
-                                entry.insert("is_export_capable".to_string(), Value::Bool(true));
                                 Value::Object(entry)
                             })
                             .as_object_mut()
                             .ok_or_else(|| {
                                 BuildError::new(
-                                    "E037",
+                                    "E_INTERNAL",
                                     &format!(
-                                        "EnergySupply '{energy_supply_name}' is not an object"
+                                        "Vulcan cannot read energy supply '{energy_supply_name}'."
                                     ),
                                 )
                             })?;
@@ -10350,11 +12833,6 @@ impl JSONBuilder {
                         // Ensure fuel is "electricity" for ElectricBattery
                         supply_entry
                             .insert("fuel".to_string(), Value::String("electricity".to_string()));
-
-                        // Ensure is_export_capable exists (from defaults template)
-                        if !supply_entry.contains_key("is_export_capable") {
-                            supply_entry.insert("is_export_capable".to_string(), Value::Bool(true));
-                        }
 
                         // Note: priority field is handled by schema validation - don't set it here
                         // The schema will validate based on the presence of ElectricBattery
@@ -10374,15 +12852,28 @@ impl JSONBuilder {
                         // The template's sample battery is a seed for the method values only.
                         battery.retain(|key, _| !BATTERY_DESIGN_FIELDS.contains(&key.as_str()));
 
-                        // Older presets may contain legacy battery/grid-charging fields that are
-                        // not part of current input schemas; strip them during CSV->JSON build.
-                        if !self.profile.keeps_battery_grid_charging() {
-                            battery.remove("grid_charging_possible");
-                        } else {
-                            // EPC's only EnergySupply battery kind (the schema's constant).
-                            battery
-                                .entry("type".to_string())
-                                .or_insert_with(|| Value::String("stationary".into()));
+                        // Tariff and threshold fields belong to no battery schema; FHS also has no
+                        // grid_charging_possible. Each one left out is reported as a schema omission.
+                        let battery_name = row.get("Name").and_then(|v| v.as_str()).unwrap_or("");
+                        let battery_omission = |field: &str| {
+                            self.schema_omissions
+                                .borrow_mut()
+                                .push(crate::finalization::SchemaOmission { row_path: None,
+                                    condition: None,
+                                    label: None,
+                                    code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
+                                    path: crate::json_pointer_child(&path, field),
+                                    message: if field == "grid_charging_possible" {
+                                        format!("Battery '{battery_name}': the {field} value is left out, because the run on this HEM method has no such input.")
+                                    } else {
+                                        format!("Battery '{battery_name}': the {field} value is left out, because a battery has no such input.")
+                                    },
+                                });
+                        };
+                        if !self.profile.keeps_battery_grid_charging()
+                            && battery.remove("grid_charging_possible").is_some()
+                        {
+                            battery_omission("grid_charging_possible");
                         }
 
                         // Parse extra_json for battery properties (override defaults)
@@ -10400,12 +12891,14 @@ impl JSONBuilder {
                                 if key == "grid_charging_possible"
                                     && !self.profile.keeps_battery_grid_charging()
                                 {
+                                    battery_omission(key);
                                     continue;
                                 }
                                 if key == "threshold_charges"
                                     || key == "threshold_prices"
                                     || key == "tariff"
                                 {
+                                    battery_omission(key);
                                     continue;
                                 } else {
                                     battery
@@ -10414,8 +12907,36 @@ impl JSONBuilder {
                             }
                         }
 
+                        // Two rows with one path: the target takes one battery on each supply. The
+                        // second row's issues are its own.
+                        let mut csv_rows = self.csv_rows.borrow_mut();
+                        if let Some(first) = csv_rows.iter().position(|(at, ..)| *at == path) {
+                            let (_, first, _) = csv_rows.remove(first);
+                            self.push_non_fatal(
+                                "E_BATTERY_SAME_SUPPLY",
+                                &path,
+                                &format!("{first} and battery '{battery_name}' are on one energy supply, and only HEM:EPC takes more than one battery on each. Enter the total capacity, charge rate and discharge rate on one battery, and delete the other battery."),
+                            );
+                        }
+                        let slot = (path.clone(), battery_name.to_string());
+                        csv_rows.push((
+                            path,
+                            format!("Battery '{battery_name}'"),
+                            crate::json_pointer(&["Systems", battery_name]),
+                        ));
+
                         // Insert ElectricBattery into EnergySupply entry
-                        supply_entry.insert("ElectricBattery".to_string(), Value::Object(battery));
+                        if let Some(key) = battery_key(section_data, row, self.profile) {
+                            // Messages name the battery by its row, not by its key.
+                            self.slot_rows.borrow_mut().push(slot);
+                            supply_entry
+                                .entry("ElectricBattery")
+                                .or_insert_with(|| serde_json::json!({}))[key] =
+                                Value::Object(battery);
+                        } else {
+                            supply_entry
+                                .insert("ElectricBattery".to_string(), Value::Object(battery));
+                        }
                     }
                     // `Systems.Type = SpaceHeatSystem`: wrapped `{ "SpaceHeatSystem": { ... } }` presets
                     // (InstantElecHeater, ElecStorageHeater, etc.) must merge like `System`/`SpaceHeatSystem`,
@@ -10427,43 +12948,7 @@ impl JSONBuilder {
                             .map(|m| m.contains_key("SpaceHeatSystem"))
                             .unwrap_or(false);
                         if wrapped {
-                            if let Some(extra_json) =
-                                row.get("extra_json").and_then(|v| v.as_object())
-                            {
-                                Self::merge_wrapped_system_fragment(
-                                    result_obj,
-                                    extra_json,
-                                    "SpaceHeatSystem",
-                                );
-                                let zone_name = row
-                                    .get("Zone")
-                                    .and_then(|v| v.as_str())
-                                    .or_else(|| row.get("zone_reference").and_then(|v| v.as_str()));
-                                if let Some(zn) = zone_name {
-                                    if let Some(frag) = extra_json
-                                        .get("SpaceHeatSystem")
-                                        .and_then(|v| v.as_object())
-                                    {
-                                        if let Some(ssh) = result_obj
-                                            .get_mut("SpaceHeatSystem")
-                                            .and_then(|v| v.as_object_mut())
-                                        {
-                                            for key in frag.keys() {
-                                                if let Some(sys) =
-                                                    ssh.get_mut(key).and_then(|v| v.as_object_mut())
-                                                {
-                                                    if !sys.contains_key("Zone") {
-                                                        sys.insert(
-                                                            "Zone".to_string(),
-                                                            Value::String(zn.to_string()),
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            Self::merge_space_heat_row(result_obj, row, &mut csv_owned)?;
                         } else {
                             self.merge_systems_space_heat_wet_distribution_row(
                                 result_obj, row, csv_data,
@@ -10484,10 +12969,7 @@ impl JSONBuilder {
 
                         let element_name =
                             row.get("Name").and_then(|v| v.as_str()).ok_or_else(|| {
-                                BuildError::new(
-                                    "E040",
-                                    "System element missing required 'Name' field",
-                                )
+                                BuildError::new("E040", "A system has no name. Name the system.")
                             })?;
 
                         match subcategory {
@@ -10505,6 +12987,9 @@ impl JSONBuilder {
                                     if let Some(first) = entries.keys().next() {
                                         heat_source_wet_row_first_keys.push(first.clone());
                                     }
+                                    self.heat_source_elements.borrow_mut().extend(
+                                        entries.keys().map(|key| (key.clone(), element_name.to_string())),
+                                    );
                                     merge_csv_owned_entries(
                                         result_obj,
                                         "HeatSourceWet",
@@ -10558,14 +13043,14 @@ impl JSONBuilder {
                                         element_name,
                                         extra_json,
                                     );
-                                    if let Some(zone_name) = zone_name {
-                                        let refs = zone_to_space_cool_systems
-                                            .entry(zone_name.to_string())
-                                            .or_default();
-                                        for system_name in entries.keys() {
-                                            if !refs.contains(system_name) {
-                                                refs.push(system_name.clone());
-                                            }
+                                    // A row with no zone is keyed "": the reconcile gives it the
+                                    // only zone, or refuses it.
+                                    let refs = zone_to_space_cool_systems
+                                        .entry(zone_name.unwrap_or_default().trim().to_string())
+                                        .or_default();
+                                    for system_name in entries.keys() {
+                                        if !refs.contains(system_name) {
+                                            refs.push(system_name.clone());
                                         }
                                     }
                                     merge_csv_owned_entries(
@@ -10590,48 +13075,11 @@ impl JSONBuilder {
                                     );
                                 }
                             }
-                            "SpaceHeatSystem" => {
-                                if let Some(extra_json) =
-                                    row.get("extra_json").and_then(|v| v.as_object())
-                                {
-                                    Self::merge_wrapped_system_fragment(
-                                        result_obj,
-                                        extra_json,
-                                        "SpaceHeatSystem",
-                                    );
-                                    // InstantElecHeater / other presets often omit `Zone`. Zone linkage for
-                                    // `reconcile_zone_space_heat_system_references` is driven by this field.
-                                    let zone_name =
-                                        row.get("Zone").and_then(|v| v.as_str()).or_else(|| {
-                                            row.get("zone_reference").and_then(|v| v.as_str())
-                                        });
-                                    if let Some(zn) = zone_name {
-                                        if let Some(frag) = extra_json
-                                            .get("SpaceHeatSystem")
-                                            .and_then(|v| v.as_object())
-                                        {
-                                            if let Some(ssh) = result_obj
-                                                .get_mut("SpaceHeatSystem")
-                                                .and_then(|v| v.as_object_mut())
-                                            {
-                                                for key in frag.keys() {
-                                                    if let Some(sys) = ssh
-                                                        .get_mut(key)
-                                                        .and_then(|v| v.as_object_mut())
-                                                    {
-                                                        if !sys.contains_key("Zone") {
-                                                            sys.insert(
-                                                                "Zone".to_string(),
-                                                                Value::String(zn.to_string()),
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            "SpaceHeatSystem" => Self::merge_space_heat_row(
+                                result_obj,
+                                row,
+                                &mut csv_owned,
+                            )?,
                             // A pre-heated water source passes through as entered: the target
                             // schema states its form; HEM:EPC refuses it (`unsupported.rs`).
                             "WWHRS" | "PreHeatedWaterSource" => {
@@ -10667,8 +13115,8 @@ impl JSONBuilder {
                                                 return Err(BuildError::new(
                                                     "E060",
                                                     &format!(
-                                                        "Systems rows '{previous_row}' and '{element_name}' both define \
-                                                         unconditioned zone '{name}'. Rename one of the zones, remove one row, or move both rows' parts into one row."
+                                                        "Systems '{previous_row}' and '{element_name}' both define \
+                                                         unconditioned zone '{name}'. Rename one of the zones, or remove one of the systems."
                                                     ),
                                                 ));
                                             }
@@ -10689,7 +13137,7 @@ impl JSONBuilder {
                                     // A new plant system before its category is picked.
                                     format!("'{element_name}' has no category, so it is not in the model. Choose its category.")
                                 } else {
-                                    format!("Systems row '{element_name}' has unknown subcategory '{subcategory}', so it is not in the model. Correct the subcategory.")
+                                    format!("System '{element_name}' has an unknown kind, '{subcategory}', so it is not in the model. Choose its kind.")
                                 },
                             ),
                         }
@@ -10699,9 +13147,9 @@ impl JSONBuilder {
                             "E065",
                             "Systems",
                             &if route_column == "Type" {
-                                format!("Systems row '{name}' has unknown Type '{system_type}', so it is not in the model. Correct the Type.")
+                                format!("System '{name}' has an unknown type, '{system_type}', so it is not in the model. Choose its type.")
                             } else {
-                                format!("Systems row '{name}' has a blank Type, and its {route_column} '{system_type}' cannot route it, so it is not in the model. Enter the Type.")
+                                format!("System '{name}' has no type, and Vulcan cannot tell it from '{system_type}', so it is not in the model. Choose its type.")
                             },
                         );
                     }
@@ -10709,12 +13157,13 @@ impl JSONBuilder {
                 // After every row, so a service row that precedes its heat source's
                 // row is not repointed before that heat source exists.
                 if !heat_source_wet_row_first_keys.is_empty() {
-                    self.repoint_heat_source_wet_references(
+                    self.relink_core_template_heat_source(
                         result_obj,
                         &heat_source_wet_row_first_keys,
                         csv_owned.get("HotWaterSource").unwrap_or(&HashMap::new()),
                     );
                 }
+                self.report_untyped_heat_sources(result_obj);
                 self.report_unresolved_hot_water_links(result_obj);
             }
         }
@@ -10746,104 +13195,98 @@ impl JSONBuilder {
         Ok(())
     }
 
+    /// Each zone's space cooling: the coolers its Systems rows name (`zone_hints`, by the row's
+    /// Zone), else the link it states. A row whose zone the FHS conversion merged into the one
+    /// zone (`consolidate_zones_for_fhs`) cools that zone. No zone is given a cooler its rows do not
+    /// name, and a stated link to a cooler the model does not have is refused, not dropped.
     fn reconcile_zone_space_cool_system_references(
         &self,
         result: &mut Value,
         zone_hints: Option<&HashMap<String, Vec<String>>>,
     ) -> Result<(), BuildError> {
-        let space_cool_systems_snapshot = result
+        let coolers: Vec<String> = result
             .get("SpaceCoolSystem")
-            .and_then(|s| s.as_object())
-            .cloned();
-
-        if let (Some(zones), Some(space_cool_systems)) = (
-            result.get_mut("Zone").and_then(|z| z.as_object_mut()),
-            space_cool_systems_snapshot,
-        ) {
-            let single_system_name = if space_cool_systems.len() == 1 {
-                space_cool_systems.keys().next().cloned()
-            } else {
-                None
+            .and_then(Value::as_object)
+            .map(|systems| systems.keys().cloned().collect())
+            .unwrap_or_default();
+        let Some(zones) = result.get_mut("Zone").and_then(Value::as_object_mut) else {
+            return Ok(());
+        };
+        let only_zone = (zones.len() == 1)
+            .then(|| zones.keys().next().cloned())
+            .flatten();
+        let mut named: HashMap<String, Vec<String>> = HashMap::new();
+        for (zone, systems) in zone_hints.into_iter().flatten() {
+            let Some(zone) = zones
+                .contains_key(zone)
+                .then(|| zone.clone())
+                .or_else(|| only_zone.clone())
+            else {
+                // Two or more zones, and the row names none of them: Vulcan does not choose.
+                for system in systems {
+                    let place = if zone.is_empty() {
+                        "is in no zone".to_string()
+                    } else {
+                        format!("is in zone '{zone}', which the model does not have")
+                    };
+                    self.push_non_fatal(
+                        "E_COOLING_ZONE",
+                        &crate::json_pointer(&["SpaceCoolSystem", system]),
+                        &format!("Space cooling '{system}' {place}. Choose its zone."),
+                    );
+                }
+                continue;
             };
-
-            for (zone_name, zone_val) in zones.iter_mut() {
-                if let Some(zone_obj) = zone_val.as_object_mut() {
-                    let mut candidates: Vec<String> = Vec::new();
-
-                    if let Some(hints) = zone_hints.and_then(|m| m.get(zone_name)) {
-                        for name in hints {
-                            if space_cool_systems.contains_key(name) && !candidates.contains(name) {
-                                candidates.push(name.clone());
-                            }
-                        }
-                    }
-
-                    if candidates.is_empty() {
-                        if let Some(one) = single_system_name.as_ref() {
-                            candidates.push(one.clone());
-                        }
-                    }
-
-                    if candidates.len() == 1 {
-                        zone_obj.insert(
-                            "SpaceCoolSystem".to_string(),
-                            Value::String(candidates[0].clone()),
+            let refs = named.entry(zone).or_default();
+            for system in systems.iter().filter(|s| coolers.contains(s)) {
+                if !refs.contains(system) {
+                    refs.push(system.clone());
+                }
+            }
+        }
+        for (zone_name, zone) in zones.iter_mut() {
+            let Some(zone) = zone.as_object_mut() else {
+                continue;
+            };
+            match named.get(zone_name).map(Vec::as_slice) {
+                Some([one]) => {
+                    zone.insert("SpaceCoolSystem".into(), Value::String(one.clone()));
+                }
+                Some(many) if !many.is_empty() => {
+                    zone.insert(
+                        "SpaceCoolSystem".into(),
+                        Value::Array(many.iter().cloned().map(Value::String).collect()),
+                    );
+                }
+                _ => {
+                    let stated: Vec<String> = match zone.get("SpaceCoolSystem") {
+                        Some(Value::String(name)) => vec![name.clone()],
+                        Some(Value::Array(names)) => names
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    for gone in stated.iter().filter(|name| !coolers.contains(name)) {
+                        let have = if coolers.is_empty() {
+                            "none".to_string()
+                        } else {
+                            coolers
+                                .iter()
+                                .map(|c| format!("'{c}'"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
+                        self.push_non_fatal(
+                            "E_COOLING_LINK",
+                            &crate::json_pointer(&["Zone", zone_name, "SpaceCoolSystem"]),
+                            &format!("Zone '{zone_name}' is cooled by '{gone}', which the model does not have (space cooling systems: {have}). Put a space cooling system in zone '{zone_name}', or remove the link from the file."),
                         );
-                        continue;
-                    }
-
-                    if candidates.len() > 1 {
-                        zone_obj.insert(
-                            "SpaceCoolSystem".to_string(),
-                            Value::Array(candidates.into_iter().map(Value::String).collect()),
-                        );
-                        continue;
-                    }
-
-                    // No candidates: keep existing valid refs only.
-                    if let Some(existing) = zone_obj.get("SpaceCoolSystem").cloned() {
-                        match existing {
-                            Value::String(name) => {
-                                if !space_cool_systems.contains_key(&name) {
-                                    zone_obj.remove("SpaceCoolSystem");
-                                }
-                            }
-                            Value::Array(arr) => {
-                                let mut valid: Vec<Value> = Vec::new();
-                                for v in arr {
-                                    if let Some(name) = v.as_str() {
-                                        if space_cool_systems.contains_key(name) {
-                                            valid.push(Value::String(name.to_string()));
-                                        }
-                                    }
-                                }
-                                match valid.len() {
-                                    0 => {
-                                        zone_obj.remove("SpaceCoolSystem");
-                                    }
-                                    1 => {
-                                        if let Some(name) = valid[0].as_str() {
-                                            zone_obj.insert(
-                                                "SpaceCoolSystem".to_string(),
-                                                Value::String(name.to_string()),
-                                            );
-                                        }
-                                    }
-                                    _ => {
-                                        zone_obj.insert(
-                                            "SpaceCoolSystem".to_string(),
-                                            Value::Array(valid),
-                                        );
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
                     }
                 }
             }
         }
-
         Ok(())
     }
 
@@ -10894,9 +13337,10 @@ impl JSONBuilder {
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
             if defaults_base != 0.0 {
-                return Err(BuildError::new(
+                return Err(BuildError::at(
                     "E034",
-                    &format!("This file states no ventilation zone base height, but the defaults set it to {defaults_base} m. Give Ventilation_ventilation_zone_base_height in the Metadata section (Global Settings in the editor)."),
+                    crate::json_pointer(&["InfiltrationVentilation", "ventilation_zone_base_height"]),
+                    &format!("This file states no ventilation zone base height, but the defaults set it to {defaults_base} m. Enter the ventilation zone base height in Global Settings."),
                 ));
             }
         }
@@ -10909,7 +13353,7 @@ impl JSONBuilder {
     ) -> Result<(), BuildError> {
         let result_obj = result
             .as_object_mut()
-            .ok_or_else(|| BuildError::new("E034", "Result JSON is not an object"))?;
+            .ok_or_else(|| BuildError::new("E_INTERNAL", "Result JSON is not an object"))?;
         for row in csv_data.get("Systems").into_iter().flatten() {
             if !is_infiltration_ventilation_row(row) {
                 continue;
@@ -10954,33 +13398,49 @@ impl JSONBuilder {
         if !self.profile.wet_heat_sources_state_is_heat_network() {
             return;
         }
-        for entry in heat_source_wet.values_mut() {
+        for (key, entry) in heat_source_wet.iter_mut() {
             if let Some(obj) = entry.as_object_mut() {
                 // A heat interface unit takes its heat from the network, whatever a preset it
                 // started from stored; the editor offers no choice on it.
                 if obj.get("type").and_then(Value::as_str) == Some("HIU") {
                     obj.insert("is_heat_network".to_string(), Value::Bool(true));
-                } else if !obj.contains_key("is_heat_network") {
+                } else if obj.get("is_heat_network").is_none_or(Value::is_null) {
+                    // Another heat source is off a network unless it says so: the field shows
+                    // this default.
                     obj.insert("is_heat_network".to_string(), Value::Bool(false));
+                    self.derived_defaults
+                        .borrow_mut()
+                        .push(crate::DerivedDefault {
+                            from: None,
+                            stated: false,
+                            path: crate::json_pointer(&["HeatSourceWet", key]),
+                            field: "is_heat_network".into(),
+                            value: Value::Bool(false),
+                        });
                 }
             }
         }
     }
 
-    /// After HeatSourceWet Systems rows change the wet plant, SpaceHeatSystem and
-    /// HotWaterSource references to a name missing from the merged HeatSourceWet
-    /// map are repointed — to its only entry, or, when a single HeatSourceWet row
-    /// contributed (a legacy preset carried both `boiler` and `gas_boiler`), to that
-    /// row's first key. Otherwise there is no safe target: guessing is how a WarmAir
-    /// system once landed on a water-sink heat pump, so the dangling reference is
-    /// left for HEM to report (schema validation does not catch it). Valid
-    /// user-authored references — and all their sibling fields — are preserved.
-    fn repoint_heat_source_wet_references(
+    /// Core keeps the defaults template's space heating and hot water, which link the template's
+    /// heat source (`hp`). When HeatSourceWet Systems rows replace that heat source, those links
+    /// move to the model's only heat source, or to the first of a single row's heat sources; with
+    /// more there is no safe target, and the link stays for HEM to report. A warm-air system
+    /// stays as it is: it needs an air-to-air heat pump. FHS and HEM:EPC drop the template's
+    /// systems, so every link there is the assessor's: a wrong one is reported
+    /// (`report_unresolved_hot_water_links`, `report_unresolved_space_heat_links`), never moved.
+    /// Kept for Core only: no app target runs Core, but hem-batch-core converts a CSV as Core
+    /// when given the Core schema (`infer_profile_from_schema`), and Core's own systems come
+    /// from the template, whose sample name (`hp`) no assessor chose.
+    fn relink_core_template_heat_source(
         &self,
         result_obj: &mut serde_json::Map<String, Value>,
         row_first_keys: &[String],
         csv_hot_water_sources: &HashMap<String, String>,
     ) {
+        if self.profile.requires_authored_heating_systems() {
+            return;
+        }
         let heat_source_wet: Vec<String> = result_obj
             .get("HeatSourceWet")
             .and_then(|v| v.as_object())
@@ -10997,8 +13457,6 @@ impl JSONBuilder {
             .and_then(|v| v.as_object_mut())
         {
             for system in systems_obj.values_mut() {
-                // A WarmAir system needs an air-sink heat pump; repointing it to whatever
-                // wet heat source exists is the original panic, so it stays dangling.
                 if system.get("type").and_then(|v| v.as_str()) == Some("WarmAir") {
                     continue;
                 }
@@ -11012,159 +13470,233 @@ impl JSONBuilder {
                 }
             }
         }
-        if let Some(hot_water_source) = result_obj.get_mut("HotWaterSource") {
-            if let Some(hw_source_obj) = hot_water_source.as_object_mut() {
-                for (hw_name, hw_source) in hw_source_obj.iter_mut() {
-                    if let Some(hw_obj) = hw_source.as_object_mut() {
-                        if self.profile.requires_authored_heating_systems() {
-                            match hw_obj.get("type").and_then(|v| v.as_str()) {
-                                Some("CombiBoiler") | Some("HIU") | Some("HeatBattery") => {
-                                    if !is_valid(
-                                        hw_obj.get("HeatSourceWet").and_then(|v| v.as_str()),
-                                    ) {
-                                        hw_obj.insert(
-                                            "HeatSourceWet".to_string(),
-                                            Value::String(first_hs_name.clone()),
-                                        );
-                                    }
-                                }
-                                Some("StorageTank") | Some("SmartHotWaterTank") => {
-                                    if let Some(heat_source) =
-                                        hw_obj.get_mut("HeatSource").and_then(|v| v.as_object_mut())
-                                    {
-                                        for hs_entry in heat_source.values_mut() {
-                                            if let Some(hs_entry_obj) = hs_entry.as_object_mut() {
-                                                if hs_entry_obj.get("type").and_then(|v| v.as_str())
-                                                    == Some("HeatSourceWet")
-                                                    && !is_valid(
-                                                        hs_entry_obj
-                                                            .get("name")
-                                                            .and_then(|v| v.as_str()),
-                                                    )
-                                                {
-                                                    hs_entry_obj.insert(
-                                                        "name".to_string(),
-                                                        Value::String(first_hs_name.clone()),
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        } else if let Some(heat_source) = hw_obj.get_mut("HeatSource") {
-                            if let Some(hs_obj) = heat_source.as_object_mut() {
-                                let mut has_wet_entry = false;
-                                for hs_entry in hs_obj.values_mut() {
-                                    if let Some(hs_entry_obj) = hs_entry.as_object_mut() {
-                                        if hs_entry_obj.get("type").and_then(|v| v.as_str())
-                                            == Some("HeatSourceWet")
-                                        {
-                                            has_wet_entry = true;
-                                            if !is_valid(
-                                                hs_entry_obj.get("name").and_then(|v| v.as_str()),
-                                            ) {
-                                                hs_entry_obj.insert(
-                                                    "name".to_string(),
-                                                    Value::String(first_hs_name.clone()),
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                                // No existing wet link on a defaults cylinder: add one
-                                // alongside its other heat sources. A CSV-authored
-                                // cylinder (e.g. immersion-only) is the user's choice.
-                                if !has_wet_entry && !csv_hot_water_sources.contains_key(hw_name) {
-                                    hs_obj.insert(
-                                        first_hs_name.clone(),
-                                        serde_json::json!({
-                                            "type": "HeatSourceWet",
-                                            "name": first_hs_name,
-                                            "temp_flow_limit_upper": 65,
-                                            "EnergySupply": "mains elec",
-                                            "Controlmin": "HotWaterMin",
-                                            "Controlmax": "HotWaterMax",
-                                            "heater_position": 0.1,
-                                            "thermostat_position": 0.33
-                                        }),
-                                    );
-                                }
-                            }
-                        }
+        for (hw_name, hw_source) in result_obj
+            .get_mut("HotWaterSource")
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flatten()
+        {
+            // A CSV-authored cylinder is the assessor's: only the template's moves.
+            if csv_hot_water_sources.contains_key(hw_name) {
+                continue;
+            }
+            for hs_entry_obj in hw_source
+                .get_mut("HeatSource")
+                .and_then(Value::as_object_mut)
+                .into_iter()
+                .flat_map(|hs| hs.values_mut())
+                .filter_map(Value::as_object_mut)
+            {
+                if hs_entry_obj.get("type").and_then(|v| v.as_str()) == Some("HeatSourceWet")
+                    && !is_valid(hs_entry_obj.get("name").and_then(|v| v.as_str()))
+                {
+                    hs_entry_obj.insert("name".to_string(), Value::String(first_hs_name.clone()));
+                }
+            }
+        }
+    }
+
+    /// A heat source with no type: one ask, on its type. Its other inputs follow the type, so the schema's
+    /// asks for them wait (`repeats_converter_error`).
+    fn report_untyped_heat_sources(&self, result_obj: &serde_json::Map<String, Value>) {
+        // A HEM Database products target chooses the type itself; the others take it from a preset or product.
+        let fix = if self.profile.checks_system_catalogue() {
+            "Choose its type."
+        } else {
+            "Choose its preset or product."
+        };
+        for (key, plant) in result_obj
+            .get("HeatSourceWet")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            let stated = plant.get("type").and_then(Value::as_str);
+            if plant.is_object() && stated.is_none_or(|t| t.trim().is_empty()) {
+                let name = self.heat_source_name(key);
+                self.push_non_fatal(
+                    "E_HEAT_SOURCE_TYPE",
+                    &crate::json_pointer(&["HeatSourceWet", key, "type"]),
+                    &format!("Heat source {name} has no type. {fix}"),
+                );
+            }
+        }
+    }
+
+    /// The heat source `key` as its System element names it: a key is on no screen.
+    fn heat_source_name(&self, key: &str) -> String {
+        let elements = self.heat_source_elements.borrow();
+        format!("'{}'", elements.get(key).map_or(key, String::as_str))
+    }
+
+    /// "'Boiler'", "'Boiler' or 'Heat pump'".
+    fn heat_source_choices(&self, keys: &[&str]) -> String {
+        let names: Vec<String> = keys.iter().map(|key| self.heat_source_name(key)).collect();
+        match names.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+            _ => names.concat(),
+        }
+    }
+
+    /// A hot water source's link to a wet heat source the model does not have, or that its type
+    /// cannot take: an error on that link, which the editor shows on the hot water system (its one owner). A coil that a
+    /// heat pump heats also states its upper flow temperature limit.
+    fn report_unresolved_hot_water_links(&self, result_obj: &serde_json::Map<String, Value>) {
+        let none = serde_json::Map::new();
+        let heat_sources = result_obj
+            .get("HeatSourceWet")
+            .and_then(Value::as_object)
+            .unwrap_or(&none);
+        let system = |section: &str| {
+            if section == "HotWaterSource" {
+                "Hot water"
+            } else {
+                "Pre-heated tank"
+            }
+        };
+        let report = |section: &str,
+                      path: &[&str],
+                      hw_name: &str,
+                      link: Option<&str>,
+                      heats: &str,
+                      needs: Option<&crate::shared_tables::HotWaterTake>| {
+            // One with no type yet is asked for it (`E_HEAT_SOURCE_TYPE`), and may be of any.
+            let fits = |plant: &Value| {
+                needs.is_none_or(|needs| {
+                    plant["type"].is_null()
+                        || needs
+                            .heat_sources
+                            .iter()
+                            .any(|kind| plant["type"] == kind.as_str())
+                })
+            };
+            let linked = link.and_then(|link| heat_sources.get(link));
+            if linked.is_some_and(fits) {
+                return;
+            }
+            let choices: Vec<&str> = heat_sources
+                .iter()
+                .filter(|(_, plant)| fits(plant))
+                .map(|(key, _)| key.as_str())
+                .collect();
+            // No heat source at all is its own code: the editor's "Heat source" To add row shows it.
+            let (code, ask) = if heat_sources.is_empty() {
+                (
+                    "E_HOT_WATER_NO_HEAT_SOURCE",
+                    format!("Add a heat source, then choose what heats {heats}."),
+                )
+            } else {
+                (
+                    "E_HOT_WATER_HEAT_SOURCE",
+                    match (needs, choices.is_empty()) {
+                        (Some(needs), true) => format!(
+                            "{} Add a heat source of type {}, or choose another type of hot water.",
+                            needs.words, needs.add
+                        ),
+                        (Some(needs), false) if linked.is_some() => format!(
+                            "{} Choose {}.",
+                            needs.words,
+                            self.heat_source_choices(&choices)
+                        ),
+                        _ => format!(
+                            "Choose what heats {heats}: {}.",
+                            self.heat_source_choices(&choices)
+                        ),
+                    },
+                )
+            };
+            // The editor offers to link the model's only heat source, so only where the link can take it.
+            self.push_non_fatal_with(
+                code,
+                &crate::json_pointer(&[&[section, hw_name], path].concat()),
+                &format!("{} '{hw_name}': {ask}", system(section)),
+                (section == "HotWaterSource" && (heat_sources.is_empty() || !choices.is_empty()))
+                    .then_some(crate::IssueFix::Link),
+            );
+        };
+        for (section, hw_name, hw) in tanks_and_hot_water(result_obj) {
+            let kind = hw.get("type").and_then(Value::as_str).unwrap_or_default();
+            if let Some(needs) = crate::shared_tables::MODEL_FILE
+                .hot_water_takes
+                .types
+                .get(kind)
+            {
+                let link = hw.get("HeatSourceWet").and_then(Value::as_str);
+                report(
+                    section,
+                    &["HeatSourceWet"],
+                    hw_name,
+                    link,
+                    "the hot water",
+                    Some(needs),
+                );
+            } else if matches!(kind, "StorageTank" | "SmartHotWaterTank") {
+                for (key, heater) in hw
+                    .get("HeatSource")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, heater)| heater["type"] == "HeatSourceWet")
+                {
+                    let link = heater.get("name").and_then(Value::as_str);
+                    report(
+                        section,
+                        &["HeatSource", key, "name"],
+                        hw_name,
+                        link,
+                        "the coil",
+                        None,
+                    );
+                    // The engine has no default for it and stops the run of any heat pump that heats a tank (`corpus.rs`,
+                    // `create_service_hot_water`). HEM:EPC states its own (`default_heat_pump_flow_limits`).
+                    let by_heat_pump = link.filter(|link| {
+                        heat_sources
+                            .get(*link)
+                            .is_some_and(|s| s["type"] == "HeatPump")
+                    });
+                    if let Some(link) = by_heat_pump.filter(|_| {
+                        self.profile != ModelProfile::Epc
+                            && heater["temp_flow_limit_upper"].is_null()
+                    }) {
+                        self.push_non_fatal(
+                            "E_REQUIRED_INPUT",
+                            &crate::json_pointer(&[section, hw_name, "HeatSource", key, "temp_flow_limit_upper"]),
+                            &format!(
+                                "{} '{hw_name}': Enter the upper flow temperature limit of the coil that {} heats.",
+                                system(section),
+                                self.heat_source_name(link)
+                            ),
+                        );
                     }
                 }
             }
         }
     }
 
-    /// A hot water source's link to a wet heat source the model does not have, once
-    /// `repoint_heat_source_wet_references` has given a blank or wrong link the only heat source:
-    /// an error on the link, which the editor shows on the hot water system (its one owner).
-    fn report_unresolved_hot_water_links(&self, result_obj: &serde_json::Map<String, Value>) {
-        let heat_sources: Vec<&str> = result_obj
-            .get("HeatSourceWet")
-            .and_then(Value::as_object)
-            .map(|m| m.keys().map(String::as_str).collect())
-            .unwrap_or_default();
-        // No heat source at all is its own code: the editor's "Heat source" To add row shows it.
-        let (code, fix) = if heat_sources.is_empty() {
-            (
-                "E_HOT_WATER_NO_HEAT_SOURCE",
-                "Add a heat source.".to_string(),
-            )
-        } else {
-            (
-                "E_HOT_WATER_HEAT_SOURCE",
-                format!("Choose one of: {}.", heat_sources.join(", ")),
-            )
-        };
-        let unresolved = |path: &[&str], hw_name: &str, link: Option<&str>| {
-            if link.is_some_and(|name| heat_sources.contains(&name)) {
-                return;
-            }
-            // Heat source names unquoted: a quoted name would place the error on that element.
-            let problem = match link {
-                Some(name) if !name.trim().is_empty() => {
-                    format!("its heat source {name} is not in the model")
-                }
-                _ => "it names no heat source".to_string(),
-            };
-            self.push_non_fatal(
-                code,
-                &crate::json_pointer(&[&["HotWaterSource", hw_name], path].concat()),
-                &format!("Hot water '{hw_name}': {problem}. {fix}"),
-            );
-        };
-        for (hw_name, hw) in result_obj
-            .get("HotWaterSource")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
-            match hw.get("type").and_then(Value::as_str) {
-                Some("CombiBoiler" | "HIU" | "HeatBattery") => unresolved(
-                    &["HeatSourceWet"],
-                    hw_name,
-                    hw.get("HeatSourceWet").and_then(Value::as_str),
-                ),
-                Some("StorageTank" | "SmartHotWaterTank") => {
-                    for (key, heater) in hw
-                        .get("HeatSource")
-                        .and_then(Value::as_object)
-                        .into_iter()
-                        .flatten()
-                        .filter(|(_, heater)| heater["type"] == "HeatSourceWet")
-                    {
-                        unresolved(
-                            &["HeatSource", key, "name"],
-                            hw_name,
-                            heater.get("name").and_then(Value::as_str),
-                        );
-                    }
-                }
-                _ => {}
+    /// A tank that nothing heats, with an empty list of heaters or none: a target's schema takes an empty list, and HEM
+    /// then runs with cold water; none is asked for here too, as another fault can stop the run before the schema check.
+    fn report_unheated_tanks(&self, result: &Value) {
+        for (section, name, tank) in result.as_object().into_iter().flat_map(tanks_and_hot_water) {
+            let is_tank = section == "PreHeatedWaterSource"
+                || matches!(
+                    tank["type"].as_str(),
+                    Some("StorageTank" | "SmartHotWaterTank")
+                );
+            if is_tank
+                && tank["HeatSource"]
+                    .as_object()
+                    .is_none_or(|heaters| heaters.is_empty())
+            {
+                let (what, whole) = if section == "HotWaterSource" {
+                    ("Hot water", "cylinder")
+                } else {
+                    ("Pre-heated tank", "pre-heated tank")
+                };
+                self.push_non_fatal(
+                    "E_TANK_NOT_HEATED",
+                    &crate::json_pointer(&[section, name, "HeatSource"]),
+                    &format!("{what} '{name}': Choose what heats the {whole}."),
+                );
             }
         }
     }
@@ -11207,8 +13739,137 @@ impl JSONBuilder {
                 self.push_non_fatal(
                     "E_FANCOIL_NOT_SOLE_EMITTER",
                     &path,
-                    &format!("{subject} shares the space heating '{system}' with other emitters. HEM takes a fan coil only as the one emitter of its space heating: give it a space heating of its own."),
+                    &format!("{subject} shares the space heating '{system}' with other emitters. HEM takes a fan coil only as the one emitter of its space heating. Give the fan coil a space heating of its own."),
                 );
+            }
+        }
+    }
+
+    /// HEM stops when the underfloor heating of one space heating covers more than its zone's
+    /// floor area (`emitters.rs`: "Total UFH area ... is bigger than Zone area"). The converter
+    /// names it on the area of each underfloor heating in that space heating.
+    fn report_ufh_area_over_zone(&self, result: &Value) {
+        for (system, value) in result
+            .get("SpaceHeatSystem")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            let Some(zone) = value.get("Zone").and_then(Value::as_str) else {
+                continue;
+            };
+            // HEM's zone area: `area`, or for HEM:EPC (whose zones state no `area`) the living
+            // room and rest of dwelling areas.
+            let zone_value = |key: &str| {
+                result
+                    .pointer(&crate::json_pointer(&["Zone", zone, key]))
+                    .and_then(Value::as_f64)
+            };
+            let Some(zone_area) = zone_value("area").or_else(|| {
+                Some(zone_value("livingroom_area")? + zone_value("restofdwelling_area")?)
+            }) else {
+                continue;
+            };
+            let ufh: Vec<(usize, f64)> = value
+                .get("emitters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter(|(_, e)| e.get("wet_emitter_type").and_then(Value::as_str) == Some("ufh"))
+                .filter_map(|(i, e)| Some((i, e.get("emitter_floor_area")?.as_f64()?)))
+                .collect();
+            let total: f64 = ufh.iter().map(|(_, area)| area).sum();
+            if total <= zone_area {
+                continue;
+            }
+            let others = if ufh.len() > 1 {
+                " and the other underfloor heating of its space heating cover"
+            } else {
+                " covers"
+            };
+            for (index, _) in &ufh {
+                let slot = crate::json_pointer(&[
+                    "SpaceHeatSystem",
+                    system,
+                    "emitters",
+                    &index.to_string(),
+                ]);
+                let row = self
+                    .slot_rows
+                    .borrow()
+                    .iter()
+                    .find(|(path, _)| *path == slot)
+                    .map(|(_, row)| row.trim().to_string())
+                    .filter(|row| !row.is_empty());
+                let subject = emitter_subject(
+                    "Underfloor heating",
+                    "Underfloor heating",
+                    row.as_deref(),
+                    Some(system),
+                );
+                let path = match row.as_deref() {
+                    Some(row) => {
+                        let field = if self.typed_ufh_rows.borrow().contains(row) {
+                            "emitter_floor_area"
+                        } else {
+                            "area"
+                        };
+                        crate::json_pointer(&["Wet Emitters", row, field])
+                    }
+                    None => format!("{slot}/emitter_floor_area"),
+                };
+                self.push_non_fatal(
+                    "E_UFH_AREA_OVER_ZONE",
+                    &path,
+                    &format!(
+                        "{subject}{others} {} m². Zone '{zone}' is {} m². Make the underfloor heating smaller.",
+                        round_area(total),
+                        round_area(zone_area)
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Heat pump test figures that cannot be real (`heat_pump_figures`): an error where HEM's answer is
+    /// certainly wrong, else a warning. HEM:EPC takes a product's own figures, not these.
+    fn report_heat_pump_figures(&self, result: &Value) {
+        if self.profile.references_products() {
+            return;
+        }
+        for (name, plant) in result
+            .get("HeatSourceWet")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            let Some(pump) = plant
+                .as_object()
+                .filter(|p| p.get("type").and_then(Value::as_str) == Some("HeatPump"))
+            else {
+                continue;
+            };
+            for problem in crate::heat_pump_figures::problems(name, pump) {
+                let at: Vec<&str> = ["HeatSourceWet", name]
+                    .into_iter()
+                    .chain(problem.at.iter().map(String::as_str))
+                    .collect();
+                let path = crate::json_pointer(&at);
+                if problem.impossible {
+                    self.push_non_fatal("E_HEAT_PUMP_TEST_FIGURE", &path, &problem.message);
+                } else {
+                    self.schema_omissions
+                        .borrow_mut()
+                        .push(crate::finalization::SchemaOmission {
+                            row_path: None,
+                            condition: None,
+                            label: None,
+                            code: crate::target_mappings::TARGET_INPUT_WARNING.into(),
+                            path,
+                            message: problem.message,
+                        });
+                }
             }
         }
     }
@@ -11239,11 +13900,13 @@ impl JSONBuilder {
                     &index.to_string(),
                     "fancoil_test_data",
                 ]);
+                // The emitter's own row, not its circuit's Systems row, which holds it too.
                 let row = self
                     .slot_rows
                     .borrow()
                     .iter()
-                    .find(|(slot, _)| path.starts_with(&format!("{slot}/")))
+                    .filter(|(slot, _)| path.starts_with(&format!("{slot}/")))
+                    .max_by_key(|(slot, _)| slot.len())
                     .map(|(_, row)| row.clone());
                 let subject =
                     emitter_subject("Fan coil", "A fan coil", row.as_deref(), Some(system));
@@ -11361,50 +14024,74 @@ impl JSONBuilder {
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            // Heat source names unquoted: a quoted name would place the error on that element.
-            let problem = if link.trim().is_empty() {
-                "it names no heat source".to_string()
-            } else {
-                format!("its heat source {link} is not in the model")
-            };
             let (code, message) = match heat_sources.and_then(|hs| hs.get(link)) {
                 // No heat source at all is its own code: the editor's "Heat source" To add row shows it.
                 _ if names.is_empty() => (
                     "E_SPACE_HEAT_NO_HEAT_SOURCE",
-                    format!("Space heating '{name}': {problem}. Add a heat source."),
-                ),
-                None => (
-                    "E_SPACE_HEAT_HEAT_SOURCE",
                     format!(
-                        "Space heating '{name}': {problem}. Choose one of: {}.",
-                        names.join(", ")
+                        "Space heating '{name}': {}",
+                        "Add a heat source, then choose that source for this space heating."
                     ),
                 ),
-                // method-note: fhs-warm-air-heat-pump
-                // HEM's warm air system takes only an air-to-air heat pump. Where the target reads
-                // the sink type from the product row, the system catalogue checks it
-                // (`epc_mappings::SYSTEM_REFERENCES`).
-                Some(plant)
-                    if warm_air
-                        && !self.profile.checks_system_catalogue()
-                        && (plant["type"] != "HeatPump"
-                            || plant.get("sink_type").is_some_and(|sink| sink != "Air")) =>
-                {
-                    (
+                None => {
+                    // The heat sources it can take. The catalogue reads the sink type from the product row
+                    // (`epc_mappings::SYSTEM_REFERENCES`), so there warm air may take any, and has no button.
+                    let choices: Vec<&str> = heat_sources
+                        .into_iter()
+                        .flatten()
+                        .filter(|(key, plant)| {
+                            !warm_air
+                                || plant["type"].is_null()
+                                || self.warm_air_refusal(name, key, plant).is_none()
+                        })
+                        .map(|(key, _)| key.as_str())
+                        .collect();
+                    let ask = if choices.is_empty() {
+                        "Add a heat pump that heats air: warm air heating takes no other heat source."
+                            .to_string()
+                    } else {
+                        format!(
+                            "Choose the heat source for this space heating: {}.",
+                            self.heat_source_choices(&choices)
+                        )
+                    };
+                    let linkable = !choices.is_empty()
+                        && !(warm_air && self.profile.checks_system_catalogue());
+                    self.push_non_fatal_with(
                         "E_SPACE_HEAT_HEAT_SOURCE",
-                        format!("Space heating '{name}' is warm air heating, so it needs a heat pump that heats air. Its heat source {link} is not one. Link an air-to-air heat pump."),
-                    )
+                        &path,
+                        &format!("Space heating '{name}': {ask}"),
+                        linkable.then_some(crate::IssueFix::Link),
+                    );
+                    continue;
                 }
-                // HEM refuses a hybrid heat pump for warm air (heat_pump.rs: "Cannot handle
-                // hybrid warm air heat pumps").
-                Some(plant) if warm_air && plant.get("boiler").is_some() => (
-                    "E_SPACE_HEAT_HEAT_SOURCE",
-                    format!("Space heating '{name}' is warm air heating, and HEM cannot run it from a hybrid heat pump. Its heat source {link} has a boiler. Link an air-to-air heat pump without a boiler."),
-                ),
+                // One with no type yet is asked for it (`E_HEAT_SOURCE_TYPE`).
+                Some(plant) if warm_air && !plant["type"].is_null() => {
+                    match self.warm_air_refusal(name, link, plant) {
+                        Some(message) => ("E_SPACE_HEAT_HEAT_SOURCE", message),
+                        None => continue,
+                    }
+                }
                 Some(_) => continue,
             };
             self.push_non_fatal(code, &path, &message);
         }
+    }
+
+    /// Why warm-air space heating `name` cannot run from heat source `link` (`plant`), or None.
+    /// method-note: fhs-warm-air-heat-pump
+    /// HEM's warm air system takes only an air-to-air heat pump. Where the target reads the sink
+    /// type from the product row, the system catalogue checks it (`epc_mappings::SYSTEM_REFERENCES`).
+    fn warm_air_refusal(&self, name: &str, link: &str, plant: &Value) -> Option<String> {
+        if !self.profile.checks_system_catalogue()
+            && (plant["type"] != "HeatPump"
+                || plant.get("sink_type").is_some_and(|sink| sink != "Air"))
+        {
+            return Some(format!("Space heating '{name}' is warm air heating, so it needs a heat pump that heats air. Its heat source {} is not one. Link an air-to-air heat pump.", self.heat_source_name(link)));
+        }
+        // HEM refuses a hybrid heat pump for warm air (heat_pump.rs: "Cannot handle hybrid warm
+        // air heat pumps").
+        plant.get("boiler").is_some().then(|| format!("Space heating '{name}' is warm air heating, and HEM cannot run it from a hybrid heat pump. Its heat source {} has a boiler. Link an air-to-air heat pump without a boiler.", self.heat_source_name(link)))
     }
 
     /// When CSV authors a wrapped dry `SpaceHeatSystem` preset (`InstantElecHeater`, …) and does not
@@ -11583,10 +14270,12 @@ impl JSONBuilder {
         false
     }
 
-    /// An authored wet system with no emitters runs as valid and delivers no heat.
+    /// An authored wet system with no emitters runs as valid and delivers no heat. It states its
+    /// empty list: a schema's rule for circuits with radiators (it requires `thermal_mass`) also
+    /// holds where no list is stated.
     fn report_authored_wet_systems_without_emitters(
         &self,
-        result: &Value,
+        result: &mut Value,
         csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
     ) {
         let authored: std::collections::BTreeSet<String> =
@@ -11594,7 +14283,11 @@ impl JSONBuilder {
                 .into_values()
                 .collect();
         for name in authored {
-            let Some(system) = result.get("SpaceHeatSystem").and_then(|s| s.get(&name)) else {
+            let Some(system) = result
+                .get_mut("SpaceHeatSystem")
+                .and_then(|s| s.get_mut(&name))
+                .and_then(Value::as_object_mut)
+            else {
                 continue;
             };
             let has_emitters = system
@@ -11604,11 +14297,12 @@ impl JSONBuilder {
             if system.get("type").and_then(Value::as_str) == Some("WetDistribution")
                 && !has_emitters
             {
+                system.insert("emitters".to_string(), Value::Array(Vec::new()));
                 self.push_non_fatal(
                     "E059",
                     &crate::json_pointer(&["SpaceHeatSystem", name.as_str()]),
                     &format!(
-                        "SpaceHeatSystem '{name}' has no emitters, so it would deliver no heat. Add Wet Emitter rows linked to it, or remove the Systems row."
+                        "Space heating '{name}' has no emitters, so it delivers no heat. Link radiators or other emitters to the space heating, or remove the space heating."
                     ),
                 );
             }
@@ -11671,7 +14365,8 @@ impl JSONBuilder {
     }
 
     /// The emitter's HEM object; None: the row is refused or unusable, its error on the row, and
-    /// the rest of the model still builds.
+    /// the rest of the model still builds. An FHS underfloor heating product rides on the object
+    /// under `FHS_UFH_PRODUCT_KEY` until the caller moves it to the metadata.
     fn build_wet_emitter_object(
         &self,
         subcategory: &str,
@@ -11694,7 +14389,7 @@ impl JSONBuilder {
                     refusal.code.as_deref().unwrap_or_default(),
                     &crate::json_pointer(&["Wet Emitters", row_name, "subcategory"]),
                     &format!(
-                        "'{row_name}': {} Remove it to run the model.",
+                        "'{row_name}': {} Remove the emitter to run the model.",
                         refusal.reason
                     ),
                 );
@@ -11728,6 +14423,8 @@ impl JSONBuilder {
             self.derived_defaults
                 .borrow_mut()
                 .push(crate::DerivedDefault {
+                    from: None,
+                    stated: false,
                     path: row_path.clone(),
                     field: field.into(),
                     value: serde_json::json!(value),
@@ -11809,8 +14506,8 @@ impl JSONBuilder {
                 .any(|key| row_states(&emitter_data, key))
         {
             let output = parse_csv_number_cell(
-                emitter_data.get(RADIATOR_OUTPUT_DT50_KEY),
-                RADIATOR_OUTPUT_DT50_KEY,
+                emitter_data.get(radiator_output_dt50_key()),
+                radiator_output_dt50_key(),
             )?;
             let n = emitter_data.get("n").and_then(Value::as_f64);
             if let (Some(output), Some(n)) = (output.filter(|w| *w > 0.0), n.filter(|n| *n > 0.0)) {
@@ -11827,8 +14524,8 @@ impl JSONBuilder {
             let states = |key: &str| emitter_data.get(key).and_then(Value::as_f64).is_some();
             // An output at ΔT50 is its output, though it gives c only with an exponent.
             let output_dt50 = parse_csv_number_cell(
-                emitter_data.get(RADIATOR_OUTPUT_DT50_KEY),
-                RADIATOR_OUTPUT_DT50_KEY,
+                emitter_data.get(radiator_output_dt50_key()),
+                radiator_output_dt50_key(),
             )?
             .is_some_and(|w| w > 0.0);
             let lumped =
@@ -11873,7 +14570,7 @@ impl JSONBuilder {
                     names.extend(&missing);
                     let (last, rest) = names.split_last().expect("two at least");
                     format!(
-                        "Radiator '{row_name}' has no {} or {last}. Pick its type, or enter them.",
+                        "Radiator '{row_name}' has no {} or {last}. Pick its type, or enter the missing values.",
                         rest.join(", ")
                     )
                 };
@@ -11900,7 +14597,13 @@ impl JSONBuilder {
                    value: Option<f64>|
          -> Result<(), BuildError> {
             if let Some(value) = value {
-                obj.insert(key.to_string(), json_number(value, key)?);
+                let label = match key {
+                    "length" => "emitter length",
+                    "c" => "emitter constant c",
+                    "c_per_m" => "emitter constant c per metre",
+                    _ => "emitter exponent n",
+                };
+                obj.insert(key.to_string(), json_number(value, label)?);
             }
             Ok(())
         };
@@ -11920,7 +14623,7 @@ impl JSONBuilder {
                 // A blank unit number is one radiator; a fan coil states its number.
                 let (kind, blank) = match subcategory {
                     "fancoil" => ("Fan coil", ""),
-                    "radiator" => ("Radiator", ", or blank for one unit"),
+                    "radiator" => ("Radiator", ", or leave the unit number blank for one unit"),
                     _ => ("Emitter", ""),
                 };
                 let subject = emitter_subject(
@@ -11929,7 +14632,7 @@ impl JSONBuilder {
                     Some(name),
                     emitter_row.get("space_heat_system").and_then(Value::as_str),
                 );
-                let message = format!("{subject}: the unit number {value} must be a whole number of 1 or more{blank}.");
+                let message = format!("{subject}: the unit number {value} is not a whole number of 1 or more. Enter a whole number of 1 or more{blank}.");
                 self.push_non_fatal(
                     "E055",
                     &crate::json_pointer(&["Wet Emitters", name, "unit_number"]),
@@ -11943,6 +14646,13 @@ impl JSONBuilder {
                 None
             }
         };
+        // The emitter's own pick; the model setting serves only an emitter with none
+        // (`epc_products::resolve_products`). The database has one fan coil, so nothing is picked.
+        if self.profile.references_products() && subcategory != "fancoil" {
+            if let Some(id) = emitter_data.get("product_id").filter(|v| v.is_u64()) {
+                emitter_obj.insert("product_id".to_string(), id.clone());
+            }
+        }
         match subcategory {
             "radiator" => {
                 // A blank unit_number is one unit: the multiplier, not a HEM input.
@@ -11982,18 +14692,15 @@ impl JSONBuilder {
                     for key in ["c", "c_per_m", "n", "thermal_mass", "thermal_mass_per_m"] {
                         if number(key).is_some() {
                             self.schema_omissions.borrow_mut().push(
-                                crate::finalization::SchemaOmission { condition: None, label: None,
+                                crate::finalization::SchemaOmission { row_path: None, condition: None, label: None,
                                     code: "TARGET_FIELD_OMITTED".into(),
                                     path: crate::json_pointer(&["Wet Emitters", name, key]),
-                                    message: format!("Wet Emitters row '{name}': {key} is not used, because the radiator's HEM Database product gives it; the authored source is preserved."),
+                                    message: format!("Radiator '{name}': the {} entered is not used, because the radiator's HEM Database product gives it. Vulcan keeps the entered value.", crate::metadata_labels::field_words(key)),
                                 },
                             );
                         }
                     }
                     put(&mut emitter_obj, "length", Some(effective_length))?;
-                    if let Some(id) = emitter_data.get("product_id").filter(|v| v.is_u64()) {
-                        emitter_obj.insert("product_id".to_string(), id.clone());
-                    }
                 } else if fhs_radiator {
                     // One unit's length: stated, else the line drawn (the editor shows it).
                     let length = length.or_else(|| {
@@ -12010,9 +14717,9 @@ impl JSONBuilder {
                         && (number("c").is_some() || number("thermal_mass").is_some());
                     let no_length = || {
                         let fix = if number("c_per_m").is_some() {
-                            "Draw it as a line, or enter its length."
+                            "Draw the radiator as a line, or enter its length."
                         } else {
-                            "Draw it as a line, or enter its output at ΔT50."
+                            "Draw the radiator as a line, or enter its output at ΔT50."
                         };
                         self.push_non_fatal(
                             "E_RADIATOR_LENGTH",
@@ -12047,7 +14754,7 @@ impl JSONBuilder {
                         radiator_type,
                         length.filter(|_| number("c_per_m").is_none()),
                     ) {
-                        derived(RADIATOR_OUTPUT_DT50_KEY, t.output_dt50_per_m() * length);
+                        derived(radiator_output_dt50_key(), t.output_dt50_per_m() * length);
                     }
                     put(&mut emitter_obj, "n", number("n"))?;
                     // Thermal mass: stated, else the type's per metre of the length. A lumped
@@ -12075,10 +14782,26 @@ impl JSONBuilder {
                 }
             }
             "ufh" => {
-                let area = number("area").or_else(|| number("emitter_floor_area"));
                 // The outline sets the area: one the editor gave it (a radiator changed to
-                // underfloor heating) states none.
-                if crate::epc_mappings::at_default_coords(emitter_row) {
+                // underfloor heating) states none, so a typed area (`emitter_floor_area`) is
+                // taken instead. With neither, the converter asks for the outline.
+                let typed = emitter_row
+                    .get("extra_json")
+                    .and_then(|extra| extra.get("emitter_floor_area"))
+                    .and_then(Value::as_f64);
+                let not_drawn = crate::epc_mappings::at_default_coords(emitter_row);
+                let drawn_area = number("area").or_else(|| number("emitter_floor_area"));
+                let area = if not_drawn {
+                    typed.or(drawn_area)
+                } else {
+                    drawn_area
+                };
+                if not_drawn && typed.is_some() {
+                    self.typed_ufh_rows
+                        .borrow_mut()
+                        .insert(row_name.to_string());
+                }
+                if not_drawn && typed.is_none() {
                     let subject = emitter_subject(
                         "Underfloor heating",
                         "Underfloor heating",
@@ -12088,15 +14811,74 @@ impl JSONBuilder {
                     self.push_non_fatal(
                         "E_UFH_NOT_DRAWN",
                         &crate::json_pointer(&["Wet Emitters", row_name, "coords"]),
-                        &format!("{subject} has no drawn outline. Draw its outline: its area comes from the drawing."),
+                        &format!("{subject} still has the outline Vulcan placed, so its area is not drawn. Move or resize its outline to cover the heated floor: its area comes from the drawing."),
                     );
                 }
                 put(&mut emitter_obj, "emitter_floor_area", area)?;
-                for key in [
-                    "equivalent_specific_thermal_mass",
-                    "system_performance_factor",
+                // On a target with no HEM Database products (FHS), a HEM Database underfloor heating
+                // product is optional (`ufh_products`): picked on the emitter, it gives the blank
+                // system performance factor and thermal mass, each shown as the field's value, and
+                // the converter keeps its id for the SAP export (`metadata.underfloor_heating_products`).
+                // Stated values win. method-note: fhs-ufh-product
+                let product = if self.profile.references_products() {
+                    None
+                } else {
+                    let picked = emitter_data
+                        .get("product_id")
+                        .filter(|v| csv_cell_is_set(v));
+                    let found =
+                        picked.and_then(|id| id.as_u64().and_then(crate::ufh_products::find));
+                    if let (Some(picked), None) = (picked, found) {
+                        self.push_non_fatal(
+                            "E_UFH_PRODUCT",
+                            &crate::json_pointer(&["Wet Emitters", row_name, "product_id"]),
+                            &format!(
+                                "Underfloor heating '{row_name}': its product ({}) is not a HEM Database underfloor heating product. Pick its product from the list, or clear the product.",
+                                picked.as_str().map_or_else(|| picked.to_string(), str::to_string)
+                            ),
+                        );
+                        return Ok(None);
+                    }
+                    self.product_candidates
+                        .borrow_mut()
+                        .entry(crate::ufh_products::CANDIDATES_KEY.into())
+                        .or_insert_with(crate::ufh_products::candidates);
+                    self.product_slots.borrow_mut().push(crate::ProductSlot {
+                        path: row_path.clone(),
+                        system_type: "ufh".into(),
+                        product_id: found.map(|p| p.id),
+                        source: crate::ProductSource::Product,
+                        label: found.map(|p| p.label.clone()),
+                        rule: if found.is_some() {
+                            "picked on the underfloor heating".into()
+                        } else {
+                            "pick the underfloor heating product, or enter the values yourself"
+                                .into()
+                        },
+                        technology_types: vec!["UnderfloorHeating".into()],
+                        default_source: None,
+                        candidates: Some(crate::ufh_products::CANDIDATES_KEY.into()),
+                        row: Some(row_name.to_string()),
+                        row_path: Some(row_path.clone()),
+                    });
+                    found
+                };
+                for (key, from_product) in [
+                    (
+                        "equivalent_specific_thermal_mass",
+                        product.map(|p| p.equivalent_specific_thermal_mass),
+                    ),
+                    (
+                        "system_performance_factor",
+                        product.map(|p| p.system_performance_factor),
+                    ),
                 ] {
-                    put(&mut emitter_obj, key, number(key))?;
+                    let value =
+                        number(key).or_else(|| from_product.map(|value| derived(key, value)));
+                    put(&mut emitter_obj, key, value)?;
+                }
+                if let Some(product) = product {
+                    emitter_obj.insert(FHS_UFH_PRODUCT_KEY.into(), product.id.into());
                 }
             }
             "fancoil" => {
@@ -12160,6 +14942,8 @@ impl JSONBuilder {
         csv_data: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
     ) -> HashMap<String, String> {
         let mut aliases = HashMap::new();
+        // A link names a row as the screen shows it, so a name comes before another row's key.
+        let mut names = Vec::new();
         let Some(rows) = csv_data.get("Systems") else {
             return aliases;
         };
@@ -12194,18 +14978,19 @@ impl JSONBuilder {
                 }
                 if let (Some(name), 1) = (row_name, fragment.len()) {
                     if let Some(key) = fragment.keys().next() {
-                        aliases.insert(name.to_string(), key.clone());
+                        names.push((name.to_string(), key.clone()));
                     }
                 } else if let Some(name) = row_name {
                     if fragment.contains_key(name) {
-                        aliases.insert(name.to_string(), name.to_string());
+                        names.push((name.to_string(), name.to_string()));
                     }
                 }
             } else if let Some(name) = row_name {
-                aliases.insert(name.to_string(), name.to_string());
+                names.push((name.to_string(), name.to_string()));
             }
         }
 
+        aliases.extend(names);
         aliases
     }
 
@@ -12291,49 +15076,39 @@ impl JSONBuilder {
                     .cloned()
                     .collect();
 
-            // Step 1: Group wet emitters. Rows with `space_heat_system` attach to an explicit
-            // authored system. Rows without the column are legacy CSVs and retain the historical
-            // generated `<zone> <subcategory>` grouping. Rows with a blank link in the current CSV
-            // format are treated as unassigned geometry and are not silently merged into generated
-            // fallback systems.
-            let mut zone_type_emitters: BTreeMap<(String, String), Vec<BTreeMap<String, Value>>> =
-                BTreeMap::new();
-            let mut unlinked_zone_type_emitters: BTreeMap<
-                (String, String),
-                Vec<BTreeMap<String, Value>>,
-            > = BTreeMap::new();
-            let mut unlinked_zones_with_csv_emitters: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
-            let mut linked_system_emitters: BTreeMap<String, Vec<BTreeMap<String, Value>>> =
-                BTreeMap::new();
-            let mut linked_system_zones: HashMap<String, HashSet<String>> = HashMap::new();
+            // Group wet emitters by the space heating each row names. A row that names none, blank
+            // or with no `space_heat_system` column (a file saved before emitters named one: the
+            // editor's open gives it the circuit each run made, `legacyEmitterCircuitsOnOpen`),
+            // heats nothing: it is named, never given a circuit here.
+            // By space heating: its first emitter's zone, whether another emitter is in another
+            // zone, and the emitters' rows.
+            type Emitters = (String, bool, Vec<BTreeMap<String, Value>>);
+            let mut linked_system_emitters: BTreeMap<String, Emitters> = BTreeMap::new();
             let mut zones_with_csv_emitters: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
-            let mut saw_space_heat_system_link_column = false;
 
             for emitter_row in section_data {
                 let zone_name = emitter_row
                     .get("Zone")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        BuildError::new("E024", "Wet Emitters missing required 'Zone' field")
+                        BuildError::new("E024", "A heat emitter has no zone. Choose its zone.")
                     })?;
-                let subcategory = emitter_row
+                emitter_row
                     .get("subcategory")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        BuildError::new("E025", "Wet Emitters missing required 'subcategory' field")
+                        BuildError::new(
+                            "E024",
+                            "A heat emitter has no type. Choose the emitter type.",
+                        )
                     })?;
                 let effective_zone_name = consolidated_zone_name
                     .clone()
                     .unwrap_or_else(|| zone_name.to_string());
-                let linked_system_value = emitter_row
+                let linked_system_name = emitter_row
                     .get("space_heat_system")
-                    .or_else(|| emitter_row.get("SpaceHeatSystem"));
-                if linked_system_value.is_some() {
-                    saw_space_heat_system_link_column = true;
-                }
-                let linked_system_name = linked_system_value
+                    .or_else(|| emitter_row.get("SpaceHeatSystem"))
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -12344,220 +15119,107 @@ impl JSONBuilder {
                         .get(&system_name)
                         .cloned()
                         .unwrap_or(system_name);
+                    // A link to a space heating the model does not have heats nothing: the emitter says so on its
+                    // own field, and the other findings still show.
+                    if !authored_space_heat_system_names.contains(&system_name) {
+                        let name = emitter_row
+                            .get("Name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        // The editor offers to link the space heating while the model has only one.
+                        self.push_non_fatal_with(
+                            "E052",
+                            &crate::json_pointer(&["Wet Emitters", name, "space_heat_system"]),
+                            &unknown_space_heating_message(name, &system_name),
+                            Some(crate::IssueFix::Link),
+                        );
+                        continue;
+                    }
                     zones_with_csv_emitters.insert(effective_zone_name.clone());
-                    linked_system_zones
-                        .entry(system_name.clone())
-                        .or_default()
-                        .insert(effective_zone_name);
-                    linked_system_emitters
+                    let (zone, other_zone, emitters) = linked_system_emitters
                         .entry(system_name)
-                        .or_default()
-                        .push(emitter_row.clone());
-                } else if linked_system_value.is_none() {
-                    unlinked_zones_with_csv_emitters.insert(effective_zone_name.clone());
-                    unlinked_zone_type_emitters
-                        .entry((effective_zone_name, subcategory.to_string()))
-                        .or_default()
-                        .push(emitter_row.clone());
+                        .or_insert_with(|| (effective_zone_name.clone(), false, Vec::new()));
+                    *other_zone |= *zone != effective_zone_name;
+                    emitters.push(emitter_row.clone());
                 } else {
-                    // A blank link heats nothing: never drop the emitter silently.
+                    // No link heats nothing: never drop the emitter silently.
                     let name = emitter_row
                         .get("Name")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    self.push_non_fatal(
+                    // The editor offers to link the space heating while the model has only one.
+                    self.push_non_fatal_with(
                         "E059",
                         &crate::json_pointer(&["Wet Emitters", name, "space_heat_system"]),
                         &format!("Wet emitter '{name}' has no space heating, so nothing heats it. Choose its space heating."),
+                        Some(crate::IssueFix::Link),
                     );
                 }
             }
 
-            if linked_system_emitters.is_empty() && !saw_space_heat_system_link_column {
-                zone_type_emitters = unlinked_zone_type_emitters;
-                zones_with_csv_emitters.extend(unlinked_zones_with_csv_emitters);
-            }
-
-            // FHS and HEM:EPC drop the template's circuit from the model (an authored circuit is
-            // never a seed), so they seed from the template; Core repoints its template circuit
-            // in the model first.
-            let seed_source = if self.profile.requires_authored_heating_systems() {
-                &self.defaults
-            } else {
-                &*result
-            };
-            let defaults_wet_distribution_template = seed_source
-                .get("SpaceHeatSystem")
-                .and_then(|shs| shs.as_object())
-                .and_then(|systems| {
-                    systems.values().find_map(|system| {
-                        let system_obj = system.as_object()?;
-                        (system_obj.get("type").and_then(|v| v.as_str()) == Some("WetDistribution"))
-                            .then(|| system_obj.clone())
-                    })
-                });
-
-            // Step 2: Remove stale template WetDistribution systems. CSV-authored systems are
-            // never silently deleted: unlinked authored names survive with E059, while unlinked
-            // template names keep today's silent cleanup. Legacy CSVs rebuild template wet systems
-            // but retain every system name authored by the Systems section.
+            // Remove the template's WetDistribution systems. CSV-authored systems are never
+            // silently deleted: unlinked authored names survive with E059.
             if let Some(space_heat_system) = result.get_mut("SpaceHeatSystem") {
                 if let Some(shs_obj) = space_heat_system.as_object_mut() {
-                    if linked_system_emitters.is_empty() && !saw_space_heat_system_link_column {
-                        let csv_authored_names: Vec<String> = shs_obj
-                            .keys()
-                            .filter(|name| authored_space_heat_system_names.contains(*name))
-                            .cloned()
-                            .collect();
-                        for name in csv_authored_names {
-                            self.push_non_fatal(
-                                "E059",
-                                &crate::json_pointer(&["SpaceHeatSystem", name.as_str()]),
-                                &format!(
-                                    "SpaceHeatSystem '{name}' was authored in the Systems CSV, but the legacy Wet Emitters table has no space_heat_system column. Link it from a Wet Emitter row's space_heat_system column, or remove the Systems row."
-                                ),
-                            );
-                        }
-                        shs_obj.retain(|name, _| authored_space_heat_system_names.contains(name));
-                    } else {
-                        let unlinked_csv_authored_wet_names: Vec<String> = shs_obj
-                            .iter()
-                            .filter_map(|(name, system)| {
-                                let is_wet_distribution =
-                                    system.get("type").and_then(|v| v.as_str())
-                                        == Some("WetDistribution");
-                                (is_wet_distribution
-                                    && authored_space_heat_system_names.contains(name)
-                                    && !linked_system_emitters.contains_key(name))
-                                .then(|| name.clone())
-                            })
-                            .collect();
-                        for name in unlinked_csv_authored_wet_names {
-                            self.push_non_fatal(
-                                "E059",
-                                &crate::json_pointer(&["SpaceHeatSystem", name.as_str()]),
-                                &format!(
-                                    "SpaceHeatSystem '{name}' was authored in the Systems CSV but no Wet Emitter row links to it. Link it from a Wet Emitter row's space_heat_system column, or remove the Systems row."
-                                ),
-                            );
-                        }
-                        shs_obj.retain(|name, system| {
+                    let unlinked_csv_authored_wet_names: Vec<String> = shs_obj
+                        .iter()
+                        .filter_map(|(name, system)| {
                             let is_wet_distribution = system.get("type").and_then(|v| v.as_str())
                                 == Some("WetDistribution");
-                            !is_wet_distribution
-                                || linked_system_emitters.contains_key(name)
-                                || authored_space_heat_system_names.contains(name)
-                        });
+                            (is_wet_distribution
+                                && authored_space_heat_system_names.contains(name)
+                                && !linked_system_emitters.contains_key(name))
+                            .then(|| name.clone())
+                        })
+                        .collect();
+                    for name in unlinked_csv_authored_wet_names {
+                        shs_obj[&name]["emitters"] = Value::Array(Vec::new());
+                        self.push_non_fatal(
+                            "E059",
+                            &crate::json_pointer(&["SpaceHeatSystem", name.as_str()]),
+                            &format!(
+                                "Space heating '{name}' has no emitters linked to it. Link radiators or other emitters to the space heating, or remove the space heating."
+                            ),
+                        );
                     }
+                    shs_obj.retain(|name, system| {
+                        let is_wet_distribution =
+                            system.get("type").and_then(|v| v.as_str()) == Some("WetDistribution");
+                        !is_wet_distribution
+                            || linked_system_emitters.contains_key(name)
+                            || authored_space_heat_system_names.contains(name)
+                    });
                 }
             }
 
-            // Step 3: Start from a defaults WetDistribution template only.
-            // Do not synthesize implicit fallback systems/heat sources here.
-            let mut template_system = defaults_wet_distribution_template.ok_or_else(|| {
-                BuildError::new(
-                    "E045",
-                    "Defaults template missing SpaceHeatSystem WetDistribution template",
-                )
-            })?;
-            template_system.remove("emitters");
-            // Each radiator carries its own thermal mass (`build_wet_emitter_object`), and HEM
-            // adds a circuit's to it: a template circuit's value would count them twice. The
-            // template keeps its circuit value only because every HEM target bundle pins the
-            // template's exact bytes; a change to the file needs new bundle versions.
-            template_system.remove("thermal_mass");
-
-            // Step 4: Create aggregated systems - one per (zone, subcategory) pair
-            let mut new_space_heat_systems = serde_json::Map::new();
-            for ((zone_name, subcategory), emitters_data) in zone_type_emitters {
-                // Create system name: <zone_name> <WetEmitter_type>
-                let system_name = format!("{zone_name} {subcategory}");
-
-                // Create new system based on template
-                let mut new_system = template_system.clone();
-                new_system.insert("Zone".to_string(), Value::String(zone_name.clone()));
-
-                // Build emitters array - aggregate all emitters of this type for this zone
-                let mut emitters_array = Vec::new();
-
-                for emitter_row in emitters_data {
-                    let Some(emitter_obj) =
-                        self.build_wet_emitter_object(&subcategory, &emitter_row)?
-                    else {
-                        continue;
-                    };
-                    self.note_emitter_row(&system_name, emitters_array.len(), &emitter_row);
-                    emitters_array.push(Value::Object(emitter_obj));
-                }
-
-                // Every emitter of the group refused (an existing building's fan coils): their
-                // rows say so, and no system with no emitters is made.
-                if emitters_array.is_empty() {
-                    continue;
-                }
-                if self.input_contract.radiator_circuit_needs_thermal_mass {
-                    move_radiator_mass_to_circuit(&mut new_system, &mut emitters_array);
-                }
-                new_system.insert("emitters".to_string(), Value::Array(emitters_array));
-                new_space_heat_systems.insert(system_name, Value::Object(new_system));
-            }
-
-            // Step 5: Merge new systems into SpaceHeatSystem
-            if let Some(space_heat_system) = result.get_mut("SpaceHeatSystem") {
-                if let Some(shs_obj) = space_heat_system.as_object_mut() {
-                    for (name, system) in new_space_heat_systems {
-                        shs_obj.insert(name, system);
-                    }
-                }
-            } else {
-                result["SpaceHeatSystem"] = Value::Object(new_space_heat_systems);
-            }
-
+            let mut fhs_ufh_products: BTreeMap<String, serde_json::Map<String, Value>> =
+                BTreeMap::new();
             if !linked_system_emitters.is_empty() {
                 let shs_obj = result
                     .get_mut("SpaceHeatSystem")
                     .and_then(|v| v.as_object_mut())
                     .ok_or_else(|| {
+                        let (system_name, (_, _, emitters)) = linked_system_emitters
+                            .iter()
+                            .next()
+                            .unwrap_or_else(|| unreachable!());
                         BuildError::new(
-                            "E048",
-                            "Wet Emitters reference explicit SpaceHeatSystem entries, but SpaceHeatSystem is missing",
+                            "E052",
+                            &unknown_space_heating_message(emitter_name(emitters), system_name),
                         )
                     })?;
 
-                for (system_name, emitters_data) in linked_system_emitters {
-                    if !authored_space_heat_system_names.contains(&system_name) {
-                        return Err(BuildError::new(
-                            "E049",
-                            &format!(
-                                "Wet Emitter references SpaceHeatSystem '{system_name}' but no Systems row authors it"
-                            ),
-                        ));
-                    }
-
-                    let zones = linked_system_zones.get(&system_name).ok_or_else(|| {
-                        BuildError::new(
-                            "E050",
-                            &format!(
-                                "Wet Emitter references SpaceHeatSystem '{system_name}' but no zone was resolved"
-                            ),
-                        )
-                    })?;
-                    if zones.len() != 1 {
-                        return Err(BuildError::new(
+                for (system_name, (zone_name, other_zone, emitters_data)) in linked_system_emitters
+                {
+                    if other_zone {
+                        return Err(BuildError::at(
                             "E051",
+                            crate::json_pointer(&["SpaceHeatSystem", &system_name]),
                             &format!(
-                                "Wet Emitters for SpaceHeatSystem '{system_name}' span multiple zones"
+                                "The emitters of space heating '{system_name}' are in more than one zone. Use one space heating for each zone."
                             ),
                         ));
                     }
-                    let zone_name = zones.iter().next().cloned().ok_or_else(|| {
-                        BuildError::new(
-                            "E050",
-                            &format!(
-                                "Wet Emitter references SpaceHeatSystem '{system_name}' but no zone was resolved"
-                            ),
-                        )
-                    })?;
 
                     let system_obj = shs_obj
                         .get_mut(&system_name)
@@ -12565,8 +15227,9 @@ impl JSONBuilder {
                         .ok_or_else(|| {
                             BuildError::new(
                                 "E052",
-                                &format!(
-                                    "Wet Emitter references unknown SpaceHeatSystem '{system_name}'"
+                                &unknown_space_heating_message(
+                                    emitter_name(&emitters_data),
+                                    &system_name,
                                 ),
                             )
                         })?;
@@ -12574,16 +15237,29 @@ impl JSONBuilder {
                         return Err(BuildError::new(
                             "E053",
                             &format!(
-                                "Wet Emitter references SpaceHeatSystem '{system_name}' but it is not a WetDistribution"
+                                "A heat emitter names space heating '{system_name}', which is not a wet system. Link the emitter to a wet space heating."
                             ),
                         ));
                     }
                     if let Some(existing_zone) = system_obj.get("Zone").and_then(|v| v.as_str()) {
-                        if existing_zone != zone_name {
-                            return Err(BuildError::new(
+                        // With the zones merged (HEM:FHS), every emitter is in the merged zone, and a
+                        // circuit in a merged zone was moved there (`point_csv_systems_at_merged_zone`):
+                        // a circuit still elsewhere names a zone the model does not have.
+                        if existing_zone != zone_name && consolidated_zone_name.is_some() {
+                            return Err(BuildError::at(
                                 "E054",
+                                crate::json_pointer(&["SpaceHeatSystem", &system_name]),
                                 &format!(
-                                    "Wet Emitter references SpaceHeatSystem '{system_name}' in zone '{zone_name}' but the system is assigned to zone '{existing_zone}'"
+                                    "Space heating '{system_name}' heats zone '{existing_zone}', which the model does not have. Choose its zone."
+                                ),
+                            ));
+                        }
+                        if existing_zone != zone_name {
+                            return Err(BuildError::at(
+                                "E054",
+                                crate::json_pointer(&["SpaceHeatSystem", &system_name]),
+                                &format!(
+                                    "A heat emitter of space heating '{system_name}' is in zone '{zone_name}', but the space heating heats zone '{existing_zone}'. Move the emitter, or link the emitter to another space heating."
                                 ),
                             ));
                         }
@@ -12598,11 +15274,11 @@ impl JSONBuilder {
                             emitter_row.get("subcategory").and_then(|v| v.as_str())
                         else {
                             return Err(BuildError::new(
-                                "E025",
-                                "Wet Emitters missing required 'subcategory' field",
+                                "E024",
+                                "A heat emitter has no type. Choose the emitter type.",
                             ));
                         };
-                        let Some(emitter_obj) =
+                        let Some(mut emitter_obj) =
                             self.build_wet_emitter_object(subcategory, &emitter_row)?
                         else {
                             continue;
@@ -12611,6 +15287,13 @@ impl JSONBuilder {
                             == Some("radiator")
                         {
                             has_radiator_emitters = true;
+                        }
+                        // An FHS underfloor heating product is not a HEM input: it goes to the metadata.
+                        if let Some(id) = emitter_obj.remove(FHS_UFH_PRODUCT_KEY) {
+                            fhs_ufh_products
+                                .entry(system_name.clone())
+                                .or_default()
+                                .insert(emitters_array.len().to_string(), id);
                         }
                         self.note_emitter_row(&system_name, emitters_array.len(), &emitter_row);
                         emitters_array.push(Value::Object(emitter_obj));
@@ -12624,6 +15307,13 @@ impl JSONBuilder {
                     }
                     system_obj.insert("emitters".to_string(), Value::Array(emitters_array));
                 }
+            }
+            // Each FHS underfloor heating product, by its space heating and emitter index, for the
+            // SAP export: HEM:FHS takes no product, and the engine reads no other metadata.
+            if !fhs_ufh_products.is_empty() {
+                result["metadata"]["underfloor_heating_products"] =
+                    serde_json::to_value(&fhs_ufh_products)
+                        .map_err(|e| BuildError::new("E_INTERNAL", &e.to_string()))?;
             }
             // Reconcile Zone.SpaceHeatSystem: reference every CSV-built wet system for this zone
             // (string if one, sorted JSON array if several) so upstream FHS preprocessing attaches
@@ -12937,9 +15627,25 @@ impl JSONBuilder {
         context
     }
 
+    /// An `orientation360` as the target takes it: the nearest whole degree on FHS
+    /// (`requires_integer_orientation`), else as given. A value that is not a number passes
+    /// through, so schema validation names it.
+    fn orientation_for_target(&self, value: &Value) -> Value {
+        if !self.profile.requires_integer_orientation() {
+            return value.clone();
+        }
+        match value
+            .as_f64()
+            .or_else(|| value.as_str().and_then(parse_finite))
+        {
+            Some(angle) => self.profile.orientation360_for_target(angle),
+            None => value.clone(),
+        }
+    }
+
     /// Coerce a CSV/extra_json value for a building-element property.
-    /// FHS rounds pitch/orientation360 to integers (schema requirement; core
-    /// keeps fractional user values untouched); other string values are
+    /// FHS rounds orientation360 to a whole degree (`requires_integer_orientation`;
+    /// pitch and every other target keep the value); other string values are
     /// coerced to the schema's number/boolean type. Unparseable strings pass
     /// through unchanged so schema validation flags them loudly.
     fn coerce_building_element_value(
@@ -12949,18 +15655,8 @@ impl JSONBuilder {
         schema_element_type: &str,
         floor_type: Option<&str>,
     ) -> Value {
-        if (key == "orientation360" || key == "pitch")
-            && self.profile.requires_integer_orientation_and_pitch()
-        {
-            if let Some(f) = value.as_f64() {
-                return Value::Number(serde_json::Number::from(f.round() as i64));
-            }
-            if let Some(s) = value.as_str() {
-                if let Some(num) = parse_finite(s) {
-                    return Value::Number(serde_json::Number::from(num.round() as i64));
-                }
-            }
-            return value.clone();
+        if key == "orientation360" && self.profile.requires_integer_orientation() {
+            return self.orientation_for_target(value);
         }
         if let Some(s) = value.as_str() {
             if self.is_property_numeric_type(key, schema_element_type, floor_type) {
@@ -13350,7 +16046,7 @@ impl JSONBuilder {
 
     /// Whether some ground floor type of this target takes `field`.
     pub(crate) fn a_floor_type_takes(&self, field: &str) -> bool {
-        crate::GROUND_FLOOR_TYPE_LABELS
+        crate::ground_floor_type_labels()
             .iter()
             .any(|(floor_type, _)| {
                 let context = serde_json::Map::from_iter([(
@@ -13419,8 +16115,15 @@ impl JSONBuilder {
     /// This recursively walks the JSON and removes any properties that aren't in the schema's properties list
     /// when additionalProperties is false
     pub fn cleanup_against_schema(&self, json_data: &mut Value) -> Result<(), BuildError> {
-        let (projected, omissions) = crate::finalization::project_model(json_data, &self.schema)
-            .map_err(|message| BuildError::new("E025", &message))?;
+        let (projected, mut omissions) =
+            crate::finalization::project_model(json_data, &self.schema)
+                .map_err(|message| BuildError::new("E025", &message))?;
+        if crate::takes_hemie_form(self.profile, json_data["IsExistingBuilding"] == true) {
+            let errors = self.non_fatal_errors.borrow();
+            omissions.retain(|notice| {
+                !crate::hemie::in_unconverted_system(json_data, &self.schema, &errors, &notice.path)
+            });
+        }
         *json_data = projected;
         self.schema_omissions.borrow_mut().extend(omissions);
         Ok(())
@@ -13592,6 +16295,7 @@ impl JSONBuilder {
                         .map(ToOwned::to_owned);
                     error_messages.push(format!("{message} at {path}"));
                     validation_errors.push(ValidationError {
+                        row_path: None,
                         code: "E046".to_string(),
                         path,
                         message,
@@ -13707,6 +16411,12 @@ impl JSONBuilder {
     }
 }
 
+/// An area in m² for a message: at most two decimals, no trailing zeros.
+fn round_area(area: f64) -> String {
+    let text = format!("{area:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 /// How an emitter's message names it: `named` and its row's name ("Fan coil 'Fan 1'"); with no
 /// name, `unnamed` and its space heating ("A fan coil in the space heating 'Zone 1'"), or "with no
 /// name" when it has none either.
@@ -13743,7 +16453,7 @@ fn fancoil_table_problem(
             .and_then(Value::as_f64)
             .is_none()
     }) {
-        "has a test point with no temperature difference. Enter it, or remove the test point."
+        "has a test point with no temperature difference. Enter the temperature difference, or remove the test point."
             .to_string()
     } else if outputs.len() != rows.len()
         || outputs
@@ -13762,7 +16472,8 @@ fn fancoil_table_problem(
         "has test points with different numbers of outputs. Give each test point one output for each fan speed."
             .to_string()
     } else if powers.is_some_and(|p| p.iter().any(|v| v.as_f64().is_none())) {
-        "has a fan power with no value. Enter it, or remove the fan power.".to_string()
+        "has a fan power with no value. Enter the fan power value, or remove the fan power."
+            .to_string()
     } else if powers.map_or(0, Vec::len) != outputs[0].len() {
         let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
         format!(
@@ -13794,9 +16505,42 @@ mod extra_json_merge_tests {
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
         result
+    }
+
+    /// A row name in a message (`choose_heat_source`) stays, even when another row holds it as
+    /// its key; a key no row is named stays renamed, and the message's own slot still wins.
+    #[test]
+    fn a_row_name_is_not_read_as_another_rows_key() {
+        let builder = JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+        builder.slot_rows.borrow_mut().extend([
+            ("/HeatSourceWet/hp".to_string(), "Heat Pump".to_string()),
+            ("/HeatSourceWet/Heat Pump".to_string(), "Boiler".to_string()),
+        ]);
+        assert_eq!(
+            builder.name_message("/SpaceHeatSystem/rads", "Choose 'Heat Pump' or 'Boiler'."),
+            "Choose 'Heat Pump' or 'Boiler'."
+        );
+        assert_eq!(
+            builder.name_message("", "'hp' needs a product."),
+            "'Heat Pump' needs a product."
+        );
+        assert_eq!(
+            builder.name_message("/HeatSourceWet/Heat Pump", "'Heat Pump' needs a product."),
+            "'Boiler' needs a product."
+        );
+        // A reference to a heat source by its key is named by the row that holds the key; one no row holds stays.
+        builder.heat_source_elements.borrow_mut().extend([
+            ("hp".to_string(), "Heat Pump".to_string()),
+            ("Heat Pump".to_string(), "Boiler".to_string()),
+        ]);
+        let coils = ["Heat Pump", "hp", "gone"].map(crate::epc_mappings::heat_source_ref);
+        assert_eq!(
+            builder.name_message("/HotWaterSource/hw", &coils.join(", ")),
+            "'Boiler', 'Heat Pump', 'gone'"
+        );
     }
 
     /// The whole merge, including the `extra_json` sanitize pass. `build_partial_json` skips
@@ -13807,6 +16551,34 @@ mod extra_json_merge_tests {
         let mut builder =
             JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
         builder.build_json(&data).expect("CSV should merge")
+    }
+
+    /// In every section, a blank or absent CSV cell drops the template's value for a field the
+    /// section owns, and a set cell wins (`clear_csv_owned_seed_fields`).
+    #[test]
+    fn a_blank_cell_never_keeps_the_template_value_in_any_section() {
+        for (section, field) in [
+            ("Exposed Elements", "area"),
+            ("Window Elements", "frame_area_fraction"),
+            ("Ground Elements", "perimeter"),
+            ("Non-Exposed Elements", "area"),
+            ("Thermal Bridging Elements", "length"),
+            ("Ventilation Systems", "area_cm2"),
+            ("Water Pipework", "length"),
+            ("On-Site Generation", "peak_power"),
+        ] {
+            let seed = serde_json::Map::from_iter([(field.to_string(), serde_json::json!(99.0))]);
+            for row in [
+                BTreeMap::new(),
+                BTreeMap::from([(field.to_string(), serde_json::json!(""))]),
+            ] {
+                let merged = overlay_row_onto_seed(seed.clone(), &row, section, &[]);
+                assert!(!merged.contains_key(field), "{section} {field}: {merged:?}");
+            }
+            let row = BTreeMap::from([(field.to_string(), serde_json::json!(7.0))]);
+            let merged = overlay_row_onto_seed(seed.clone(), &row, section, &[]);
+            assert_eq!(merged[field], serde_json::json!(7.0), "{section} {field}");
+        }
     }
 
     #[test]
@@ -13847,7 +16619,7 @@ Short wall,Dwelling,BuildingElementOpaque,0.28,90,0.1,2.8,0,0,,FALSE,,"0,1,0|0.1
             .filter(|n| n.path.ends_with("/orientation360"))
             .map(|n| n.message)
             .collect();
-        assert_eq!(notices[0], "Wall S faces 135° as drawn; its stated orientation of 225° is not used. Open and save the model to store it.");
+        assert_eq!(notices[0], "Wall S faces 135° as drawn; its stated orientation of 225° is not used. Open and save the model to store the drawn orientation.");
         assert_eq!(notices.len(), 3);
     }
 
@@ -14216,17 +16988,19 @@ ground 0,Living,BuildingElementGround,8,2,4,20,Slab_no_edge_insulation,2,0.2,"{"
         assert!(ground.contains_key("u_value"));
     }
 
+    /// HEM takes `total_area` and `perimeter` as the whole ground floor's (BS EN ISO 13370 B'):
+    /// a floor drawn in pieces sends each piece the storey's, in one zone as in more.
     #[test]
-    fn ground_total_area_defaults_to_each_object_area_on_the_same_floor() {
+    fn ground_total_area_and_perimeter_are_the_whole_storeys_in_one_zone() {
         let csv = r#"Zone
 Name,Type,volume,floor_area
 Living,Zone,100,50
 
 Ground Elements
-Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,extra_json
-ground 0a,Living,BuildingElementGround,20,,5,4,18,Slab_no_edge_insulation,,,{}
-ground 0b,Living,BuildingElementGround,22.37,,5,4,18,Slab_no_edge_insulation,,,{}
-ground 1,Living,BuildingElementGround,31,,5,4,18,Slab_no_edge_insulation,,,{}
+Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,coords,extra_json
+ground 0a,Living,BuildingElementGround,20,,5,4,13,Slab_no_edge_insulation,,,"0,0,0|5,0,0|5,4,0",{}
+ground 0b,Living,BuildingElementGround,22.37,,5,4,9.5,Slab_no_edge_insulation,,,"5,0,0|10,0,0|10,4,0",{}
+ground 1,Living,BuildingElementGround,31,,5,4,18,Slab_no_edge_insulation,,,"0,0,3|5,0,3|5,4,3",{}
 "#;
 
         let json = build_partial_json(csv, DEFAULTS_PATH);
@@ -14234,12 +17008,17 @@ ground 1,Living,BuildingElementGround,31,,5,4,18,Slab_no_edge_insulation,,,{}
             .as_object()
             .expect("ground elements should merge");
 
-        assert_eq!(grounds["ground 0a"]["total_area"].as_f64(), Some(20.0));
-        assert_eq!(grounds["ground 0b"]["total_area"].as_f64(), Some(22.37));
+        for name in ["ground 0a", "ground 0b"] {
+            assert_eq!(grounds[name]["total_area"].as_f64(), Some(42.37), "{name}");
+            assert_eq!(grounds[name]["perimeter"].as_f64(), Some(22.5), "{name}");
+        }
         assert_eq!(grounds["ground 1"]["total_area"].as_f64(), Some(31.0));
+        assert_eq!(grounds["ground 1"]["perimeter"].as_f64(), Some(18.0));
+        // Each piece keeps its own area.
+        assert_eq!(grounds["ground 0a"]["area"].as_f64(), Some(20.0));
     }
 
-    /// The editor's `deriveAutomaticGroundTotalAreas` checks the same table
+    /// The editor's `deriveGroundUValueBases` and `deriveAutomaticGroundTotalAreas` check the same table
     /// (`groundFloorArea.test.ts`).
     #[test]
     fn ground_total_area_gives_the_parity_tables_answers() {
@@ -14276,7 +17055,6 @@ ground 1,Living,BuildingElementGround,31,,5,4,18,Slab_no_edge_insulation,,,{}
                     out
                 })
                 .collect();
-            let totals = automatic_ground_total_areas(&rows).unwrap();
             let pieces: Vec<GroundPiece> = rows
                 .iter()
                 .zip(case["rows"].as_array().unwrap())
@@ -14291,27 +17069,14 @@ ground 1,Living,BuildingElementGround,31,,5,4,18,Slab_no_edge_insulation,,,{}
                 .collect();
             for (row, basis) in rows.iter().zip(ground_u_bases(&pieces)) {
                 let name = row["Name"].as_str().unwrap();
-                let want = &case["u_basis"][name];
-                if want.is_null() {
-                    continue;
-                }
                 let got = [basis.0, (basis.1 * 1e6).round() / 1e6];
-                let want: Vec<f64> = want
+                let want: Vec<f64> = case["whole_floor"][name]
                     .as_array()
-                    .unwrap()
+                    .unwrap_or_else(|| panic!("{}: no whole floor for {name}", case["id"]))
                     .iter()
                     .map(|v| v.as_f64().unwrap())
                     .collect();
-                assert_eq!(got.to_vec(), want, "{} U basis: {name}", case["id"]);
-            }
-            for row in &rows {
-                let name = row["Name"].as_str().unwrap();
-                assert_eq!(
-                    Some(totals[&ground_row_key(row)]),
-                    case["expected"][name].as_f64(),
-                    "{}: {name}",
-                    case["id"]
-                );
+                assert_eq!(got.to_vec(), want, "{}: {name}", case["id"]);
             }
         }
     }
@@ -14330,14 +17095,12 @@ kitchen ground,Kitchen,BuildingElementGround,22.37,,5,4,18,Slab_no_edge_insulati
 "#;
 
         let json = build_partial_json(csv, DEFAULTS_PATH);
-        assert_eq!(
-            json["Zone"]["Living"]["BuildingElement"]["living ground"]["total_area"].as_f64(),
-            Some(42.37),
-        );
-        assert_eq!(
-            json["Zone"]["Kitchen"]["BuildingElement"]["kitchen ground"]["total_area"].as_f64(),
-            Some(42.37),
-        );
+        for (zone, name) in [("Living", "living ground"), ("Kitchen", "kitchen ground")] {
+            let ground = &json["Zone"][zone]["BuildingElement"][name];
+            assert_eq!(ground["total_area"].as_f64(), Some(42.37), "{name}");
+            // The floor's perimeter goes with the floor's area, not the piece's own.
+            assert_eq!(ground["perimeter"].as_f64(), Some(36.0), "{name}");
+        }
     }
 
     #[test]
@@ -14357,8 +17120,44 @@ ground 1,Living,BuildingElementGround,31,,5,4,18,Slab_no_edge_insulation,,,{}
             .as_object()
             .expect("ground elements should merge");
 
+        // A typed total area is the storey's: the other piece takes it too.
         assert_eq!(grounds["ground 0"]["total_area"].as_f64(), Some(45.0));
-        assert_eq!(grounds["ground 1"]["total_area"].as_f64(), Some(31.0));
+        assert_eq!(grounds["ground 1"]["total_area"].as_f64(), Some(45.0));
+    }
+
+    #[test]
+    fn a_derived_ground_u_names_the_one_input_it_lacks() {
+        // F10: with only the wall thickness blank, the error asks for the wall thickness.
+        let csv = r#"Zone
+Name,Type,volume,floor_area
+Living,Zone,100,50
+
+Ground Elements
+Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,extra_json
+ground 0,Living,BuildingElementGround,8,2,4,20,Slab_no_edge_insulation,,,"{""thermal_resistance_floor_construction"":1}"
+"#;
+        let data = CSVParser::new().parse_csv(csv).expect("CSV should parse");
+        let mut builder =
+            JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+        let mut result = builder.defaults.clone();
+        builder
+            .build_zone_structure(&mut result, &data)
+            .expect("Zone structure should build");
+        builder
+            .process_root_level_sections(&mut result, &data, &|_| {})
+            .expect("Root sections should process");
+        let messages: Vec<String> = builder
+            .take_non_fatal_errors()
+            .into_iter()
+            .filter(|e| e.code == "E068")
+            .map(|e| e.message)
+            .collect();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].ends_with("Enter the wall thickness, or enter the floor's U-value."),
+            "{}",
+            messages[0]
+        );
     }
 
     #[test]
@@ -14387,7 +17186,7 @@ ground 0,Living,BuildingElementGround,8,2,4,20,Slab_edge_insulation,,0.2,"{{""th
                 .build_zone_structure(&mut result, &data)
                 .expect("Zone structure should build");
             builder
-                .process_root_level_sections(&mut result, &data)
+                .process_root_level_sections(&mut result, &data, &|_| {})
                 .expect("Root sections should process");
             let floor = result["Zone"]["Living"]["BuildingElement"]["ground 0"].clone();
             let e068 = builder
@@ -14447,9 +17246,10 @@ Basement floor,Living,BuildingElementGround,48,,,28,Heated_basement,2,0.3,"{floo
     }
 
     /// A bay roof's piece behind the wall over a cold loft is in the loft: it is not sent, with a
-    /// notice; the loft slope under it is sent whole.
+    /// notice; the loft slope under it is sent whole. Nor is another part's roof over a room in the roof (a tag with no
+    /// `part`): the room's slope under it is sent, so the loss there is counted once.
     #[test]
-    fn a_bay_roofs_piece_over_the_loft_is_not_sent() {
+    fn a_roof_piece_over_the_loft_or_a_room_is_not_sent() {
         let csv = r#"Metadata
 
 Zone
@@ -14460,6 +17260,7 @@ Exposed Elements
 Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
 Loft S,Living,BuildingElementOpaque,20,45,8,2.5,180,2.4,TRUE,FALSE,,"0,0,1|8,0,1|8,2.5,1|0,2.5,1",
 Bay 1 roof front slope over the loft,Living,BuildingElementOpaque,0.3,35,0.8,0.4,180,2.96,TRUE,FALSE,,"3,0,1|4,0,1|3.5,0.4,1","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""loft:Bay 1 front"",""part"":""bay-1"",""run_on"":""loft""}}"
+Roof 1 W3 slope over the loft,Living,BuildingElementOpaque,0.3,35,0.8,0.4,180,2.96,TRUE,FALSE,,"5,0,1|6,0,1|5.5,0.4,1","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""loft:W3"",""run_on"":""loft""}}"
 "#;
         let mut builder =
             JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
@@ -14470,16 +17271,15 @@ Bay 1 roof front slope over the loft,Living,BuildingElementOpaque,0.3,35,0.8,0.4
             .expect("Zone structure should build");
         let elements = &result["Zone"]["Living"]["BuildingElement"];
         assert!(elements.get("Loft S").is_some(), "{elements}");
-        assert!(
-            elements
-                .get("Bay 1 roof front slope over the loft")
-                .is_none(),
-            "{elements}"
-        );
-        assert!(builder.schema_omissions.borrow().iter().any(|o| o.code
-            == crate::target_mappings::TARGET_ELEMENT_OMITTED
-            && o.message
-                == "Vulcan does not enter 'Bay 1 roof front slope over the loft' in the model. It is the part of the bay roof over the loft, behind the house wall. The loft ceiling under it is entered."));
+        for (name, message) in [
+            ("Bay 1 roof front slope over the loft", "Vulcan does not enter 'Bay 1 roof front slope over the loft' in the model. It is the part of the roof over the loft, behind the house wall. The loft ceiling under it is entered."),
+            ("Roof 1 W3 slope over the loft", "Vulcan does not enter 'Roof 1 W3 slope over the loft' in the model. It is the part of the roof over the room in the roof. The room's slope under it is entered."),
+        ] {
+            assert!(elements.get(name).is_none(), "{elements}");
+            assert!(builder.schema_omissions.borrow().iter().any(|o| o.code
+                == crate::target_mappings::TARGET_ELEMENT_OMITTED
+                && o.message == message), "{name}");
+        }
     }
 
     /// A roof window in a loft roof, and a dormer on one, are build errors naming each: a loft
@@ -14548,11 +17348,11 @@ Rooflight,Living,BuildingElementTransparent,0.77,45,0.78,0.99,180,3,Loft S,"{{""
         assert!(messages(fhs(), csv("FALSE", "", "FALSE")).is_empty());
         // FHS states IsExistingBuilding too (the CLI and MCP helper run it): still refused.
         assert_eq!(messages(fhs(), csv("TRUE", "", "TRUE")), loft);
-        // HEM:EPC new build refuses here; an existing building's HEMIE conversion refuses it
-        // itself (E_EPC_HEMIE_ROOF), so it is not refused twice.
+        // HEM:EPC new build refuses here.
         assert_eq!(messages(epc(), csv("TRUE", "", "FALSE")), loft);
-        // HEM:EPC existing: HEMIE refuses the loft roof window (E_EPC_HEMIE_ROOF) but drops a
-        // loft dormer unsaid, so the dormer is refused here.
+        // HEM:EPC existing: the HEMIE conversion leaves the loft roof window out with a notice
+        // (`hemie::map_existing_building`) but drops a loft dormer unsaid, so the dormer is
+        // refused here.
         assert_eq!(messages(epc(), csv("TRUE", "", "TRUE")), loft[1..].to_vec());
         // A room in the roof's slope over its flat ceiling: the room is heated, so the fix is
         // to move the opening down onto the room's slope.
@@ -14561,9 +17361,21 @@ Rooflight,Living,BuildingElementTransparent,0.77,45,0.78,0.99,180,3,Loft S,"{{""
         for (builder, existing) in [(fhs(), "FALSE"), (epc(), "TRUE")] {
             let found = messages(builder, csv("TRUE", over, existing));
             assert_eq!(found.len(), 2, "{found:#?}");
-            assert!(found.iter().all(|(_, m)| m.ends_with(
-                "which is not the dwelling's envelope. Move it onto the room's slope, below the flat ceiling."
-            )), "{found:#?}");
+            let fixes: Vec<_> = found
+                .iter()
+                .map(|(_, m)| {
+                    m.split_once("which is not the dwelling's envelope. ")
+                        .map(|(_, fix)| fix)
+                })
+                .collect();
+            assert_eq!(
+                fixes,
+                [
+                    Some("Move the roof window onto the room's slope, below the flat ceiling."),
+                    Some("Move the dormer onto the room's slope, below the flat ceiling.")
+                ],
+                "{found:#?}"
+            );
         }
         // A set-in room's void slope, behind its knee wall: the same, onto the room's slope.
         let void =
@@ -14571,9 +17383,21 @@ Rooflight,Living,BuildingElementTransparent,0.77,45,0.78,0.99,180,3,Loft S,"{{""
         for (builder, existing) in [(fhs(), "FALSE"), (epc(), "TRUE")] {
             let found = messages(builder, csv("TRUE", void, existing));
             assert_eq!(found.len(), 2, "{found:#?}");
-            assert!(found.iter().all(|(_, m)| m.ends_with(
-                "which is not the dwelling's envelope. Move it onto the room's slope, above the knee wall."
-            )), "{found:#?}");
+            let fixes: Vec<_> = found
+                .iter()
+                .map(|(_, m)| {
+                    m.split_once("which is not the dwelling's envelope. ")
+                        .map(|(_, fix)| fix)
+                })
+                .collect();
+            assert_eq!(
+                fixes,
+                [
+                    Some("Move the roof window onto the room's slope, above the knee wall."),
+                    Some("Move the dormer onto the room's slope, above the knee wall.")
+                ],
+                "{found:#?}"
+            );
         }
         // Through the whole HEM:EPC existing-building conversion, which replaces the zone's
         // element errors with HEMIE's own: the loft dormer's error stays.
@@ -14598,6 +17422,108 @@ Rooflight,Living,BuildingElementTransparent,0.77,45,0.78,0.99,180,3,Loft S,"{{""
         );
     }
 
+    /// A dormer a redrawn roof left on no slope (its front wall names no slope, the editor's
+    /// `dormerOnHost`), and a saved dormer whose front window stands above its front wall's top
+    /// (an earlier editor drew one under a front wall below 0.3 m), are build errors naming their
+    /// fixes on every target, never sent as they are. A dormer on its slope with its window under
+    /// the wall's top is neither.
+    #[test]
+    fn a_dormer_on_no_slope_or_with_its_window_above_its_wall_is_a_build_error_on_every_target() {
+        // `parent`: the front wall's parent_element; `front`: the front height; `window`: the front
+        // window's height; `existing`: the IsExistingBuilding row.
+        let csv = |parent: &str, front: f64, window: f64, existing: &str| {
+            format!(
+                r#"Metadata
+IsExistingBuilding,{existing}
+
+Zone
+Name,Type,volume,floor_area
+Living,Zone,100,40
+
+Exposed Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Slope S,Living,BuildingElementOpaque,20,45,8,2.5,180,2.4,FALSE,FALSE,,"0,0,1|8,0,1|8,2.5,1|0,2.5,1",
+Dormer front,Living,BuildingElementOpaque,1.2,90,1,{front},180,2.6,FALSE,FALSE,{parent},"3,1,1|4,1,1","{{""dormer_bundle"":{{""kind"":""dormer"",""bundle_id"":""d1"",""bundle_name"":""Dormer 1"",""role"":""front-wall-anchor"",""host_element_name"":""Slope S"",""window_name"":""Dormer window"",""parameters"":{{""dormerType"":""flat"",""frontWallHeight"":{front},""windowSillHeight"":0.05,""windowHeight"":{window}}}}}}}"
+
+Window Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,extra_json
+Dormer window,Living,BuildingElementTransparent,0.15,90,0.6,0.25,180,2.65,Dormer front,"{{""g_value"":0.55}}"
+"#
+            )
+        };
+        let found = |mut builder: JSONBuilder, csv: String| {
+            let data = CSVParser::new().parse_csv(&csv).expect("CSV should parse");
+            let _ = builder.build_json(&data);
+            builder
+                .take_non_fatal_errors()
+                .into_iter()
+                .filter(|e| e.code.starts_with("E_DORMER_"))
+                .map(|e| (e.code, e.path, e.message))
+                .collect::<Vec<_>>()
+        };
+        let fhs = || JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+        let epc = || {
+            let mut builder = JSONBuilder::from_json_inputs(
+                include_str!("../../../data/schemas/hem_epc_orchestrator_input.schema.json"),
+                include_str!("../../../data/defaults/defaults_template_epc.json"),
+                ModelProfile::Epc,
+                &crate::VersionMetadata {
+                    hem_core_version: "2.0.0a4".into(),
+                    wrapper_version: Some("0.13.2".into()),
+                },
+            )
+            .expect("EPC builder");
+            builder.set_product_database(
+                crate::epc_products::ProductDatabase::parse(&crate::epc_products::tests::pinned())
+                    .unwrap(),
+            );
+            builder
+        };
+        let path = "/Zone/Living/BuildingElement/Dormer front".to_string();
+        let error =
+            |code: &str, message: &str| vec![(code.to_string(), path.clone(), message.to_string())];
+        let on_no_slope = error("E_DORMER_NOT_PLACED", "'Dormer 1' is on no roof slope. Open the dormer and choose 'Slope S' in On. The run stops until the dormer fits on a roof slope.");
+        // A 0.2 m front wall under a window 0.05 m up and 0.25 m high: 0.3 m, and 0.15 m to the
+        // top. That window is the smallest the editor takes, so a lower one is no fix.
+        let only_higher = error("E_DORMER_WINDOW_ABOVE_WALL", "The front window of 'Dormer 1' reaches above its front wall. Open the dormer and make the front height 0.45 m or more.");
+        // The HEM:EPC existing building runs through the whole HEMIE conversion, which replaces
+        // the zone's element errors with HEMIE's own: these stay.
+        for (builder, existing) in [(fhs(), "FALSE"), (epc(), "FALSE"), (epc(), "TRUE")] {
+            assert_eq!(
+                found(builder, csv("", 1.2, 0.25, existing)),
+                on_no_slope,
+                "{existing}"
+            );
+        }
+        for (builder, existing) in [(fhs(), "FALSE"), (epc(), "FALSE"), (epc(), "TRUE")] {
+            assert_eq!(
+                found(builder, csv("Slope S", 0.2, 0.25, existing)),
+                only_higher,
+                "{existing}"
+            );
+        }
+        for (builder, existing) in [(fhs(), "FALSE"), (epc(), "FALSE"), (epc(), "TRUE")] {
+            assert!(
+                found(builder, csv("Slope S", 1.2, 0.25, existing)).is_empty(),
+                "{existing}"
+            );
+        }
+        // A 0.3 m front wall under a 0.4 m window: the smallest window fits, so a lower one is a fix.
+        assert_eq!(
+            found(fhs(), csv("Slope S", 0.3, 0.4, "FALSE")),
+            error("E_DORMER_WINDOW_ABOVE_WALL", "The front window of 'Dormer 1' reaches above its front wall. Open the dormer and make the front height 0.6 m or more. Or make the window lower.")
+        );
+        // With the slope it names gone, or only a wall of that name, the fix is to move or delete it.
+        assert_eq!(
+            found(fhs(), csv("", 1.2, 0.25, "FALSE").replace("Slope S,Living,BuildingElementOpaque,20,45", "Slope S,Living,BuildingElementOpaque,20,90")),
+            error("E_DORMER_NOT_PLACED", "'Dormer 1' is on no roof slope. Move the dormer onto a roof slope, then open the dormer and choose the slope in On, or delete the dormer. The run stops until the dormer fits on a roof slope.")
+        );
+        assert_eq!(
+            found(fhs(), csv("", 1.2, 0.25, "FALSE").replace("Slope S,Living", "Other slope,Living")),
+            error("E_DORMER_NOT_PLACED", "'Dormer 1' is on no roof slope. Move the dormer onto a roof slope, then open the dormer and choose the slope in On, or delete the dormer. The run stops until the dormer fits on a roof slope.")
+        );
+    }
+
     fn below_ground_notices(builder: &JSONBuilder) -> Vec<String> {
         builder
             .take_schema_omissions()
@@ -14608,69 +17534,6 @@ Rooflight,Living,BuildingElementTransparent,0.77,45,0.78,0.99,180,3,Loft S,"{{""
     }
 
     type BasementBuild = (Value, Vec<String>, Vec<ValidationError>);
-
-    /// The walls audit's `party_door` and `sheltered` models, cut to the door and its host.
-    fn door_in_non_exposed_wall_csv(host_type: &str) -> String {
-        format!(
-            r#"Zone
-Name,Type,volume,floor_area
-Living,Zone,100,50
-
-Exposed Elements
-Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
-Wall (S),Living,BuildingElementOpaque,18.06,90,8,2.7,180,0,FALSE,FALSE,,,"{{""u_value"":0.3}}"
-Front Door,Living,BuildingElementOpaque,2.1,90,1,2.1,180,0,FALSE,TRUE,Wall (S),,"{{""u_value"":1.4}}"
-Side Door,Living,BuildingElementOpaque,2.1,90,1,2.1,90,0,FALSE,TRUE,Wall (E),,"{{""u_value"":1.4}}"
-
-Non-Exposed Elements
-Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
-Wall (E),Living,{host_type},16.2,90,6,2.7,0,,,"{{""u_value"":0.3,""thermal_resistance_unconditioned_space"":0.4}}"
-"#
-        )
-    }
-
-    #[test]
-    fn a_door_in_a_party_or_sheltered_wall_stops_a_full_input_conversion_by_name() {
-        for (host, kind, action) in [
-            (
-                "BuildingElementPartyWall",
-                "a party wall",
-                "Delete the door: a door to the next dwelling is part of the party wall, which loses no heat.",
-            ),
-            (
-                "BuildingElementAdjacentUnconditionedSpace_Simple",
-                "a wall to an unheated space",
-                "Draw it as its own wall to the unheated space, with the door's U-value, in place of the door.",
-            ),
-        ] {
-            for schema in [
-                SCHEMA_PATH,
-                crate::schema_paths::FHS_UPSTREAM_SCHEMA_REL_PATH,
-            ] {
-                let (_, _, errors) =
-                    heated_basement_build_csv(schema, &door_in_non_exposed_wall_csv(host));
-                let doors: Vec<_> = errors.iter().filter(|e| e.code == "E070").collect();
-                assert_eq!(doors.len(), 1, "{host} {schema}: {errors:#?}");
-                assert_eq!(doors[0].path, "/Zone/Living/BuildingElement/Side Door");
-                assert_eq!(
-                    doors[0].message,
-                    format!("Door 'Side Door' is in 'Wall (E)', {kind}, which this target cannot take as a door: it would go to HEM as a door to outside air. {action}")
-                );
-            }
-        }
-    }
-
-    fn heated_basement_build_csv(schema: &str, csv: &str) -> BasementBuild {
-        let data = CSVParser::new().parse_csv(csv).expect("CSV should parse");
-        let mut builder = JSONBuilder::new(schema, DEFAULTS_PATH).expect("Builder should init");
-        let mut result = builder.defaults.clone();
-        builder
-            .build_zone_structure(&mut result, &data)
-            .expect("Zone structure should build");
-        let elements = result["Zone"]["Living"]["BuildingElement"].clone();
-        let notices = below_ground_notices(&builder);
-        (elements, notices, builder.take_non_fatal_errors())
-    }
 
     /// HEM:EPC new build, the whole merge.
     fn epc_heated_basement_build_csv(csv: &str) -> BasementBuild {
@@ -14698,30 +17561,74 @@ Wall (E),Living,{host_type},16.2,90,6,2.7,0,,,"{{""u_value"":0.3,""thermal_resis
     const DERIVED_U: &str =
         r#"{""thermal_resistance_floor_construction"":1,""thermal_resist_walls_base"":0.5}"#;
 
+    /// FHS and Core, the whole build, the basement typed on its row with no points and its U from
+    /// its construction resistance: the floor's own U (not HEM:EPC's weighting) joins the walls
+    /// below ground in one ground element of A + z·P = 48 + 2 x 28 = 104 m², and the zone's walls
+    /// go from ground level up. Before, the zone stage took the floor alone and the walls below
+    /// ground were left out of the loss.
     #[test]
-    fn fhs_and_core_take_the_basement_floor_alone_and_send_its_walls_as_drawn() {
+    fn fhs_and_core_carry_a_typed_heated_basements_walls_below_ground_in_its_floor() {
+        let inputs = serde_json::json!({"total_area": 48, "perimeter": 28, "thickness_walls": 0.3,
+            "thermal_resistance_floor_construction": 1, "depth_basement_floor": 2,
+            "thermal_resist_walls_base": 0.5});
+        let inputs = inputs.as_object().unwrap();
+        let u_bf = crate::ground_u_value::basement_floor_u(inputs).unwrap();
+        let (zp, u_bw) = crate::ground_u_value::heated_basement_walls(inputs).unwrap();
+        let u = ((48.0 * u_bf + zp * u_bw) / (48.0 + zp) * 1e4).round() / 1e4;
         for schema in [
             SCHEMA_PATH,
             crate::schema_paths::FHS_UPSTREAM_SCHEMA_REL_PATH,
         ] {
-            let (elements, notices, _) =
-                heated_basement_build_csv(schema, &heated_basement_csv(DERIVED_U));
-            let floor = elements["Basement floor"].as_object().unwrap();
-            assert_eq!(
-                floor["u_value"].as_f64(),
-                crate::ground_u_value::ground_floor_u_value(floor, None, false),
-                "{schema}"
-            );
-            assert_ne!(
-                floor["u_value"].as_f64(),
-                crate::ground_u_value::ground_floor_u_value(floor, None, true),
-                "{schema}"
-            );
-            assert_eq!(elements["W0"]["base_height"], -2.0);
-            assert_eq!(elements["W0"]["area"], 21.4);
-            assert_eq!(elements["B0"]["area"], 16.0);
-            assert!(notices.is_empty(), "{notices:?}");
+            let data = CSVParser::new()
+                .parse_csv(&heated_basement_csv(DERIVED_U))
+                .expect("CSV should parse");
+            let mut builder = JSONBuilder::new(schema, DEFAULTS_PATH).expect("Builder should init");
+            let model = builder.build_json(&data).expect("build");
+            let elements = &model["Zone"]["Living"]["BuildingElement"];
+            let floor = &elements["Basement floor"];
+            assert_eq!(floor["u_value"].as_f64(), Some(u), "{schema}: {floor}");
+            assert_eq!(floor["total_area"], 104.0, "{schema}: {floor}");
+            assert_eq!(elements["W0"]["base_height"], 0.0, "{schema}");
+            assert!(elements.get("B0").is_none(), "{schema}");
         }
+    }
+
+    /// A wall drawn below ground names the fix that keeps the basement: a basement floor type on
+    /// the floor under it, which takes its walls (`absorb_basements`), or a start at ground level.
+    #[test]
+    fn a_wall_below_ground_is_cleared_by_a_basement_floor_type_under_it() {
+        let csv = |floor_type: &str| {
+            heated_basement_csv(r#"{""thermal_resistance_floor_construction"":1}"#)
+                .replacen(
+                    "W0,Living,BuildingElementOpaque,21.4,90,8,2.8,0,-2,FALSE,FALSE,,,",
+                    "W0,Living,BuildingElementOpaque,21.4,90,8,2.8,0,-2,FALSE,FALSE,,\"0,0,-2|8,0,-2\",",
+                    1,
+                )
+                .replacen(
+                    "Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,extra_json\nBasement floor,Living,BuildingElementGround,48,,,28,Heated_basement,2,0.3,",
+                    &format!("Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,coords,extra_json\nBasement floor,Living,BuildingElementGround,48,,,28,{floor_type},2,0.3,\"0,0,-2|8,0,-2|8,6,-2|0,6,-2\","),
+                    1,
+                )
+        };
+        let below = |floor_type: &str| {
+            let data = CSVParser::new()
+                .parse_csv(&csv(floor_type))
+                .expect("CSV should parse");
+            let mut builder =
+                JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+            let _ = builder.build_json(&data);
+            builder
+                .take_non_fatal_errors()
+                .into_iter()
+                .filter(|e| e.code == "E_BELOW_GROUND" && e.path.contains("/W0/"))
+                .map(|e| e.message)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            below("Slab_no_edge_insulation"),
+            ["'W0' starts 2 m below ground, and HEM takes walls, windows and doors from ground level up. Choose Heated basement or Unheated basement as the floor type of the floor under 'W0', or start 'W0' at ground level."]
+        );
+        assert_eq!(below("Heated_basement"), Vec::<String>::new());
     }
 
     /// The basement walls are read from their drawn coords: a trailing '|' ends the list, and a
@@ -14777,6 +17684,200 @@ Wall (E),Living,{host_type},16.2,90,6,2.7,0,,,"{{""u_value"":0.3,""thermal_resis
         );
     }
 
+    /// A part basement as the editor draws it (geometry editor `setWallOnGroundFloor`): on the
+    /// ground storey, the walls over the basement floor run from that floor (1.9 m down) to the
+    /// storey's top, 4.4 m high; the walls beside it stand on the ground, 2.5 m high. Each
+    /// basement wall goes to HEM from the ground up (2.5 m), and its part below ground goes once,
+    /// in the basement floor (z·P = 1.9 × 16 m: its area on FHS and Core, its U-value on EPC).
+    #[test]
+    fn a_part_basements_walls_go_once_above_ground_and_once_in_the_floor() {
+        let csv = |extra_columns: &str| {
+            format!(
+                r#"Zone
+Name,Type,volume,floor_area
+Living,Zone,100,40
+
+Exposed Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+B S,Living,BuildingElementOpaque,26.4,90,6,4.4,180,-1.9,FALSE,FALSE,,"0,0,0|6,0,0","{{""thermal_resistance_construction"":2}}"
+B W,Living,BuildingElementOpaque,17.6,90,4,4.4,270,-1.9,FALSE,FALSE,,"0,4,0|0,0,0","{{""thermal_resistance_construction"":2}}"
+B N,Living,BuildingElementOpaque,26.4,90,6,4.4,0,-1.9,FALSE,FALSE,,"6,4,0|0,4,0","{{""thermal_resistance_construction"":2}}"
+G S,Living,BuildingElementOpaque,10,90,4,2.5,180,0,FALSE,FALSE,,"6,0,0|10,0,0","{{""thermal_resistance_construction"":2}}"
+G E,Living,BuildingElementOpaque,10,90,4,2.5,90,0,FALSE,FALSE,,"10,0,0|10,4,0","{{""thermal_resistance_construction"":2}}"
+G N,Living,BuildingElementOpaque,10,90,4,2.5,0,0,FALSE,FALSE,,"10,4,0|6,4,0","{{""thermal_resistance_construction"":2}}"
+
+Ground Elements
+Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,coords,extra_json
+Basement floor,Living,BuildingElementGround,24,,,16,Heated_basement,1.9,0.3,"0,0,0|6,0,0|6,4,0|0,4,0","{extra_columns}"
+"#
+            )
+        };
+        let check = |elements: &Value, errors: &[ValidationError], label: &str| {
+            assert!(
+                !errors
+                    .iter()
+                    .any(|e| e.code == "E_BELOW_GROUND" || e.code == "E055"),
+                "{label}: {errors:#?}"
+            );
+            let num = |name: &str, key: &str| elements[name][key].as_f64().unwrap();
+            for name in ["B S", "B W", "B N"] {
+                assert_eq!(num(name, "base_height"), 0.0, "{label} {name}");
+                assert!((num(name, "height") - 2.5).abs() < 1e-9, "{label} {name}");
+                let width = if name == "B W" { 4.0 } else { 6.0 };
+                assert!(
+                    (num(name, "area") - width * 2.5).abs() < 1e-6,
+                    "{label} {name}"
+                );
+            }
+            for name in ["G S", "G E", "G N"] {
+                assert_eq!(num(name, "base_height"), 0.0, "{label} {name}");
+                assert_eq!(num(name, "area"), 10.0, "{label} {name}");
+            }
+        };
+        // FHS and Core: one ground element of the floor and the walls below ground, 24 + 1.9 × 16 m².
+        let fhs_floor = |elements: &Value, label: &str| {
+            let total = elements["Basement floor"]["total_area"].as_f64().unwrap();
+            assert!(
+                (total - (24.0 + 1.9 * 16.0)).abs() < 1e-3,
+                "{label}: {total}"
+            );
+        };
+        for schema in [
+            SCHEMA_PATH,
+            crate::schema_paths::FHS_UPSTREAM_SCHEMA_REL_PATH,
+        ] {
+            let data = CSVParser::new()
+                .parse_csv(&csv(DERIVED_U))
+                .expect("CSV should parse");
+            let mut builder = JSONBuilder::new(schema, DEFAULTS_PATH).expect("Builder should init");
+            let model = builder.build_json(&data).expect("build");
+            let elements = &model["Zone"]["Living"]["BuildingElement"];
+            check(elements, &builder.take_non_fatal_errors(), schema);
+            fhs_floor(elements, schema);
+        }
+        // EPC: the floor's U-value is the whole basement's, its walls below ground included.
+        let (elements, _, errors) = epc_heated_basement_build_csv(&csv(DERIVED_U));
+        check(&elements, &errors, "EPC");
+        let floor = elements["Basement floor"].as_object().unwrap();
+        assert_eq!(
+            floor["u_value"].as_f64(),
+            crate::ground_u_value::ground_floor_u_value(floor, None, true)
+        );
+        // A step down to a garage beside the basement, off its floor's outline, is not the
+        // basement's: it goes as drawn, and the basement's walls are still cut at the ground.
+        let stepped = csv(DERIVED_U).replace(
+            "G E,Living,BuildingElementOpaque,10,90,4,2.5,90,0,",
+            "G E,Living,BuildingElementOpaque,11.2,90,4,2.8,90,-0.3,",
+        );
+        let data = CSVParser::new()
+            .parse_csv(&stepped)
+            .expect("CSV should parse");
+        let mut builder =
+            JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+        let model = builder.build_json(&data).expect("build");
+        let named_below = |errors: &[ValidationError]| -> Vec<String> {
+            errors
+                .iter()
+                .filter(|e| e.code == "E_BELOW_GROUND")
+                .map(|e| e.path.clone())
+                .collect()
+        };
+        assert_eq!(
+            named_below(&builder.take_non_fatal_errors()),
+            ["/Zone/Living/BuildingElement/G E/base_height"],
+            "Core"
+        );
+        let (epc, _, epc_errors) = epc_heated_basement_build_csv(&stepped);
+        assert_eq!(
+            named_below(&epc_errors),
+            ["/Zone/Living/BuildingElement/G E/base_height"],
+            "EPC"
+        );
+        // A basement drawn as two floors: a wall along both is the basement's, and is cut.
+        let split = csv(DERIVED_U).replace(
+            r#"Basement floor,Living,BuildingElementGround,24,,,16,Heated_basement,1.9,0.3,"0,0,0|6,0,0|6,4,0|0,4,0","#,
+            &format!(
+                "Basement floor,Living,BuildingElementGround,12,,,14,Heated_basement,1.9,0.3,\"0,0,0|3,0,0|3,4,0|0,4,0\",\"{DERIVED_U}\"\nBasement east,Living,BuildingElementGround,12,,,14,Heated_basement,1.9,0.3,\"3,0,0|6,0,0|6,4,0|3,4,0\","
+            ),
+        );
+        assert_ne!(split, csv(DERIVED_U));
+        let (two, _, two_errors) = epc_heated_basement_build_csv(&split);
+        assert!(named_below(&two_errors).is_empty(), "{two_errors:#?}");
+        assert_eq!(two["B S"]["base_height"].as_f64(), Some(0.0));
+        for (elements, label) in [
+            (&model["Zone"]["Living"]["BuildingElement"], "Core"),
+            (&epc, "EPC"),
+        ] {
+            let num = |name: &str, key: &str| elements[name][key].as_f64().unwrap();
+            assert_eq!(
+                (
+                    num("G E", "base_height"),
+                    num("G E", "height"),
+                    num("G E", "area")
+                ),
+                (-0.3, 2.8, 11.2),
+                "{label}"
+            );
+            assert_eq!(num("B S", "base_height"), 0.0, "{label}");
+        }
+        // Core: an unheated basement drawn as two floors takes the wall along both into the
+        // basement, as the cut reads the outlines: none is left below ground.
+        let mut core_split =
+            JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+        let core_two = core_split
+            .build_json(
+                &CSVParser::new()
+                    .parse_csv(&split.replace("Heated_basement", "Unheated_basement"))
+                    .expect("CSV should parse"),
+            )
+            .expect("build");
+        assert!(named_below(&core_split.take_non_fatal_errors()).is_empty());
+        assert!(core_two["Zone"]["Living"]["BuildingElement"]["B S"].is_null());
+        // A line across the basement's corner has its ends on the outline, not its middle: it is
+        // not the basement's, so it is named.
+        let across = csv(DERIVED_U).replace(
+            "G S,Living,",
+            "D,Living,BuildingElementOpaque,31.7,90,7.21,4.4,0,-1.9,FALSE,FALSE,,\"0,0,0|6,4,0\",\"{\"\"thermal_resistance_construction\"\":2}\"\nG S,Living,",
+        );
+        let (_, _, across_errors) = epc_heated_basement_build_csv(&across);
+        assert_eq!(
+            named_below(&across_errors),
+            ["/Zone/Living/BuildingElement/D/base_height"]
+        );
+    }
+
+    /// A wall or door with no base height is refused by name: HEM needs one, and 0 (the ground)
+    /// is not where an upstairs wall stands. The walls that state one still set the dwelling's level.
+    #[test]
+    fn a_wall_with_no_base_height_is_named() {
+        let csv = r#"Zone
+Name,Type,volume,floor_area
+Living,Zone,100,50
+
+Exposed Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+W0,Living,BuildingElementOpaque,20,90,8,2.5,0,0,FALSE,FALSE,,"0,0,0|8,0,0","{""thermal_resistance_construction"":2}"
+Up,Living,BuildingElementOpaque,20,90,8,2.5,0,,FALSE,FALSE,,"0,0,1|8,0,1","{""thermal_resistance_construction"":2}"
+"#;
+        let data = CSVParser::new().parse_csv(csv).expect("CSV should parse");
+        let mut builder =
+            JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+        let _ = builder.build_json(&data);
+        let named: Vec<(String, String)> = builder
+            .take_non_fatal_errors()
+            .into_iter()
+            .filter(|e| e.code == "E_NO_BASE_HEIGHT")
+            .map(|e| (e.path, e.message))
+            .collect();
+        assert_eq!(
+            named,
+            [(
+                "/Zone/Living/BuildingElement/Up/base_height".to_string(),
+                "'Up' has no base height. Enter its base height.".to_string()
+            )]
+        );
+    }
+
     /// FHS and Core cannot send a wall, window or door below ground (every target schema's base
     /// height has a minimum of 0), so each one the editor draws below ground is named.
     #[test]
@@ -14785,9 +17886,10 @@ Wall (E),Living,{host_type},16.2,90,6,2.7,0,,,"{{""u_value"":0.3,""thermal_resis
             SCHEMA_PATH,
             crate::schema_paths::FHS_UPSTREAM_SCHEMA_REL_PATH,
         ] {
-            let data = CSVParser::new()
-                .parse_csv(&heated_basement_csv(DERIVED_U))
-                .expect("CSV should parse");
+            // A slab under them: a basement floor would take the walls (`absorb_basements`).
+            let csv = heated_basement_csv(DERIVED_U)
+                .replace(",Heated_basement,", ",Slab_no_edge_insulation,");
+            let data = CSVParser::new().parse_csv(&csv).expect("CSV should parse");
             let mut builder = JSONBuilder::new(schema, DEFAULTS_PATH).expect("Builder should init");
             builder.build_json(&data).expect("build");
             let named: Vec<String> = builder
@@ -14800,6 +17902,183 @@ Wall (E),Living,{host_type},16.2,90,6,2.7,0,,,"{{""u_value"":0.3,""thermal_resis
             assert_eq!(
                 named,
                 ["W0", "W1", "B0", "D0", "D1", "Low"].map(at),
+                "{schema}"
+            );
+        }
+    }
+
+    /// A wall below ground off a drawn heated basement's outline is not the basement's: choosing
+    /// a basement floor under it is still its fix, so it keeps that message.
+    #[test]
+    fn a_wall_off_a_drawn_heated_basement_keeps_the_basement_fix() {
+        let csv = r#"Zone
+Name,Type,volume,floor_area
+Living,Zone,100,50
+
+Exposed Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+W0,Living,BuildingElementOpaque,22.4,90,8,2.8,0,-2,FALSE,FALSE,,"0,0,-2|8,0,-2","{""thermal_resistance_construction"":2}"
+X,Living,BuildingElementOpaque,16.8,90,6,2.8,0,-1,FALSE,FALSE,,"20,0,-1|26,0,-1","{""thermal_resistance_construction"":2}"
+
+Ground Elements
+Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,coords,extra_json
+Basement floor,Living,BuildingElementGround,48,,,28,Heated_basement,2,0.3,"0,0,-2|8,0,-2|8,6,-2|0,6,-2","{""thermal_resistance_floor_construction"":1,""thermal_resist_walls_base"":0.5}"
+"#;
+        for schema in [
+            SCHEMA_PATH,
+            crate::schema_paths::FHS_UPSTREAM_SCHEMA_REL_PATH,
+        ] {
+            let data = CSVParser::new().parse_csv(csv).expect("CSV should parse");
+            let mut builder = JSONBuilder::new(schema, DEFAULTS_PATH).expect("Builder should init");
+            let model = builder.build_json(&data).expect("build");
+            assert_eq!(
+                model["Zone"]["Living"]["BuildingElement"]["W0"]["base_height"], 0.0,
+                "{schema}"
+            );
+            let named: Vec<(String, String)> = builder
+                .take_non_fatal_errors()
+                .into_iter()
+                .filter(|e| e.code == "E_BELOW_GROUND")
+                .map(|e| (e.path, e.message))
+                .collect();
+            assert_eq!(
+                named,
+                [(
+                    "/Zone/Living/BuildingElement/X/base_height".to_string(),
+                    "'X' starts 1 m below ground, and HEM takes walls, windows and doors from ground level up. Choose Heated basement or Unheated basement as the floor type of the floor under 'X', or start 'X' at ground level.".to_string()
+                )],
+                "{schema}"
+            );
+        }
+    }
+
+    /// The same drawing over a heated basement typed with no points: the basement takes the
+    /// zone's walls below ground (W0 and W1 cut at ground level, B0 not sent, each named in the
+    /// notice), and each door and window left below ground is named with a fix that is true now
+    /// a basement is chosen.
+    #[test]
+    fn fhs_and_core_name_each_opening_left_below_a_heated_basement() {
+        // (elements, cut notices, E_BELOW_GROUND (path, message), E055 paths)
+        type Build = (Value, Vec<String>, Vec<(String, String)>, Vec<String>);
+        let build = |schema: &str, csv: &str| -> Build {
+            let data = CSVParser::new().parse_csv(csv).expect("CSV should parse");
+            let mut builder = JSONBuilder::new(schema, DEFAULTS_PATH).expect("Builder should init");
+            let model = builder.build_json(&data).expect("build");
+            let notices = builder
+                .take_schema_omissions()
+                .into_iter()
+                .map(|n| n.message)
+                .filter(|m| m.starts_with("Walls "))
+                .collect();
+            let errors = builder.take_non_fatal_errors();
+            (
+                model["Zone"]["Living"]["BuildingElement"].clone(),
+                notices,
+                errors
+                    .iter()
+                    .filter(|e| e.code == "E_BELOW_GROUND")
+                    .map(|e| (e.path.clone(), e.message.clone()))
+                    .collect(),
+                errors
+                    .iter()
+                    .filter(|e| e.code == "E055")
+                    .map(|e| e.path.clone())
+                    .collect(),
+            )
+        };
+        let at = |name: &str, depth: &str| {
+            (
+                format!("/Zone/Living/BuildingElement/{name}/base_height"),
+                format!("'{name}' starts {depth} m below ground, and HEM takes walls, windows and doors from ground level up. Start '{name}' at ground level, or delete '{name}'."),
+            )
+        };
+        let close = |v: &Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1e-6;
+        for schema in [
+            SCHEMA_PATH,
+            crate::schema_paths::FHS_UPSTREAM_SCHEMA_REL_PATH,
+        ] {
+            let csv = heated_basement_csv(DERIVED_U);
+            let (elements, notices, named, _) = build(schema, &csv);
+            assert_eq!(elements["W0"]["base_height"], 0.0, "{schema}");
+            assert_eq!(elements["W1"]["base_height"], 0.0, "{schema}");
+            assert!(elements.get("B0").is_none(), "{schema}");
+            assert_eq!(
+                notices,
+                ["Walls 'W0', 'W1', 'B0' are sent to HEM from ground level up only, and a wall wholly below ground is not sent: the heated basement floor's U-value includes the basement walls below ground."],
+                "{schema}"
+            );
+            assert_eq!(
+                named,
+                [at("D0", "1.8"), at("D1", "1"), at("Low", "1.5")],
+                "{schema}"
+            );
+            // W1 (6 m wide, 2 m below ground) loses its opaque part below ground: 6 x 2 less
+            // D0's 1.8 m² and Low's 1 m² below ground, so 13.8 - 9.2 = 4.6 m², 0.8 m high.
+            assert!(
+                close(&elements["W1"]["area"], 4.6),
+                "{schema}: {}",
+                elements["W1"]
+            );
+            assert!(
+                close(&elements["W1"]["height"], 0.8),
+                "{schema}: {}",
+                elements["W1"]
+            );
+
+            // The user starts each at ground level: none is named, and W1's part below ground
+            // is now all opaque, 13.8 - 12 = 1.8 m².
+            let moved = csv
+                .replace(",90,-1.8,FALSE,TRUE,W1,", ",90,0,FALSE,TRUE,W1,")
+                .replace(",270,-1,FALSE,TRUE,,", ",270,0,FALSE,TRUE,,")
+                .replace(",90,-1.5,W1,", ",90,0,W1,");
+            let (elements, _, named, _) = build(schema, &moved);
+            assert!(named.is_empty(), "{schema}: {named:?}");
+            assert!(
+                close(&elements["W1"]["area"], 1.8),
+                "{schema}: {}",
+                elements["W1"]
+            );
+            assert!(
+                close(&elements["W1"]["height"], 0.8),
+                "{schema}: {}",
+                elements["W1"]
+            );
+
+            // The user deletes Low: W1's net area grows by its 1 m² to 14.8, and with only D0's
+            // 1.8 m² below ground W1 keeps 14.8 - 10.2 = 4.6 m² above ground.
+            let deleted: String = csv
+                .lines()
+                .filter(|l| !l.starts_with("Low,"))
+                .map(|l| {
+                    l.replacen(
+                        "W1,Living,BuildingElementOpaque,13.8,",
+                        "W1,Living,BuildingElementOpaque,14.8,",
+                        1,
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let (elements, _, named, _) = build(schema, &deleted);
+            assert!(elements.get("Low").is_none(), "{schema}");
+            assert_eq!(named, [at("D0", "1.8"), at("D1", "1")], "{schema}");
+            assert!(
+                close(&elements["W1"]["area"], 4.6),
+                "{schema}: {}",
+                elements["W1"]
+            );
+
+            // A wall whose area is less than its part below ground is not cut: its E055 names
+            // the fix (its area), and no second message says it is below ground.
+            let small = csv.replacen(
+                "W0,Living,BuildingElementOpaque,21.4,",
+                "W0,Living,BuildingElementOpaque,5,",
+                1,
+            );
+            let (_, _, named, e055) = build(schema, &small);
+            assert_eq!(e055, ["/Zone/Living/BuildingElement/W0/area"], "{schema}");
+            assert_eq!(
+                named,
+                [at("D0", "1.8"), at("D1", "1"), at("Low", "1.5")],
                 "{schema}"
             );
         }
@@ -14868,7 +18147,7 @@ Wall (E),Living,{host_type},16.2,90,6,2.7,0,,,"{{""u_value"":0.3,""thermal_resis
         );
         assert_eq!(
             floor[0].message,
-            "'Floor' has no floor type. Choose it on the floor."
+            "'Floor' has no floor type. Choose the floor type on the floor."
         );
     }
 
@@ -14955,15 +18234,163 @@ Wall (E),Living,{host_type},16.2,90,6,2.7,0,,,"{{""u_value"":0.3,""thermal_resis
     }
 
     #[test]
-    fn epc_walls_of_a_heated_basement_with_a_stated_u_value_are_sent_as_drawn() {
-        // A stated U may be the basement floor's alone, so the walls below ground stay walls.
+    fn epc_walls_of_a_heated_basement_with_a_stated_u_value_are_cut_at_the_ground() {
+        // A stated U is the whole basement's, as a derived one is: the walls below ground are in it.
         let stated = r#"{""u_value"":0.2,""thermal_resistance_floor_construction"":1,""thermal_resist_walls_base"":0.5}"#;
-        let (elements, notices, _) = epc_heated_basement_build_csv(&heated_basement_csv(stated));
+        let (elements, notices, errors) =
+            epc_heated_basement_build_csv(&heated_basement_csv(stated));
         assert_eq!(elements["Basement floor"]["u_value"], 0.2);
-        assert_eq!(elements["W0"]["base_height"], -2.0);
-        assert_eq!(elements["W0"]["area"], 21.4);
-        assert_eq!(elements["B0"]["area"], 16.0);
-        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(elements["W0"]["base_height"], 0.0);
+        assert!((elements["W0"]["area"].as_f64().unwrap() - (21.4 - 16.0)).abs() < 1e-9);
+        assert!(notices[0].contains("'W0'"), "{notices:?}");
+        assert!(
+            !errors.iter().any(|e| e.code == "E_BELOW_GROUND"),
+            "{errors:#?}"
+        );
+    }
+
+    /// A heated basement typed on a row with a blank coords cell (a CSV, the API) beside a drawn
+    /// slab on the same storey, on Core and FHS, with the whole build: (floor, slab elements,
+    /// non-fatal errors).
+    fn undrawn_heated_basement(
+        schema: &str,
+        floor_extra: &str,
+    ) -> (Value, Value, Vec<ValidationError>) {
+        heated_basement_beside_a_slab(schema, "", floor_extra)
+    }
+
+    /// The same with `coords` on the basement's row ("" for none).
+    fn heated_basement_beside_a_slab(
+        schema: &str,
+        coords: &str,
+        floor_extra: &str,
+    ) -> (Value, Value, Vec<ValidationError>) {
+        let csv = format!(
+            r#"Zone
+Name,Type,volume,floor_area
+Living,Zone,100,50
+
+Ground Elements
+Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,coords,extra_json
+Slab,Living,BuildingElementGround,30,,,16,Slab_no_edge_insulation,,0.3,"0,0,0|6,0,0|6,5,0|0,5,0","{{""thermal_resistance_floor_construction"":1}}"
+Basement floor,Living,BuildingElementGround,48,,,28,Heated_basement,2,0.3,{coords},"{floor_extra}"
+"#
+        );
+        let data = CSVParser::new().parse_csv(&csv).expect("CSV should parse");
+        let mut builder = JSONBuilder::new(schema, DEFAULTS_PATH).expect("Builder should init");
+        let model = builder.build_json(&data).expect("build");
+        let elements = &model["Zone"]["Living"]["BuildingElement"];
+        (
+            elements["Basement floor"].clone(),
+            elements["Slab"].clone(),
+            builder.take_non_fatal_errors(),
+        )
+    }
+
+    /// With no plan the basement still carries its walls below ground: one ground element of
+    /// A + z·P = 48 + 2 x 28 = 104 m² at (A·U_bf + z·P·U_bw)/(A + z·P). Before, a row with no
+    /// points skipped `absorb_basements` and HEM got the floor's U over 48 m², leaving out the
+    /// walls below ground, and the basement's 48 m² and 28 m joined the slab's B'.
+    #[test]
+    fn an_undrawn_heated_basement_carries_its_walls_below_ground() {
+        for schema in [
+            SCHEMA_PATH,
+            crate::schema_paths::FHS_UPSTREAM_SCHEMA_REL_PATH,
+        ] {
+            let (floor, slab, errors) = undrawn_heated_basement(
+                schema,
+                r#"{""u_value"":0.5,""thermal_resistance_floor_construction"":0.5,""thermal_resist_walls_base"":2}"#,
+            );
+            let (zp, u_bw) = crate::ground_u_value::heated_basement_walls(
+                serde_json::json!({"perimeter": 28, "thickness_walls": 0.3,
+                    "thermal_resistance_floor_construction": 0.5, "depth_basement_floor": 2,
+                    "thermal_resist_walls_base": 2})
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(zp, 56.0);
+            assert_eq!(floor["total_area"], 104.0, "{schema}: {floor}");
+            assert_eq!(floor["area"], 104.0, "{schema}: {floor}");
+            let u = ((48.0 * 0.5 + zp * u_bw) / 104.0 * 1e4).round() / 1e4;
+            assert_eq!(floor["u_value"].as_f64(), Some(u), "{schema}: {floor}");
+            // The slab's whole floor is its own: the basement is no part of it.
+            assert_eq!(slab["total_area"], 30.0, "{schema}: {slab}");
+            assert_eq!(slab["perimeter"], 16.0, "{schema}: {slab}");
+            let basement_errors: Vec<_> = errors
+                .iter()
+                .filter(|e| matches!(e.code.as_str(), "E068" | "E072"))
+                .collect();
+            assert!(basement_errors.is_empty(), "{schema}: {basement_errors:#?}");
+        }
+    }
+
+    /// The same row with no wall resistance: the template's is not the user's, so E072 names it.
+    #[test]
+    fn an_undrawn_heated_basement_names_its_missing_wall_resistance() {
+        for schema in [
+            SCHEMA_PATH,
+            crate::schema_paths::FHS_UPSTREAM_SCHEMA_REL_PATH,
+        ] {
+            let (_, _, errors) = undrawn_heated_basement(
+                schema,
+                r#"{""u_value"":0.5,""thermal_resistance_floor_construction"":0.5}"#,
+            );
+            let messages: Vec<_> = errors
+                .iter()
+                .filter(|e| e.code == "E072")
+                .map(|e| (e.path.as_str(), e.message.as_str()))
+                .collect();
+            // With no outline, drawing walls is no fix, so the message names none.
+            assert_eq!(
+                messages,
+                [(
+                    "/Zone/Living/BuildingElement/Basement floor/u_value",
+                    "The heated basement 'Basement floor' cannot be worked out: it needs basement wall thermal resistance. Enter the missing values on 'Basement floor'."
+                )],
+                "{schema}"
+            );
+            // The user enters the wall resistance it names: the error goes, and the floor
+            // carries its walls below ground.
+            let (floor, _, errors) = undrawn_heated_basement(
+                schema,
+                r#"{""u_value"":0.5,""thermal_resistance_floor_construction"":0.5,""thermal_resist_walls_base"":2}"#,
+            );
+            assert!(
+                !errors.iter().any(|e| e.code == "E072"),
+                "{schema}: {errors:#?}"
+            );
+            let (zp, u_bw) = crate::ground_u_value::heated_basement_walls(
+                serde_json::json!({"perimeter": 28, "thickness_walls": 0.3,
+                    "thermal_resistance_floor_construction": 0.5, "depth_basement_floor": 2,
+                    "thermal_resist_walls_base": 2})
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+            let u = ((48.0 * 0.5 + zp * u_bw) / (48.0 + zp) * 1e4).round() / 1e4;
+            assert_eq!(floor["u_value"].as_f64(), Some(u), "{schema}: {floor}");
+            assert_eq!(floor["total_area"], 104.0, "{schema}: {floor}");
+        }
+    }
+
+    /// A basement with an outline and no walls drawn on it still offers drawing them.
+    #[test]
+    fn a_drawn_heated_basement_with_no_walls_offers_drawing_them() {
+        let (_, _, errors) = heated_basement_beside_a_slab(
+            SCHEMA_PATH,
+            r#""0,0,-2|8,0,-2|8,6,-2|0,6,-2""#,
+            r#"{""u_value"":0.5,""thermal_resistance_floor_construction"":0.5}"#,
+        );
+        let messages: Vec<_> = errors
+            .iter()
+            .filter(|e| e.code == "E072")
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            ["The heated basement 'Basement floor' cannot be worked out: it needs basement wall thermal resistance. Enter the missing values on 'Basement floor', or draw the basement's walls down to its floor."]
+        );
     }
 
     #[test]
@@ -15181,6 +18608,34 @@ window 0,Living,BuildingElementTransparent,1.2,90,1,1.2,90,3.2,{stored_mid_heigh
     }
 
     #[test]
+    fn the_editor_writer_row_changes_nothing_in_the_run() {
+        // `VulcanWriter` says which editor saved the file, for the editor's open fixes (openFixes.ts) only.
+        let csv = |writer_row: &str| {
+            format!(
+                r#"Metadata
+GlobalOrientationOffset,0
+VulcanCsvVersion,6
+{writer_row}
+
+Zone
+Name,Type,volume,floor_area
+Living,Zone,100,50
+
+Window Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,mid_height,extra_json
+window 0,Living,BuildingElementTransparent,1.2,90,1,1.2,90,3.2,1.4,
+"#
+            )
+        };
+        let without = build_full_json(&csv(""));
+        assert_eq!(
+            build_full_json(&csv("VulcanWriter,1,,,,,,,,,,,,,")),
+            without
+        );
+        assert_eq!(build_full_json(&csv("VulcanWriter,7")), without);
+    }
+
+    #[test]
     fn vulcan_csv_version_rejects_unsupported_future_versions() {
         let csv = r#"Metadata
 GlobalOrientationOffset,0
@@ -15190,7 +18645,7 @@ Zone
 Name,Type,volume,floor_area
 Living,Zone,100,50
 "#;
-        let newer = CURRENT_VULCAN_CSV_VERSION + 1;
+        let newer = current_vulcan_csv_version() + 1;
         let csv = csv.replace("{newer}", &newer.to_string());
         let mut parser = CSVParser::new();
         let data = parser.parse_csv(&csv).expect("CSV should parse");
@@ -15206,23 +18661,6 @@ Living,Zone,100,50
             format!("A newer version of Vulcan saved this model file (file version {newer}). Update Vulcan to the latest version, then open the file again.")
         );
         assert!(!error.message.contains("VulcanCsvVersion"));
-    }
-
-    /// The editor writes the version the converter reads: a bump of one without the other would
-    /// write files this converter refuses, or read newer files with older migrations.
-    #[test]
-    fn vulcan_csv_version_equals_the_editor_writer() {
-        let writer =
-            include_str!("../../../packages/geometry-editor/src/geometry/io/parseCsvToGeometry.ts");
-        let line = writer
-            .lines()
-            .find_map(|line| line.strip_prefix("export const CURRENT_VULCAN_CSV_VERSION = "))
-            .expect("parseCsvToGeometry.ts states CURRENT_VULCAN_CSV_VERSION");
-        assert_eq!(
-            parse_number::<u64>(line.trim_end_matches(';').trim()),
-            Some(CURRENT_VULCAN_CSV_VERSION),
-            "parseCsvToGeometry.ts CURRENT_VULCAN_CSV_VERSION differs from builder.rs: change both"
-        );
     }
 
     #[test]
@@ -15246,7 +18684,7 @@ Living,Zone,100,50
         assert_eq!(error.code, "E055");
         assert_eq!(
             error.message,
-            "The file version of this model file is \"2.5\", not a whole number. Correct it in the file and open it again."
+            "The file version of this model file is \"2.5\", not a whole number. Correct the file version in the file and open the file again."
         );
     }
 
@@ -15372,6 +18810,13 @@ mod schema_cleanup_tests {
             !inf_vent.contains_key("CombustionAppliances"),
             "Disallowed FHS fields are projected with omission diagnostics"
         );
+    }
+
+    #[test]
+    fn a_yes_or_no_field_names_its_field_and_the_value() {
+        let error = parse_csv_bool_cell(Some(&Value::from("maybe")), "is_external_door")
+            .expect_err("not yes or no");
+        assert_eq!(error.message, "The door field holds 'maybe', which is not yes or no. Use TRUE or FALSE, or clear the value to use the default.");
     }
 
     #[test]
@@ -16229,6 +19674,76 @@ Wall,Living,BuildingElementOpaque,10,90,4,2.5,0,0,FALSE,FALSE,,"0,0,0|4,0,0","{"
         )
         .unwrap_err();
         assert_eq!(err.code, "E061", "{}", err.message);
+        // On the element's pitch, so the editor shows it on the element's row.
+        assert_eq!(
+            err.validation_errors
+                .iter()
+                .map(|e| e.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/Zone/Living/BuildingElement/Internal/pitch"]
+        );
+    }
+
+    /// A roof part saved as its measurements only (the address estimate writes a room in the roof
+    /// so) that the editor's open could not draw keeps its one anchor row, with no plane and no
+    /// pitch. It is named as a roof the editor did not draw, with every other problem of the model,
+    /// not refused as a surface with no pitch (E061), which stopped the whole conversion.
+    #[test]
+    fn a_roof_part_not_drawn_is_named_and_the_conversion_goes_on() {
+        // The roof part's anchor row with this pitch and coords cell, and `member`: another row of
+        // its bundle, or none.
+        let csv = |pitch: &str, coords: &str, member: &str| {
+            format!(
+                r#"Zone
+Name,Type,volume,floor_area
+Living,Zone,100,40
+
+Exposed Elements
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Wall 0-0,Living,BuildingElementOpaque,20,90,8,2.5,180,0,FALSE,FALSE,,"0,0,0|8,0,0",{{}}
+Roof 1,Living,BuildingElementOpaque,,{pitch},,,,,,FALSE,,{coords},"{{""hemie_bundle"":{{""bundle_id"":""roof-1"",""bundle_name"":""Roof 1"",""kind"":""roof"",""parameters"":{{""level"":0,""use"":""room"",""pitchChoice"":40}},""role"":""slope:Wall 0-0""}}}}"
+{member}
+"#
+            )
+        };
+        let named = |text: String| {
+            let data = crate::parser::CSVParser::new()
+                .parse_csv(&text)
+                .expect("CSV should parse");
+            let mut builder = JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).unwrap();
+            let mut result = builder.defaults.clone();
+            builder
+                .build_zone_structure(&mut result, &data)
+                .expect("the conversion goes on");
+            let elements = &result["Zone"]["Living"]["BuildingElement"];
+            assert!(elements.get("Wall 0-0").is_some(), "{elements}");
+            let named: Vec<_> = builder
+                .take_non_fatal_errors()
+                .into_iter()
+                .filter(|e| e.code == "E_ROOF_PART_NOT_DRAWN")
+                .map(|e| (e.path, e.message))
+                .collect();
+            (elements.get("Roof 1").is_some(), named)
+        };
+        let not_drawn = (
+            false,
+            vec![(
+                "/Zone/Living/BuildingElement/Roof 1".to_string(),
+                "Vulcan could not draw roof part 'Roof 1' from its measurements. Its roof editor \
+                 says why: change the measurements there, or delete the roof part and draw the \
+                 roof."
+                    .to_string(),
+            )],
+        );
+        // As the address estimate writes it: no pitch, no points.
+        assert_eq!(named(csv("", "", "")), not_drawn);
+        // A stated pitch, or a base line, does not draw it: the editor's open draws a roof part
+        // whose bundle has no plane (`parametersOnlyRoofAnchors`), so the file reached here undrawn.
+        assert_eq!(named(csv("35", "", "")), not_drawn);
+        assert_eq!(named(csv("", "\"0,0,2|8,0,2\"", "")), not_drawn);
+        // A bundle with a plane is drawn, whatever its anchor row holds.
+        let plane = r#"Roof 1 slope,Living,BuildingElementOpaque,10,35,8,1.5,180,2.5,FALSE,FALSE,,"0,0,2.5|8,0,2.5|8,1,3.2|0,1,3.2","{""hemie_bundle"":{""bundle_id"":""roof-1"",""kind"":""roof"",""role"":""slope:Wall 0-0 2""}}""#;
+        assert_eq!(named(csv("35", "", plane)).1, vec![]);
     }
 
     #[test]
@@ -16307,7 +19822,7 @@ mod wet_emitter_tests {
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
         let errors = builder.take_non_fatal_errors();
         (result, errors)
@@ -16315,6 +19830,59 @@ mod wet_emitter_tests {
 
     fn build_partial_json(csv: &str, defaults_path: &str) -> Value {
         build_partial_json_with_errors(csv, defaults_path).0
+    }
+
+    /// `csv` with each Wet Emitters row linked to a `<zone> <type>` circuit that a Systems section
+    /// states with nothing but its type: the rows of a test that is about the emitters, not their
+    /// circuit.
+    fn linked_to_circuits(csv: &str) -> String {
+        let cells = |line: &str| -> Vec<String> {
+            let (mut out, mut cell, mut quoted) = (Vec::new(), String::new(), false);
+            for ch in line.chars() {
+                match ch {
+                    '"' => quoted = !quoted,
+                    ',' if !quoted => out.push(std::mem::take(&mut cell)),
+                    _ => {}
+                }
+                if ch != ',' || quoted {
+                    cell.push(ch);
+                }
+            }
+            out.push(cell);
+            out
+        };
+        let mut lines: Vec<String> = csv.lines().map(String::from).collect();
+        let start = lines
+            .iter()
+            .position(|line| line.starts_with("Wet Emitters"))
+            .expect("a Wet Emitters section");
+        let width = cells(&lines[start + 1]).len();
+        lines[start + 1].push_str(",space_heat_system");
+        let mut circuits = std::collections::BTreeSet::new();
+        for line in lines[start + 2..].iter_mut() {
+            if line.trim().is_empty() {
+                break;
+            }
+            let row = cells(line);
+            let name = format!("{} {}", row[1], row[3]);
+            line.push_str(&",".repeat(width - row.len() + 1));
+            line.push_str(&name);
+            circuits.insert((row[1].clone(), name));
+        }
+        let mut systems = vec![
+            "Systems".to_string(),
+            "Name,Zone,Type,subcategory,extra_json".into(),
+        ];
+        for (zone, name) in circuits {
+            systems.push(format!(
+                r#"{name},{zone},System,SpaceHeatSystem,"{{""SpaceHeatSystem"":{{""{name}"":{{""type"":""WetDistribution""}}}}}}""#
+            ));
+        }
+        systems.push(String::new());
+        lines.splice(start..start, systems);
+        let mut out = lines.join("\n");
+        out.push('\n');
+        out
     }
 
     fn parse_csv(csv: &str) -> BTreeMap<String, Vec<BTreeMap<String, Value>>> {
@@ -16548,7 +20116,7 @@ Vent 1,Vent,1.5,225,180,90
         assert!(
             errors.iter().any(|e| e.code == "E065"
                 && e.message
-                    .contains("Ventilation Systems row 'Vent 1' has unknown Type 'Vent'")),
+                    .contains("Ventilation 'Vent 1' has an unknown type, 'Vent'")),
             "{errors:?}"
         );
     }
@@ -16565,6 +20133,7 @@ Name,Zone,Type,subcategory,unit_number,coords,extra_json
 Radiator 1,Living,WetEmitter,radiator,1.0,"0,0,0|1,0,0","{""product_id"":650047}"
 Radiator 2,Living,WetEmitter,radiator,2.0,"0,2,0|1,2,0","{""product_id"":650047}"
 "#;
+        let csv = &linked_to_circuits(csv);
 
         let json = build_partial_json(csv, DEFAULTS_PATH);
 
@@ -16599,15 +20168,17 @@ Radiator 2,Living,WetEmitter,radiator,2.0,"0,2,0|1,2,0","{""product_id"":650047}
     #[test]
     fn schema_errors_on_an_emitter_name_its_csv_row() {
         let csv = "Zone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nWet Emitters\nName,Zone,Type,subcategory,unit_number,coords,product_id\nHall,Living,WetEmitter,radiator,1,\"0,0,0|1,0,0\",650047\nLounge,Living,WetEmitter,radiator,1,\"0,2,0|1,2,0\",650047\n";
+        let csv = &linked_to_circuits(csv);
         let data = parse_csv(csv);
         let mut builder =
             JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
         let mut result = builder.defaults.clone();
         builder.build_zone_structure(&mut result, &data).unwrap();
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .unwrap();
         let mut errors = vec![ValidationError {
+            row_path: None,
             code: "E026".into(),
             path: "/SpaceHeatSystem/Living radiator/emitters/1".into(),
             message: "\"n\" is a required property".into(),
@@ -16634,6 +20205,7 @@ Wet Emitters
 Name,Zone,Type,subcategory,unit_number,extra_json
 Radiator 1,Living,WetEmitter,radiator,2,"{""product_id"":650047,""length"":1.5,""c_per_m"":0.04,""thermal_mass_per_m"":0.01,""n"":1.3,""frac_convective"":0.45}"
 "#;
+        let csv = &linked_to_circuits(csv);
 
         let json = build_partial_json(csv, DEFAULTS_PATH);
         let emitters = json["SpaceHeatSystem"]["Living radiator"]["emitters"]
@@ -16673,6 +20245,7 @@ Wet Emitters
 Name,Zone,Type,subcategory,unit_number,extra_json
 Radiator 1,Living,WetEmitter,radiator,1,"{""product_id"":650047,""length"":2,""c_per_m"":1.2,""thermal_mass"":1}"
 "#;
+        let csv = &linked_to_circuits(csv);
 
         let json = build_partial_json(csv, DEFAULTS_PATH);
         let emitters = json["SpaceHeatSystem"]["Living radiator"]["emitters"]
@@ -16702,6 +20275,7 @@ Wet Emitters
 Name,Zone,Type,subcategory,unit_number,extra_json
 Radiator 1,Living,WetEmitter,radiator,1,"{""product_id"":650047,""length"":2,""c_per_m"":1.2,""thermal_mass_per_m"":1,""thermal_mass"":1}"
 "#;
+        let csv = &linked_to_circuits(csv);
 
         let json = build_partial_json(csv, DEFAULTS_PATH);
         let emitters = json["SpaceHeatSystem"]["Living radiator"]["emitters"]
@@ -16718,6 +20292,123 @@ Radiator 1,Living,WetEmitter,radiator,1,"{""product_id"":650047,""length"":2,""c
             emitter.get("thermal_mass").is_none(),
             "lumped thermal_mass must be dropped in per-metre mode"
         );
+    }
+
+    #[test]
+    fn an_fhs_underfloor_heating_product_gives_its_blank_values_and_goes_to_the_metadata() {
+        let screed = crate::ufh_products::find(1000000).unwrap();
+        let square = "\"0,0,0|4,0,0|4,4,0|0,4,0\"";
+        let build = |rows: &[(&str, &str)]| {
+            let rows: String = rows
+                .iter()
+                .map(|(name, extra)| {
+                    format!("{name},Living,WetEmitter,ufh,16,{square},\"{extra}\"\n")
+                })
+                .collect();
+            let csv = format!("Zone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nWet Emitters\nName,Zone,Type,subcategory,area,coords,extra_json\n{rows}");
+            let csv = linked_to_circuits(&csv);
+            let data = CSVParser::new().parse_csv(&csv).expect("CSV should parse");
+            let mut builder = JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).unwrap();
+            builder.set_conversion_profile(crate::ConversionProfile::PythonFhsA9);
+            let mut result = builder.defaults.clone();
+            builder.build_zone_structure(&mut result, &data).unwrap();
+            builder
+                .process_root_level_sections(&mut result, &data, &|_| {})
+                .unwrap();
+            (
+                result.clone(),
+                builder.take_product_slots(),
+                builder.take_non_fatal_errors(),
+            )
+        };
+        let (result, slots, errors) = build(&[
+            (
+                "Picked",
+                r#"{""product_id"":1000000,""frac_convective"":0.45}"#,
+            ),
+            (
+                "Typed",
+                r#"{""product_id"":1000000,""frac_convective"":0.45,""system_performance_factor"":3.0}"#,
+            ),
+            (
+                "Own values",
+                r#"{""frac_convective"":0.45,""system_performance_factor"":4.8,""equivalent_specific_thermal_mass"":95}"#,
+            ),
+            // A radiator's type, as the released editor kept it on a type change.
+            (
+                "Unknown",
+                r#"{""product_id"":650047,""frac_convective"":0.45}"#,
+            ),
+        ]);
+        let emitters = &result["SpaceHeatSystem"]["Living ufh"]["emitters"];
+        // Picked: the product's values; nothing the engine does not take.
+        assert_eq!(
+            emitters[0]["system_performance_factor"],
+            screed.system_performance_factor
+        );
+        assert_eq!(
+            emitters[0]["equivalent_specific_thermal_mass"],
+            screed.equivalent_specific_thermal_mass
+        );
+        assert!(
+            emitters[0].get(FHS_UFH_PRODUCT_KEY).is_none(),
+            "{}",
+            emitters[0]
+        );
+        // A typed value wins over the product's.
+        assert_eq!(emitters[1]["system_performance_factor"], 3.0);
+        assert_eq!(
+            emitters[1]["equivalent_specific_thermal_mass"],
+            screed.equivalent_specific_thermal_mass
+        );
+        // Own values run as typed, with no product.
+        assert_eq!(emitters[2]["system_performance_factor"], 4.8);
+        assert_eq!(
+            emitters.as_array().unwrap().len(),
+            3,
+            "the unknown product is refused"
+        );
+        assert_eq!(
+            result["metadata"]["underfloor_heating_products"],
+            serde_json::json!({"Living ufh": {"0": 1000000, "1": 1000000}})
+        );
+        // Each row has its picker; the unknown product is named on its row.
+        let picked: Vec<(Option<&str>, Option<u64>)> = slots
+            .iter()
+            .filter(|slot| slot.system_type == "ufh")
+            .map(|slot| (slot.row.as_deref(), slot.product_id))
+            .collect();
+        assert_eq!(
+            picked,
+            [
+                (Some("Picked"), Some(1000000)),
+                (Some("Typed"), Some(1000000)),
+                (Some("Own values"), None)
+            ]
+        );
+        assert!(errors.iter().any(|e| e.code == "E_UFH_PRODUCT"
+            && e.path == "/Wet Emitters/Unknown/product_id"
+            && e.message
+                .contains("Pick its product from the list, or clear the product")));
+        // The fix the message names, as the form does it (web `fhsUfhProduct.test.tsx`): the
+        // product picked on the row, or the product cleared. Either way the error goes.
+        for fixed in [
+            r#"{""product_id"":1000004,""frac_convective"":0.45}"#,
+            r#"{""frac_convective"":0.45,""system_performance_factor"":4.8,""equivalent_specific_thermal_mass"":95}"#,
+        ] {
+            let (result, _, errors) = build(&[("Unknown", fixed)]);
+            assert!(
+                !errors.iter().any(|e| e.code == "E_UFH_PRODUCT"),
+                "{errors:?}"
+            );
+            assert_eq!(
+                result["SpaceHeatSystem"]["Living ufh"]["emitters"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
     }
 
     #[test]
@@ -16738,13 +20429,14 @@ Radiator 1,Living,WetEmitter,radiator,1,"{""product_id"":650047,""length"":2,""c
                 })
                 .collect();
             let csv = format!("Zone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nWet Emitters\nName,Zone,Type,subcategory,unit_number,coords,extra_json\n{rows}");
+            let csv = linked_to_circuits(&csv);
             let data = CSVParser::new().parse_csv(&csv).expect("CSV should parse");
             let mut builder = JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).unwrap();
             builder.set_conversion_profile(crate::ConversionProfile::PythonFhsA9);
             let mut result = builder.defaults.clone();
             builder.build_zone_structure(&mut result, &data).unwrap();
             builder
-                .process_root_level_sections(&mut result, &data)
+                .process_root_level_sections(&mut result, &data, &|_| {})
                 .unwrap();
             (
                 result["SpaceHeatSystem"]["Living radiator"]["emitters"].clone(),
@@ -16824,12 +20516,12 @@ Radiator 1,Living,WetEmitter,radiator,1,"{""product_id"":650047,""length"":2,""c
                 (
                     "E_RADIATOR_TYPE",
                     "/Wet Emitters/Partial/product_id",
-                    "Radiator 'Partial' has no type, convective fraction or thermal mass per metre. Pick its type, or enter them."
+                    "Radiator 'Partial' has no type, convective fraction or thermal mass per metre. Pick its type, or enter the missing values."
                 ),
                 (
                     "E_RADIATOR_TYPE",
                     "/Wet Emitters/No exponent/product_id",
-                    "Radiator 'No exponent' has no type or exponent n. Pick its type, or enter them."
+                    "Radiator 'No exponent' has no type or exponent n. Pick its type, or enter the missing values."
                 ),
                 (
                     "E_RADIATOR_TYPE",
@@ -16839,7 +20531,7 @@ Radiator 1,Living,WetEmitter,radiator,1,"{""product_id"":650047,""length"":2,""c
                 (
                     "E_RADIATOR_LENGTH",
                     "/Wet Emitters/Undrawn/length",
-                    "Radiator 'Undrawn' has no length. Draw it as a line, or enter its output at ΔT50."
+                    "Radiator 'Undrawn' has no length. Draw the radiator as a line, or enter its output at ΔT50."
                 )
             ]
         );
@@ -16904,7 +20596,7 @@ Radiator 1,Living,WetEmitter,radiator,1,"{""product_id"":650047,""length"":2,""c
             let mut result = builder.defaults.clone();
             builder.build_zone_structure(&mut result, &data).unwrap();
             builder
-                .process_root_level_sections(&mut result, &data)
+                .process_root_level_sections(&mut result, &data, &|_| {})
                 .unwrap();
             let shown: Vec<(String, String, f64)> = builder
                 .take_derived_defaults()
@@ -16933,9 +20625,9 @@ Radiator 1,Living,WetEmitter,radiator,1,"{""product_id"":650047,""length"":2,""c
                 .collect();
             build(
                 profile,
-                format!(
+                linked_to_circuits(&format!(
                     "{zone}Wet Emitters\nName,Zone,Type,subcategory,unit_number,extra_json\n{rows}"
-                ),
+                )),
                 "Living radiator",
             )
         };
@@ -17011,6 +20703,7 @@ Wet Emitters
 Name,Zone,Type,subcategory,unit_number,extra_json
 Radiator 1,Living,WetEmitter,radiator,3,"{""product_id"":650047,""c"":0.1,""thermal_mass"":2,""thermal_mass_per_m"":0.5}"
 "#;
+        let csv = &linked_to_circuits(csv);
 
         let json = build_partial_json(csv, DEFAULTS_PATH);
         let emitters = json["SpaceHeatSystem"]["Living radiator"]["emitters"]
@@ -17050,12 +20743,13 @@ Radiator 1,Living,WetEmitter,radiator,2,"{""product_id"":650047,""heat_output_dt
 Radiator 2,Living,WetEmitter,radiator,1,"{""product_id"":650047,""c"":0.02,""n"":1.3,""frac_convective"":0.5,""heat_output_dt50"":1500,""thermal_mass"":0.01}"
 UFH 1,Living,WetEmitter,ufh,,
 "#;
+        let csv = &linked_to_circuits(csv);
         let data = CSVParser::new().parse_csv(csv).unwrap();
         let mut builder = JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).unwrap();
         let mut json = builder.defaults.clone();
         builder.build_zone_structure(&mut json, &data).unwrap();
         builder
-            .process_root_level_sections(&mut json, &data)
+            .process_root_level_sections(&mut json, &data, &|_| {})
             .unwrap();
         // The editor shows each convention it applied as that row's default.
         let shown: Vec<(String, String)> = builder
@@ -17103,6 +20797,7 @@ UFH 1,Living,WetEmitter,ufh,,
             ("fancoil", "two"),
         ] {
             let csv = format!("Zone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nWet Emitters\nName,Zone,Type,subcategory,unit_number,extra_json\nRad A,Living,WetEmitter,{subcategory},{unit_number},\"{{\"\"c\"\":0.1,\"\"n\"\":1.3,\"\"frac_convective\"\":0.5,\"\"thermal_mass\"\":0.5}}\"\n");
+            let csv = linked_to_circuits(&csv);
             let data = CSVParser::new().parse_csv(&csv).unwrap();
             let mut builder = JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).unwrap();
             // The emitter's error is on its field, and the rest of the model still builds: a
@@ -17124,7 +20819,7 @@ UFH 1,Living,WetEmitter,ufh,,
                 "{model:#}"
             );
             let (kind, blank) = if subcategory == "radiator" {
-                ("Radiator", ", or blank for one unit")
+                ("Radiator", ", or leave the unit number blank for one unit")
             } else {
                 ("Fan coil", "")
             };
@@ -17135,18 +20830,19 @@ UFH 1,Living,WetEmitter,ufh,,
             };
             assert_eq!(
                 error.message,
-                format!("{kind} 'Rad A': the unit number {value} must be a whole number of 1 or more{blank}."),
+                format!("{kind} 'Rad A': the unit number {value} is not a whole number of 1 or more. Enter a whole number of 1 or more{blank}."),
                 "{subcategory} {unit_number}"
             );
         }
     }
 
-    /// An existing building's fan coils are refused on their rows; their zone gets no fan coil
-    /// system with no emitters.
+    /// An existing building's fan coils are refused on their rows, and left out of their circuit.
     #[test]
-    fn an_existing_buildings_refused_fan_coils_make_no_empty_system() {
+    fn an_existing_buildings_fan_coils_are_refused_on_their_rows() {
         let csv = "Metadata\nIsExistingBuilding,true\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nWet Emitters\nName,Zone,Type,subcategory,unit_number\nFan A,Living,WetEmitter,fancoil,1\nFan B,Living,WetEmitter,fancoil,1\n";
-        let data = CSVParser::new().parse_csv(csv).unwrap();
+        let data = CSVParser::new()
+            .parse_csv(&linked_to_circuits(csv))
+            .unwrap();
         let mut builder = JSONBuilder::from_json_inputs(
             include_str!("../../../data/schemas/hem_epc_orchestrator_input.schema.json"),
             include_str!("../../../data/defaults/defaults_template_epc.json"),
@@ -17170,8 +20866,9 @@ UFH 1,Living,WetEmitter,ufh,,
                 "{errors:#?}"
             );
         }
-        assert!(
-            model["SpaceHeatSystem"].get("Living fancoil").is_none(),
+        assert_eq!(
+            model["SpaceHeatSystem"]["Living fancoil"]["emitters"],
+            json!([]),
             "{:#}",
             model["SpaceHeatSystem"]
         );
@@ -17189,6 +20886,7 @@ Name,Zone,Type,subcategory,area
 UFH 1,Living,WetEmitter,ufh,20.0
 UFH 2,Living,WetEmitter,ufh,30.0
 "#;
+        let csv = &linked_to_circuits(csv);
 
         let json = build_partial_json(csv, DEFAULTS_PATH);
 
@@ -17233,6 +20931,7 @@ Radiator 1,Living,WetEmitter,radiator,1.0,,"0,0,0|1,0,0","{""product_id"":650047
 Radiator 2,Living,WetEmitter,radiator,2.0,,"0,0,0|1,0,0","{""product_id"":650047}"
 UFH 1,Living,WetEmitter,ufh,,25.0
 "#;
+        let csv = &linked_to_circuits(csv);
 
         let json = build_partial_json(csv, DEFAULTS_PATH);
 
@@ -17272,121 +20971,35 @@ UFH 1,Living,WetEmitter,ufh,,25.0
     }
 
     #[test]
-    fn csv_emitters_remove_existing_systems_for_zone() {
-        // Base JSON has existing system for "Living" zone
-        // CSV defines new emitters for "Living" - should remove old system
-        let base_json = json!({
-            "Zone": {
-                "Living": {
-                    "SpaceHeatSystem": "old system",
-                    "area": 50.0,
-                    "volume": 100.0
-                }
-            },
-            "SpaceHeatSystem": {
-                "old system": {
-                    "type": "WetDistribution",
-                    "Zone": "Living",
-                    "emitters": [{
-                        "wet_emitter_type": "radiator",
-                        "c": 0.05,
-                        "n": 1.1,
-                        "frac_convective": 0.3
-                    }]
-                }
-            }
-        });
-
-        let csv = r#"Zone
-Name,Type,volume,floor_area
-Living,Zone,100,50
-
-Wet Emitters
-Name,Zone,Type,subcategory,unit_number,coords,extra_json
-New Radiator,Living,WetEmitter,radiator,1.0,"0,0,0|1,0,0","{""product_id"":650047}"
-"#;
-
-        let mut parser = CSVParser::new();
-        let csv_data = parser.parse_csv(csv).expect("CSV should parse");
-        let builder = JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
-
-        // Build with base JSON (simulating merge with defaults)
-        let mut result = base_json.clone();
-        builder
-            .merge_wet_emitters(&mut result, &csv_data)
-            .expect("Should merge");
-
-        // Old system should be removed
-        assert!(result["SpaceHeatSystem"].get("old system").is_none());
-
-        // New system should exist
-        assert!(result["SpaceHeatSystem"].get("Living radiator").is_some());
-
-        // Zone should reference new system
-        assert_eq!(
-            result["Zone"]["Living"]["SpaceHeatSystem"],
-            "Living radiator"
-        );
-    }
-
-    #[test]
-    fn csv_emitters_replace_existing_space_heat_systems() {
-        // Base JSON has systems for "Living" and "Bedroom".
-        // When CSV wet emitters are supplied, SpaceHeatSystem is rebuilt from CSV,
-        // so pre-existing systems are cleared rather than selectively preserved.
-        let base_json = json!({
-            "Zone": {
-                "Living": {
-                    "SpaceHeatSystem": "living system",
-                    "area": 50.0,
-                    "volume": 100.0
-                },
-                "Bedroom": {
-                    "SpaceHeatSystem": "bedroom system",
-                    "area": 20.0,
-                    "volume": 40.0
-                }
-            },
-            "SpaceHeatSystem": {
-                "living system": {
-                    "type": "WetDistribution",
-                    "Zone": "Living",
-                    "emitters": []
-                },
-                "bedroom system": {
-                    "type": "WetDistribution",
-                    "Zone": "Bedroom",
-                    "emitters": []
-                }
-            }
-        });
-
-        let csv = r#"Zone
-Name,Type,volume,floor_area
-Living,Zone,100,50
-
-Wet Emitters
-Name,Zone,Type,subcategory,unit_number,coords,extra_json
-Radiator,Living,WetEmitter,radiator,1.0,"0,0,0|1,0,0","{""product_id"":650047}"
-"#;
-
-        let mut parser = CSVParser::new();
-        let csv_data = parser.parse_csv(csv).expect("CSV should parse");
-        let builder = JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
-
-        let mut result = base_json.clone();
-        builder
-            .merge_wet_emitters(&mut result, &csv_data)
-            .expect("Should merge");
-
-        // Living system should be removed (replaced by CSV-defined one)
-        assert!(result["SpaceHeatSystem"].get("living system").is_none());
-
-        // Bedroom system is also removed as part of the rebuild.
-        assert!(result["SpaceHeatSystem"].get("bedroom system").is_none());
-
-        // New CSV-derived system should exist.
-        assert!(result["SpaceHeatSystem"].get("Living radiator").is_some());
+    fn an_emitter_whose_space_heating_is_gone_says_so_on_its_own_field() {
+        // One finding per emitter, on its own field, and the conversion goes on so the other findings show.
+        let build = |systems: &str| {
+            let csv = format!(
+                "Zone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\n{systems}Wet Emitters\nName,Zone,Type,subcategory,unit_number,space_heat_system,extra_json,coords\nRadiator,Living,WetEmitter,radiator,2,Zone 1 circuit,\"{{\"\"n\"\":1.3,\"\"frac_convective\"\":0.45}}\",\"0,0,0|1,0,0\"\n"
+            );
+            let data = CSVParser::new().parse_csv(&csv).expect("CSV should parse");
+            let mut builder =
+                JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+            let mut result = builder.defaults.clone();
+            builder
+                .build_zone_structure(&mut result, &data)
+                .expect("Zone structure should build");
+            builder
+                .process_root_level_sections(&mut result, &data, &|_| {})
+                .expect("an emitter's unknown space heating does not stop the conversion");
+            let errors = builder.non_fatal_errors.borrow().clone();
+            errors
+        };
+        for errors in [build(""), build("Systems\nName,Zone,Type,subcategory,system_preset,extra_json\nOther,Living,System,SpaceHeatSystem,,\"{\"\"SpaceHeatSystem\"\":{\"\"Other\"\":{\"\"type\"\":\"\"WetDistribution\"\"}}}\"\n\n")] {
+            let e052: Vec<_> = errors.iter().filter(|error| error.code == "E052").collect();
+            assert_eq!(e052.len(), 1, "{errors:?}");
+            assert_eq!(e052[0].path, "/Wet Emitters/Radiator/space_heat_system");
+            assert_eq!(e052[0].fix, Some(crate::IssueFix::Link));
+            assert_eq!(
+                e052[0].message,
+                "Wet emitter 'Radiator' names space heating 'Zone 1 circuit', which the model does not have. Choose its space heating, or add 'Zone 1 circuit'."
+            );
+        }
     }
 
     #[test]
@@ -17516,11 +21129,19 @@ Unlinked UFH,Living,WetEmitter,ufh,8,,,"{""emitter_floor_area"":8,""frac_convect
         }
     }
 
+    /// A file saved before emitters named their space heating has no space_heat_system column:
+    /// the editor's open gives it the circuit each run made (`legacyEmitterCircuitsOnOpen`). Here
+    /// its rows link to nothing, as blank cells do: each is named, no circuit is made, and the
+    /// template's circuit goes.
     #[test]
-    fn csv_authored_policy_legacy_csv_clears_and_rebuilds_template_only_systems() {
+    fn csv_authored_policy_rows_with_no_link_column_link_to_nothing() {
         let csv = r#"Zone
 Name,Type,volume,floor_area
 Living,Zone,100,50
+
+Systems
+Name,Zone,Type,subcategory,extra_json
+Direct heater,Living,System,SpaceHeatSystem,"{""SpaceHeatSystem"":{""Direct heater"":{""type"":""InstantElecHeater"",""rated_power"":2.5}}}"
 
 Wet Emitters
 Name,Zone,Type,subcategory,unit_number,coords,extra_json
@@ -17529,17 +21150,31 @@ Radiator,Living,WetEmitter,radiator,1,"0,0,0|1,0,0","{""product_id"":650047}"
         let csv_data = parse_csv(csv);
         let builder = JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
         let mut result = builder.defaults.clone();
+        result["SpaceHeatSystem"]["Direct heater"] =
+            json!({"type": "InstantElecHeater", "rated_power": 2.5});
 
         builder
             .merge_wet_emitters(&mut result, &csv_data)
-            .expect("untouched template system should be removed silently");
+            .expect("an unlinked emitter is a non-fatal error");
 
-        assert!(result["SpaceHeatSystem"].get("zone 1 radiators").is_none());
-        assert!(result["SpaceHeatSystem"].get("Living radiator").is_some());
+        let systems = result["SpaceHeatSystem"].as_object().unwrap();
+        assert!(systems.get("zone 1 radiators").is_none());
+        assert!(systems.get("Living radiator").is_none(), "{systems:?}");
         assert!(
-            builder.take_non_fatal_errors().is_empty(),
-            "template-only legacy rebuild should stay silent"
+            systems.get("Direct heater").is_some(),
+            "a CSV-authored dry system stays"
         );
+        let errors = builder.take_non_fatal_errors();
+        assert_eq!(
+            errors
+                .iter()
+                .map(|error| (error.code.as_str(), error.path.as_str()))
+                .collect::<Vec<_>>(),
+            [("E059", "/Wet Emitters/Radiator/space_heat_system")],
+            "{errors:?}"
+        );
+        // The editor's button links the space heating while the model has only one.
+        assert_eq!(errors[0].fix, Some(crate::IssueFix::Link));
     }
 
     #[test]
@@ -17621,39 +21256,8 @@ Radiator,Living,WetEmitter,radiator,1,,"0,0,0|1,0,0","{""product_id"":650047}"
             .find(|error| error.code == "E059" && error.path == "/SpaceHeatSystem/Living circuit")
             .expect("unlinked authored WetDistribution should produce E059");
         assert!(error.message.contains("Living circuit"));
-        assert!(error.message.contains("space_heat_system"));
-        assert!(error.message.contains("remove the Systems row"));
-    }
-
-    #[test]
-    fn csv_authored_policy_legacy_csv_keeps_dry_system_and_warns() {
-        let csv = r#"Zone
-Name,Type,volume,floor_area
-Living,Zone,100,50
-
-Systems
-Name,Zone,Type,subcategory,extra_json
-Direct heater,Living,System,SpaceHeatSystem,"{""SpaceHeatSystem"":{""Direct heater"":{""type"":""InstantElecHeater"",""rated_power"":2.5}}}"
-
-Wet Emitters
-Name,Zone,Type,subcategory,unit_number,coords,extra_json
-Radiator,Living,WetEmitter,radiator,1,"0,0,0|1,0,0","{""product_id"":650047}"
-"#;
-
-        let (json, errors) = build_partial_json_with_errors(csv, DEFAULTS_PATH);
-
-        assert!(
-            json["SpaceHeatSystem"].get("Direct heater").is_some(),
-            "legacy wet rebuild must not delete a CSV-authored dry system"
-        );
-        assert!(json["SpaceHeatSystem"].get("Living radiator").is_some());
-        let error = errors
-            .iter()
-            .find(|error| error.code == "E059")
-            .expect("preserved authored dry system should produce E059");
-        assert!(error.message.contains("Direct heater"));
-        assert!(error.message.contains("space_heat_system"));
-        assert!(error.message.contains("remove the Systems row"));
+        assert!(error.message.contains("has no emitters linked to it"));
+        assert!(error.message.contains("or remove the space heating."));
     }
 
     /// A fan coil test table with no output anywhere (the editor's old starting row) is named.
@@ -17667,6 +21271,7 @@ Wet Emitters
 Name,Zone,Type,subcategory,unit_number,extra_json
 Fan 1,Living,WetEmitter,fancoil,1,"{""fancoil_test_data"":{""fan_speed_data"":[{""temperature_diff"":1,""power_output"":[0]}],""fan_power_W"":[1]}}"
 "#;
+        let csv = &linked_to_circuits(csv);
         let (_, errors) = build_partial_json_with_errors(csv, DEFAULTS_PATH);
         assert!(
             errors.iter().any(|e| e.code == "E062"
@@ -17694,7 +21299,8 @@ Fan 1,Living,WetEmitter,fancoil,1,"{""fancoil_test_data"":{""fan_speed_data"":[{
     }
 
     /// Underfloor heating still at the outline the editor gave it (a radiator changed to it) has
-    /// no drawn area: the converter asks for the outline.
+    /// no drawn area: the converter asks for the outline, and names the one on the plan as Vulcan's,
+    /// so the message agrees with the canvas.
     #[test]
     fn underfloor_heating_not_drawn_asks_for_its_outline() {
         let csv = r#"Zone
@@ -17705,11 +21311,12 @@ Wet Emitters
 Name,Zone,Type,subcategory,area,coords,extra_json
 UFH 1,Living,WetEmitter,ufh,2,"0.000,0.000,0.000|2.000,0.000,0.000|2.000,1.000,0.000|0.000,1.000,0.000","{""_default_coords"":[[0,0,0],[2,0,0],[2,1,0],[0,1,0]]}"
 "#;
+        let csv = &linked_to_circuits(csv);
         let (_, errors) = build_partial_json_with_errors(csv, DEFAULTS_PATH);
         assert!(
             errors.iter().any(|e| e.code == "E_UFH_NOT_DRAWN"
                 && e.message
-                    == "Underfloor heating 'UFH 1' has no drawn outline. Draw its outline: its area comes from the drawing."),
+                    == "Underfloor heating 'UFH 1' still has the outline Vulcan placed, so its area is not drawn. Move or resize its outline to cover the heated floor: its area comes from the drawing."),
             "{errors:#?}"
         );
         let drawn = csv.replace(
@@ -17721,14 +21328,117 @@ UFH 1,Living,WetEmitter,ufh,2,"0.000,0.000,0.000|2.000,0.000,0.000|2.000,1.000,0
             errors.iter().all(|e| e.code != "E_UFH_NOT_DRAWN"),
             "{errors:#?}"
         );
-        // With no name (and no space heating to name it by) it is not "Underfloor heating ''".
+        // With no name it is named by its space heating, not as "Underfloor heating ''".
         let unnamed = csv.replace("\nUFH 1,Living,", "\n,Living,");
         let (_, errors) = build_partial_json_with_errors(&unnamed, DEFAULTS_PATH);
         assert!(
             errors.iter().any(|e| e.code == "E_UFH_NOT_DRAWN"
                 && e.message
-                    == "Underfloor heating with no name has no drawn outline. Draw its outline: its area comes from the drawing."),
+                    == "Underfloor heating in the space heating 'Living ufh' still has the outline Vulcan placed, so its area is not drawn. Move or resize its outline to cover the heated floor: its area comes from the drawing."),
             "{errors:#?}"
+        );
+        // A typed area (an imported file) runs without the outline, with that area.
+        let typed = csv.replace(
+            r#"{""_default_coords"""#,
+            r#"{""emitter_floor_area"":12.5,""_default_coords"""#,
+        );
+        let (json, errors) = build_partial_json_with_errors(&typed, DEFAULTS_PATH);
+        assert!(
+            errors.iter().all(|e| e.code != "E_UFH_NOT_DRAWN"),
+            "{errors:#?}"
+        );
+        let areas: Vec<f64> = json["SpaceHeatSystem"]
+            .as_object()
+            .into_iter()
+            .flat_map(|systems| systems.values())
+            .flat_map(|system| system["emitters"].as_array().into_iter().flatten())
+            .filter_map(|emitter| emitter["emitter_floor_area"].as_f64())
+            .collect();
+        assert_eq!(areas, [12.5], "{json:#}");
+    }
+
+    /// HEM stops when the underfloor heating of a space heating covers more than its zone's floor
+    /// area (emitters.rs: "Total UFH area ... is bigger than Zone area"): the converter names it
+    /// on each underfloor heating's area, and a smaller outline clears it.
+    #[test]
+    fn underfloor_heating_larger_than_its_zone_is_named() {
+        let csv = |second: &str| {
+            let csv = format!(
+                r#"Zone
+Name,Type,volume,floor_area
+Living,Zone,100,50
+
+Wet Emitters
+Name,Zone,Type,subcategory,area,coords,extra_json
+UFH 1,Living,WetEmitter,ufh,30,,
+UFH 2,Living,WetEmitter,ufh,{second},,
+"#
+            );
+            linked_to_circuits(&csv)
+        };
+        let (_, errors) = build_partial_json_with_errors(&csv("25"), DEFAULTS_PATH);
+        let over: Vec<_> = errors
+            .iter()
+            .filter(|e| e.code == "E_UFH_AREA_OVER_ZONE")
+            .collect();
+        assert_eq!(over.len(), 2, "{errors:#?}");
+        assert_eq!(over[0].path, "/Wet Emitters/UFH 1/area");
+        assert_eq!(
+            over[0].message,
+            "Underfloor heating 'UFH 1' and the other underfloor heating of its space heating cover 55 m². Zone 'Living' is 50 m². Make the underfloor heating smaller."
+        );
+        assert_eq!(over[1].path, "/Wet Emitters/UFH 2/area");
+        let (_, errors) = build_partial_json_with_errors(&csv("20"), DEFAULTS_PATH);
+        assert!(
+            errors.iter().all(|e| e.code != "E_UFH_AREA_OVER_ZONE"),
+            "{errors:#?}"
+        );
+    }
+
+    /// A HEM:EPC zone states no `area`: the check takes its living room and rest of dwelling
+    /// areas. A typed area (no outline) is named on its own field.
+    #[test]
+    fn underfloor_heating_larger_than_an_epc_zone_is_named() {
+        let csv = r#"Zone
+Name,Type,volume,floor_area,livingroom_area,restofdwelling_area
+Living,Zone,100,50,20,30
+
+Wet Emitters
+Name,Zone,Type,subcategory,area,space_heat_system,coords,extra_json
+UFH 1,Living,WetEmitter,ufh,2,Heating,"0.000,0.000,0.000|2.000,0.000,0.000|2.000,1.000,0.000|0.000,1.000,0.000","{""emitter_floor_area"":60,""_default_coords"":[[0,0,0],[2,0,0],[2,1,0],[0,1,0]]}"
+
+Systems
+Name,Zone,Type,subcategory,extra_json
+Heating,Living,System,SpaceHeatSystem,"{""SpaceHeatSystem"":{""Heating"":{""type"":""WetDistribution"",""Zone"":""Living""}}}"
+"#;
+        let mut builder = JSONBuilder::from_json_inputs(
+            include_str!("../../../data/schemas/hem_epc_orchestrator_input.schema.json"),
+            include_str!("../../../data/defaults/defaults_template_epc.json"),
+            ModelProfile::Epc,
+            &crate::VersionMetadata {
+                hem_core_version: "2.0.0a4".into(),
+                wrapper_version: Some("0.13.2".into()),
+            },
+        )
+        .expect("EPC builder");
+        builder.set_product_database(
+            crate::epc_products::ProductDatabase::parse(&crate::epc_products::tests::pinned())
+                .unwrap(),
+        );
+        let built = builder.build_json(&parse_csv(csv));
+        let errors = builder.take_non_fatal_errors();
+        let over: Vec<_> = errors
+            .iter()
+            .filter(|e| e.code == "E_UFH_AREA_OVER_ZONE")
+            .map(|e| (e.path.as_str(), e.message.as_str()))
+            .collect();
+        assert_eq!(
+            over,
+            [(
+                "/Wet Emitters/UFH 1/emitter_floor_area",
+                "Underfloor heating 'UFH 1' covers 60 m². Zone 'Living' is 50 m². Make the underfloor heating smaller."
+            )],
+            "{built:?} {errors:#?}"
         );
     }
 
@@ -17787,6 +21497,7 @@ Name,Zone,Type,subcategory,n_units
 Fancoil 1,Living,WetEmitter,fancoil,2
 Fancoil 2,Living,WetEmitter,fancoil,3
 "#;
+        let csv = &linked_to_circuits(csv);
 
         let json = build_partial_json(csv, DEFAULTS_PATH);
 
@@ -17926,6 +21637,7 @@ Name,Zone,Type,subcategory,area,coords,extra_json
 radiator 1,Living,WetEmitter,radiator,2.0,"0,0,0|1.2,0,0","{""product_id"":650047}"
 radiator 2,Bedroom,WetEmitter,radiator,1.5,"0,5,0|0.8,5,0","{""product_id"":650047}"
 "#;
+        let csv = &linked_to_circuits(csv);
 
         let json = build_partial_json(csv, DEFAULTS_PATH);
 
@@ -18062,7 +21774,7 @@ mod onsite_generation_tests {
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
         result
     }
@@ -18375,6 +22087,80 @@ PV Test,OnSiteGeneration,PhotovoltaicSystem,30,0,10,2.5,"-6.460,-4.940,0.000|-4.
         );
     }
 
+    /// The bungalow with a flat dormer, and an array west of it on the same slope.
+    fn dormer_with_pv(off: &str) -> String {
+        let csv = include_str!("../../../apps/cli/src/__tests__/fixtures/bungalow_flat_dormer.csv");
+        let base = 2.4 + 0.26 * 30_f64.to_radians().tan();
+        format!(
+            "{csv}\nOn-Site Generation\nName,Type,generation_type,pitch,orientation360,base_height,peak_power,coords,extra_json\nPV West,OnSiteGeneration,PhotovoltaicSystem,30,180,{base},2,\"-4.000,-4.400,1.000|-1.300,-4.400,1.000|-1.300,-2.000,1.000|-4.000,-2.000,1.000\",\"{{\"\"shading\"\":[]{off}}}\"\n"
+        )
+    }
+
+    fn merged_pv(builder: &JSONBuilder, csv: &str) -> Value {
+        let data = CSVParser::new().parse_csv(csv).expect("CSV should parse");
+        let mut result = builder.defaults.clone();
+        builder
+            .merge_onsite_generation(&mut result, &data)
+            .expect("PV merge");
+        result["OnSiteGeneration"]["PV West"].clone()
+    }
+
+    #[test]
+    fn a_drawn_cheek_beside_the_array_is_sent_as_its_shading_unless_it_is_off() {
+        let builder = JSONBuilder::new(SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+        let pv = merged_pv(&builder, &dormer_with_pv(""));
+        let listed = builder.take_pv_shading();
+        let sent: Vec<Value> = listed["PV West"]
+            .iter()
+            .map(|i| i.shading.clone())
+            .collect();
+        assert_eq!(pv["shading"], Value::Array(sent));
+        assert_eq!(pv["shading"][0]["type"], "sidefinleft");
+
+        let off = format!(
+            r#","{}":["Roof 1 Wall (S) slope Flat Dormer Left Cheek"]"#,
+            crate::pv_shading::OFF_KEY
+        )
+        .replace('"', "\"\"");
+        let pv = merged_pv(&builder, &dormer_with_pv(&off));
+        let listed = builder.take_pv_shading();
+        // Off: listed, not sent, and not a HEM field.
+        assert!(listed["PV West"].iter().any(|i| i.off));
+        let sent: Vec<Value> = listed["PV West"]
+            .iter()
+            .filter(|i| !i.off)
+            .map(|i| i.shading.clone())
+            .collect();
+        assert_eq!(pv["shading"], Value::Array(sent));
+        assert!(pv.get(crate::pv_shading::OFF_KEY).is_none());
+    }
+
+    #[test]
+    fn an_existing_building_on_hem_epc_sends_no_panel_shading_and_a_new_build_does() {
+        let epc = || {
+            JSONBuilder::from_json_inputs(
+                include_str!("../../../data/schemas/hem_epc_orchestrator_input.schema.json"),
+                include_str!("../../../data/defaults/defaults_template_epc.json"),
+                ModelProfile::Epc,
+                &crate::VersionMetadata {
+                    hem_core_version: "2.0.0a4".into(),
+                    wrapper_version: Some("0.13.2".into()),
+                },
+            )
+            .expect("EPC builder")
+        };
+        let mut builder = epc();
+        // As the build sets it for an existing building on HEM:EPC.
+        builder.existing_hemie = true;
+        let pv = merged_pv(&builder, &dormer_with_pv(""));
+        assert_eq!(pv["shading"], json!([]));
+        // Nor reported: the editor's form and link lines show none.
+        assert!(builder.take_pv_shading().is_empty());
+        let builder = epc();
+        let pv = merged_pv(&builder, &dormer_with_pv(""));
+        assert_eq!(pv["shading"][0]["type"], "sidefinleft");
+    }
+
     #[test]
     fn removes_default_pv_when_creating_named_system() {
         // When CSV creates a named system (not "OnSiteGeneration" or "Default PV"),
@@ -18481,7 +22267,7 @@ mod electric_battery_tests {
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
         result
     }
@@ -18561,7 +22347,8 @@ Battery 1,Living,ElectricBattery,ElectricBattery,"-5.0,0.0,0.0","{""capacity"":5
             1.8
         );
         assert_eq!(battery["battery_location"], "inside");
-        assert!(battery.get("grid_charging_possible").is_none());
+        // Core requires the field on a battery, so it stays there and never on the supply.
+        assert_eq!(battery["grid_charging_possible"], false);
         assert!(json["EnergySupply"]["mains elec"]
             .get("grid_charging_possible")
             .is_none());
@@ -18585,16 +22372,51 @@ Battery Grid,Living,ElectricBattery,ElectricBattery,"-5.0,0.0,0.0","{""capacity"
         let battery = json["EnergySupply"]["mains elec"]["ElectricBattery"]
             .as_object()
             .unwrap();
-        assert!(battery.get("grid_charging_possible").is_none());
+        assert_eq!(battery["grid_charging_possible"], true);
+        assert!(battery.get("tariff").is_none());
         assert_eq!(battery["capacity"].as_f64().unwrap(), 10.0);
         assert_eq!(battery["battery_location"], "outside");
 
-        // Legacy grid-charging fields should be dropped from output (not in current schemas).
+        // The tariff and threshold fields are not battery inputs; none reaches the supply.
         let energy_supply = json["EnergySupply"]["mains elec"].as_object().unwrap();
         assert!(energy_supply.get("grid_charging_possible").is_none());
         assert!(energy_supply.get("threshold_charges").is_none());
         assert!(energy_supply.get("threshold_prices").is_none());
         assert!(energy_supply.get("tariff").is_none());
+    }
+
+    #[test]
+    fn a_battery_field_the_converter_leaves_out_is_reported() {
+        // FHS lacks grid_charging_possible; no target takes the tariff and threshold fields on a battery.
+        let csv = "Zone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nSystems\nName,Zone,Type,system_type,coords,extra_json\nBattery 1,Living,ElectricBattery,ElectricBattery,\"-5.0,0.0,0.0\",\"{\"\"capacity\"\":10.0,\"\"grid_charging_possible\"\":true,\"\"threshold_charges\"\":[0.1],\"\"threshold_prices\"\":[0.2],\"\"tariff\"\":\"\"time_of_use\"\"}\"\n";
+        let mut parser = CSVParser::new();
+        let data = parser.parse_csv(csv).expect("CSV should parse");
+        let mut builder = JSONBuilder::new(
+            crate::schema_paths::FHS_UPSTREAM_SCHEMA_REL_PATH,
+            DEFAULTS_PATH,
+        )
+        .expect("Builder should init");
+        let mut result = builder.defaults.clone();
+        builder
+            .build_zone_structure(&mut result, &data)
+            .expect("Zone structure should build");
+        builder
+            .process_root_level_sections(&mut result, &data, &|_| {})
+            .expect("Root sections should process");
+        let messages: Vec<String> = builder
+            .schema_omissions
+            .borrow()
+            .iter()
+            .map(|o| o.message.clone())
+            .collect();
+        for field in ["threshold_charges", "threshold_prices", "tariff"] {
+            let expected = format!(
+                "Battery 'Battery 1': the {field} value is left out, because a battery has no such input."
+            );
+            assert!(messages.contains(&expected), "{field}: {messages:?}");
+        }
+        let grid = "Battery 'Battery 1': the grid_charging_possible value is left out, because the run on this HEM method has no such input.";
+        assert!(messages.iter().any(|m| m == grid), "{messages:?}");
     }
 }
 
@@ -18699,6 +22521,108 @@ fan,MechanicalVentilation,Intermittent MEV,1.5,180,90,"{""unsupported_authored_f
     }
 
     #[test]
+    fn an_unknown_ventilation_type_in_extra_json_names_the_row_and_the_types() {
+        // A vent_type the CSV column does not give comes from extra_json: one Vulcan does not take
+        // is the user's to correct (E021), not a missing default (an app fault).
+        let csv = r#"Zone
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Default Zone,Zone,100,50,2.5,FALSE
+
+Ventilation Systems
+Name,Type,extra_json
+fan,MechanicalVentilation,"{""vent_type"":""Heat recovery fan""}"
+"#;
+        let data = CSVParser::new().parse_csv(csv).expect("CSV should parse");
+        let mut builder =
+            JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+        let error = builder
+            .build_json(&data)
+            .expect_err("an unknown type stops");
+        assert_eq!(error.code, "E021");
+        assert_eq!(
+            error
+                .validation_errors
+                .iter()
+                .map(|e| e.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/InfiltrationVentilation/MechanicalVentilation/fan/vent_type"]
+        );
+        assert_eq!(
+            error.message,
+            "Ventilation system 'fan' has ventilation type 'Heat recovery fan', which Vulcan does not take. Choose Intermittent MEV, Centralised continuous MEV, Decentralised continuous MEV or MVHR."
+        );
+    }
+
+    /// A space heating whose emitters are in two zones is named on the space heating.
+    #[test]
+    fn a_space_heating_with_emitters_in_two_zones_is_named_on_it() {
+        let csv = r#"Zone
+Name,Type,volume,floor_area,height,simplified thermal bridging
+A,Zone,100,40,2.5,FALSE
+B,Zone,100,40,2.5,FALSE
+
+Wet Emitters
+Name,Zone,Type,subcategory,area,unit_number,coords,extra_json,space_heat_system
+Rad A,A,WetEmitter,radiator,,1,"0,0,0|1,0,0","{""c_per_m"":0.0112,""length"":1,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}",circuit
+Rad B,B,WetEmitter,radiator,,1,"0,0,0|1,0,0","{""c_per_m"":0.0112,""length"":1,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}",circuit
+
+Systems
+Name,Zone,Type,subcategory,system_preset,coords,extra_json
+circuit,A,System,SpaceHeatSystem,,,"{""SpaceHeatSystem"":{""circuit"":{""type"":""WetDistribution""}}}"
+"#;
+        let data = CSVParser::new().parse_csv(csv).expect("CSV should parse");
+        let mut builder = JSONBuilder::new(
+            crate::schema_paths::CORE_UPSTREAM_SCHEMA_REL_PATH,
+            DEFAULTS_PATH,
+        )
+        .expect("Builder should init");
+        let error = builder
+            .build_json(&data)
+            .expect_err("one circuit, two zones");
+        assert_eq!(error.code, "E051", "{}", error.message);
+        assert_eq!(
+            error
+                .validation_errors
+                .iter()
+                .map(|e| e.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/SpaceHeatSystem/circuit"]
+        );
+    }
+
+    /// A system that stops the conversion for want of its type is named on its own row.
+    #[test]
+    fn a_system_with_no_type_is_named_on_its_row() {
+        let zone = "Zone\nName,Type,volume,floor_area,height,simplified thermal bridging\nDefault Zone,Zone,100,50,2.5,FALSE\n\n";
+        for (section, expected) in [
+            (
+                "Ventilation Systems\nName,Type,vent_type,extra_json\nfan,,,\"{}\"\n",
+                "/Ventilation Systems/fan",
+            ),
+            (
+                "Ventilation Systems\nName,Type,vent_type,extra_json\nfan,MechanicalVentilation,,\"{}\"\n",
+                "/InfiltrationVentilation/MechanicalVentilation/fan/vent_type",
+            ),
+            (
+                "Hot Water Outlets\nName,Type,subcategory\nshower,,MixerShower\n",
+                "/Hot Water Outlets/shower",
+            ),
+        ] {
+            let data = CSVParser::new()
+                .parse_csv(&format!("{zone}{section}"))
+                .expect("CSV should parse");
+            let mut builder =
+                JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+            let error = builder.build_json(&data).expect_err("no type stops");
+            assert_eq!(error.code, "E021", "{}", error.message);
+            assert_eq!(
+                error.validation_errors.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+                [expected]
+            );
+        }
+    }
+
+    #[test]
     fn positive_input_ventilation_fails_naming_the_row_outside_epc() {
         let csv = r#"Zone
 Name,Type,volume,floor_area,height,simplified thermal bridging
@@ -18714,6 +22638,14 @@ loft unit,MechanicalVentilation,Positive input ventilation,"{}"
         let error = builder.build_json(&data).expect_err("FHS has no PIV");
         assert_eq!(error.code, "E009");
         assert!(error.message.contains("'loft unit'"), "{}", error.message);
+        assert_eq!(
+            error
+                .validation_errors
+                .iter()
+                .map(|e| e.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/InfiltrationVentilation/MechanicalVentilation/loft unit/vent_type"]
+        );
     }
 
     #[test]
@@ -18740,18 +22672,90 @@ window_2,Default Zone,BuildingElementTransparent,2,90,1,2,0,0.5,wall_1,,1.6,1.5,
         assert_eq!(elements["window_1"]["frame_area_fraction"], 0.25);
         assert_eq!(elements["window_2"]["frame_area_fraction"], 0.3);
         // The editor shows the value it applied as the field's default.
-        let shown: Vec<(String, String)> = builder
+        // The window that states its own reports it as stated, for its reset chip.
+        let shown: Vec<_> = builder
             .take_derived_defaults()
             .into_iter()
-            .map(|item| (item.path, item.field))
+            .filter(|item| item.field == "frame_area_fraction")
+            .map(|item| (item.path, item.field, item.value, item.stated))
             .collect();
+        let default = |window: &str, stated| {
+            (
+                format!("/Window Elements/{window}"),
+                "frame_area_fraction".to_string(),
+                serde_json::json!(0.3),
+                stated,
+            )
+        };
         assert_eq!(
             shown,
-            [(
-                "/Window Elements/window_2".to_string(),
-                "frame_area_fraction".to_string()
-            )]
+            [default("window_1", true), default("window_2", false)]
         );
+    }
+
+    /// Each window's security risk as sent to HEM:FHS and a new build on HEM:EPC, and the storey the editor names for it.
+    #[test]
+    fn a_windows_security_risk_comes_from_its_storey_in_the_building() {
+        // The home, the floor its lower wall is drawn on, and the risks of a window there and one floor up.
+        let cases = [
+            ("flat", Some(3), 0, [false, false]), // on storey 3, drawn on F1
+            ("maisonette", Some(2), 0, [false, false]),
+            ("flat", Some(3), 2, [false, false]), // drawn on its own floor
+            ("flat", Some(1), 0, [true, false]),
+            ("flat", None, 0, [true, false]),
+            ("maisonette", Some(1), -1, [true, true]), // a basement and the ground floor
+            ("house", Some(3), 0, [true, false]),      // a house's storey counts for nothing
+            ("house", None, -1, [true, true]),         // a basement and the ground floor
+        ];
+        let mark = r#","_security_risk_chosen":true"#;
+        for profile in [ModelProfile::Fhs, ModelProfile::Epc] {
+            for (home, storey, z, risks) in cases {
+                // As saved: blank, the value an earlier editor filled in (Yes on F1 only), a value a tool or a batch edit set, a choice.
+                let fill = [z == 0, z + 1 == 0];
+                let said = |values: [bool; 2], mark: &str| {
+                    values.map(|v| format!(r#"{{"security_risk":{v}{mark}}}"#))
+                };
+                let states = [
+                    (["{}".to_string(), "{}".to_string()], risks, false),
+                    (said(fill, ""), risks, false),
+                    (said(fill.map(|v| !v), ""), risks, false),
+                    (said(fill, mark), fill, true),
+                ];
+                for (extra, sent, stated) in states {
+                    let row = storey.map_or(String::new(), |s| {
+                        format!("General_storey_of_dwelling,{s}\n")
+                    });
+                    let rows: String = [("Low", z), ("Up", z + 1)].iter().zip(&extra).map(|((name, z), extra)| {
+                        format!("{name},Z,BuildingElementTransparent,2,90,1,2,0,0.5,,0.25,1.6,1.5,2,\"1,0,{z}|2,0,{z}\",\"{}\"\n", extra.replace('"', "\"\""))
+                    }).collect();
+                    let csv = format!("Metadata\nField,Value\nGeneral_build_type,{home}\n{row}\nZone\nName,Type,volume,floor_area,height,simplified thermal bridging\nZ,Zone,100,50,2.5,FALSE\n\nExposed Elements\nName,Zone,Type,area,pitch,width,height,orientation360,base_height,coords,extra_json\nW,Z,BuildingElementOpaque,10,90,5,2.5,0,0,\"0,0,{z}|5,0,{z}\",{{}}\n\nWindow Elements\nName,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json\n{rows}");
+                    let data = CSVParser::new().parse_csv(&csv).unwrap();
+                    let mut builder = JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).unwrap();
+                    builder.profile = profile;
+                    let mut json = builder.defaults.clone();
+                    builder.build_zone_structure(&mut json, &data).unwrap();
+                    let elements = &json["Zone"]["Z"]["BuildingElement"];
+                    let what = format!("{profile:?} {home} {storey:?} F{} {extra:?}", z + 1);
+                    assert_eq!(
+                        ["Low", "Up"].map(|name| elements[name]["security_risk"].clone()),
+                        sent.map(Value::from),
+                        "{what}"
+                    );
+                    // The value a window with no choice takes, for the field and for the chip that goes back to it.
+                    let shown: Vec<_> = builder
+                        .take_derived_defaults()
+                        .into_iter()
+                        .filter(|item| item.field == "security_risk")
+                        .map(|item| (item.value, item.stated))
+                        .collect();
+                    assert_eq!(
+                        shown,
+                        risks.map(|risk| (Value::from(risk), stated)),
+                        "{what}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -19121,16 +23125,25 @@ Name,Type,floor_id,length,duct_type,terminal_type,parent_element,host_element,mi
     /// Walls near both 0 and the base, or near neither, do not say where the base is drawn.
     #[test]
     fn walls_that_place_the_base_nowhere_or_twice_are_e069() {
-        for (base, wall_base, says) in [
+        for (base, wall_base, says, action) in [
             (
                 0.4,
                 0.2,
                 "near both 0 and the ventilation zone base height (0.4 m)",
+                "Draw the dwelling at 0 or at its base height.",
             ),
             (
                 9.0,
                 3.0,
                 "drawn at 3 m, but the ventilation zone base height is 9 m",
+                "Draw the dwelling at 0, or set the ventilation zone base height to 3 m in Global Settings.",
+            ),
+            // Both heights to 0.01 m, as the editor's message.
+            (
+                9.1234,
+                3.0567,
+                "drawn at 3.06 m, but the ventilation zone base height is 9.12 m",
+                "Draw the dwelling at 0, or set the ventilation zone base height to 3.06 m in Global Settings.",
             ),
         ] {
             let data = CSVParser::new()
@@ -19145,9 +23158,7 @@ Name,Type,floor_id,length,duct_type,terminal_type,parent_element,host_element,mi
             assert!(
                 error.message.contains("(wall_1)")
                     && error.message.contains(says)
-                    && error
-                        .message
-                        .ends_with("Draw the dwelling at 0 or at its base height."),
+                    && error.message.ends_with(action),
                 "{}",
                 error.message
             );
@@ -19229,6 +23240,15 @@ Name,Type,floor_id,length,duct_type,terminal_type,parent_element,host_element,mi
                     .build_json(&data)
                     .expect_err("a file that states no base must not take the defaults' 2.8 m");
                 assert_eq!(error.code, "E034");
+                // Global Settings' field (`globalSettingsFieldOf`).
+                assert_eq!(
+                    error
+                        .validation_errors
+                        .iter()
+                        .map(|e| e.path.as_str())
+                        .collect::<Vec<_>>(),
+                    ["/InfiltrationVentilation/ventilation_zone_base_height"]
+                );
                 assert!(
                     error
                         .message
@@ -19383,7 +23403,7 @@ Name,Type,floor_id,length,duct_type,terminal_type,parent_element,host_element,mi
         );
         assert!(errors.iter().any(|e| {
             e.message
-            == "Duct 'supply_duct' has no insulation thickness. Enter it on the duct, or 0 for no insulation."
+            == "Duct 'supply_duct' has no insulation thickness. Enter the insulation thickness on the duct, or 0 for no insulation."
         }));
     }
 
@@ -19428,7 +23448,7 @@ Name,Type,floor_id,length,duct_type,terminal_type,parent_element,host_element,mi
         let csv = mvhr_terminal_csv(true)
             .replace(
                 "intake,mvhr_1,wall_1,,,,,,\"0,0,2.4\"",
-                "intake,mvhr_1,,2.4,,315,90,,\"0,0,2.4\"",
+                "intake,mvhr_1,,2.4,,315.5,87.5,,\"0,0,2.4\"",
             )
             .replace(
                 "exhaust,mvhr_1,wall_1,,,,,,\"1,0,2.5\"",
@@ -19449,9 +23469,10 @@ Name,Type,floor_id,length,duct_type,terminal_type,parent_element,host_element,mi
         );
         assert_eq!(
             mv["position_intake"]["orientation360"].as_f64(),
-            Some(315.0)
+            Some(315.5)
         );
-        assert_eq!(mv["position_intake"]["pitch"].as_f64(), Some(90.0));
+        // Every target's schema takes a terminal's orientation and pitch as any number.
+        assert_eq!(mv["position_intake"]["pitch"].as_f64(), Some(87.5));
         assert_eq!(
             mv["position_exhaust"]["orientation360"].as_f64(),
             Some(135.0)
@@ -19506,6 +23527,11 @@ Name,Type,floor_id,length,duct_type,terminal_type,parent_element,host_element,mi
             e040[0].message,
             "MVHR 'mvhr_1' has more than one intake terminal. Keep one."
         );
+        // On the second terminal's row: the one to take out.
+        assert_eq!(
+            e040[0].row_path.as_deref(),
+            Some("/Ventilation Systems/duplicate_intake_terminal")
+        );
     }
 }
 
@@ -19516,6 +23542,44 @@ mod hot_water_and_lighting_fixes_tests {
 
     const FHS_SCHEMA_PATH: &str = crate::schema_paths::FHS_UPSTREAM_SCHEMA_REL_PATH;
     const DEFAULTS_PATH: &str = "../../data/defaults/defaults_template.json";
+
+    #[test]
+    fn two_rows_setting_one_system_differently_name_its_kind_in_words() {
+        let rename = "Rename or remove one of the two systems.";
+        for (section, words, fix) in [
+            ("HeatSourceWet", "heat source", rename),
+            (
+                "HotWaterSource",
+                "hot water source",
+                "A model takes one hot water source. Remove one of the two systems.",
+            ),
+            ("SpaceCoolSystem", "space cooling", rename),
+        ] {
+            let mut model = serde_json::Map::new();
+            let mut owned = HashMap::new();
+            let entry = |value: i64| {
+                let mut entries = serde_json::Map::new();
+                entries.insert("HP".into(), serde_json::json!({ "size": value }));
+                entries
+            };
+            merge_csv_owned_entries(&mut model, section, entry(1), "Row A", &mut owned).unwrap();
+            let error = merge_csv_owned_entries(&mut model, section, entry(2), "Row B", &mut owned)
+                .unwrap_err();
+            assert_eq!(error.code, "E060");
+            assert_eq!(
+                error.message,
+                format!(
+                    "Systems 'Row A' and 'Row B' both set {words} 'HP', to different values. {fix}"
+                )
+            );
+            let camel = error
+                .message
+                .as_bytes()
+                .windows(2)
+                .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase());
+            assert!(!camel, "{}", error.message);
+        }
+    }
 
     #[test]
     fn does_not_invent_distribution_with_explicit_lighting_objects() {
@@ -19543,7 +23607,7 @@ Bath,HotWaterDemand,Bath,6,120
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
 
         // Distribution should remain absent.
@@ -19580,7 +23644,7 @@ Cooling,Living,System,SpaceCoolSystem,basic_air_conditioning,"{""SpaceCoolSystem
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
 
         assert_eq!(
@@ -19590,6 +23654,105 @@ Cooling,Living,System,SpaceCoolSystem,basic_air_conditioning,"{""SpaceCoolSystem
         assert!(
             result["SpaceCoolSystem"]["space_cooling"].is_object(),
             "Root SpaceCoolSystem entry should exist"
+        );
+    }
+
+    /// A cooler cools the zone its Systems row names, and no other: a second zone is never given
+    /// the model's only cooler. A zone link to a cooler the model does not have is refused, not
+    /// dropped.
+    #[test]
+    fn a_space_cooling_row_cools_only_its_own_zone_and_a_missing_cooler_is_refused() {
+        let csv = r#"Zone
+Name,Type,volume,floor_area
+Living,Zone,100,50
+Bed,Zone,60,25
+
+Systems
+Name,Zone,Type,subcategory,system_preset,extra_json
+Cooling,Living,System,SpaceCoolSystem,basic_air_conditioning,"{""SpaceCoolSystem"":{""space_cooling"":{""type"":""AirConditioning"",""cooling_capacity"":3.0,""efficiency"":4.3,""frac_convective"":0.95,""EnergySupply"":""mains elec""}}}"
+"#;
+        let mut parser = CSVParser::new();
+        let data = parser.parse_csv(csv).expect("CSV should parse");
+        let mut builder =
+            JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+        let mut result = builder.defaults.clone();
+        builder
+            .build_zone_structure(&mut result, &data)
+            .expect("Zone structure should build");
+        builder
+            .process_root_level_sections(&mut result, &data, &|_| {})
+            .expect("Root sections should process");
+        assert_eq!(result["Zone"]["Living"]["SpaceCoolSystem"], "space_cooling");
+        assert!(
+            result["Zone"]["Bed"].get("SpaceCoolSystem").is_none(),
+            "{}",
+            result["Zone"]["Bed"]
+        );
+
+        result["Zone"]["Bed"]["SpaceCoolSystem"] = serde_json::json!("ghost");
+        builder
+            .reconcile_zone_space_cool_system_references(&mut result, None)
+            .expect("reconciles");
+        assert_eq!(result["Zone"]["Bed"]["SpaceCoolSystem"], "ghost");
+        let errors = builder.non_fatal_errors.borrow();
+        let said: Vec<_> = errors
+            .iter()
+            .filter(|e| e.code == "E_COOLING_LINK")
+            .map(|e| (e.path.as_str(), e.message.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [(
+                "/Zone/Bed/SpaceCoolSystem",
+                "Zone 'Bed' is cooled by 'ghost', which the model does not have (space cooling systems: 'space_cooling'). Put a space cooling system in zone 'Bed', or remove the link from the file."
+            )]
+        );
+    }
+
+    /// A Space cooling row with no zone: the only zone takes it, as the FHS conversion's merged
+    /// zone does; with two or more zones it is refused, named, never dropped.
+    #[test]
+    fn a_space_cooling_row_with_no_zone_takes_the_only_zone_or_is_refused() {
+        let csv = |zones: &str| {
+            format!(
+                "Zone\nName,Type,volume,floor_area\n{zones}\n\nSystems\nName,Zone,Type,subcategory,system_preset,extra_json\n\
+                 Cooling,,System,SpaceCoolSystem,basic_air_conditioning,\"{{\"\"SpaceCoolSystem\"\":{{\"\"space_cooling\"\":{{\"\"type\"\":\"\"AirConditioning\"\",\"\"cooling_capacity\"\":3.0,\"\"efficiency\"\":4.3,\"\"frac_convective\"\":0.95,\"\"EnergySupply\"\":\"\"mains elec\"\"}}}}}}\"\n"
+            )
+        };
+        let built = |zones: &str| {
+            let data = CSVParser::new()
+                .parse_csv(&csv(zones))
+                .expect("CSV should parse");
+            let mut builder =
+                JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+            let mut result = builder.defaults.clone();
+            builder
+                .build_zone_structure(&mut result, &data)
+                .expect("Zone structure should build");
+            builder
+                .process_root_level_sections(&mut result, &data, &|_| {})
+                .expect("Root sections should process");
+            let errors: Vec<(String, String)> = builder
+                .non_fatal_errors
+                .borrow()
+                .iter()
+                .filter(|e| e.code == "E_COOLING_ZONE")
+                .map(|e| (e.path.clone(), e.message.clone()))
+                .collect();
+            (result, errors)
+        };
+        let (result, errors) = built("Living,Zone,100,50");
+        assert_eq!(result["Zone"]["Living"]["SpaceCoolSystem"], "space_cooling");
+        assert_eq!(errors, []);
+        let (result, errors) = built("Living,Zone,100,50\nBed,Zone,60,25");
+        assert!(result["Zone"]["Living"].get("SpaceCoolSystem").is_none());
+        assert!(result["Zone"]["Bed"].get("SpaceCoolSystem").is_none());
+        assert_eq!(
+            errors,
+            [(
+                "/SpaceCoolSystem/space_cooling".to_string(),
+                "Space cooling 'space_cooling' is in no zone. Choose its zone.".to_string()
+            )]
         );
     }
 
@@ -19621,8 +23784,8 @@ Light,Living,80
             .build_zone_structure(&mut result, &data)
             .expect_err("Missing count/power should error");
         assert!(
-            err.message.contains("missing required 'count' field")
-                || err.message.contains("missing required 'power' field"),
+            err.message.contains("Enter the number of lamps.")
+                || err.message.contains("Enter the power."),
             "Unexpected error: {}",
             err.message
         );
@@ -19638,7 +23801,7 @@ Light,Living,80
             .expect_err("Missing efficacy should error");
         assert_eq!(
             err.message,
-            "Lighting row 'Light' missing required 'efficacy' field"
+            "Light 'Light' has no efficacy. Enter the efficacy."
         );
     }
 
@@ -19676,7 +23839,7 @@ Light,Living,80,6,8
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
 
         // Distribution is absent in the current defaults fixture.
@@ -19714,7 +23877,7 @@ Living,Zone,100,50
         let mut result = builder.defaults.clone();
 
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
 
         assert_eq!(result["General"]["build_type"], "flat");
@@ -19745,7 +23908,7 @@ Living,Zone,100,50
         let mut result = builder.defaults.clone();
 
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
 
         assert_eq!(result["General"]["build_type"], "house");
@@ -19822,7 +23985,8 @@ Zone 2,Zone,80,40
         builder
             .consolidate_zones_for_fhs(&mut result)
             .expect("FHS consolidation should succeed");
-        // Left out, as for a single zone, so validation blocks on it (E026).
+        // Left out, as for a single zone: E026 names the first zone's living room area, and
+        // each zone's rest of dwelling area is named on its row.
         let zone = result["Zone"]["Zone 1"].as_object().expect("Zone 1");
         assert!(zone.get("livingroom_area").is_none(), "{zone:?}");
         assert!(zone.get("restofdwelling_area").is_none(), "{zone:?}");
@@ -19854,6 +24018,29 @@ Zone 2,Zone,80,40,,
             "{zone:?}"
         );
         assert!(zone.get("restofdwelling_area").is_none(), "{zone:?}");
+    }
+
+    #[test]
+    fn fhs_zone_consolidation_leaves_out_a_volume_a_later_zone_lacks() {
+        let csv = r#"Zone
+Name,Type,volume,floor_area,livingroom_area,restofdwelling_area
+Zone 1,Zone,100,50,20,30
+Zone 2,Zone,,40,0,40
+"#;
+        let mut parser = CSVParser::new();
+        let data = parser.parse_csv(csv).expect("CSV should parse");
+        let mut builder =
+            JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+        let mut result = builder.defaults.clone();
+        builder
+            .build_zone_structure(&mut result, &data)
+            .expect("Zone structure should build");
+        builder
+            .consolidate_zones_for_fhs(&mut result)
+            .expect("FHS consolidation should succeed");
+        // Not Zone 1's 100 alone: the total is left out, so validation names it (E026).
+        let zone = result["Zone"]["Zone 1"].as_object().expect("Zone 1");
+        assert!(zone.get("volume").is_none(), "{zone:?}");
     }
 
     #[test]
@@ -19891,7 +24078,7 @@ pipe2,WaterPipework,distribution,3.0,external,25
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
 
         // Distribution should exist and have 2 items from CSV
@@ -19938,7 +24125,7 @@ Hob,Appliance,Hobs,"-6.138,1.594,0.000"
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
 
         // Check appliances use appliancekey (schema enum) as keys, not Name (display name)
@@ -20133,8 +24320,17 @@ Floor,Living,BuildingElementGround,40,0,0,26,Heated_basement,
             .build_zone_structure(&mut result, &data)
             .expect_err("a blank basement depth must stop the y-value area");
         assert_eq!(error.code, "E071");
+        assert_eq!(
+            error
+                .validation_errors
+                .iter()
+                .map(|e| e.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/Zone/Living/BuildingElement/Floor/depth_basement_floor"]
+        );
         assert!(
-            error.message.contains("'Floor'") && error.message.contains("depth_basement_floor"),
+            error.message.contains("'Floor'")
+                && error.message.contains("has no basement floor depth"),
             "{}",
             error.message
         );
@@ -20186,7 +24382,7 @@ Living,Zone,100,50
     fn legacy_default_thermal_bridging_row_loads_and_leaves_no_trace() {
         let build = |value: &str| {
             let csv = format!(
-                "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\nGlobalOrientationOffset,0\nVulcanCsvVersion,3\nDefaultThermalBridging,{value}\n\nZone\nName,Type,volume,floor_area,simplified thermal bridging\nLiving,Zone,100,50,TRUE\n"
+                "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_terrain_class,Suburban\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\nGlobalOrientationOffset,0\nVulcanCsvVersion,3\nDefaultThermalBridging,{value}\n\nZone\nName,Type,volume,floor_area,simplified thermal bridging\nLiving,Zone,100,50,TRUE\n"
             );
             let data = CSVParser::new().parse_csv(&csv).expect("CSV should parse");
             let mut builder =
@@ -20222,7 +24418,7 @@ Living,Zone,100,50
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
 
         let shs = result["SpaceHeatSystem"]
@@ -20250,7 +24446,7 @@ Living,Zone,100,50
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
 
         let segments = result["ExternalConditions"]["shading_segments"]
@@ -20287,7 +24483,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
             .build_zone_structure(&mut result, &data)
             .expect("Zone structure should build");
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .expect("Root sections should process");
 
         let segments = result["ExternalConditions"]["shading_segments"]
@@ -20308,13 +24504,85 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
         );
     }
 
+    /// The editor's tree mark (`_shading_kind` in a Context Shading row's extra_json) only changes
+    /// how 3D draws the object: HEM takes a tree as the same opaque obstacle.
+    #[test]
+    fn context_shading_tree_mark_leaves_the_hem_input_unchanged() {
+        let build = |extra_json: &str| {
+            let csv = format!(
+                "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_terrain_class,Suburban\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nContext Shading\nName,Type,shading_type,start_angle,end_angle,distance,height,extra_json\nTree 1,ContextShading,obstacle,12.4,46.6,5,7,{extra_json}\n"
+            );
+            let data = CSVParser::new().parse_csv(&csv).expect("CSV should parse");
+            let mut builder =
+                JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+            builder.set_conversion_profile(crate::ConversionProfile::CurrentRustFhs);
+            let mut result = builder.defaults.clone();
+            builder.build_zone_structure(&mut result, &data).unwrap();
+            builder
+                .process_root_level_sections(&mut result, &data, &|_| {})
+                .unwrap();
+            (result, builder.take_non_fatal_errors())
+        };
+        let (plain, plain_errors) = build("");
+        let (tree, tree_errors) = build(r#""{""_shading_kind"":""tree""}""#);
+        assert!(tree_errors.is_empty(), "{tree_errors:?}");
+        assert_eq!(plain_errors.len(), tree_errors.len());
+        assert!(plain["ExternalConditions"]["shading_segments"].is_array());
+        assert_eq!(tree, plain);
+    }
+
+    /// A row whose in-run key is `false` (a tree Vulcan found) is not sent, and raises no issue of
+    /// its own; `true` (the assessor included it) or no key sends it.
+    #[test]
+    fn context_shading_left_out_of_the_run_is_not_sent() {
+        let build = |tree_extra_json: &str| {
+            let csv = format!(
+                "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_terrain_class,Suburban\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nContext Shading\nName,Type,shading_type,start_angle,end_angle,distance,height,extra_json\nBuilding 1,ContextShading,obstacle,100,140,8,6,\nTree 1,ContextShading,obstacle,12.4,46.6,5,{tree_extra_json}\n"
+            );
+            let data = CSVParser::new().parse_csv(&csv).expect("CSV should parse");
+            let mut builder =
+                JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+            builder.set_conversion_profile(crate::ConversionProfile::CurrentRustFhs);
+            let mut result = builder.defaults.clone();
+            builder.build_zone_structure(&mut result, &data).unwrap();
+            builder
+                .process_root_level_sections(&mut result, &data, &|_| {})
+                .unwrap();
+            let sent: Vec<String> = builder
+                .take_context_shading()
+                .into_iter()
+                .map(|part| part.name)
+                .collect();
+            (
+                result["ExternalConditions"]["shading_segments"].clone(),
+                sent,
+                builder.take_non_fatal_errors(),
+            )
+        };
+        let tree = r#"{""_shading_kind"":""tree""}"#;
+        let left_out = r#"{""_shading_kind"":""tree"",""_in_run"":false}"#;
+        let included = r#"{""_shading_kind"":""tree"",""_in_run"":true}"#;
+        let (with_tree, sent, errors) = build(&format!("7,\"{tree}\""));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(sent, ["Building 1", "Tree 1"]);
+        let (out, sent, _) = build(&format!("7,\"{left_out}\""));
+        assert_eq!(sent, ["Building 1"]);
+        assert_ne!(out, with_tree);
+        // Left out, a row with no height raises no issue of its own.
+        let (_, _, errors) = build(&format!(",\"{left_out}\""));
+        assert!(errors.is_empty(), "{errors:?}");
+        let (out, sent, _) = build(&format!("7,\"{included}\""));
+        assert_eq!(sent, ["Building 1", "Tree 1"]);
+        assert_eq!(out, with_tree);
+    }
+
     /// Each object shades its own start-to-end arc at any size, up to the
     /// schema's segment limit.
     #[test]
     fn context_shading_segments_follow_each_objects_own_arc() {
         let build = |rows: &[&str], profile: crate::ConversionProfile| {
             let csv = format!(
-                "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nContext Shading\nName,Type,shading_type,start_angle,end_angle,distance,height\n{}\n",
+                "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_terrain_class,Suburban\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nContext Shading\nName,Type,shading_type,start_angle,end_angle,distance,height\n{}\n",
                 rows.join("\n")
             );
             let data = CSVParser::new().parse_csv(&csv).expect("CSV should parse");
@@ -20324,7 +24592,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
             let mut result = builder.defaults.clone();
             builder.build_zone_structure(&mut result, &data).unwrap();
             builder
-                .process_root_level_sections(&mut result, &data)
+                .process_root_level_sections(&mut result, &data, &|_| {})
                 .unwrap();
             crate::target_mappings::map_contract_unobstructed_shading(
                 &mut result,
@@ -20406,7 +24674,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
         let (_, errors) = build(&rows, rust);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(
-            errors[0].message.starts_with("Context Shading makes 37 segments, shaded and unshaded, and this HEM version's schema takes at most 36."),
+            errors[0].message.starts_with("External shading makes 37 segments, shaded and unshaded, and this HEM version's schema takes at most 36."),
             "{errors:?}"
         );
 
@@ -20440,7 +24708,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
         Vec<String>,
     ) {
         let csv = format!(
-            "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\n{metadata}\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nContext Shading\nName,Type,shading_type,start_angle,end_angle,distance,height,parts\n{}\n",
+            "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_terrain_class,Suburban\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\n{metadata}\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nContext Shading\nName,Type,shading_type,start_angle,end_angle,distance,height,parts\n{}\n",
             rows.join("\n")
         );
         let mut builder =
@@ -20461,7 +24729,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
         Vec<String>,
     ) {
         let csv = format!(
-            "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\n{metadata}\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nContext Shading\nName,Type,shading_type,start_angle,end_angle,distance,height,parts\n{}\n",
+            "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_terrain_class,Suburban\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\n{metadata}\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nContext Shading\nName,Type,shading_type,start_angle,end_angle,distance,height,parts\n{}\n",
             rows.join("\n")
         );
         let builder = JSONBuilder::from_json_inputs(
@@ -20496,7 +24764,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
         let mut result = builder.defaults.clone();
         builder.build_zone_structure(&mut result, &data).unwrap();
         builder
-            .process_root_level_sections(&mut result, &data)
+            .process_root_level_sections(&mut result, &data, &|_| {})
             .unwrap();
         let segments = result["ExternalConditions"]["shading_segments"]
             .as_array()
@@ -20618,9 +24886,9 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
             ("220,335,0.28,7,220:270:4.97;264:335:0.28", "out of clockwise order or overlap"),
             ("220,335,1,7,220:240:1;300:335:1;240:300:1", "out of clockwise order or overlap"),
             ("0,30,1,7,0:200:1;200:30:1", "more than 360 degrees"),
-            ("221,335,0.28,7,220:264:4.97;264:335:0.28", "start_angle, end_angle or distance differs from its parts. Update both, or clear parts."),
-            ("220,334,0.28,7,220:264:4.97;264:335:0.28", "start_angle, end_angle or distance differs from its parts. Update both, or clear parts."),
-            ("220,335,0.3,7,220:264:4.97;264:335:0.28", "start_angle, end_angle or distance differs from its parts. Update both, or clear parts."),
+            ("221,335,0.28,7,220:264:4.97;264:335:0.28", "start angle, end angle or distance differs from its parts. Make the shading and its parts agree, or clear the parts."),
+            ("220,334,0.28,7,220:264:4.97;264:335:0.28", "start angle, end angle or distance differs from its parts. Make the shading and its parts agree, or clear the parts."),
+            ("220,335,0.3,7,220:264:4.97;264:335:0.28", "start angle, end angle or distance differs from its parts. Make the shading and its parts agree, or clear the parts."),
         ] {
             let (segments, errors, _) =
                 build_context_shading_parts("", &[&format!("L,ContextShading,obstacle,{row}")]);
@@ -20629,7 +24897,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
             assert_eq!(errors[0].code, "E027");
             assert_eq!(errors[0].path, "/Context Shading/L/parts", "{row}");
             assert!(
-                errors[0].message.starts_with("Context Shading row 'L'")
+                errors[0].message.starts_with("External shading 'L'")
                     && errors[0].message.contains(problem),
                 "{row}: {}",
                 errors[0].message
@@ -20642,6 +24910,134 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
         );
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(shaded(&segments).len(), 2);
+    }
+
+    #[test]
+    fn context_shading_report_gives_each_part_as_sent() {
+        let csv = |metadata: &str, row: &str| {
+            format!(
+            "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_terrain_class,Suburban\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\n{metadata}\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nContext Shading\nName,Type,shading_type,start_angle,end_angle,distance,height,parts\n{row}\n"
+        )
+        };
+        let sent = |metadata: &str, row: &str| {
+            let mut builder =
+                JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).expect("Builder should init");
+            builder.set_conversion_profile(crate::ConversionProfile::CurrentRustFhs);
+            let data = CSVParser::new()
+                .parse_csv(&csv(metadata, row))
+                .expect("CSV should parse");
+            let mut result = builder.defaults.clone();
+            builder.build_zone_structure(&mut result, &data).unwrap();
+            builder
+                .process_root_level_sections(&mut result, &data, &|_| {})
+                .unwrap();
+            (
+                builder.take_context_shading(),
+                result["ExternalConditions"]["shading_segments"].clone(),
+            )
+        };
+        let part = |from, to, distance| crate::SentShadingPart {
+            name: "L".into(),
+            from,
+            to,
+            distance: Some(distance),
+        };
+        // Each part in whole degrees, as the segments take them.
+        assert_eq!(
+            sent(
+                "",
+                "L,ContextShading,obstacle,220.4,334.6,0.28,7,220.4:264.4:4.97;264.4:334.6:0.28"
+            )
+            .0,
+            vec![part(220, 264, 4.97), part(264, 335, 0.28)]
+        );
+        // A joined part is given once, at the nearer distance the run uses.
+        let row = format!(
+            "L,ContextShading,obstacle,5,325,2,7,{}",
+            (0..40_u32)
+                .map(|k| format!(
+                    "{}:{}:{}",
+                    5 + 8 * k,
+                    13 + 8 * k,
+                    if k.is_multiple_of(2) { 2 } else { 3 }
+                ))
+                .collect::<Vec<_>>()
+                .join(";")
+        );
+        let (joined, segments) = sent("ContextShadingJoinParts,TRUE", &row);
+        assert_eq!(joined.len(), 37, "{joined:?}");
+        assert_eq!(joined[0], part(5, 21, 2.0));
+        // Each part reported lies in the segments written, at the distance reported.
+        for reported in &joined {
+            let covered = segments.as_array().unwrap().iter().any(|segment| {
+                segment["start360"].as_u64().unwrap() <= u64::from(reported.from)
+                    && u64::from(reported.to) <= segment["end360"].as_u64().unwrap()
+                    && segment["shading"][0]["distance"].as_f64() == reported.distance
+            });
+            assert!(covered, "{reported:?} is not in {segments}");
+        }
+    }
+
+    #[test]
+    fn a_joined_arc_covers_exactly_both_arcs_and_the_smaller_gap_between_them() {
+        // Seeded random pairs: wrapping, nested, overlapping at both ends, whole circles.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(n)) as u32
+        };
+        let degrees = |(from, to): (u32, u32)| -> Vec<bool> {
+            (0..360)
+                .map(|d| {
+                    from % 360 == to % 360
+                        || (d + 360 - from % 360) % 360 < (to + 360 - from % 360) % 360
+                })
+                .collect()
+        };
+        let mut arc = || match next(12) {
+            0 => (0, 360),
+            _ => {
+                let from = next(360);
+                (from, (from + 1 + next(359)) % 360)
+            }
+        };
+        // B starts at A's end: one arc, no gap. Far apart: the 160 degree gap, not the 180.
+        assert_eq!(covering_arc((10, 20), (20, 30)), ((10, 30), false));
+        assert_eq!(covering_arc((10, 20), (200, 210)), ((200, 20), true));
+        assert_eq!(covering_arc((200, 210), (10, 20)), ((200, 20), true));
+        // Two 90 degree gaps, 90-180 and 270-360: the tie fills the one that starts at 90.
+        assert_eq!(covering_arc((0, 90), (180, 270)), ((0, 270), true));
+        for _ in 0..20_000 {
+            let (a, b) = (arc(), arc());
+            let ((from, to), gap) = covering_arc(a, b);
+            let mut want: Vec<bool> = degrees(a)
+                .iter()
+                .zip(degrees(b))
+                .map(|(x, y)| *x || y)
+                .collect();
+            let runs = (0..360)
+                .filter(|&d| want[d] && !want[(d + 359) % 360])
+                .count();
+            assert_eq!(gap, runs > 1, "{a:?} {b:?}");
+            if gap {
+                // The two gaps, each clockwise from one end to the other's start: the shorter,
+                // or on a tie the one that starts at the smaller angle.
+                let length = |(from, to): (u32, u32)| (to + 360 - from % 360) % 360;
+                let (g1, g2) = ((a.1 % 360, b.0), (b.1 % 360, a.0));
+                let fill = if (length(g1), g1.0) <= (length(g2), g2.0) {
+                    g1
+                } else {
+                    g2
+                };
+                for (w, g) in want.iter_mut().zip(degrees(fill)) {
+                    *w |= g;
+                }
+            }
+            assert!(to <= 360 && from < 360, "{a:?} {b:?} gave {from}-{to}");
+            assert_eq!(degrees((from, to)), want, "{a:?} {b:?} gave {from}-{to}");
+        }
     }
 
     #[test]
@@ -20673,8 +25069,8 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
         assert!(
             errors[0]
                 .message
-                .starts_with("Context Shading makes 42 segments")
-                && errors[0].message.contains("ContextShadingJoinParts"),
+                .starts_with("External shading makes 42 segments")
+                && errors[0].message.contains("Join shading parts to Yes"),
             "{}",
             errors[0].message
         );
@@ -20741,7 +25137,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0]
             .message
-            .starts_with("Context Shading makes 37 segments"));
+            .starts_with("External shading makes 37 segments"));
     }
 
     #[test]
@@ -20778,8 +25174,8 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
         assert!(
             errors[0]
                 .message
-                .starts_with("Context Shading makes 42 segments")
-                && errors[0].message.contains("ContextShadingJoinParts"),
+                .starts_with("External shading makes 42 segments")
+                && errors[0].message.contains("Join shading parts to Yes"),
             "{}",
             errors[0].message
         );
@@ -20803,6 +25199,37 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
     }
 
     #[test]
+    fn a_house_with_nothing_facing_up_is_told_to_add_a_roof() {
+        let notes = |build_type: &str, roof_pitch: Option<u32>| {
+            let roof = roof_pitch.map_or(String::new(), |pitch| format!("Roof,Living,BuildingElementOpaque,10,{pitch},\"{{\"\"thermal_resistance_construction\"\":2.8,\"\"areal_heat_capacity\"\":\"\"Medium\"\",\"\"mass_distribution_class\"\":\"\"I: Mass concentrated at internal side\"\"}}\"\n"));
+            let csv = format!(
+                "Metadata\nGeneral_build_type,{build_type}\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,40\n\nExposed Elements\nName,Zone,Type,area,pitch,extra_json\n{roof}"
+            );
+            let data = CSVParser::new().parse_csv(&csv).unwrap();
+            let mut builder = JSONBuilder::new(FHS_SCHEMA_PATH, DEFAULTS_PATH).unwrap();
+            builder.build_json(&data).unwrap();
+            builder
+                .take_schema_omissions()
+                .into_iter()
+                .filter(|w| w.code == crate::target_mappings::NO_ROOF_WARNING)
+                .map(|w| (w.path, w.message))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            notes("house", None),
+            [(
+                "/Zone".to_string(),
+                "Add a roof over the house.".to_string()
+            )]
+        );
+        // A flat roof faces up too; a flat or maisonette may have a party ceiling instead.
+        assert!(notes("house", Some(35)).is_empty());
+        assert!(notes("house", Some(0)).is_empty());
+        assert!(notes("flat", None).is_empty());
+        assert!(notes("maisonette", None).is_empty());
+    }
+
+    #[test]
     fn absent_metadata_inputs_are_listed_with_the_value_used() {
         let warnings = |metadata: &str| {
             let csv = format!(
@@ -20817,9 +25244,8 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
                 .filter(|w| w.path == "/Metadata")
                 .collect::<Vec<_>>()
         };
-        let all_rows = METADATA_INPUT_FIELD_NAMES
-            .iter()
-            .map(|name| match *name {
+        let all_rows = metadata_input_rows()
+            .map(|name| match name {
                 "Ventilation_shield_class" => format!("{name},Normal"),
                 "Ventilation_terrain_class" => format!("{name},Suburban"),
                 "HeatingControlType" => format!("{name},SeparateTempControl"),
@@ -20844,7 +25270,6 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
                 .join("\n")
         };
         let listed = warnings(&without(&[
-            "Ventilation_terrain_class",
             "KitchenExtractorHoodExternal",
             "PartO_active_cooling_required",
         ]));
@@ -20852,15 +25277,24 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
         assert_eq!(listed[0].code, crate::target_mappings::TARGET_INPUT_WARNING);
         assert_eq!(
             listed[0].message,
-            "The Metadata section has no row for these settings, so the model uses these values: PartO_active_cooling_required false, Ventilation_terrain_class Suburban, KitchenExtractorHoodExternal false. Add the rows to state them."
+            "Global Settings does not state these inputs, so the model uses these values: Part O active cooling required: No; Kitchen cooker hood extracts to outside: No. State these inputs in Global Settings."
         );
+        // With no row stated, the notice names each input and value as Global Settings shows them.
+        let none = warnings("");
+        assert_eq!(none.len(), 1, "{none:?}");
+        let text = &none[0].message;
+        let camel = text
+            .as_bytes()
+            .windows(2)
+            .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase());
+        assert!(!text.contains('_') && !camel, "{text}");
 
         // A setting that a Systems row supplies has a source, so it is not listed.
         let systems = "\n\nSystems\nName,Zone,Type,subcategory,extra_json\nInfiltration,,System,InfiltrationVentilation,\"{\"\"InfiltrationVentilation\"\":{\"\"shield_class\"\":\"\"Shielded\"\",\"\"altitude\"\":120,\"\"Leaks\"\":{\"\"test_result\"\":4}},\"\"NumberOfBedrooms\"\":4}\"";
         let listed = warnings(&format!(
             "{}{systems}",
             without(&[
-                "Ventilation_terrain_class",
+                "KitchenExtractorHoodExternal",
                 "Ventilation_shield_class",
                 "Ventilation_altitude",
                 "AirPermeability_test_result",
@@ -20869,7 +25303,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert_eq!(
             listed[0].message,
-            "The Metadata section has no row for these settings, so the model uses these values: Ventilation_terrain_class Suburban. Add the rows to state them."
+            "Global Settings does not state this input, so the model uses this value: Kitchen cooker hood extracts to outside: No. State this input in Global Settings."
         );
     }
 
@@ -20900,7 +25334,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
             ),
         ] {
             let csv = format!(
-                "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nContext Shading\n{header}\n{row}\n"
+                "Metadata\nNumberOfBedrooms,3\nNumberOfWetRooms,2\nAirPermeability_test_result,5\nPartGcompliance,TRUE\nHeatingControlType,SeparateTempControl\nGeneral_build_type,house\nGeneral_storeys_in_dwelling,1\nVentilation_altitude,30\nVentilation_shield_class,Normal\nVentilation_terrain_class,Suburban\nVentilation_noise_nuisance,FALSE\nAirPermeability_test_pressure,Standard\nAirPermeability_ventilation_zone_height,5\n\nZone\nName,Type,volume,floor_area\nLiving,Zone,100,50\n\nContext Shading\n{header}\n{row}\n"
             );
             let mut parser = CSVParser::new();
             let data = parser.parse_csv(&csv).expect("CSV should parse");
@@ -20911,7 +25345,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
                 .build_zone_structure(&mut result, &data)
                 .expect("Zone structure should build");
             builder
-                .process_root_level_sections(&mut result, &data)
+                .process_root_level_sections(&mut result, &data, &|_| {})
                 .expect("Root sections should process");
 
             let types: Vec<_> = result["ExternalConditions"]["shading_segments"]
@@ -20931,7 +25365,7 @@ Shade 1,ContextShading,overhang,10,20,,7,,"0,0,0"
                     assert!(
                         errors.iter().any(|e| e.code == "E027"
                             && e.path == format!("/Context Shading/Shade 1/{column}")
-                            && e.message == format!("Context Shading row 'Shade 1' has no valid {column}, so its shading is not in the model. Enter obstacle or overhang in {column}.")),
+                            && e.message == "External shading 'Shade 1' has no valid shading type, so its shading is not in the model. Enter obstacle or overhang for the shading type."),
                         "{row}: {errors:?}"
                     );
                 }
@@ -21048,7 +25482,16 @@ Name,Type
         let mut parser = CSVParser::new();
         let csv = "Metadata\nVulcanCsvVersion,2\n\nZone\nName,Type,volume,floor_area\nZ,Zone,100,40\n\nNon-Exposed Elements\nName,Zone,Type,area,pitch,extra_json\nParty,Z,BuildingElementPartyWall,10,90,\"{\"\"u_value\"\":0.3,\"\"u_value_interpretation\"\":\"\"whole_wall\"\",\"\"u_value_interpreted_value\"\":0.2}\"\n";
         let mut data = parser.parse_csv(csv).unwrap();
-        assert!(migrate_vulcan_csv_to_current(&mut data, 0.0).is_err());
+        let error = migrate_vulcan_csv_to_current(&mut data, 0.0).unwrap_err();
+        // On the wall's U-value, so the editor shows it on the wall's row.
+        assert_eq!(
+            error
+                .validation_errors
+                .iter()
+                .map(|e| e.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/Zone/Z/BuildingElement/Party"]
+        );
         data.get_mut("Non-Exposed Elements").unwrap()[0]
             .get_mut("extra_json")
             .unwrap()["u_value"] = serde_json::json!(0.2);

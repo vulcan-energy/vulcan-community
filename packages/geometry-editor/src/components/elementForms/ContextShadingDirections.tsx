@@ -12,12 +12,26 @@ import { StandardInput } from '../StandardInput';
 import { inRange, rangeMessage, type Range } from '../../lib/rangeMessage';
 import { FieldValidationIndicator, ValidationPill } from '../ValidationIndicator';
 import type { DirectionField } from '../../lib/contextShadingDrawing';
+import { editorFieldLabel } from '../../lib/modelPresets';
+import { resolveFieldPresentation, type ResolvedFieldPresentation } from '../../lib/fieldPresentation';
+import { FieldHelpWords } from '../ResolvedFieldLabel';
 
 export type DirectionRow = { from: number; to: number; distance: number; /** Stable across edits: the part's index and face (a face can be seen in two parts), or the row's start. */ key: string | number };
 export type DirectionIssue = { message: string; variant: 'error' | 'warning' } | null;
 type Refusal = { cell: string; reason: string };
 
-const NAMES: Record<DirectionField, string> = { start_angle: 'From', end_angle: 'To', distance: 'Distance' };
+const NAMES: Record<DirectionField, string> = {
+  start_angle: editorFieldLabel('start_angle', 'ContextShading'),
+  end_angle: editorFieldLabel('end_angle', 'ContextShading'),
+  distance: editorFieldLabel('distance', 'ContextShading'),
+};
+
+/** Each column head opens its field's help, as a form label does. */
+const HEADS: Record<DirectionField, ResolvedFieldPresentation> = {
+  start_angle: resolveFieldPresentation({ mode: 'fhs', propertyKey: 'start_angle', elementType: 'ContextShading' }),
+  end_angle: resolveFieldPresentation({ mode: 'fhs', propertyKey: 'end_angle', elementType: 'ContextShading' }),
+  distance: resolveFieldPresentation({ mode: 'fhs', propertyKey: 'distance', elementType: 'ContextShading' }),
+};
 
 const DEGREES: Range = { min: 0, max: 360, unit: 'degrees' };
 
@@ -83,9 +97,9 @@ export function ContextShadingDirections({ rows, editable, issues, hoveredIndex,
   return (
     <div className="context-shading-directions-wrap">
       <div className="context-shading-directions" data-testid="context-shading-directions">
-        <span className="context-shading-directions-head">From (°)</span>
-        <span className="context-shading-directions-head">To (°)</span>
-        <span className="context-shading-directions-head">Distance (m)</span>
+        <span className="context-shading-directions-head"><FieldHelpWords presentation={HEADS.start_angle} words={`${NAMES.start_angle} (°)`} /></span>
+        <span className="context-shading-directions-head"><FieldHelpWords presentation={HEADS.end_angle} words={`${NAMES.end_angle} (°)`} /></span>
+        <span className="context-shading-directions-head"><FieldHelpWords presentation={HEADS.distance} words={`${NAMES.distance} (m)`} /></span>
         <span className="context-shading-directions-head" />
         {rows.map((row, index) => {
           const issue = issues[index];
@@ -96,6 +110,7 @@ export function ContextShadingDirections({ rows, editable, issues, hoveredIndex,
           ];
           return (
             <div
+              role="presentation"
               key={row.key}
               className={`context-shading-directions-row${hoveredIndex === index ? ' is-hovered' : ''}`}
               data-testid={`context-shading-direction-${index}`}

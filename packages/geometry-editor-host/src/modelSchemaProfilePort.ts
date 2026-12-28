@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-export type GeometryModelSchemaProfileElement = Readonly<{
+type GeometryModelSchemaProfileElement = Readonly<{
   type?: string;
   extra_json?: unknown;
 }>;

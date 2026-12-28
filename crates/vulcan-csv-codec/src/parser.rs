@@ -5,7 +5,7 @@ use crate::error::ParseError;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// The one `_`-prefixed `extra_json` key the merge reads: it classifies a horizontal adjacent
+/// An `_`-prefixed `extra_json` key the merge reads: it classifies a horizontal adjacent
 /// element as a party floor. The merge consumes it and never writes it to the model.
 pub const PARTY_ELEMENT_MARKER: &str = "_vulcan_ui_party_element";
 
@@ -344,22 +344,11 @@ impl CSVParser {
         }
 
         // Try to parse as JSON first
-        if let Ok(mut json_value) = serde_json::from_str::<Value>(trimmed) {
-            // `_`-prefixed keys are Vulcan UI metadata. They live in the saved CSV only; the
-            // merged dwelling JSON must contain pure HEM input. The markers the merge reads
-            // pass through and the merge drops them.
-            if let Some(obj) = json_value.as_object_mut() {
-                obj.retain(|k, _| {
-                    !k.starts_with('_')
-                        || [
-                            PARTY_ELEMENT_MARKER,
-                            SYSTEM_SOURCE_MARKER,
-                            DEFAULT_COORDS_MARKER,
-                            GROUND_PERIMETER_TYPED_MARKER,
-                        ]
-                        .contains(&k.as_str())
-                });
-            }
+        // Every key reaches the converter as written, `_`-prefixed Vulcan keys included: the
+        // converter reads the ones it needs (a window's How it opens, the markers above) and
+        // `vulcan-model-transform` `is_ui_only_extra_json_key` keeps every `_` key out of the
+        // dwelling JSON.
+        if let Ok(json_value) = serde_json::from_str::<Value>(trimmed) {
             return Ok(json_value);
         }
 
@@ -478,9 +467,8 @@ impl CSVParser {
         self.seen_names.clear();
     }
 
-    /// Must equal `KNOWN_GEOMETRY_CSV_SECTIONS` in packages/geometry-document; its
-    /// geometryCsvSections.test.ts compares the two.
-    /// Columns that name an element, zone or system, or refer to one by name.
+    /// Columns that name an element, zone or system, or refer to one by name. Must equal
+    /// `CSV_NAME_COLUMNS` in packages/geometry-document; its geometryCsvSections.test.ts compares the two.
     const NAME_COLUMNS: &'static [&'static str] = &[
         "Name",
         "Zone",
@@ -493,6 +481,8 @@ impl CSVParser {
         "zone_reference",
     ];
 
+    /// Must equal `KNOWN_GEOMETRY_CSV_SECTIONS` in packages/geometry-document; its
+    /// geometryCsvSections.test.ts compares the two.
     const SECTIONS: &'static [&'static str] = &[
         "Metadata",
         "Exposed Elements",

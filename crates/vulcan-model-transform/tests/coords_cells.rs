@@ -91,6 +91,12 @@ fn an_unreadable_window_point_stops_an_existing_building() {
 /// window's free area height and open area, and a floor's perimeter converted with no message.
 #[test]
 fn an_unreadable_number_stops_an_existing_building() {
+    // The field as the editor names it in running text.
+    let words = |field: &str| match field {
+        "max_window_open_area" => "open area".to_string(),
+        "perimeter" => "exposed perimeter".to_string(),
+        other => other.replace('_', " "),
+    };
     let wall = "Wall (S),Zone 1,BuildingElementOpaque,22.97,,11.08,2.4,180,0,";
     let window =
         "Window,Zone 1,BuildingElementTransparent,3.62,,3.02,1.2,0,0.2,Wall (N),0.1,1,0.8,1.2,";
@@ -109,7 +115,8 @@ fn an_unreadable_number_stops_an_existing_building() {
         let path = format!("/Zone/Zone 1/BuildingElement/{name}/{field}");
         assert!(
             errors.iter().any(|e| e.starts_with(&format!(
-                "[E055] {path} '{name}' has 'abc' as its {field}, which is not a number."
+                "[E055] {path} '{name}' has 'abc' as its {}, which is not a number.",
+                words(field)
             ))),
             "{field}: {errors:#?}"
         );
@@ -163,7 +170,7 @@ fn an_unreadable_shading_number_names_its_row() {
         ),
         (
             "Context Shading\nName,Type,start angle,end angle,distance,height\nTree,obstacle,ten,80,12,6\n",
-            "[E055] /Context Shading/Tree/start_angle 'Tree' has 'ten' as its start_angle",
+            "[E055] /Context Shading/Tree/start_angle 'Tree' has 'ten' as its start angle",
         ),
     ] {
         let errors = fhs_errors("A_two_rooms_fhs.csv", last, &format!("{section}\n{last}"));
@@ -171,5 +178,35 @@ fn an_unreadable_shading_number_names_its_row() {
             errors.iter().any(|e| e.starts_with(expected)),
             "{expected}: {errors:#?}"
         );
+    }
+}
+
+/// A wall with no base height is named once, by the converter: the schema's own error for the
+/// missing base only repeats it.
+#[test]
+fn a_wall_with_no_base_height_is_named_once() {
+    let fhs_row = "F1 0,Zone 1,BuildingElementOpaque,21.20,90,8.00,2.65,0,2.65,";
+    let fhs = fhs_errors(
+        "A_two_rooms_fhs.csv",
+        fhs_row,
+        "F1 0,Zone 1,BuildingElementOpaque,21.20,90,8.00,2.65,0,,",
+    );
+    let epc_row = "Wall (S),Zone 1,BuildingElementOpaque,22.97,,11.08,2.4,180,0,";
+    let epc = epc_errors(
+        "epc_new_build.csv",
+        epc_row,
+        "Wall (S),Zone 1,BuildingElementOpaque,22.97,,11.08,2.4,180,,",
+    );
+    // HEM:EPC names it with its own check of every element field.
+    let epc_message = "[E_REQUIRED_INPUT] /Zone/Zone 1/BuildingElement/Wall (S)/base_height Element 'Wall (S)' needs its base height, and HEM:EPC has no default. Enter its base height on the element.";
+    let fhs_message = "[E_NO_BASE_HEIGHT] /Zone/Zone 1/BuildingElement/F1 0/base_height 'F1 0' has no base height. Enter its base height.";
+    for (wall, errors, message) in [("F1 0", fhs, fhs_message), ("Wall (S)", epc, epc_message)] {
+        let named: Vec<&String> = errors
+            .iter()
+            .filter(|e| {
+                e.contains(&format!("/BuildingElement/{wall}")) && e.contains("base_height")
+            })
+            .collect();
+        assert_eq!(named, [message], "{errors:#?}");
     }
 }

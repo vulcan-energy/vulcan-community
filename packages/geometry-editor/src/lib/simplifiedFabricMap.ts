@@ -151,6 +151,12 @@ export const JUNCTION_TYPE_DESCRIPTIONS: Record<string, string> = {
   'R11': 'Upstands or kerbs of rooflights',
 };
 
+/** A junction type as the editor lists it: the code and its description. */
+export const junctionTypeLabel = (code: string): string => (JUNCTION_TYPE_DESCRIPTIONS[code] ? `${code}: ${JUNCTION_TYPE_DESCRIPTIONS[code]}` : code);
+
+/** The junction type choices as the editor lists them. */
+export const JUNCTION_TYPE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = JUNCTION_TYPE_ENUM.map((code) => ({ value: code, label: junctionTypeLabel(code) }));
+
 /** Built-in Table 3.7 default ψ (W/m·K); shipped CSV mirrors this. */
 export const JUNCTION_TYPE_TO_PSI_TABLE_37: Record<string, number> = {
   E1: 1.0, E2: 1.0, E3: 0.1, E4: 0.1, E5: 0.32,

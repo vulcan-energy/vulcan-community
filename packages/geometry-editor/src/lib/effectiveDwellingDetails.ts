@@ -16,11 +16,11 @@
 //   - partFEffectiveContext.ts — Part F validation
 // All now consume `resolveEffectiveDwellingDetails(state)` instead.
 
+import geometryTolerances from '../../../../crates/vulcan-model-transform/src/geometry_tolerances.json';
 import {
   calculateDwellingDetailsSuggestion,
   calculateGroundFloorArea,
   calculateSuggestedVentilationBaseHeight,
-  calculateSuggestedVentilationHeight,
 } from './zoneDerivation';
 import { calculateDwellingLengthWidthFromGroundElements } from './buildingFootprintDimensions';
 import {
@@ -118,14 +118,23 @@ export function resolveEffectiveVentilationBaseHeight(
   return derivedVentilationBaseHeight(inputs);
 }
 
-/** Within this a drawn height is "at" 0 or at the base. */
-export const DRAWN_AT_ZERO_TOLERANCE_M = 0.25;
+/** {@link resolveEffectiveVentilationBaseHeight}, or undefined where the model states none to the converter, which then measures from 0. */
+export function statedVentilationBaseHeight(inputs: EffectiveVentilationBaseHeightInputs): number | undefined {
+  const { complianceSettings, elementIds, elementsById } = inputs;
+  const none = fileStatesNoVentilationBase(complianceSettings) && complianceSettings.Ventilation_ventilation_zone_base_height === undefined
+    && systemsRowVentilationBaseHeight(elementIds.flatMap((id) => elementsById[id] ?? [])) === undefined;
+  return none ? undefined : resolveEffectiveVentilationBaseHeight(inputs);
+}
+
+/** Within this a drawn height is "at" 0 or at the base (`geometry_tolerances.json`, which the converter reads too). */
+export const DRAWN_AT_ZERO_TOLERANCE_M = geometryTolerances.drawn_at_zero_tolerance_m;
 
 /**
  * Where the ventilation zone base sits in the drawing; `problem` when the walls cannot place it (drawingZ is then the
- * base), with `problemAction`, what to change in the drawing. A printed report gives the problem only.
+ * base), with `problemAction`, what to change: the drawing, or, for walls drawn at their height above the ground
+ * (`drawnBase`), the one setting that holds that height. A printed report gives the problem only.
  */
-export type VentilationZoneBaseFrame = Readonly<{ drawingZ: number } & ({ problem?: undefined } | { problem: string; problemAction: string; problemElementIds: readonly string[] })>;
+export type VentilationZoneBaseFrame = Readonly<{ drawingZ: number } & ({ problem?: undefined } | { problem: string; problemAction: string; problemElementIds: readonly string[]; drawnBase?: number })>;
 
 /**
  * Where the ventilation zone base sits in the drawing. HEM measures window, vent and terminal mid-heights from the
@@ -133,7 +142,7 @@ export type VentilationZoneBaseFrame = Readonly<{ drawingZ: number } & ({ proble
  * building_element.rs), so a drawn height z is `z - drawingZ` above the base and `z - drawingZ + base` above ground.
  *
  * The dwelling's level is the lowest base height of its opaque elements other than roofs, as the CSV writes it
- * (Exposed Elements base_height, blank as 0). A roof (pitch below 60°) is not where the drawing starts: a flat roof
+ * (Exposed Elements base_height; an element with none is left out). A roof (pitch below 60°) is not where the drawing starts: a flat roof
  * saved with a blank or 0 base sits on the walls. With a base within 0.25 m of 0, or no such element, the drawing is in ground coordinates (drawingZ = base).
  * Otherwise a level within 0.25 m of 0 (and not of the base) is a dwelling drawn from its own floor, the base
  * (drawingZ = level); a level within 0.25 m of the base (and not of 0) is in ground coordinates. A level near both, or
@@ -145,7 +154,9 @@ export function ventilationZoneBaseFrame(elements: Iterable<Element>, base: numb
     if (element.type !== 'BuildingElementOpaque') continue;
     const pitch = resolveBuildingElementPitch(element);
     if (pitch !== undefined && pitch < 60) continue;
-    walls.push({ id: element.id, name: element.name, z: exposedOpaqueCsvBaseHeight(element) ?? 0 });
+    // A wall with no base stands nowhere and does not set the level (the converter names it).
+    const z = exposedOpaqueCsvBaseHeight(element);
+    if (z !== undefined) walls.push({ id: element.id, name: element.name, z });
   }
   if (!walls.length || Math.abs(base) <= DRAWN_AT_ZERO_TOLERANCE_M) return { drawingZ: base };
   const level = Math.min(...walls.map((wall) => wall.z));
@@ -155,14 +166,18 @@ export function ventilationZoneBaseFrame(elements: Iterable<Element>, base: numb
   if (atBase && !atZero) return { drawingZ: base };
   const lowest = walls.filter((wall) => Math.abs(wall.z - level) <= DRAWN_AT_ZERO_TOLERANCE_M);
   const names = lowest.map((wall) => wall.name).join(', ');
-  const drawnAt = Math.round(level * 100) / 100;
+  const shown = (metres: number) => Math.round(metres * 100) / 100;
+  const drawnAt = shown(level);
+  const drawnBase = !atZero && drawnAt > 0 ? drawnAt : undefined;
   return {
     drawingZ: base,
     problemElementIds: lowest.map((wall) => wall.id),
     problem: atZero
-      ? `The lowest walls (${names}) are drawn at ${drawnAt} m, near both 0 and the ventilation zone base height (${base} m), so heights cannot be measured.`
-      : `The lowest walls (${names}) are drawn at ${drawnAt} m, but the ventilation zone base height is ${base} m.`,
-    problemAction: 'Draw the dwelling at 0 or at its base height.',
+      ? `The lowest walls (${names}) are drawn at ${drawnAt} m, near both 0 and the ventilation zone base height (${shown(base)} m), so heights cannot be measured.`
+      : `The lowest walls (${names}) are drawn at ${drawnAt} m, but the ventilation zone base height is ${shown(base)} m.`,
+    problemAction: drawnBase === undefined ? 'Draw the dwelling at 0 or at its base height.'
+      : `Draw the dwelling at 0, or set the ventilation zone base height to ${drawnBase} m in Global Settings.`,
+    ...(drawnBase !== undefined && { drawnBase }),
   };
 }
 
@@ -185,15 +200,11 @@ export function derivedVentilationBaseHeight(
 ): number {
   const elements = Object.values(inputs.elementsById);
   const dwelling = resolveEffectiveDwellingDetails(inputs);
-  const derivedVentilationHeight = calculateSuggestedVentilationHeight(elements, inputs.floors);
-  const effectiveVentilationHeight =
-    inputs.complianceSettings.AirPermeability_ventilation_zone_height
-    ?? (derivedVentilationHeight > 0 ? derivedVentilationHeight : undefined);
   return calculateSuggestedVentilationBaseHeight(elements, inputs.floors, {
     buildType: dwelling.buildType,
     storeysInDwelling: dwelling.storeysInDwelling,
     storeyOfDwelling: dwelling.storeyOfDwelling,
-    ventilationZoneHeight: effectiveVentilationHeight,
+    ventilationZoneHeight: inputs.complianceSettings.AirPermeability_ventilation_zone_height,
   });
 }
 

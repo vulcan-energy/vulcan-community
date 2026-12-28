@@ -21,6 +21,7 @@ on:
       - 'Cargo.lock'
       - 'third_party/jsonschema-0.46.5-offline/**'
       - 'apps/cli/**'
+      - 'apps/geometry-editor/src/**/communityModelWorker*'
 
 permissions:
   contents: read
@@ -131,6 +132,6 @@ jobs:
           node apps/cli/dist/cli.js convert "$fixture" --defaults "$defaults" --json | node -e "$check" validation
           node apps/cli/dist/cli.js preflight "$fixture" --defaults "$defaults" --json | node -e "$check" preflight
 
-      # The CLI tests that need the model WASM (HEM:EPC new build and existing building).
-      - name: Test the CLI with the WASM
-        run: npx vitest run apps/cli
+      # The CLI tests and the editor's model worker test, which need the model WASM.
+      - name: Test the CLI and the model worker with the WASM
+        run: npx vitest run apps/cli communityModelWorker.test

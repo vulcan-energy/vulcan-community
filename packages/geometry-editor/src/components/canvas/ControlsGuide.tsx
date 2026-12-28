@@ -4,8 +4,10 @@
 import React, { useEffect, useRef } from 'react';
 import { useGeometryStore } from '../../stores/geometryStore';
 import type { CanvasViewMode } from './DrawToolbar';
+import { Tooltip } from '../Tooltip';
+import { noSnapKeyName } from '../../lib/noSnapKey';
 
-export type LabelVisibility = 'always' | 'selected';
+type LabelVisibility = 'always' | 'selected';
 
 type ControlsGuideProps = {
   /** The gestures and settings listed are the ones this view takes. */
@@ -28,12 +30,12 @@ export function ControlsGuide({
   showLineDimensions,
   setShowLineDimensions,
 }: ControlsGuideProps) {
-  const snapToParent = useGeometryStore((s) => s.snapToParent);
-  const setSnapToParent = useGeometryStore((s) => s.setSnapToParent);
   const snapCorners = useGeometryStore((s) => s.snapCorners);
   const setSnapCorners = useGeometryStore((s) => s.setSnapCorners);
   const snapAngles = useGeometryStore((s) => s.snapAngles);
   const setSnapAngles = useGeometryStore((s) => s.setSnapAngles);
+  const snapPlan = useGeometryStore((s) => s.snapPlan);
+  const setSnapPlan = useGeometryStore((s) => s.setSnapPlan);
   const vertexSnapMode = useGeometryStore((s) => s.vertexSnapMode);
   const setVertexSnapMode = useGeometryStore((s) => s.setVertexSnapMode);
   const in3D = viewMode === '3d';
@@ -60,15 +62,17 @@ export function ControlsGuide({
     <div className="glass-panel shortcuts-guide">
       <div className="shortcuts-guide-header">
         <h3>Controls and shortcuts</h3>
-        <button
-          className="shortcuts-close"
-          onClick={onClose}
-          title="Close guide"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-            <path d="M18 6L6 18M6 6l12 12" stroke="currentColor" strokeWidth="2"/>
-          </svg>
-        </button>
+        <Tooltip tier="hint">
+          <button type="button"
+            className="shortcuts-close"
+            onClick={onClose}
+            aria-label="Close guide"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <path d="M18 6L6 18M6 6l12 12" stroke="currentColor" strokeWidth="2"/>
+            </svg>
+          </button>
+        </Tooltip>
       </div>
       <div className="shortcuts-content">
         {!in3D && (
@@ -88,6 +92,9 @@ export function ControlsGuide({
             </div>
             <div className="shortcut-item">
               <kbd>Shift</kbd> <span>Hold to lock drawing or calibration horizontally/vertically</span>
+            </div>
+            <div className="shortcut-item">
+              <kbd>{noSnapKeyName()}</kbd> <span>Hold to draw or move without snaps</span>
             </div>
             <div className="shortcut-item">
               <kbd>Alt</kbd> / <kbd>Option</kbd> <span>Hold while placing to keep drawing</span>
@@ -167,22 +174,13 @@ export function ControlsGuide({
           <div className="shortcut-item">
             <kbd>W</kbd> <kbd>D</kbd> <span>Add a window or door to the selected wall</span>
           </div>
+          <div className="shortcut-item">
+            <kbd>F1</kbd> <span>Open the help for the box you are in</span>
+          </div>
         </div>
         <div className="shortcuts-section">
           <h4>Snap options</h4>
           {/* 3D edit handles snap to corners only. */}
-          {!in3D && (
-            <div className="shortcut-item">
-              <label style={checkboxRowStyle}>
-                <input
-                  type="checkbox"
-                  checked={!!snapToParent}
-                  onChange={(e) => setSnapToParent(e.target.checked)}
-                />
-                <span>Snap to parent</span>
-              </label>
-            </div>
-          )}
           <div className="shortcut-item">
             <label style={checkboxRowStyle}>
               <input
@@ -203,6 +201,16 @@ export function ControlsGuide({
                     onChange={(e) => setSnapAngles(e.target.checked)}
                   />
                   <span>Snap to right angles</span>
+                </label>
+              </div>
+              <div className="shortcut-item">
+                <label style={checkboxRowStyle}>
+                  <input
+                    type="checkbox"
+                    checked={snapPlan}
+                    onChange={(e) => setSnapPlan(e.target.checked)}
+                  />
+                  <span>Snap to plan</span>
                 </label>
               </div>
               <div className="shortcut-item">

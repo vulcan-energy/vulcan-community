@@ -89,7 +89,6 @@ describe('apportionmentDivisorForPartyAdjacentP', () => {
 describe('getEffectiveLinearPsiForFacadeProposal', () => {
   const base: Omit<FacadeOpeningTbProposal, 'edgeRole' | 'junctionCode' | 'openingId'> = {
     proposalId: 'x',
-    openingId: 'adj1',
     openingName: 'test',
     zoneId: 'z1',
     suggestedLengthM: 2,

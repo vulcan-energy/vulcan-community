@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { openNoticeLine } from './openNoticeLine';
+import { openNoticeLine, shownValue } from './openNoticeLine';
 import type { Element } from '../geometry/types';
 import { parseVulcanAssemblyV1FromExtraJson } from './assemblyAppliedUi';
-import { cavityHeatFlowDirectionForPitch } from './assemblyCavityModel';
+import { cavityHeatFlowDirectionForPitch, resolveAssemblyHeatTransferContext } from './assemblyCavityModel';
+import { fhsMassDistributionFromSuggestion, suggestMassDistributionClass, type FhsMassDistributionClass } from './assemblyMassHeuristic';
+import type { AssemblyLayer, MaterialRow } from './assemblyTypes';
+import { ownMaterials } from './assemblyUserLibrary';
 import { getElementShape } from './shapeUtils';
 import { arealHeatCapacityJPerM2KFromBand, arealHeatCapacityWrite, resolveFabricArealHeatCapacityForElement } from './assemblyCalculator';
 import { roundToTwoDecimals } from '../geometry/constants';
@@ -25,7 +28,7 @@ export type AssemblyFabricCalculator = (
   floorType: string | undefined,
 ) => string;
 
-export interface AssemblyFabricDetail {
+interface AssemblyFabricDetail {
   r_lower: number;
   r_upper: number;
   r_mean: number;
@@ -139,7 +142,7 @@ function finite(value: unknown): number | undefined {
 
 function storedValue(element: FabricElement, key: string): number | undefined {
   const extra = element.extra_json && typeof element.extra_json === 'object' ? (element.extra_json as Record<string, unknown>) : {};
-  return finite(extra[key]) ?? finite((element as Record<string, unknown>)[key]);
+  return finite(extra[key]);
 }
 
 /** The element's U-value: its layers' when they give one, else the stored value. */
@@ -167,6 +170,11 @@ export function elementFullConstructionR(element: FabricElement): number | undef
   return half ? r * 2 : r;
 }
 
+/** The mass distribution class that layers give; a well ventilated cavity ends them. */
+export function layersMassClass(layers: AssemblyLayer[], pitchDeg: number, materialsById: Map<string, MaterialRow>): FhsMassDistributionClass {
+  return fhsMassDistributionFromSuggestion(suggestMassDistributionClass(resolveAssemblyHeatTransferContext(layers, pitchDeg).effectiveLayers, materialsById));
+}
+
 /** The values the layers give an element's HEM input, and the words a notice names them by. */
 const GROUND_VALUES = [
   ['thermal_resistance_floor_construction', 'floor construction resistance', (f: AssemblyFabric) => f.thermal_resistance_construction],
@@ -179,13 +187,15 @@ const GROUND_VALUES = [
  * (`assembly_u_value.rs` `derive_assembly_row`). A wall, roof or partition loses its stored U-value
  * and resistance (the editor shows the layers'); a ground floor takes its layers' R_f, R_g and void
  * height (its floor calculation reads them); every element takes its layers' areal heat capacity on
- * the target's scale (`arealHeatCapacity`), with the envelope's record of it. Each stored value that
+ * the target's scale (`arealHeatCapacity`), with the envelope's record of it, and the mass distribution class that
+ * its layers give, unless the assessor chose another or the library lacks a material. Each stored value that
  * differed is listed ("Wall (S): U-value 0.8 → 1.6 from its layers"). Layers that give no value (a
  * material without its conductivity) keep the stored ones. Returns the elements changed, by id.
  */
 export function refitDerivedFabricValues<E extends FabricElement & { id: string; name?: string }>(
   elements: readonly E[],
   arealHeatCapacity: ArealHeatCapacityInput,
+  materialsById?: Map<string, MaterialRow>,
 ): { changed: Record<string, E>; lines: string[] } {
   const changed: Record<string, E> = {};
   const lines: string[] = [];
@@ -202,7 +212,7 @@ export function refitDerivedFabricValues<E extends FabricElement & { id: string;
     const next: Record<string, unknown> = { ...record };
     const changes: string[] = [];
     const write = (key: string, label: string, value: unknown) => {
-      if (record[key] !== undefined && !same(record[key], value)) changes.push(openNoticeLine({ what: `${element.name ?? element.id} ${label}`, before: String(record[key]), after: String(value), why: 'its layers give it' }));
+      if (record[key] !== undefined && !same(record[key], value)) changes.push(openNoticeLine({ what: `${element.name ?? element.id} ${label}`, before: shownValue(record[key]), after: shownValue(value), why: 'its layers give it' }));
       next[key] = value;
     };
     if (element.type === 'BuildingElementGround') {
@@ -228,6 +238,15 @@ export function refitDerivedFabricValues<E extends FabricElement & { id: string;
         arealHeatCapacity_J_m2K: roundToTwoDecimals(areal),
         arealHeatCapacityWrittenToElement_J_m2K: target === 'number' ? value : arealHeatCapacityJPerM2KFromBand(value, target),
       };
+    }
+    const applied = parseVulcanAssemblyV1FromExtraJson(record);
+    const layers = applied?.assemblySnapshot?.layers;
+    const known = materialsById && layers && new Map([...materialsById, ...ownMaterials(layers).map((own) => [own.id, own] as const)]);
+    if (known && applied.massDistributionClass && record.mass_distribution_class === applied.massDistributionClass
+      && layers.every((layer) => layer.kind !== 'solid' || known.has(layer.materialId))) {
+      const value = layersMassClass(layers, applied.assemblySnapshot!.pitchDegrees, known);
+      write('mass_distribution_class', 'mass distribution', value);
+      next.vulcan_assembly_v1 = { ...(next.vulcan_assembly_v1 as object), massDistributionClass: value };
     }
     const nextEnvelope = next.vulcan_assembly_v1 as Record<string, unknown>;
     const unchanged = Object.keys({ ...record, ...next }).every((key) => key === 'vulcan_assembly_v1' || same(record[key], next[key]))

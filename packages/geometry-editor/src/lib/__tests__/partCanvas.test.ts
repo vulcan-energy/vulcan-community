@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { describe, expect, it, vi } from 'vitest';
-
-vi.mock('../undoToast', () => ({ showNotice: vi.fn() }));
+import { describe, expect, it } from 'vitest';
 import type { BuildingElementOpaque, Element } from '../../geometry/types';
 import { createGeometryStore } from '../../stores/geometryStore';
 import { drawHemieBundle, getHemieBundle, getHemieBundleMembers, type BayParameters, type ConservatoryParameters } from '../hemieBundles';

@@ -50,12 +50,14 @@ export function ProductSlotChips({ element, productCatalogue, onPatchExtraJson }
     <>
       {!changed && chips.length > 0 && (
         <div className="element-editor-pill-row">
-          {chips.map(({ slot, chip }) => <ValidationPill key={slot.path} message={chip.text} title={chip.title} variant="info" />)}
+          {chips.map(({ slot, chip }) => <ValidationPill key={slot.path} message={chip.text} hint={chip.title} variant="info" />)}
         </div>
       )}
       {productCatalogue?.renderProductSlot && own.map((slot) => (
-        // A slot on the row's own object (a Wet Emitter's type) is the row's product_id field: its message sits here.
-        <div key={slot.path} className="element-input" data-field-key={slot.path === slot.row_path ? 'product_id' : undefined}>
+        // A slot on the row's own object (a Wet Emitter's type) is the row's product_id field, and a heat network's is the
+        // plant's supply field, which the form leaves to the picker: its message sits here.
+        <div key={slot.path} className="element-input"
+          data-field-key={slot.path === slot.row_path ? 'product_id' : /\/(EnergySupply(?:_heat_network)?)$/.exec(slot.path)?.[1]}>
           <div style={{ flex: 1, minWidth: 0 }}>{productCatalogue.renderProductSlot!({ slot, element, onPatchExtraJson })}</div>
         </div>
       ))}

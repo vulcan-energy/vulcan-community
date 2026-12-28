@@ -32,7 +32,7 @@ describe('a preset', () => {
       mass_distribution_class: 'IE: Mass divided over internal and external side', solar_absorption_coeff: 0.6, colour: 'light', vulcan_assembly_v1: { id: 'a' } });
     const sections = [{ window_type: 'casement', width_fraction: 1 }];
     expect(presetValues('window', { extra_json: { u_value: 1.2, g_value: 0.6, shading: [], treatment: [], window_sections: sections, security_risk: true,
-      _window_security_risk_user_override: true, window_part_list: [], hemie_bundle: 'b' } }).extra)
+      _security_risk_chosen: true, window_part_list: [], hemie_bundle: 'b' } }).extra)
       .toEqual({ u_value: 1.2, g_value: 0.6, shading: [], treatment: [], window_sections: sections });
     expect(presetValues('pv', { extra_json: { type: 'PhotovoltaicSystem', EnergySupply: 'mains elec', inverter_type: 'string_inverter', shading: [],
       ventilation_strategy: 'moderately_ventilated', inverter_is_inside: false, inverter_peak_power_ac: 3, inverter_peak_power_dc: 3.6,

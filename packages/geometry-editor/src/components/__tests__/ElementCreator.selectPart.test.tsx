@@ -30,7 +30,7 @@ const drawings = {
 let elements = drawings.separate.elements as Element[];
 const id = (name: string) => elements.find((e) => e.name === name)!.id;
 const paths = (names: string[]) => names.map((name) => `/Zone/Z/BuildingElement/${name}`);
-const asParts = (list: { name: string; elements: string[] }[]): TargetValidation['buildingParts'] =>
+const asParts = (list: { name: string; elements: string[] }[]): NonNullable<TargetValidation['buildingParts']> =>
   list.map((part) => ({ name: part.name, elements: paths(part.elements) }));
 const parts = asParts(converted.separate);
 const extension = converted.separate[1]!.elements;
@@ -119,9 +119,9 @@ it('selects an element two parts list with each part, and says so', async () => 
 
 it.each(['West', 'Ground'])('offers both parts on %s, which two parts list', async (name) => {
   const store = renderFor(name, shared, drawings.shared);
-  await userEvent.setup().click(await findPartLink('Select Main'));
+  await userEvent.setup().click(await findPartLink('Select part Main'));
   expect(names(store.getState().selectedElementIds)).toEqual(sharedNames(0));
-  expect(screen.getByRole('button', { name: 'Select Extension 1' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Select part Extension 1' })).toBeTruthy();
   expect(document.querySelector('[data-shared-part-note]')!.textContent)
     .toBe(' · in both parts');
 });

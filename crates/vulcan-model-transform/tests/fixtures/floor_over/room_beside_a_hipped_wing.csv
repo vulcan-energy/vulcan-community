@@ -1,0 +1,100 @@
+Metadata,,,,,,,,,,,,,
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+VulcanCsvVersion,1,,,,,,,,,,,,,
+VulcanWriter,32,,,,,,,,,,,,,
+DesignFactsStated,TRUE,,,,,,,,,,,,,
+TypedHeightIsCeiling,TRUE,,,,,,,,,,,,,
+TargetBundleId,python-epc-0.13.2-6367f1ec-18032feb,,,,,,,,,,,,,
+DefaultsPath,input/defaults/defaults_template.json,,,,,,,,,,,,,
+Postcode,MK40 1AA,,,,,,,,,,,,,
+DefaultAssemblyWall,,,,,,,,,,,,,,
+DefaultAssemblyRoof,,,,,,,,,,,,,,
+DefaultAssemblyGroundFloor,,,,,,,,,,,,,,
+_floor_area_user_override,Zone 1,,,,,,,,,,,,,
+_height_user_override,Zone 1,,,,,,,,,,,,,
+NumberOfBedrooms,1,,,,,,,,,,,,,
+NumberOfWetRooms,1,,,,,,,,,,,,,
+GroundFloorArea,94.89,,,,,,,,,,,,,
+HeatingControlType,SeparateTempControl,,,,,,,,,,,,,
+PartGcompliance,TRUE,,,,,,,,,,,,,
+ColdWaterSource,mains water,,,,,,,,,,,,,
+AirPermeability_test_pressure,Standard,,,,,,,,,,,,,
+AirPermeability_test_result,4,,,,,,,,,,,,,
+AirPermeability_ventilation_zone_height,4.95,,,,,,,,,,,,,
+Ventilation_shield_class,Normal,,,,,,,,,,,,,
+Ventilation_terrain_class,Suburban,,,,,,,,,,,,,
+Ventilation_altitude,30,,,,,,,,,,,,,
+Ventilation_ventilation_zone_base_height,0,,,,,,,,,,,,,
+Ventilation_noise_nuisance,FALSE,,,,,,,,,,,,,
+BuildingLength,11.12,,,,,,,,,,,,,
+BuildingWidth,11.08,,,,,,,,,,,,,
+NumberOfHabitableRooms,1,,,,,,,,,,,,,
+NumberOfHotTappedRooms,1,,,,,,,,,,,,,
+NumberOfUtilityRooms,0,,,,,,,,,,,,,
+NumberOfBathrooms,1,,,,,,,,,,,,,
+NumberOfSanitaryAccommodations,0,,,,,,,,,,,,,
+KitchenExtractorHoodExternal,FALSE,,,,,,,,,,,,,
+General_build_type,bungalow,,,,,,,,,,,,,
+HasElectricitySmartMeter,FALSE,,,,,,,,,,,,,
+IsExistingBuilding,TRUE,,,,,,,,,,,,,
+Ventilation_cross_vent_possible,FALSE,,,,,,,,,,,,,
+Appliances_has_dryer,FALSE,,,,,,,,,,,,,
+Appliances_has_dishwasher,FALSE,,,,,,,,,,,,,
+Appliances_has_separate_fridge_or_freezer,TRUE,,,,,,,,,,,,,
+HEMIE_construction_sheltered_wall,"{""wall_construction_type"":""timber frame""}",,,,,,,,,,,,,
+HEMIE_age_band,K,,,,,,,,,,,,,
+HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}",,,,,,,,,,,,,
+,,,,,,,,,,,,
+Zone,,,,,,,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Zone 1,Zone,147.38,78.89,2.44,TRUE,50,28.89
+
+Exposed Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+W0,Zone 1,BuildingElementOpaque,21.12,90,7.97,2.65,180,0,FALSE,FALSE,,"0.000,0.000,0.000|7.970,0.000,0.000","{""solar_absorption_coeff"":0.6,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""colour"":""Intermediate"",""_name_auto_sync"":false}"
+W1,Zone 1,BuildingElementOpaque,19.92,90,8.39,2.59,90,0,FALSE,FALSE,,"7.970,0.000,0.000|7.970,8.390,0.000","{""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":2.65},{""t"":0.755662,""h"":2.65},{""t"":0.755663,""h"":2.4},{""t"":1,""h"":2.4}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}],""set_by"":""floor-zone""},""solar_absorption_coeff"":0.6,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""colour"":""Intermediate"",""_name_auto_sync"":false}"
+W2,Zone 1,BuildingElementOpaque,9.96,90,4.15,2.4,0,0,FALSE,FALSE,,"7.970,8.390,0.000|3.820,8.390,0.000","{""solar_absorption_coeff"":0.6,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""colour"":""Intermediate"",""_name_auto_sync"":false}"
+W3,Zone 1,BuildingElementOpaque,4.92,90,2.05,2.4,270,0,FALSE,FALSE,,"3.820,8.390,0.000|3.820,6.340,0.000","{""solar_absorption_coeff"":0.6,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""colour"":""Intermediate"",""_name_auto_sync"":false}"
+W4,Zone 1,BuildingElementOpaque,10.12,90,3.82,2.65,0,0,FALSE,FALSE,,"3.820,6.340,0.000|0.000,6.340,0.000","{""solar_absorption_coeff"":0.6,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""colour"":""Intermediate"",""_name_auto_sync"":false}"
+W5,Zone 1,BuildingElementOpaque,16.8,90,6.34,2.65,270,0,FALSE,FALSE,,"0.000,6.340,0.000|0.000,0.000,0.000","{""solar_absorption_coeff"":0.6,""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""colour"":""Intermediate"",""_name_auto_sync"":false}"
+Front Door,Zone 1,BuildingElementOpaque,1.8,90,0.9,2,90,0,FALSE,TRUE,W1,"7.970,1.000,0.000|7.970,1.900,0.000","{""solar_absorption_coeff"":0.6,""areal_heat_capacity"":9000,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""u_value"":0.18,""colour"":""Intermediate"",""_name_auto_sync"":false}"
+Roof 1 W0 slope over the loft,Zone 1,BuildingElementOpaque,0.48,29.59,0.49,1.13,180,4.75,TRUE,FALSE,,"6.990,3.170,1.000|7.970,3.170,1.000|7.970,4.150,1.000","{""_slope_pitch_axis"":""orientation"",""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""loft:W0"",""shape"":""gable"",""pitch_choice"":44.44,""run_on"":""loft"",""parameters"":{""level"":0,""at"":{""x"":3.985,""y"":3.17},""use"":""room"",""edges"":{""W1"":""gable"",""W5"":""gable""},""roomWalls"":""common"",""kneeWallHeight"":0.3,""maxCeilingHeight"":2.1,""pitchChoice"":44.44,""roomWing"":""W1"",""outline"":[{""x"":0,""y"":0},{""x"":7.97,""y"":0},{""x"":7.97,""y"":8.39},{""x"":3.82,""y"":8.39},{""x"":3.82,""y"":6.34},{""x"":0,""y"":6.34}],""eaves"":2.65},""bundle_name"":""Roof 1"",""room_slopes"":""dual""},""_name_auto_sync"":false}"
+Roof 1 W2 slope over the loft,Zone 1,BuildingElementOpaque,6.41,29.59,3.13,2.36,0,2.95,TRUE,FALSE,,"7.970,8.390,1.000|3.820,8.390,1.000|5.870,6.340,1.000|7.970,6.340,1.000","{""_slope_pitch_axis"":""orientation"",""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""loft:W2"",""shape"":""gable"",""pitch_choice"":44.44},""_name_auto_sync"":false}"
+Roof 1 W2 slope over the loft 2,Zone 1,BuildingElementOpaque,2.2,29.59,1.05,2.41,0,4.11,TRUE,FALSE,,"7.970,6.340,1.000|5.870,6.340,1.000|7.970,4.240,1.000","{""_slope_pitch_axis"":""orientation"",""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""loft:W2:2"",""shape"":""gable"",""pitch_choice"":44.44,""run_on"":""loft""},""_name_auto_sync"":false}"
+Roof 1 W3 slope over the loft,Zone 1,BuildingElementOpaque,2.1,29.59,1.03,2.36,270,2.95,TRUE,FALSE,,"3.820,8.390,1.000|3.820,6.340,1.000|5.870,6.340,1.000","{""_slope_pitch_axis"":""orientation"",""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""loft:W3"",""shape"":""gable"",""pitch_choice"":44.44},""_name_auto_sync"":false}"
+Roof 1 W3 slope over the loft 2,Zone 1,BuildingElementOpaque,5.45,29.59,1.31,4.77,270,2.95,TRUE,FALSE,,"3.820,6.340,1.000|6.990,3.170,1.000|7.970,4.150,1.000|7.970,4.240,1.000|5.870,6.340,1.000","{""_slope_pitch_axis"":""orientation"",""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""loft:W3:2"",""shape"":""gable"",""pitch_choice"":44.44,""run_on"":""loft""},""_name_auto_sync"":false}"
+Roof 1 W0 slope,Zone 1,BuildingElementOpaque,29.05,29.59,7.97,3.65,180,2.95,FALSE,FALSE,,"0.000,0.000,1.000|7.970,0.000,1.000|7.970,3.170,1.000|0.000,3.170,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:W0"",""shape"":""gable"",""pitch_choice"":44.44},""_name_auto_sync"":false}"
+Roof 1 W4 slope,Zone 1,BuildingElementOpaque,29.05,29.59,7.97,3.65,0,2.95,FALSE,FALSE,,"7.970,6.340,1.000|0.000,6.340,1.000|0.000,3.170,1.000|7.970,3.170,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:W4"",""shape"":""gable"",""pitch_choice"":44.44},""_name_auto_sync"":false}"
+Roof 1 W0 knee wall,Zone 1,BuildingElementOpaque,2.39,90,7.97,0.3,180,2.65,,FALSE,,"0.000,0.000,1.000|7.970,0.000,1.000","{""areal_heat_capacity"":""Medium"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6,""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""knee:W0"",""shape"":""gable"",""pitch_choice"":44.44},""_name_auto_sync"":false}"
+Roof 1 W4 knee wall,Zone 1,BuildingElementOpaque,1.15,90,3.82,0.3,0,2.65,,FALSE,,"3.820,6.340,1.000|0.000,6.340,1.000","{""areal_heat_capacity"":""Medium"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6,""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""knee:W4"",""shape"":""gable"",""pitch_choice"":44.44},""_name_auto_sync"":false}"
+Roof 1 W1 gable,Zone 1,BuildingElementOpaque,7.61,90,6.34,1.2,90,2.65,,FALSE,,"7.970,0.000,1.000|7.970,6.340,1.000","{""areal_heat_capacity"":""Medium"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6,""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:W1"",""shape"":""gable"",""pitch_choice"":44.44},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":0.3},{""t"":0.5,""h"":2.1},{""t"":1,""h"":0.3}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
+Roof 1 W5 gable,Zone 1,BuildingElementOpaque,7.61,90,6.34,1.2,270,2.65,,FALSE,,"0.000,6.340,1.000|0.000,0.000,1.000","{""areal_heat_capacity"":""Medium"",""colour"":""Intermediate"",""mass_distribution_class"":""IE: Mass divided over internal and external side"",""solar_absorption_coeff"":0.6,""u_value"":0.18,""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:W5"",""shape"":""gable"",""pitch_choice"":44.44},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":0.3},{""t"":0.5,""h"":2.1},{""t"":1,""h"":0.3}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
+
+Lighting,,,,,,,,,,,,,
+Name,Zone,efficacy,count,power,base_height,coords,extra_json
+Light,Zone 1,80,1,10,,"-0.960,0.500,0.000",
+
+Ground Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
+Floor,Zone 1,BuildingElementGround,50.53,,,,28.6,Slab_no_edge_insulation,,0.3,,,"0.000,0.000,0.000|7.970,0.000,0.000|7.970,6.340,0.000|0.000,6.340,0.000","{""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""D: Mass equally distributed"",""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,""psi_wall_floor_junc"":0.16,""_name_auto_sync"":false}"
+Floor 2,Zone 1,BuildingElementGround,8.51,,,,12.4,Slab_no_edge_insulation,,0.3,,,"3.820,6.340,0.000|7.970,6.340,0.000|7.970,8.390,0.000|3.820,8.390,0.000","{""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""D: Mass equally distributed"",""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,""psi_wall_floor_junc"":0.16,""_name_auto_sync"":false}"
+
+Non-Exposed Elements,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
+Roof 1 W4 knee wall 2,Zone 1,BuildingElementAdjacentUnconditionedSpace_Simple,1.25,90,4.15,0.3,2.65,,"7.970,6.340,1.000|3.820,6.340,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""knee:W4:set-in"",""shape"":""gable"",""pitch_choice"":44.44},""_name_auto_sync"":false}"
+
+Appliances,,,,,
+Name,Type,appliancekey,base_height,coords,extra_json
+Fridge,Appliance,Fridge,,"3.280,-0.540,0.000",
+Oven,Appliance,Oven,,"3.280,0.540,0.000","{""EnergySupply"":""mains elec""}"
+Hobs,Appliance,Hobs,,"3.280,1.540,0.000","{""EnergySupply"":""mains elec""}"
+
+Hot Water Outlets,,,,,,,,,
+Name,Type,subcategory,flowrate,size,rated_power,allow_low_flowrate,base_height,coords,extra_json
+other,HotWaterDemand,OtherWaterUseDetails,8,,,,,"1.120,-0.120,0.000","{""_name_auto_sync"":false}"
+Shower,HotWaterDemand,MixerShower,8,,,FALSE,,"-0.800,-1.100,0.000",
+
+Systems,,,,,,,
+Name,Zone,Type,subcategory,system_preset,base_height,coords,extra_json
+Storage Tank,Zone 1,System,HotWaterSource,immersion_cylinder,,"-2.360,-1.600,0.000","{""HotWaterSource"":{""hw cylinder"":{""type"":""StorageTank"",""location"":""internal"",""volume"":80,""daily_losses"":1.68,""init_temp"":55,""ColdWaterSource"":""mains water"",""HeatSource"":{""immersion"":{""type"":""ImmersionHeater"",""power"":3,""EnergySupply"":""mains elec"",""heater_position"":0.1,""thermostat_position"":0.33}}}},""_system_source"":""presets""}"
+Instant Elec Heater,Zone 1,System,SpaceHeatSystem,instant_elec_heater,,"-0.800,-2.460,0.000","{""SpaceHeatSystem"":{""instant_elec_heater"":{""type"":""InstantElecHeater"",""rated_power"":2.5,""EnergySupply"":""mains elec"",""convective_type"":""Air heating (convectors, fan coils etc.)""}},""_system_source"":""presets""}"

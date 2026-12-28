@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import React from 'react';
+import React, { useId, useState } from 'react';
 import { DraftSafeNumberInput } from './DraftSafeNumberInput';
 import { ResetFieldButton } from './ResetFieldButton';
 import { layerNumberInputStyle } from './layerRowStyle';
 import './ElementCreator.css';
+import { Tooltip } from './Tooltip';
 
 /** Reordering by drag: the row's handle and drop target. */
 export type LayerRowDrag = Readonly<{
@@ -16,7 +17,16 @@ export type LayerRowDrag = Readonly<{
   onDragEnd: () => void;
   onDragOver: (event: React.DragEvent<HTMLDivElement>) => void;
   onDrop: (event: React.DragEvent<HTMLDivElement>) => void;
+  /** The row's place: 0 is the inside layer. The arrow keys do nothing past the first or last row. */
+  index: number;
+  count: number;
+  /** Moves the layer one place up (-1) or down (1): the up and down arrow keys on the handle do what a drag does. */
+  onMove: (step: -1 | 1) => void;
 }>;
+
+const visuallyHidden: React.CSSProperties = {
+  position: 'absolute', width: 1, height: 1, margin: -1, padding: 0, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0,
+};
 
 /** The thickness and R columns' width, shared by the rows and the header over them. */
 const THICKNESS_WIDTH = 56;
@@ -34,7 +44,11 @@ export function LayerRow({ label, children, thickness, r, rTitle, onReset, activ
   /** The row's name (`LayerRowName`). */
   children: React.ReactNode;
   /** No thickness: the material says it (a cavity's gap). */
-  thickness?: Readonly<{ valueMm: number | ''; placeholder?: string; onChange: (mm: number | undefined) => void }>;
+  /**
+   * `blankRefusal`: a blank is refused with this message (read out, and the box outlined in the error colour)
+   * and not passed on; the box shows the layer's thickness again when it loses focus.
+   */
+  thickness?: Readonly<{ valueMm: number | ''; placeholder?: string; blankRefusal?: string; onChange: (mm: number | undefined) => void }>;
   /** The layer's thermal resistance (m²·K/W), shown quietly. */
   r?: number;
   /** How R follows from the layer ("R = 0.2 m ÷ 1.05 = 0.19 m²·K/W"), on hover. */
@@ -48,8 +62,14 @@ export function LayerRow({ label, children, thickness, r, rTitle, onReset, activ
   before?: React.ReactNode;
   details?: React.ReactNode;
 }) {
+  const blankMessageId = useId();
+  const [blankRefused, setBlankRefused] = useState(false);
+  const hintId = useId();
+  // What a keyboard move did, read out by a screen reader; the rows keep their place, so this row says it.
+  const [moveStatus, setMoveStatus] = useState('');
   return (
     <div
+      role="presentation"
       data-layer-row={label}
       onDragOver={drag?.onDragOver}
       onDrop={drag?.onDrop}
@@ -67,23 +87,45 @@ export function LayerRow({ label, children, thickness, r, rTitle, onReset, activ
       {before}
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
         {drag && (
-          <span
+          // The hint only shows: the hidden line below already tells a screen reader how to move it.
+          <Tooltip tier="hint" content="Drag to reorder">
+          <button
+            type="button"
+            className="btn-bare"
             draggable
-            aria-grabbed={drag.dragging}
-            title="Drag to reorder"
+            aria-label={`Move ${label}`}
+            aria-describedby={hintId}
             onDragStart={drag.onDragStart}
             onDragEnd={drag.onDragEnd}
+            onBlur={() => setMoveStatus('')}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+              event.preventDefault();
+              const step = event.key === 'ArrowUp' ? -1 : 1;
+              const to = drag.index + step;
+              if (to < 0 || to >= drag.count) return;
+              // Focus follows the layer to its new place, whether the rows are keyed by place or by layer.
+              const list = event.currentTarget.closest('[data-layer-row]')?.parentElement;
+              drag.onMove(step);
+              requestAnimationFrame(() => {
+                list?.querySelectorAll<HTMLElement>(':scope > [data-layer-row] [draggable]')[to]?.focus();
+                setMoveStatus(`Moved to layer ${to + 1} of ${drag.count}.`);
+              });
+            }}
             style={{
-              cursor: drag.dragging ? 'grabbing' : 'grab', flexShrink: 0, userSelect: 'none', padding: '2px',
+              display: 'inline-block', width: 'auto', cursor: drag.dragging ? 'grabbing' : 'grab', flexShrink: 0, userSelect: 'none', padding: '2px',
               color: 'var(--text-secondary)', fontSize: 14, lineHeight: 1,
             }}
           >
             ≡
-          </span>
+          </button>
+          </Tooltip>
         )}
+        {drag && <span id={hintId} style={visuallyHidden}>Drag, or press the up or down arrow key.</span>}
+        {drag && <output style={visuallyHidden}>{moveStatus}</output>}
         <div style={{ flex: 1, minWidth: 0, display: 'flex', gap: 4, alignItems: 'center' }}>
           {children}
-          {onReset && <ResetFieldButton align="note" label="" title="Use default" ariaLabel={`${label}: use default`} onClick={onReset} />}
+          {onReset && <ResetFieldButton align="note" label="" hint="Use default" ariaLabel={`${label}: use default`} onClick={onReset} />}
         </div>
         {thickness && (
           <DraftSafeNumberInput
@@ -91,15 +133,21 @@ export function LayerRow({ label, children, thickness, r, rTitle, onReset, activ
             className="layer-row__thickness"
             value={thickness.valueMm}
             placeholder={thickness.placeholder}
+            aria-invalid={blankRefused || undefined}
+            aria-describedby={blankRefused ? blankMessageId : undefined}
+            onBlur={() => setBlankRefused(false)}
             onChange={(event) => {
               const text = event.target.value.trim();
               const mm = Number(text);
-              if (text === '') thickness.onChange(undefined);
-              else if (Number.isFinite(mm) && mm > 0) thickness.onChange(mm);
+              setBlankRefused(text === '' && thickness.blankRefusal !== undefined);
+              if (text === '') {
+                if (thickness.blankRefusal === undefined) thickness.onChange(undefined);
+              } else if (Number.isFinite(mm) && mm > 0) thickness.onChange(mm);
             }}
             style={{ ...layerNumberInputStyle, width: THICKNESS_WIDTH, height: 26, padding: '2px 6px', flexShrink: 0, textAlign: 'right' }}
           />
         )}
+        {blankRefused && <span id={blankMessageId} className="number-input-message-hidden">{thickness?.blankRefusal}</span>}
         <span style={{ ...quiet, width: R_WIDTH, flexShrink: 0, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }} title={rTitle ?? 'R (m²·K/W)'} data-layer-r>
           {r === undefined ? '' : r.toFixed(2)}
         </span>
@@ -113,11 +161,12 @@ export function LayerRow({ label, children, thickness, r, rTitle, onReset, activ
 /** A row's name: a click opens the row (its material and details) in place. */
 export function LayerRowName({ name, open, onToggle, italic }: { name: string; open: boolean; onToggle: () => void; italic?: boolean }) {
   return (
+    // The whole name on hover or focus, where the row cuts it short; it is the button's name already.
+    <Tooltip tier="hint" content={name}>
     <button
       type="button"
       aria-expanded={open}
       onClick={onToggle}
-      title={name}
       style={{
         // The right padding keeps an italic's last letter from being cut by the ellipsis clip.
         flex: '0 1 auto', minWidth: 0, textAlign: 'left', background: 'none', border: 'none', padding: '4px 4px 4px 0', color: 'inherit',
@@ -127,6 +176,7 @@ export function LayerRowName({ name, open, onToggle, italic }: { name: string; o
     >
       {name}
     </button>
+    </Tooltip>
   );
 }
 

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createGeometryStore } from '../geometryStore';
-import { clearOfPoints } from '../../lib/roofPart';
+import { besideOnStorey, clearOfPoints } from '../../lib/roofPart';
 import { isPointInPolygon2D } from '../../lib/pointInPolygon';
 import type { Element } from '../../geometry/types';
 
@@ -26,7 +26,7 @@ const outsideTheHouse = { x: 40, y: 40, z: 0 };
 describe('an element the editor adds (+ Element, To add) is placed inside the dwelling and not drawn', () => {
   it('a heat source lands inside the house outline, and keeps the mark through a preset until moved', () => {
     const store = opened();
-    const id = store.getState().addMissingElement({ type: 'System', zoneId: store.getState().zones[0]!.id, path: '/HeatSourceWet' }, outsideTheHouse);
+    const id = store.getState().addMissingElement({ type: 'System', zoneId: store.getState().zones[0]!.id, path: '/HeatSourceWet' }, outsideTheHouse)!;
     const added = store.getState().elementsById[id]!;
     expect(added.coordinates).toHaveLength(1);
     expect(added.coordinates[0]!.z).toBe(0);
@@ -47,7 +47,7 @@ describe('an element the editor adds (+ Element, To add) is placed inside the dw
     const store = opened();
     const zoneId = store.getState().zones[0]!.id;
     const add = (z: number) => {
-      const id = store.getState().addMissingElement({ type: 'WetEmitter', zoneId }, { ...outsideTheHouse, z }, undefined, true);
+      const id = store.getState().addMissingElement({ type: 'WetEmitter', zoneId }, { ...outsideTheHouse, z }, undefined, true)!;
       return store.getState().elementsById[id]!;
     };
     // The first floor's outline is the ground floor's.
@@ -57,7 +57,7 @@ describe('an element the editor adds (+ Element, To add) is placed inside the dw
 
   it('a solar panel starts as a panel on the roof, as the draw tool places one, not as a point', () => {
     const store = opened();
-    const id = store.getState().addMissingElement({ type: 'OnSiteGeneration', zoneId: store.getState().zones[0]!.id }, outsideTheHouse);
+    const id = store.getState().addMissingElement({ type: 'OnSiteGeneration', zoneId: store.getState().zones[0]!.id }, outsideTheHouse)!;
     const added = store.getState().elementsById[id] as Element & { pitch?: number; _pvHostRoofId?: string };
     expect(added.coordinates).toHaveLength(4);
     expect(added.pitch).toBe(40);
@@ -78,11 +78,70 @@ describe('an element the editor adds (+ Element, To add) is placed inside the dw
     expect(Math.hypot(moved.x - free.x, moved.y - free.y)).toBeGreaterThanOrEqual(0.5);
   });
 
+  it('an item beside a system near a wall goes to the side that is on the floor, not through the wall', () => {
+    const elements = Object.values(opened().getState().elementsById);
+    // The system stands 0.3 m from the east wall: the radiator's line asked for runs out of the house.
+    const line = [{ x: 0.75, y: 0 }, { x: 1.75, y: 0 }];
+    const beside = besideOnStorey(elements, { x: -26, y: 0, z: 0 }, line);
+    expect(beside.every((p) => isPointInPolygon2D(p, groundFloor))).toBe(true);
+    // No side of a small floor takes the shape: it goes inside the floor, smaller if it must. In an L, no side of it
+    // crosses the notch, though each corner is on the floor.
+    const room = (points: Array<[number, number]>) => points.map(([x, y], i) => {
+      const [x2, y2] = points[(i + 1) % points.length]!;
+      return { id: `w${i}`, name: `w${i}`, type: 'BuildingElementOpaque', pitch: 90, height: 2.5, coordinates: [{ x, y, z: 0 }, { x: x2, y: y2, z: 0 }] };
+    }) as unknown as Element[];
+    const heating = [{ x: 0.75, y: 0 }, { x: 2.75, y: 0 }, { x: 2.75, y: 1 }, { x: 0.75, y: 1 }];
+    const square: Array<[number, number]> = [[0, 0], [4, 0], [4, 4], [0, 4]];
+    const narrow: Array<[number, number]> = [[0, 0], [1, 0], [1, 1.2], [0, 1.2]];
+    const ell: Array<[number, number]> = [[0, 0], [4, 0], [4, 1.2], [1.2, 1.2], [1.2, 4], [0, 4]];
+    for (const [plan, x, y] of [[square, 2, 2], [square, 2, 0.5], [narrow, 0.5, 0.6], [ell, 0.6, 2], [ell, 2, 0.6], [ell, 0.6, 0.6]] as const) {
+      const shape = besideOnStorey(room(plan), { x, y, z: 0 }, heating);
+      const ring = plan.map(([px, py]) => ({ x: px, y: py }));
+      for (const [i, p] of shape.entries()) for (let t = 0; t <= 1; t += 0.05) {
+        const q = shape[(i + 1) % shape.length]!;
+        expect(isPointInPolygon2D({ x: p.x + t * (q.x - p.x), y: p.y + t * (q.y - p.y) }, ring), `${plan.length} ${x},${y} ${JSON.stringify(shape)}`).toBe(true);
+      }
+      expect(Math.abs(shape[1]!.x - shape[0]!.x) + Math.abs(shape[1]!.y - shape[0]!.y)).toBeGreaterThan(0.05);
+    }
+    // A system outside the house keeps it as asked.
+    expect(besideOnStorey(elements, { x: 40, y: 40, z: 0 }, line)).toEqual([{ x: 40.75, y: 40, z: 0 }, { x: 41.75, y: 40, z: 0 }]);
+  });
+
+  it('a new system set to a storey with no floor under it goes onto that floor; one the user placed stays', () => {
+    const store = opened();
+    const zoneId = store.getState().zones[0]!.id;
+    // A ground-floor extension, east of the house: the first floor does not reach it.
+    const [a, b, c, d] = [{ x: -25.7, y: -2 }, { x: -21, y: -2 }, { x: -21, y: 2 }, { x: -25.7, y: 2 }];
+    store.getState().addElements([[a, b], [b, c], [c, d], [d, a]].map((line, i) => ({
+      type: 'BuildingElementOpaque', name: `Extension ${i}`, zoneId, pitch: 90, height: 2.5, width: 4, area: 10,
+      coordinates: line.map((p) => ({ ...p, z: 0 })),
+    })) as never);
+    const inExtension = { x: -22, y: 0, z: 0 };
+    const id = store.getState().addMissingElement({ type: 'System', zoneId, path: '/HeatSourceWet' }, inExtension, undefined, true)!;
+    const at = () => store.getState().elementsById[id]!;
+    expect(at().coordinates).toEqual([inExtension]);
+    store.getState().updateElementsFloor([id], 1);
+    expect(at().coordinates[0]!.z).toBe(1);
+    expect(isPointInPolygon2D(at().coordinates[0]!, groundFloor)).toBe(true);
+    expect(marker(at())).toEqual(asMarker(at()));
+
+    // Two moved together do not land on one point.
+    const pair = [0, 1].map((i) => store.getState().addMissingElement({ type: 'System', zoneId, path: '/HeatSourceWet' }, { ...inExtension, y: i }, undefined, true)!);
+    store.getState().updateElementsFloor(pair, 1);
+    const [first, second] = pair.map((each) => store.getState().elementsById[each]!.coordinates[0]!);
+    expect(Math.hypot(first!.x - second!.x, first!.y - second!.y)).toBeGreaterThanOrEqual(0.5);
+
+    store.getState().updateElement(id, { coordinates: [{ ...inExtension, z: 1 }] });
+    store.getState().updateElementsFloor([id], 0);
+    store.getState().updateElementsFloor([id], 1);
+    expect(at().coordinates).toEqual([{ ...inExtension, z: 1 }]);
+  });
+
   it('a second plant item is not placed on the point of the first', () => {
     const store = opened();
     const zoneId = store.getState().zones[0]!.id;
     const add = (path: string) => {
-      const id = store.getState().addMissingElement({ type: 'System', zoneId, path }, outsideTheHouse);
+      const id = store.getState().addMissingElement({ type: 'System', zoneId, path }, outsideTheHouse)!;
       return store.getState().elementsById[id]!;
     };
     const pump = add('/HeatSourceWet');
@@ -95,18 +154,20 @@ describe('an element the editor adds (+ Element, To add) is placed inside the dw
     const store = opened();
     const zoneId = store.getState().zones[0]!.id;
     for (const [path, subcategory] of [['/HotWaterDemand/ShowerOrBath', 'MixerShower'], ['/HotWaterDemand/Other', 'OtherWaterUseDetails']] as const) {
-      const id = store.getState().addMissingElement({ type: 'HotWaterDemand', zoneId, path }, outsideTheHouse);
+      const id = store.getState().addMissingElement({ type: 'HotWaterDemand', zoneId, path }, outsideTheHouse)!;
       expect((store.getState().elementsById[id] as Element & { subcategory?: string }).subcategory).toBe(subcategory);
-      expect(store.getState().selection).toMatchObject({ type: 'global', id, focusFieldKey: 'flowrate' });
+      expect(store.getState().selection).toEqual({ type: 'global', id });
+      expect(store.getState().goToRequest).toMatchObject({ id, fieldKey: 'flowrate' });
     }
     // Other elements open at the top, as before.
-    const heatSource = store.getState().addMissingElement({ type: 'System', zoneId, path: '/HeatSourceWet' }, outsideTheHouse);
+    const heatSource = store.getState().addMissingElement({ type: 'System', zoneId, path: '/HeatSourceWet' }, outsideTheHouse)!;
     expect(store.getState().selection).toEqual({ type: 'global', id: heatSource });
+    expect(store.getState().goToRequest).toBeNull();
   });
 
   it('a radiator gets its default line inside the house, marked as not drawn', () => {
     const store = opened();
-    const id = store.getState().addMissingElement({ type: 'WetEmitter', zoneId: store.getState().zones[0]!.id }, outsideTheHouse);
+    const id = store.getState().addMissingElement({ type: 'WetEmitter', zoneId: store.getState().zones[0]!.id }, outsideTheHouse)!;
     const added = store.getState().elementsById[id]!;
     expect(added.coordinates).toHaveLength(2);
     expect(added.coordinates.every((p) => isPointInPolygon2D(p, groundFloor))).toBe(true);
@@ -189,5 +250,28 @@ describe('underfloor heating saved on the strip an older radiator change gave it
       expect(marker(emitter(store, 'Hall UFH')), coords).toBeUndefined();
       expect(notice(notices), coords).not.toContain('Hall UFH outline');
     }
+  });
+});
+
+describe('a To add row for a system the model holds with no inputs yet', () => {
+  it('selects that system again, so a second click on "+ Hot water source" or "+ Space heating" adds no copy', () => {
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().addZone({ name: 'Zone 1', floorArea: 0, height: 0, volume: 0 });
+    store.getState().addZone({ name: 'Zone 2', floorArea: 0, height: 0, volume: 0 });
+    const [zone1, zone2] = store.getState().zones.map((zone) => zone.id);
+    const systems = (subcategory: string) => Object.values(store.getState().elementsById)
+      .filter((el) => el.type === 'System' && (el as { subcategory?: string }).subcategory === subcategory);
+
+    const hotWater = store.getState().addMissingElement({ type: 'System', zoneId: zone1, path: '/HotWaterSource' }, outsideTheHouse)!;
+    store.getState().clearSelection();
+    expect(store.getState().addMissingElement({ type: 'System', zoneId: zone1, path: '/HotWaterSource' }, outsideTheHouse)).toBe(hotWater);
+    expect(systems('HotWaterSource')).toHaveLength(1);
+    expect(store.getState().selection).toMatchObject({ id: hotWater });
+
+    // Space heating is a row per zone: another zone's row adds its own.
+    const heating = store.getState().addMissingElement({ type: 'System', zoneId: zone1, path: '/Zone/Zone 1/SpaceHeatSystem' }, outsideTheHouse)!;
+    expect(store.getState().addMissingElement({ type: 'System', zoneId: zone1, path: '/Zone/Zone 1/SpaceHeatSystem' }, outsideTheHouse)).toBe(heating);
+    expect(store.getState().addMissingElement({ type: 'System', zoneId: zone2, path: '/Zone/Zone 2/SpaceHeatSystem' }, outsideTheHouse)).not.toBe(heating);
+    expect(systems('SpaceHeatSystem')).toHaveLength(2);
   });
 });

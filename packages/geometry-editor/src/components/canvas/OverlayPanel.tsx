@@ -1,22 +1,33 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { PanelTitleHelp } from '../Tooltip';
 import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { showNotice } from '../../lib/undoToast';
 import { createPortal } from 'react-dom';
 import { worldToCanvas } from '../../lib/shapeUtils';
-import type { GuideOverlay, GuideOverlaySource } from '../../geometry/guideOverlay';
+import type { PlanCornersProblem } from '../../hooks/useOverlay';
+import type { GuideOverlay, GuideOverlayScale, GuideOverlaySource } from '../../geometry/guideOverlay';
 import {
   nearestLowerFloorWithOverlayRecord,
   resolveGuideOverlayForFloor,
   type GuideOverlayByFloor,
 } from '../../geometry/guideOverlayByFloor';
-import { fhsFloorLabelForCanvasFloor } from '../../lib/storeySemantics';
+import { fhsFloorCodeForCanvasFloor } from '../../lib/storeySemantics';
 import { DraftSafeNumberInput } from '../DraftSafeNumberInput';
+import { Tooltip } from '../Tooltip';
 import { typedNumber } from '../numericDraftInput';
 
 const PER_FLOOR_HINT_DISMISSED_KEY = 'vulcan.overlay.perFloorHintDismissed.v1';
 
-export type OverlayCalPointRef = {
+/** Why drawing does not snap to the plan's corners (`useOverlay`). */
+const PLAN_CORNERS_PROBLEM = {
+  picture: 'Drawing does not snap to this plan: it is a picture.',
+  unreadable: 'Drawing does not snap to this plan: Vulcan cannot read its PDF. Replace the overlay.',
+  none: 'Drawing does not snap to this plan: Vulcan found no corners in it.',
+} satisfies Record<PlanCornersProblem, string>;
+
+type OverlayCalPointRef = {
   canvas: { x: number; y: number };
   world: { x: number; y: number };
   imgPx: { x: number; y: number };
@@ -41,12 +52,15 @@ export interface OverlayPanelProps {
   setOverlayCalSecondCanvas: (v: { x: number; y: number } | null) => void;
   setOverlayCalHoverCanvas: (v: { x: number; y: number } | null) => void;
   guideOverlay: GuideOverlay | null;
+  planCornersProblem?: PlanCornersProblem | null;
   guideOverlaySource?: GuideOverlaySource | null;
   /** Optional — used to label the active-floor overlay record as inherited or customised. */
   guideOverlayByFloor?: GuideOverlayByFloor;
   /** Active floor's storey index. */
   currentFloorZ?: number;
   updateGuideOverlay: (updates: Partial<GuideOverlay>) => void;
+  /** Gives the plan its scale on every floor that shows it (`useOverlay`). */
+  applyOverlayScale: (scale: GuideOverlayScale) => Promise<void>;
   clearGuideOverlay: () => void;
   /** Drop only the active floor's record so it falls back to inheritance. */
   resetGuideOverlayForActiveFloor?: () => void;
@@ -77,10 +91,12 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
   setOverlayCalSecondCanvas,
   setOverlayCalHoverCanvas,
   guideOverlay,
+  planCornersProblem = null,
   guideOverlaySource,
   guideOverlayByFloor,
   currentFloorZ,
   updateGuideOverlay,
+  applyOverlayScale,
   clearGuideOverlay,
   resetGuideOverlayForActiveFloor,
   overlayFileInputRef,
@@ -106,10 +122,10 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
   const hasLowerInheritanceTarget = lowerFloorWithRecord !== null;
   const inheritedFromBelow =
     inheritedFromFloor !== null && inheritedFromFloor < activeFloorZ;
-  const activeFloorLabel = fhsFloorLabelForCanvasFloor(activeFloorZ);
-  const lowerFloorLabel = lowerFloorWithRecord !== null ? fhsFloorLabelForCanvasFloor(lowerFloorWithRecord) : '';
+  const activeFloorLabel = fhsFloorCodeForCanvasFloor(activeFloorZ);
+  const lowerFloorLabel = lowerFloorWithRecord !== null ? fhsFloorCodeForCanvasFloor(lowerFloorWithRecord) : '';
   const inheritedFromFloorLabel =
-    inheritedFromFloor !== null ? fhsFloorLabelForCanvasFloor(inheritedFromFloor) : '';
+    inheritedFromFloor !== null ? fhsFloorCodeForCanvasFloor(inheritedFromFloor) : '';
 
   // Dismissable hint shown next to Move (per browser, not per workspace) on first visit.
   const [perFloorHintDismissed, setPerFloorHintDismissed] = useState<boolean>(() => {
@@ -174,13 +190,12 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
 
   return (
     <div ref={panelRef} className="glass-panel overlay-guidepanel">
-      <span className="controls-label">Overlay</span>
+      <h2 className="controls-label"><PanelTitleHelp id="overlay" title="Overlay" /></h2>
 
       {!guideOverlay?.path ? (
-        <button
+        <button type="button"
           className="draw-button overlay-primary-button"
           onClick={() => overlayFileInputRef.current?.click()}
-          title="Select overlay file"
           aria-label="Select overlay file"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -191,61 +206,62 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
         </button>
       ) : (
         <>
-          <button
-            className="draw-button"
-            onClick={() => overlayFileInputRef.current?.click()}
-            title={
-              guideOverlaySource?.kind === 'pdf'
+          <Tooltip tier="hint" text={guideOverlaySource?.kind === 'pdf'
                 ? `Replace overlay (current: ${guideOverlaySource.source_filename}, page ${guideOverlaySource.page ?? 1})`
-                : `Replace overlay (current: ${guideOverlay.path})`
-            }
-            aria-label="Replace overlay file"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 3l4 4h-3v7h-2V7H8l4-4z" fill="currentColor"/>
-              <path d="M5 14v5h14v-5h2v7H3v-7h2z" fill="currentColor" opacity="0.65"/>
-            </svg>
-            <span>Replace</span>
-          </button>
+                : `Replace overlay (current: ${guideOverlay.path})`}>
+            <button type="button"
+              className="draw-button"
+              onClick={() => overlayFileInputRef.current?.click()}
+              aria-label="Replace overlay file"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3l4 4h-3v7h-2V7H8l4-4z" fill="currentColor"/>
+                <path d="M5 14v5h14v-5h2v7H3v-7h2z" fill="currentColor" opacity="0.65"/>
+              </svg>
+              <span>Replace</span>
+            </button>
+          </Tooltip>
 
-          <button
-            className="draw-button"
-            onClick={() => clearGuideOverlay()}
-            disabled={!guideOverlay}
-            title="Delete overlay (removes from every floor)"
-            aria-label="Delete overlay"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M9 3h6l1 2h5v2H3V5h5l1-2z" fill="currentColor"/>
-              <path d="M6 9h12l-1 12H7L6 9z" fill="currentColor" opacity="0.65"/>
-            </svg>
-            <span>Delete</span>
-          </button>
+          <Tooltip tier="hint" text="Delete overlay (removes from every floor)">
+            <button type="button"
+              className="draw-button"
+              onClick={() => clearGuideOverlay()}
+              disabled={!guideOverlay}
+              aria-label="Delete overlay"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 3h6l1 2h5v2H3V5h5l1-2z" fill="currentColor"/>
+                <path d="M6 9h12l-1 12H7L6 9z" fill="currentColor" opacity="0.65"/>
+              </svg>
+              <span>Delete</span>
+            </button>
+          </Tooltip>
 
           <span className="overlay-divider" />
 
           <span ref={moveButtonAnchorRef} className="overlay-perfloor-hint-anchor">
-            <button
-              className={`draw-button overlay-move-button ${overlayMoveMode ? 'active' : ''}`}
-              disabled={!guideOverlay}
-              onClick={() => {
-                if (!guideOverlay) return;
-                if (!overlayMoveMode) {
-                  setOverlayCalibrateMode(false);
-                  overlayCalFirstRef.current = null;
-                  setOverlayCalSecondCanvas(null);
-                  setOverlayCalHoverCanvas(null);
-                  onResetDrawingState();
-                }
-                setOverlayMoveMode(!overlayMoveMode);
-              }}
-              title={overlayMoveMode ? 'Exit Move mode' : 'Move overlay (drag on canvas)'}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 2l3 3h-2v4h4V7l3 3-3 3v-2h-4v4h2l-3 3-3-3h2v-4H7v2l-3-3 3-3v2h4V5H9l3-3z" fill="currentColor"/>
-              </svg>
-              <span>Move</span>
-            </button>
+            <Tooltip tier="hint" text={overlayMoveMode ? 'Exit move mode' : 'Move overlay (drag on canvas)'}>
+              <button type="button"
+                className={`draw-button overlay-move-button ${overlayMoveMode ? 'active' : ''}`}
+                disabled={!guideOverlay}
+                onClick={() => {
+                  if (!guideOverlay) return;
+                  if (!overlayMoveMode) {
+                    setOverlayCalibrateMode(false);
+                    overlayCalFirstRef.current = null;
+                    setOverlayCalSecondCanvas(null);
+                    setOverlayCalHoverCanvas(null);
+                    onResetDrawingState();
+                  }
+                  setOverlayMoveMode(!overlayMoveMode);
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 2l3 3h-2v4h4V7l3 3-3 3v-2h-4v4h2l-3 3-3-3h2v-4H7v2l-3-3 3-3v2h4V5H9l3-3z" fill="currentColor"/>
+                </svg>
+                <span>Move</span>
+              </button>
+            </Tooltip>
           </span>
           {showHint && hintAnchor && typeof document !== 'undefined' && createPortal(
             <span
@@ -254,15 +270,16 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
               style={{ left: hintAnchor.left, top: hintAnchor.top }}
             >
               Each floor remembers its own overlay. Click Move to change.
-              <button
-                type="button"
-                className="overlay-perfloor-hint-dismiss"
-                onClick={dismissPerFloorHint}
-                aria-label="Dismiss overlay hint"
-                title="Dismiss"
-              >
-                ×
-              </button>
+              <Tooltip tier="hint">
+                <button
+                  type="button"
+                  className="overlay-perfloor-hint-dismiss"
+                  onClick={dismissPerFloorHint}
+                  aria-label="Dismiss overlay hint"
+                >
+                  ×
+                </button>
+              </Tooltip>
             </span>,
             document.body,
           )}
@@ -278,13 +295,14 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
                     Customised
                   </span>
                   {resetGuideOverlayForActiveFloor && (
-                    <button
-                      className="draw-button"
-                      onClick={() => resetGuideOverlayForActiveFloor()}
-                      title={`Drop ${activeFloorLabel} overlay overrides and inherit from ${lowerFloorLabel}`}
-                    >
-                      Reset to match floor below
-                    </button>
+                    <Tooltip tier="hint" text={`Remove the overlay changes on ${activeFloorLabel} and use the position from ${lowerFloorLabel}`}>
+                      <button type="button"
+                        className="draw-button"
+                        onClick={() => resetGuideOverlayForActiveFloor()}
+                      >
+                        Reset to match floor below
+                      </button>
+                    </Tooltip>
                   )}
                 </>
               ) : !ownsActiveFloorRecord && inheritedFromBelow ? (
@@ -302,6 +320,7 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
 
           <span className="overlay-label">Opacity</span>
           <input
+            aria-label="Opacity"
             className="overlay-range"
             type="range"
             min={0}
@@ -320,42 +339,48 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
 
           <span className="overlay-divider" />
 
-          <button
-            className={`draw-button ${overlayCalibrateMode ? 'active' : ''}`}
-            disabled={!guideOverlay}
-            title={
-              overlayCalibrateMode
+          <Tooltip tier="hint" text={overlayCalibrateMode
                 ? 'Cancel calibration'
-                : (guideOverlay.calibration ? 'Recalibrate overlay scale' : 'Calibrate overlay scale')
-            }
-            onClick={() => {
-              if (!guideOverlay) return;
+                : (guideOverlay.calibration ? 'Recalibrate overlay scale' : 'Calibrate overlay scale')}>
+            <button type="button"
+              className={`draw-button ${overlayCalibrateMode ? 'active' : guideOverlay.pxPerM ? '' : 'overlay-primary-button'}`}
+              disabled={!guideOverlay}
+              onClick={() => {
+                if (!guideOverlay) return;
 
-              if (overlayCalibrateMode) {
-                setOverlayCalibrateMode(false);
+                if (overlayCalibrateMode) {
+                  setOverlayCalibrateMode(false);
+                  overlayCalFirstRef.current = null;
+                  overlayCalSecondRef.current = null;
+                  overlayCalDistPxRef.current = null;
+                  setOverlayCalSecondCanvas(null);
+                  setOverlayCalHoverCanvas(null);
+                  setOverlayCalStep(0);
+                  return;
+                }
+
+                setOverlayMoveMode(false);
+                onResetDrawingState();
+
                 overlayCalFirstRef.current = null;
                 overlayCalSecondRef.current = null;
                 overlayCalDistPxRef.current = null;
                 setOverlayCalSecondCanvas(null);
                 setOverlayCalHoverCanvas(null);
                 setOverlayCalStep(0);
-                return;
-              }
+                setOverlayCalibrateMode(true);
+              }}
+            >
+              {overlayCalibrateMode ? 'Cancel' : (guideOverlay?.calibration ? 'Recalibrate' : 'Calibrate')}
+            </button>
+          </Tooltip>
+        </>
+      )}
 
-              setOverlayMoveMode(false);
-              onResetDrawingState();
-
-              overlayCalFirstRef.current = null;
-              overlayCalSecondRef.current = null;
-              overlayCalDistPxRef.current = null;
-              setOverlayCalSecondCanvas(null);
-              setOverlayCalHoverCanvas(null);
-              setOverlayCalStep(0);
-              setOverlayCalibrateMode(true);
-            }}
-          >
-            {overlayCalibrateMode ? 'Cancel' : (guideOverlay?.calibration ? 'Recalibrate' : 'Calibrate')}
-          </button>
+      {planCornersProblem && !overlayMoveMode && !overlayCalibrateMode && (
+        <>
+          <span className="overlay-divider" />
+          <span className="overlay-status">{PLAN_CORNERS_PROBLEM[planCornersProblem]}</span>
         </>
       )}
 
@@ -384,67 +409,69 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
                   e.preventDefault();
                   (e.currentTarget.closest('.overlay-guidepanel') as HTMLElement | null)?.querySelector<HTMLButtonElement>('button[data-cal-apply="true"]')?.click?.();
                 }}
-                title="Real length in metres"
+                aria-label="Real length in metres"
+                hint="Real length in metres"
               />
               <span className="overlay-label">m</span>
-              <button
-                className="draw-button"
-                data-cal-apply="true"
-                disabled={calUnreadable}
-                onClick={() => {
-                  const first = overlayCalFirstRef.current;
-                  const second = overlayCalSecondRef.current;
-                  const distPx = overlayCalDistPxRef.current;
-                  if (!guideOverlay || !first || !second || !distPx) return;
+              <Tooltip tier="hint" text="Apply calibration">
+                <button type="button"
+                  className="draw-button"
+                  data-cal-apply="true"
+                  disabled={calUnreadable}
+                  onClick={async () => {
+                    const first = overlayCalFirstRef.current;
+                    const second = overlayCalSecondRef.current;
+                    const distPx = overlayCalDistPxRef.current;
+                    if (!guideOverlay || !first || !second || !distPx) return;
 
-                  const realM = typedNumber(overlayCalRealM ?? '');
-                  if (!Number.isFinite(realM) || realM <= 0) {
-                    alert('Please enter a valid real length in metres.');
-                    return;
-                  }
-
-                  const nextPxPerM = distPx / realM;
-                  if (!Number.isFinite(nextPxPerM) || nextPxPerM <= 0) {
-                    alert('Calibration failed. Try again.');
-                    return;
-                  }
-
-                  updateGuideOverlay({
-                    pxPerM: nextPxPerM,
-                    calibration: {
-                      a_world_m: { x: first.world.x, y: first.world.y },
-                      b_world_m: { x: second.world.x, y: second.world.y },
-                      real_m: realM
+                    const realM = typedNumber(overlayCalRealM ?? '');
+                    if (!Number.isFinite(realM) || realM <= 0) {
+                      showNotice('Enter a length above 0 m.', { error: true });
+                      return;
                     }
-                  });
 
-                  try {
-                    if (overlayImg && guideOverlay?.pos_m) {
-                      const width_m = overlayImg.width / nextPxPerM;
-                      const height_m = overlayImg.height / nextPxPerM;
-                      const overlayCenterWorld = {
-                        x: guideOverlay.pos_m.x + (width_m / 2),
-                        y: guideOverlay.pos_m.y - (height_m / 2),
-                      };
-                      const target = worldToCanvas(overlayCenterWorld, scale, { x: 0, y: 0 }, canvasCenter);
-                      setPanOffset({ x: canvasCenter.x - target.x, y: canvasCenter.y - target.y });
+                    const nextPxPerM = distPx / realM;
+                    if (!Number.isFinite(nextPxPerM) || nextPxPerM <= 0) {
+                      showNotice('Vulcan could not scale the plan. Try again.', { error: true });
+                      return;
                     }
-                  } catch {
-                    // ignore
-                  }
 
-                  setOverlayCalibrateMode(false);
-                  overlayCalFirstRef.current = null;
-                  overlayCalSecondRef.current = null;
-                  overlayCalDistPxRef.current = null;
-                  setOverlayCalSecondCanvas(null);
-                  setOverlayCalHoverCanvas(null);
-                  setOverlayCalStep(0);
-                }}
-                title="Apply calibration"
-              >
-                Apply
-              </button>
+                    await applyOverlayScale({
+                      pxPerM: nextPxPerM,
+                      calibration: {
+                        a_world_m: { x: first.world.x, y: first.world.y },
+                        b_world_m: { x: second.world.x, y: second.world.y },
+                        real_m: realM
+                      }
+                    });
+
+                    try {
+                      if (overlayImg && guideOverlay?.pos_m) {
+                        const width_m = overlayImg.width / nextPxPerM;
+                        const height_m = overlayImg.height / nextPxPerM;
+                        const overlayCenterWorld = {
+                          x: guideOverlay.pos_m.x + (width_m / 2),
+                          y: guideOverlay.pos_m.y - (height_m / 2),
+                        };
+                        const target = worldToCanvas(overlayCenterWorld, scale, { x: 0, y: 0 }, canvasCenter);
+                        setPanOffset({ x: canvasCenter.x - target.x, y: canvasCenter.y - target.y });
+                      }
+                    } catch {
+                      // ignore
+                    }
+
+                    setOverlayCalibrateMode(false);
+                    overlayCalFirstRef.current = null;
+                    overlayCalSecondRef.current = null;
+                    overlayCalDistPxRef.current = null;
+                    setOverlayCalSecondCanvas(null);
+                    setOverlayCalHoverCanvas(null);
+                    setOverlayCalStep(0);
+                  }}
+                >
+                  Apply
+                </button>
+              </Tooltip>
             </>
           )}
         </>

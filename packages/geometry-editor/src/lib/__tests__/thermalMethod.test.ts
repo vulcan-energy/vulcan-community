@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import type { Element } from '../../geometry/types';
 import { sharedRoofPlanes } from '../hemieFabric';
 import { offeredMethods, statedMethod, switchMethod, TANK_METHOD_GROUPS } from '../inputMethods';
-import { bandOnlyFields, hemieWallFieldPlacement, hemieWallMoreLabels, inferThermalMethod, thermalMethodElementType, thermalMethods, thermalMethodSwitchPatch } from '../thermalMethod';
+import { bandOnlyFields, hemieWallFieldPlacement, hemieWallMoreLabels, inferThermalEntry, inferThermalMethod, switchClears, thermalEntries, thermalEntrySwitchPatch, thermalMethodElementType, thermalMethods, thermalMethodSwitchPatch } from '../thermalMethod';
 
 const line = [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }];
 const el = (fields: Record<string, unknown>) => ({ id: 'e', name: 'E', zoneId: 'z', coordinates: line, ...fields }) as unknown as Element;
@@ -63,12 +63,13 @@ it('clears the old method only, in one patch', () => {
   // A wall's edited layers are the rows Layers starts from (HEMIE's, edited); a U-value replaces them.
   expect(thermalMethodSwitchPatch(wall({ age_band: 'D', wall_layers: [{ material: 'PIR', thickness_mm: 100 }] }), 'band', 'calculation', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
     .toEqual({ age_band: 'D', wall_layers: [{ material: 'PIR', thickness_mm: 100 }] });
+  // A U-value sets them aside, as typing over them does: the age band or Layers brings them back.
   expect(thermalMethodSwitchPatch(wall({ age_band: 'D', wall_layers: [{ material: 'PIR', thickness_mm: 100 }] }), 'band', 'u_value', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
-    .toEqual({ age_band: 'D' });
+    .toEqual({ age_band: 'D', _wall_layers_overridden: [{ material: 'PIR', thickness_mm: 100 }] });
   // Under Layers the U-value is the layers' result: switching there clears the typed one.
-  const typed = el({ type: 'BuildingElementOpaque', pitch: 90, u_value: 0.4, extra_json: { u_value: 0.4, wall_construction_type: 'cavity' } });
+  const typed = el({ type: 'BuildingElementOpaque', pitch: 90, extra_json: { u_value: 0.4, wall_construction_type: 'cavity' } });
   expect(thermalMethodSwitchPatch(typed, 'u_value', 'calculation', { constructionBands: true, constructionType: 'external_wall' }))
-    .toEqual({ u_value: undefined, extra_json: { wall_construction_type: 'cavity' } });
+    .toEqual({ extra_json: { wall_construction_type: 'cavity' } });
   // Layers a typed U-value set aside come back.
   expect(thermalMethodSwitchPatch(wall({ u_value: 0.2, _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 }), 'u_value', 'calculation', { constructionBands: false }).extra_json)
     .toEqual(assembly);
@@ -84,13 +85,14 @@ it('clears the old method only, in one patch', () => {
   const insulatedDoor = el({ type: 'BuildingElementOpaque', pitch: 90, extra_json: { u_value: 1.2, is_insulated: true, colour: 'Dark' } });
   expect(thermalMethodSwitchPatch(insulatedDoor, 'u_value', 'band', { constructionBands: true, constructionType: 'external_door' }).extra_json)
     .toEqual({ colour: 'Dark' });
-  const entered = el({ type: 'BuildingElementOpaque', pitch: 90, u_value: 0.4, extra_json: { u_value: 0.4, areal_heat_capacity: 'Medium' } });
-  expect(thermalMethodSwitchPatch(entered, 'u_value', 'band', { constructionBands: true })).toEqual({ u_value: undefined, extra_json: { areal_heat_capacity: 'Medium' } });
+  const entered = el({ type: 'BuildingElementOpaque', pitch: 90, extra_json: { u_value: 0.4, areal_heat_capacity: 'Medium' } });
+  expect(thermalMethodSwitchPatch(entered, 'u_value', 'band', { constructionBands: true })).toEqual({ extra_json: { areal_heat_capacity: 'Medium' } });
+  // Leaving Layers sets the build-up aside, as typing over it does: Layers brings it back.
   expect(thermalMethodSwitchPatch(wall({ ...assembly, u_value: 0.2, mass_distribution_class: 'IE' }), 'calculation', 'u_value', { constructionBands: false }).extra_json)
-    .toEqual({ mass_distribution_class: 'IE' });
-  // A typed U over layers set aside is already the U-value method's value: the switch keeps it.
+    .toEqual({ mass_distribution_class: 'IE', _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 });
+  // A typed U over layers set aside is already the U-value method's value: the switch keeps it, and the layers stay aside.
   expect(thermalMethodSwitchPatch(wall({ u_value: 0.2, mass_distribution_class: 'IE', _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 }), 'calculation', 'u_value', { constructionBands: false }).extra_json)
-    .toEqual({ u_value: 0.2, mass_distribution_class: 'IE' });
+    .toEqual({ u_value: 0.2, mass_distribution_class: 'IE', _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 });
   const ground = el({ type: 'BuildingElementGround', extra_json: { u_value: 0.4, _ground_u_value_manual: true } });
   // A new build's floor calculation is the converter's: no copy of its value is stored.
   expect(thermalMethodSwitchPatch(ground, 'u_value', 'calculation', { constructionBands: false, groundComputedU: 0.21 }).extra_json).toEqual({});
@@ -102,17 +104,17 @@ it('drops the heat capacity and mass distribution a build-up wrote when its laye
   // On U-value or the age band, a heat capacity left by the layers would read as typed (UI_Conventions §2).
   for (const to of ['u_value', 'band'] as const) {
     expect(thermalMethodSwitchPatch(wall({ vulcan_assembly_v1: built, areal_heat_capacity: 375000, mass_distribution_class: 'I' }), 'calculation', to,
-      { constructionBands: false }).extra_json).toEqual({});
+      { constructionBands: false }).extra_json).toEqual({ _vulcan_assembly_v1_overridden: built });
   }
   // The class a target stores for the layers' value goes too.
   expect(thermalMethodSwitchPatch(wall({ vulcan_assembly_v1: { ...built, arealHeatCapacityWrittenToElement_J_m2K: 110000 }, areal_heat_capacity: 'Medium' }), 'calculation', 'u_value',
-    { constructionBands: false }).extra_json).toEqual({});
+    { constructionBands: false }).extra_json).toEqual({ _vulcan_assembly_v1_overridden: { ...built, arealHeatCapacityWrittenToElement_J_m2K: 110000 } });
   // A value that differs from the layers' is the user's: it stays.
   expect(thermalMethodSwitchPatch(wall({ vulcan_assembly_v1: built, areal_heat_capacity: 200000, mass_distribution_class: 'E' }), 'calculation', 'u_value',
-    { constructionBands: false }).extra_json).toEqual({ areal_heat_capacity: 200000, mass_distribution_class: 'E' });
-  // Layers set aside under a typed U go with the switch, and so does what they wrote.
+    { constructionBands: false }).extra_json).toEqual({ areal_heat_capacity: 200000, mass_distribution_class: 'E', _vulcan_assembly_v1_overridden: built });
+  // Layers set aside under a typed U stay aside; what they wrote goes.
   expect(thermalMethodSwitchPatch(wall({ u_value: 0.2, _vulcan_assembly_v1_overridden: built, areal_heat_capacity: 375000 }), 'calculation', 'u_value',
-    { constructionBands: false }).extra_json).toEqual({ u_value: 0.2 });
+    { constructionBands: false }).extra_json).toEqual({ u_value: 0.2, _vulcan_assembly_v1_overridden: built });
 });
 
 it('rows a typed U set aside: the element is on U-value, and Layers or the age band bring the rows back', () => {
@@ -127,7 +129,7 @@ it('rows a typed U set aside: the element is on U-value, and Layers or the age b
   // On a new build HEMIE's rows mean nothing: the typed U opens on U-value.
   expect(inferThermalMethod(aside, false)).toBe('u_value');
   expect(thermalMethodSwitchPatch(aside, 'calculation', 'u_value', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
-    .toEqual({ u_value: 0.3, wall_construction_type: 'cavity' });
+    .toEqual({ u_value: 0.3, wall_construction_type: 'cavity', _wall_layers_overridden: rows });
   expect(thermalMethodSwitchPatch(aside, 'calculation', 'band', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
     .toEqual({ wall_construction_type: 'cavity', wall_layers: rows });
 });
@@ -143,7 +145,8 @@ it("switches a party wall's U-value inputs out with the method", () => {
     .toEqual({ party_wall_cavity_type: 'solid', mass_distribution_class: 'D' });
   const layered = el({ type: 'BuildingElementPartyWall', extra_json: { ...assembly, u_value: 0.5, u_value_interpretation: 'half_construction', party_wall_cavity_type: 'solid' } });
   expect(inferThermalMethod(layered, false)).toBe('calculation');
-  expect(thermalMethodSwitchPatch(layered, 'calculation', 'u_value', { constructionBands: false }).extra_json).toEqual({ party_wall_cavity_type: 'solid' });
+  expect(thermalMethodSwitchPatch(layered, 'calculation', 'u_value', { constructionBands: false }).extra_json)
+    .toEqual({ party_wall_cavity_type: 'solid', _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 });
 });
 
 it('keeps one cylinder size and one heat loss', () => {
@@ -188,4 +191,50 @@ it('places a wall\'s construction fields by method: under More what still counts
   }
   expect(hemieWallMoreLabels(place('calculation', assembly))).toEqual(['age band', 'wall type (air leakage)']);
   expect(hemieWallFieldPlacement('flat_roof', 'u_value', {})).toEqual({ more: [], hidden: [] });
+});
+
+it('offers one entry list: Age band, U-value, R-value, Layers; R-value only where the element takes a resistance', () => {
+  expect(thermalEntries(thermalMethods('BuildingElementOpaque', true), true).map((e) => e.label)).toEqual(['Age band', 'U-value', 'R-value', 'Layers']);
+  expect(thermalEntries(thermalMethods('BuildingElementOpaque', false), true).map((e) => e.label)).toEqual(['U-value', 'R-value', 'Layers']);
+  expect(thermalEntries(thermalMethods('BuildingElementGround', false), false).map((e) => e.label)).toEqual(['U-value', 'Layers']);
+  expect(thermalEntries(thermalMethods('BuildingElementTransparent', true), false).map((e) => e.label)).toEqual(['Glazing description', 'U and g']);
+  expect(inferThermalEntry(wall({ thermal_resistance_construction: 2 }), false, true)).toBe('r_value');
+  expect(inferThermalEntry(wall({ thermal_resistance_construction: 2, u_value: 0.3 }), false, true)).toBe('u_value');
+  expect(inferThermalEntry(wall({ thermal_resistance_construction: 2 }), false, false)).toBe('u_value');
+});
+
+it('sets a build-up aside when the switch leaves Layers, names what a switch clears, and brings the build-up back on Layers', () => {
+  const layered = wall({ ...assembly, age_band: 'D' });
+  for (const to of ['u_value', 'r_value', 'band'] as const) {
+    const patch = thermalEntrySwitchPatch(layered, 'calculation', to, { constructionBands: true, constructionType: 'external_wall' });
+    expect(patch.extra_json).toEqual({ age_band: 'D', _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 });
+    expect(switchClears(layered, patch)).toEqual([]);
+    // Set aside and not sent, the build-up gives no U-value: the element is on the method the run takes.
+    const after = { ...layered, extra_json: patch.extra_json } as Element;
+    expect(inferThermalMethod(after, true)).toBe('band');
+    expect(inferThermalMethod(after, false)).toBe('u_value');
+    expect(thermalEntrySwitchPatch(after, to, 'calculation', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
+      .toEqual({ ...assembly, age_band: 'D' });
+  }
+  // Between U-value and R-value the value in the other unit goes, and the control says so.
+  const typed = wall({ u_value: 0.3 });
+  const toR = thermalEntrySwitchPatch(typed, 'u_value', 'r_value', { constructionBands: false });
+  expect(toR.extra_json).toEqual({});
+  expect(switchClears(typed, toR)).toEqual(['u_value']);
+});
+
+it('keeps a set-aside build-up on every switch but to Layers, which brings it back; the hint names only what goes', () => {
+  const aside = wall({ u_value: 0.3, age_band: 'D', _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 });
+  const toBand = thermalEntrySwitchPatch(aside, 'u_value', 'band', { constructionBands: true, constructionType: 'external_wall' });
+  expect(toBand.extra_json).toEqual({ age_band: 'D', _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 });
+  expect(switchClears(aside, toBand)).toEqual(['u_value']);
+  // Other layers replace what the old ones wrote: a wall's mass distribution under a typed U-value, a floor's resistance.
+  const [old, other] = [{ massDistributionClass: 'I: internal', thermalResistanceConstruction_m2K_W: 2 }, { vulcan_assembly_v1: {}, mass_distribution_class: 'E: external', thermal_resistance_floor_construction: 3 }];
+  expect(switchClears({ extra_json: { u_value: 0.3, mass_distribution_class: 'I: internal', _vulcan_assembly_v1_overridden: old } } as never, { extra_json: other } as never)).toEqual(['u_value']);
+  expect(switchClears({ extra_json: { vulcan_assembly_v1: old, thermal_resistance_floor_construction: 2 } } as never, { extra_json: other } as never, 'vulcan_assembly_v1')).toEqual([]);
+  const onBand = { ...aside, extra_json: toBand.extra_json } as Element;
+  expect(thermalEntrySwitchPatch(onBand, 'band', 'u_value', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
+    .toEqual({ age_band: 'D', _vulcan_assembly_v1_overridden: assembly.vulcan_assembly_v1 });
+  expect(thermalEntrySwitchPatch(onBand, 'band', 'calculation', { constructionBands: true, constructionType: 'external_wall' }).extra_json)
+    .toEqual({ age_band: 'D', ...assembly });
 });

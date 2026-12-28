@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import geometryTolerances from '../../../../crates/vulcan-model-transform/src/geometry_tolerances.json';
 import { isVerticalPitch } from '../geometry/constants';
 
 /**
@@ -9,11 +10,11 @@ import { isVerticalPitch } from '../geometry/constants';
  */
 export type OpaqueFabricVariant = 'external_door' | 'roof' | 'wall';
 
-const FLOOR_DEG = 180;
-const EPS = 1e-3;
+/** The floor pitch and the tolerance of the converter's rule: `geometry_tolerances.json`, which it reads too. */
+const { floor_deg: FLOOR_DEG, eps: EPS } = geometryTolerances.roof_variant;
 
 /** The converter's `pitch_degrees_matches_roof_variant`: neither a vertical wall (`isVerticalPitch`) nor a floor. */
-export function pitchDegreesMatchesRoofVariant(deg: number): boolean {
+function pitchDegreesMatchesRoofVariant(deg: number): boolean {
   if (!Number.isFinite(deg)) return false;
   if (isVerticalPitch(deg) || Math.abs(deg - FLOOR_DEG) < EPS) return false;
   return deg >= -EPS && deg <= 180 + EPS;
@@ -30,7 +31,7 @@ export function truthyIsExternalDoor(value: unknown): boolean {
   return false;
 }
 
-export function valueAsPitchDegrees(value: unknown): number | undefined {
+function valueAsPitchDegrees(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
     const t = value.trim();

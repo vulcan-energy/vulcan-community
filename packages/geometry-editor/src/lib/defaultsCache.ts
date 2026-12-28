@@ -142,10 +142,9 @@ function getDefaultValueFromDefaultsIndexed(
   // Try exact type match first (highest priority)
   if (elementType) {
     if (elementType === 'BuildingElementOpaque' && opaqueFabricVariant) {
-      const variantKey = `${fieldName}:BuildingElementOpaque:${opaqueFabricVariant}`;
-      if (index.has(variantKey)) {
-        return index.get(variantKey);
-      }
+      // The template's element of the same variant alone (the converter seeds a wall from the template's wall):
+      // a roof's Intermediate colour is no default for a wall.
+      return index.get(`${fieldName}:BuildingElementOpaque:${opaqueFabricVariant}`);
     }
 
     const exactKey = `${fieldName}:${elementType}`;

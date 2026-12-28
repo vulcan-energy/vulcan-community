@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { fieldRowNode, goToFieldRow } from '../lib/fieldKey';
+import modelFileWords from '../../../../crates/vulcan-model-transform/src/model_file_words.json';
+import './GlobalButtonSystem.css';
 import { useUnsupportedChoices } from '../lib/useUnsupportedChoices';
-import { unsupportedReason, type UnsupportedChoice } from '../lib/unsupportedChoices';
-import React, { memo, useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { refusedPlantField, unsupportedReason, type UnsupportedChoice } from '../lib/unsupportedChoices';
+import { RefusedPlantParts } from './RefusedPlantParts';
+import React, { memo, useState, useEffect, useMemo, useCallback } from 'react';
 import { renderFieldLabelWithTooltip } from './jsonformsRenderers';
 import { DirectAdvancedFields } from './DirectAdvancedFields';
 import { SourceNote } from './FieldSource';
@@ -19,7 +21,9 @@ import {
   mergeSystemExtraJsonAfterJsonForms,
 } from '../lib/systemAdvancedSchemaExpand';
 import { dereferenceSchemaNodeInRoot } from '../lib/subschemaCache';
-import { flattenSystemSubtypePlantSchemas, listAbsentOptionalPlantParts, forbiddenFieldKeys, forbiddenPlantKeys, newlyForbiddenFieldKeys, hiuTakesHeatNetwork } from '../lib/systemSchemaFlatten';
+import { plantPartWords, valueLabel } from '../lib/fieldPresentation';
+import { useHeatSourceLink } from './useHeatSourceLink';
+import { flattenSystemSubtypePlantSchemas, listOptionalPlantParts, forbiddenFieldKeys, forbiddenPlantKeys, newlyForbiddenFieldKeys, hiuTakesHeatNetwork } from '../lib/systemSchemaFlatten';
 import { withHeatNetworkFactorFields } from '../lib/heatNetworkFactors';
 import { buildSystemAdvancedUischema, type AdvancedFieldsLayoutNode } from '../lib/systemAdvancedUischema';
 import {
@@ -29,26 +33,30 @@ import {
 import {
   pruneHotWaterSourceHwCylinderSchemaForInstance,
   inlineHotWaterSourceHeatSourceWetEnumOnHotWaterSubschema,
+  cylinderWaterFrom,
+  titleCylinderWaterFrom,
   inlineCylinderHeaterNameChoices,
-  nameChoices,
+  linkChoices,
 } from '../lib/systemHotWaterAdvancedSchema';
 import {
   getPsiForJunctionType,
-  JUNCTION_TYPE_DESCRIPTIONS,
-  JUNCTION_TYPE_ENUM,
+  JUNCTION_TYPE_OPTIONS,
 } from '../lib/simplifiedFabricMap';
 import { useGeometryStore, useGeometryStoreApi } from '../stores/geometryStore';
+import { goToTarget } from './canvas/elementsZonesPanelModel';
 import { changeWithUndo } from '../lib/undoToast';
 import type { TargetValidation } from '../types/buildErrors';
-import { derivedFieldDefaults, rowDerivedDefaults, systemFieldDefaults } from '../lib/systemSchemaFlatten';
+import { atFieldPointers, derivedFieldDefaults, rowDerivedDefaults, withHeatNetworkSupplies } from '../lib/systemSchemaFlatten';
 import type { TargetBlocked } from '../lib/buildErrorDisplay';
 
-/** Where a radiator's blank values come from: its type, or its type over its length. A lumped
- * radiator with no length (no output from its type) takes the default thermal mass. */
-const radiatorTypeSources = (derived: Record<string, unknown>): Readonly<Record<string, string>> => ({
+/** Where a Wet Emitter's blank values come from: a radiator's type, or its type over its length (a lumped
+ * radiator with no length, so no output from its type, takes the default thermal mass); underfloor heating's
+ * product (vulcan-model-transform `ufh_products`). */
+const wetEmitterSources = (derived: Record<string, unknown>): Readonly<Record<string, string>> => ({
   n: 'from the type', frac_convective: 'from the type', c_per_m: 'from the type', thermal_mass_per_m: 'from the type',
   length: 'from the drawing',
   thermal_mass: derived.heat_output_dt50 === undefined ? 'default' : 'from type × length',
+  system_performance_factor: 'from the product', equivalent_specific_thermal_mass: 'from the product',
 });
 
 const NO_BLOCKED_FIELDS: ReadonlySet<string> = new Set();
@@ -92,6 +100,7 @@ import {
   usesGroundThermalTransmWallsAutofill,
 } from '../lib/groundSuspendedFabricSync';
 import { roundToTwoDecimals } from '../geometry/constants';
+import { elementCsvSection } from '../geometry/io/geometryCsvLayouts';
 import type { BuildingElementTransparent, Element, System, WindowShading } from '../geometry/types';
 import { useKeyedState } from '../hooks/useKeyedState';
 import { classifyOpaqueFabricVariantFromElement } from '../lib/opaqueFabricVariant';
@@ -132,19 +141,25 @@ import {
   buildSpaceHeatSystemSampleBaselineExtraJson,
   firstRecordEntry,
   pickerOwnsProductId,
-  resolveHeatSourceWetReferenceName,
   SYSTEM_SUBCATEGORY_TO_DIR,
   withoutPresetPrimaryPipework,
   collapsedHeatingFields,
   circuitsWithoutRadiators,
   pruneCircuitThermalMass,
   energySupplyLabel,
+  onlyHeatSourceLinkPaths,
+  ONLY_HEAT_SOURCE_NOTE,
+  onlyHeatSourceName,
+  hotWaterSampleBaselineExtraJson,
+  isEmptyHeatSource,
 } from './systemEditorUtils';
+import { listCategoryJsonOptions } from '../geometry/parameterLibraryCatalog';
+import { libraryFileLabel } from '../geometry/libraryLabels';
 import type { SchemaNode } from '../lib/schemaTypes';
-import { MVHR_FIXED_ENERGY_SUPPLY } from '../lib/deriveForExport';
-import type { ThermalMethod } from '../lib/thermalMethod';
+import { takesConstructionResistance, type ThermalMethod } from '../lib/thermalMethod';
 import { TANK_METHOD_GROUPS, offeredMethods, statedMethod, storageTank, switchMethod, withoutLayoutLeaves } from '../lib/inputMethods';
-import { encodePointerToken } from '../lib/schemaRefResolver';
+import { encodePointerToken, fieldPointer } from '../lib/schemaRefResolver';
+import { systemFieldDefaults } from '../lib/systemFieldDefaults';
 import { WINDOW_SHADING_TYPE_LABELS } from '../lib/windowOpenings';
 import {
   emptyGeometryInspectorContributions,
@@ -158,8 +173,6 @@ const EMPTY_ADVANCED_FIELDS: Record<string, unknown> = Object.freeze({});
 /** The battery form asks for these where the target takes them (`batteryGridInputs`, `elementForms/electricBattery.tsx`). */
 const BATTERY_FORM_GRID_FIELDS = ['battery_age', 'grid_charging_possible', 'grid_exporting_possible'];
 const COLLAPSED_ENGINE_FIELDS: ReadonlySet<string> = new Set(['areal_heat_capacity', 'mass_distribution_class', 'solar_absorption_coeff']);
-/** An existing building's window under the age band method takes its g-value from the glazing type. */
-const COLLAPSED_BAND_WINDOW_FIELDS: ReadonlySet<string> = new Set([...COLLAPSED_ENGINE_FIELDS, 'g_value']);
 /** With a colour stated, the solar absorption coefficient is its override; without one it stays in view. */
 const COLLAPSED_COLOUR_FIELDS: ReadonlySet<string> = new Set(['solar_absorption_coeff']);
 /** An existing building's PV: HEM:EPC defaults the inverter's powers and the supply unless stated. */
@@ -179,7 +192,7 @@ const TANK_FIELD_WORDS: Readonly<Record<string, string>> = {
 };
 /**
  * A heat pump's product data (its EN 14825 test data, modulation, standby and pump powers). A sample
- * preset states them all, so they sit under More: the form shows what the assessor chooses.
+ * preset states them all, so they sit under "Performance data": the form shows what the assessor chooses.
  */
 const COLLAPSED_HEAT_PUMP_PRODUCT_FIELDS: ReadonlySet<string> = new Set([
   'modulating_control', 'min_modulation_rate_20', 'min_modulation_rate_35', 'min_modulation_rate_55', 'temp_return_feed_max',
@@ -193,7 +206,8 @@ const stated = (value: unknown) => value !== undefined && value !== null && valu
 /** The solar absorption coefficient each outside colour gives (DESNZ-defined). */
 const COLOUR_ABSORPTION: Readonly<Record<string, number>> = { Light: 0.3, Intermediate: 0.6, Dark: 0.9 };
 const INTERNAL_HALF_CONSTRUCTION_NOTE =
-  'Enter half-construction values for this side: U (or R), heat capacity and mass class.';
+  'Enter half-construction values for this side: U (or R), heat capacity and mass distribution.';
+const INTERNAL_WHOLE_LAYERS_NOTE = 'Enter all the layers from this room to the other room: Vulcan uses half of them for this side.';
 
 type AdvancedEditorData = Partial<Element> & {
   area?: unknown;
@@ -233,12 +247,12 @@ export const ECODESIGN_CONTROL_CLASS_OPTIONS = [
   {
     const: 2,
     title: '2 - Class II: weather compensator with modulating heaters',
-    description: 'Weather compensation with modulating heaters. HEM uses design_flow_temp, min_flow_temp, min_outdoor_temp and max_outdoor_temp as the flow-temperature curve.',
+    description: 'Weather compensation with modulating heaters. HEM takes the flow temperature curve from the design flow temperature, the minimum flow temperature and the minimum and maximum outdoor temperatures.',
   },
   {
     const: 3,
     title: '3 - Class III: weather compensator with on/off heaters',
-    description: 'Weather compensation with on/off heaters. HEM uses design_flow_temp, min_flow_temp, min_outdoor_temp and max_outdoor_temp as the flow-temperature curve.',
+    description: 'Weather compensation with on/off heaters. HEM takes the flow temperature curve from the design flow temperature, the minimum flow temperature and the minimum and maximum outdoor temperatures.',
   },
   {
     const: 4,
@@ -253,12 +267,12 @@ export const ECODESIGN_CONTROL_CLASS_OPTIONS = [
   {
     const: 6,
     title: '6 - Class VI: weather compensator with room sensor for modulating heaters',
-    description: 'Weather compensation with room sensor and modulating heaters. HEM uses design_flow_temp, min_flow_temp, min_outdoor_temp and max_outdoor_temp as the flow-temperature curve.',
+    description: 'Weather compensation with room sensor and modulating heaters. HEM takes the flow temperature curve from the design flow temperature, the minimum flow temperature and the minimum and maximum outdoor temperatures.',
   },
   {
     const: 7,
     title: '7 - Class VII: weather compensator with room sensor for on/off heaters',
-    description: 'Weather compensation with room sensor and on/off heaters. HEM uses design_flow_temp, min_flow_temp, min_outdoor_temp and max_outdoor_temp as the flow-temperature curve.',
+    description: 'Weather compensation with room sensor and on/off heaters. HEM takes the flow temperature curve from the design flow temperature, the minimum flow temperature and the minimum and maximum outdoor temperatures.',
   },
   {
     const: 8,
@@ -307,7 +321,6 @@ function spaceHeatSystemEntryForName(
   return entries.length === 1 ? (entries[0][1] as Record<string, unknown>) : null;
 }
 
-// eslint-disable-next-line react-refresh/only-export-components -- schema helper shared with tests.
 export function pruneSpaceHeatSystemWeatherCompensationSchema(
   schema: Record<string, unknown>,
   extraJson: unknown,
@@ -407,7 +420,6 @@ export function pruneSpaceHeatSystemWeatherCompensationSchema(
   };
 }
 
-// eslint-disable-next-line react-refresh/only-export-components -- schema helper shared with tests.
 export function pruneSpaceHeatSystemUnusedWeatherCompensationValues(
   extraJson: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -495,8 +507,8 @@ function loadCompensationUnread(extraJson: unknown): boolean {
 }
 
 /**
- * Heat pump fields HEM reads only for some source types: the heat network's supply and
- * temperature for a heat network source, the integrated ventilation for an exhaust air source.
+ * HEM:EPC heat pump fields that the form does not ask for: a heat network's supply and temperature, which its product
+ * picker gives, and the integrated ventilation unless the source is exhaust air.
  */
 /** The heat sources the model's space cooling systems name, one per line. */
 function cooledHeatSources(elementsById: Readonly<Record<string, Element>>): string {
@@ -515,10 +527,9 @@ function unusedHeatPumpFields(extraJson: unknown, cooled: string): ReadonlySet<s
   const heatSourceWet = readExtraJsonRecord(readExtraJsonRecord(extraJson).HeatSourceWet);
   const sources = Object.values(heatSourceWet).map(readExtraJsonRecord);
   const types = sources.map((source) => String(source.source_type ?? ''));
-  const drop = new Set<string>();
+  const drop = new Set(['EnergySupply_heat_network', 'temp_distribution_heat_network']);
   const cooledNames = cooled.split('\n');
   if (!Object.keys(heatSourceWet).some((name) => cooledNames.includes(name))) drop.add('nominal_eer').add('nominal_cooling_capacity');
-  if (!types.some((type) => type === 'HeatNetwork')) drop.add('EnergySupply_heat_network').add('temp_distribution_heat_network');
   if (!types.some((type) => type.startsWith('ExhaustAir'))) drop.add('integrated_ventilation_system');
   return drop;
 }
@@ -532,20 +543,15 @@ function statesWeatherCoefficients(extraJson: unknown): boolean {
   });
 }
 
-/** A plant part's schema title as words: "Buffertank" -> "buffer tank", "dhw" -> "hot water". */
-const plantPartWords = (title: string): string => title.toLowerCase().replace('buffertank', 'buffer tank').replace(/\bdhw\b/g, 'hot water');
-
-
 /** A system's supply fields: each picks one of the model's energy supplies; an auxiliary or pump supply is electricity. */
 const SUPPLY_KEYS = new Set(['EnergySupply', 'EnergySupply_aux', 'EnergySupply_pump']);
 
-/** Systems that run on electricity only: their EnergySupply picks an electricity supply. */
-const ELECTRIC_ONLY_TYPES = new Set([
-  'DirectElectricBoiler', 'WarmAirElectric', 'InstantElecShower', 'DryElectricUnderfloorHeating',
-  'ImmersionHeater', 'ElecStorageHeater', 'InstantElecHeater',
-]);
+/**
+ * Systems that run on electricity only: their EnergySupply picks an electricity supply. The converter fills the
+ * model's only one (`fill_single_candidates`, epc_products.rs, from the same `model_file_words.json`).
+ */
+const ELECTRIC_ONLY_TYPES: ReadonlySet<string> = new Set(modelFileWords.electric_only_types);
 
-// eslint-disable-next-line react-refresh/only-export-components -- schema helper shared with tests.
 export function applyEcodesignControlClassEnum(
   schema: Record<string, unknown>,
   { weatherCurves, existing = false, supplyNames = [], electricSupplyNames = [], allElectric = false, dropKeys, pvDiverter = false }: {
@@ -560,7 +566,7 @@ export function applyEcodesignControlClassEnum(
     allElectric?: boolean;
     /** Fields nothing reads for this model, left out of the form. */
     dropKeys?: ReadonlySet<string>;
-    /** An immersion heater may state that its electricity supply's PV diverter feeds it (EPC). */
+    /** An immersion heater may state that its electricity supply's PV diverter feeds it. */
     pvDiverter?: boolean;
   } = {},
 ): Record<string, unknown> {
@@ -571,6 +577,8 @@ export function applyEcodesignControlClassEnum(
     const next: Record<string, unknown> = { ...record };
 
     const properties = record.properties;
+    // The node's system type: its schema's const, or a cylinder heater's as its data states it (`x-vulcan-heater-type`).
+    const nodeType = readExtraJsonRecord(readExtraJsonRecord(properties).type).const ?? record['x-vulcan-heater-type'];
     if (properties && typeof properties === 'object' && !Array.isArray(properties)) {
       const nextProperties: Record<string, unknown> = {};
       for (const [key, child] of Object.entries(properties as Record<string, unknown>)) {
@@ -596,12 +604,13 @@ export function applyEcodesignControlClassEnum(
           changed = true;
           continue;
         }
-        // A heat-network product supply (HIU, DirectFeed) has an object branch: leave it as the schema has it.
-        const hasObjectBranch = Array.isArray(readExtraJsonRecord(child).anyOf)
-          && (readExtraJsonRecord(child).anyOf as unknown[]).some((branch) => readExtraJsonRecord(branch).type === 'object');
-        if (SUPPLY_KEYS.has(key) && supplyNames.length && !hasObjectBranch && child && typeof child === 'object' && !Array.isArray(child)) {
-          const names = allElectric || key !== 'EnergySupply' || ELECTRIC_ONLY_TYPES.has(String(readExtraJsonRecord((properties as Record<string, unknown>).type).const)) ? electricSupplyNames : supplyNames;
-          const picker: Record<string, unknown> = { ...(child as Record<string, unknown>), type: 'string', ...nameChoices(names, energySupplyLabel) };
+        // A heat network's supply is an object, never a name: a HEM:EPC product supply (HIU, DirectFeed) has an object
+        // branch, and a HEM:FHS heat interface unit's is the network's factors (`withHeatNetworkFactorFields`).
+        const heatNetworkSupply = readExtraJsonRecord(child).type === 'object' || (Array.isArray(readExtraJsonRecord(child).anyOf)
+          && (readExtraJsonRecord(child).anyOf as unknown[]).some((branch) => readExtraJsonRecord(branch).type === 'object'));
+        if (SUPPLY_KEYS.has(key) && supplyNames.length && !heatNetworkSupply && child && typeof child === 'object' && !Array.isArray(child)) {
+          const names = allElectric || key !== 'EnergySupply' || ELECTRIC_ONLY_TYPES.has(String(nodeType)) ? electricSupplyNames : supplyNames;
+          const picker: Record<string, unknown> = { ...(child as Record<string, unknown>), type: 'string', ...linkChoices('EnergySupply', names, energySupplyLabel) };
           delete picker.anyOf;
           nextProperties[key] = picker;
           changed = true;
@@ -616,7 +625,7 @@ export function applyEcodesignControlClassEnum(
         nextProperties[key] = visited;
         if (visited !== child) changed = true;
       }
-      if (pvDiverter && readExtraJsonRecord(nextProperties.type).const === 'ImmersionHeater' && !('pv_diverter' in nextProperties)) {
+      if (pvDiverter && nodeType === 'ImmersionHeater' && !('pv_diverter' in nextProperties)) {
         nextProperties.pv_diverter = PV_DIVERTER_FIELD;
         changed = true;
       }
@@ -663,7 +672,6 @@ function buildMechanicalVentilationPositionObjectSchema(
   };
 }
 
-// eslint-disable-next-line react-refresh/only-export-components -- schema helper shared with tests.
 export function pruneSpaceHeatSystemLinkedFields(
   schema: Record<string, unknown>,
   plantDataMap?: Record<string, unknown> | null,
@@ -946,7 +954,7 @@ const AttachedWindowShadingStrip: React.FC<{
           <WindowDetailChip
             key={shading.id}
             onClick={() => selectShading(shading.id)}
-            title={`Edit ${shading.name}`}
+            hint={`Edit ${shading.name}`}
             minWidth={108}
             maxWidth={176}
           >
@@ -984,8 +992,8 @@ const AttachedWindowShadingStrip: React.FC<{
             lineHeight: 1.35,
           }}
         >
-          This window also has {rawShadingCount} raw extra_json shading object{rawShadingCount === 1 ? '' : 's'}.
-          These are preserved but not edited here.
+          This window also has {rawShadingCount} other shading object{rawShadingCount === 1 ? '' : 's'} from the file.
+          Vulcan keeps {rawShadingCount === 1 ? 'it' : 'them'} but you cannot change {rawShadingCount === 1 ? 'it' : 'them'} here.
         </div>
       )}
     </WindowDetailSection>
@@ -1015,12 +1023,18 @@ interface AdvancedFieldsEditorProps {
   arealHeatCapacityBands?: readonly string[] | null;
   /** The element's "Thermal values from" method: only its inputs show (`lib/thermalMethod.ts`). */
   thermalMethod?: ThermalMethod;
+  /** On the U-value method, the value is entered as a construction resistance (the R-value entry). */
+  resistanceEntry?: boolean;
   /** Host fields for the element, shown after its fields and before "More". */
   hostFields?: React.ReactNode;
   /** Host fields for the element's "More" group; `stated` opens it. */
   hostMoreFields?: { fields: React.ReactNode; stated: boolean; labels: readonly string[]; keys?: readonly string[]; reveal?: string };
   /** Show only these fields (a window's thermal values, placed with its other thermal inputs). */
   onlyFields?: readonly string[];
+  /** Fields drawn as a line, each with its chip (`RendererConfig.lineFields`). */
+  lineFields?: Readonly<Record<string, React.ReactNode>>;
+  /** A heading above them names the lines' source (`RendererConfig.linesNamedAbove`). */
+  linesNamedAbove?: boolean;
   /** Leave these fields out (shown by another editor instance). */
   omitFields?: readonly string[];
   /** What the element's own fields take when blank, shown as placeholders with the "default" tag (an existing building's: `hemieElementDefaults`). */
@@ -1053,9 +1067,12 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
   workspaceResourcePort = unavailableGeometryWorkspaceResourcePort,
   arealHeatCapacityBands,
   thermalMethod,
+  resistanceEntry,
   hostFields,
   hostMoreFields,
   onlyFields,
+  lineFields,
+  linesNamedAbove,
   omitFields,
   fabricDefaults,
   targetBlocked,
@@ -1079,7 +1096,8 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
   // On a products target (EPC) the defaults file's supplies are the model's: a system picks one.
   const defaultsJson = useGeometryStore((state) => state.defaultsJson);
   const floors = useGeometryStore((state) => state.floors);
-  const energySupplies = useMemo(() => (hemDatabaseProducts ? readExtraJsonRecord(readExtraJsonRecord(defaultsJson).EnergySupply) : {}), [hemDatabaseProducts, defaultsJson]);
+  // Every target: a supply field picks one of the model's supplies (a stored other name shows as not in the list).
+  const energySupplies = useMemo(() => readExtraJsonRecord(readExtraJsonRecord(defaultsJson).EnergySupply), [defaultsJson]);
   const energySupplyNames = useMemo(() => Object.keys(energySupplies), [energySupplies]);
   const electricSupplyNames = useMemo(() => energySupplyNames.filter((name) => readExtraJsonRecord(energySupplies[name]).fuel === 'electricity'), [energySupplies, energySupplyNames]);
   const existingBuilding = targetRulesNow.constructionBands;
@@ -1107,7 +1125,6 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
   const [ruCalculatorOpen, setRuCalculatorOpen] = useState(false);
   const [ruCalcMountKey, setRuCalcMountKey] = useState(0);
   const [groundUCalculatorOpen, setGroundUCalculatorOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement | null>(null);
   // The fallback ψ source by the name Global Settings gives it.
   const junctionPsiSourceLabel = useGeometryStore((s) => junctionPsiSource(s).label);
 
@@ -1144,12 +1161,11 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
   // handed straight through to DirectAdvancedFields as `data`), so a fresh `{}` on
   // every render would defeat that memoization and force needless recomputation.
   const advancedFieldsDataRaw = currentData.extra_json ?? EMPTY_ADVANCED_FIELDS;
-  const advancedFieldsData = isPlainRecord(advancedFieldsDataRaw)
+  // A heat source with no type yet has no fields to show: its Type or preset comes first.
+  const advancedFieldsData = isPlainRecord(advancedFieldsDataRaw) && !(subtype === 'HeatSourceWet' && isEmptyHeatSource(advancedFieldsDataRaw.HeatSourceWet))
     ? advancedFieldsDataRaw
     : EMPTY_ADVANCED_FIELDS;
   const advancedFieldsRecord = advancedFieldsData;
-  const currentDataElementType =
-    typeof currentData?.type === 'string' ? currentData.type : elementType;
   const mechanicalVentilationVentType = useMemo(
     () =>
       normalizeMechanicalVentilationVentType(currentData?.vent_type) ??
@@ -1167,10 +1183,6 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
     elementType === 'MechanicalVentilation' &&
     !!mechanicalVentilationVentType &&
     mechanicalVentilationVentType !== 'MVHR';
-  const shouldRenderMechanicalVentilationFixedEnergySupply =
-    currentDataElementType === 'MechanicalVentilation' &&
-    mechanicalVentilationVentType === 'MVHR' &&
-    !hemDatabaseProducts;
   const inferredMechanicalVentilationFanInputMode = useMemo<MechanicalVentilationFanInputMode>(
     () => inferMechanicalVentilationFanInputMode(advancedFieldsRecord as Record<string, unknown>),
     [advancedFieldsRecord],
@@ -1219,11 +1231,15 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
   const [resistanceChosen, setResistanceChosen] = useKeyedState<boolean>(currentData?.id ?? '', false);
   // Under Layers the layers give both: the toggle picks which one the field shows.
   const underLayers = thermalMethod === 'calculation';
-  const takesResistance = (thermalMethod === 'u_value' || underLayers) && elementType !== 'BuildingElementTransparent' && elementType !== 'BuildingElementGround'
-    && !!getActiveElementSubschema(elementType, subtype)?.properties?.thermal_resistance_construction;
-  // The converter takes a stated U-value over R, so R shows only while no U-value is stated.
-  const resistanceShown = takesResistance && (underLayers ? resistanceChosen : !stated(advancedFieldsRecord.u_value)
-    && (resistanceChosen || stated(advancedFieldsRecord.thermal_resistance_construction)));
+  const takesResistance = (thermalMethod === 'u_value' || underLayers) && (elementType === 'BuildingElementPartyWall'
+    ? !!getActiveElementSubschema(elementType, subtype)?.properties?.thermal_resistance_construction
+    : takesConstructionResistance(elementType, getActiveElementSubschema(elementType, subtype)));
+  // On the U-value method the entry (U-value or R-value) is the editor's "Thermal values from" choice; under Layers the
+  // layers give both, and the toggle picks which one the field shows. A party wall keeps its own U / R toggle.
+  const partyWall = elementType === 'BuildingElementPartyWall';
+  const resistanceShown = takesResistance && (underLayers ? resistanceChosen : !partyWall ? !!resistanceEntry
+    // The converter takes a stated U-value over R, so R shows only while no U-value is stated.
+    : !stated(advancedFieldsRecord.u_value) && (resistanceChosen || stated(advancedFieldsRecord.thermal_resistance_construction)));
   const constructionDetails = inspectorContributions.constructionDetails;
   const externalDetailProfilesEnabled = constructionDetails?.isEnabled() ?? false;
   const currentElementData = useMemo(() => currentDataAsElement(currentData), [currentData]);
@@ -1281,18 +1297,17 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
     () => collectHeatSourceWetNameLabelsFromProject(elementsById),
     [elementsById],
   );
-  /** The hot water system's `HeatSourceWet` string (Combi/HIU/HeatBattery) for enum re-computation. */
-  const currentHotWaterCombiHeatSourceWetLink = useMemo(() => {
-    if (elementType !== 'System' || subtype !== 'HotWaterSource') return '';
-    const h = (advancedFieldsData as Record<string, unknown>)?.HotWaterSource;
-    // The row's one system, whatever the user named it.
-    const c = h && typeof h === 'object' && !Array.isArray(h) ? Object.values(h as Record<string, unknown>)[0] : undefined;
-    if (!c || typeof c !== 'object' || Array.isArray(c)) return '';
-    const t = (c as { type?: string }).type;
-    if (t !== 'CombiBoiler' && t !== 'HIU' && t !== 'HeatBattery') return '';
-    const link = (c as Record<string, unknown>).HeatSourceWet;
-    return typeof link === 'string' ? link : '';
-  }, [elementType, subtype, advancedFieldsData]);
+  /** The model's pre-heated water sources, by name: a tank cylinder shows which one feeds it (cylinderWaterFrom). */
+  const projectPreHeatedNames = useMemo(() => Object.values(elementsById).flatMap((element) =>
+    element.type === 'System' && !element.isPlaceholder ? Object.keys(readExtraJsonRecord(readExtraJsonRecord(element.extra_json).PreHeatedWaterSource)) : []), [elementsById]);
+  /** HEM:FHS: what feeds a tank cylinder, a readout (cylinderWaterFrom); undefined when the row shows none. */
+  const waterFrom = useMemo(() => {
+    if (elementType !== 'System' || subtype !== 'HotWaterSource' || !fhsHeatNetworks) return undefined;
+    const cylinder = Object.values(readExtraJsonRecord(readExtraJsonRecord(advancedFieldsData).HotWaterSource)).map(readExtraJsonRecord)[0] ?? {};
+    return cylinder.type === 'StorageTank' || cylinder.type === 'SmartHotWaterTank' ? cylinderWaterFrom(projectPreHeatedNames, cylinder.ColdWaterSource) : undefined;
+  }, [elementType, subtype, fhsHeatNetworks, advancedFieldsData, projectPreHeatedNames]);
+  const elementId = typeof currentData.id === 'string' ? currentData.id : undefined;
+  const heatSourceLink = useHeatSourceLink(elementType === 'System' && elementId ? elementsById[elementId] : undefined);
 
   const ruCalculatorInitialState = useMemo(
     () =>
@@ -1398,11 +1413,13 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
       }
     }
 
-    // An existing building takes a basement wall height of 0 (a basement wholly below ground).
-    if (elementType === 'BuildingElementGround' && existingBuilding && advancedProperties.height_basement_walls) {
-      const limited = { ...advancedProperties.height_basement_walls, minimum: 0 } as Record<string, unknown>;
+    // An existing building takes a basement wall height of 0 (a basement wholly below ground); a suspended floor over
+    // bare ground takes 0 for the insulation below its void.
+    for (const key of elementType === 'BuildingElementGround' ? ['thermal_resist_insul', ...(existingBuilding ? ['height_basement_walls'] : [])] : []) {
+      if (!advancedProperties[key]) continue;
+      const limited = { ...advancedProperties[key], minimum: 0 } as Record<string, unknown>;
       delete limited.exclusiveMinimum;
-      advancedProperties.height_basement_walls = limited as SchemaNode;
+      advancedProperties[key] = limited as SchemaNode;
     }
 
     // a8/a9 accept a class or a number: the control offers the classes and a number box.
@@ -1426,10 +1443,6 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
     if (elementType === 'ThermalBridgeLinear' && advancedProperties.junction_type) {
       // Remove it from properties so DirectAdvancedFields' flat walk doesn't render it
       delete advancedProperties.junction_type;
-    }
-
-    if (shouldRenderMechanicalVentilationFixedEnergySupply) {
-      delete advancedProperties.EnergySupply;
     }
 
     // WetEmitter: main form owns UFH area and fancoil unit count; fancoil test data uses a dedicated editor below.
@@ -1675,9 +1688,9 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
       result.required = result.required.filter((key: string) => key in advancedProperties);
     }
 
-    if ((elementType === 'MechanicalVentilation' || elementType === 'OnSiteGeneration') && result && hemDatabaseProducts) {
-      // A PV array on another array's inverter has no inverter fields of its own.
-      const dropKeys = pvSharesHostInverter ? new Set(PV_INVERTER_FIELDS) : undefined;
+    if ((elementType === 'MechanicalVentilation' || elementType === 'OnSiteGeneration') && result) {
+      // A PV array on another array's inverter has no inverter fields of its own (HEM:EPC).
+      const dropKeys = hemDatabaseProducts && pvSharesHostInverter ? new Set(PV_INVERTER_FIELDS) : undefined;
       result = applyEcodesignControlClassEnum(result as Record<string, unknown>, { supplyNames: energySupplyNames, electricSupplyNames, allElectric: true, dropKeys }) as typeof result;
       if (dropKeys && result && Array.isArray(result.required)) result = { ...result, required: result.required.filter((key: string) => !dropKeys.has(key)) };
     }
@@ -1737,14 +1750,20 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
       result = pruneCircuitThermalMass(result as Record<string, unknown>, radiatorlessCircuits, advancedFieldsData) as typeof result;
     }
 
-    if (elementType === 'System' && subtype !== 'SpaceHeatSystem' && result && hemDatabaseProducts) {
+    if (elementType === 'System' && subtype !== 'SpaceHeatSystem' && result) {
+      // A heat interface unit on a HEM:EPC heat network takes the network's supply: its product picker under the chip asks for it.
+      const plants = Object.values(readExtraJsonRecord(readExtraJsonRecord(advancedFieldsData).HeatSourceWet)).map(readExtraJsonRecord);
+      const networkSupply = hemDatabaseProducts && plants.length > 0 && plants.every((plant) => plant.type === 'HIU' && plant.is_heat_network === true);
       result = applyEcodesignControlClassEnum(result as Record<string, unknown>, {
         supplyNames: energySupplyNames,
         electricSupplyNames,
         // A new build picks each product with the picker under its chip: the raw product id beside it is a second surface.
         // The cylinder's cold water follows the model's (Global values): the conversion replaces its own.
-        dropKeys: new Set([...unusedHeatPumpFields(advancedFieldsData, cooled), ...(productPickerOwnsId ? ['product_id'] : []), 'ColdWaterSource']),
-        pvDiverter: subtype === 'HotWaterSource',
+        dropKeys: hemDatabaseProducts
+          ? new Set([...unusedHeatPumpFields(advancedFieldsData, cooled), ...(productPickerOwnsId ? ['product_id'] : []), 'ColdWaterSource',
+            ...(networkSupply ? ['EnergySupply'] : [])])
+          : undefined,
+        pvDiverter: hemDatabaseProducts && subtype === 'HotWaterSource',
       }) as typeof result;
     }
 
@@ -1757,17 +1776,17 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
         result = pr as typeof result;
       }
       if (useFHSSchema) {
-        // The conversion gives every hot water source the model's cold water source (Global values), replacing its own.
-        result = applyEcodesignControlClassEnum(result as Record<string, unknown>, { dropKeys: new Set(['ColdWaterSource']) }) as typeof result;
+        // The conversion gives every hot water source the model's cold water source (Global values), replacing its own,
+        // except that the model's only pre-heated water source feeds a tank cylinder: that one shows as the Water from readout.
+        // An immersion heater may take the PV diverter (`map_pv_diverter`, HEM:FHS and HEM:EPC).
+        if (waterFrom) titleCylinderWaterFrom(result as Record<string, unknown>);
+        result = applyEcodesignControlClassEnum(result as Record<string, unknown>, { dropKeys: new Set(waterFrom ? [] : ['ColdWaterSource']), pvDiverter: true }) as typeof result;
       }
-      // The heat source link picks one of the model's heat sources (FHS and HEM:EPC).
-      if (useFHSSchema || hemDatabaseProducts) {
-        inlineHotWaterSourceHeatSourceWetEnumOnHotWaterSubschema(result as Record<string, unknown>, {
-          definedNames: projectHeatSourceWetNames,
-          currentCombiLink: currentHotWaterCombiHeatSourceWetLink || null,
-          labels: projectHeatSourceWetLabels,
-        });
-      }
+      // The heat source link picks one of the model's heat sources, for every target.
+      inlineHotWaterSourceHeatSourceWetEnumOnHotWaterSubschema(result as Record<string, unknown>, {
+        definedNames: projectHeatSourceWetNames,
+        labels: projectHeatSourceWetLabels,
+      });
     }
 
     if (elementType === 'System' && subtype === 'PreHeatedWaterSource' && result && useFHSSchema) {
@@ -1793,7 +1812,6 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
     getActiveRootSchema,
     getBaseFields,
     mechanicalVentilationVentType,
-    shouldRenderMechanicalVentilationFixedEnergySupply,
     shouldRenderMechanicalVentilationFanMode,
     shouldRenderMechanicalVentilationPositionMode,
     mechanicalVentilationFanInputMode,
@@ -1802,9 +1820,9 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
     hidesUnreadRadiatorFields,
     radiatorThermalMode,
     advancedFieldsData,
-    currentHotWaterCombiHeatSourceWetLink,
     projectHeatSourceWetLabels,
     projectHeatSourceWetNames,
+    waterFrom,
     existingBuilding,
     systemDefaults,
     energySupplyNames,
@@ -1874,14 +1892,9 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
     return typeof currentHeatSource.name === 'string' ? currentHeatSource.name.trim() : '';
   }, [elementType, subtype, currentData.extra_json]);
 
-  const heatSourceWetNamesForBaseline = useMemo(() => {
-    if (elementType !== 'System' || subtype !== 'SpaceHeatSystem') return [];
-    return Object.values(elementsById)
-      .map(resolveHeatSourceWetReferenceName)
-      .filter((name): name is string => !!name)
-      .sort();
-  }, [elementType, subtype, elementsById]);
-  const heatSourceWetNamesForBaselineSig = heatSourceWetNamesForBaseline.join('|');
+  // The model's only heat source (`onlyHeatSourceName`, the one owner): the link a Sample baseline and the
+  // source notes take.
+  const onlyHeatSource = useMemo(() => onlyHeatSourceName(elementsById), [elementsById]);
 
   const systemSamplePreset = typeof currentData?.system_preset === 'string'
     ? currentData.system_preset.trim()
@@ -1891,83 +1904,75 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
     : undefined;
   const systemSampleZoneId = typeof currentData?.zoneId === 'string' ? currentData.zoneId : '';
   const systemSampleZoneName = zones.find((zone) => zone.id === systemSampleZoneId)?.name?.trim() || null;
-  const systemSampleBaselineKey = systemSampleDirectory && systemSamplePreset
-    ? [
-        currentData?.id ?? '',
-        systemSampleDirectory,
-        systemSamplePreset,
-        currentData?.name ?? '',
-        systemSampleZoneId,
-        systemSampleZoneName ?? '',
-        currentSpaceHeatSystemHeatSourceNameForBaseline,
-        heatSourceWetNamesForBaselineSig,
-        JSON.stringify(currentData?.extra_json ?? null),
-      ].join('\0')
-    : 'inactive';
-  const [systemSampleBaselineExtraJson, setSystemSampleBaselineExtraJson] =
-    useKeyedState<Record<string, unknown> | null>(systemSampleBaselineKey, null);
+  // The preset's file, read once per system and preset: an edit keeps it, so the form's folds stay open.
+  const [systemSample, setSystemSample] = useKeyedState<{ file: Record<string, unknown>; label: string } | null>(
+    systemSampleDirectory && systemSamplePreset ? [currentData?.id ?? '', systemSampleDirectory, systemSamplePreset].join('\0') : 'inactive', null);
 
   useEffect(() => {
-    if (!systemSampleDirectory || !systemSamplePreset || !subtype) return;
+    if (!systemSampleDirectory || !systemSamplePreset) return;
     let cancelled = false;
     (async () => {
       try {
-        const raw = await workspaceResourcePort.readText(
-          `input/batch_parameters/${systemSampleDirectory}/${systemSamplePreset}.json`,
-        );
-        const parsed = withoutPresetPrimaryPipework(JSON.parse(raw) as Record<string, unknown>);
-        const heatSourceWetNames = heatSourceWetNamesForBaselineSig
-          ? heatSourceWetNamesForBaselineSig.split('|')
-          : [];
-        const systemName = typeof currentData?.name === 'string' && currentData.name.trim()
-          ? currentData.name.trim()
-          : 'Space heating';
-        const heatSourceName =
-          currentSpaceHeatSystemHeatSourceNameForBaseline ||
-          (heatSourceWetNames.length === 1 ? heatSourceWetNames[0] : null);
-        const baseline = subtype === 'SpaceHeatSystem'
-          ? buildSpaceHeatSystemSampleBaselineExtraJson(
-              parsed,
-              currentData?.extra_json,
-              systemName,
-              systemSampleZoneName,
-              heatSourceName,
-            )
-          : parsed;
-        if (!cancelled) setSystemSampleBaselineExtraJson(baseline);
+        const [raw, options] = await Promise.all([
+          workspaceResourcePort.readText(`input/batch_parameters/${systemSampleDirectory}/${systemSamplePreset}.json`),
+          listCategoryJsonOptions(workspaceResourcePort, systemSampleDirectory).catch(() => []),
+        ]);
+        const file = withoutPresetPrimaryPipework(JSON.parse(raw) as Record<string, unknown>);
+        if (!cancelled) setSystemSample({ file, label: options.find((option) => option.id === systemSamplePreset)?.label ?? libraryFileLabel(systemSamplePreset, false) });
       } catch {
-        if (!cancelled) setSystemSampleBaselineExtraJson(null);
+        if (!cancelled) setSystemSample(null);
       }
     })();
     return () => {
       cancelled = true;
     };
+  }, [currentData?.id, setSystemSample, systemSampleDirectory, systemSamplePreset, workspaceResourcePort]);
+
+  const systemSampleFile = systemSample?.file;
+  const systemSampleLabel = systemSample?.label;
+  const systemSampleBaselineExtraJson = useMemo(() => {
+    if (!systemSampleFile) return null;
+    const systemName = typeof currentData.name === 'string' && currentData.name.trim()
+      ? currentData.name.trim()
+      : 'Space heating';
+    // A heat source link's baseline is the system's own link, so the field never offers the preset's sample name.
+    return subtype === 'SpaceHeatSystem'
+      ? buildSpaceHeatSystemSampleBaselineExtraJson(
+          systemSampleFile,
+          currentData.extra_json,
+          systemName,
+          systemSampleZoneName,
+          currentSpaceHeatSystemHeatSourceNameForBaseline || onlyHeatSource,
+        )
+      : subtype === 'HotWaterSource' ? hotWaterSampleBaselineExtraJson(systemSampleFile, currentData.extra_json) : systemSampleFile;
   }, [
-    currentData?.name,
-    currentData?.extra_json,
+    currentData.name,
+    currentData.extra_json,
     currentSpaceHeatSystemHeatSourceNameForBaseline,
-    heatSourceWetNamesForBaselineSig,
-    setSystemSampleBaselineExtraJson,
+    onlyHeatSource,
     subtype,
-    systemSampleDirectory,
-    systemSamplePreset,
+    systemSampleFile,
     systemSampleZoneName,
-    workspaceResourcePort,
   ]);
 
   const systemSampleBaselineAvailable = isSystemSampleMode && !!systemSampleBaselineExtraJson;
   // A row's values the converter applied while blank: a radiator's type's values, an MVHR duct's
   // shape and a bare duct's or primary pipe's surface (FHS), a new build's PV inverter (from every array on it, `epc_mappings.rs`) and a new build's ground floor
   // junction psi (from the thermal bridges, or the default in a simplified zone, `derive_ground_junction_psi`).
-  const rowDefaults = useMemo(() => {
+  // A window's blank g-value takes its glazing type's.
+  // A fan's or PV array's only electricity supply (`fill_single_candidates`) carries its source.
+  const rowPath = useMemo(() => {
     const section = elementType === 'WetEmitter' ? 'Wet Emitters' : elementType === 'OnSiteGeneration' ? 'OnSiteGeneration'
-      : elementType === 'BuildingElementGround' ? 'Ground Elements'
+      : elementType === 'BuildingElementGround' || elementType === 'BuildingElementTransparent' ? elementCsvSection(elementType)
       : elementType === 'MechanicalVentilationDuctwork' ? 'Ventilation Systems'
+      : elementType === 'MechanicalVentilation' ? 'InfiltrationVentilation/MechanicalVentilation'
       : elementType === 'WaterPipework' ? 'Water Pipework' : undefined;
-    if (!section || typeof currentData.name !== 'string') return undefined;
-    return rowDerivedDefaults(systemDefaults?.derived, `/${section}/${encodePointerToken(currentData.name)}`);
-  }, [elementType, currentData.name, systemDefaults?.derived]);
-  // A heat source from a sample preset: its product data is the preset's, under More.
+    return section && typeof currentData.name === 'string' ? `/${section}/${encodePointerToken(currentData.name)}` : undefined;
+  }, [elementType, currentData.name]);
+  const rowDefaults = useMemo(() => (rowPath ? rowDerivedDefaults(systemDefaults?.derived, rowPath) : undefined), [rowPath, systemDefaults?.derived]);
+  const rowSources = useMemo(() => Object.fromEntries((systemDefaults?.derived ?? [])
+    .filter((item) => item.path === rowPath && item.from).map((item) => [item.field, elementType === 'BuildingElementTransparent' ? `from ${item.from!}` : item.from!])), [elementType, rowPath, systemDefaults?.derived]);
+  // A heat source from a sample preset: its product data is the preset's, under "Performance data".
   const heatPumpProductUnderMore = subtype === 'HeatSourceWet' && systemSampleBaselineAvailable;
 
   const systemPlantTypes = useMemo(() => {
@@ -1981,7 +1986,7 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
       if (!plantPayload || typeof plantPayload !== 'object' || Array.isArray(plantPayload)) continue;
       const rawType = (plantPayload as Record<string, unknown>).type;
       if (rawType === undefined || rawType === null || rawType === '') continue;
-      rows.push({ plantKey, typeLabel: String(rawType) });
+      rows.push({ plantKey, typeLabel: valueLabel(String(rawType)) });
     }
     return rows;
   }, [elementType, subtype, advancedFieldsData]);
@@ -2080,6 +2085,17 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
     return classifyOpaqueFabricVariantFromElement((currentData ?? {}) as Record<string, unknown>);
   }, [elementType, currentData]);
 
+  // Where the converter's value for a blank field of this row's plants comes from, when it names it: the only
+  // candidate ("from the only electricity supply", "from the product"; `fill_single_candidates`, epc_products.rs).
+  const systemDerivedSources = useMemo(() => {
+    if (elementType !== 'System') return {};
+    const roots = Object.entries(readRecord(advancedFieldsData))
+      .flatMap(([section, plants]) => (isRecord(plants) ? Object.keys(plants).map((key) => fieldPointer(section, key)) : []));
+    return Object.fromEntries((systemDefaults?.derived ?? [])
+      .filter((item) => item.from && roots.some((root) => item.path === root || item.path.startsWith(`${root}/`)))
+      .map((item) => [item.field, item.from!]));
+  }, [elementType, advancedFieldsData, systemDefaults?.derived]);
+
   // A plant whose product the target chooses by default shows that product as its Product Id placeholder, and a value the
   // target derives shows as its field's placeholder, each by the field's own path.
   // Keyed on the element this form edits: the store's selection can be of another kind.
@@ -2137,7 +2153,7 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
             : undefined,
         focusSourceElement:
           shouldUseGroundThermalTransmWallsAutofill
-            ? (elementId: string) => setSelection({ type: 'element', id: elementId })
+            ? (elementId: string) => goToTarget(geometryStore.getState(), { elementId })
             : undefined,
         assemblySourceValues,
         arealHeatCapacityClasses: arealHeatCapacity.classes,
@@ -2149,6 +2165,7 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
         $defs: subschema?.$defs || getActiveRootSchema()?.$defs,
         systemSampleMode: systemSampleBaselineAvailable,
         systemSampleBaselineExtraJson: systemSampleBaselineExtraJson ?? undefined,
+        systemSampleLabel,
         // Under "More": an existing building's construction-table values, a colour's coefficient,
         // and a heating circuit's less common inputs.
         collapsedEngineFields: elementType === 'System'
@@ -2156,11 +2173,12 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
             : tankDetailsUnderMore ? COLLAPSED_TANK_FIELDS
               : heatPumpProductUnderMore ? COLLAPSED_HEAT_PUMP_PRODUCT_FIELDS : undefined)
           : existingBuilding && hemDatabaseProducts
-            ? (elementType === 'OnSiteGeneration' ? COLLAPSED_PV_FIELDS
-              : thermalMethod === 'band' && elementType === 'BuildingElementTransparent' ? COLLAPSED_BAND_WINDOW_FIELDS : COLLAPSED_ENGINE_FIELDS)
+            ? (elementType === 'OnSiteGeneration' ? COLLAPSED_PV_FIELDS : COLLAPSED_ENGINE_FIELDS)
             : colourAbsorption !== undefined ? COLLAPSED_COLOUR_FIELDS : undefined,
         // The cylinder's coil states its required settings from the start: they sit under More too.
         collapsedStatedRequired: tankDetailsUnderMore || heatPumpProductUnderMore,
+        // They are one kind, from one sample: the fold names both (UI_Conventions §3).
+        foldFromSample: heatPumpProductUnderMore ? 'Performance data' : undefined,
         // A choice the target cannot run is disabled where the form offers it (`unsupportedChoices.ts`).
         // A System row's choices are its plant's: on its subcategory, read against the plant the field is on (`choiceObject`).
         unsupported: {
@@ -2169,25 +2187,39 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
           object: advancedFieldsData,
           systemRow: elementType === 'System' && !!subtype,
         },
+        // By each field's pointer in the form's data: a System row's plants are nested, the other forms flat.
+        // A System row's: the ones its type gives, from the converter (`system_field_defaults`), so they show before a
+        // check has run; the check's derived list gives the rest (`defaultProducts`).
         derivedDefaults: elementType === 'System'
-          ? systemFieldDefaults(advancedFieldsData, existingBuilding)
+          ? systemFieldDefaults(advancedFieldsData, hemDatabaseProducts)
           // The converter gives a blank ground U-value the floor calculation's (`ground_u_value.rs`).
-          : elementType === 'BuildingElementGround' && !constructionBands && groundUComputedWPerM2K != null
+          : atFieldPointers(elementType === 'BuildingElementGround' && !constructionBands && groundUComputedWPerM2K != null
             ? { ...rowDefaults, u_value: Number(groundUComputedWPerM2K.toFixed(4)) }
             : groundUDerivedWithoutNumber ? { ...rowDefaults, u_value: GROUND_U_DERIVED_TEXT }
             : colourAbsorption !== undefined ? { ...fabricDefaults, solar_absorption_coeff: colourAbsorption }
-            : rowDefaults ?? fabricDefaults,
+            : { ...fabricDefaults, ...rowDefaults }),
         // A combi's daily hot water comes from the occupancy (`combi_daily_hot_water`, method-note: epc-combi-hot-water).
-        derivedSourceNotes: elementType === 'System' ? { daily_HW_usage: 'from occupancy' }
-          // A radiator's blank values are its type's (vulcan-model-transform `radiator_types`).
-          : elementType === 'WetEmitter' && rowDefaults ? radiatorTypeSources(rowDefaults)
+        derivedSourceNotes: elementType === 'System' ? { daily_HW_usage: 'from occupancy', ...systemDerivedSources }
+          // A radiator's blank values are its type's (vulcan-model-transform `radiator_types`), underfloor heating's its product's.
+          : elementType === 'WetEmitter' && rowDefaults ? wetEmitterSources(rowDefaults)
           : rowDefaults?.psi_wall_floor_junc !== undefined ? { psi_wall_floor_junc: zones.find((zone) => zone.id === currentData.zoneId)?.simplifiedThermalBridging ? 'default' : 'from the thermal bridges' }
-          : colourAbsorption !== undefined ? { solar_absorption_coeff: 'from the colour' } : undefined,
+          : colourAbsorption !== undefined ? { solar_absorption_coeff: 'from the colour' }
+          : Object.keys(rowSources).length ? rowSources : undefined,
+        lineFields,
+        linesNamedAbove,
         noDefaultFields: elementType === 'System' && subtype === 'HotWaterSource' && hemDatabaseProducts ? TANK_NO_DEFAULT : undefined,
+        heatSourceLink: elementType === 'System' ? heatSourceLink : undefined,
+        // A heat source link that names the model's only heat source says so (UI conventions §2).
+        pathSourceNotes: elementType === 'System' && subtype === 'HotWaterSource' && onlyHeatSource
+          ? Object.fromEntries(onlyHeatSourceLinkPaths(advancedFieldsData, onlyHeatSource)
+            .map((path) => [path, <SourceNote key={path}>{ONLY_HEAT_SOURCE_NOTE}</SourceNote>]))
+          : undefined,
         // Under Layers what the layers give is a result, read-only (UI conventions §1, §4): their U-value or
         // resistance, heat capacity and mass class (`assemblySourceValuesFor`), or a ground floor's floor
         // calculation. An existing building's floor states it: the run takes the stored value.
-        resultFields: thermalMethod !== 'calculation' ? undefined : {
+        resultFields: {
+          ...(waterFrom ? { ColdWaterSource: { value: waterFrom.value, source: waterFrom.fill ? <SourceNote>the only pre-heated water source</SourceNote> : null } } : {}),
+          ...(thermalMethod !== 'calculation' ? {} : {
           ...(hasLayers ? Object.fromEntries(Object.entries(assemblySourceValues).map(([key, value]) => [key, {
             value: typeof value === 'string' ? value : finiteNumber(value),
             source: <SourceNote>from the layers</SourceNote>,
@@ -2198,8 +2230,9 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
               ? <SourceNote link="from the floor calculation" onGo={openGroundUCalculator} title="Open the floor calculation" />
               : <SourceNote>from the floor calculation</SourceNote>,
           } } : {}),
+          }),
         },
-        labelAdornment: takesResistance ? {
+        labelAdornment: takesResistance && (underLayers || partyWall) ? {
           field: resistanceShown ? 'thermal_resistance_construction' : 'u_value',
           node: (
             <CompactSegmentedControl
@@ -2231,7 +2264,12 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
         productRule: elementType === 'System' && hemDatabaseProducts,
       }),
     [
+      heatSourceLink,
       unsupportedChoices,
+      waterFrom,
+      systemDerivedSources,
+      lineFields,
+      linesNamedAbove,
       constructionType,
       tankDetailsUnderMore,
       heatPumpProductUnderMore,
@@ -2251,7 +2289,7 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
       suspendedThermalTransmWallsAutofill.value_W_m2K,
       suspendedThermalTransmWallsAutofill.sources,
       shouldUseGroundThermalTransmWallsAutofill,
-      setSelection,
+      geometryStore,
       assemblySourceValues,
       arealHeatCapacity.classes,
       fabricPresetSource,
@@ -2260,11 +2298,13 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
       subschema,
       systemSampleBaselineAvailable,
       systemSampleBaselineExtraJson,
+      systemSampleLabel,
       defaultProducts,
       targetBlocked,
       targetRulesNow.liveTargetCheck,
       hemDatabaseProducts,
       advancedFieldsData,
+      onlyHeatSource,
       existingBuilding,
       constructionBands,
       getActiveRootSchema,
@@ -2273,6 +2313,7 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
       colourAbsorption,
       fabricDefaults,
       rowDefaults,
+      rowSources,
       zones,
       takesResistance,
       underLayers,
@@ -2280,19 +2321,23 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
       setResistanceChosen,
       currentData,
       onChange,
+      partyWall,
     ],
   );
 
-  // Optional parts of a plant that its JSON lacks are not in the form, so offer to add each.
-  const absentPlantParts = useMemo(() => {
+  // Optional parts of a plant: one its JSON lacks is not in the form, so offer to add it; one it holds, to remove it.
+  const optionalPlantParts = useMemo(() => {
     const root = getActiveRootSchema();
     const full = elementType === 'System' && subtype && root ? getActiveElementSubschema(elementType, subtype) : null;
     const plants = readRecord(advancedFieldsData)[subtype ?? ''];
     if (!full || !isRecord(plants)) return [];
     const expanded = expandSystemMergeMapSchemaForJsonForms(full as Record<string, unknown>, subtype!, plants);
     const derefed = dereferenceSchemaNodeInRoot(expanded, root) as Record<string, unknown>;
-    return listAbsentOptionalPlantParts(derefed, subtype!, plants, root, existingBuilding, fhsHeatNetworks);
+    return listOptionalPlantParts(derefed, subtype!, plants, root, existingBuilding, fhsHeatNetworks);
   }, [elementType, subtype, advancedFieldsData, existingBuilding, fhsHeatNetworks, getActiveRootSchema, getActiveElementSubschema]);
+  const absentPlantParts = useMemo(() => optionalPlantParts.filter(({ present }) => !present), [optionalPlantParts]);
+  // A part the target refuses is not offered, and one a plant holds is removed there: `RefusedPlantParts` says why.
+  const offeredPlantParts = optionalPlantParts.filter(({ part }) => !refusedPlantField(unsupportedChoices, subtype ?? '', part));
 
   // ThermalBridgeLinear `junction_type` is rendered manually (with richer labels + ψ autofill).
   // In FHS schemas this field may be declared conditionally under `allOf/then` rather than
@@ -2431,17 +2476,16 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
     return () => { current = false; };
   }, [schemaMode, schemaPort]);
 
-  useEffect(() => {
-    if (!focusFieldKey || !focusFieldVersion) return;
-    // This effect consumes an explicit cross-panel focus command and must reveal its target.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+  // A go-to to a field this panel holds expands it once, during render; the editor's go-to lands on the row
+  // (`useGoToLanding`), never this panel.
+  const holdsFocusField = !!focusFieldKey && (Object.prototype.hasOwnProperty.call(subschema?.properties ?? {}, focusFieldKey)
+    || !!hostMoreFields?.keys?.includes(focusFieldKey));
+  const focusCommand = holdsFocusField && focusFieldVersion ? `${focusFieldVersion}|${focusFieldKey}` : null;
+  const [expandedForFocusCommand, setExpandedForFocusCommand] = useState<string | null>(null);
+  if (focusCommand && focusCommand !== expandedForFocusCommand) {
+    setExpandedForFocusCommand(focusCommand);
     setIsExpanded(true);
-    const timer = window.setTimeout(() => {
-      const target = containerRef.current ? fieldRowNode(containerRef.current, focusFieldKey) : null;
-      if (target) goToFieldRow(target);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [focusFieldKey, focusFieldVersion]);
+  }
 
   // Handle Advanced Fields data changes (from DirectAdvancedFields and the several
   // manually-rendered fields below that share this same commit path).
@@ -2481,9 +2525,11 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
       if (mechanicalVentilationVentType === 'MVHR') {
         const nextRecord = { ...(nextExtra as Record<string, unknown>) };
         deleteProperties(nextRecord, MECHANICAL_VENTILATION_FLAT_POSITION_FIELDS);
-        if (!hemDatabaseProducts) nextRecord.EnergySupply = MVHR_FIXED_ENERGY_SUPPLY;
         nextExtra = nextRecord;
       }
+    }
+    if (elementType === 'System' && subtype === 'HeatSourceWet' && hemDatabaseProducts) {
+      nextExtra = withHeatNetworkSupplies(nextExtra);
     }
     if (elementType === 'MechanicalVentilationDuctwork') {
       const forbidden = newlyForbiddenFieldKeys(getActiveElementSubschema(elementType, subtype), advancedFieldsData, nextExtra, getActiveRootSchema());
@@ -2762,6 +2808,9 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
           Retry
         </button>
       </div>
+    // Still loading: its inputs, and the editor's checks that read them (validateElement schemaLoading), wait for it.
+    ) : schemaPort.availability === 'available' && !schemaPort.getRootSchema(schemaMode) ? (
+      <div className="element-editor-message" role="status" data-schema-loading>Loading this HEM version's inputs…</div>
     ) : null;
   }
 
@@ -2771,7 +2820,6 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
   const hasAdvancedFields =
     propertyCount > 0 ||
     !!hostFields ||
-    shouldRenderMechanicalVentilationFixedEnergySupply ||
     shouldRenderJunctionTypeManually ||
     shouldRenderEdgeInsulationManually ||
     shouldRenderWindowTreatmentManually ||
@@ -2804,7 +2852,7 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
         overflow: 'hidden',
       }}
     >
-      <div ref={containerRef} style={{ width: '100%', minWidth: 0 }}>
+      <div style={{ width: '100%', minWidth: 0 }}>
         {showHalfConstructionManualWarning && (
           <div
             style={{
@@ -2818,7 +2866,7 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
               lineHeight: 1.4,
             }}
           >
-            {INTERNAL_HALF_CONSTRUCTION_NOTE}
+            {thermalMethod === 'calculation' ? INTERNAL_WHOLE_LAYERS_NOTE : INTERNAL_HALF_CONSTRUCTION_NOTE}
           </div>
         )}
       {shouldRenderMechanicalVentilationFanMode && (
@@ -2855,29 +2903,6 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
           ]}
           onChange={(value) => setMechanicalVentilationPositionMode(value as MechanicalVentilationPositionMode)}
         />
-      )}
-      {shouldRenderMechanicalVentilationFixedEnergySupply && (
-        <div style={{ marginBottom: flat ? '10px' : 'var(--spacing-md)' }}>
-          <div style={{ marginBottom: '4px' }}>
-            {renderFieldLabelWithTooltip('Energy Supply', elementType, useFHSSchema)}
-          </div>
-          <div
-            aria-readonly="true"
-            style={{
-              minHeight: '34px',
-              borderRadius: '8px',
-              border: '1px solid var(--border-subtle)',
-              background: 'var(--bg-tertiary)',
-              color: 'var(--text-primary)',
-              display: 'flex',
-              alignItems: 'center',
-              padding: '0 10px',
-              fontSize: '14px',
-            }}
-          >
-            {MVHR_FIXED_ENERGY_SUPPLY}
-          </div>
-        </div>
       )}
       {/* Manually render junction_type for ThermalBridgeLinear with descriptions */}
       {shouldRenderEdgeInsulationManually && (
@@ -2944,7 +2969,7 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
       {shouldRenderJunctionTypeManually && (
         <div style={{ marginBottom: flat ? '10px' : 'var(--spacing-md)' }}>
           <div style={{ marginBottom: '4px' }}>
-            {renderFieldLabelWithTooltip('Junction Type', elementType, useFHSSchema)}
+            {renderFieldLabelWithTooltip('Junction type', elementType, useFHSSchema, advancedFieldsData.junction_type)}
           </div>
           <StandardDropdown
             value={typeof advancedFieldsData.junction_type === 'string' ? advancedFieldsData.junction_type : ''}
@@ -3001,12 +3026,7 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
                 errors: [],
               });
             }}
-            options={JUNCTION_TYPE_ENUM.map(code => ({
-              value: code,
-              label: JUNCTION_TYPE_DESCRIPTIONS[code]
-                ? `${code}: ${JUNCTION_TYPE_DESCRIPTIONS[code]}`
-                : code,
-            }))}
+            options={[...JUNCTION_TYPE_OPTIONS]}
             placeholder="Choose"
             size="md"
             variant="ghost"
@@ -3097,23 +3117,36 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
         elementsById={elementsById}
       />}
 
-      {elementType === 'System' && !isSystemPcdbMode && absentPlantParts.length > 0 && currentElementData?.type === 'System' && (
+      {elementType === 'System' && !isSystemPcdbMode && offeredPlantParts.length > 0 && currentElementData?.type === 'System' && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: flat ? 10 : 'var(--spacing-md)' }}>
-          {absentPlantParts.map(({ plant, part, title }) => (
-            <button
+          {offeredPlantParts.map(({ plant, part, present }) => {
+            const several = Object.keys(readRecord(readRecord(advancedFieldsData)[subtype!])).length > 1;
+            return <button
               key={`${plant}/${part}`}
               type="button"
-              className="btn btn-nav btn-small"
+              className={present ? 'btn btn-ghost btn-ghost--danger btn-small' : 'btn btn-nav btn-small'}
               onClick={() => {
                 const base = readExtraJsonRecord(currentData.extra_json);
                 const plants = readRecord(base[subtype!]);
-                onChange({ ...currentData, extra_json: { ...base, [subtype!]: { ...plants, [plant]: { ...readRecord(plants[plant]), [part]: {} } } } });
+                const { [part]: _removed, ...kept } = readRecord(plants[plant]);
+                onChange({ ...currentData, extra_json: { ...base, [subtype!]: { ...plants, [plant]: present ? kept : { ...kept, [part]: {} } } } });
               }}
             >
-              {`Add ${plantPartWords(title)}${Object.keys(readRecord(readRecord(advancedFieldsData)[subtype!])).length > 1 ? ` to ${plant}` : ''}`}
-            </button>
-          ))}
+              {present
+                ? `Remove ${plantPartWords(part)}${several ? ` from ${plant}` : ''}`
+                : `Add ${plantPartWords(part)}${several ? ` to ${plant}` : ''}`}
+            </button>;
+          })}
         </div>
+      )}
+      {elementType === 'System' && !isSystemPcdbMode && subtype && currentElementData?.type === 'System' && (
+        <RefusedPlantParts
+          choices={unsupportedChoices}
+          subcategory={subtype}
+          extraJson={readExtraJsonRecord(advancedFieldsData)}
+          absentParts={absentPlantParts}
+          onPatchExtraJson={(fn) => onChange({ ...currentData, extra_json: fn(readExtraJsonRecord(currentData.extra_json)) })}
+        />
       )}
 
       {elementType === 'System' &&
@@ -3263,10 +3296,13 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
   return (
     <div className={`advanced-fields-editor ${className}`} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
       {collapsible && (
-        <div
-          className="advanced-fields-header"
+        <button
+          type="button"
+          className="advanced-fields-header btn-bare"
+          aria-expanded={isExpanded}
           onClick={() => setIsExpanded(!isExpanded)}
           style={{
+            textAlign: 'left',
             cursor: 'pointer',
             display: 'flex',
             alignItems: 'center',
@@ -3282,10 +3318,10 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
             minWidth: 0,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-sm)', flex: 1 }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-sm)', flex: 1 }}>
             <span style={{ fontWeight: 'var(--font-weight-semibold)', fontSize: 'var(--font-size-lg)' }}>Advanced Fields</span>
             <span className="badge" style={{ marginLeft: '8px', fontSize: '10px', padding: '2px 6px' }}>{customCount}</span>
-          </div>
+          </span>
 
           <svg
             width="16"
@@ -3299,7 +3335,7 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
           >
             <path d="M6 9l6 6 6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
           </svg>
-        </div>
+        </button>
       )}
 
       {(!collapsible || isExpanded) && content}
@@ -3312,7 +3348,12 @@ export const AdvancedFieldsEditor = memo(AdvancedFieldsEditorComponent);
 export function SystemModelContext({ extraJson, elementsById }: {
   extraJson: unknown; elementsById: Record<string, Element>;
 }) {
-  const setSelection = useGeometryStore((state) => state.setSelection);
+  const geometryStore = useGeometryStoreApi();
+  // To the unit that this panel shows, selected as an element, on its storey.
+  const goToVent = (elementId: string) => {
+    const state = geometryStore.getState();
+    goToTarget({ ...state, elementsById, setSelection: ({ id }) => state.setSelection({ type: 'element', id }) }, { elementId });
+  };
   const sources = Object.values(readRecord(readRecord(extraJson).HeatSourceWet)).map(readRecord);
   const exhaustPumps = sources.filter((source) => source.type === 'HeatPump' && ['ExhaustAirMEV', 'ExhaustAirMVHR', 'ExhaustAirMixed'].includes(String(source.source_type)));
   const ventilation = Object.values(elementsById).filter((element) => !element.isPlaceholder).flatMap((element) => {
@@ -3324,8 +3365,8 @@ export function SystemModelContext({ extraJson, elementsById }: {
   return <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.4, marginBottom: 10 }}>
     {exhaustPumps.length > 0 && <>
       {ventilation.map((vent, index) => <div key={`${vent.id}-${index}`} style={{ marginBottom: 6 }}>
-        <button type="button" className="btn btn-nav btn-small" onClick={() => setSelection({ type: 'element', id: vent.id })}>Inspect {vent.name}</button>
-        {' '}{String(vent.data.vent_type ?? 'Ventilation')} · {typeof vent.data.design_outdoor_air_flow_rate === 'number' ? `${vent.data.design_outdoor_air_flow_rate} m³/h` : 'airflow not set'}
+        <SourceNote link={vent.name} onGo={() => goToVent(vent.id)} title={`Select ${vent.name}`} lightIds={[vent.id]} />
+        {' · '}{String(vent.data.vent_type ?? 'Ventilation')} · {typeof vent.data.design_outdoor_air_flow_rate === 'number' ? `${vent.data.design_outdoor_air_flow_rate} m³/h` : 'airflow not set'}
       </div>)}
       {ventilation.length !== 1 && <p role="alert">{ventilation.length === 0 ? 'Add compatible mechanical ventilation.' : 'Multiple ventilation units: check heat-pump airflow.'}</p>}
       {exhaustPumps.some((pump) => {

@@ -1,0 +1,63 @@
+Metadata,,,,,,,,,,,,,
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+VulcanCsvVersion,6,,,,,,,,,,,,,
+VulcanWriter,28,,,,,,,,,,,,,
+TargetBundleId,python-epc-0.13.2-6367f1ec-18032feb,,,,,,,,,,,,,
+DefaultsPath,input/defaults/defaults_template.json,,,,,,,,,,,,,
+Postcode,MK40 1AA,,,,,,,,,,,,,
+DefaultAssemblyWall,,,,,,,,,,,,,,
+DefaultAssemblyRoof,,,,,,,,,,,,,,
+DefaultAssemblyGroundFloor,,,,,,,,,,,,,,
+GroundFloorArea,60.6,,,,,,,,,,,,,
+HeatingControlType,SeparateTempControl,,,,,,,,,,,,,
+PartGcompliance,TRUE,,,,,,,,,,,,,
+ColdWaterSource,mains water,,,,,,,,,,,,,
+AirPermeability_test_pressure,Standard,,,,,,,,,,,,,
+AirPermeability_ventilation_zone_height,4.85,,,,,,,,,,,,,
+Ventilation_shield_class,Normal,,,,,,,,,,,,,
+Ventilation_terrain_class,Suburban,,,,,,,,,,,,,
+Ventilation_altitude,30,,,,,,,,,,,,,
+Ventilation_ventilation_zone_base_height,0,,,,,,,,,,,,,
+Ventilation_noise_nuisance,FALSE,,,,,,,,,,,,,
+BuildingLength,9,,,,,,,,,,,,,
+BuildingWidth,8,,,,,,,,,,,,,
+General_build_type,house,,,,,,,,,,,,,
+General_storeys_in_dwelling,1,,,,,,,,,,,,,
+IsExistingBuilding,TRUE,,,,,,,,,,,,,
+HEMIE_age_band,I,,,,,,,,,,,,,
+HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}",,,,,,,,,,,,,
+HEMIE_construction_sheltered_wall,"{""wall_construction_type"":""cavity""}",,,,,,,,,,,,,
+HEMIE_construction_window,"{""frame_material"":""wood"",""glazing_gap"":""16"",""glazing_type"":""double""}",,,,,,,,,,,,,
+,,,,,,,,,,,,
+Zone,,,,,,,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Z,Zone,204.6,94.13,2.75,FALSE,,
+
+Exposed Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Front,Z,BuildingElementOpaque,20,90,8,2.75,180,0,,FALSE,,"0.000,0.000,0.000|8.000,0.000,0.000","{""_name_auto_sync"":false}"
+East,Z,BuildingElementOpaque,18.15,90,6.6,2.75,90,0,,FALSE,,"8.000,0.000,0.000|8.000,6.600,0.000","{""_name_auto_sync"":false}"
+Part A,Z,BuildingElementOpaque,8.25,90,3,2.75,60,0,,FALSE,,"8.000,6.600,0.000|6.500,9.200,0.000","{""_name_auto_sync"":false}"
+Part End,Z,BuildingElementOpaque,14.29,90,5.2,2.75,330,0,,FALSE,,"6.500,9.200,0.000|2.000,6.600,0.000","{""_name_auto_sync"":false}"
+Rear,Z,BuildingElementOpaque,5.5,90,2,2.75,0,0,,FALSE,,"2.000,6.600,0.000|0.000,6.600,0.000","{""_name_auto_sync"":false}"
+West,Z,BuildingElementOpaque,18.15,90,6.6,2.75,270,0,,FALSE,,"0.000,6.600,0.000|0.000,0.000,0.000","{""_name_auto_sync"":false}"
+Door,Z,BuildingElementOpaque,2,90,1,2,180,0,FALSE,TRUE,Front,"0.500,0.000,0.000|1.500,0.000,0.000","{""is_front_door"":true,""colour"":""Intermediate"",""u_value"":1,""mass_distribution_class"":""IE: Mass divided over internal and external side"",""_name_auto_sync"":false}"
+Roof 1 Front void slope,Z,BuildingElementOpaque,21.15,12.78,8,2.71,180,2.75,TRUE,FALSE,,"0.000,0.000,1.000|8.000,0.000,1.000|8.000,2.644,1.000|0.000,2.644,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""void:Front"",""shape"":""gable"",""parameters"":{""level"":0,""at"":{""x"":1,""y"":3.3},""use"":""room"",""edges"":{""Front"":""eaves"",""East"":""gable"",""Part A"":""eaves"",""Part End"":""gable"",""Rear"":""gable"",""West"":""gable""},""maxCeilingHeight"":2.1,""kneeWallHeight"":0.6,""roomWalls"":""set-in"",""roomWidth"":5.3999999999999995,""outline"":[{""x"":0,""y"":0},{""x"":8,""y"":0},{""x"":8,""y"":6.6},{""x"":6.5,""y"":9.2},{""x"":2,""y"":6.6},{""x"":0,""y"":6.6}],""eaves"":2.75},""bundle_name"":""Roof 1"",""room_slopes"":""mono""},""_name_auto_sync"":false}"
+Roof 1 Front slope,Z,BuildingElementOpaque,32.85,15.52,8,4.11,180,3.35,FALSE,FALSE,,"0.000,2.644,1.000|8.000,2.644,1.000|8.000,6.600,1.000|0.000,6.600,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:Front"",""shape"":""gable""},""_name_auto_sync"":false}"
+Roof 1 Part A void slope,Z,BuildingElementOpaque,5.92,12.78,2.24,2.71,60.02,2.75,TRUE,FALSE,,"8.000,6.600,1.000|6.500,9.200,1.000|4.210,7.877,1.000|4.947,6.600,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""void:Part A"",""shape"":""gable""},""_name_auto_sync"":false}"
+Roof 1 Part A slope,Z,BuildingElementOpaque,1.95,15.52,0.74,2.65,60.01,3.35,FALSE,FALSE,,"4.947,6.600,1.000|4.210,7.877,1.000|2.000,6.600,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""slope:Part A"",""shape"":""gable""},""_name_auto_sync"":false}"
+Roof 1 Rear wall,Z,BuildingElementOpaque,2.2,90,2.95,0.75,0,3.35,,FALSE,,"4.947,6.600,1.000|2.000,6.600,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""cheek:Front:step"",""shape"":""gable""},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":1.1},{""t"":1,""h"":1.1}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0.71}]},""_name_auto_sync"":false}"
+Roof 1 East gable,Z,BuildingElementOpaque,4.55,90,3.96,1.15,90,2.75,,FALSE,,"8.000,2.644,1.000|8.000,6.600,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:East"",""shape"":""gable""},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":0.6},{""t"":1,""h"":1.7}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
+Roof 1 Part End gable,Z,BuildingElementOpaque,2.44,90,2.55,0.96,329.98,2.75,,FALSE,,"4.210,7.877,1.000|2.000,6.600,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:Part End"",""shape"":""gable""},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":0.6},{""t"":1,""h"":1.31}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
+Roof 1 Rear gable,Z,BuildingElementOpaque,3.4,90,2,1.7,0,2.75,,FALSE,,"2.000,6.600,1.000|0.000,6.600,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:Rear"",""shape"":""gable""},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":1.7},{""t"":1,""h"":1.7}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
+Roof 1 West gable,Z,BuildingElementOpaque,4.55,90,3.96,1.15,270,2.75,,FALSE,,"0.000,6.600,1.000|0.000,2.644,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:West"",""shape"":""gable""},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":1.7},{""t"":1,""h"":0.6}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"
+
+Ground Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
+Floor,Z,BuildingElementGround,60.6,,,,31.4,Slab_no_edge_insulation,,,,,"0.000,0.000,0.000|8.000,0.000,0.000|8.000,6.600,0.000|6.500,9.200,0.000|2.000,6.600,0.000|0.000,6.600,0.000","{""age_band"":""I"",""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,""mass_distribution_class"":""D: Mass equally distributed"",""psi_wall_floor_junc"":0.16,""_name_auto_sync"":false}"
+
+Non-Exposed Elements,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
+Roof 1 Front knee wall,Z,BuildingElementAdjacentUnconditionedSpace_Simple,4.8,90,8,0.6,2.75,,"0.000,2.644,1.000|8.000,2.644,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""knee:Front:set-in"",""shape"":""gable""},""_name_auto_sync"":false}"
+Roof 1 Part A knee wall,Z,BuildingElementAdjacentUnconditionedSpace_Simple,0.88,90,1.47,0.6,2.75,,"4.947,6.600,1.000|4.210,7.877,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""knee:Part A:set-in"",""shape"":""gable""},""_name_auto_sync"":false}"
+Roof 1 wall to the loft,Z,BuildingElementAdjacentUnconditionedSpace_Simple,5.19,90,3.05,1.7,2.75,,"8.000,6.600,1.000|4.947,6.600,1.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-0-1"",""role"":""gable:loft"",""shape"":""gable""},""geometry_face"":{""kind"":""profiled-line-face"",""top_profile"":[{""t"":0,""h"":1.7},{""t"":1,""h"":1.7}],""bottom_profile"":[{""t"":0,""h"":0},{""t"":1,""h"":0}]},""_name_auto_sync"":false}"

@@ -19,7 +19,8 @@
   padding-top: 4px;
 }
 
-.field-source-note__link {
+.field-source-note__link,
+.field-source-note a {
   border: 0;
   background: none;
   padding: 0;
@@ -31,14 +32,16 @@
 }
 
 .field-source-note__link:hover,
-.field-source-note__link:focus-visible {
+.field-source-note__link:focus-visible,
+.field-source-note a:hover,
+.field-source-note a:focus-visible {
   color: var(--accent-text);
 }
 
 /* The ring sits inside the link: a link at a panel's edge keeps all of it in view. */
 .field-source-note__link:focus-visible,
+.field-source-note a:focus-visible,
 .field-source-reset:focus-visible {
-  outline: 2px solid var(--accent-primary);
   outline-offset: -2px;
   border-radius: var(--radius-sm);
 }
@@ -66,11 +69,17 @@
   color: var(--accent-text);
 }
 
-.field-source-reset:hover,
-.field-source-reset:focus-visible {
+.field-source-reset:hover:not([aria-disabled="true"]),
+.field-source-reset:focus-visible:not([aria-disabled="true"]) {
   color: var(--text-primary);
   text-decoration: underline dotted;
   text-underline-offset: 2px;
+}
+
+/* Off (`aria-disabled`): muted, as an off button (GlobalButtonSystem.css); its tooltip gives the reason. */
+.field-source-reset[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* "↺ Clear" on a stated value with no default: there on hover or keyboard focus, so an
@@ -124,6 +133,259 @@
 
 .field-readout__unit {
   color: var(--text-secondary);
+}
+
+/*
+ * A line (`line`, UI conventions §3): a value the home already answers, or one nobody can see on site. One row, changed
+ * in place: the label left, the value right, its source under it. The value and its pencil are one target in the box of
+ * the form's other small buttons (`outline-disclosure`). A value too long for the row takes the next one, and is never
+ * cut. Where the elements differ, "2 values" is a button of its own (`ValuesToggle`) and the pencil sets all.
+ */
+.field-line:is(.standard-input-container, .standard-dropdown-container) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  min-width: 0;
+}
+
+.field-line > .field-label-row {
+  display: contents;
+}
+
+.field-line.field-line :is(.standard-input-label, .standard-dropdown-label) {
+  flex: 0 1 auto;
+  margin: 0;
+}
+
+.field-line > :not(.field-label-row, label, .field-line__value, .multi-select-values-toggle),
+.field-line > .field-label-row > .field-label-row__source {
+  order: 2;
+  flex: 1 0 100%;
+  margin: 0;
+  text-align: right;
+}
+
+/* The source sits close under its value, and ends where the value does. */
+.field-line .field-label-row__source {
+  margin-top: 1px;
+  padding-right: var(--field-line-mark);
+  line-height: 1.2;
+}
+
+.field-line {
+  --field-line-mark: 22px;
+}
+
+.field-line .field-line__value {
+  order: 1;
+  position: relative;
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 26px;
+  height: auto;
+  margin-left: auto;
+  border: var(--border-width-thin) solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background-image: none;
+  font-size: var(--font-size-sm);
+}
+
+/* The assessor's own value has the strength of its label; one it takes is quiet (UI conventions §1). */
+.field-line:not(.field-value--source) .field-line__value .standard-dropdown-quiet__label,
+.field-line:not(.field-value--source) .field-line__value .standard-input:not(:placeholder-shown),
+.multi-select-values__value.multi-select-values__value--own {
+  color: var(--text-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.field-line > .multi-select-values-toggle {
+  order: 1;
+  box-sizing: border-box;
+  min-height: 26px;
+  padding: 0 6px 0 8px;
+  border: var(--border-width-thin) solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+}
+
+.field-line > .multi-select-values-toggle:hover {
+  border-color: var(--text-secondary);
+  background-color: var(--hover-bg);
+}
+
+.field-line .field-line__value.standard-dropdown-quiet {
+  padding: 3px var(--field-line-mark) 3px 8px;
+  justify-content: flex-end;
+  text-align: right;
+  white-space: normal;
+}
+
+.field-line__value .standard-dropdown-quiet__label {
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+
+.field-line .field-line__value :is(.standard-control-shell, .standard-input),
+.field-line .field-line__value :is(.standard-control-shell, .standard-input):is(:hover, :focus, :focus-within) {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  text-align: right;
+}
+
+.field-line .field-line__value .standard-input {
+  /* As wide as its text, so the box closes on the value; room for the caret in a short one. */
+  field-sizing: content;
+  min-width: 24px;
+  padding: 0;
+  font-size: inherit;
+}
+
+.field-line .field-line__value > :is(.standard-input, .standard-control-shell) {
+  padding: 0 calc(var(--field-line-mark) - 1px) 0 8px;
+}
+
+.field-line__value .standard-control-unit {
+  padding: 0 0 0 4px;
+}
+
+.field-line__pencil {
+  position: absolute;
+  right: 5px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.field-line__value:hover {
+  border-color: var(--text-secondary);
+  background-color: var(--hover-bg);
+}
+
+.field-line__value:focus-within {
+  border-color: var(--accent-primary);
+  background-color: var(--hover-bg);
+  /* Inside: the value ends at the form's edge, which cuts a ring outside it. */
+  box-shadow: inset 0 0 0 1px var(--accent-primary);
+}
+
+.field-value--source.field-line .standard-dropdown-quiet__label {
+  color: var(--text-placeholder, rgba(183, 206, 196, 0.4));
+}
+
+.field-line__value:has([data-field-issue="error"], [aria-invalid="true"]) {
+  border-color: var(--validation-error-text);
+}
+
+.field-line__value:has([data-field-issue="warning"]) {
+  border-color: var(--validation-warning-text);
+}
+
+/* The line's box shows the issue: no second outline round the number in it. */
+.field-line.field-line .field-line__value .standard-input[data-field-issue][data-field-issue]:not(:focus) {
+  box-shadow: none;
+}
+
+.field-line .field-line__value--all {
+  min-width: 26px;
+  margin-left: 0;
+}
+
+/* The pencil alone, until it has the focus or holds text: then the number to set shows. */
+.field-line .field-line__value--all .standard-dropdown-quiet__label {
+  display: none;
+}
+
+.field-line .field-line__value--all.standard-dropdown-quiet {
+  padding: 0;
+}
+
+.field-line .field-line__value--all:not(:focus-within):has(:placeholder-shown) > :is(.standard-input, .standard-control-shell) {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  padding: 0;
+  opacity: 0;
+}
+
+/* A message or a note under a line reads at the size of its source; a message stays left, where the field issues are. */
+.field-line.field-line > :is(.standard-input-helper-text, .standard-dropdown-helper-text) {
+  padding-right: var(--field-line-mark);
+  font-size: var(--font-size-xxs, 11px);
+}
+
+.field-line.field-line > :is(.standard-input-error-text, .standard-dropdown-error-text) {
+  text-align: left;
+}
+
+/* The heading of the lines one source gives: they stand in from it, so it shows which they are. */
+.field-lines-heading > .field-source-note {
+  font-size: var(--font-size-xs);
+}
+
+/* Doubled: over a list's own padding (`multi-select-values`). */
+.field-lines-heading.field-lines-heading ~ * {
+  padding-left: 12px;
+}
+
+/* A way back is a link, at the strength of the form's other links. */
+:is(.field-line, .multi-select-values) .field-source-reset {
+  color: var(--text-primary);
+  font-size: var(--font-size-xs);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  text-align: right;
+  white-space: normal;
+}
+
+/* Edit multiple's rows of lines stand as close. */
+.multi-select-row:has(> .multi-select-row__control .field-line) {
+  margin-bottom: 4px;
+}
+
+.multi-select-field-group > .field-group + .field-group,
+.multi-select-field-group > .field-group + * {
+  margin-top: 8px;
+}
+
+/* The groups of a form, in the order of the visit (UI conventions §3), apart by the form's divider. */
+/* A row of lines stands as close as lines of text do; the groups round them keep the space. */
+.field-group .element-editor-stack {
+  gap: 4px;
+}
+
+.field-group .element-editor-stack .element-form-grid,
+.field-group .advanced-fields-content > * {
+  margin-block: 0;
+}
+
+/* A field's name stands apart from the control or note above it, and every name in a group is as strong. */
+.field-group > * + .element-label {
+  margin-top: 8px;
+}
+
+.field-group.field-group :is(.standard-input-label, .standard-dropdown-label) {
+  color: var(--text-primary);
+}
+
+/* A group with nothing to ask (overheating off) leaves no divider. */
+.field-group:empty {
+  display: none;
+}
+
+.field-group + .field-group,
+.multi-select-field-group > .field-group {
+  padding-top: var(--spacing-md, 12px);
+  border-top: 1px solid var(--border-subtle);
 }
 
 /* The field a signpost or a Build Error sent the user to, for a moment (UI_Conventions §9). */

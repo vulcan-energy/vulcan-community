@@ -28,7 +28,7 @@
 //   - selectedSpaceHeatSystemHeatSourceName, ...Type, ...IsWetDistribution,
 //     ...UsesHeatSourceWet, ...HeatSourceElement, ...LinkedEmitterElements,
 //     ...AvailableEmitterElements, heatSourceWetReferenceOptions (+derived
-//     singleHeatSourceWetReferenceName), and handleSpaceHeatSystemHeatSourceChange
+//     singleHeatSource), and handleSpaceHeatSystemHeatSourceChange
 //     are ALL consumed only by (a) the orchestrator-retained cross-creation/
 //     jump handlers (handleEditSelectedSpaceHeatSystemHeatSource,
 //     handleSpaceHeatSystemEmitterToggle, handleCreateRadiatorForSelectedSpaceHeatSystem
@@ -52,13 +52,9 @@
 //     (cheap, pure, from ctx.elementType/selection/selectedElementV/
 //     getElementById) rather than threaded through a new ctx field, per the
 //     brief's stated preference.
-//   - heatSourceWetReferenceOptions / singleHeatSourceWetReferenceName ARE
-//     also forked: applySystemPresetChange (moving) needs
-//     singleHeatSourceWetReferenceName, while the orchestrator's
-//     createSpaceHeatSystemForCurrentEmitter (retained) and the widened
-//     renderSpaceHeatSystemEmitterManager (retained) also need them. Same
-//     duplicated-by-derivation resolution: this module re-derives its own
-//     copy from ctx.elementsById via resolveHeatSourceWetReferenceName.
+//   - singleHeatSource: applySystemPresetChange (moving) needs
+//     it, and takes it from `onlyHeatSource(ctx.elementsById)`, the one
+//     owner the orchestrator uses too.
 // CREATE_SPACE_HEAT_SYSTEM_OPTION / DEFAULT_WET_DISTRIBUTION_PRESET_ID: per
 // the same tracing, every remaining consumer of both constants is
 // orchestrator-retained code (the WetEmitter bridge handlers and, after the
@@ -113,15 +109,16 @@
 // and it affects nothing but an opt-in developer console payload.
 
 import { useUnsupportedChoices } from '../../lib/useUnsupportedChoices';
+import { showNotice } from '../../lib/undoToast';
 import { unsupportedReason, withUnsupportedOptions } from '../../lib/unsupportedChoices';
+import { valueLabel } from '../../lib/fieldPresentation';
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import type { Element } from '../../geometry/types';
 import { listCategoryJsonOptions, type WorkspaceSnippetOption } from '../../geometry/parameterLibraryCatalog';
-import { collectHeatSourceWetNamesFromProject } from '../../lib/heatSourceWetNamesFromProject';
 import { useKeyedState } from '../../hooks/useKeyedState';
 import { systemPlantTypes, withSystemPlantType } from '../../lib/systemSchemaFlatten';
-import { readRecord } from '../../lib/jsonTypes';
-import { blocksField, childPointer } from '../../lib/buildErrorDisplay';
+import { readRecord, shownErrorText } from '../../lib/jsonTypes';
+import { PLANT_TYPE_FIELD } from '../../lib/issueTarget';
 import { storageTank } from '../../lib/inputMethods';
 import { CompactSegmentedControl } from '../WindowDetailControls';
 import { StandardDropdown } from '../StandardDropdown';
@@ -130,8 +127,8 @@ import {
   buildSpaceHeatSystemSampleBaselineExtraJson,
   getSystemElementSourceFromState,
   readSelectedSystemElement,
-  resolveHeatSourceWetReferenceName,
-  remapSpaceHeatSystemHeatSourceInExtraJson,
+  hotWaterPresetExtraJson,
+  onlyHeatSource,
   SYSTEM_SOURCE_META_KEY,
   SYSTEM_SUBCATEGORY_LABELS,
   SYSTEM_SUBCATEGORY_TO_DIR,
@@ -146,47 +143,19 @@ import type { ElementFormModule, ElementFormSelection, ElementFormStateCtx } fro
 import { takesUnconditionedZones, ZONE_UNCONDITIONED } from '../../lib/unconditionedZones';
 import { targetSchemaMode } from '../../../../geometry-editor-host/src/schemaPort';
 import { UnconditionedZoneFields } from '../UnconditionedZoneFields';
+import { HEATED_FLOOR_AREA, HeatedFloorArea } from '../HeatedFloorAreaField';
 
 /** This module's exclusive share of ElementCreator's `PendingSystemAction`
  * local type — moved verbatim, exported for the orchestrator's DeleteConfirmModal
  * (see module header's "DeleteConfirmModal" note). */
-export type PendingSystemAction =
+type PendingSystemAction =
   | { kind: 'source'; target: 'presets' | 'pcdb' }
   | { kind: 'subcategory'; value: string }
   | { kind: 'type'; value: string; question: string }
   | { kind: 'preset'; value: string };
 
-/** Readable names for the schema's plant types; a type not listed shows its exact value. */
-const SYSTEM_TYPE_LABELS: Record<string, string> = {
-  AirConditioning: 'Air conditioning',
-  BackBoiler: 'Back boiler',
-  Boiler: 'Boiler',
-  CombiBoiler: 'Combi boiler',
-  CombustionRoomHeater: 'Combustion room heater',
-  DirectElectricBoiler: 'Direct electric boiler',
-  DirectFeed: 'Direct feed',
-  DryElectricUnderfloorHeating: 'Dry electric underfloor heating',
-  ElecStorageHeater: 'Electric storage heater',
-  HIU: 'Heat interface unit',
-  HeatBattery: 'Heat battery',
-  HeatPump: 'Heat pump',
-  HeatPumpAirCooling: 'Heat pump, air cooling',
-  HeatPumpFanCoilCooling: 'Heat pump, fan coil cooling',
-  HeatPump_HWOnly: 'Heat pump, hot water only',
-  InstantElecHeater: 'Instant electric heater',
-  PointOfUse: 'Point of use',
-  PrimaryThermalStore: 'Primary thermal store',
-  SmartHotWaterTank: 'Smart hot water tank',
-  SolidFuelBoiler: 'Solid fuel boiler',
-  StorageTank: 'Hot water cylinder',
-  WarmAir: 'Warm air',
-  WarmAirCombustion: 'Combustion warm-air heater',
-  WarmAirElectric: 'Electric warm-air heater',
-  WarmAirDistribution: 'Warm air distribution',
-  WetDistribution: 'Wet distribution',
-};
 
-export function formatSystemPresetName(preset: string): string {
+function formatSystemPresetName(preset: string): string {
   return preset.replace(/_/g, ' ');
 }
 
@@ -234,14 +203,14 @@ export interface SystemFormState {
   rootSchema: unknown;
 }
 
-function useFormState(ctx: ElementFormStateCtx): SystemFormState {
-  const selection = ctx.selection;
-  const isSystemElementType = ctx.elementType === 'System';
+const isExistingElementSelection = (
+  target: ElementFormSelection | null,
+): target is ElementFormSelection & { type: 'element' | 'global' } =>
+  !!target && (target.type === 'element' || target.type === 'global');
 
-  const isExistingElementSelection = (
-    target: ElementFormSelection | null = selection,
-  ): target is ElementFormSelection & { type: 'element' | 'global' } =>
-    !!target && (target.type === 'element' || target.type === 'global');
+function useFormState(ctx: ElementFormStateCtx): SystemFormState {
+  const { selection, getElementById, updateElement, getZoneNameForElementZoneId } = ctx;
+  const isSystemElementType = ctx.elementType === 'System';
 
   const [systemSubcategory, setSystemSubcategory] = useState<string>('');
   const [systemPreset, setSystemPreset] = useState<string>('');
@@ -264,7 +233,7 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
       const currentSelection = selection;
       const selected = readSelectedSystemElement(
         currentSelection,
-        (id) => ctx.getElementById(id) as {
+        (id) => getElementById(id) as {
           type?: unknown;
           extra_json?: unknown;
           system_preset?: unknown;
@@ -296,8 +265,7 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
         ...payload,
       });
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- ctx is a fresh object literal every render (see ElementCreator.tsx's elementFormStateCtx); ctx.getElementById is itself a stable store-selector reference, so depending on the whole object would defeat memoization for no benefit (same idiom as thermalBridgeLinear.tsx's ctx.* dep arrays).
-    [selection, ctx.getElementById, systemUiMode, systemSubcategory, systemPreset],
+    [selection, getElementById, systemUiMode, systemSubcategory, systemPreset],
   );
 
   const selectedSystemElement = useMemo(() => {
@@ -305,46 +273,26 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
     if (!isSystemElementType) return null;
     return readSelectedSystemElement(
       selection,
-      (id) => ctx.getElementById(id) as {
+      (id) => getElementById(id) as {
         type?: unknown;
         extra_json?: unknown;
         system_preset?: unknown;
         subcategory?: unknown;
       } | undefined,
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- see commitSystemSelectionUpdate's dep-array comment above.
-  }, [isSystemElementType, selection, ctx.selectedElementV, ctx.getElementById]);
+  }, [isSystemElementType, selection, ctx.selectedElementV, getElementById]);
 
   const selectedSystemElementFull = useMemo(() => {
     void ctx.selectedElementV;
     if (!isSystemElementType) return null;
     if (!selection?.id) return null;
     if (selection.type !== 'element' && selection.type !== 'global') return null;
-    const element = ctx.getElementById(selection.id);
+    const element = getElementById(selection.id);
     return element?.type === 'System' ? element : null;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- see commitSystemSelectionUpdate's dep-array comment above.
-  }, [isSystemElementType, selection?.id, selection?.type, ctx.selectedElementV, ctx.getElementById]);
+  }, [isSystemElementType, selection?.id, selection?.type, ctx.selectedElementV, getElementById]);
 
-  // Re-derived locally rather than threaded through ctx — see module header's
-  // "heatSourceWetReferenceOptions / singleHeatSourceWetReferenceName ARE
-  // also forked" note. Only applySystemPresetChange below needs it; the
-  // orchestrator keeps its own separate copy for the pieces that stayed there.
-  const heatSourceWetReferenceOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const options: Array<{ value: string; label: string }> = [];
-    for (const element of Object.values(ctx.elementsById)) {
-      const value = resolveHeatSourceWetReferenceName(element);
-      if (!value || seen.has(value)) continue;
-      seen.add(value);
-      const label = element.name || value;
-      options.push({ value, label });
-    }
-    return options;
-  }, [ctx.elementsById]);
-  const singleHeatSourceWetReferenceName = useMemo(
-    () => heatSourceWetReferenceOptions.length === 1 ? heatSourceWetReferenceOptions[0].value : null,
-    [heatSourceWetReferenceOptions],
-  );
+  // The model's only heat source, the one candidate a preset's link takes (`onlyHeatSource`, its one owner).
+  const singleHeatSource = useMemo(() => onlyHeatSource(ctx.elementsById), [ctx.elementsById]);
 
   const systemSourceFromStore = useMemo<SystemElementSource>(() => {
     if (!selectedSystemElement) return 'presets';
@@ -363,13 +311,8 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
       extraJson?: Record<string, unknown> | null;
       reason: string;
     }) => {
-      if (!isExistingElementSelection()) return;
-      // TS doesn't narrow the outer `selection` closure variable from the
-      // type-predicate default-parameter call above (unlike the orchestrator's
-      // own equivalent, where `selection` is the destructured prop itself) —
-      // non-null assertion is safe here since isExistingElementSelection()
-      // just verified it.
-      const id = selection!.id;
+      if (!isExistingElementSelection(selection)) return true;
+      const id = selection.id;
       const nextSystemPreset = params.systemPreset && params.systemPreset.trim() ? params.systemPreset : undefined;
       const incomingExtra =
         params.extraJson && typeof params.extraJson === 'object' && !Array.isArray(params.extraJson)
@@ -385,9 +328,6 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
       } else if (nextExtraJson) {
         nextExtraJson[SYSTEM_SOURCE_META_KEY] = 'custom';
       }
-      setSystemSubcategory(params.subcategory);
-      setSystemPreset(nextSystemPreset ?? '');
-      setSystemUiMode(uiModeForSystemSource(params.source));
       traceSystemFlow('system-commit', {
         reason: params.reason,
         source: params.source,
@@ -399,35 +339,24 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
           !Array.isArray(nextExtraJson._pcdb),
         keys: nextExtraJson ? Object.keys(nextExtraJson) : [],
       });
-      const previous = ctx.getElementById(id);
-      const previousSourceName = previous ? resolveHeatSourceWetReferenceName(previous) : null;
-      ctx.updateElement(id, {
-        subcategory: params.subcategory,
-        system_preset: nextSystemPreset,
-        extra_json: nextExtraJson,
-      } as Partial<Element>);
-      const current = ctx.getElementById(id);
-      const nextSourceName = current ? resolveHeatSourceWetReferenceName(current) : null;
-      if (previousSourceName && nextSourceName && previousSourceName !== nextSourceName) {
-        // A shared old key cannot identify which source a circuit meant.
-        const ambiguous = Object.values(ctx.elementsById).some((element) => (
-          element.id !== id && !element.isPlaceholder && (
-            resolveHeatSourceWetReferenceName(element) === previousSourceName
-            || collectHeatSourceWetNamesFromProject({ [element.id]: element }).includes(previousSourceName)
-          )
-        ));
-        if (!ambiguous) {
-          for (const elementId of ctx.elementIds) {
-            const element = ctx.getElementById(elementId);
-            if (element?.type !== 'System') continue;
-            const extra = remapSpaceHeatSystemHeatSourceInExtraJson(element.extra_json, previousSourceName, nextSourceName);
-            if (extra) ctx.updateElement(element.id, { extra_json: extra } as Partial<Element>);
-          }
-        }
+      try {
+        updateElement(id, {
+          subcategory: params.subcategory || undefined,
+          system_preset: nextSystemPreset,
+          extra_json: nextExtraJson,
+        } as Partial<Element>);
+      } catch (error) {
+        // The one place a refused system write is caught: every caller stops on false, and the form shows only what
+        // the store took.
+        showNotice(shownErrorText(error, 'Vulcan could not change this system. Report it to Vulcan support with this model.'), { error: true });
+        return false;
       }
+      setSystemSubcategory(params.subcategory);
+      setSystemPreset(nextSystemPreset ?? '');
+      setSystemUiMode(uiModeForSystemSource(params.source));
+      return true;
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- isExistingElementSelection closes over `selection` (already listed) and is redefined every render, not a stable identity.
-    [selection, ctx.updateElement, ctx.getElementById, ctx.elementsById, ctx.elementIds, traceSystemFlow],
+    [selection, updateElement, traceSystemFlow],
   );
 
   // System UI mode follows persisted source-of-truth in the selected element
@@ -466,7 +395,7 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
       if (!isSystemElementType) return false;
       if (!selection?.id) return false;
       if (selection.type !== 'element' && selection.type !== 'global') return false;
-      const el = ctx.getElementById(selection.id) as {
+      const el = getElementById(selection.id) as {
         type?: string;
         extra_json?: unknown;
         system_preset?: string;
@@ -480,14 +409,13 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
       }
       return systemExtraJsonHasPcdb(ex);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- see commitSystemSelectionUpdate's dep-array comment above.
-    [ctx.getElementById, isSystemElementType, selection],
+    [getElementById, isSystemElementType, selection],
   );
 
   const applySystemSubcategoryChange = useCallback(
     (value: string) => {
       // A zone takes the Calculated method: the only one HEM:EPC accepts at present.
-      const name = selection?.id ? ctx.getElementById(selection.id)?.name : undefined;
+      const name = selection?.id ? getElementById(selection.id)?.name : undefined;
       // A pre-heated water source starts as one empty tank, so its form and heaters show; FHS keys it
       // itself (`preheated tank`), another schema by the row's name.
       const fixedTankKeys = Object.keys(readRecord(readRecord(readRecord(readRecord(
@@ -495,21 +423,12 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
       const extraJson = value === ZONE_UNCONDITIONED ? { [ZONE_UNCONDITIONED]: { [name || 'Unconditioned zone']: { method: 'Calculated' } } }
         : value === 'PreHeatedWaterSource' ? { PreHeatedWaterSource: { [fixedTankKeys.length === 1 ? fixedTankKeys[0]! : name || 'Pre-heated water']: {} } }
         : undefined;
+      // The store may refuse it (a pre-heated water source or zone whose name another holds): the form then stays.
+      if (!commitSystemSelectionUpdate({ source: 'custom', subcategory: value, extraJson, reason: 'subcategory-change' })) return;
       setSystemSubcategory(value);
       setSystemPreset('');
-      if (
-        selection?.id
-        && (selection.type === 'element' || selection.type === 'global')
-      ) {
-        ctx.updateElement(selection.id, {
-          subcategory: value || undefined,
-          system_preset: undefined,
-          extra_json: extraJson,
-        } as Partial<Element>);
-      }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- see commitSystemSelectionUpdate's dep-array comment above.
-    [selection, ctx.updateElement, ctx.getElementById, ctx.schemaPort, ctx.schemaMode],
+    [selection, getElementById, ctx.schemaPort, ctx.schemaMode, commitSystemSelectionUpdate],
   );
 
   const handleSystemSubcategoryChange = useCallback(
@@ -551,11 +470,11 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
         const parsedRaw = withoutPresetPrimaryPipework(JSON.parse(raw) as Record<string, unknown>);
         const selectedElement =
           selection?.id && (selection.type === 'element' || selection.type === 'global')
-            ? ctx.getElementById(selection.id)
+            ? getElementById(selection.id)
             : null;
         const selectedZoneName =
           selectedElement?.zoneId
-            ? ctx.getZoneNameForElementZoneId(selectedElement.zoneId)
+            ? getZoneNameForElementZoneId(selectedElement.zoneId)
             : null;
         const parsed =
           systemSubcategory === 'SpaceHeatSystem' && selectedElement?.type === 'System'
@@ -564,36 +483,37 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
                 selectedElement.extra_json,
                 selectedElement.name || 'Space heating',
                 selectedZoneName,
-                singleHeatSourceWetReferenceName,
+                singleHeatSource?.name ?? null,
               )
-            : parsedRaw;
-        setSystemPreset(nextPreset);
+            : systemSubcategory === 'HotWaterSource' ? hotWaterPresetExtraJson(parsedRaw, singleHeatSource) : parsedRaw;
         if (
           selection?.id
           && (selection.type === 'element' || selection.type === 'global')
         ) {
-          commitSystemSelectionUpdate({
+          // A refused preset does not show as chosen.
+          if (!commitSystemSelectionUpdate({
             source: 'presets',
             subcategory: systemSubcategory,
             systemPreset: nextPreset,
             extraJson: parsed,
             reason: 'preset-dropdown-change',
-          });
+          })) return;
         }
+        setSystemPreset(nextPreset);
       } catch (e) {
         console.warn(`[System] Failed to load preset ${dir}/${nextPreset}.json`, e);
-        alert(`Failed to load system preset "${nextPreset}".`);
+        showNotice(`Vulcan could not open the system preset ${systemPresetLabel(systemPresetOptions, nextPreset)}.`, { error: true });
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- see commitSystemSelectionUpdate's dep-array comment above.
     [
       selection,
       systemSubcategory,
       ctx.workspaceResourcePort,
-      ctx.getElementById,
-      ctx.getZoneNameForElementZoneId,
-      singleHeatSourceWetReferenceName,
+      getElementById,
+      getZoneNameForElementZoneId,
+      singleHeatSource,
       commitSystemSelectionUpdate,
+      systemPresetOptions,
     ],
   );
 
@@ -611,7 +531,7 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
 
   const handlePcdbSystemApply = useCallback(
     (payload: { subcategory: string; extraJson: Record<string, unknown> }) => {
-      if (!isExistingElementSelection()) return;
+      if (!isExistingElementSelection(selection)) return;
       traceSystemFlow('pcdb-apply-start', {
         payloadSubcategory: payload.subcategory,
         payloadHasPcdb:
@@ -620,20 +540,18 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
           !Array.isArray(payload.extraJson._pcdb),
         payloadKeys: Object.keys(payload.extraJson ?? {}),
       });
-      setSystemSubcategory(payload.subcategory);
-      commitSystemSelectionUpdate({
+      if (!commitSystemSelectionUpdate({
         source: 'pcdb',
         subcategory: payload.subcategory,
         systemPreset: '',
         extraJson: payload.extraJson,
         reason: 'pcdb-apply',
-      });
+      })) return;
       traceSystemFlow('pcdb-apply-committed', {
         payloadSubcategory: payload.subcategory,
       });
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- isExistingElementSelection closes over `selection` (already reachable via traceSystemFlow/commitSystemSelectionUpdate's own deps), redefined every render.
-    [traceSystemFlow, commitSystemSelectionUpdate],
+    [selection, traceSystemFlow, commitSystemSelectionUpdate],
   );
 
   const clearSystemToPcdbShell = useCallback(() => {
@@ -671,6 +589,7 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
         `input/batch_parameters/${dir}/${first}.json`,
       );
       const nextExtraJson = withoutPresetPrimaryPipework(JSON.parse(raw) as Record<string, unknown>);
+      // A refused preset says why (`commitSystemSelectionUpdate`); the row stays as it was.
       commitSystemSelectionUpdate({
         source: 'presets',
         subcategory: systemSubcategory,
@@ -718,7 +637,7 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
   const systemTypeOptions = useMemo(() => {
     if (!isSystemElementType || !systemSubcategory || ctx.schemaPort.availability !== 'available') return [];
     return withUnsupportedOptions(systemPlantTypes(ctx.schemaPort.getRootSchema(ctx.schemaMode), systemSubcategory)
-      .map((value) => ({ value, label: SYSTEM_TYPE_LABELS[value] ?? value })), unsupportedChoices, systemSubcategory, 'type');
+      .map((value) => ({ value, label: valueLabel(value) })), unsupportedChoices, systemSubcategory, 'type');
   }, [isSystemElementType, systemSubcategory, ctx.schemaPort, ctx.schemaMode, unsupportedChoices]);
 
   const systemCategoryOptions = useMemo(() => {
@@ -756,7 +675,7 @@ function useFormState(ctx: ElementFormStateCtx): SystemFormState {
     const [, existing] = Object.entries(readRecord(readRecord(selectedSystemElementFull.extra_json)[systemSubcategory]))[0] ?? [];
     // Another type's inputs do not carry over: ask before clearing a plant that has any.
     if (existing && Object.keys(readRecord(existing)).some((key) => key !== 'type')) {
-      setPendingSystemAction({ kind: 'type', value: type, question: `Change ${SYSTEM_TYPE_LABELS[systemPlantType] ?? systemPlantType} to ${SYSTEM_TYPE_LABELS[type] ?? type}?` });
+      setPendingSystemAction({ kind: 'type', value: type, question: `Change ${valueLabel(systemPlantType)} to ${valueLabel(type)}?` });
       return;
     }
     applySystemTypeChange(type);
@@ -903,16 +822,17 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
       systemPlantCount,
       systemCategoryOptions,
     } = state;
-    const { elementType, renderFieldLabel, elementsById, productCatalogue, hemDatabaseProducts, systemHasProductSlot, renderSpaceHeatSystemEmitterManager } = ctx;
+    const { elementType, fieldId, renderFieldLabel, elementsById, productCatalogue, hemDatabaseProducts, systemHasProductSlot, renderSpaceHeatSystemEmitterManager } = ctx;
     const zoneRow = systemSubcategory === ZONE_UNCONDITIONED;
     const categoryOptions = [...systemCategoryOptions,
       ...(takesUnconditionedZones(state.rootSchema, ctx.existingBuilding) || zoneRow
         ? [{ value: ZONE_UNCONDITIONED, label: SYSTEM_SUBCATEGORY_LABELS[ZONE_UNCONDITIONED] }] : [])];
     const categoryField = (
       <>
-        {renderFieldLabel('Category:', elementType)}
+        {renderFieldLabel(fieldId('system_category'), 'Category:', elementType, 'system_category')}
         <div className="element-input">
           <StandardDropdown
+            id={fieldId('system_category')}
             value={systemSubcategory}
             onChange={handleSystemSubcategoryChange}
             options={categoryOptions}
@@ -942,7 +862,7 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
     const typeField = showType ? (
       <>
         <div className="element-label">Type</div>
-        <div className="element-input">
+        <div className="element-input" ref={ctx.registerBaseFieldRef(PLANT_TYPE_FIELD)}>
           <StandardDropdown value={systemPlantType} onChange={handleSystemTypeChange} options={systemTypeOptions} placeholder="Choose" variant="ghost" size="md" />
         </div>
       </>
@@ -963,20 +883,37 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
             }}
           />
         </div>
-        {typeof tank[1].location === 'string' || (ctx.targetBlocked instanceof Set && !blocksField(ctx.targetBlocked, childPointer(childPointer('/HotWaterSource', tank[0]), 'location')))
-          ? null : <div className="field-source-note">Required, no default</div>}
+        {/* Once the live check has run, its own message is the one shown here. */}
+        {typeof tank[1].location === 'string' || ctx.targetBlocked instanceof Set ? null : <div className="field-source-note">Required, no default</div>}
       </div>
     ) : null;
     const typeRow = tankLocation
-      ? <div style={{ display: 'grid', gridTemplateColumns: typeField ? 'minmax(0, 1fr) auto' : '1fr', gap: 8, alignItems: 'start' }}>{typeField ? <div>{typeField}</div> : null}{tankLocation}</div>
+      ? <div data-message-row style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: 8, alignItems: 'start' }}>{typeField ? <div>{typeField}</div> : null}{tankLocation}</div>
       : typeField;
+    // With more than one heating system, an existing building on HEM:EPC states the floor each one heats.
+    const heatedFloorArea = systemSubcategory === 'SpaceHeatSystem' && selectedSystemElementFull ? (
+      <HeatedFloorArea
+        row={selectedSystemElementFull}
+        hidden={ctx.hidden(HEATED_FLOOR_AREA)}
+        derived={ctx.derivedDefaults}
+        fieldId={fieldId(HEATED_FLOOR_AREA)}
+        fieldRef={ctx.registerBaseFieldRef(HEATED_FLOOR_AREA)}
+        renderLabel={(id, label, source) => renderFieldLabel(id, label, elementType, HEATED_FLOOR_AREA, source)}
+        commit={(area) => {
+          const extra = { ...readRecord(selectedSystemElementFull.extra_json) };
+          if (area === undefined) delete extra[HEATED_FLOOR_AREA];
+          else extra[HEATED_FLOOR_AREA] = area;
+          ctx.updateElement(selectedSystemElementFull.id, { extra_json: extra } as Partial<Element>);
+        }}
+      />
+    ) : null;
     return (
       <>
         {productCatalogue ? (
           <div className="element-editor-segment">
             <div className="element-editor-segment__label">Source</div>
             {/* The PCDB list starts loading as the pointer or focus reaches the control. */}
-            <div onPointerEnter={productCatalogue.prefetchSystemSource} onFocus={productCatalogue.prefetchSystemSource}>
+            <div role="presentation" onPointerEnter={productCatalogue.prefetchSystemSource} onFocus={productCatalogue.prefetchSystemSource}>
               <CompactSegmentedControl
                 ariaLabel="Source"
                 value={systemUiMode}
@@ -992,6 +929,7 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
             {typeRow}
             {ctx.productSlots}
             {systemSubcategory === 'SpaceHeatSystem' ? renderSpaceHeatSystemEmitterManager() : null}
+            {heatedFloorArea}
           </>
         ) : !productCatalogue || systemUiMode === 'presets' ? (
           <>
@@ -1001,10 +939,11 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
             {hemDatabaseProducts ? null : (
               <>
                 {/* A system changed after its preset was applied says so once, in the label row; its list then shows the preset it started from. */}
-                {renderFieldLabel('Preset:', elementType, undefined, systemPreset && systemSourceFromStore === 'custom'
+                {renderFieldLabel(fieldId('system_preset'), 'Preset:', elementType, 'system_preset', systemPreset && systemSourceFromStore === 'custom'
                   ? <SourceNote title="Changed from this preset. The changes are saved in this model only.">edited</SourceNote> : undefined)}
-                <div className="element-input" ref={ctx.registerBaseFieldRefs('system_preset')}>
+                <div className="element-input" ref={ctx.registerBaseFieldRefs(['system_preset', PLANT_TYPE_FIELD])}>
                   <StandardDropdown
+                    id={fieldId('system_preset')}
                     value={systemPreset}
                     onChange={handleSystemPresetChange}
                     options={systemPresetDropdownOptions}
@@ -1016,6 +955,7 @@ export const systemFormModule: ElementFormModule<SystemFormState> = {
               </>
             )}
             {systemSubcategory === 'SpaceHeatSystem' ? renderSpaceHeatSystemEmitterManager() : null}
+            {heatedFloorArea}
           </>
         ) : productCatalogue.renderSystemSource({
           active: true,

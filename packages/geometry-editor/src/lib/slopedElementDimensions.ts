@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { roundToTwoDecimals, pitchFacing } from '../geometry/constants';
+import { roundToTwoDecimals, pitchFacing, PLAN_MM } from '../geometry/constants';
 import {
   computeSlopedPolygonInwardNormal2D,
   elevationAtSlopedVertexM,
@@ -280,11 +280,17 @@ export const getSlopedPolygonSurfaceArea = (
   return planarPolygonArea3D(liftedPoints);
 };
 
+/**
+ * A dimension to the save's centimetre, but one above float noise (`PLAN_MM`²) never to 0: HEM takes no member of area or
+ * width 0, and writing 0.01 for a true value under it moves it by less than one saved unit (0.01).
+ */
+const roundAbove0 = (v: number) => (v > PLAN_MM * PLAN_MM ? Math.max(0.01, roundToTwoDecimals(v)) : roundToTwoDecimals(v));
+
 /** The one place a sloped element's scalar dimensions are rounded, from unrounded inputs. */
 const roundSlopedDimensions = (width: number, height: number, area: number): SlopedElementDimensions => ({
-  width: roundToTwoDecimals(width),
-  height: roundToTwoDecimals(height),
-  area: roundToTwoDecimals(area),
+  width: roundAbove0(width),
+  height: roundAbove0(height),
+  area: roundAbove0(area),
 });
 
 /** Unrounded low-edge length and surface area of a bottom-edge sloped polygon. */

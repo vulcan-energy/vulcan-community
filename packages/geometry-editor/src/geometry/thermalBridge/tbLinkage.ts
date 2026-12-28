@@ -13,7 +13,7 @@ import {
 } from './thermalBridgeTolerances';
 
 /** Midpoint of a 3D segment (TB proposal coordinates, dedupe, etc.). */
-export function midpoint3(
+function midpoint3(
   a: { x: number; y: number; z: number },
   b: { x: number; y: number; z: number },
 ): { x: number; y: number; z: number } {
@@ -22,13 +22,6 @@ export function midpoint3(
     y: (a.y + b.y) / 2,
     z: (a.z + b.z) / 2,
   };
-}
-
-export function dist3(
-  a: { x: number; y: number; z: number },
-  b: { x: number; y: number; z: number },
-): number {
-  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
 
 export function tbSegmentMidpoint(tb: ThermalBridgeLinear): { x: number; y: number; z: number } | null {
@@ -152,7 +145,7 @@ export function tbPlanAlignmentMessageForMatchedEdge(
   const vty = tdy / tlen;
   const dot = Math.abs(vtx * ux + vty * uy);
   if (dot < TB_PLAN_EDGE_PARALLEL_MIN_ABS_DOT) {
-    return 'TB plan direction is not parallel to the matched host edge — check placement.';
+    return 'The line does not run along the edge of its element. Move the line onto the edge.';
   }
 
   const marginT = TB_ENDPOINT_EDGE_MARGIN_M / elen;
@@ -165,7 +158,7 @@ export function tbPlanAlignmentMessageForMatchedEdge(
     const apy = p.y - ay;
     const tRaw = (apx * abx + apy * aby) / segLen2;
     if (tRaw < -marginT || tRaw > 1 + marginT) {
-      return 'TB endpoints project outside the matched host edge segment — check length or parent edge.';
+      return 'The line goes past the ends of the edge of its element. Change its length, or link it to the correct element.';
     }
   }
   return null;
@@ -238,6 +231,59 @@ export function readThermalBridgeSourceHostIds(extra: Record<string, unknown> | 
     primary: typeof a === 'string' && a.trim() ? a.trim() : undefined,
     secondary: typeof b === 'string' && b.trim() ? b.trim() : undefined,
   };
+}
+
+/**
+ * The saved hosts of a line that this model does not hold: each by the name the file saved (a `*_name`
+ * key the open could not resolve), or undefined when only a stale id is left.
+ */
+export function missingSourceHostNames(
+  extra: Record<string, unknown> | undefined,
+  elementsById: Record<string, unknown>,
+): Array<string | undefined> {
+  const raw = extra?.thermal_bridge_source;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const o = raw as Record<string, unknown>;
+  return (['host_wall', 'host_wall_b'] as const).flatMap((key) => {
+    const name = typeof o[`${key}_name`] === 'string' ? String(o[`${key}_name`]).trim() : '';
+    if (name) return [name];
+    const id = typeof o[`${key}_id`] === 'string' ? String(o[`${key}_id`]).trim() : '';
+    return id && !elementsById[id] ? [undefined] : [];
+  });
+}
+
+/** One sentence for a line linked to hosts the model does not hold, each named as the user named it. A stale id does not say whether it was a wall or a roof slope. */
+export function missingHostsMessage(what: string, names: ReadonlyArray<string | undefined>): string {
+  const named: string[] = [];
+  let unnamed = 0;
+  for (const name of names) {
+    if (name) named.push(`"${name}"`);
+    else unnamed += 1;
+  }
+  const listed = [...named, ...unnamed ? [unnamed === 1 ? 'a wall or roof' : 'two walls or roofs'] : []].join(' and ');
+  return `This ${what} is linked to ${listed}, which ${names.length > 1 ? 'are' : 'is'} not in the model.`;
+}
+
+/** The `thermal_bridge_source` keys that hold the runtime ids of the elements a bridge joins. */
+export const THERMAL_BRIDGE_SOURCE_HOST_ID_KEYS = ['host_wall_id', 'host_wall_b_id', 'host_floor_id'] as const;
+/**
+ * The two elements a bridge is the junction of. `host_floor_id` is left out: only an adopted
+ * detailed junction writes it, and a floor redrawn under it is found again by its role.
+ */
+export const THERMAL_BRIDGE_JUNCTION_HOST_ID_KEYS = ['host_wall_id', 'host_wall_b_id'] as const;
+
+/** The ids of the elements a thermal bridge joins, as its `thermal_bridge_source` names them under `keys`. */
+export function thermalBridgeSourceHostIds(
+  element: Element,
+  keys: readonly string[] = THERMAL_BRIDGE_SOURCE_HOST_ID_KEYS,
+): string[] {
+  if (element.type !== 'ThermalBridgeLinear' && element.type !== 'ThermalBridgePoint') return [];
+  const source = element.extra_json?.thermal_bridge_source;
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return [];
+  return keys.flatMap((key) => {
+    const id = (source as Record<string, unknown>)[key];
+    return typeof id === 'string' && id.trim() ? [id.trim()] : [];
+  });
 }
 
 /** Legacy alias for E16/E17 code paths that specifically require two wall hosts. */

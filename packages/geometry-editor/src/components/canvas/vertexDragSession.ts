@@ -30,7 +30,7 @@ type VertexDragTarget = VertexNodeRef & {
   getStage?: () => VertexStageNode | null;
 };
 
-export type VertexPositionUpdate = {
+type VertexPositionUpdate = {
   elementId: string;
   vertexIndex: number;
   newPosition: { x: number; y: number; z: number };
@@ -139,7 +139,7 @@ export function endVertexDrag(): void {
   anyVertexDragActive = false;
 }
 
-export function buildActiveVertexDragUpdates(): VertexPositionUpdate[] {
+function buildActiveVertexDragUpdates(): VertexPositionUpdate[] {
   return buildVertexDragUpdatesFromState(vertexDragState);
 }
 
@@ -173,7 +173,7 @@ export function finalizeVertexDragFromState(
   return updates.length > 0;
 }
 
-export function isVertexDragBuildingElement(element: Element | undefined): boolean {
+function isVertexDragBuildingElement(element: Element | undefined): boolean {
   return element?.type === 'BuildingElementOpaque' ||
     element?.type === 'BuildingElementTransparent' ||
     element?.type === 'BuildingElementGround' ||
@@ -266,7 +266,7 @@ export function buildVertexDragStateForElement({
   };
 }
 
-export function buildVertexDragUpdatesFromState(state: VertexDragState | null): VertexPositionUpdate[] {
+function buildVertexDragUpdatesFromState(state: VertexDragState | null): VertexPositionUpdate[] {
   if (!state?.connectedElementWorldCoords) return [];
 
   const updates: VertexPositionUpdate[] = [];
@@ -332,7 +332,7 @@ export function buildVertexLengthPillsFromState(
   return pills;
 }
 
-export function recordVertexDragWorldPosition(
+function recordVertexDragWorldPosition(
   state: VertexDragState | null,
   elementId: string,
   vertexIndex: number,

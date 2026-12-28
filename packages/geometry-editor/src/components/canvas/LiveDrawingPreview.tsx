@@ -3,11 +3,11 @@
 
 import { memo, useSyncExternalStore } from 'react';
 import { DrawingPreview, type DrawingPreviewProps } from './DrawingPreview';
-import type { DrawingPreviewSignal } from './drawingPreviewSignal';
+import type { DrawingPreviewLiveState, DrawingPreviewSignal } from './drawingPreviewSignal';
 
 type LiveDrawingPreviewProps = Omit<
   DrawingPreviewProps,
-  'drawCursor' | 'drawAngleSnapped' | 'segmentLengthPreview' | 'drawBends'
+  keyof DrawingPreviewLiveState
 > & {
   previewSignal: DrawingPreviewSignal;
 };
@@ -25,10 +25,7 @@ export const LiveDrawingPreview = memo<LiveDrawingPreviewProps>(function LiveDra
   return (
     <DrawingPreview
       {...props}
-      drawCursor={livePreview.drawCursor}
-      drawAngleSnapped={livePreview.drawAngleSnapped}
-      segmentLengthPreview={livePreview.segmentLengthPreview}
-      drawBends={livePreview.drawBends}
+      {...livePreview}
     />
   );
 });

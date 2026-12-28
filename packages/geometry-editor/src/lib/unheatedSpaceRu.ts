@@ -131,7 +131,7 @@ const CORRIDOR_ROWS = new Set<CorridorRowId>([
   'not_exp_above_or_below',
 ]);
 
-export const DEFAULT_RU_CALCULATOR_FORMULA_V1: RuCalculatorFormulaStateV1 = {
+const DEFAULT_RU_CALCULATOR_FORMULA_V1: RuCalculatorFormulaStateV1 = {
   sumMode: 'combined',
   ai: '',
   sumAeUe: '',
@@ -142,7 +142,7 @@ export const DEFAULT_RU_CALCULATOR_FORMULA_V1: RuCalculatorFormulaStateV1 = {
   n: '3',
 };
 
-export const DEFAULT_RU_CALCULATOR_TABLE_V1: RuCalculatorTableStateV1 = {
+const DEFAULT_RU_CALCULATOR_TABLE_V1: RuCalculatorTableStateV1 = {
   tableCategory: 'garage_single',
   garageRow: 'single_full_three',
   garageEnvelope: 'outside',

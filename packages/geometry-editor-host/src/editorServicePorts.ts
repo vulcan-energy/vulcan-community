@@ -37,10 +37,31 @@ const GeometrySourceComparisonPortContext =
     unavailableGeometrySourceComparisonPort,
   );
 
+/** A website guide's path, such as `/docs/build-geometry-section-guide#edit-one-element`. */
+export type GuidePath = `/docs/${string}#${string}`;
+
+/** The full address of a guide on the host's website. A host with no website gives none, and help shows no link. */
+export type GuideUrlPort = ((path: GuidePath) => string) | null;
+
+const GuideUrlPortContext = createContext<GuideUrlPort>(null);
+
+/**
+ * A guide diagram's SVG markup, by its id, with its ids and styles kept to itself. The host owns the diagrams; a host
+ * with none gives none, and help shows no diagram. With `part` (a field, `<Kind>:<key>`, or one of its options,
+ * `<Kind>:<key>=<value>`), the diagram is cut to that part, so a field's help shows it large enough to read.
+ */
+export type GuideDiagramPort = ((id: string, part?: string) => string | null) | null;
+
+const GuideDiagramPortContext = createContext<GuideDiagramPort>(null);
+
 export type GeometryEditorServicePortsProviderProps = Readonly<{
   schemaPort: GeometrySchemaPort;
   workspaceResourcePort: GeometryWorkspaceResourcePort;
   sourceComparisonPort?: GeometrySourceComparisonPort;
+  /** Where help's guide links go (`Tooltip`). */
+  guideUrl?: GuideUrlPort;
+  /** The diagrams help shows (`Tooltip`). */
+  guideDiagram?: GuideDiagramPort;
   children: ReactNode;
 }>;
 
@@ -49,6 +70,8 @@ export function GeometryEditorServicePortsProvider({
   schemaPort,
   workspaceResourcePort,
   sourceComparisonPort = unavailableGeometrySourceComparisonPort,
+  guideUrl = null,
+  guideDiagram = null,
   children,
 }: GeometryEditorServicePortsProviderProps): ReactElement {
   return createElement(
@@ -60,7 +83,8 @@ export function GeometryEditorServicePortsProvider({
       createElement(
         GeometrySourceComparisonPortContext.Provider,
         { value: sourceComparisonPort },
-        children,
+        createElement(GuideUrlPortContext.Provider, { value: guideUrl },
+          createElement(GuideDiagramPortContext.Provider, { value: guideDiagram }, children)),
       ),
     ),
   );
@@ -87,4 +111,12 @@ export function useGeometryWorkspaceResourcePort(): GeometryWorkspaceResourcePor
 
 export function useGeometrySourceComparisonPort(): GeometrySourceComparisonPort {
   return useContext(GeometrySourceComparisonPortContext);
+}
+
+export function useGuideUrlPort(): GuideUrlPort {
+  return useContext(GuideUrlPortContext);
+}
+
+export function useGuideDiagramPort(): GuideDiagramPort {
+  return useContext(GuideDiagramPortContext);
 }

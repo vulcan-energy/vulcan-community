@@ -38,7 +38,7 @@ describe('openingCarry', () => {
     const changed = win('c', { _windowSecurityRiskUserOverride: true, extra_json: { security_risk: false } });
     expect(openingCarry(changed)).toMatchObject({ _windowSecurityRiskUserOverride: true, extra_json: { security_risk: false } });
     // An older file states it with the marker only.
-    expect(openingCarry(win('m', { extra_json: { security_risk: true, _window_security_risk_user_override: true } })))
+    expect(openingCarry(win('m', { extra_json: { security_risk: true, _security_risk_chosen: true } })))
       .toMatchObject({ _windowSecurityRiskUserOverride: true, extra_json: { security_risk: true } });
   });
 
@@ -65,12 +65,12 @@ describe('openingCarry', () => {
     expect(openingCarry(win('e', { height: undefined, base_height: undefined, extra_json: {} }))).toBeNull();
   });
 
-  it('names a carried trickle vent and a changed security risk too', () => {
-    expect(openingCarrySummary({ extra_json: { has_trickle_vent: true, security_risk: false } } as never)).toBe('trickle vent · security risk: no');
+  it('names a changed security risk too', () => {
+    expect(openingCarrySummary({ extra_json: { security_risk: false } } as never)).toBe('security risk: no');
   });
 
   it('summarises for the toolbar', () => {
-    expect(openingCarrySummary(openingCarry(win('1'))!)).toBe('1.20 m high · sill 0.90 m · Half opening top · Double, PVC, 16mm · shading: Common roof');
+    expect(openingCarrySummary(openingCarry(win('1'))!)).toBe('1.20 m high · sill 0.90 m · Hinged, top half only · Double, PVC, 16mm · shading: Common roof');
   });
 });
 
@@ -112,7 +112,7 @@ describe('after-edit apply', () => {
     const source = win('1', { _windowSecurityRiskUserOverride: true, extra_json: { security_risk: true } } as never);
     expect(carryPatch(win('2', { extra_json: { security_risk: true } }), source, ['_windowSecurityRiskUserOverride', 'extra.security_risk']))
       .toEqual({ _windowSecurityRiskUserOverride: true, extra_json: { security_risk: true } });
-    const older = win('1', { extra_json: { security_risk: true, _window_security_risk_user_override: true } });
+    const older = win('1', { extra_json: { security_risk: true, _security_risk_chosen: true } });
     expect(carryPatch(win('2'), older, ['_windowSecurityRiskUserOverride'])).toEqual({ _windowSecurityRiskUserOverride: true });
   });
 
@@ -184,7 +184,7 @@ describe('a window sill means the same on every floor', () => {
   const upstairs = win('u', { parent_element: 'Wall (N)', base_height: 6.4, coordinates: [{ x: 1, y: 0, z: 2 }, { x: 2, y: 0, z: 2 }] });
   const model = {
     elementsById: Object.fromEntries([wall('Wall (S)', 0, 0), wall('Wall (N)', 2, 5.6), upstairs].map((el) => [el.id, el])),
-    floors: [{ id: 'f3', name: '2', zIndex: 2, height: 2.8, baseHeight: 5.6, baseHeightUserOverride: true }],
+    floors: [{ id: 'f3', name: '2', zIndex: 2, height: 2.8, baseHeight: 5.6, baseHeightUserOverride: true, isRoofSpace: false }],
   };
 
   it('reads above the window\'s wall foot, and writes back above the ground', () => {

@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   alignHostedSlopedPanelToHostOrientation,
+  hostedSlopedOpeningEavesFirst,
   buildHostDerivedPatch,
   defaultPvPlacement,
   deriveFromHostRoof,
@@ -29,7 +30,6 @@ const square = (x0: number, y0: number, side: number, z = 0) => [
 
 const makeRoof = (overrides: Partial<BuildingElementOpaque> & { id: string }): BuildingElementOpaque =>
   ({
-    id: overrides.id,
     name: overrides.name ?? 'Roof',
     type: 'BuildingElementOpaque',
     parent_element: null,
@@ -44,7 +44,6 @@ const makeRoof = (overrides: Partial<BuildingElementOpaque> & { id: string }): B
 
 const makePanel = (overrides: Partial<OnSiteGeneration> & { id: string }): OnSiteGeneration =>
   ({
-    id: overrides.id,
     name: 'Panel',
     type: 'OnSiteGeneration',
     parent_element: null,
@@ -57,7 +56,6 @@ const makeOpening = (
   overrides: Partial<BuildingElementTransparent> & { id: string },
 ): BuildingElementTransparent =>
   ({
-    id: overrides.id,
     name: 'Rooflight',
     type: 'BuildingElementTransparent',
     parent_element: null,
@@ -145,13 +143,13 @@ describe('pvHostDerivation – isPanelFullyOnRoof', () => {
   it('true when every panel vertex is inside the roof polygon', () => {
     const roof = makeRoof({ id: 'r1', coordinates: square(0, 0, 10) });
     const panel = makePanel({ id: 'p1', coordinates: square(2, 2, 4) });
-    expect(isPanelFullyOnRoof(panel, roof)).toBe(true);
+    expect(isPanelFullyOnRoof(panel, [roof])).toBe(true);
   });
 
   it('false when one panel vertex is outside the roof polygon', () => {
     const roof = makeRoof({ id: 'r1', coordinates: square(0, 0, 10) });
     const panel = makePanel({ id: 'p1', coordinates: square(8, 8, 4) }); // overhangs +x and +y
-    expect(isPanelFullyOnRoof(panel, roof)).toBe(false);
+    expect(isPanelFullyOnRoof(panel, [roof])).toBe(false);
   });
 });
 
@@ -165,7 +163,7 @@ describe('pvHostDerivation – deriveFromHostRoof', () => {
     const panel = makePanel({ id: 'panel', coordinates: square(2, 2, 1) });
     const panelCentroid = polygonPlanCentroid(panel.coordinates);
 
-    expect(deriveFromHostRoof(panel, roof, undefined, 0).orientation360).toBe(90);
+    expect(deriveFromHostRoof(panel, roof, {}, undefined, 0).orientation360).toBe(90);
     const aligned = alignHostedSlopedPanelToHostOrientation(panel, roof, 0);
     expect(aligned).not.toBeNull();
     expect(polygonPlanCentroid(aligned!)?.x).toBeCloseTo(panelCentroid!.x, 12);
@@ -188,7 +186,7 @@ describe('pvHostDerivation – deriveFromHostRoof', () => {
       coordinates: square(0, 0, 10),
     });
     const panel = makePanel({ id: 'p1', coordinates: square(2, 2, 1) });
-    const derived = deriveFromHostRoof(panel, roof, undefined);
+    const derived = deriveFromHostRoof(panel, roof, {}, undefined);
     expect(derived.pitch).toBe(35);
     expect(derived.orientation360).toBe(90);
     expect(typeof derived.base_height).toBe('number');
@@ -209,8 +207,8 @@ describe('pvHostDerivation – deriveFromHostRoof', () => {
     const lowPanel = makePanel({ id: 'low', coordinates: square(1, 1, 1) });
     const highPanel = makePanel({ id: 'high', coordinates: square(1, 8, 1) });
 
-    const lowDerived = deriveFromHostRoof(lowPanel, roof, undefined);
-    const highDerived = deriveFromHostRoof(highPanel, roof, undefined);
+    const lowDerived = deriveFromHostRoof(lowPanel, roof, {}, undefined);
+    const highDerived = deriveFromHostRoof(highPanel, roof, {}, undefined);
 
     expect(lowDerived.base_height).toBeDefined();
     expect(highDerived.base_height).toBeDefined();
@@ -228,7 +226,7 @@ describe('pvHostDerivation – deriveFromHostRoof', () => {
       coordinates: square(0, 0, 10),
     });
     const panel = makePanel({ id: 'p1', coordinates: square(2, 2, 1) });
-    const derived = deriveFromHostRoof(panel, flat, undefined);
+    const derived = deriveFromHostRoof(panel, flat, {}, undefined);
     expect(derived.base_height).toBeCloseTo(6.2, 5);
     expect(derived.pitch).toBe(0);
   });
@@ -284,5 +282,17 @@ describe('defaultPvPlacement', () => {
     expect(patch.coordinates).toHaveLength(4);
     expect(patch.coordinates.every((p) => p.x >= 0 && p.x <= 10 && p.y >= 0 && p.y <= 10 && p.z === 3)).toBe(true);
     expect(patch.extra_json).toMatchObject({ _pv_footprint_flip: false, _pv_bottom_is_long: true });
+  });
+});
+
+describe('pvHostDerivation – hostedSlopedOpeningEavesFirst', () => {
+  it.each([0, 90])('starts a stepped roof window at its lowest edge, not a higher step that faces the same way (north offset %i°)', (offset) => {
+    // A roof falling to y = 0 (its first edge). The window, anticlockwise, drawn from a step 0.3 m up the slope: the
+    // step (y = 1.3) and the foot (y = 1) both face as the roof does; the foot is lower. A north offset turns both
+    // bearings alike, and down the slope stays -y on plan.
+    const roof = makeRoof({ id: 'r1', coordinates: square(0, 0, 10) });
+    const drawn = [[2, 1.3], [2.5, 1.3], [2.5, 1], [3, 1], [3, 2], [2, 2]].map(([x, y]) => ({ x: x!, y: y!, z: 0 }));
+    const ordered = hostedSlopedOpeningEavesFirst({ coordinates: drawn }, roof, offset);
+    expect(ordered?.map((c) => [c.x, c.y])).toEqual([[2.5, 1], [3, 1], [3, 2], [2, 2], [2, 1.3], [2.5, 1.3]]);
   });
 });

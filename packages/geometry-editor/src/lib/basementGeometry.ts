@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { BuildingElementGround, Element } from '../geometry/types';
-import { findLinkedGroundSlabForLineElement } from './suspendedFloorGeometry';
+import { findLinkedGroundSlabForLineElement, storeyOfPoints } from './suspendedFloorGeometry';
 
 type LineGroundHost = {
   zoneId?: string;
   parent_element: string | null;
-  coordinates: Array<{ x: number; y: number }>;
+  coordinates: Array<{ x: number; y: number; z?: number }>;
 };
 
 function finitePositiveNumber(value: unknown): number | null {
@@ -23,7 +23,7 @@ export function isBasementGroundElement(g: BuildingElementGround): boolean {
   return g.floor_type === 'Heated_basement' || g.floor_type === 'Unheated_basement';
 }
 
-export function readBasementDepthFloorM(g: BuildingElementGround): number | null {
+function readBasementDepthFloorM(g: BuildingElementGround): number | null {
   const direct = finitePositiveNumber(g.depth_basement_floor);
   if (direct !== null) return direct;
   const extra = g.extra_json && typeof g.extra_json === 'object' && !Array.isArray(g.extra_json)
@@ -57,7 +57,7 @@ export function basementGroundElementSurfaceElevationM(g: BuildingElementGround)
 }
 
 /** External wall base target for walls linked to a basement ground element. */
-export function basementExternalWallBaseHeightTargetM(g: BuildingElementGround): number | null {
+function basementExternalWallBaseHeightTargetM(g: BuildingElementGround): number | null {
   return basementGroundElementSurfaceElevationM(g);
 }
 
@@ -65,8 +65,12 @@ export function findLinkedBasementGroundForLineElement(
   line: LineGroundHost,
   elements: Element[],
 ): { ground: BuildingElementGround; targetBaseHeightM: number } | null {
+  // Only the walls of the basement's own storey stand on its floor: a wall above it along the same
+  // edge (or naming it) stands on the storey below.
+  const lineStorey = storeyOfPoints(line.coordinates);
   const basementGrounds = elements.filter((e): e is BuildingElementGround => {
-    return e.type === 'BuildingElementGround' && e.zoneId === line.zoneId && isBasementGroundElement(e);
+    return e.type === 'BuildingElementGround' && e.zoneId === line.zoneId && isBasementGroundElement(e)
+      && storeyOfPoints(e.coordinates) === lineStorey;
   });
   const linked = findLinkedGroundSlabForLineElement(line, basementGrounds);
   if (!linked) return null;

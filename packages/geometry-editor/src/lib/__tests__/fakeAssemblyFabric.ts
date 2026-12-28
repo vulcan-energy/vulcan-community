@@ -38,6 +38,7 @@ export const fakeAssemblyFabric: AssemblyFabricCalculator = (json, elementType, 
   const voidIndex = layers.findIndex(wellVentilated);
   const suspended = ground && floorType === 'Suspended_floor';
   if (suspended && voidIndex < 0) errors.push('Suspended floors need one well ventilated cavity to mark the underfloor void.');
+  if (suspended && layers.filter(wellVentilated).length > 1) errors.push('Only one ventilated underfloor void is supported in a suspended-floor assembly.');
   const above = voidIndex >= 0 ? layers.slice(0, voidIndex) : layers;
   const main = sum(above, errors);
   const below = suspended && voidIndex >= 0 ? sum(layers.slice(voidIndex + 1), errors).r : 0;

@@ -13,6 +13,7 @@ import type {
 import { geometryDocumentContentsEqual } from '../../../packages/geometry-document/src/documentContents';
 import type { GeometryStoreApi } from '../../../packages/geometry-editor/src/stores/geometryStore';
 import { GEOMETRY_DIRTY_RECHECK_DEBOUNCE_MS } from '../../../packages/geometry-editor/src/lib/useGeometryDirty';
+import { modelRulesReady, modelRulesSettled } from '../../../packages/geometry-editor/src/lib/windowOpenArea';
 import { CURRENT_VULCAN_CSV_VERSION } from '../../../packages/geometry-editor/src/geometry/io/parseCsvToGeometry';
 
 type CommunityGeometryStoreDocumentBridgeOperation =
@@ -172,7 +173,30 @@ export function createCommunityGeometryStoreDocumentBridge(
     }
   };
 
+  /** The wait for the converter's rules that the document's open is in, or null. */
+  let openWaits: Promise<void> | null = null;
+
+  /**
+   * Opens the document in the store with the converter's rules: while the host still loads them, the open waits, and
+   * then takes the document as it is. When they could not load, the open fails with the host's reason.
+   */
   const loadDocument = (document: GeometryDocumentSnapshot) => {
+    if (modelRulesReady()) {
+      openDocument(document);
+      return;
+    }
+    cancelPendingWrite();
+    storeMatchesDocument = false;
+    openWaits ??= modelRulesSettled().then(() => {
+      openWaits = null;
+      if (!disposed) openDocument(observedDocument);
+    }, (cause: unknown) => {
+      openWaits = null;
+      setError('load', cause);
+    });
+  };
+
+  const openDocument = (document: GeometryDocumentSnapshot) => {
     cancelPendingWrite();
     loadingDocument = true;
     storeMatchesDocument = false;
@@ -206,6 +230,8 @@ export function createCommunityGeometryStoreDocumentBridge(
       throw new Error('Community geometry store-document bridge is disposed');
     }
     cancelPendingWrite();
+    // Not open yet: the canvas is closed until the rules are in, so the document holds every edit.
+    if (openWaits) return observedDocument;
     if (!storeMatchesDocument) {
       if (snapshot.status === 'error') throw snapshot.error;
       throw new Error('Community geometry store and document are not synchronized');
@@ -287,6 +313,8 @@ export function createCommunityGeometryStoreDocumentBridge(
   };
 
   const saveCurrent = async () => {
+    // A save writes the store's text: the document is in the store first.
+    if (openWaits) await openWaits;
     store.getState().requestCsvUpgrade();
     const savedText = store.getState().generateCSV(); // Save requires resolved legacy meaning.
     const upgrading = store.getState().csvUpgradeRequested && store.getState().sourceCsvVersion < CURRENT_VULCAN_CSV_VERSION;

@@ -4,11 +4,14 @@
 import { expect, it } from 'vitest';
 import { createGeometryStore } from '../geometryStore';
 import type { ContextShading } from '../../geometry/types';
+import { contextShadingIsTree, contextShadingLeftOut } from '../../lib/contextShadingGeometry';
+import { CURRENT_VULCAN_WRITER, writerRow } from '../../geometry/io/openFixes';
 
 // A 10 x 6 floor whose east edge carries a bay-like vertex cluster: area centroid (5, 3),
 // vertex mean (~7.2, 3). The shading is a 2 m line centred due north of the area centroid,
 // 17 m from the north wall.
 const csvWithShading = (startAngle: string, endAngle: string, distance: string) => `Metadata,,
+Ventilation_terrain_class,Suburban
 GlobalOrientationOffset,0,
 VulcanCsvVersion,5
 
@@ -42,10 +45,62 @@ it('names the External shading objects whose values the drawing changed on open'
   const result = store.getState().loadFromCSV(csvWithShading('350', '355', '21.5'));
   // One notice with the values the load updated (the floor's 0 width and height saved blank).
   expect(result.notices).toEqual([
-    'Opening the model updated 2 values and 1 External shading object from its drawing. Save to keep them.\nFloor width changed from 0 to blank, because the drawing gives the size\nFloor height changed from 0 to blank, because the drawing gives the size\nTree directions changed from 350°–355° to 357.14°–2.86°, because its drawing gives it; Tree distance changed from 21.5 m to 17 m, because its drawing gives it',
+    'Opening the model updated 2 values and 1 External shading object from its drawing. Save to keep them.\nFloor width changed from 0 to blank, because the drawing gives the size.\nFloor height changed from 0 to blank, because the drawing gives the size.\nTree directions changed from 350°–355° to 357.14°–2.86°, because its drawing gives it; Tree distance changed from 21.5 m to 17 m, because its drawing gives it.',
   ]);
   const clean = createGeometryStore({ defaultDefaultsPath: null }).getState().loadFromCSV(csvWithShading('357.14', '2.86', '17'));
   expect(clean.notices.filter((notice) => notice.includes('External shading'))).toEqual([]);
+});
+
+it('keeps the tree mark the estimate writes through open and save, so 3D draws the object as a tree', () => {
+  // This writer's file: an earlier estimate's tree is left out of the run on open (the test below).
+  const marked = csvWithShading('357.14', '2.86', '17').replace('"4,23,0|6,23,0",', '"4,23,0|6,23,0","{""_shading_kind"":""tree""}"')
+    .replace('VulcanCsvVersion,5\n', `VulcanCsvVersion,5\n${writerRow(CURRENT_VULCAN_WRITER)}\n`);
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  store.getState().loadFromCSV(marked);
+  expect(contextShadingIsTree(tree(store))).toBe(true);
+
+  const saved = store.getState().getDocumentCsv();
+  expect(saved).toBe(store.getState().lastSavedCsv);
+  const reopened = createGeometryStore({ defaultDefaultsPath: null });
+  reopened.getState().loadFromCSV(saved);
+  expect(contextShadingIsTree(tree(reopened))).toBe(true);
+});
+
+it('marks a tree group an earlier estimate named "Tree N" as a tree on open, says so, and saves the mark', () => {
+  // An address estimate before writer 19 named its tree groups only: 3D drew them as buildings.
+  const earlier = csvWithShading('357.14', '2.86', '17').replace('\nTree,ContextShading', '\nTree 1,ContextShading');
+  const byName = (store: ReturnType<typeof createGeometryStore>, name: string) =>
+    Object.values(store.getState().elementsById).find((el) => el.name === name) as ContextShading;
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  const result = store.getState().loadFromCSV(earlier);
+  expect(contextShadingIsTree(byName(store, 'Tree 1'))).toBe(true);
+  expect(result.notices.join('\n')).toContain('Tree 1 is now drawn as a tree in 3D, because the address estimate drew it from the tree height data.');
+
+  // Two trees: one line, one value.
+  const twoTrees = earlier.replace(/\nTree 1,ContextShading,([^\n]*)/, (row, rest) => `${row}\nTree 2,ContextShading,${rest}`);
+  const both = createGeometryStore({ defaultDefaultsPath: null });
+  const opened = both.getState().loadFromCSV(twoTrees);
+  expect(contextShadingIsTree(byName(both, 'Tree 2'))).toBe(true);
+  const treeLines = opened.notices.join('\n').split('\n').filter((line) => line.includes('as trees in 3D') || line.includes('as a tree in 3D'));
+  // The same count as one tree: the trees are one value.
+  expect(opened.notices[0]!.split('\n')[0]).toBe(result.notices[0]!.split('\n')[0]);
+  expect(treeLines).toEqual(['Vulcan now draws 2 estimated trees as trees in 3D, because the address estimate drew them from the tree height data.']);
+
+  // Save keeps the mark, so the next open changes nothing.
+  const saved = store.getState().getDocumentCsv();
+  const reopened = createGeometryStore({ defaultDefaultsPath: null });
+  const again = reopened.getState().loadFromCSV(saved);
+  expect(contextShadingIsTree(byName(reopened, 'Tree 1'))).toBe(true);
+  expect(again.notices.join('\n')).not.toContain('drawn as a tree');
+
+  // A file this writer saved keeps what the assessor has: an object named "Tree 1" with no mark stays a building.
+  const current = createGeometryStore({ defaultDefaultsPath: null });
+  current.getState().loadFromCSV(earlier.replace('VulcanCsvVersion,5\n', `VulcanCsvVersion,5\n${writerRow(19)}\n`));
+  expect(contextShadingIsTree(byName(current, 'Tree 1'))).toBe(false);
+  // Only the estimate's names: an object named "Tree" is the assessor's own.
+  const own = createGeometryStore({ defaultDefaultsPath: null });
+  own.getState().loadFromCSV(csvWithShading('357.14', '2.86', '17'));
+  expect(contextShadingIsTree(tree(own))).toBe(false);
 });
 
 it('leaves a model whose stored values already match its drawing clean', () => {
@@ -58,6 +113,7 @@ it('leaves a model whose stored values already match its drawing clean', () => {
 
 // An 8 x 6 house with 0.3 m walls and a U-shaped block round its north side, 4 m off.
 const csvWithU = (row: string, partsColumn = true) => `Metadata,,
+Ventilation_terrain_class,Suburban
 GlobalOrientationOffset,0,
 VulcanCsvVersion,5
 
@@ -139,10 +195,42 @@ it('keeps the ContextShadingJoinParts row a file states', () => {
   expect(store.getState().getDocumentCsv()).toMatch(/^ContextShadingJoinParts,TRUE,/m);
 });
 
+it("keeps mains electricity's rows a file states", () => {
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  const rows = 'ElectricitySupply_is_export_capable,false\nElectricitySupply_power_limit_export,3.68\nElectricitySupply_priority,diverter';
+  store.getState().loadFromCSV(csvWithShading('357.14', '2.86', '17').replace('VulcanCsvVersion,5', `VulcanCsvVersion,5\n${rows}`));
+  expect(store.getState().complianceSettings).toMatchObject({
+    ElectricitySupply_is_export_capable: false, ElectricitySupply_power_limit_export: 3.68, ElectricitySupply_priority: 'diverter',
+  });
+  const saved = store.getState().getDocumentCsv();
+  expect(saved).toMatch(/^ElectricitySupply_is_export_capable,FALSE,/m);
+  expect(saved).toMatch(/^ElectricitySupply_power_limit_export,3.68,/m);
+  expect(saved).toMatch(/^ElectricitySupply_priority,diverter,/m);
+});
+
+// A value the editor cannot read is left out at open with the notice, so the form, the save and the run agree.
+it("leaves out a mains electricity value the editor cannot read, and says so", () => {
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  const rows = 'ElectricitySupply_is_export_capable,maybe\nElectricitySupply_power_limit_export,3 kW\nElectricitySupply_priority,lots';
+  const { warnings } = store.getState().loadFromCSV(csvWithShading('357.14', '2.86', '17').replace('VulcanCsvVersion,5', `VulcanCsvVersion,5\n${rows}`));
+  const settings = store.getState().complianceSettings;
+  expect([settings.ElectricitySupply_is_export_capable, settings.ElectricitySupply_power_limit_export, settings.ElectricitySupply_priority])
+    .toEqual([undefined, undefined, undefined]);
+  expect(settings.unreadMetadataRows ?? {}).toEqual({});
+  const lost = warnings.find((warning) => warning.startsWith('Saving the model will delete'));
+  for (const line of [
+    'Export to the grid (maybe) is left out, because Vulcan reads only Yes or No there',
+    'Export limit (3 kW) is left out, because Vulcan cannot read it as a number, so the model has no export limit',
+    'Surplus electricity goes first to (lots) is left out, because Vulcan reads only Battery or PV diverter there',
+  ]) expect(lost).toContain(line);
+  expect(store.getState().getDocumentCsv()).not.toMatch(/^ElectricitySupply_/m);
+});
+
 // A 4 x 4 house (centre (2, 2)); a neighbour beside it across the east party wall, with a recess
 // south of that wall. Its west face is on the party wall line (0 m, left out); the recess face at
 // x = 6 is 2 m off.
 const neighbourHouse = `Metadata,,
+Ventilation_terrain_class,Suburban
 GlobalOrientationOffset,0,
 VulcanCsvVersion,5
 
@@ -255,6 +343,7 @@ it('opens a file with 4 dp coordinates, then opens its saved copy with no notice
   // An L-shaped floor and an L block drawn at 4 dp. The coordinates write at 3 dp, so the values
   // the first open derives must be the ones the saved copy re-derives.
   const fourDp = `Metadata,,
+Ventilation_terrain_class,Suburban
 GlobalOrientationOffset,0,
 VulcanCsvVersion,5
 
@@ -304,4 +393,75 @@ it('opens a shading named by the old default as External shading', () => {
   store.getState().loadFromCSV(csvWithShading('350', '355', '21.5').replace('Tree,ContextShading', 'Context,ContextShading'));
   const names = Object.values(store.getState().elementsById).filter((el) => el.type === 'ContextShading').map((el) => el.name);
   expect(names).toEqual(['External shading']);
+});
+
+// An estimate's trees north of the 10 x 6 floor, as it drew them: an outline, a height and the tree mark.
+const estimate = (trees: readonly string[], writer?: number) => `Metadata,,
+Ventilation_terrain_class,Suburban
+GlobalOrientationOffset,0,
+VulcanCsvVersion,5
+${writer === undefined ? '' : `${writerRow(writer)}\n`}
+Zone,,
+Name,Type,volume,floor_area,height,simplified thermal bridging
+Zone 1,Zone,150,60,2.5,FALSE
+
+Ground Elements,,
+Name,Zone,Type,area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,parent_element,coords,extra_json
+Floor,Zone 1,BuildingElementGround,60,0,0,32,Slab_no_edge_insulation,,,,"0,0,0|10,0,0|10,6,0|0,6,0",
+
+Context Shading,,
+Name,Type,shading_type,start_angle,end_angle,distance,height,parent_element,coords,extra_json
+${trees.join('\n')}
+`;
+const estimatedTree = (n: number, x: number, height = '8.2', extra = '{""_shading_kind"":""tree""}') =>
+  `Tree ${n},ContextShading,obstacle,,,,${height},DefaultCentre,"${x}.278,20.597,0|${x + 3}.278,20.597,0|${x + 3}.278,23.597,0|${x}.278,23.597,0","${extra}"`;
+const shadingNamed = (store: ReturnType<typeof createGeometryStore>, name: string) =>
+  Object.values(store.getState().elementsById).find((el) => el.name === name) as ContextShading;
+const treeLines = (notices: readonly string[]) => notices.join('\n').split('\n').filter((line) => line.includes('out of the run') || line.includes(' in the run '));
+
+it('leaves the trees an earlier estimate sent to the run out of it on open, says so once, and saves it', () => {
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  const opened = store.getState().loadFromCSV(estimate([estimatedTree(1, 0), estimatedTree(2, 5)]));
+  expect(contextShadingLeftOut(shadingNamed(store, 'Tree 1'))).toBe(true);
+  expect(contextShadingLeftOut(shadingNamed(store, 'Tree 2'))).toBe(true);
+  expect(treeLines(opened.notices)).toEqual(['Tree 1 and Tree 2 are left out of the run, because HEM takes a tree as a solid block all year. Select a tree group that shades all year, or one you drew, and set In the run to Yes.']);
+
+  // Saved, the next open changes nothing.
+  const reopened = createGeometryStore({ defaultDefaultsPath: null });
+  const again = reopened.getState().loadFromCSV(store.getState().getDocumentCsv());
+  expect(contextShadingLeftOut(shadingNamed(reopened, 'Tree 1'))).toBe(true);
+  expect(treeLines(again.notices)).toEqual([]);
+
+  // One tree, and a run of names.
+  const one = createGeometryStore({ defaultDefaultsPath: null }).getState().loadFromCSV(estimate([estimatedTree(1, 0)]));
+  expect(treeLines(one.notices)).toEqual(['Tree 1 is left out of the run, because HEM takes a tree as a solid block all year. Select a tree group that shades all year, or one you drew, and set In the run to Yes.']);
+  const many = createGeometryStore({ defaultDefaultsPath: null }).getState()
+    .loadFromCSV(estimate([1, 2, 3, 4, 7].map((n) => estimatedTree(n, n * 5))));
+  expect(treeLines(many.notices)).toEqual(['Tree 1 to Tree 4 and Tree 7 are left out of the run, because HEM takes a tree as a solid block all year. Select a tree group that shades all year, or one you drew, and set In the run to Yes.']);
+});
+
+it('names a tree an older file drew by hand as "Tree 1" when it leaves it out, and leaves a building in the run', () => {
+  const handTree = 'Tree 1,ContextShading,obstacle,,,,6,DefaultCentre,"0,20,0|3,20,0|3,23,0|0,23,0",';
+  const shed = 'Shed,ContextShading,obstacle,,,,3,DefaultCentre,"6,20,0|9,20,0|9,23,0|6,23,0",';
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  const opened = store.getState().loadFromCSV(estimate([handTree, shed]));
+  expect(contextShadingLeftOut(shadingNamed(store, 'Tree 1'))).toBe(true);
+  expect(contextShadingLeftOut(shadingNamed(store, 'Shed'))).toBe(false);
+  expect(treeLines(opened.notices)).toEqual(['Tree 1 is left out of the run, because HEM takes a tree as a solid block all year. Select a tree group that shades all year, or one you drew, and set In the run to Yes.']);
+  expect(opened.notices.join('\n')).not.toContain('estimated');
+});
+
+it('leaves what the assessor drew, a tree they included, a model with no trees and this writer\'s trees as they are', () => {
+  const drawn = 'Shed,ContextShading,obstacle,,,,3,DefaultCentre,"0.278,20.597,0|3.278,20.597,0|3.278,23.597,0","{""_shading_kind"":""building""}"';
+  const plain = 'Wall,ContextShading,obstacle,,,,2,DefaultCentre,"5.278,20.597,0|8.278,20.597,0",';
+  const included = estimatedTree(1, 10, '8.2', '{""_shading_kind"":""tree"",""_in_run"":true}');
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  const opened = store.getState().loadFromCSV(estimate([drawn, plain, included]));
+  for (const name of ['Shed', 'Wall', 'Tree 1']) expect(contextShadingLeftOut(shadingNamed(store, name))).toBe(false);
+  expect(treeLines(opened.notices)).toEqual([]);
+
+  // A tree with no key in a file this writer saved is the assessor's: in the run.
+  const current = createGeometryStore({ defaultDefaultsPath: null });
+  current.getState().loadFromCSV(estimate([estimatedTree(1, 0)], CURRENT_VULCAN_WRITER));
+  expect(contextShadingLeftOut(shadingNamed(current, 'Tree 1'))).toBe(false);
 });

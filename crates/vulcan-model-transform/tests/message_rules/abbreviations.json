@@ -1,0 +1,8 @@
+{
+  "abbreviations": [
+    "ac", "ach", "aux", "calcs", "circ", "coeff", "comp", "ctrl", "dc", "dhw", "diff", "dsgn",
+    "eahp", "eff", "elec", "emit", "env", "ext", "flw", "frac", "hex", "hlc", "hp",
+    "hrs", "hw", "init", "kw", "mm", "n", "pwr", "red", "ref", "sup", "temp", "w"
+  ],
+  "terms": ["Exponent n"]
+}

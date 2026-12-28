@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useLayoutEffect, useRef, useState } from 'react';
-import { roofSectionView, roofSectionSummary, type RoofSectionInput, type RoomField } from '../lib/roofSectionView';
+import { roofLongSectionView, roofSectionView, roofSectionSummary, type RoofLongSectionInput, type RoofSectionInput, type RoomField } from '../lib/roofSectionView';
 import type { SvgLabel } from '../lib/heatingSizingView';
 import './RoofSection.css';
 
@@ -82,4 +82,24 @@ export function RoofSection({ input, onEdit }: { input: RoofSectionInput; onEdit
     );
   }
   return <div ref={ref} className="roof-section">{body}</div>;
+}
+
+/**
+ * The section along the ridge under Room position: the roof from end to end, each end named, and
+ * the room where it is. `input.preview`: the room where a pointed-at choice would put it, dashed.
+ */
+export function RoofLongSection({ input, label }: { input: RoofLongSectionInput; label: string }) {
+  const view = roofLongSectionView(input);
+  return (
+    <div className="roof-section__box">
+      <svg className="roof-section__svg" viewBox={`0 0 ${view.width} ${view.height}`} role="img" aria-label={label}>
+        <path className="roof-section__roof roof-section__roof--void" d={view.outline} />
+        {view.room ? <rect className="roof-section__room" {...view.room} /> : null}
+        {view.preview ? <rect className="roof-section__preview" data-testid="room-position-preview" {...view.preview} /> : null}
+        <line className="roof-section__eaves" {...view.floorLine} />
+        {view.ends.map((l) => <Label key={`${l.x} ${l.y}`} label={l} />)}
+        <Label label={view.title} />
+      </svg>
+    </div>
+  );
 }

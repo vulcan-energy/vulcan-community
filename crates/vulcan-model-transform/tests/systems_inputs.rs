@@ -20,9 +20,13 @@ fn house() -> String {
 }
 
 fn fhs(csv: &str) -> TransformOutput {
-    transform_geometry_csv(TransformRequest {
+    transform_geometry_csv(request(csv)).expect("transform")
+}
+
+fn request(csv: &str) -> TransformRequest {
+    TransformRequest {
         csv: csv.into(),
-        schema_json: read("../../data/schemas/input_fhs.schema.json"),
+        schema_json: a9_hiu_schema(false),
         defaults_json: read("../../data/defaults/defaults_template.json"),
         profile: ModelProfile::Fhs,
         conversion_profile: ConversionProfile::PythonFhsA9,
@@ -31,8 +35,7 @@ fn fhs(csv: &str) -> TransformOutput {
             hem_core_version: "1.0.0a9".into(),
             wrapper_version: Some("1.0.0a9".into()),
         },
-    })
-    .expect("transform")
+    }
 }
 
 /// The house with its radiators replaced by one fan coil holding `test_data` (JSON).
@@ -44,7 +47,9 @@ fn fan_coil(test_data: &str) -> String {
         .collect();
     let cell = format!(r#"{{"fancoil_test_data":{test_data},"n_units":1,"frac_convective":0.4}}"#)
         .replace('"', "\"\"");
-    let row = format!("Fan 1,Zone 1,WetEmitter,fancoil,,1,\"-28.700,0.300,0.000\",\"{cell}\"");
+    let row = format!(
+        "Fan 1,Zone 1,WetEmitter,fancoil,,1,\"-28.700,0.300,0.000\",\"{cell}\",Zone 1 radiator"
+    );
     let mut out = csv.replacen(radiators[0], &row, 1);
     for line in &radiators[1..] {
         out = out.replacen(&format!("{line}\n"), "", 1);
@@ -97,7 +102,7 @@ fn a_fan_coil_table_of_the_wrong_shape_is_named_once() {
         ),
         (
             r#"{"fan_speed_data":[{"temperature_diff":null,"power_output":[1.2,2.5]}],"fan_power_W":[10,20]}"#,
-            "Fan coil 'Fan 1' has a test point with no temperature difference. Enter it, or remove the test point.",
+            "Fan coil 'Fan 1' has a test point with no temperature difference. Enter the temperature difference, or remove the test point.",
         ),
         (
             r#"{"fan_speed_data":[{"temperature_diff":10,"power_output":[]}],"fan_power_W":[]}"#,
@@ -105,7 +110,7 @@ fn a_fan_coil_table_of_the_wrong_shape_is_named_once() {
         ),
         (
             r#"{"fan_speed_data":[{"temperature_diff":10,"power_output":[1.2,2.5]}],"fan_power_W":[10,null]}"#,
-            "Fan coil 'Fan 1' has a fan power with no value. Enter it, or remove the fan power.",
+            "Fan coil 'Fan 1' has a fan power with no value. Enter the fan power value, or remove the fan power.",
         ),
     ] {
         let output = fhs(&fan_coil(data));
@@ -147,7 +152,7 @@ fn hiu(supply: Option<&str>) -> String {
         .map(|s| format!(r#","EnergySupply":{s}"#))
         .unwrap_or_default();
     let plant = format!(
-        r#"{{"HeatSourceWet":{{"hp":{{"type":"HIU","heat_network_type":"communal","power_max":20,"HIU_daily_loss":0.8,"building_level_distribution_losses":0{supply}}}}},"_system_source":"custom"}}"#
+        r#"{{"HeatSourceWet":{{"hp":{{"type":"HIU","heat_network_type":"communal","power_max":20,"HIU_daily_loss":0.8{supply}}}}},"_system_source":"custom"}}"#
     );
     let hiu_row = format!(
         r#"Heat Pump,Zone 1,System,HeatSourceWet,,"-29.566,3.815,0.000","{}""#,
@@ -204,15 +209,15 @@ fn a_blank_heat_network_factor_is_named_at_its_field() {
     let all = [
         (
             field("Emissions Factor kgCO2e/kWh"),
-            "Heat pump 'hp' has no heat network CO₂ emission factor. Enter the value that the heat network declares.",
+            "'Heat Pump' has no heat network CO₂ emission factor. Enter the value that the heat network declares.",
         ),
         (
             field("Emissions Factor kgCO2e/kWh including out-of-scope emissions"),
-            "Heat pump 'hp' has no heat network CO₂ emission factor including out-of-scope emissions. Enter the value that the heat network declares.",
+            "'Heat Pump' has no heat network CO₂ emission factor including out-of-scope emissions. Enter the value that the heat network declares.",
         ),
         (
             field("Primary Energy Factor kWh/kWh delivered"),
-            "Heat pump 'hp' has no heat network primary energy factor. Enter the value that the heat network declares.",
+            "'Heat Pump' has no heat network primary energy factor. Enter the value that the heat network declares.",
         ),
     ];
     let expected = |rows: &[(String, &str)]| {
@@ -289,6 +294,97 @@ fn a_heat_interface_unit_takes_the_declared_factors() {
     );
 }
 
+/// The FHS schema with its HIU branch as an HEM:FHS 1.0.0a9 schema states it: the losses listed, not
+/// required (the 1.0.0a7 schema in `data/schemas` requires them). Every test here converts with it. `ecaas` nests the fields under `oneOf`, as
+/// ECaaS's a9 schema does (a product reference, or the HIU's own values).
+fn a9_hiu_schema(ecaas: bool) -> String {
+    let mut schema: serde_json::Value =
+        serde_json::from_str(&read("../../data/schemas/input_fhs.schema.json")).unwrap();
+    let branches = schema
+        .pointer_mut("/properties/HeatSourceWet/additionalProperties/allOf")
+        .and_then(serde_json::Value::as_array_mut)
+        .unwrap();
+    let hiu = branches
+        .iter_mut()
+        .find(|b| b.pointer("/if/properties/type/const") == Some(&serde_json::json!("HIU")))
+        .unwrap();
+    hiu["then"]["required"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|field| field != "building_level_distribution_losses");
+    if ecaas {
+        let own = hiu["then"].take();
+        hiu["then"] = serde_json::json!({"oneOf": [
+            {"required": ["product_reference"], "properties": {"product_reference": {"type": "string"}}},
+            own,
+        ]});
+    }
+    schema.to_string()
+}
+
+/// The errors on the HIU's building-level distribution losses, converted for `profile` with `schema`.
+fn losses_errors(csv: &str, schema: String, profile: ConversionProfile) -> Vec<(String, String)> {
+    let output = transform_geometry_csv(TransformRequest {
+        schema_json: schema,
+        conversion_profile: profile,
+        ..request(csv)
+    })
+    .expect("transform");
+    output
+        .validation
+        .errors
+        .iter()
+        .filter(|e| e.path.ends_with("building_level_distribution_losses"))
+        .map(|e| (e.code.clone(), e.message.clone()))
+        .collect()
+}
+
+/// HEM:FHS 1.0.0a9's wrapper refuses an HIU's building-level distribution losses in a house and
+/// requires them in a flat (`apply_defaults`, future_homes_standard.rs). The converter names each
+/// at the field before the run, on the a9 target whatever its schema's shape. 1.0.0a7 requires
+/// them on every HIU: its schema says so, and the converter adds nothing.
+#[test]
+fn an_hiu_states_distribution_losses_in_a_flat_and_none_in_a_house() {
+    let supply = format!(r#"{{"factor":{FACTORS}}}"#);
+    let house_hiu = hiu(Some(&supply));
+    let with_losses = house_hiu.replacen(
+        r#"""HIU_daily_loss"":0.8"#,
+        r#"""HIU_daily_loss"":0.8,""building_level_distribution_losses"":0"#,
+        1,
+    );
+    // A blank field (null) states nothing: the converter leaves it out, so the wrapper does not see it.
+    let blank = with_losses.replacen(
+        r#"""building_level_distribution_losses"":0"#,
+        r#"""building_level_distribution_losses"":null"#,
+        1,
+    );
+    let flat = |csv: &str| csv.replacen("General_build_type,house", "General_build_type,flat", 1);
+    let refused = [(
+        "E_HIU_DISTRIBUTION_LOSSES".to_string(),
+        "Heat interface unit 'Heat Pump': a house does not use its building level distribution losses. Clear its building level distribution losses.".to_string(),
+    )];
+    let required = [(
+        "E_REQUIRED_INPUT".to_string(),
+        "Heat interface unit 'Heat Pump': a flat has no default for its building level distribution losses. State its building level distribution losses (W) on the system.".to_string(),
+    )];
+    for ecaas in [false, true] {
+        let a9 =
+            |csv: &str| losses_errors(csv, a9_hiu_schema(ecaas), ConversionProfile::PythonFhsA9);
+        assert_eq!(a9(&house_hiu), [], "ecaas {ecaas}");
+        assert_eq!(a9(&blank), [], "ecaas {ecaas}");
+        assert_eq!(a9(&with_losses), refused, "ecaas {ecaas}");
+        assert_eq!(a9(&flat(&with_losses)), [], "ecaas {ecaas}");
+        assert_eq!(a9(&flat(&house_hiu)), required, "ecaas {ecaas}");
+        assert_eq!(a9(&flat(&blank)), required, "ecaas {ecaas}");
+    }
+    let a7 = losses_errors(
+        &with_losses,
+        read("../../data/schemas/input_fhs.schema.json"),
+        ConversionProfile::CurrentRustFhs,
+    );
+    assert_eq!(a7, []);
+}
+
 /// The number of fan coils is a design fact: a blank one is named once, on the fan coil's Unit
 /// Number field, and the rest of the model still converts.
 #[test]
@@ -359,11 +455,19 @@ fn an_unplaced_mvhr_terminal_is_named_once_in_plain_words() {
         terminal_errors(&output),
         [(
             "/InfiltrationVentilation/MechanicalVentilation/MVHR/position_intake".to_string(),
-            "MVHR terminal 'Terminal' is not on a wall or window and has no orientation. Choose the wall or window it is on, or enter its orientation.".to_string()
+            "MVHR terminal 'Terminal' is not on a wall or window and has no orientation. Choose the wall or window that holds the terminal, or enter its orientation.".to_string()
         )],
         "{:#?}",
         output.validation.errors
-    );
+    ); // The editor shows it on the terminal's own field, not on the unit.
+    let rows: Vec<_> = output
+        .validation
+        .errors
+        .iter()
+        .filter(|e| e.path.ends_with("/MVHR/position_intake"))
+        .map(|e| e.row_path.as_deref())
+        .collect();
+    assert_eq!(rows, [Some("/Ventilation Systems/Terminal/orientation360")]);
 }
 
 /// An MVHR unit with no intake terminal is named once, in plain words.
@@ -380,6 +484,41 @@ fn an_mvhr_unit_with_no_intake_terminal_is_named_once() {
         "{:#?}",
         output.validation.errors
     );
+}
+
+/// A heat source that does not state `is_heat_network` is off a network, and the field shows that
+/// default as derived. A heat interface unit is always a network: it states so, and no default is
+/// shown.
+#[test]
+fn a_blank_heat_network_answer_is_a_derived_default_off_a_network() {
+    let derived = |output: &TransformOutput| {
+        output
+            .derived_defaults
+            .iter()
+            .filter(|d| d.path == "/HeatSourceWet/hp" && d.field == "is_heat_network")
+            .map(|d| (d.value.clone(), d.stated))
+            .collect::<Vec<_>>()
+    };
+    let csv = house();
+    let row = csv
+        .lines()
+        .find(|line| line.starts_with("Heat Pump,"))
+        .unwrap();
+    let pump = cell(
+        r#"{"HeatSourceWet":{"hp":{"type":"HeatPump","EnergySupply":"mains elec"}},"_system_source":"custom"}"#,
+    );
+    let pump_row =
+        format!(r#"Heat Pump,Zone 1,System,HeatSourceWet,,"-29.566,3.815,0.000","{pump}""#);
+    let output = fhs(&csv.replacen(row, &pump_row, 1));
+    assert_eq!(
+        output.model["HeatSourceWet"]["hp"]["is_heat_network"],
+        false
+    );
+    assert_eq!(derived(&output), [(serde_json::json!(false), false)]);
+
+    let output = fhs(&hiu(Some(&format!(r#"{{"factor":{FACTORS}}}"#))));
+    assert_eq!(output.model["HeatSourceWet"]["hp"]["is_heat_network"], true);
+    assert_eq!(derived(&output), []);
 }
 
 /// A communal boiler that is the heat network names its fuel, as HEM:FHS allows: it takes no
@@ -439,7 +578,7 @@ fn a_system_or_pv_value_the_target_drops_is_named_on_its_row() {
         .collect();
     // The row's element editor lists the value, with Clear (its kept-values line).
     let named = |subject: &str, field: &str| {
-        format!("{subject}: this HEM version does not use {field}, so the run leaves it out. Clear it in the element editor.")
+        format!("{subject}: this HEM version does not use {field}, so the run leaves it out. Remove the value.")
     };
     let plain = "Field is not allowed by the selected target schema in this context; the authored source is preserved.";
     assert_eq!(
@@ -481,4 +620,181 @@ fn a_system_or_pv_value_the_target_drops_is_named_on_its_row() {
         "{:#?}",
         output.schema_omissions
     );
+}
+
+/// Each mixer shower keeps its own entry, keyed by its name like every other outlet: the FHS
+/// wrapper cycles shower events over every shower, so a second mixer shower is part of the run,
+/// not a replacement of the first.
+#[test]
+fn each_mixer_shower_is_its_own_outlet() {
+    let csv = house().replacen(
+        "Shower,HotWaterDemand,MixerShower,8,100,,FALSE,\"-26.174,-2.988,1.000\"",
+        "Shower,HotWaterDemand,MixerShower,8,100,,FALSE,\"-26.174,-2.988,1.000\"\n\
+         Shower 1,HotWaterDemand,MixerShower,10,,,FALSE,\"-26.174,-1.988,1.000\"",
+        1,
+    );
+    let output = fhs(&csv);
+    let showers = output.model["HotWaterDemand"]["Shower"]
+        .as_object()
+        .expect("showers");
+    assert_eq!(
+        showers.keys().collect::<Vec<_>>(),
+        ["Shower", "Shower 1"],
+        "{showers:#?}"
+    );
+    assert_eq!(showers["Shower"]["flowrate"], 8);
+    assert_eq!(showers["Shower 1"]["flowrate"], 10);
+}
+
+/// HEM:FHS merges every zone into the first. A circuit the assessor put in another zone heats the
+/// merged zone, with its emitters: it is not refused for naming the zone it was drawn in. A direct
+/// heater there heats the merged zone too, so no zone is left without it (E057).
+#[test]
+fn an_fhs_circuit_in_a_merged_zone_heats_the_merged_zone() {
+    let circuit = cell(
+        r#"{"SpaceHeatSystem":{"Upstairs circuit":{"type":"WetDistribution","Zone":"Upstairs","HeatSource":{"name":"hp"},"design_flow_temp":45,"temp_diff_emit_dsgn":8,"variable_flow":true,"min_flow_rate":2,"max_flow_rate":12,"ecodesign_controller":{"ecodesign_control_class":1}}}}"#,
+    );
+    let pump = cell(r#"{"HeatSourceWet":{"hp":{"type":"HeatPump","EnergySupply":"mains elec"}}}"#);
+    let heater = cell(
+        r#"{"SpaceHeatSystem":{"Heater":{"type":"InstantElecHeater","Zone":"Upstairs","rated_power":2,"EnergySupply":"mains elec","convective_type":"Air heating (convectors, fan coils etc.)"}}}"#,
+    );
+    let csv = format!(
+        "Zone\nName,Type,volume,floor_area\nLiving,Zone,100,40\nUpstairs,Zone,90,36\n\n\
+         Systems\nName,Zone,Type,subcategory,extra_json\nPump,Living,System,HeatSourceWet,\"{pump}\"\n\
+         Upstairs circuit,Upstairs,System,SpaceHeatSystem,\"{circuit}\"\n\
+         Heater,Upstairs,System,SpaceHeatSystem,\"{heater}\"\n\n\
+         Wet Emitters\nName,Zone,Type,subcategory,unit_number,coords,extra_json,space_heat_system\n\
+         Rad,Upstairs,WetEmitter,radiator,1,\"0,0,0|1,0,0\",\"{{\"\"product_id\"\":650047}}\",Upstairs circuit\n"
+    );
+    let output = fhs(&csv);
+    let system = &output.model["SpaceHeatSystem"]["Upstairs circuit"];
+    assert_eq!(system["Zone"], "Living", "{system}");
+    assert_eq!(
+        system["emitters"].as_array().map(Vec::len),
+        Some(1),
+        "{system}"
+    );
+    let zone_systems = &output.model["Zone"]["Living"]["SpaceHeatSystem"];
+    assert!(
+        zone_systems
+            .as_array()
+            .is_some_and(|names| names.contains(&"Heater".into())),
+        "{zone_systems}"
+    );
+    let unheated: Vec<_> = output
+        .validation
+        .errors
+        .iter()
+        .filter(|e| e.code == "E057")
+        .collect();
+    assert!(unheated.is_empty(), "{unheated:?}");
+    // A circuit in a zone the model does not have is named for that, not for its emitter's zone.
+    let error = transform_geometry_csv(request(&csv.replace(
+        r#"""WetDistribution"",""Zone"":""Upstairs"""#,
+        r#"""WetDistribution"",""Zone"":""Attic"""#,
+    )))
+    .expect_err("a circuit in no zone of the model");
+    assert!(
+        error.to_string().contains("Space heating 'Upstairs circuit' heats zone 'Attic', which the model does not have. Choose its zone."),
+        "{error}"
+    );
+}
+
+/// A circuit with no emitters is named once, by E059: not again as the schema's missing emitters.
+#[test]
+fn a_circuit_with_no_emitters_is_named_once() {
+    let csv: String = house()
+        .lines()
+        .filter(|line| !line.starts_with("Radiator"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let output = fhs(&csv);
+    let codes: Vec<(&str, &str)> = output
+        .validation
+        .errors
+        .iter()
+        .filter(|e| e.path.starts_with("/SpaceHeatSystem/"))
+        .map(|e| (e.code.as_str(), e.message.as_str()))
+        .collect();
+    assert!(codes.iter().any(|(code, _)| *code == "E059"), "{codes:#?}");
+    assert!(
+        !codes
+            .iter()
+            .any(|(_, message)| message.contains("\"emitters\"")),
+        "{codes:#?}"
+    );
+}
+
+/// Test figures that cannot be real are named by the heat pump's row, on the figure: a CoP over the
+/// Carnot limit stops the run, a capacity in watts and another source's temperatures do not. The
+/// house's own sample has none.
+#[test]
+fn heat_pump_test_figures_that_cannot_be_real_are_named_on_the_figure() {
+    let found = |csv: &str| -> Vec<(String, String)> {
+        let output = fhs(csv);
+        let errors = output
+            .validation
+            .errors
+            .iter()
+            .filter(|e| e.code == "E_HEAT_PUMP_TEST_FIGURE")
+            .map(|e| (e.path.clone(), e.message.clone()));
+        let notices = output
+            .schema_omissions
+            .iter()
+            .filter(|n| {
+                n.path.starts_with("/HeatSourceWet/hp/test_data")
+                    || n.path == "/HeatSourceWet/hp/source_type"
+            })
+            .map(|n| (n.path.clone(), n.message.clone()));
+        errors.chain(notices).collect()
+    };
+    let csv = house();
+    assert_eq!(found(&csv), []);
+    let row = csv
+        .lines()
+        .find(|line| line.starts_with("Heat Pump,"))
+        .unwrap();
+    let edited = |change: &dyn Fn(&mut serde_json::Value)| {
+        let start = row.find("\"{").unwrap() + 1;
+        let end = row.rfind("}\"").unwrap() + 1;
+        let mut extra: serde_json::Value =
+            serde_json::from_str(&row[start..end].replace("\"\"", "\"")).unwrap();
+        change(&mut extra["HeatSourceWet"]["hp"]);
+        let new_row = format!(
+            "{}{}{}",
+            &row[..start],
+            cell(&extra.to_string()),
+            &row[end..]
+        );
+        csv.replacen(row, &new_row, 1)
+    };
+    let cop = found(&edited(&|hp| hp["test_data_EN14825"][0]["cop"] = 42.into()));
+    assert_eq!(cop.len(), 1, "{cop:#?}");
+    assert_eq!(cop[0].0, "/HeatSourceWet/hp/test_data_EN14825/0/cop");
+    assert!(
+        cop[0]
+            .1
+            .contains("'Heat Pump' has a CoP that no heat pump can reach"),
+        "{cop:#?}"
+    );
+    let watts = found(&edited(&|hp| {
+        hp["test_data_EN14825"][1]["capacity"] = 7000.into()
+    }));
+    assert_eq!(
+        watts,
+        [(
+            "/HeatSourceWet/hp/test_data_EN14825/1/capacity".to_string(),
+            "The capacity of 'Heat Pump' at test point 2 is in watts, not kW. Enter 7, not 7000."
+                .to_string()
+        )]
+    );
+    // A heat network's plant has no such limit.
+    let network = found(&edited(&|hp| {
+        hp["is_heat_network"] = true.into();
+        hp["test_data_EN14825"][1]["capacity"] = 500.into()
+    }));
+    assert_eq!(network, []);
+    let source = found(&edited(&|hp| hp["source_type"] = "Ground".into()));
+    assert_eq!(source.len(), 1, "{source:#?}");
+    assert_eq!(source[0].0, "/HeatSourceWet/hp/source_type");
 }

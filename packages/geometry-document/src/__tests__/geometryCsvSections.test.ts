@@ -4,15 +4,21 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { formatGeometryCsvField, KNOWN_GEOMETRY_CSV_SECTIONS, parseGeometryCsvLine } from '../geometryCsvSections';
+import { CSV_NAME_COLUMNS, formatGeometryCsvField, KNOWN_GEOMETRY_CSV_SECTIONS, parseGeometryCsvLine } from '../geometryCsvSections';
 
-describe('KNOWN_GEOMETRY_CSV_SECTIONS', () => {
-  it('lists the sections of the Rust parser, in its order', () => {
-    const parser = readFileSync(resolve(import.meta.dirname, '../../../../crates/vulcan-csv-codec/src/parser.rs'), 'utf8');
-    const block = parser.match(/const SECTIONS: &'static \[&'static str\] = &\[([^\]]*)\];/)?.[1];
-    expect(block, 'SECTIONS in vulcan-csv-codec/src/parser.rs').toBeDefined();
-    const rust = [...block!.replace(/\/\/.*/g, '').matchAll(/"([^"]*)"/g)].map((match) => match[1]);
-    expect([...KNOWN_GEOMETRY_CSV_SECTIONS]).toEqual(rust);
+const rustList = (name: string): string[] => {
+  const parser = readFileSync(resolve(import.meta.dirname, '../../../../crates/vulcan-csv-codec/src/parser.rs'), 'utf8');
+  const block = parser.match(new RegExp(`const ${name}: &'static \\[&'static str\\] = &\\[([^\\]]*)\\];`))?.[1];
+  expect(block, `${name} in vulcan-csv-codec/src/parser.rs`).toBeDefined();
+  return [...block!.replace(/\/\/.*/g, '').matchAll(/"([^"]*)"/g)].map((match) => match[1]!);
+};
+
+describe('the lists shared with the Rust parser', () => {
+  it('KNOWN_GEOMETRY_CSV_SECTIONS lists its sections, in its order', () => {
+    expect([...KNOWN_GEOMETRY_CSV_SECTIONS]).toEqual(rustList('SECTIONS'));
+  });
+  it('CSV_NAME_COLUMNS lists its NAME_COLUMNS', () => {
+    expect([...CSV_NAME_COLUMNS]).toEqual(rustList('NAME_COLUMNS'));
   });
 });
 

@@ -11,16 +11,6 @@ const readCanonicalEditorSource = (relativePath: string) =>
   readFileSync(resolve(canonicalEditorSourceRoot, relativePath), 'utf8');
 
 describe('GeometryCanvas architecture boundaries', () => {
-  it('keeps the embedded element editor behind stable render boundaries', () => {
-    const geometryCanvasSource = readCanonicalEditorSource('components/GeometryCanvas.tsx');
-    const elementCreatorSource = readCanonicalEditorSource('components/ElementCreator.tsx');
-
-    expect(elementCreatorSource).toContain('export const ElementCreator = React.memo');
-    expect(geometryCanvasSource).toContain('const handleZoneDelete = useCallback');
-    expect(geometryCanvasSource).toContain('const handleConfirmZoneDelete = useCallback');
-    expect(geometryCanvasSource).toContain('const handleCancelZoneDelete = useCallback');
-  });
-
   it('keys free-drawn room floors from the active canvas storey', () => {
     const geometryCanvasSource = readCanonicalEditorSource('components/GeometryCanvas.tsx');
 

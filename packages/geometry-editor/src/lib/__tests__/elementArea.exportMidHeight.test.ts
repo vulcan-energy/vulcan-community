@@ -29,6 +29,7 @@ describe('getTransparentExportMidHeight', () => {
 
   it('uses equivalent rectangle for profiled line face', () => {
     const el = {
+      id: 'w', name: 'Window', parent_element: null,
       type: 'BuildingElementTransparent',
       coordinates: [
         { x: 0, y: 0, z: 0 },
@@ -36,6 +37,7 @@ describe('getTransparentExportMidHeight', () => {
       ],
       width: 1.2,
       height: 0.4,
+      area: 0.48,
       base_height: 3.1,
       extra_json: {
         geometry_face: {
@@ -52,17 +54,19 @@ describe('getTransparentExportMidHeight', () => {
       },
     } as BuildingElementTransparent;
     const exp = getAreaBasedElementExportGeometry(el);
-    expect(getTransparentExportMidHeight(el)).toBeCloseTo(exp.baseHeight + exp.height / 2, 4);
+    expect(getTransparentExportMidHeight(el)).toBeCloseTo(exp.baseHeight! + exp.height / 2, 4);
   });
 });
 
 describe('a window with a shaped bottom', () => {
   // A stair window: 1 m wide, its bottom rising 0 → 1 m and its top parallel 1 m above it.
   const stairWindow = {
+    id: 'stair', name: 'Stair window', parent_element: null,
     type: 'BuildingElementTransparent',
     coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }],
     width: 1,
     height: 1,
+    area: 1,
     base_height: 1.5,
     extra_json: {
       geometry_face: {
@@ -171,6 +175,7 @@ describe('getElementGrossArea adjacent conditioned internal area', () => {
 
   it('ignores stale party-floor metadata on line internal elements', () => {
     const el = {
+      id: 'p', name: 'Partition',
       type: 'BuildingElementAdjacentConditionedSpace',
       coordinates: [
         { x: 0, y: 0, z: 0 },
@@ -208,6 +213,7 @@ describe('getElementGrossArea adjacent conditioned internal area', () => {
 
   it('keeps party-floor polygons single-sided', () => {
     const el = {
+      id: 'p', name: 'Partition',
       type: 'BuildingElementAdjacentConditionedSpace',
       coordinates: [
         { x: 0, y: 0, z: 0 },

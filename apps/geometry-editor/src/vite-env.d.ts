@@ -8,7 +8,7 @@ declare module '*?raw' {
 
 /** Vite's eager raw glob (the CLI bundles the HEM Database product CSVs with it). */
 interface ImportMeta {
-  glob(pattern: string, options: { query: '?raw'; import: 'default'; eager: true }): Record<string, string>;
+  glob<T = string>(pattern: string, options: { query: '?raw'; import: 'default'; eager: true }): Record<string, T>;
 }
 
 declare module 'https://cdn.jsdelivr.net/pyodide/v0.28.0a3/full/pyodide.mjs' {

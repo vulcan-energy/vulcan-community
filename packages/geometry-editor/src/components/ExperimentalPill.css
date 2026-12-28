@@ -20,11 +20,6 @@
   user-select: none;
 }
 
-.experimental-pill:focus-visible {
-  outline: 2px solid #a78bfa;
-  outline-offset: 2px;
-}
-
 .experimental-pill-tooltip {
   position: fixed;
   z-index: 200000;

@@ -5,7 +5,7 @@ import type { GeometryWorkspaceResourcePort } from '../../../geometry-editor-hos
 import { buildAssemblyDisplayNameForExample } from './assemblyNaming';
 import type { AssemblyExample, CavityRow, MaterialRow } from './assemblyTypes';
 
-export interface MaterialCategoryRow {
+interface MaterialCategoryRow {
   id: string;
   label: string;
 }
@@ -79,7 +79,8 @@ export async function loadBundledAssemblyLibrary(
     workspaceResourcePort.readText(ASSEMBLIES_JSON),
   ]);
 
-  const materialsDoc = JSON.parse(materialsText) as {
+  // An earlier shipped library, which a workspace keeps its copy of, has "&amp;" in some names.
+  const materialsDoc = JSON.parse(materialsText.replace(/&amp;/g, '&')) as {
     materials: MaterialRow[];
     materialCategories?: MaterialCategoryRow[];
     sourceEdition?: string;

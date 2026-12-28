@@ -37,7 +37,7 @@ function editor(store: ReturnType<typeof createGeometryStore>, anchor: Element, 
   render(
     <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
       <GeometryStoreProvider store={store}>
-        <HemieBundleEditor anchor={anchor} markedId="" onMark={noop} onEditMembers={noop} onRedrawn={noop} onDone={noop} onDelete={noop} onOpenPart={onOpenPart} />
+        <HemieBundleEditor anchor={anchor} markedId="" onEditMembers={noop} onRedrawn={noop} onDone={noop} onDelete={noop} onOpenPart={onOpenPart} />
       </GeometryStoreProvider>
     </GeometryEditorServicePortsProvider>,
   );
@@ -100,7 +100,7 @@ describe('a conservatory\'s roof on its part editor', () => {
     document.body.innerHTML = '';
     const roof = Object.values(store.getState().elementsById).find((e) => roofParameters(e))!;
     editor(store, roof);
-    const trigger = screen.getAllByText('Pitch').find((node) => node.closest('.part-editor__label'))!.closest('.tooltip-container')!;
+    const trigger = screen.getAllByText('Pitch').find((node) => node.closest('.part-editor__label'))!.closest('.help-trigger')!;
     fireEvent.mouseEnter(trigger);
     expect(await findTooltipText(/If you leave it blank, Vulcan uses 20°\./)).toBeTruthy();
   });

@@ -1,16 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { ValidationIssue, ValidationResult } from '../geometry/validation/types';
-import { canonicalErrorCode, EVIDENCE_CODE, REQUIRED_INPUT_CODE, type BuildErrorItem, type IssueFix, type TargetValidation } from '../types/buildErrors';
-import { isContextShadingJoinPartsError } from './contextShadingGeometry';
+import { isNoHeatSourceLinkError, type ValidationIssue, type ValidationResult } from '../geometry/validation/types';
+import { canonicalErrorCode, EVIDENCE_CODE, isListedNotice, NO_ROOF_CODE, REQUIRED_INPUT_CODE, type BuildErrorItem, type IssueFix, type TargetValidation } from '../types/buildErrors';
 import { rangeMessage } from './rangeMessage';
-import { issuePathSegments, resolveIssueTarget, type IssueTarget } from './issueTarget';
-import { missingFieldAsk, resolveFieldLabelContent, TOOLTIP_OVERRIDES } from './schemaDescriptionOverrides';
+import { roomCountLabelFix } from './spaceLabelDerivation';
+import { childPointer, issuePathSegments, resolveIssueTarget, type IssueTarget } from './issueTarget';
+import { getFieldMetadata, missingFieldAsk, resolveFieldLabelContent, TOOLTIP_OVERRIDES, unansweredSlopeMessage } from './schemaDescriptionOverrides';
 import { missingFieldKindFor } from './schemaCache';
-import { HEMIE_AIR_TEST_ROWS, HEMIE_NATION, hemieConstructionTypeLabel, hemieFieldLabel } from './hemieFabric';
+import { fieldWords } from './modelPresets';
+import type { PresetKind } from './elementPresetFields';
+import { hemieConstructionTypeLabel, hemieFieldLabel } from './hemieFabric';
 import { SYSTEM_SUBCATEGORY_LABELS } from '../components/systemEditorUtils';
-import { EPC_FORM_LABELS, EPC_GLOBAL_VALUES_TITLES, globalSettingsFieldSection, globalSettingsLocation, METADATA_INPUT_LABELS, metadataSchemaPath, REQUIRED_SETTINGS_LABELS, TARGET_INPUT_ROW_SET } from './globalSettingsValidation';
+import { ELEMENT_TYPE_COMPACT_LABELS } from './elementTypeMetadata';
+import { ELECTRICITY_SUPPLY_LABELS, EPC_FORM_LABELS, globalSettingsFieldSection, globalSettingsLocation, METADATA_INPUT_LABELS, metadataSchemaPath, REQUIRED_SETTINGS_LABELS, settingsFieldKind } from './globalSettingsValidation';
 
 const VENTILATION_SETTINGS = new Set(['cross_vent_possible', 'terrain_class', 'altitude', 'shield_class', 'noise_nuisance', 'ventilation_zone_base_height']);
 
@@ -36,9 +39,6 @@ const uOrRAlternatives = (item: ItemText & Pick<BuildErrorItem, 'path' | 'altern
     || (alternatives.length === 2 && alternatives.includes('u_value') && alternatives.includes('thermal_resistance_construction')));
 };
 
-/** A field's model path under its object's. */
-export const childPointer = (path: string | undefined, field: string) => `${path ?? ''}/${field.replace(/~/g, '~0').replace(/\//g, '~1')}`;
-
 /** A top-level input the model lacks that Global Settings asks for: '"NumberOfBathrooms" is a required property'. */
 const missingSettingsInput = (segments: string[], item?: ItemText): string | undefined => {
   const key = segments.length === 0 && item ? itemField(item) : undefined;
@@ -51,12 +51,8 @@ const missingSettingsInput = (segments: string[], item?: ItemText): string | und
  */
 export const globalSettingsFieldOf = (path?: string, item?: ItemText): string | undefined => {
   const segments = issuePathSegments(path);
-  return settingsRow(segments) ?? missingSettingsInput(segments, item) ?? blankMetadataRow(segments, item?.message);
+  return settingsRow(segments) ?? missingSettingsInput(segments, item);
 };
-
-/** A Metadata row the file has blank (the converter's E066 names it only in its message). */
-const blankMetadataRow = (segments: string[], message?: string): string | undefined =>
-  segments.length === 1 && segments[0] === 'Metadata' ? /^Metadata row '([^']+)' has no value\./.exec(message ?? '')?.[1] : undefined;
 
 const settingsRow = (segments: string[]): string | undefined => {
   if (segments[0] === 'Metadata') return segments[1];
@@ -66,6 +62,8 @@ const settingsRow = (segments: string[]): string | undefined => {
   if (segments.length === 1 && METADATA_INPUT_LABELS[segments[0]!] && globalSettingsFieldSection(segments[0]!)) return segments[0];
   // HEM:EPC's appliance presence answers (`has_dryer`) are the Global Settings rows `Appliances_has_dryer`.
   if (segments[0] === 'Appliances' && segments[1]?.startsWith('has_')) return `Appliances_${segments[1]}`;
+  // Mains electricity's export and order are the Global Settings electricity supply rows (a schema limit on the export limit).
+  if (segments.length === 3 && segments[0] === 'EnergySupply' && segments[1] === 'mains elec' && `ElectricitySupply_${segments[2]}` in ELECTRICITY_SUPPLY_LABELS) return `ElectricitySupply_${segments[2]}`;
   if (segments[0] !== 'InfiltrationVentilation') return undefined;
   if (segments[1] === 'Leaks') {
     return segments[2] === 'ventilation_zone_height' || segments[2] === 'test_pressure' ? `AirPermeability_${segments[2]}` : 'AirPermeability_test_result';
@@ -77,8 +75,9 @@ const settingsRow = (segments: string[]): string | undefined => {
  * A missing value the row asks for: its label in running text, and the words in front of it. A place's asks with
  * the same words read as one line ("Enter the building length and building width.").
  */
-export type BuildErrorAsk = Readonly<{ label: string; lead: AskLead }>;
-type AskLead = 'Enter the' | 'Choose the' | 'Choose yes or no for' | 'Label the spaces to give the';
+/** `or`: another fix the ask's sentence ends with ("…, or enter the living room area on the zone"). */
+type BuildErrorAsk = Readonly<{ label: string; lead: AskLead; or?: string }>;
+type AskLead = 'Enter the' | 'Choose the' | 'Choose Yes or No for' | 'Label the spaces to give the';
 
 /** Global Settings room counts: the save writes them from the space labels, so the fix is to label the spaces. */
 const ROOM_COUNT_FIELDS: ReadonlySet<string> = new Set(['NumberOfBedrooms', 'NumberOfWetRooms', 'NumberOfHabitableRooms',
@@ -87,20 +86,21 @@ const ROOM_COUNT_FIELDS: ReadonlySet<string> = new Set(['NumberOfBedrooms', 'Num
  * A zone's living room area: the assessor enters it on the zone, or a living room label gives it. The rest of the
  * dwelling follows from it and the treated floor area (`restOfDwellingArea`), so it is never asked for itself.
  */
-const ZONE_LIVING_ASK: BuildErrorAsk = { label: 'living room area', lead: 'Enter the' };
+const ZONE_LIVING_ASK: BuildErrorAsk = { label: 'living room area', lead: 'Label the spaces to give the', or: 'enter the living room area on the zone' };
+/** The converter's words for the same fault (E_EPC_SPACE_LABELS, builder.rs): the schema's row says the same. */
+/** The converter's words (builder.rs E_EPC_SPACE_LABELS; a test holds them equal). */
+export const noLivingRoomAreaMessage = (zone: string) => `'${zone}' has no living room area. Enter the living room area on the zone, or label the living room.`;
 /** With the living room area given, a zone lacks its rest of dwelling area only while it has no floor drawn. */
 const ZONE_REST_MESSAGE = 'Draw the floors to give the rest of dwelling area.';
 
-/** Global Settings rows asked as Yes or No (its `YesNoField`s). */
-const YES_NO_SETTINGS = new Set([...TARGET_INPUT_ROW_SET, 'PartGcompliance']);
 
 /**
- * Whether the fix for a row is to label the spaces (the Space Labeller): a room count. The one owner of the rule:
- * the wording and where the row goes both read it. A zone's living room area is entered on the zone, where the
- * Space Labeller opens too, so it goes to the zone.
+ * Whether the fix for a row is to label the spaces (the Space Labeller): a room count, or a zone's living room area
+ * (E_EPC_SPACE_LABELS, or the schema's), which labelling the living room gives. The one owner of the rule: the
+ * wording and where the row goes both read it, so labelling clears one row, not two.
  */
 export const fixedBySpaceLabels = (item: Pick<BuildErrorItem, 'code' | 'path' | 'message' | 'keyword'>): boolean => {
-  if (item.code === 'E_FHS_MISSING_ROOM_COUNT') return true;
+  if (item.code === 'E_FHS_MISSING_ROOM_COUNT' || item.code === 'E_EPC_SPACE_LABELS' || zoneAreaAsked(item) === 'livingroom_area') return true;
   const field = globalSettingsFieldOf(item.path, item);
   return !!field && ROOM_COUNT_FIELDS.has(field);
 };
@@ -132,6 +132,15 @@ const MODEL_SECTION_LABELS: Readonly<Record<string, string>> = {
   OnSiteGeneration: 'Solar panels',
   ApplianceGains: 'Appliances',
   WWHRS: 'WWHRS',
+};
+
+/** A CSV section a row path names (`/Wet Emitters/<row>`), as the editor names that kind of element. */
+const CSV_SECTION_LABELS: Readonly<Record<string, string>> = {
+  'Wet Emitters': ELEMENT_TYPE_COMPACT_LABELS.WetEmitter,
+  'Water Pipework': ELEMENT_TYPE_COMPACT_LABELS.WaterPipework,
+  'Hot Water Outlets': ELEMENT_TYPE_COMPACT_LABELS.HotWaterDemand,
+  'Ventilation Systems': ELEMENT_TYPE_COMPACT_LABELS.MechanicalVentilation,
+  Systems: ELEMENT_TYPE_COMPACT_LABELS.System,
 };
 
 const titleCaseToken = (token: string) =>
@@ -173,11 +182,15 @@ export const onZoneNotDrawn = (item: Pick<BuildErrorItem, 'path' | 'code'>, targ
 /** Which Global Settings form names the locations: HEM:EPC's Global values groups, or the accordions. */
 export type BuildErrorDisplayOptions = { epcForm?: boolean };
 
-const buildErrorLocation = (path: string | undefined, epcForm: boolean, keyword?: string) => {
+// `rowNamed`: the path is a CSV row's (`rowPath`), so its section and row keep the names as the file has them.
+const buildErrorLocation = (path: string | undefined, epcForm: boolean, keyword?: string, rowNamed = false) => {
   const segments = pointerSegments(path);
   const zoneIdx = segments.indexOf('Zone');
   const elementIdx = segments.indexOf('BuildingElement');
 
+  // The HEM:EPC constructions (`/Zone/constructions`) are no zone: they are the Fabric settings and the elements'
+  // own fabric, which the converter's notices name.
+  if (zoneIdx === 0 && segments[1] === 'constructions') return { location: 'Global Settings > Fabric', field: undefined };
   if (zoneIdx >= 0 && segments[zoneIdx + 1]) {
     const zone = segments[zoneIdx + 1];
     if (elementIdx >= 0 && segments[elementIdx + 1]) {
@@ -197,12 +210,9 @@ const buildErrorLocation = (path: string | undefined, epcForm: boolean, keyword?
     const constructionType = segments[1].match(/^HEMIE_construction_(.+)$/)?.[1];
     return {
       field: segments[2],
-      location: segments[1] === HEMIE_NATION
-        // The nation follows the postcode.
-        ? globalSettingsLocation('Postcode', epcForm)!
-        : epcForm && HEMIE_AIR_TEST_ROWS.has(segments[1])
-          ? `Global Settings > ${EPC_GLOBAL_VALUES_TITLES.airTightness}`
-          : `Global Settings > Fabric${constructionType ? ` > ${hemieConstructionTypeLabel(constructionType)}` : ''}`,
+      location: ['fabric', 'target'].includes(globalSettingsFieldSection(segments[1]) ?? '')
+        ? `Global Settings > Fabric${constructionType ? ` > ${hemieConstructionTypeLabel(constructionType)}` : ''}`
+        : globalSettingsLocation(segments[1], epcForm)!,
     };
   }
 
@@ -214,15 +224,16 @@ const buildErrorLocation = (path: string | undefined, epcForm: boolean, keyword?
   // A system section as the editor names it ("Heat source"), and its entry by the name the user gave it. A section
   // whose entry key is HEM's own (the cylinder) is named by the section alone.
   const systemSection = SYSTEM_SUBCATEGORY_LABELS[segments[0] ?? ''];
-  const section = systemSection ?? MODEL_SECTION_LABELS[segments[0] ?? ''] ?? titleCaseToken(segments[0] ?? '');
+  const section = systemSection ?? MODEL_SECTION_LABELS[segments[0] ?? ''] ?? (rowNamed ? CSV_SECTION_LABELS[segments[0] ?? ''] ?? segments[0] ?? '' : titleCaseToken(segments[0] ?? ''));
   // HEM keys the cylinder and the pre-heated tank itself ("hw cylinder"), not the user: the section names it.
-  const entry = segments[0] === 'HotWaterSource' || segments[0] === 'PreHeatedWaterSource' ? [] : [systemSection ? segments[1] : titleCaseToken(segments[1] ?? '')];
+  const entry = segments[0] === 'HotWaterSource' || segments[0] === 'PreHeatedWaterSource' ? [] : [systemSection || rowNamed ? segments[1] : titleCaseToken(segments[1] ?? '')];
   if (segments.length >= 2) {
     // The field is the path's last name; the names between are the objects that hold it, as the
     // model names them (`/InfiltrationVentilation/MechanicalVentilation/MVHR/SFP`).
     // An error on the object itself (`anyOf`, `required`) has no field: every name is a holder.
     const fieldAt = segments.length > 2 && !OBJECT_KEYWORDS.has(keyword ?? '') && !/^\d+$/.test(segments[segments.length - 1]!) ? segments.length - 1 : -1;
-    const holders = segments.slice(2, fieldAt < 0 ? undefined : fieldAt).map((segment) => (/^\d+$/.test(segment) ? `${Number(segment) + 1}` : modelWords(segment)));
+    // A circuit's controller is a key of its row, not a part the editor names: the circuit and the field say the place.
+    const holders = segments.slice(2, fieldAt < 0 ? undefined : fieldAt).filter((segment) => segment !== 'ecodesign_controller').map((segment) => (/^\d+$/.test(segment) ? `${Number(segment) + 1}` : modelWords(segment)));
     return {
       // The section as the editor names it and the entry by its own name; the objects between keep their names.
       location: [section, ...entry, ...holders].join(' > '),
@@ -246,12 +257,13 @@ const minimumFromMessage = (message: string) => limitFromMessage(message, 'less'
 const maximumFromMessage = (message: string) => limitFromMessage(message, 'greater');
 
 const unexpectedFieldsFromMessage = (message: string) => {
-  const match = message.match(/were unexpected\)$/);
+  const match = message.match(/(?:was|were) unexpected\)$/);
   if (!match) return null;
   const fields = [...message.matchAll(/'([^']+)'/g)].flatMap((m) => (m[1] ? [m[1]] : []));
   if (fields.length === 0) return null;
-  const shown = fields.slice(0, 5).map(titleCaseToken).join(', ');
-  return fields.length > 5 ? `${shown}, and ${fields.length - 5} more` : shown;
+  // Named as the editor labels each field; a key with no label reads as its words (`resolveFieldLabelContent`'s own fallback).
+  const shown = fields.slice(0, 5).map((field) => resolveFieldLabelContent(field)).join(', ');
+  return { count: fields.length, shown: fields.length > 5 ? `${shown}, and ${fields.length - 5} more` : shown };
 };
 
 /** What a top-level schema error on a system section asks for: that section is empty. */
@@ -281,20 +293,20 @@ const missingSystemOf = (item: BuildErrorItem, pathSegments: readonly string[]):
   return section && MISSING_SYSTEM_MESSAGES[section] ? section : undefined;
 };
 
-/**
- * The CSV row the converter names in front of a schema error on what it built from that row
- * (`name_csv_rows`: "Emitter 'Radiator 1' on 'Zone 1 radiator system': …").
- */
-const CSV_ROW_PREFIX = /^([A-Z][\w -]* '[^']+'(?: on '[^']+')?): /;
-const csvRowOf = (item: BuildErrorItem) => (isSchemaKeywordError(item) ? CSV_ROW_PREFIX.exec(item.message)?.[1] : undefined);
+/** What a tank with no heater asks for, under its "Heated by" list (`DhwStorageHeatSourcePicker`), with no tank's name. */
+const TANK_HEATED_ASK: Readonly<Record<string, string>> = {
+  HotWaterSource: 'Choose what heats the cylinder.',
+  PreHeatedWaterSource: 'Choose what heats the pre-heated tank.',
+};
 
 const formatBuildErrorForDisplay = (item: BuildErrorItem, epcForm: boolean): DisplayBuildError => {
   const pathSegments = pointerSegments(item.path);
   const missingInput = missingSettingsInput(pathSegments, item);
-  const located = buildErrorLocation(item.path, epcForm, item.keyword);
+  // An input built from a CSV row is on that row (`rowPath`).
+  const located = buildErrorLocation(item.rowPath ?? item.path, epcForm, item.keyword, item.rowPath !== undefined);
   const field = located.field;
-  // A missing top-level input is where Global Settings asks for it; an input built from a CSV row is that row.
-  const location = missingInput ? globalSettingsLocation(missingInput, epcForm)! : csvRowOf(item) ?? located.location;
+  // A missing top-level input is where Global Settings asks for it.
+  const location = missingInput ? globalSettingsLocation(missingInput, epcForm)! : located.location;
   // A Global Settings row is named by its label there.
   const settingsField = field ? undefined : settingsRow(pathSegments);
   // Named as the editor labels the field.
@@ -307,15 +319,23 @@ const formatBuildErrorForDisplay = (item: BuildErrorItem, epcForm: boolean): Dis
     : canonicalErrorCode(item.code) === REQUIRED_INPUT_CODE && pathSegments[0] === 'Zone' && pathSegments[2] === 'BuildingElement' ? pathSegments[4] : undefined;
   // Named as the editor labels the field, not from its key.
   const requiredField = rawRequiredField && resolveFieldLabelContent(rawRequiredField);
+  const tankHeatedAsk = TANK_HEATED_ASK[pathSegments[0] ?? ''];
   const minimum = minimumFromMessage(item.message);
   const maximum = maximumFromMessage(item.message);
   const unexpectedFields = unexpectedFieldsFromMessage(item.message);
   const explicitUserMessage = item.userMessage?.trim();
 
-  // A Global Settings row's unit, from the same table that labels its field.
-  const limitUnit = settingsRow(pathSegments) ? TOOLTIP_OVERRIDES[`Global:${settingsRow(pathSegments)}`]?.units : undefined;
+  // A Global Settings row's unit, from the same table that labels its field; a field in a section, the unit that
+  // field has in that section (the section is the kind: `HotWaterDemand` flowrate is L/min). A building element
+  // is not its zone, so it takes none. A system section (`SpaceHeatSystem`, `HotWaterSource`) is not a kind (a
+  // system is `System` by subcategory): it takes only a unit every kind shares, else the bare number.
+  const sectionKind = pathSegments[2] === 'BuildingElement' ? undefined : pathSegments[0];
+  const limitUnit = settingsRow(pathSegments) ? TOOLTIP_OVERRIDES[`Global:${settingsRow(pathSegments)}`]?.units
+    : field && sectionKind ? getFieldMetadata({ propertyKey: field, elementType: sectionKind })?.info.units : undefined;
   const requiredRow = canonicalErrorCode(item.code) === REQUIRED_INPUT_CODE && pathSegments[0] === 'Metadata' ? pathSegments[1] : undefined;
-  const inputKey = requiredRow ?? missingInput;
+  // A blank row is asked for by its label, as a missing one is.
+  const blankRow = item.code === 'E066' && pathSegments[0] === 'Metadata' ? pathSegments[1] : undefined;
+  const inputKey = requiredRow ?? blankRow ?? missingInput;
   // The HEM:EPC form's own label where it words a field differently.
   const unstatedInput = inputKey && ((epcForm && EPC_FORM_LABELS[inputKey])
     || (requiredRow ? REQUIRED_SETTINGS_LABELS[requiredRow] : METADATA_INPUT_LABELS[inputKey]));
@@ -332,9 +352,9 @@ const formatBuildErrorForDisplay = (item: BuildErrorItem, epcForm: boolean): Dis
     const label = /^[A-Z][a-z]/.test(unitless) && !/^Part\b/.test(unitless)
       ? unitless[0].toLowerCase() + unitless.slice(1)
       : unitless;
-    // A yes/no row reads as a choice, not an entry; a room count comes from the space labels.
-    const row = pathSegments[1] ?? missingInput ?? '';
-    ask = { label, lead: fixedBySpaceLabels(item) ? 'Label the spaces to give the' : YES_NO_SETTINGS.has(row) ? 'Choose yes or no for' : 'Enter the' };
+    // Asked as Global Settings asks the row (a yes/no or a list is a choice); a room count comes from the space labels.
+    const row = pathSegments[1] ?? blankRow ?? missingInput ?? '';
+    ask = { label, lead: fixedBySpaceLabels(item) ? 'Label the spaces to give the' : missingFieldAsk(label, settingsFieldKind(row)).lead };
     userMessage = `${ask.lead} ${label}.`;
   } else if (missingSystemOf(item, pathSegments)) {
     // The model has no such system: the message says all the schema's does.
@@ -345,23 +365,28 @@ const formatBuildErrorForDisplay = (item: BuildErrorItem, epcForm: boolean): Dis
     (item.message.includes('is not allowed for {}') || item.message.includes('has less than'))
   ) {
     userMessage = 'Add at least one appliance entry.';
+    complete = true;
   } else if (pathSegments[0] === 'HotWaterDemand' && (
     (pathSegments.length === 1 && rawRequiredField === 'Other')
     || (pathSegments.length === 2 && pathSegments[1] === 'Other' && (item.message.includes('has less than') || keyword === 'minProperties'))
   )) {
-    // The demand has no tap (HEM's `Other`): the section lacks it, or holds it empty.
+    // The demand has no tap (HEM's `Other`): the section lacks it, or holds it empty. Each of these
+    // sentences says all the schema text does, so the row has no Details.
     userMessage = 'Add a hot water tap.';
+    complete = true;
   } else if (
     pathSegments[0] === 'HotWaterDemand' && pathSegments.length === 1 &&
     (item.message.includes('has less than') || keyword === 'minProperties' || keyword === 'anyOf' || keyword === 'oneOf')
   ) {
     // The demand fails as a whole until it has an outlet.
     userMessage = 'Add a shower, bath or tap.';
+    complete = true;
   } else if (
     pathSegments[0] === 'HotWaterDemand' &&
     (item.message.includes('has less than') || keyword === 'minProperties')
   ) {
     userMessage = 'Add at least one hot water outlet.';
+    complete = true;
   } else if (pathSegments[0] === 'Zone' && pathSegments[2] === 'Lighting' && pathSegments.length === 3 && item.message.startsWith('null ')) {
     // The converter writes no Lighting for a zone without light rows.
     userMessage = 'Add at least one light to this zone.';
@@ -378,6 +403,12 @@ const formatBuildErrorForDisplay = (item: BuildErrorItem, epcForm: boolean): Dis
     userMessage = item.message.includes('more than one')
       ? 'Enter the U-value or the thermal resistance, not both.'
       : 'Enter the U-value or the thermal resistance.';
+  } else if (rawRequiredField === 'is_unheated_pitched_roof' && pathSegments[3]) {
+    userMessage = unansweredSlopeMessage(pathSegments[3]);
+    complete = true;
+  } else if (tankHeatedAsk && (rawRequiredField === 'HeatSource' || item.message.endsWith(tankHeatedAsk))) {
+    userMessage = tankHeatedAsk;
+    complete = true;
   } else if (requiredField || keyword === 'required') {
     if (requiredField) {
       // Worded as the editor's own check words it (one owner, by the field's schema); a room count comes from the space labels.
@@ -389,7 +420,7 @@ const formatBuildErrorForDisplay = (item: BuildErrorItem, epcForm: boolean): Dis
         const fieldAsk: BuildErrorAsk = zoneArea ? ZONE_LIVING_ASK
           : fixedBySpaceLabels(item) ? { label: asked.label, lead: 'Label the spaces to give the' } : asked;
         ask = fieldAsk;
-        userMessage = `${fieldAsk.lead} ${fieldAsk.label}.`;
+        userMessage = zoneArea ? noLivingRoomAreaMessage(pathSegments[1] ?? '') : `${fieldAsk.lead} ${fieldAsk.label}.`;
       }
     } else {
       userMessage = 'Add the missing required field.';
@@ -399,6 +430,10 @@ const formatBuildErrorForDisplay = (item: BuildErrorItem, epcForm: boolean): Dis
     userMessage = minimum && Number.isFinite(minimum.limit)
       ? rangeMessage(fieldLabel || 'Value', { min: minimum.limit, minExclusive: minimum.exclusive, unit: limitUnit })
       : `${fieldLabel || 'Value'} is below the allowed minimum.`;
+    // A room count below its minimum: more labelled rooms of a type that counts, or a typed number. The item does not
+    // say whether the number was typed (Global Settings' own row does: unsetMetadataInputRows), so both fixes are named.
+    const labelFix = fixedBySpaceLabels(item) ? roomCountLabelFix(globalSettingsFieldOf(item.path, item)) : null;
+    if (labelFix) userMessage = `${userMessage} ${labelFix.replace(/\.$/, `, or enter the ${(fieldLabel || 'number').toLowerCase()} in Global Settings.`)}`;
   } else if (maximum || keyword === 'maximum' || keyword === 'exclusiveMaximum') {
     complete = Boolean(fieldLabel && maximum && Number.isFinite(maximum.limit));
     userMessage = maximum && Number.isFinite(maximum.limit)
@@ -417,21 +452,26 @@ const formatBuildErrorForDisplay = (item: BuildErrorItem, epcForm: boolean): Dis
       : 'These inputs match none of the forms this HEM version takes. Check the type and each input.';
   } else if (unexpectedFields || keyword === 'unevaluatedProperties' || keyword === 'additionalProperties') {
     userMessage = unexpectedFields
-      ? `Remove fields not allowed here: ${unexpectedFields}.`
+      ? `Remove the ${unexpectedFields.count === 1 ? 'field' : 'fields'} not allowed here: ${unexpectedFields.shown}.`
       : 'Remove fields that are not allowed here.';
   } else if (keyword === 'const' || keyword === 'allOf' || item.message.includes('is not allowed for')) {
     userMessage = location === 'Appliances'
-      ? 'Check the appliance entries against the selected schema.'
+      ? 'An appliance does not fit this HEM version. Change it or delete it.'
       : 'These settings conflict with the selected schema.';
   } else if (!isSchemaKeywordError(item)) {
     // Converter/source diagnostics are written for users; a generic "Check X" would hide them.
     // A first line is the summary; the lines after it show under Details.
     userMessage = item.message.split('\n')[0]!;
   } else {
+    // The schema's own words show under Details; the message stays plain and names where the value is.
     userMessage = fieldLabel
       ? `Check ${fieldLabel}.`
-      : 'Check this section.';
+      : `${location || 'This section'} has a value this HEM version does not take.`;
   }
+
+  // A zone's living room area is one more value the space labels give: it joins the room counts' line, one Space Labeller
+  // step, not a line of its own.
+  if (!ask && fixedBySpaceLabels(item) && (zoneAreaAsked(item) === 'livingroom_area' || pathSegments[pathSegments.length - 1] === 'livingroom_area')) ask = ZONE_LIVING_ASK;
 
   const technical = buildErrorTechnicalText(item).trim();
   const detail = ask || complete || technical === userMessage ? undefined : technical;
@@ -463,7 +503,7 @@ const filterDisplayBuildErrors = (errors: DisplayBuildError[]) => {
   // A Metadata row's error is about the section the row is written to (an air test row: InfiltrationVentilation).
   const sectionOf = (segments: readonly string[]) => (segments[0] === 'Metadata' && segments[1] ? metadataSchemaPath(segments[1])[0] : segments[0]);
   const explainedByConverter = (section: string | undefined) => converterErrors.some((error) => sectionOf(error.pathSegments) === section
-    || ((section === 'Zone' || section === 'Geometry') && error.item.code?.startsWith('E_EPC_HEMIE_')));
+    || ((section === 'Zone' || section === 'Geometry') && (error.item.code?.startsWith('E_EPC_HEMIE_') || error.item.code === 'E_EPC_NO_ZONE')));
   // With no hot water system, the hot water demand fails too: one row asks for the system.
   const noHotWaterSystem = errors.some((error) => missingSystemOf(error.item, error.pathSegments) === 'HotWaterSource');
   return errors.filter((error) => {
@@ -483,28 +523,33 @@ export type DisplayBuildErrorRow = DisplayBuildError & { target: IssueTarget; de
  */
 const collapseDerivedBuildErrors = (
   errors: DisplayBuildError[],
-  resolve: (path?: string, message?: string) => IssueTarget,
+  resolve: (path?: string) => IssueTarget,
 ): DisplayBuildErrorRow[] => {
-  // Converter and source messages name elements in quotes; schema messages name fields.
-  // A schema message names its CSV row only in the converter's prefix.
   const rows = errors.map((error) => {
-    const target = resolve(error.item.path, isSchemaKeywordError(error.item) ? csvRowOf(error.item) : error.item.message);
+    // An object a CSV row built shows on that row (`rowPath`).
+    const at = error.item.rowPath ?? error.item.path;
+    const target = resolve(at);
     // A missing required field is that field's row, though the path names the object that holds it: the resolver
     // decides whether the field's own path is a control on the row (an element's field, a heater's, an emitter's).
     const field = itemField(error.item);
-    const child = field && !target.fieldKey ? resolve(childPointer(error.item.path, field), isSchemaKeywordError(error.item) ? csvRowOf(error.item) : error.item.message) : undefined;
-    // An element its message names (a converter CSV row: a pipe, a PV row) is the row the field is on.
-    const byMessage = Boolean(target.elementId) && resolve(error.item.path).elementId !== target.elementId;
-    const missing = child && child.elementId === target.elementId && child.zoneId === target.zoneId ? child.fieldKey ?? (byMessage ? field : undefined) : undefined;
+    const child = field && !target.fieldKey ? resolve(childPointer(at, field)) : undefined;
+    const missing = child && child.elementId === target.elementId && child.zoneId === target.zoneId ? child.fieldKey : undefined;
     // A zone row's chip names its zone and element as the editor does, never by model key.
     const segments = error.pathSegments;
     // Only where the resolver read a model (it names the section): a caller with no drawing keeps the keys.
     const zoneChip = target.section === 'Zone' && segments[0] === 'Zone' && segments[1] && error.location === (segments[2] === 'BuildingElement' && segments[3] ? `${segments[1]} > ${segments[3]}` : segments[1]);
     const notDrawn = onZoneNotDrawn(error.item, target);
     // Every row about an undrawn zone reads as the one thing to do: draw the walls.
+    // Any other row's chip names the element it resolves to by its name, never by the model key Vulcan wrote
+    // (a preset's plant key, `instant_elec_heater`). A cylinder's chip names no entry.
+    const [section, entry, ...rest] = error.location.split(' > ');
+    const entryChip = target.section !== 'Zone' && target.elementName && entry !== undefined
+      && segments[0] !== 'HotWaterSource' && segments[0] !== 'PreHeatedWaterSource';
     const shown = notDrawn ? { location: 'Zone', userMessage: NO_ROOMS_MESSAGE, ask: undefined, detail: undefined }
-      : { location: zoneChip && target.zoneName ? zonePlace(target.zoneName, segments, target) : error.location };
-    return { ...error, ...shown, target: missing ? { ...target, fieldKey: missing } : target, derived: [] as DisplayBuildError[] };
+      : { location: zoneChip && target.zoneName ? zonePlace(target.zoneName, segments, target)
+        : entryChip ? [section, target.elementName, ...rest].join(' > ') : error.location };
+    // An error that a model setting resolves goes to that setting's row, on the element that shows it.
+    return { ...error, ...shown, target: { ...target, fieldKey: missing ?? target.fieldKey ?? error.item.setting }, derived: [] as DisplayBuildError[] };
   });
   const sourceRowByOwner = new Map<string, DisplayBuildErrorRow>();
   for (const row of rows) {
@@ -559,10 +604,16 @@ export const buildErrorTechnicalText = (item: BuildErrorItem): string =>
 export const runBlockerRows = (
   reported: readonly BuildErrorItem[],
   live: readonly BuildErrorItem[] | undefined,
-  resolve: (path?: string, message?: string) => IssueTarget,
+  resolve: (path?: string) => IssueTarget,
   options: BuildErrorDisplayOptions = {},
 ): DisplayBuildErrorRow[] => displayBuildErrorRows(buildErrorListItems(reported, live), resolve, options)
   .filter((row) => row.item.severity !== 'warning');
+
+/** The same list's notices (`isListedNotice`): they never stop a run. */
+export const runNoticeRows = (
+  ...[reported, live, resolve, options]: Parameters<typeof runBlockerRows>
+): DisplayBuildErrorRow[] => displayBuildErrorRows(buildErrorListItems(reported, live), resolve, options)
+  .filter((row) => isListedNotice(row.item));
 
 /**
  * One row for each message at a place: two schema rules can ask for one field (a basement's wall thickness is
@@ -588,27 +639,34 @@ const withoutDerivedRest = (errors: DisplayBuildError[]) => {
 /** The rows the build-error list shows: user wording, noise and repeats dropped, consequences folded. */
 export const displayBuildErrorRows = (
   items: readonly BuildErrorItem[],
-  resolve: (path?: string, message?: string) => IssueTarget,
+  resolve: (path?: string) => IssueTarget,
   { epcForm = false }: BuildErrorDisplayOptions = {},
 ): DisplayBuildErrorRow[] => collapseDerivedBuildErrors(
   withoutRepeats(withoutDerivedRest(filterDisplayBuildErrors(items.map((item) => formatBuildErrorForDisplay(item, epcForm))))), resolve);
 
 /**
- * The converter's hot water or space heating link to a heat source while the model has none
- * (`report_unresolved_hot_water_links`, `report_unresolved_space_heat_links`): the "Heat source"
- * To add row shows it, with its add action.
+ * Errors as one line each, "<place>: <sentence>", in the build-error list's words, for text that has no row to open
+ * (a run failure, a Scenario check). Rows are only ordered by a resolver, so none is needed.
  */
-export const isNoHeatSourceLinkError = (item: { code?: string }): boolean =>
-  item.code === 'E_HOT_WATER_NO_HEAT_SOURCE' || item.code === 'E_SPACE_HEAT_NO_HEAT_SOURCE';
+export const buildErrorSentences = (items: readonly BuildErrorItem[], options: BuildErrorDisplayOptions = {}): string[] =>
+  displayBuildErrorRows(items, () => ({ ownerKey: '' }) as IssueTarget, options).map((row) => `${row.location}: ${row.userMessage}`);
+
+export { isNoHeatSourceLinkError };
 
 /**
  * The live check's rows as the editor shows them on elements, zones and fields. Lodgement evidence
- * is a to-do, not a fault on the element: the lodge journey lists it. A link with no heat source in
- * the model shows once, on the "Heat source" To add row.
+ * is a to-do, not a fault on the element: the lodge journey lists it. A house with no roof shows on its "Roof" To add row.
  */
 const targetRows = (validation: TargetValidation, model: Parameters<typeof resolveIssueTarget>[1], options: BuildErrorDisplayOptions = {}) => displayBuildErrorRows(
-  validation.items.filter((item) => item.code !== EVIDENCE_CODE && !isNoHeatSourceLinkError(item)),
-  (path, message) => resolveIssueTarget(path, model, message), options);
+  validation.items.filter((item) => item.code !== EVIDENCE_CODE && item.code !== NO_ROOF_CODE),
+  (path) => resolveIssueTarget(path, model), options);
+
+/**
+ * The live check as the Elements panel's own element rows show it: a link with no heat source in the model has the
+ * "Heat source" To add row there, so its element's row does not repeat it. Its field still shows it.
+ */
+export const withoutToAddLinks = (validation: TargetValidation | null): TargetValidation | null => validation?.items?.some(isNoHeatSourceLinkError)
+  ? { ...validation, items: validation.items.filter((item) => !isNoHeatSourceLinkError(item)) } : validation;
 
 /**
  * Target-validation rows that land on an editor element or zone, keyed by its id, worded
@@ -631,7 +689,7 @@ export const targetValidationIssues = (
     // The message says what to fix; no engine-version prefix.
     const message = row.userMessage.replace(/^HEM [^\s:]+: /, '');
     for (const owner of owners) {
-      owner.map.set(owner.id, [...(owner.map.get(owner.id) ?? []), { message, fieldKey, source: 'schema', ...(row.item.severity === 'warning' && { warning: true }), ...(row.item.fix && { fix: row.item.fix }) }]);
+      owner.map.set(owner.id, [...(owner.map.get(owner.id) ?? []), { message, fieldKey, source: 'schema', ...(row.item.severity === 'warning' && { warning: true }), ...(row.item.fix && { fix: row.item.fix }), ...(row.item.code && { code: row.item.code }) }]);
     }
   }
   return { elements, zones };
@@ -663,62 +721,148 @@ export type TargetIssue = ValidationIssue & { warning?: boolean; fix?: IssueFix 
 /** Adds target issues to a live validation result without copying when there are none. */
 export const withTargetIssues = (validation: ValidationResult, issues: readonly TargetIssue[] | undefined): ValidationResult => {
   if (!issues?.length) return validation;
-  // A field the editor already flags shows its own message once.
+  // One message per fault: a field the editor already flags shows its own error.
   const flagged = new Set(validation.issues.flatMap((issue) => (issue.fieldKey ? [issue.fieldKey] : [])));
   const errors = issues.filter((issue) => !issue.warning && !(issue.fieldKey && flagged.has(issue.fieldKey)));
-  const warnings = issues.filter((issue) => issue.warning);
+  const warnings = [...validation.warnings, ...issues.filter((issue) => issue.warning)];
   return {
     ...validation,
     hasIssues: validation.hasIssues || errors.length > 0,
     issues: [...validation.issues, ...errors],
-    hasWarnings: validation.hasWarnings || warnings.length > 0,
-    warnings: [...validation.warnings, ...warnings],
+    hasWarnings: warnings.length > 0,
+    warnings,
   };
 };
 
-/** A button beside an issue row that fixes it. */
-export type IssueAction = Readonly<{ label: string; run: () => void }>;
+/** Why a fix changed nothing: a refused draw (an error), or nothing left to fix (`plain`, a plain notice). */
+export type IssueRefusal = Readonly<{ why: string; plain?: true }>;
+/**
+ * A button beside an issue row that fixes it. `run` returns why it changed nothing and shows no notice itself: the
+ * surface that ran it says it (`clickIssueAction`, a bulk run's one notice).
+ */
+export type IssueAction = Readonly<{ label: string; run: () => IssueRefusal | void }>;
 
-/** The fix a build error offers, if any: the converter's over-limit Context Shading error offers joining parts. */
-export const buildErrorFixAction = (
-  message: string | undefined,
-  setComplianceSettings: (settings: { ContextShadingJoinParts: true }) => void,
-): IssueAction | undefined => (isContextShadingJoinPartsError(message)
-  ? { label: 'Join parts', run: () => setComplianceSettings({ ContextShadingJoinParts: true }) }
-  : undefined);
+/**
+ * The Fabric tab's preset row that would give an element a value its run blocker asks for: the preset the element
+ * follows, when the value is one the element follows from it (`presetAskedFor`, `hooks/useModelPresetChooser.ts`).
+ */
+export type PresetAsked = Readonly<{ row: string; id: string | null; name: string; one: string; plural: string; heading: string }>;
 
-/** A line of the Run blockers list: one row, or the values one place asks for, each with its own row (and link). */
+/** The values the elements that follow one preset lack from it: one fix, on the preset's row. `count`: how many elements. */
+export type PresetBlocker<Row> = Readonly<{ preset: PresetAsked; fields: readonly string[]; count: number; rows: readonly Row[] }>;
+
+/** An element's field, as a run blocker names it. */
+export type PresetTarget = Readonly<{ elementId?: string; fieldKey?: string }>;
+
+/** The field a preset row shows for one a blocker names: its colour gives the solar absorption, its U-value stands for a resistance. */
+const PRESET_SHOWN_FIELD: Readonly<Record<string, string>> = { solar_absorption_coeff: 'colour', thermal_resistance_construction: 'u_value' };
+
+/**
+ * The run blockers a preset row fixes: each entry whose element follows a preset for the value it lacks, grouped by
+ * the preset, in the order of each group's first entry, with the fields they lack. The one owner of which problems a
+ * preset fixes: the Elements panel and the Run blockers list join a group of two or more elements in one row
+ * (`stepRows`, `runBlockerLines`), and the Fabric tab marks itself.
+ */
+export function presetBlockers<Row>(
+  rows: readonly Row[],
+  targetOf: (row: Row) => PresetTarget | undefined,
+  presetOf: (target: PresetTarget) => PresetAsked | undefined,
+): PresetBlocker<Row>[] {
+  const groups = new Map<string, { preset: PresetAsked; fields: string[]; elements: Set<string>; rows: Row[] }>();
+  for (const row of rows) {
+    const target = targetOf(row);
+    const preset = target?.elementId && target.fieldKey ? presetOf(target) : undefined;
+    if (!preset) continue;
+    const key = `${preset.row}\u0000${preset.id ?? ''}`;
+    const group = groups.get(key) ?? groups.set(key, { preset, fields: [], elements: new Set(), rows: [] }).get(key)!;
+    const field = PRESET_SHOWN_FIELD[target!.fieldKey!] ?? target!.fieldKey!;
+    if (!group.fields.includes(field)) group.fields.push(field);
+    group.elements.add(target!.elementId!);
+    group.rows.push(row);
+  }
+  return [...groups.values()].map(({ elements, ...group }) => ({ ...group, count: elements.size }));
+}
+
+/** A preset line's place: the Fabric tab's heading of the elements' kind. */
+export const presetBlockerLocation = (preset: PresetAsked) => `Global Settings > Fabric > ${preset.heading}`;
+
+/** A preset line in words: "Give the preset 'EPC template' its colour and U-value. 6 external walls use it." */
+/** The values a preset line asks for, as the Fabric row's field labels: "colour and U-value". */
+export const presetBlockerFields = (preset: PresetAsked, fields: readonly string[]) => {
+  const words = fields.map((field) => fieldWords(field, preset.row as PresetKind));
+  return words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}` : words[0]!;
+};
+
+export const presetBlockerText = ({ preset, fields, count }: Pick<PresetBlocker<unknown>, 'preset' | 'fields' | 'count'>) => {
+  const list = presetBlockerFields(preset, fields);
+  return `Give the preset '${preset.name}' its ${list}. ${count === 1 ? `1 ${preset.one} uses` : `${count} ${preset.plural} use`} it.`;
+};
+
+/** A line of the Run blockers list: one row, the values one place asks for (each with its own row and link), or one value a preset gives many elements. */
 export type RunBlockerLine<Row extends DisplayBuildErrorRow> =
   | Readonly<{ row: Row }>
-  | Readonly<{ lead: string; asks: readonly Readonly<{ label: string; row: Row }>[] }>;
+  | Readonly<{ lead: string; asks: readonly Readonly<{ label: string; row: Row }>[]; or?: string }>
+  | PresetBlocker<Row>;
 
 /**
  * The list's lines under each location: a location's plain asks with one lead ("Enter the", "Choose the",
- * "Choose yes or no for") make one line, where its first ask was; every other row is its own line. A row with folded
- * rows keeps its own line.
+ * "Choose Yes or No for") make one line, where its first ask was; every other row is its own line. A row with folded
+ * rows keeps its own line. With `presetOf`, the values two or more elements lack from the preset they follow are
+ * one line under the Fabric tab's kind (`presetBlockers`), which goes to the preset's row.
  */
-export function runBlockerLines<Row extends DisplayBuildErrorRow>(rows: readonly Row[]): [string, RunBlockerLine<Row>[]][] {
-  return groupRowsByLocation(rows).map(([location, group]) => {
-    const lines: RunBlockerLine<Row>[] = [];
-    const byLead = new Map<string, { lead: string; asks: { label: string; row: Row }[] }>();
-    for (const row of group) {
-      if (!row.ask || row.derived.length > 0) {
-        lines.push({ row });
-        continue;
-      }
-      const { lead } = row.ask;
-      const line = byLead.get(lead);
-      if (line) {
-        // One link per field: a second row for the same value adds nothing to the sentence.
-        if (!line.asks.some((ask) => ask.label === row.ask!.label)) line.asks.push({ label: row.ask.label, row });
-      } else {
-        const created = { lead, asks: [{ label: row.ask.label, row }] };
-        byLead.set(lead, created);
-        lines.push(created);
-      }
+export function runBlockerLines<Row extends DisplayBuildErrorRow>(
+  rows: readonly Row[],
+  presetOf?: (target: PresetTarget) => PresetAsked | undefined,
+): [string, RunBlockerLine<Row>[]][] {
+  const joined = presetOf ? presetBlockers(rows.filter((row) => row.item.severity !== 'warning' && row.derived.length === 0), (row) => row.target, presetOf)
+    .filter((group) => group.count > 1) : [];
+  const inGroup = new Set<Row>(joined.flatMap((group) => group.rows));
+  const order = new Map<Row, number>(rows.map((row, index) => [row, index]));
+  // Each place in the order of its first row: a preset line's first row is its place's.
+  const places = new Map<string, { at: number; lines: RunBlockerLine<Row>[] }>();
+  for (const group of joined) {
+    const location = presetBlockerLocation(group.preset);
+    const place = places.get(location);
+    if (place) place.lines.push(group);
+    else places.set(location, { at: order.get(group.rows[0]!)!, lines: [group] });
+  }
+  for (const [location, group] of groupRowsByLocation(rows.filter((row) => !inGroup.has(row)))) {
+    places.set(location, { at: order.get(group[0]!)!, lines: askLines(group) });
+  }
+  return [...places].sort(([, a], [, b]) => a.at - b.at).map(([location, { lines }]) => [location, lines]);
+}
+
+/**
+ * The end of an ask line: its other way (`or`) joined when the line asks only that value ("…living room area, or
+ * enter the living room area on the zone."), else its own sentence, so it does not read as the way to every value.
+ */
+export function askLineEnd(labels: readonly string[], or: string | undefined): string {
+  if (!or) return '.';
+  return new Set(labels).size === 1 ? `, or ${or}.` : `. Or ${or}.`;
+}
+
+/** One place's lines: its plain asks with one lead in one line, every other row its own. */
+function askLines<Row extends DisplayBuildErrorRow>(group: readonly Row[]): RunBlockerLine<Row>[] {
+  const lines: RunBlockerLine<Row>[] = [];
+  const byLead = new Map<string, { lead: string; asks: { label: string; row: Row }[]; or?: string }>();
+  for (const row of group) {
+    if (!row.ask || row.derived.length > 0) {
+      lines.push({ row });
+      continue;
     }
-    return [location, lines];
-  });
+    const { lead, or } = row.ask;
+    const line = byLead.get(lead);
+    if (line) {
+      // One link per field: a second row for the same value adds nothing to the sentence.
+      if (!line.asks.some((ask) => ask.label === row.ask!.label)) line.asks.push({ label: row.ask.label, row });
+      if (or) line.or = or;
+    } else {
+      const created = { lead, asks: [{ label: row.ask.label, row }], ...(or ? { or } : {}) };
+      byLead.set(lead, created);
+      lines.push(created);
+    }
+  }
+  return lines;
 }
 
 /** Rows under their location, in the order each location first appears; a location's rows keep their own order. */
@@ -731,3 +875,35 @@ export function groupRowsByLocation<Row extends { location: string }>(rows: read
   }
   return [...groups];
 }
+
+/** The converter's blocker on a heat source or cylinder the primary pipe is to be measured to and the user has not placed. */
+export const PRIMARY_PIPE_NOT_PLACED_CODE = 'E_EPC_PRIMARY_PIPE_NOT_PLACED';
+/** The converter's codes for a link the run needs and the model lacks: the not-placed one, and E059 (an emitter with no space heating, a space heating with no emitters). */
+export const LINK_FAULT_CODES: readonly string[] = [PRIMARY_PIPE_NOT_PLACED_CODE, 'E059'];
+
+/** The live check's link faults by element, as an error or a warning. Empty before a check answers. */
+export const linkFaultsByElement = (
+  validation: TargetValidation | null,
+  model: Parameters<typeof resolveIssueTarget>[1],
+): Map<string, 'error' | 'warning'> => {
+  const items = validation?.items?.filter((item) => item.code !== undefined && LINK_FAULT_CODES.includes(item.code));
+  if (!validation || !items?.length) return new Map();
+  // Only the link faults' own rows were given, so any issue on an element is one.
+  return new Map([...targetValidationIssues({ ...validation, items }, model).elements]
+    .map(([id, list]) => [id, list.every((issue) => issue.warning) ? 'warning' : 'error'] as const));
+};
+
+/** The editor's fields that name another element: an issue on one is a missing link. */
+const LINK_FIELD_KEYS: ReadonlySet<string> = new Set(['parent_element', 'host_element', 'space_heat_system']);
+
+/**
+ * An element's missing-link state, which the plan draws as the dashed ring in the fault's colour: an error on a
+ * field that names another element (a link not chosen, not found or not allowed), or a live link fault
+ * (`linkFaultsByElement`). A warning on such a field is not a missing link (shading objects with different centres,
+ * a fan that names a wall it does not need), so it draws no ring. The message stays in the fault row and the Run
+ * blockers list.
+ */
+export const linkFaultLevel = (validation: ValidationResult, converter: 'error' | 'warning' | undefined): 'error' | 'warning' | undefined => {
+  const onLink = (issue: ValidationIssue) => !!issue.fieldKey && LINK_FIELD_KEYS.has(issue.fieldKey);
+  return validation.issues.some(onLink) ? 'error' : converter;
+};

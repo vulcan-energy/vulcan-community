@@ -11,6 +11,8 @@ import { join } from 'node:path';
 
 import { checkGeometryCsv } from '../check';
 import { convertCsv } from '../convert';
+import { pinnedCliProfile } from '../profiles';
+import { PRODUCT_DATA_NOT_CHECKED } from '../../../../packages/geometry-editor/src/stores/openedModelChecks';
 import { NO_DESIGN_HEAT_LOSS_REASON, SIZING_UNAVAILABLE_EXIT_CODE, sizeModel, sizingExitCode, sizingText } from '../sizing';
 import { autoThermalBridges, validateThermalBridges } from '../thermalBridges';
 import { versionInfo, versionText } from '../version';
@@ -22,10 +24,13 @@ const fixture = fileURLToPath(new URL(
   import.meta.url,
 ));
 
+// check opens the file in the editor's store, which reads the converter's rules from the model WASM.
+const itWithWasm = it.skipIf(!modelWasmAvailable());
+
 describe('vulcan-community commands', () => {
   // Downstream tooling parses these keys from --json output.
-  it('check returns the JSON contract', () => {
-    const result = checkGeometryCsv(fixture);
+  itWithWasm('check returns the JSON contract', async () => {
+    const result = await checkGeometryCsv(fixture);
     expect(result.counts.elements).toBeGreaterThan(0);
     expect(Object.keys(result.counts)).toEqual(expect.arrayContaining([
       'criticalIssues', 'warnings', 'missingElements',
@@ -36,39 +41,98 @@ describe('vulcan-community commands', () => {
   });
 
   // A CSV with no TargetBundleId is the a7 target, an FHS model; only FALSE on an unpinned CSV selects core.
-  it('check reads the model type from the target', () => {
+  itWithWasm('check reads the model type from the target', async () => {
     const csv = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'no-row.csv');
     writeFileSync(csv, readFileSync(fixture, 'utf8').replace(/^ComplianceValidationEnabled,.*\n/m, ''));
-    expect(checkGeometryCsv(csv).complianceValidationEnabled).toBe(true);
+    expect((await checkGeometryCsv(csv)).complianceValidationEnabled).toBe(true);
     writeFileSync(csv, readFileSync(fixture, 'utf8').replace(/^ComplianceValidationEnabled,TRUE/m, 'ComplianceValidationEnabled,FALSE'));
-    expect(checkGeometryCsv(csv).complianceValidationEnabled).toBe(false);
+    expect((await checkGeometryCsv(csv)).complianceValidationEnabled).toBe(false);
     // A pinned CSV is its target's model type whatever the row says.
     writeFileSync(csv, readFileSync(fixture, 'utf8')
       .replace(/^ComplianceValidationEnabled,TRUE/m, 'ComplianceValidationEnabled,FALSE')
       .replace(/^Metadata,.*\n/m, (row) => `${row}TargetBundleId,rust-fhs-a7-62d3df70-c5ba2673,\n`));
-    expect(checkGeometryCsv(csv).complianceValidationEnabled).toBe(true);
+    expect((await checkGeometryCsv(csv)).complianceValidationEnabled).toBe(true);
+  });
+
+  // Two rows with one name take no open fix (the floor's perimeter is wrong here): the converter names them.
+  itWithWasm('two ground floors with one name are named by the converter', async () => {
+    const csv = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'one-name.csv');
+    writeFileSync(csv, readFileSync(fileURLToPath(new URL('../../../../crates/vulcan-model-transform/tests/fixtures/conservatory_roofs/rectangle_dual.csv', import.meta.url)), 'utf8')
+      .replace(/^TargetBundleId,.*\n/m, '').replace(/^Conservatory 1 floor,/m, 'Floor,'));
+    const response = await convertCsv(csv, { profile: 'epc', defaults: fileURLToPath(new URL('../../../../data/defaults/defaults_template_epc.json', import.meta.url)) });
+    expect(response).toMatchObject({ ok: false,
+      error: expect.stringMatching(/\[E007\] .*Two rows in the Ground Elements section have the name "Floor"\. Give each row a different name\.$/) });
+  });
+
+  // modelChecks: HEM:EPC takes only the space heating the assessor adds, and has no default for a home with none.
+  itWithWasm('check blocks a HEM:EPC model with no space heating, as the run control and Lodge do', async () => {
+    const epc = fileURLToPath(new URL('./fixtures/epc_new_build.csv', import.meta.url));
+    const csv = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'no-heating.csv');
+    writeFileSync(csv, readFileSync(epc, 'utf8').split('\n').filter((row) => !row.startsWith('Instant Elec Heater,')).join('\n'));
+    const heating = (result: Awaited<ReturnType<typeof checkGeometryCsv>>) =>
+      result.missingElements.filter((missing) => missing.path === '/Zone/Zone 1/SpaceHeatSystem');
+    expect(heating(await checkGeometryCsv(csv, 'epc'))).toEqual([expect.objectContaining({ blocksRun: true,
+      message: 'Add a space heating system. HEM cannot work out the heating without one.' })]);
+    expect(heating(await checkGeometryCsv(epc, 'epc'))).toEqual([]);
+    // The CLI has no product data: it says which refusals it did not check, on HEM:EPC only.
+    expect((await checkGeometryCsv(epc, 'epc')).opened).toContain(PRODUCT_DATA_NOT_CHECKED);
+    expect((await checkGeometryCsv(epc, 'fhs')).opened ?? []).not.toContain(PRODUCT_DATA_NOT_CHECKED);
   });
 
   // HEM:EPC's schema has no storeys_in_building, so a stated count is not checked there (the app reads the target the same way).
-  it('check reads storeys in building from the --profile target schema', () => {
+  itWithWasm('check reads storeys in building from the --profile target schema', async () => {
     const csv = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'storeys.csv');
     const withStoreys = () => readFileSync(fixture, 'utf8')
       .replace(/^General_build_type,house,.*\n/m, 'General_build_type,flat,,\nGeneral_storey_of_dwelling,1,,\nGeneral_storeys_in_building,1,,\n');
-    const storeyWarnings = (profile?: 'epc') => checkGeometryCsv(csv, profile).warnings.filter((row: { message: string }) => row.message.includes('exceeds storeys in building'));
+    const storeyWarnings = async (profile?: 'epc') => (await checkGeometryCsv(csv, profile)).warnings.filter((row: { message: string }) => row.message.includes('exceeds storeys in building'));
     writeFileSync(csv, withStoreys());
-    expect(storeyWarnings()).toHaveLength(1);
-    expect(storeyWarnings('epc')).toHaveLength(0);
+    expect(await storeyWarnings()).toHaveLength(1);
+    expect(await storeyWarnings('epc')).toHaveLength(0);
   });
 
-  it('check follows --profile for the compliance checks too', () => {
+  itWithWasm('check follows --profile for the compliance checks too', async () => {
     const csv = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'profile.csv');
     writeFileSync(csv, readFileSync(fixture, 'utf8').replace(/^ComplianceValidationEnabled,TRUE/m, 'ComplianceValidationEnabled,FALSE'));
-    expect(checkGeometryCsv(csv).complianceValidationEnabled).toBe(false);
-    expect(checkGeometryCsv(csv, 'fhs').complianceValidationEnabled).toBe(true);
-    expect(checkGeometryCsv(csv, 'epc').complianceValidationEnabled).toBe(false);
+    expect((await checkGeometryCsv(csv)).complianceValidationEnabled).toBe(false);
+    expect((await checkGeometryCsv(csv, 'fhs')).complianceValidationEnabled).toBe(true);
+    expect((await checkGeometryCsv(csv, 'epc')).complianceValidationEnabled).toBe(false);
   });
 
-  it('check names Context Shading parts by their directions less the north offset', () => {
+  // The CSV's pin is its target for every command; --profile overrides it for check only.
+  itWithWasm('reads a HEM:EPC pin as the epc profile and refuses a pin it has no files for', async () => {
+    const epcPinned = fileURLToPath(new URL('./fixtures/bungalow_box_bay.csv', import.meta.url));
+    expect(readFileSync(epcPinned, 'utf8')).toMatch(/^TargetBundleId,python-epc-0\.13\.2-/m);
+    expect(await checkGeometryCsv(epcPinned)).toEqual(await checkGeometryCsv(epcPinned, 'epc'));
+    await expect(convertCsv(epcPinned, { profile: 'fhs' })).rejects.toThrow('(HEM:EPC 0.13.2). Leave out --profile, or give --profile epc.');
+    const a9 = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'a9.csv');
+    writeFileSync(a9, readFileSync(fixture, 'utf8').replace(/^Metadata,.*\n/m, (row) => `${row}TargetBundleId,python-fhs-a9-918addad-b9b90138-v1,\n`));
+    await expect(checkGeometryCsv(a9)).rejects.toThrow('or give --profile fhs, core or epc to check it against that schema');
+    expect((await checkGeometryCsv(a9, 'fhs')).complianceValidationEnabled).toBe(true);
+    // convert and preflight refuse such a pin whatever --profile says, so their refusal names no flag.
+    expect(() => pinnedCliProfile('python-fhs-a9-918addad-b9b90138-v1')).toThrow(/targets only\. Use Vulcan to prepare this model\.$/);
+  });
+
+  // check leaves the inputs the run needs to convert and preflight, as the app leaves them to its target check: the
+  // fixture's walls state no fabric, which the editor's open writes in from the template, and check asks for none.
+  itWithWasm('check does not ask for the required inputs the run needs', async () => {
+    expect(readFileSync(fixture, 'utf8')).toMatch(/^Wall \(S\),.*"\{\}"$/m);
+    expect((await checkGeometryCsv(fixture, 'fhs')).criticalIssues).toEqual([]);
+  });
+
+  // The element checks read the profile's own schema, as the editor does: only the FHS schema's mixer shower
+  // requires allow_low_flowrate (HEM:EPC leaves it out of its outlets, the Core schema has no such field).
+  itWithWasm('check asks for Air Pressure Shower only where the profile schema takes it', async () => {
+    const csv = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'shower.csv');
+    writeFileSync(csv, readFileSync(fileURLToPath(new URL('./fixtures/epc_new_build.csv', import.meta.url)), 'utf8')
+      .replace('Shower,HotWaterDemand,MixerShower,8,,,FALSE,', 'Shower,HotWaterDemand,MixerShower,8,,,,'));
+    const airPressure = async (profile: 'core' | 'fhs' | 'epc') => (await checkGeometryCsv(csv, profile)).criticalIssues
+      .filter((row: { fieldKey?: string }) => row.fieldKey === 'allow_low_flowrate');
+    expect(await airPressure('epc')).toHaveLength(0);
+    expect(await airPressure('fhs')).toHaveLength(1);
+    expect(await airPressure('core')).toHaveLength(0);
+  });
+
+  itWithWasm('check names Context Shading parts by their directions less the north offset', async () => {
     // An 8 x 6 house with 0.3 m walls; an L block whose east arm stands against the east wall.
     const csv = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'shading.csv');
     const write = (offset: number) => writeFileSync(csv, `Metadata,,
@@ -87,16 +151,16 @@ Context Shading,,
 Name,Type,shading_type,start_angle,end_angle,distance,height,parent_element,coords,extra_json
 L,ContextShading,obstacle,0,0,0,6,DefaultCentre,"8,0,0|10,0,0|10,8,0|-2,8,0|-2,7,0|8,7,0",
 `);
-    const touching = () => {
-      const messages = checkGeometryCsv(csv).criticalIssues.map((row: { message: string }) => row.message)
+    const touching = async () => {
+      const messages = (await checkGeometryCsv(csv)).criticalIssues.map((row: { message: string }) => row.message)
         .filter((message: string) => message.includes('touches or overlaps'));
       expect(messages).toHaveLength(1);
       return messages[0]!.match(/Direction (\d+)°–(\d+)°/)!.slice(1).map(Number);
     };
     write(0);
-    const [start, end] = touching();
+    const [start, end] = await touching();
     write(10);
-    expect(touching()).toEqual([start - 10, end - 10]);
+    expect(await touching()).toEqual([start - 10, end - 10]);
   });
 
   it('convert refuses a CSV pinned to a HEM version instead of converting it with the bundled schema', async () => {
@@ -116,9 +180,9 @@ L,ContextShading,obstacle,0,0,0,6,DefaultCentre,"8,0,0|10,0,0|10,8,0|-2,8,0|-2,7
     expect(await convertCsv(csv, options)).toEqual(await convertCsv(fixture, options));
   });
 
-  it('thermal-bridges proposes and validates', () => {
-    expect(autoThermalBridges(fixture).proposals.length).toBeGreaterThan(0);
-    const validation = validateThermalBridges(fixture, true);
+  it('thermal-bridges proposes and validates', async () => {
+    expect((await autoThermalBridges(fixture)).proposals.length).toBeGreaterThan(0);
+    const validation = await validateThermalBridges(fixture, true);
     expect(typeof validation.issueCount).toBe('number');
     expect(validation.thermalBridgeLinearRows).toBeGreaterThan(0);
     expect(Array.isArray(validation.issues)).toBe(true);

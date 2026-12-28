@@ -1,0 +1,189 @@
+{
+  "crates/vulcan-model-transform/tests/fixtures/hemie_set_in_room_sliver_eaves.csv": {
+    "roof-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/epc_full_input/existing/combi_weather_curve_surfaces.csv": {
+    "roof-1-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/epc_full_input/existing/hiu_existing.csv": {
+    "roof-1-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_extension.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_extension_basement.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_extension_inset.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_extension_short_floor.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_extension_strip_tie.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_length.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_length_floors.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_two_floors_under_room.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_whole.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/bungalow_rir_wing.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/room_over_a_wing.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/room_with_no_gable.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/semi_room_in_roof.csv": {
+    "roof-1-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/extension_room.csv": {
+    "roof-2": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_gables.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_gables_turned.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_half_hips.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_hipped.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_hipped_turned.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_unequal_gables.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/l_room_unequal_gables_turned.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_against_a_gable.csv": {
+    "roof-2": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_alone.csv": {
+    "roof-2": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_around_the_corner.csv": {
+    "roof-2": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_flat_ceiling.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_hip_ends.csv": {
+    "roof-2": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_hip_ends_meeting.csv": {
+    "roof-2": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_length_past_the_step.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_length_short_of_the_step.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_part_turned_30.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_part_turned_30_at_23_degrees.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_part_turned_45_at_23_degrees.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_past_the_house.csv": {
+    "roof-2": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_recess_in_the_house.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_set_in.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_short_eaves_step.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_skewed_high_side.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_step_200_mm.csv": {
+    "roof-2": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_step_500_mm.csv": {
+    "roof-2": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_stepped_eaves.csv": {
+    "roof-2": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_three_depths.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_two_piece_end.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lean_to_two_steps_at_229_degrees.csv": {
+    "roof-0-1": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/lower_slope_beside_room.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/main_and_extension_rooms.csv": {
+    "roof-1": "dual",
+    "roof-2": "mono"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/room_jogged_party_end.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/room_skewed_party_end.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_gables_hip_end.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_gables_one_wing.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_hipped.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_hipped_turned.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_one_wing_hipped.csv": {
+    "roof-0-1": "dual"
+  },
+  "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/t_room_one_wing_hipped_turned.csv": {
+    "roof-0-1": "dual"
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_dormer.csv": {
+    "roof-0-1": "dual"
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_gable.csv": {
+    "roof-0-1": "dual"
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_gable_floor.csv": {
+    "roof-0-1": "dual"
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_hip.csv": {
+    "roof-0-1": "dual"
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_rooflight.csv": {
+    "roof-0-1": "dual"
+  },
+  "packages/geometry-editor/src/geometry/__fixtures__/roofs/bungalow_rir_setin.csv": {
+    "roof-0-1": "dual"
+  }
+}

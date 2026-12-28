@@ -20,8 +20,6 @@ function makeGround(
 ): BuildingElementGround {
   return {
     type: 'BuildingElementGround',
-    id: overrides.id ?? 'gnd-1',
-    name: overrides.name ?? 'Floor',
     zoneId: overrides.zoneId ?? 'z1',
     parent_element: null,
     coordinates: overrides.coordinates ?? [
@@ -46,8 +44,6 @@ function makeWall(
 ): BuildingElementOpaque {
   return {
     type: 'BuildingElementOpaque',
-    id: overrides.id,
-    name: overrides.name,
     zoneId: overrides.zoneId ?? 'z1',
     parent_element: overrides.parent_element ?? null,
     coordinates: overrides.coordinates ?? [
@@ -68,8 +64,6 @@ function makeGroundWindow(
 ): BuildingElementTransparent {
   return {
     type: 'BuildingElementTransparent',
-    id: overrides.id,
-    name: overrides.name,
     zoneId: overrides.zoneId ?? 'z1',
     parent_element: overrides.parent_element ?? 'South wall',
     coordinates: overrides.coordinates ?? [
@@ -205,6 +199,26 @@ describe('proposeWallGroundContinuous', () => {
     expect(p).toHaveLength(1);
     expect(p[0].coordinates[0]).toMatchObject({ x: 0, y: 0, z: 0.15 });
     expect(p[0].coordinates[1]).toMatchObject({ x: 10, y: 0, z: 0.15 });
+  });
+
+  it('proposes E5 on both parts when a slab beside a suspended floor is raised to its surface', () => {
+    // A suspended main floor and a slab extension at one floor level: the walls of both stand at
+    // the suspended floor's 0.15 m surface, and the slab is raised to it.
+    const main = makeGround({ id: 'g', name: 'Floor', floor_type: 'Suspended_floor', extra_json: { height_upper_surface: 0.15 } });
+    const slab = makeGround({
+      id: 'g-ext', name: 'Extension 1 Floor', _base_height: 0.15,
+      coordinates: [{ x: 10, y: 0, z: 0 }, { x: 14, y: 0, z: 0 }, { x: 14, y: 10, z: 0 }, { x: 10, y: 10, z: 0 }],
+    });
+    const south = makeWall({ id: 'wall-s', name: 'South wall', base_height: 0.15 });
+    const east = makeWall({
+      id: 'wall-e', name: 'Extension 1 East wall', base_height: 0.15,
+      coordinates: [{ x: 14, y: 0, z: 0 }, { x: 14, y: 10, z: 0 }],
+    });
+    const p = proposeWallGroundContinuous([main, slab, south, east], []);
+    expect(p).toHaveLength(2);
+    expect(p.every((run) => run.coordinates.every((c) => c.z === 0.15))).toBe(true);
+    // The slab left at the ground leaves the extension wall 0.15 m above it: no E5 there.
+    expect(proposeWallGroundContinuous([main, { ...slab, _base_height: undefined }, south, east], [])).toHaveLength(1);
   });
 
   it('uses explicit slab elevation for continuous E5 elevation', () => {

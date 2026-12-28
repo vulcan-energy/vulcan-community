@@ -48,7 +48,7 @@
   background: var(--hover-bg);
 }
 
-.files-dropdown-item:disabled {
+.files-dropdown-item:is(:disabled, [aria-disabled="true"]) {
   cursor: default;
 }
 

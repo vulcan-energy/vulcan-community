@@ -3,7 +3,7 @@
 
 import type { StackFloor } from '../../../lib/elementCanvasFloor';
 import { describe, expect, it, vi } from 'vitest';
-import { assertCsvMigrationResolved, clearOldCircuitPresetValues, csvMigrationIssues, liftStoreyIndexDuctsToMetres, resolveCsvUValueMeaning, normalizeCsvConstructionProvenance, templateFabricOnOpen } from '../csvSemanticMigration';
+import { assertCsvMigrationResolved, oldCircuitPresetValuesOnOpen, csvMigrationIssues, liftStoreyIndexDuctsToMetres, resolveCsvUValueMeaning, normalizeCsvConstructionProvenance, templateFabricOnOpen } from '../csvSemanticMigration';
 import { createGeometryStore } from '../../../stores/geometryStore';
 import { parseCsvToGeometry } from '../parseCsvToGeometry';
 import { deriveFloorsFromElements, editorFloorsAndElementsForParsedCsv } from '../../../lib/floorDerivation';
@@ -11,9 +11,10 @@ import { validateElementCore } from '../../validation/validateElement';
 import { unavailableGeometrySchemaPort } from '../../../../../geometry-editor-host/src/schemaPort';
 import { GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR } from '../../../lib/overrideProvenance';
 import { GROUND_U_VALUE_MANUAL_KEY } from '../../../lib/groundSuspendedFabricSync';
-import type { Element, Floor } from '../../types';
+import type { BuildingElementGround, BuildingElementPartyWall, Element, Floor } from '../../types';
+import { asOlderWriter } from '../../../lib/__tests__/olderWriter';
 
-const wall = (id = 'p'): Element => ({ id, name: `Party ${id}`, type: 'BuildingElementPartyWall', zoneId: 'z', width: 2, height: 3, area: 6, parent_element: null, coordinates: [], extra_json: { u_value: .25, advanced: 'keep' } });
+const wall = (id = 'p'): BuildingElementPartyWall => ({ id, name: `Party ${id}`, type: 'BuildingElementPartyWall', zoneId: 'z', width: 2, height: 3, area: 6, parent_element: null, coordinates: [], extra_json: { u_value: .25, advanced: 'keep' } });
 
 describe('CSV v3 explicit U-value migration', () => {
   const rustA7 = 'rust-fhs-a7-62d3df70-c5ba2673';
@@ -43,7 +44,7 @@ TargetBundleId,${rustA7}`])(
       store.getState().requestCsvUpgrade();
       expect(store.getState().getCsvMigrationIssues()).toEqual([]);
       const saved = store.getState().generateCSV();
-      expect(saved).toContain('VulcanCsvVersion,6');
+      expect(saved).toContain('VulcanCsvVersion,7');
       const reopened = createGeometryStore({ defaultDefaultsPath: null });
       reopened.getState().loadFromCSV(saved);
       expect(reopened.getState().getCsvMigrationIssues()).toEqual([]);
@@ -167,7 +168,7 @@ TargetBundleId,${rustA7}`, { u_value: .25, u_value_interpretation: meaning, u_va
     store.getState().resolveCsvUValueInterpretation(['q'], 'half_construction');
     store.getState().setTargetBundleId('test:immutable-pin');
     const csv = store.getState().generateCSV();
-    expect(csv).toContain('VulcanCsvVersion,6');
+    expect(csv).toContain('VulcanCsvVersion,7');
     const reopened = createGeometryStore();
     reopened.getState().loadFromCSV(csv);
     expect(reopened.getState().getCsvMigrationIssues()).toEqual([]);
@@ -196,18 +197,18 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,,"{""u_value"":0.25}"
     store.getState().loadFromCSV(original);
     const state = store.getState();
     expect(state.sourceCsvVersion).toBe(1);
-    const ground = Object.values(state.elementsById).find(element => element.name === 'Manual ground')!;
+    const ground = Object.values(state.elementsById).find(element => element.name === 'Manual ground') as BuildingElementGround;
     expect(ground.total_area).toBe(45);
     expect(ground[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag]).toBe(true);
     expect(state.getCsvMigrationIssues()).toEqual([]);
     expect(state.generateCSV()).toContain('VulcanCsvVersion,1');
     state.requestCsvUpgrade();
     const upgraded = store.getState().generateCSV();
-    expect(upgraded).toContain('VulcanCsvVersion,6');
+    expect(upgraded).toContain('VulcanCsvVersion,7');
     expect(upgraded).not.toContain('ProvenanceMarkers,');
     const reopened = createGeometryStore({ defaultDefaultsPath: null });
     reopened.getState().loadFromCSV(upgraded);
-    const reopenedGround = Object.values(reopened.getState().elementsById).find(element => element.name === 'Manual ground')!;
+    const reopenedGround = Object.values(reopened.getState().elementsById).find(element => element.name === 'Manual ground') as BuildingElementGround;
     expect(reopenedGround.total_area).toBe(45);
     expect(reopenedGround[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag]).toBe(true);
     expect(reopened.getState().getCsvMigrationIssues()).toEqual([]);
@@ -223,7 +224,7 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,,"{""u_value"":0.25}"
     { format: 2, legacy: 2, authoritative: true },
     { format: undefined, legacy: 3, authoritative: true },
     { format: undefined, legacy: undefined, authoritative: false },
-  ])('resolves absent override markers using format $format and legacy row $legacy', ({ format, legacy, authoritative }) => {
+  ])('resolves absent override markers using format $format and legacy row $legacy', ({ format, legacy }) => {
     const metadata = ['Metadata', ...(format === undefined ? [] : [`VulcanCsvVersion,${format}`]), ...(legacy === undefined ? [] : [`ProvenanceMarkers,${legacy}`])].join('\n');
     const parsed = parseCsvToGeometry(`${metadata}
 
@@ -240,17 +241,19 @@ Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,fr
 Window,Living,BuildingElementTransparent,2,90,1,2,0,1,,0.25,1,2,0.6,,"{""security_risk"":true}"
 `);
     expect(parsed.metadata.legacyProvenanceMarkersVersion).toBe(legacy);
-    const ground = parsed.elements.find(element => element.name === 'Ground')!;
-    expect(ground[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag]).toBe(!authoritative);
-    expect(ground.total_area).toBe(authoritative ? 20 : 45);
+    const ground = parsed.elements.find(element => element.name === 'Ground') as BuildingElementGround;
+    // A ground floor's total area is typed whenever its cell is not blank, as the converter reads it.
+    expect(ground[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag]).toBe(true);
+    expect(ground.total_area).toBe(45);
     // v3 without a row also carries authoritative absence for zone override flags.
     if (format === 3) expect(parsed.zones[0]._floorAreaUserOverride).toBe(false);
     const window = parsed.elements.find(element => element.name === 'Window')!;
-    expect(window._windowSecurityRiskUserOverride).toBe(format === 3 || (legacy ?? 0) >= 3 ? false : undefined);
+    // The mark of a picked security risk came with version 7: no older file says that a value was not picked.
+    expect(window._windowSecurityRiskUserOverride).toBeUndefined();
   });
 
   it('does not use an old provenance row to accept an unknown CSV format', () => {
-    expect(() => parseCsvToGeometry('Metadata\nVulcanCsvVersion,7\nProvenanceMarkers,3\n')).toThrow('A newer version of Vulcan saved this model file (file version 7). Reload the page to get the latest Vulcan, then open the file again.');
+    expect(() => parseCsvToGeometry('Metadata\nVulcanCsvVersion,8\nProvenanceMarkers,3\n')).toThrow('A newer version of Vulcan saved this model file (file version 8). Reload the page to get the latest Vulcan, then open the file again.');
   });
 
   it.each([
@@ -290,8 +293,8 @@ Party,Living,BuildingElementPartyWall,6,90,2,3,,,"{""u_value"":0.25}"
     expect(reopened.getState().sourceCsvVersion).toBe(format ?? 1);
     expect(reopened.getState().getCsvMigrationIssues()).toEqual([]);
     for (const name of ['Automatic', 'Manual']) {
-      const before = Object.values(store.getState().elementsById).find(element => element.name === name)!;
-      const after = Object.values(reopened.getState().elementsById).find(element => element.name === name)!;
+      const before = Object.values(store.getState().elementsById).find(element => element.name === name) as BuildingElementGround;
+      const after = Object.values(reopened.getState().elementsById).find(element => element.name === name) as BuildingElementGround;
       expect(after[GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag]).toBe(name === 'Manual');
       expect(after.total_area).toBe(before.total_area);
     }
@@ -325,7 +328,7 @@ describe('ECaaS product reference load upgrade', () => {
   const loadSystem = (productReference: string, productID: unknown) => {
     const extra = { HeatSourceWet: { hp: { type: 'HeatPump', product_reference: productReference } }, _pcdb: { productType: 'AirSourceHeatPump', productID } };
     const store = createGeometryStore({ defaultDefaultsPath: null });
-    // The design facts a saved file states, so open writes nothing in (templateRowsOnOpen).
+    // The design facts a saved file states, so open writes nothing in (templateRowsOnOpen, suburbanTerrainOnOpen).
     store.getState().loadFromCSV(`Metadata
 VulcanCsvVersion,3
 PartGcompliance,TRUE
@@ -334,6 +337,7 @@ General_build_type,house
 General_storeys_in_dwelling,1
 Ventilation_altitude,30
 Ventilation_shield_class,Normal
+Ventilation_terrain_class,Suburban
 Ventilation_noise_nuisance,FALSE
 AirPermeability_test_pressure,Standard
 
@@ -398,7 +402,7 @@ describe('storey-index duct load fix', () => {
           coordinates: [{ x: 1, y: 1, z: 1 }, { x: 4, y: 1, z: 1 }] },
       ] as never);
       vi.runAllTimers();
-      const csv = source.getState().generateCSV({ allowUnresolvedMigration: true });
+      const csv = asOlderWriter(source.getState().generateCSV({ allowUnresolvedMigration: true }));
       const store = createGeometryStore({ defaultDefaultsPath: null });
       expect(store.getState().loadFromCSV(csv).upgraded).toBe(true);
       const loaded = Object.values(store.getState().elementsById).find((el) => el.type === 'MechanicalVentilationDuctwork')!;
@@ -582,10 +586,10 @@ describe('values a saved model took from the defaults template', () => {
       extra_json: { SpaceHeatSystem: { Circuit: { type: 'WetDistribution', HeatSource: { name: 'hp' }, design_flow_temp: 55, temp_diff_emit_dsgn: 10,
         variable_flow: true, min_flow_rate: 3, max_flow_rate: 18,
         ecodesign_controller: { ecodesign_control_class: 2, min_outdoor_temp: -4, max_outdoor_temp: 20, min_flow_temp: 30 }, ...values } } } });
-    const cleared = clearOldCircuitPresetValues([circuit({})], {});
+    const cleared = oldCircuitPresetValuesOnOpen([circuit({})], {});
     expect((cleared.changed.Circuit!.extra_json as { SpaceHeatSystem: Record<string, unknown> }).SpaceHeatSystem.Circuit)
       .toEqual({ type: 'WetDistribution', HeatSource: { name: 'hp' } });
     expect(cleared.lines).toHaveLength(1);
-    expect(clearOldCircuitPresetValues([circuit({ design_flow_temp: 50 })], {}).lines).toEqual([]);
+    expect(oldCircuitPresetValuesOnOpen([circuit({ design_flow_temp: 50 })], {}).lines).toEqual([]);
   });
 });

@@ -1,0 +1,105 @@
+Metadata,,,,,,,,,,,,,
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+VulcanCsvVersion,7
+TargetBundleId,python-epc-0.13.2-6367f1ec-18032feb-v1
+Postcode,MK40 1AA,,,,,,,,,,,,,
+IsExistingBuilding,TRUE
+HEMIE_age_band,C
+HEMIE_construction_external_wall,"{""retrofit_insulation"":false,""wall_construction_type"":""cavity""}"
+HEMIE_construction_unheated_pitched_roof,"{""insulation_location"":""unknown""}"
+HEMIE_construction_window,"{""frame_material"":""wood or PVC"",""glazing_type"":""double"",""glazing_gap"":16}"
+Ventilation_cross_vent_possible,TRUE
+HEMIE_number_of_open_fireplaces,0
+HEMIE_double_glazing_installation_period,double_glazing_pre_2002
+HasElectricitySmartMeter,FALSE
+Product_radiator,650047
+Appliances_has_dryer,FALSE
+Appliances_has_dishwasher,TRUE
+Appliances_has_separate_fridge_or_freezer,FALSE
+DefaultAssemblyWall,,,,,,,,,,,,,,
+DefaultAssemblyRoof,,,,,,,,,,,,,,
+DefaultAssemblyGroundFloor,,,,,,,,,,,,,,
+NumberOfBedrooms,2,,,,,,,,,,,,,
+NumberOfWetRooms,3,,,,,,,,,,,,,
+HeatingControlType,SeparateTempControl,,,,,,,,,,,,,
+PartGcompliance,TRUE,,,,,,,,,,,,,
+ColdWaterSource,mains water,,,,,,,,,,,,,
+ScenariosBaseModelEnabled,TRUE,,,,,,,,,,,,,
+Ventilation_shield_class,Normal,,,,,,,,,,,,,
+Ventilation_terrain_class,Suburban,,,,,,,,,,,,,
+Ventilation_altitude,30,,,,,,,,,,,,,
+Ventilation_ventilation_zone_base_height,0,,,,,,,,,,,,,
+Ventilation_noise_nuisance,FALSE,,,,,,,,,,,,,
+NumberOfHabitableRooms,4
+NumberOfHotTappedRooms,2,,,,,,,,,,,,,
+General_build_type,semi_detached_end_terrace
+General_storeys_in_dwelling,1
+HEMIE_construction_sheltered_wall,"{""wall_construction_type"":""timber frame""}"
+
+Zone,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+Zone 1,Zone,,,,FALSE,19.34,58.02
+
+Exposed Elements,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+Wall 0-0,Zone 1,BuildingElementOpaque,13.17,90,8.4,2.4,270,0.15,FALSE,FALSE,,"-2.700,4.200,0.000|-2.700,-4.200,0.000","{}"
+Wall 0-1,Zone 1,BuildingElementOpaque,7.12,90,5.4,2.4,180,0.15,FALSE,FALSE,,"-2.700,-4.200,0.000|2.700,-4.200,0.000","{}"
+Wall 0-3,Zone 1,BuildingElementOpaque,2.33,90,1.4,2.4,0,0.15,FALSE,FALSE,,"-1.300,4.200,0.000|-2.700,4.200,0.000","{""hemie_host_split"":{""bundle_id"":""conservatory-Wall 0-3"",""host"":true,""line"":[{""x"":2.7,""y"":4.2,""z"":0.0},{""x"":-2.7,""y"":4.2,""z"":0.0}],""piece"":""end""}}"
+Conservatory 1 front,Zone 1,BuildingElementOpaque,0,90,4,2.3,0,0.15,FALSE,FALSE,,"2.700,7.200,0.000|-1.300,7.200,0.000","{""hemie_bundle"":{""bundle_id"":""conservatory-Wall 0-3"",""bundle_name"":""Conservatory 1"",""conservatory_type"":""non-separated"",""host_wall"":""Wall 0-3"",""kind"":""conservatory"",""parameters"":{""conservatoryType"":""non-separated"",""dwarfWallHeight"":0,""footprint"":[{""along"":0.0,""out"":0.0},{""along"":0.0,""out"":3.0},{""along"":4.0,""out"":3.0},{""along"":4.0,""out"":0.0}],""roofGlazingFraction"":1,""wallHeight"":2.3},""role"":""front-wall""}}"
+Conservatory 1 right side,Zone 1,BuildingElementOpaque,0,90,3,2.3,270,0.15,FALSE,FALSE,,"-1.300,7.200,0.000|-1.300,4.200,0.000","{""hemie_bundle"":{""bundle_id"":""conservatory-Wall 0-3"",""conservatory_type"":""non-separated"",""host_wall"":""Wall 0-3"",""kind"":""conservatory"",""role"":""right-wall""}}"
+Conservatory 1 left side,Zone 1,BuildingElementOpaque,0,90,3,2.3,90,0.15,FALSE,FALSE,,"2.700,4.200,0.000|2.700,7.200,0.000","{""hemie_bundle"":{""bundle_id"":""conservatory-Wall 0-3"",""conservatory_type"":""non-separated"",""host_wall"":""Wall 0-3"",""kind"":""conservatory"",""role"":""left-wall""}}"
+Wall 0-3 over the conservatory,Zone 1,BuildingElementOpaque,0.4,90,4,0.1,0,2.45,FALSE,FALSE,,"2.700,4.200,0.000|-1.300,4.200,0.000","{""hemie_host_split"":{""bundle_id"":""conservatory-Wall 0-3"",""line"":[{""x"":2.7,""y"":4.2,""z"":0.0},{""x"":-2.7,""y"":4.2,""z"":0.0}],""piece"":""strip""}}"
+Door 1,Zone 1,BuildingElementOpaque,1.85,90,0.9,2.056,180,0.15,FALSE,TRUE,Wall 0-1,"-2.524,-4.200,0.000|-1.624,-4.200,0.000","{""is_front_door"":true}"
+Conservatory 1 roof Wall 0-3 flat,Zone 1,BuildingElementOpaque,0,0,4,3,180,2.45,FALSE,FALSE,,"2.700,4.200,1.000|2.700,7.200,1.000|-1.300,7.200,1.000|-1.300,4.200,1.000","{""hemie_bundle"":{""bundle_id"":""roof-conservatory-1"",""bundle_name"":""Conservatory 1 roof"",""kind"":""roof"",""parameters"":{""at"":{""x"":0.7,""y"":5.7},""eaves"":2.3,""edges"":{""Conservatory 1 front"":""eaves"",""Conservatory 1 left side"":""gable"",""Conservatory 1 right side"":""gable""},""flat"":true,""level"":0,""outline"":[{""x"":2.7,""y"":4.2},{""x"":2.7,""y"":7.2},{""x"":-1.3,""y"":7.2},{""x"":-1.3,""y"":4.2}],""part"":""conservatory-Wall 0-3""},""part"":""conservatory-Wall 0-3"",""role"":""slope:Wall 0-3"",""shape"":""flat""}}"
+Roof 1,Zone 1,BuildingElementOpaque,,,,,,,,FALSE,,,"{""hemie_bundle"":{""bundle_id"":""roof-1"",""bundle_name"":""Roof 1"",""kind"":""roof"",""parameters"":{""at"":{""x"":0.0,""y"":0.0},""ceilingWidth"":3.0,""edges"":{""Wall 0-0"":""gable"",""Wall 0-1"":""eaves"",""Wall 0-3"":""eaves""},""kneeWallHeight"":1.79,""level"":0,""maxCeilingHeight"":2.27,""memberFabric"":{""loft"":{""insulation_location"":""at_joists"",""insulation_thickness"":270.0},""over"":{""insulation_location"":""at_joists"",""insulation_thickness"":270.0},""void"":{""insulation_location"":""at_joists"",""insulation_thickness"":270.0}},""pitchChoice"":40.0,""roomFloor"":20.0,""roomWalls"":""set-in"",""roomWidth"":4.13,""use"":""room""},""role"":""slope:Wall 0-1""}}"
+
+Window Elements,,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json
+Window 2,Zone 1,BuildingElementTransparent,1.177,90,1.07,1.1,270,1.05,Wall 0-0,,,,,"-2.700,3.907,0.000|-2.700,2.837,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 3,Zone 1,BuildingElementTransparent,1.177,90,1.07,1.1,270,1.05,Wall 0-0,,,,,"-2.700,2.544,0.000|-2.700,1.474,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 4,Zone 1,BuildingElementTransparent,1.327,90,1.207,1.1,180,1.05,Wall 0-1,,,,,"-1.448,-4.200,0.000|-0.241,-4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 5,Zone 1,BuildingElementTransparent,1.327,90,1.207,1.1,180,1.05,Wall 0-1,,,,,"-0.065,-4.200,0.000|1.141,-4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 6,Zone 1,BuildingElementTransparent,1.327,90,1.207,1.1,180,1.05,Wall 0-1,,,,,"1.317,-4.200,0.000|2.524,-4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 7,Zone 1,BuildingElementTransparent,1.032,90,0.939,1.1,0,1.05,Wall 0-3,,,,,"-1.531,4.200,0.000|-2.469,4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 8,Zone 1,BuildingElementTransparent,0.841,90,0.764,1.1,270,1.05,Wall 0-0,,,,,"-2.700,1.182,0.000|-2.700,0.417,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 9,Zone 1,BuildingElementTransparent,1.475,90,1.341,1.1,270,1.05,Wall 0-0,,,,,"-2.700,0.124,0.000|-2.700,-1.216,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 10,Zone 1,BuildingElementTransparent,1.475,90,1.341,1.1,270,1.05,Wall 0-0,,,,,"-2.700,-1.509,0.000|-2.700,-2.850,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 11,Zone 1,BuildingElementTransparent,0.841,90,0.764,1.1,270,1.05,Wall 0-0,,,,,"-2.700,-3.143,0.000|-2.700,-3.907,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Conservatory 1 front glazing,Zone 1,BuildingElementTransparent,9.2,90,4,2.3,0,0.15,Conservatory 1 front,,,,,"2.700,7.200,0.000|-1.300,7.200,0.000","{""frame_area_fraction"":0.3,""g_value"":0.76,""hemie_bundle"":{""bundle_id"":""conservatory-Wall 0-3"",""conservatory_type"":""non-separated"",""host_wall"":""Wall 0-3"",""kind"":""conservatory"",""role"":""front-glazing""},""u_value"":3.1,""window_sections"":[{""window_type"":""closed""}]}"
+Conservatory 1 right glazing,Zone 1,BuildingElementTransparent,6.9,90,3,2.3,270,0.15,Conservatory 1 right side,,,,,"-1.300,7.200,0.000|-1.300,4.200,0.000","{""frame_area_fraction"":0.3,""g_value"":0.76,""hemie_bundle"":{""bundle_id"":""conservatory-Wall 0-3"",""conservatory_type"":""non-separated"",""host_wall"":""Wall 0-3"",""kind"":""conservatory"",""role"":""right-glazing""},""u_value"":3.1,""window_sections"":[{""window_type"":""closed""}]}"
+Conservatory 1 left glazing,Zone 1,BuildingElementTransparent,6.9,90,3,2.3,90,0.15,Conservatory 1 left side,,,,,"2.700,4.200,0.000|2.700,7.200,0.000","{""frame_area_fraction"":0.3,""g_value"":0.76,""hemie_bundle"":{""bundle_id"":""conservatory-Wall 0-3"",""conservatory_type"":""non-separated"",""host_wall"":""Wall 0-3"",""kind"":""conservatory"",""role"":""left-glazing""},""u_value"":3.1,""window_sections"":[{""window_type"":""closed""}]}"
+Conservatory 1 roof Wall 0-3 flat glazing,Zone 1,BuildingElementTransparent,12,0,4,3,180,2.45,Conservatory 1 roof Wall 0-3 flat,,,,,"-1.300,4.200,1.000|2.700,4.200,1.000","{""frame_area_fraction"":0.3,""g_value"":0.76,""geometry_face"":{""kind"":""planar-face-3d"",""points"":[{""x"":2.7,""y"":4.2,""z"":2.47},{""x"":2.7,""y"":7.2,""z"":2.47},{""x"":-1.3,""y"":7.2,""z"":2.47},{""x"":-1.3,""y"":4.2,""z"":2.47}]},""hemie_bundle"":{""bundle_id"":""roof-conservatory-1"",""kind"":""roof"",""part"":""conservatory-Wall 0-3"",""role"":""glazing:Wall 0-3"",""shape"":""flat""},""u_value"":3.4,""window_sections"":[{""window_type"":""closed""}]}"
+
+Ground Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
+Floor,Zone 1,BuildingElementGround,45.36,,,,15.2,Suspended_floor,,0.3,,,"-2.700,4.200,0.000|-2.700,-4.200,0.000|2.700,-4.200,0.000|2.700,4.200,0.000|-1.300,4.200,0.000","{""height_upper_surface"":0.15}"
+Conservatory 1 floor,Zone 1,BuildingElementGround,12,,,,10,Slab_no_edge_insulation,,0.25,0.15,,"2.700,7.200,0.000|-1.300,7.200,0.000|-1.300,4.200,0.000|2.700,4.200,0.000","{""hemie_bundle"":{""bundle_id"":""conservatory-Wall 0-3"",""conservatory_type"":""non-separated"",""host_wall"":""Wall 0-3"",""kind"":""conservatory"",""role"":""floor""},""insulation_thickness"":0}"
+
+Non-Exposed Elements,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
+Party Wall 0-2,Zone 1,BuildingElementPartyWall,20.16,90,8.4,2.4,,,"2.700,-4.200,0.000|2.700,4.200,0.000","{""party_wall_cavity_type"":""unfilled_unsealed""}"
+
+Wet Emitters,,,,,,,,,,
+Name,Zone,Type,subcategory,area,unit_number,base_height,coords,extra_json,space_heat_system
+Radiators 0,Zone 1,WetEmitter,radiator,,20,,"-2.600,3.900,0.000|-2.600,2.700,0.000","{""length"":1.2}",Heating circuit
+
+Appliances,,,,,
+Name,Type,appliancekey,base_height,coords,extra_json
+Hobs,Appliance,Hobs,,"0.000,0.000,0.000","{""EnergySupply"":""mains gas""}"
+Oven,Appliance,Oven,,"-0.300,-0.300,0.000","{""EnergySupply"":""mains elec""}"
+Dishwasher,Appliance,Dishwasher,,"-0.300,0.000,0.000",
+Fridge Freezer,Appliance,Fridge-Freezer,,"-0.300,0.300,0.000",
+
+Hot Water Outlets,,,,,,,,,
+Name,Type,subcategory,flowrate,size,rated_power,allow_low_flowrate,base_height,coords,extra_json
+Tap,HotWaterDemand,OtherWaterUseDetails,6,,,,,"0.000,-0.300,0.000",
+Tap 1,HotWaterDemand,OtherWaterUseDetails,6,,,,,"0.000,0.300,0.000",
+Bath,HotWaterDemand,Bath,,100,,,,"0.300,-0.300,0.000",
+Tap 2,HotWaterDemand,OtherWaterUseDetails,6,100,,,,"0.300,0.000,0.000",
+Shower,HotWaterDemand,MixerShower,8,,,,,"0.300,0.300,0.000",
+
+Systems,,,,,,,
+Name,Zone,Type,subcategory,system_preset,base_height,coords,extra_json
+Boiler,Zone 1,System,HeatSourceWet,,,"-0.600,-0.600,0.000","{""HeatSourceWet"":{""boiler"":{""type"":""Boiler"",""EnergySupply"":""mains gas"",""EnergySupply_aux"":""mains elec"",""boiler_location"":""internal"",""product_id"":690201}},""_system_source"":""custom""}"
+Heating circuit,Zone 1,System,SpaceHeatSystem,wet_distribution,,"-0.600,-0.300,0.000","{""SpaceHeatSystem"":{""Heating circuit"":{""type"":""WetDistribution"",""Zone"":""Zone 1"",""temp_diff_emit_dsgn"":10,""variable_flow"":true,""min_flow_rate"":3,""max_flow_rate"":18,""HeatSource"":{""name"":""boiler"",""temp_flow_limit_upper"":65},""ecodesign_controller"":{""ecodesign_control_class"":2,""weather_compensation_curve_id"":7},""design_flow_temp"":55}},""_system_source"":""custom""}"
+Combi Boiler,Zone 1,System,HotWaterSource,,,"-0.600,0.000,0.000","{""HotWaterSource"":{""hw cylinder"":{""type"":""CombiBoiler"",""HeatSourceWet"":""boiler""}},""_system_source"":""custom""}"

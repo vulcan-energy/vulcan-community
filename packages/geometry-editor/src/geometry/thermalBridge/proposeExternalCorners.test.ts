@@ -332,6 +332,16 @@ describe('proposeExternalCornerThermalBridges', () => {
     });
   });
 
+  it('gives two pieces of one wall no corner when the 3 cm merge moves their joint, and a corner drawn 5 degrees off straight still one', () => {
+    // The storey over the front wall ends 9 mm off it, so the merge moves the wall's end off its own line.
+    const front = (end: [number, number]) => proposeExternalCornerThermalBridges([
+      makeWall('left', 0, 0, 2, 0), makeWall('strip', 2, 0, ...end),
+      makeWall('upper', 0.009, 0.018, 6, 0.018, { base_height: 2.5 }),
+    ]).map((p) => [p.junctionCode, p.coordinates[0]!.x]);
+    expect(front([4, 0])).toEqual([]);
+    expect(front([4, 0.175])).toEqual([['E16', 2]]);
+  });
+
   it('merges 2cm Y drift at a shared node and still detects corners along an open bay chain', () => {
     /**
      * Simplified test_house_tb front + bay: one segment ends at (-4.3,-4.94), next starts at (-4.3,-4.92).

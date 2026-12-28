@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { usePlacementChoices, usePlacementWait, useTargetChoicesRetry } from '../../lib/useUnsupportedChoices';
+import { PanelTitleHelp } from '../Tooltip';
+import { useElementTypeOptions, usePlacementChoices, usePlacementWait, useTargetChoicesRetry } from '../../lib/useUnsupportedChoices';
 import React, { memo, useCallback, useEffect, useMemo } from 'react';
 import type { DrawMode } from '../../hooks/useDrawingMode';
 import type { Element, ElementType, Floor } from '../../geometry/types';
@@ -11,8 +12,10 @@ import { useGeometrySchemaPort } from '../../../../geometry-editor-host/src/edit
 import { elementTypeAvailability } from '../../lib/schemaCache';
 import { useGeometryStore } from '../../stores/geometryStore';
 import { useTargetRules } from '../../hooks/useTargetRules';
+import { useFloorLabel } from '../../hooks/useFloorLabel';
 import { CANVAS_CONSTANTS } from '../../lib/canvasConstants';
 import { StandardDropdown } from '../StandardDropdown';
+import { Tooltip } from '../Tooltip';
 import { ElementTypePicker, type ElementTypePickerExtra } from '../ElementTypePicker';
 import { FloorPickerDropdown } from './FloorPickerDropdown';
 import { PresetChooser, type ChooserEntry } from '../PresetChooser';
@@ -75,6 +78,21 @@ function getDrawModeOptionsForElementType(type: ElementType): { value: string; l
   }
   return options;
 }
+
+/** The parts the type picker lists after External surface, each picking that type with its tool. */
+const PART_TOOLS = [
+  { key: 'roof', label: 'Roof', subtitle: 'Click inside a storey outline to fit it' },
+  { key: 'door', label: 'Door', subtitle: 'Front or back door on an outside wall, a party wall or a wall to an unheated space' },
+  { key: 'bay', label: 'Bay window', subtitle: 'Opening on a wall, then its projection' },
+  { key: 'split-wall', label: 'Split wall', subtitle: 'Click a wall where it divides in two' },
+  { key: 'conservatory', label: 'Conservatory', subtitle: 'Heated and open to the dwelling only' },
+] as const satisfies readonly { key: DrawMode; label: string; subtitle: string }[];
+
+/** Each Draw tool's label without its symbol and key: a message that names one has a fault case (`faultCases.test.ts`). */
+export const DRAW_TOOL_LABELS: readonly string[] = [...new Set([
+  ...ELEMENT_TYPE_ORDER.flatMap((type) => getDrawModeOptionsForElementType(type).map((option) => option.label.replace(/^[^A-Za-z]+/, '').replace(/ \[\w\]$/, ''))),
+  ...PART_TOOLS.map((tool) => tool.label),
+])];
 
 export type CanvasViewMode = '2d' | '3d';
 
@@ -183,13 +201,10 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
   const retryTargetChoices = useTargetChoicesRetry();
   const spaceLabelsById = useGeometryStore((s) => s.spaceLabelsById);
   // Until the target schema loads only the current type is listed; the host reports a failed load.
-  const drawElementTypeOptions = useMemo(
-    () => ELEMENT_TYPE_ORDER.filter((type) =>
-      type === drawElementType || elementTypeAvailability(schemaPort, type, placementChoices).available),
-    [drawElementType, schemaPort, placementChoices]
-  );
+  const drawElementTypeOptions = useElementTypeOptions(drawElementType);
   const drawElementTypeExcluded = 'reason' in elementTypeAvailability(schemaPort, drawElementType, placementChoices);
   const { constructionBands: hemieBundles } = useTargetRules();
+  const floorLabel = useFloorLabel();
   const drawModeOptions = useMemo(
     () => getDrawModeOptionsForElementType(drawElementType)
       .map((option) => (placementWait ? { ...option, disabled: true, title: placementWait.reason } : option)),
@@ -234,14 +249,8 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
       setDrawMode(in3D ? 'none' : mode);
       resetDraftForMode(in3D ? 'none' : mode);
     };
-    return [
-      { key: 'roof', label: 'Roof', subtitle: 'Click inside a storey outline to fit it', after: 'BuildingElementOpaque', selected: drawMode === 'roof', onSelect: pick('roof') },
-      { key: 'door', label: 'Door', subtitle: hemieBundles ? 'Front or back door on an outside, party or sheltered wall' : 'Front or back door on an outside wall', after: 'BuildingElementOpaque', selected: drawMode === 'door', onSelect: pick('door') },
-      { key: 'bay', label: 'Bay window', subtitle: 'Opening on a wall, then its projection', after: 'BuildingElementOpaque', selected: drawMode === 'bay', onSelect: pick('bay') },
-      { key: 'split-wall', label: 'Split wall', subtitle: 'Click a wall where it divides in two', after: 'BuildingElementOpaque', selected: drawMode === 'split-wall', onSelect: pick('split-wall') },
-      { key: 'conservatory', label: 'Conservatory', subtitle: 'Heated and open to the dwelling only', after: 'BuildingElementOpaque', selected: drawMode === 'conservatory', onSelect: pick('conservatory') },
-    ];
-  }, [drawMode, hemieBundles, in3D, resetDraftForMode, setDrawElementType, setDrawMode]);
+    return PART_TOOLS.map((tool) => ({ ...tool, after: 'BuildingElementOpaque', selected: drawMode === tool.key, onSelect: pick(tool.key) }));
+  }, [drawMode, in3D, resetDraftForMode, setDrawElementType, setDrawMode]);
   const partLabel = partOptions.find((option) => option.selected)?.label;
 
   const handleDrawElementTypeChange = useCallback((value: string) => {
@@ -303,7 +312,6 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
             type="button"
             className={viewMode === '2d' ? 'active' : ''}
             onClick={() => setViewMode('2d')}
-            title="2D plan view"
           >
             2D
           </button>
@@ -317,13 +325,12 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
               onPrefetch3DView?.();
               setViewMode('3d');
             }}
-            title="3D view"
           >
             3D
           </button>
         </div>
 
-        <span className="controls-label">Draw</span>
+        <h2 className="controls-label"><PanelTitleHelp id="draw" title="Draw" /></h2>
 
         {/* Element type selector for draw mode */}
         <ElementTypePicker
@@ -407,6 +414,7 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
           getElementValidation={getElementValidation}
           addDisabled={in3D}
           existingBuilding={hemieBundles}
+          floorLabel={floorLabel}
         />
         <StandardDropdown
           // Only a mode this toolbar OFFERS may appear as its value. `drawMode` also
@@ -426,10 +434,9 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
           variant="ghost"
           className="shape-dropdown"
         />
-        <button
+        <button type="button"
           className={`draw-button ${showOverlayPanel ? 'active' : ''}`}
           onClick={() => setShowOverlayPanel(!showOverlayPanel)}
-          title="Overlay controls"
           disabled={in3D}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -446,33 +453,36 @@ export const DrawToolbar = memo<DrawToolbarProps>(function DrawToolbar({
           </svg>
           <span>Overlay</span>
         </button>
-        <button
-          className={`draw-button guide-button ${showShortcuts ? 'active' : ''}`}
-          onClick={() => {
-            setDrawMode('none');
-            setDrawPoints([]);
-            setRoomWalls([]);
-            setRoomWallElements([]);
-            setOrthogonalRoomStart(null);
-            setOrthogonalRoomEnd(null);
-            setShowShortcuts(!showShortcuts);
-          }}
-          title="Show keyboard shortcuts guide"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"
-              fill="currentColor"
-            />
-          </svg>
-          <span>Controls</span>
-        </button>
+        <Tooltip tier="hint" text="Show keyboard shortcuts guide">
+          <button type="button"
+            className={`draw-button guide-button ${showShortcuts ? 'active' : ''}`}
+            onClick={() => {
+              setDrawMode('none');
+              setDrawPoints([]);
+              setRoomWalls([]);
+              setRoomWallElements([]);
+              setOrthogonalRoomStart(null);
+              setOrthogonalRoomEnd(null);
+              setShowShortcuts(!showShortcuts);
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"
+                fill="currentColor"
+              />
+            </svg>
+            <span>Controls</span>
+          </button>
+        </Tooltip>
         {dragHandle}
       </div>
       {carry && (
         <div className="glass-panel overlay-drawtoolbar draw-carry-chip" data-draw-carry>
           <span className="draw-carry-chip__text">{carry.label}: {carry.summary}</span>
-          <button type="button" className="draw-button" onClick={carry.onClear} title="The next one starts blank">Clear</button>
+          <Tooltip tier="hint" text="The next one starts blank">
+            <button type="button" className="draw-button" onClick={carry.onClear}>Clear</button>
+          </Tooltip>
         </div>
       )}
     </div>

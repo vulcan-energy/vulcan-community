@@ -34,3 +34,48 @@ export function compareElementPaintOrder(a: Element, b: Element): number {
 
   return 0;
 }
+
+// Flat polygons only: GeometryCanvas draws their corner handles apart, above all geometry. A sloped polygon's
+// handles and slope grip stay in its own group, so it keeps the raise.
+const isPolygon = (element: Element) => getElementShape(element) === 'polygon';
+
+/**
+ * The plan canvas's paint order with a selection: a selected element (`raised`) paints above the
+ * others, so stacked picks and drags work, and the primary selection above the rest of it. A
+ * selected flat polygon stays under lines and points: its fill covers every wall and opening inside it
+ * (an upper floor's internal floor), and raised it would take every click on them. Its corner handles
+ * paint above all geometry (GeometryCanvas `buildElementRendererNodes`, ElementRenderer `polygonPart`).
+ */
+export function compareSelectedPaintOrder(
+  a: Element,
+  b: Element,
+  raised: ReadonlySet<string>,
+  primaryId: string | null,
+  primaryIsWholePart: boolean,
+): number {
+  const aRaise = raised.has(a.id);
+  const bRaise = raised.has(b.id);
+  if (aRaise !== bRaise && isPolygon(aRaise ? a : b) === isPolygon(aRaise ? b : a)) return aRaise ? 1 : -1;
+  if (aRaise && bRaise && primaryId && !primaryIsWholePart) {
+    if (primaryId === a.id && primaryId !== b.id) return 1;
+    if (primaryId === b.id && primaryId !== a.id) return -1;
+  }
+  return compareElementPaintOrder(a, b);
+}
+
+/**
+ * The plan canvas's draw list from rows in paint order: each selected flat polygon draws twice, its body in
+ * place (under the walls on it) and its corner handles after every other row, so a press on a corner that a
+ * wall's hit stroke covers still reaches the handle.
+ */
+export function withSelectedPolygonHandlesOnTop<Row extends { element: Element }>(
+  rows: readonly Row[],
+  selected: ReadonlySet<string>,
+): Array<{ row: Row; polygonPart?: 'body' | 'handles' }> {
+  const raised = rows.filter(({ element }) => selected.has(element.id) && isPolygon(element));
+  const ids = new Set(raised.map(({ element }) => element.id));
+  return [
+    ...rows.map((row) => ({ row, polygonPart: ids.has(row.element.id) ? 'body' as const : undefined })),
+    ...raised.map((row) => ({ row, polygonPart: 'handles' as const })),
+  ];
+}

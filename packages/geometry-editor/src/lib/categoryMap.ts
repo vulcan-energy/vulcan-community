@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-export const categoryToSchemaKey: Record<string, string | undefined> = {
+const categoryToSchemaKey: Record<string, string | undefined> = {
   location: 'InfiltrationVentilation',
   airtightness: 'InfiltrationVentilation',
   space_heat_emitters: 'SpaceHeatSystem',

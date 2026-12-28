@@ -39,12 +39,12 @@ describe.skipIf(!modelWasmAvailable())('HEM:EPC convert and preflight', () => {
   });
 
   it('preflight passes a valid model and fails one HEM:EPC rejects', async () => {
-    expect(preflightPassed(await preflightModel(NEW_BUILD, EPC), EPC)).toBe(true);
+    expect(preflightPassed(await preflightModel(NEW_BUILD, EPC))).toBe(true);
     // The same dwelling as an FHS model is not HEM:EPC input: it has no IsExistingBuilding row.
     const fhs = fileURLToPath(new URL('../../../../crates/vulcan-model-wasm/tests/fixtures/min_working.csv', import.meta.url));
     const defaults = fileURLToPath(new URL('../../../../data/defaults/defaults_template_epc.json', import.meta.url));
     const result = await preflightModel(fhs, { ...EPC, defaults });
-    expect(preflightPassed(result, EPC)).toBe(false);
+    expect(preflightPassed(result)).toBe(false);
     await expect(preflightModel('model.json', EPC)).rejects.toThrow('EPC preflight checks a geometry CSV');
   });
 });

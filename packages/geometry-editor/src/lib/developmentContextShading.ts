@@ -5,7 +5,8 @@ import type { StackFloor } from './elementCanvasFloor';
 import type { ComplianceSettings, ParsedCsvMetadata } from '../geometry/io/parseCsvToGeometry';
 import type { ContextShading, Element, Floor, Zone } from '../geometry/types';
 import { roundToTwoDecimals } from '../geometry/constants';
-import polygonClipping, { type Polygon } from 'polygon-clipping';
+import type { Polygon } from 'polygon-clipping';
+import { clipOr, robustClipping } from './fitRoof';
 import { calculatePolygonArea } from './polygonSync';
 import {
   CONTEXT_SHADING_DEFAULT_CENTRE,
@@ -15,6 +16,7 @@ import {
   lowestOccupiedPlates,
   SAME_FLOOR_TOLERANCE_M,
   type FloorPlate,
+  contextShadingLeftOut,
 } from './contextShadingGeometry';
 import { deriveFloorsFromElements } from './floorDerivation';
 import { elementBaseElevationMForTb, slabElevationMForFloorZ } from './geometry3dMapper';
@@ -22,6 +24,7 @@ import { fhsStoreyToCanvasFloor } from './storeySemantics';
 import { ventilationZoneBaseDrawingZ } from './effectiveDwellingDetails';
 import { withEffectiveStoreyHeights } from './zoneDerivation';
 import { openNoticeLeftOut, openNoticeLine } from './openNoticeLine';
+import { stableStringify } from './jsonTypes';
 
 export const DEVELOPMENT_CONTEXT_SHADING_META_KEY = 'development_context_shading';
 
@@ -33,7 +36,7 @@ type Bounds = { minX: number; minY: number; maxX: number; maxY: number };
 export type DevelopmentContextVerticalRelation = 'same' | 'above' | 'below';
 type DevelopmentContextShadingSourceKind = 'model_footprint' | 'explicit_context_shading';
 
-export interface DevelopmentContextShadingModel {
+interface DevelopmentContextShadingModel {
   stem: string;
   elements: Element[];
   zones?: Zone[];
@@ -80,6 +83,8 @@ export interface SyncDevelopmentContextShadingResult {
   skippedUnknownHeightCount: number;
   /** Sibling ContextShading not copied because its outline overlaps this dwelling's footprint. */
   skippedContextOverlapCount: number;
+  /** Sibling ContextShading whose overlap with this dwelling Vulcan could not work out (polygon-clipping failed): copied, and the copy blocks the run. */
+  uncheckedContexts: Array<{ stem: string; name: string; copy: string }>;
 }
 
 type FootprintCandidate = {
@@ -102,6 +107,8 @@ type GeneratedMeta = {
   verticalRelation: DevelopmentContextVerticalRelation;
   sharedId?: string;
   sourceName?: string;
+  /** Vulcan could not check whether its source overlaps this dwelling (polygon-clipping failed): the copy blocks the run (`uncheckedOverlapProblem`). */
+  uncheckedOverlap?: true;
 };
 
 function isFiniteNumber(value: unknown): value is number {
@@ -130,15 +137,6 @@ function roundPlanCoord(coord: Coord): { x: number; y: number } {
     x: roundToTwoDecimals(coord.x),
     y: roundToTwoDecimals(coord.y),
   };
-}
-
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, entryValue]) => entryValue !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b));
-  return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${stableStringify(entryValue)}`).join(',')}}`;
 }
 
 function simpleHash(value: string): string {
@@ -180,7 +178,7 @@ function boundsOverlapArea(a: Bounds, b: Bounds): number {
 function overlapAreaM2(outline: Coord[], footprints: Coord[][]): number {
   if (outline.length < 3) return 0;
   const ring = (coords: Coord[]): Polygon => [coords.map((coord) => [coord.x, coord.y] as [number, number])];
-  return footprints.reduce((sum, footprint) => polygonClipping.intersection(ring(outline), ring(footprint))
+  return footprints.reduce((sum, footprint) => robustClipping('intersection', ring(outline), ring(footprint))
     .reduce((total, polygon) => total + polygon.reduce((area, rings, index) =>
       area + (index ? -1 : 1) * Math.abs(calculatePolygonArea(rings.map(([x, y]) => ({ x, y, z: 0 })))), 0), sum), 0);
 }
@@ -258,7 +256,7 @@ function elementVerticalHeightM(element: Element): number {
 function maxZoneHeight(zones: Zone[] | undefined): number {
   return Math.max(
     0,
-    ...(zones ?? []).map((zone) => parseFiniteNumber((zone as { height?: unknown }).height) ?? 0),
+    ...(zones ?? []).map((zone) => parseFiniteNumber((zone as { height?: unknown }).height)).filter(isFiniteNumber),
   );
 }
 
@@ -519,6 +517,7 @@ function buildGeneratedContextShadingFromCoordinates(args: {
   globalOrientationOffset: number;
   sharedId?: string;
   sourceName?: string;
+  uncheckedOverlap?: boolean;
   typed?: (element: Element) => Element;
 }): ContextShading {
   const parentZ = args.parent.coordinates[0]?.z ?? 0;
@@ -561,6 +560,7 @@ function buildGeneratedContextShadingFromCoordinates(args: {
     verticalRelation: args.verticalRelation,
     ...(args.sharedId ? { sharedId: args.sharedId } : {}),
     ...(args.sourceName ? { sourceName: args.sourceName } : {}),
+    ...(args.uncheckedOverlap ? { uncheckedOverlap: true as const } : {}),
   };
   const withMeta: ContextShading = {
     ...stored,
@@ -627,6 +627,7 @@ function sameGeneratedElement(a: Element | undefined, b: ContextShading): boolea
   const held = readGeneratedMeta(a);
   const given = readGeneratedMeta(b);
   if (!held || !given) return false;
+  if (held.uncheckedOverlap !== given.uncheckedOverlap) return false;
   // A value changed since it was written (an edit) is written again.
   const asWritten = held.generatedSignature;
   const asHeld = generatedElementSignature(a);
@@ -692,6 +693,7 @@ export function syncDevelopmentContextShadingElements(
   let skippedSameFloorOverlapCount = 0;
   let skippedUnknownHeightCount = 0;
   let skippedContextOverlapCount = 0;
+  const uncheckedContexts: SyncDevelopmentContextShadingResult['uncheckedContexts'] = [];
   const activeFootprints = getFootprintCandidates(activeElements, activeFloors).map((candidate) => candidate.element.coordinates);
 
   if (activeParent) {
@@ -743,24 +745,31 @@ export function syncDevelopmentContextShadingElements(
         if (one.type === 'ContextShading' && !readGeneratedMeta(one)) nameCounts.set(one.name, (nameCounts.get(one.name) ?? 0) + 1);
       }
       for (const sourceContext of model.elements) {
-        if (sourceContext.type !== 'ContextShading' || readGeneratedMeta(sourceContext)) continue;
+        // An object left out of its plot's run (a tree Vulcan found) shades no other plot either.
+        if (sourceContext.type !== 'ContextShading' || readGeneratedMeta(sourceContext) || contextShadingLeftOut(sourceContext)) continue;
         const sharedId = getExplicitContextShadingSharedId(args.projectId, sourceContext);
         const dedupeKey = explicitContextShadingIdentityKey(args.projectId, sourceContext);
         if (seenExplicitContextShading.has(dedupeKey)) continue;
         seenExplicitContextShading.add(dedupeKey);
-        // As a model footprint above: a copied obstacle on top of this dwelling would shade it, and
-        // the user could not remove it because the next sync writes it again.
-        if (overlapAreaM2(sourceContext.coordinates ?? [], activeFootprints) > FOOTPRINT_OVERLAP_TOLERANCE_M2) {
-          skippedContextOverlapCount++;
-          continue;
-        }
-
         // By its plot and name: a move in its plot updates the copy, not a new one. The shared id
         // (from its values) finds the same object in two plots, and tells apart two of one name.
         const identity = (nameCounts.get(sourceContext.name) ?? 0) > 1 ? `${sourceContext.name}#${sharedId}` : sourceContext.name;
         const key = sourceKeyFor(args.projectId, args.activeStem, model.stem, 'explicit_context_shading', identity);
         const existing = existingGenerated.get(key);
+
+        // As a model footprint above: a copied obstacle on top of this dwelling would shade it, and
+        // the user could not remove it because the next sync writes it again.
+        const overlap = clipOr(() => overlapAreaM2(sourceContext.coordinates ?? [], activeFootprints), (failure) => {
+          console.warn('[Development shading] polygon-clipping failed:', failure);
+          return null;
+        });
+        // Not known to be clear of the dwelling: copied as it is now, and the copy blocks the run until it is.
+        if (overlap !== null && overlap > FOOTPRINT_OVERLAP_TOLERANCE_M2) {
+          skippedContextOverlapCount++;
+          continue;
+        }
         const name = makeUniqueName(`Project context - ${model.stem} - ${sourceContext.name}`, usedNames);
+        if (overlap === null) uncheckedContexts.push({ stem: model.stem, name: sourceContext.name, copy: name });
         targets.set(key, buildGeneratedContextShadingFromCoordinates({
           id: existing?.id ?? generatedElementId(key),
           name,
@@ -782,6 +791,7 @@ export function syncDevelopmentContextShadingElements(
           globalOrientationOffset: args.globalOrientationOffset ?? 0,
           sharedId,
           sourceName: sourceContext.name,
+          uncheckedOverlap: overlap === null,
           typed: args.typed,
         }));
       }
@@ -829,11 +839,12 @@ export function syncDevelopmentContextShadingElements(
     skippedSameFloorOverlapCount,
     skippedUnknownHeightCount,
     skippedContextOverlapCount,
+    uncheckedContexts,
   };
 }
 
 /** One change the other plots make to a model's copies: a copy added, updated or removed. */
-export type DevelopmentShadingChange =
+type DevelopmentShadingChange =
   | { kind: 'added'; element: ContextShading }
   | { kind: 'updated'; element: ContextShading }
   | { kind: 'removed'; element: ContextShading };
@@ -933,12 +944,26 @@ export function copiesOutOfTheirProject(
 }
 
 /** The open's one line for the copies from a project this folder does not have (from `plots` plots). */
-export const unknownProjectNote = (plots: number): string =>
+const unknownProjectNote = (plots: number): string =>
   `Objects from ${plots} other ${plots === 1 ? 'plot' : 'plots'} come from a project this folder does not have. They stay as saved; delete them if they no longer apply.`;
 
 /** The selected objects a move takes: a copy from another plot stays where its plot puts it. */
 export function movableSelection(ids: readonly string[], elementsById: Readonly<Record<string, Element | undefined>>): Element[] {
   return ids.map((id) => elementsById[id]).filter((element): element is Element => !!element && !isContextGeneratedElement(element));
+}
+
+/**
+ * The block on a copy whose source Vulcan could not check against this dwelling (`uncheckedContexts`),
+ * and the sync's notice. The sync reads the plot only at an open, so its fixes are an open after the
+ * move, or the copy's delete; both work with or without the Development project open.
+ */
+export const uncheckedContextNote = ({ stem, name, copy }: { stem: string; name: string; copy: string }): string =>
+  `Vulcan could not check whether ${name} in ${stem} overlaps this dwelling. Move a corner of ${name} a little in ${stem}, then open this model from its Development project again, or delete ${copy}.`;
+
+/** The run's block on a copy whose source Vulcan could not check against this dwelling, or null. */
+export function uncheckedOverlapProblem(element: Element): string | null {
+  const meta = readGeneratedMeta(element);
+  return meta?.uncheckedOverlap ? uncheckedContextNote({ stem: meta.sourceStem, name: meta.sourceName ?? element.name, copy: element.name }) : null;
 }
 
 /** The open's line for a plot it could not read. */

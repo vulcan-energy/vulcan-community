@@ -65,7 +65,7 @@ function wallBaseElevationM(w: HeatLossLineWall): number {
 const KEY_PRECISION = 1e4;
 
 /** Merge endpoints within this distance (m) so minor CSV numeric drift still forms one corner node. */
-export const MERGE_VERTEX_XY_M = 0.03;
+const MERGE_VERTEX_XY_M = 0.03;
 
 function clusterKeyRaw(x: number, y: number): string {
   const qx = Math.round(x * KEY_PRECISION) / KEY_PRECISION;
@@ -88,6 +88,8 @@ interface WallSeg {
   /** Span at k0 and at k1: a shaped wall (gable, wall on a roof) differs at each end. */
   span0: EndSpan;
   span1: EndSpan;
+  /** The wall's line as drawn, a unit vector: the vertex merge moves `k0` and `k1`, not this. */
+  along: { x: number; y: number };
   orientation360?: number;
   pitch?: number;
 }
@@ -98,7 +100,7 @@ interface WallSeg {
  * Follow-up refinement: BR 497 reduces ψ for a junction to an unheated space (its temperature
  * factor); nothing applies that reduction yet.
  */
-export function isShelteredLineWall(el: Element): boolean {
+function isShelteredLineWall(el: Element): boolean {
   if (el.type !== 'BuildingElementAdjacentUnconditionedSpace_Simple' || el.isPlaceholder) return false;
   const coords = el.coordinates;
   if (!coords || coords.length !== 2) return false;
@@ -133,6 +135,11 @@ export function isExternalLineWall(el: Element): el is BuildingElementOpaque {
   return true;
 }
 
+function unit(a: { x: number; y: number }, b: { x: number; y: number }): { x: number; y: number } {
+  const length = Math.hypot(b.x - a.x, b.y - a.y);
+  return { x: (b.x - a.x) / length, y: (b.y - a.y) / length };
+}
+
 function collectWallSegments(elements: Element[], floors?: Floor[]): WallSeg[] {
   const out: WallSeg[] = [];
   const byId = floors?.length ? Object.fromEntries(elements.map((el) => [el.id, el])) : null;
@@ -142,8 +149,7 @@ function collectWallSegments(elements: Element[], floors?: Floor[]): WallSeg[] {
     const k0 = clusterKeyRaw(c[0].x, c[0].y);
     const k1 = clusterKeyRaw(c[1].x, c[1].y);
     if (k0 === k1) continue;
-    const h = typeof el.height === 'number' && el.height > 0 ? el.height : 0;
-    if (h <= 0) continue;
+    if (typeof el.height !== 'number' || !(el.height > 0)) continue;
     const ori = (el as { orientation360?: number }).orientation360;
     const pi = el.pitch;
     const foot = wallBaseElevationM(el);
@@ -163,6 +169,7 @@ function collectWallSegments(elements: Element[], floors?: Floor[]): WallSeg[] {
       k1,
       span0: spanAt(0),
       span1: spanAt(1),
+      along: unit(c[0], c[1]),
       orientation360: typeof ori === 'number' && Number.isFinite(ori) ? ori : undefined,
       pitch: typeof pi === 'number' && Number.isFinite(pi) ? pi : undefined,
     });
@@ -400,6 +407,12 @@ function centroidSupportsCCWOrder(
 
 const COLINEAR_TURN_EPS = 1e-8;
 
+/** Walls drawn within 1 degree of one line are in one plane: a 0.1 m piece of a turned wall is up to 0.4 degrees off it by rounding. */
+const ONE_PLANE_MAX_SIN = Math.sin(Math.PI / 180);
+
+/** Two pieces of one wall make no corner where they meet, though the vertex merge can bend them there. */
+const inOnePlane = (a: WallSeg, b: WallSeg): boolean => Math.abs(cross2(a.along.x, a.along.y, b.along.x, b.along.y)) <= ONE_PLANE_MAX_SIN;
+
 /**
  * Classify turn at V for order P→V→Q. Returns null if ~180° (colinear continuation).
  * convex === true ⇒ E16 (CCW left turn at vertex for simple polygon convention).
@@ -554,7 +567,7 @@ function cornersFromOrderedPolyline(
     const code = convex ? 'E16' : 'E17';
     const segPk = segmentForKeys(sub, pk, k);
     const segKq = segmentForKeys(sub, k, qk);
-    if (!segPk || !segKq) continue;
+    if (!segPk || !segKq || inOnePlane(segPk, segKq)) continue;
     const overlap = verticalOverlapForCornerWallSegs(segPk, segKq, k);
     if (!overlap) continue;
     const { z0, z1 } = overlap;
@@ -706,7 +719,7 @@ export function proposeExternalCornerThermalBridges(elements: Element[], floors?
           const [ka, kb] = [...other];
           const s1 = segmentForKeys(comp, Vkey, ka);
           const s2 = segmentForKeys(comp, Vkey, kb);
-          if (!s1 || !s2) continue;
+          if (!s1 || !s2 || inOnePlane(s1, s2)) continue;
           const picked = pickPQOrderForDegree2(Vkey, ka, kb, s1, s2, sub, centroid);
           if (!picked) continue;
           const P = parseKey(picked.Pkey);

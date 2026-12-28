@@ -34,6 +34,10 @@ import {
   externalDetailCandidateKey,
   type ExternalDetailCataloguePort,
 } from '../geometry/thermalBridge/externalDetailContracts';
+import { Tooltip } from './Tooltip';
+import { ThermalBridgePsiTab } from './ThermalBridgePsiTab';
+import { onEscapeKey } from '../lib/topModal';
+import type { GeometryDetailedJunctionSolverContribution } from '../../../geometry-editor-host/src/inspectorContributions';
 
 /** Groups Table 3.7 junction “shapes” for the preview; order is display order. */
 const TB_PREVIEW_CATEGORIES: readonly {
@@ -146,7 +150,7 @@ const TB_PREVIEW_CATEGORIES: readonly {
 const TB_MANUAL_SERIES_HINT: Record<string, string> = {
   E: 'E7 party floor/ceiling, E10–E18, E22 basement — many are suggested; balconies / some penetrations still manual',
   P: 'P1–P8: party-wall junctions (P2/P3 auto where modelled); P4/P5: party wall × roof — many still manual',
-  R: 'R1–R3 roof window; R4–R5 ridge; R8–R9 roof × adjacent (room-in-roof); R10 dormer roof tie-back; R11 kerb; R6/R7: manual linear TB',
+  R: 'R1–R3 roof window; R4–R5 ridge; R8–R9 roof × adjacent (room-in-roof); R10 dormer roof tie-back; R11 kerb; R6/R7: you add these lines',
 };
 
 const INVENTORY_BUCKET_ORDER: ThermalBridgeInventoryBucket[] = ['problematic', 'manual_only', 'validated'];
@@ -170,15 +174,22 @@ function externalDetailCandidateLabel(candidate: ExternalDetailAutoTbCandidate):
   return `${candidate.detail.detailCode} · ψ ${candidate.detail.psiWPerMK} · ${candidate.detail.title}`;
 }
 
+/** The keys are for the window from its opening on: Tab goes through it, and Escape closes it. */
+const focusOnOpen = (dialog: HTMLElement | null) => dialog?.focus();
+
 export interface AutoThermalBridgePreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: 'suggested' | 'psi';
+  detailedJunctionSolver?: GeometryDetailedJunctionSolverContribution | null;
   externalDetailCatalogue?: ExternalDetailCataloguePort;
 }
 
 export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewModalProps> = ({
   isOpen,
   onClose,
+  initialTab = 'suggested',
+  detailedJunctionSolver = null,
   externalDetailCatalogue,
 }) => {
   const titleId = useId();
@@ -230,7 +241,7 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
   );
   const externalDetailProfilesEnabled = externalDetailCatalogue !== undefined;
   const [selected, setSelected] = useKeyedState(proposalResetKey, proposalDraft.selected);
-  const [activeTab, setActiveTab] = useState<'suggested' | 'inventory'>('suggested');
+  const [activeTab, setActiveTab] = useState<'suggested' | 'inventory' | 'psi'>(initialTab);
 
   const mergedProposals = useMemo(() => {
     return enrichAutoThermalBridgeCandidates(baseProposals, {
@@ -388,13 +399,15 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
   if (!portalTarget) return null;
 
   return ReactDOM.createPortal(
-    <div className="modal-backdrop" role="presentation" onMouseDown={handleBackdropClick}>
+    <div className="modal-backdrop" role="presentation" onMouseDown={handleBackdropClick} onKeyDown={(e) => onEscapeKey(e, onClose)}>
       <dialog
         open
+        ref={focusOnOpen}
+        tabIndex={-1}
         className="modal-container"
         aria-modal="true"
         aria-labelledby={titleId}
-        style={{ maxWidth: 880, width: '92vw', maxHeight: '85vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+        style={{ maxWidth: 880, width: '92vw', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
       >
         <div style={{ flexShrink: 0 }}>
           <ModalHeader
@@ -418,10 +431,17 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
           >
             Inventory ({inventoryRows.length})
           </button>
+          <button
+            type="button"
+            className={activeTab === 'psi' ? 'btn btn-yellow btn-small' : 'btn btn-ghost btn-small'}
+            onClick={() => setActiveTab('psi')}
+          >
+            ψ values
+          </button>
         </div>
 
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-        {activeTab === 'suggested' ? (
+        {activeTab === 'psi' ? <ThermalBridgePsiTab solver={detailedJunctionSolver} onClose={onClose} /> : activeTab === 'suggested' ? (
           <>
         <details
           style={{
@@ -436,7 +456,7 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
           }}
         >
           <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--text-input)', fontSize: 12 }}>
-            Table 3.7 — codes not auto-suggested
+            Table 3.7 codes that Vulcan does not add
           </summary>
           <ul style={{ margin: '8px 0 0', paddingLeft: 16 }}>
             {manualOnlyJunctionGroups.map(({ series, codes }) => (
@@ -611,8 +631,8 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
                 lineHeight: 1.35,
               }}
             >
-              <strong>Problematic</strong>: validation / naming / length / linkage issues. <strong>Manual-only</strong>: junction
-              codes the suggester never emits.
+              <strong>Problematic</strong>: lines with a fault to fix. <strong>Manual-only</strong>: junction codes that
+              Vulcan does not add, so you check these lines yourself.
             </p>
             <div style={{ overflow: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 }}>
               {INVENTORY_BUCKET_ORDER.map((bucket) => {
@@ -651,7 +671,7 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
                       <table className="data-table" style={{ width: '100%', fontSize: 11, borderCollapse: 'collapse' }}>
                         <thead>
                           <tr style={{ textAlign: 'left', background: 'var(--bg-primary)' }}>
-                            <th style={{ padding: '4px 6px' }}> </th>
+                            <th style={{ padding: '4px 6px' }} aria-label="Add"> </th>
                             <th style={{ padding: '4px 6px' }}>Zone</th>
                             <th style={{ padding: '4px 6px' }}>Name</th>
                             <th style={{ padding: '4px 6px' }}>Parent</th>
@@ -722,18 +742,19 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
           {activeTab === 'suggested' ? (
             <>
               <div style={{ flex: 1, minWidth: 12 }} />
-              <button
-                type="button"
-                className="btn btn-yellow btn-standard"
-                onClick={handleAddSelected}
-                disabled={suggestedRows.length === 0 || selectedNewCount === 0}
-                title="Create thermal bridges for checked suggestions"
-              >
-                Add selected
-                {selectedNewCount > 0 ? ` (${selectedNewCount})` : ''}
-              </button>
+              <Tooltip tier="hint" text="Create thermal bridges for checked suggestions">
+                <button
+                  type="button"
+                  className="btn btn-yellow btn-standard"
+                  onClick={handleAddSelected}
+                  disabled={suggestedRows.length === 0 || selectedNewCount === 0}
+                >
+                  Add selected
+                  {selectedNewCount > 0 ? ` (${selectedNewCount})` : ''}
+                </button>
+              </Tooltip>
             </>
-          ) : (
+          ) : activeTab === 'inventory' ? (
             <>
               <button
                 type="button"
@@ -762,7 +783,7 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
               </button>
               <div style={{ flex: 1 }} />
             </>
-          )}
+          ) : <div style={{ flex: 1 }} />}
         </div>
       </dialog>
     </div>,
@@ -809,15 +830,17 @@ const SuggestedFacadeRow: React.FC<{
   onJunctionChange: (code: string) => void;
   onToggle: (v: boolean) => void;
 }> = ({ row, selected, junctionCode, onJunctionChange, onToggle }) => (
-  <tr title={row.addabilityError ? `${row.reason}. Cannot add: ${row.addabilityError}` : row.reason}>
+  <tr>
     <td style={{ padding: '5px 6px', verticalAlign: 'top' }}>
-      <input
-        type="checkbox"
-        checked={selected}
-        disabled={Boolean(row.addabilityError)}
-        onChange={(e) => onToggle(e.target.checked)}
-        title={row.addabilityError ?? 'Checked rows are added with "Add selected"'}
-      />
+      <Tooltip tier="hint" text={`${row.reason.replace(/\.$/, '')}. ${row.addabilityError ? `Cannot add: ${row.addabilityError}` : 'Ticked rows are added with "Add selected".'}`}>
+        <input
+          aria-label="Add this junction"
+          type="checkbox"
+          checked={selected}
+          aria-disabled={Boolean(row.addabilityError) || undefined}
+          onChange={(e) => { if (!row.addabilityError) onToggle(e.target.checked); }}
+        />
+      </Tooltip>
     </td>
     <td style={{ padding: '5px 6px', verticalAlign: 'top' }}>{row.openingName}</td>
     <td style={{ padding: '5px 6px', verticalAlign: 'top' }}>{edgeLabel[row.edgeRole] ?? row.edgeRole}</td>

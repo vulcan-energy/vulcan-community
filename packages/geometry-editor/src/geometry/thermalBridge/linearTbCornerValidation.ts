@@ -72,5 +72,5 @@ export function e16e17CornerPlanMessage(
   const d = Math.hypot(anchor.x - ip.x, anchor.y - ip.y);
   if (d <= tolM) return null;
 
-  return `E16/E17 TB plan position is ${d.toFixed(2)} m from the intersection of the two host walls — check corner or thermal_bridge_source ids.`;
+  return `The corner line is ${d.toFixed(2)} m from where its two walls meet. Move it to the corner.`;
 }

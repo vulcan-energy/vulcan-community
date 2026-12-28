@@ -21,7 +21,8 @@ describe('Lighting form focus target for the efficacy issue', () => {
     const ctx = {
       elementType: 'Lighting',
       fieldUnit: () => '',
-      renderFieldLabel: (label: string) => <label>{label}</label>,
+      fieldId: (key: string) => key,
+      renderFieldLabel: (target: string, label: string) => <label htmlFor={target}>{label}</label>,
       registerBaseFieldRefs: (keys: string | string[]) => (node: HTMLElement | null) => {
         for (const key of Array.isArray(keys) ? keys : [keys]) if (node) registered.set(key, node);
       },

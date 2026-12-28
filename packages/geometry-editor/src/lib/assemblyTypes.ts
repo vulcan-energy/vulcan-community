@@ -18,7 +18,7 @@ export type AssemblyElementMode =
   | 'ThermalBridgeJunctionRegion';
 
 /** Citation for thermal-mass design values transcribed from standards (audit / mass heuristics). */
-export interface ThermalPropertiesSource {
+interface ThermalPropertiesSource {
   standard: string;
   table?: string;
   row?: string;
@@ -49,7 +49,12 @@ export interface MaterialRow {
   sourceSection?: string;
   sourceQuote?: string;
   surfaceDensity_kg_m2_max?: number;
+  /** An own material's start in the library (`materialKind`). */
+  base?: MaterialBase;
 }
+
+/** The library material that an own material started from, with the λ it had. */
+export interface MaterialBase { id: string; lambda_W_mK: number }
 
 export interface CavityRow {
   cavityType: string;
@@ -76,11 +81,13 @@ export type RepeatingBridgeDefinition =
 /**
  * The thermal properties of a layer's (or a bridge's) material as applied, stored with it in
  * the build-up so the model carries them: the converter computes U, R and heat capacity from
- * them without the workspace library (`vulcan-model-transform` `assembly_u_value.rs`).
+ * them without the workspace library (`vulcan-model-transform` `assembly_u_value.rs`). A material
+ * of the assessor's own (`user:mat:…`) also has its name, category
+ * and base here: another library lacks it.
  */
 export type LayerMaterialProperties = Partial<
   Pick<MaterialRow, 'lambda_W_mK' | 'density_kg_m3' | 'specific_heat_J_kg_K' | 'volumetric_heat_capacity_MJ_m3K'>
->;
+> & { material_name?: string; material_category?: string; material_base?: MaterialBase };
 
 export interface RepeatingBridgeRow extends LayerMaterialProperties {
   /** Stable id for React keys / editing (not persisted in HEM). */

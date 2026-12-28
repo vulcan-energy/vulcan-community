@@ -25,11 +25,13 @@ import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
 import { StandardDropdown } from '../StandardDropdown';
 import { numericInputProps, type NumericDraftInputBinding } from './formPrimitives';
-import { CONTEXT_SHADING_DEFAULT_CENTRE, isFloorPlate } from '../../lib/contextShadingGeometry';
+import { CONTEXT_SHADING_DEFAULT_CENTRE, CONTEXT_SHADING_IN_RUN_KEY, contextShadingIsTree, contextShadingJoinedNote, contextShadingLeftOut, contextShadingTakesInRun, isFloorPlate } from '../../lib/contextShadingGeometry';
+import { YES_NO_OPTIONS } from '../../lib/yesNoOptions';
 import { contextGeneratedNote, contextShadingSplitRefusal, isContextGeneratedElement } from '../../lib/developmentContextShading';
-import { Readout } from '../FieldSource';
+import { Readout, SourceNote } from '../FieldSource';
 import { ContextShadingDirections, type DirectionIssue, type DirectionRow } from './ContextShadingDirections';
-import { editStoredRow } from '../../lib/contextShadingDrawing';
+import { CONTEXT_SHADING_TYPE_OPTIONS, editStoredRow } from '../../lib/contextShadingDrawing';
+import { editorFieldLabel } from '../../lib/modelPresets';
 import { ELEMENT_TYPE_COMPACT_LABELS } from '../../lib/elementTypeMetadata';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
 
@@ -113,6 +115,7 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
       elementIds,
       elementsById,
       fieldUnit,
+      fieldId,
       renderFieldLabel,
       registerBaseFieldRefs,
       getFieldValidationIssue,
@@ -183,6 +186,10 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
     }
 
     const selectedName = shading?.name;
+    // A tree Vulcan finds is left out of the run until the assessor includes it (`contextShadingLeftOut`).
+    const leftOut = !!shading && contextShadingLeftOut(shading);
+    // An object from another plot is that plot's: it shows no control.
+    const inRunShading = shading && contextShadingTakesInRun(shading) ? shading : undefined;
     return (
       <>
         {selectedName && unusedNames?.includes(selectedName) && (
@@ -192,31 +199,31 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
         )}
         {/* An object from another plot is that plot's: it reads as text here. */}
         {generated && shading && <div className="element-editor-note" role="note">{contextGeneratedNote(shading)}</div>}
-        {renderFieldLabel('Shading type:', elementType)}
+        {shading && contextShadingJoinedNote(shading) && <div className="element-editor-note" role="note">{contextShadingJoinedNote(shading)}</div>}
+        {renderFieldLabel(fieldId('shading_type'), 'Shading type:', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['shadingType', 'shading_type'])}>
           {generated ? (
-            <Readout value={contextShadingType === 'overhang' ? 'Overhang' : contextShadingType === 'obstacle' ? 'Obstacle' : ''} label="Shading type" />
+            <Readout value={CONTEXT_SHADING_TYPE_OPTIONS.find((option) => option.value === contextShadingType)?.label ?? ''} id={fieldId('shading_type')} />
           ) : (
           <StandardDropdown
+            id={fieldId('shading_type')}
             value={contextShadingType}
             onChange={(value) => {
               const nextValue = value as ContextShading['shading_type'];
               setContextShadingType(nextValue);
               commitExistingElementDraft({ shading_type: nextValue });
             }}
-            options={[
-              { value: 'obstacle', label: 'Obstacle' },
-              { value: 'overhang', label: 'Overhang' }
-            ]}
+            options={[...CONTEXT_SHADING_TYPE_OPTIONS]}
             variant="ghost"
             size="md"
           />
           )}
         </div>
 
-        {renderFieldLabel('Shading centre:', elementType, 'parent_element')}
+        {renderFieldLabel(fieldId('parent_element'), `${editorFieldLabel('parent_element', 'ContextShading')}:`, elementType, 'parent_element')}
         <div className="element-input" ref={registerBaseFieldRefs(['parentElement', 'parent_element'])}>
           <StandardDropdown
+            id={fieldId('parent_element')}
             value={parentElement || ''}
             onChange={(value) => {
               setParentElement(value || '');
@@ -231,12 +238,13 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
           <FieldValidationIndicator hasIssue={!!centreState} issue={centreState?.message} variant={centreState?.variant} />
         </div>
 
-        {renderFieldLabel('Height (m):', elementType)}
+        {renderFieldLabel(fieldId('height'), 'Height (m):', elementType, 'height', undefined, generated ? undefined : { put: ({ height }) => heightInput.commitRawValue(String(height)) })}
         <div className="element-input" ref={registerBaseFieldRefs('height')}>
           {generated ? (
-            <Readout value={shading?.height} unit={fieldUnit('height')} label="Height" />
+            <Readout value={shading?.height} unit={fieldUnit('height')} id={fieldId('height')} />
           ) : (
           <StandardInput
+            id={fieldId('height')}
             {...numericInputProps(heightInput)}
             unit={fieldUnit('height')}
             required
@@ -247,9 +255,27 @@ export const contextShadingFormModule: ElementFormModule<ContextShadingFormState
           <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('height', heightInput.value)} issue={getFieldValidationIssue('height', heightInput.value) || undefined} />
         </div>
 
-        {rows.length > 0 && renderFieldLabel('Directions, clockwise from north:', elementType)}
+        {inRunShading && !generated && renderFieldLabel(fieldId('in_run'), 'In the run:', elementType, undefined, leftOut && contextShadingIsTree(inRunShading)
+          ? <SourceNote title="HEM takes a tree as a solid block all year. Choose Yes for a tree that shades all year.">for a tree</SourceNote>
+          : undefined)}
+        {inRunShading && !generated && (
+          <div className="element-input">
+            <StandardDropdown
+              id={fieldId('in_run')}
+              value={leftOut ? 'no' : 'yes'}
+              onChange={(value) => updateElement(inRunShading.id, { extra_json: { ...inRunShading.extra_json, [CONTEXT_SHADING_IN_RUN_KEY]: value === 'yes' } } as Partial<Element>)}
+              options={YES_NO_OPTIONS}
+              variant="ghost"
+              size="md"
+            />
+          </div>
+        )}
+
+        {rows.length > 0 && renderFieldLabel({ group: fieldId('directions') }, 'Directions, clockwise from north:', elementType, 'distance', undefined,
+          // A stored single range takes its distance back; a drawn object measures its own.
+          rows.length === 1 && !drawn && !generated ? { put: ({ distance }) => { editRow(0, 'distance', distance); } } : undefined)}
         {rows.length > 0 && (
-          <div className="element-input element-input--stacked" ref={registerBaseFieldRefs(['distance', 'start_angle', 'end_angle', 'parts'])}>
+          <div className="element-input element-input--stacked" role="group" aria-labelledby={fieldId('directions')} ref={registerBaseFieldRefs(['distance', 'start_angle', 'end_angle', 'parts'])}>
             <ContextShadingDirections
               rows={rows}
               editable={!generated && !noCentre && (isLine || !drawn)}

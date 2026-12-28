@@ -134,10 +134,10 @@ describe('shared-model identity rows', () => {
     expect(store.getState().ensureModelId()).not.toBe(id);
   });
 
-  it('serialises in load order when element ids are all digits', () => {
+  it('writes the same file when each random draw for an id is digits only', () => {
     const sample = sampleCsv();
     const baseline = loadAndGenerate(sample);
-    // Descending all-digit ids enumerate in reverse load order from `Object.values(elementsById)`.
+    // An id of digits only enumerates first, so descending ones put the elements in reverse order (`generateId` starts each with a letter).
     let next = 899999999;
     const random = vi.spyOn(Math, 'random').mockImplementation(() => (parseInt(String(next--), 36) + 0.5) / 36 ** 9);
     try {

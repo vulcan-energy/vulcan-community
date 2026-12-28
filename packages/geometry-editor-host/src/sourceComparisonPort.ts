@@ -12,7 +12,7 @@ export type GeometrySourceComparisonElementInfo = Readonly<{
   derivedBadge?: Readonly<{ label: string }>;
 }>;
 
-export type GeometrySourceComparisonZoneInfo = Readonly<{
+type GeometrySourceComparisonZoneInfo = Readonly<{
   items: readonly GeometrySourceComparisonInfoItem[];
   fieldIndicators: Readonly<Record<string, readonly string[]>>;
 }>;
@@ -32,7 +32,22 @@ export type GeometrySourceComparisonMissingItem = Readonly<{
   drawMode: 'line' | 'polygon';
 }>;
 
-export type GeometrySourceComparisonAssignment = Readonly<{
+/**
+ * A value the host asks the user to check on site; the To check group lists it until marked Checked.
+ */
+export type GeometrySourceComparisonCheckItem = Readonly<{
+  id: string;
+  label: string;
+  detail: string;
+  message: string;
+  /**
+   * Where the row goes: the element or zone it is about (a roof part's member opens the part), at the element's field
+   * `fieldKey`; the Global Settings field; or, where the model has none of what it asks about, the tool that places one.
+   */
+  target?: Readonly<{ elementId?: string; zoneId?: string; fieldKey?: string; field?: string; draw?: Readonly<{ type: string; mode: 'line' | 'point' | 'door' }> }>;
+}>;
+
+type GeometrySourceComparisonAssignment = Readonly<{
   label: string;
   sourceName: string;
 }>;
@@ -57,6 +72,9 @@ export interface GeometrySourceComparisonPort {
   assignMissingItem(itemId: string, elementId: string): Promise<void>;
   assignmentForElement(elementName: string): GeometrySourceComparisonAssignment | null;
   unassignElement(elementName: string): Promise<void>;
+  /** Values to check on site (the To check group); none when absent. */
+  listCheckItems?(): readonly GeometrySourceComparisonCheckItem[];
+  markChecked?(id: string): void;
 }
 
 const EMPTY_SNAPSHOT: GeometrySourceComparisonSnapshot = Object.freeze({

@@ -8,13 +8,14 @@ import {
   useKeyboardShortcuts,
   type UseKeyboardShortcutsDeps,
 } from '../useKeyboardShortcuts';
+import { createGeometryStore } from '../../stores/geometryStore';
 import { DEVELOPMENT_CONTEXT_SHADING_META_KEY, movableSelection } from '../../lib/developmentContextShading';
 
 function buildDeps(overrides: Partial<UseKeyboardShortcutsDeps> = {}): UseKeyboardShortcutsDeps {
   return {
     setSelection: vi.fn(),
     clearElementSelection: vi.fn(),
-    selectAllElementsOnCurrentFloor: vi.fn(),
+    selectAllElements: vi.fn(),
     setMarqueeSelection: vi.fn(),
     drawMode: 'none',
     drawElementType: 'BuildingElementOpaque',
@@ -28,12 +29,11 @@ function buildDeps(overrides: Partial<UseKeyboardShortcutsDeps> = {}): UseKeyboa
     resetDrawing: vi.fn(),
     undo: vi.fn(),
     redo: vi.fn(),
-    canUndo: false,
-    canRedo: false,
     selection: null,
     selectedElementIds: [],
     elementsById: {},
     updateElement: vi.fn(),
+    moveSelectedElements: vi.fn(),
     hoverPoint: null,
     setHoverPoint: vi.fn(),
     selectedVertex: null,
@@ -148,11 +148,54 @@ describe('useKeyboardShortcuts global element selection', () => {
   });
 });
 
+describe('Escape in a field', () => {
+  it('is left to a dialog over the canvas, wherever the focus is', () => {
+    const deps = buildDeps({ selectedElementIds: ['wall'] });
+    renderHook(() => useKeyboardShortcuts(deps));
+    const modal = document.createElement('div');
+    modal.dataset.suppressCanvasKeyboard = '';
+    const input = modal.appendChild(document.createElement('input'));
+    document.body.append(modal);
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.activeElement).toBe(input);
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(deps.setSelection).not.toHaveBeenCalled();
+    modal.remove();
+  });
+
+  it.each(['input', 'textarea'])('leaves the %s first, then clears the selection', (tag) => {
+    const deps = buildDeps({ selectedElementIds: ['wall'] });
+    renderHook(() => useKeyboardShortcuts(deps));
+    const input = document.createElement(tag);
+    document.body.appendChild(input);
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.activeElement).not.toBe(input);
+    expect(deps.setSelection).not.toHaveBeenCalled();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(deps.setSelection).toHaveBeenCalledWith(null);
+    input.remove();
+  });
+
+  it('leaves a field that took Escape itself (preventDefault) alone', () => {
+    const deps = buildDeps({ selectedElementIds: ['wall'] });
+    renderHook(() => useKeyboardShortcuts(deps));
+    const input = document.createElement('input');
+    input.addEventListener('keydown', (event) => event.preventDefault());
+    document.body.appendChild(input);
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(input);
+    input.remove();
+  });
+});
+
 describe('temporary suggestion preview keyboard ownership', () => {
   it('preserves the suspended draft and selection while allowing undo and zoom', () => {
     const deps = buildDeps({
       geometryEditingSuspended: true, drawMode: 'tb-plan-line', drawElementType: 'ThermalBridgeLinear',
-      canUndo: true, selectedElementIds: ['bridge'], tryPopLastDrawPoint: vi.fn(() => true),
+      selectedElementIds: ['bridge'], tryPopLastDrawPoint: vi.fn(() => true),
     });
     renderHook(() => useKeyboardShortcuts(deps));
     for (const key of ['s', 'v', 'l', 'Backspace', 'Delete', 'ArrowLeft']) press(key);
@@ -167,6 +210,27 @@ describe('temporary suggestion preview keyboard ownership', () => {
     expect(deps.fitToView).toHaveBeenCalledOnce();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
     expect(deps.undo).toHaveBeenCalledOnce();
+  });
+});
+
+describe('undo keys right after the first edit of an opened model', () => {
+  // An edit becomes an undo step a moment after it; a key pressed before that used to do nothing.
+  it('undoes the edit at once, then does it again', () => {
+    const source = createGeometryStore({ defaultDefaultsPath: null });
+    source.getState().addZone({ name: 'Living', floorArea: 20, height: 2.4, volume: 48 });
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().loadFromCSV(source.getState().generateCSV({ allowUnresolvedMigration: true }));
+    const { undo, redo } = store.getState();
+    renderHook(() => useKeyboardShortcuts(buildDeps({ undo, redo })));
+    const z = (shiftKey = false) => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, shiftKey, bubbles: true }));
+    const height = () => store.getState().zones[0]!.height;
+    z();
+    expect(height()).toBe(2.4);
+    store.getState().updateZone(store.getState().zones[0]!.id, { height: 3 });
+    z();
+    expect(height()).toBe(2.4);
+    z(true);
+    expect(height()).toBe(3);
   });
 });
 
@@ -265,12 +329,12 @@ describe('arrow-key nudge', () => {
     const one = buildDeps({ selectedElementIds: ['front'], elementsById });
     const { unmount } = renderHook(() => useKeyboardShortcuts(one));
     press('ArrowLeft');
-    expect(one.updateElement).not.toHaveBeenCalled();
+    expect(one.moveSelectedElements).not.toHaveBeenCalled();
     unmount();
     const whole = buildDeps({ selectedElementIds: ['front', 'left'], elementsById });
     renderHook(() => useKeyboardShortcuts(whole));
     press('ArrowLeft');
-    expect(whole.updateElement).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(whole.moveSelectedElements).mock.calls.map(([ids]) => ids)).toEqual([['front', 'left']]);
   });
 
   it('leaves a copy from another plot where it is, in a nudge and in a group-centre drag', () => {
@@ -279,9 +343,37 @@ describe('arrow-key nudge', () => {
     const deps = buildDeps({ selectedElementIds: ['mine', 'copy'], elementsById });
     renderHook(() => useKeyboardShortcuts(deps));
     press('ArrowLeft');
-    expect(deps.updateElement).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(deps.updateElement).mock.calls[0]![0]).toBe('mine');
+    expect(vi.mocked(deps.moveSelectedElements).mock.calls.map(([ids]) => ids)).toEqual([['mine']]);
     // The group-centre handle moves these, and only these.
     expect(movableSelection(['mine', 'copy'], elementsById).map((element) => element.id)).toEqual(['mine']);
+  });
+
+  it('after a press on the open editor that missed its field, what is typed does not act on the drawing', () => {
+    const panel = document.createElement('div');
+    panel.className = 'details-panel';
+    panel.innerHTML = '<div><span>Sill (m)</span><button>Done</button></div>';
+    document.body.append(panel);
+    const deps = buildDeps();
+    renderHook(() => useKeyboardShortcuts(deps));
+    const pointerDown = (target: HTMLElement) => target.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    const keys = () => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '0', bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+    };
+    pointerDown(panel.querySelector<HTMLElement>('span')!);
+    keys();
+    expect(deps.selectAllElements).not.toHaveBeenCalled();
+    expect(deps.fitToView).not.toHaveBeenCalled();
+    expect(deps.deleteSelection).not.toHaveBeenCalled();
+    // A press elsewhere, or on a button, or the editor closed: the keys are the drawing's again.
+    pointerDown(panel.querySelector('button')!);
+    keys();
+    expect(deps.selectAllElements).toHaveBeenCalledOnce();
+    expect(deps.fitToView).toHaveBeenCalledOnce();
+    pointerDown(panel.querySelector<HTMLElement>('span')!);
+    panel.remove();
+    keys();
+    expect(deps.selectAllElements).toHaveBeenCalledTimes(2);
   });
 });

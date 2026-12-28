@@ -48,6 +48,12 @@ function jsxOpenings(
         }
         continue;
       }
+      // A comment between props can hold a quote or a '>' that is not code.
+      if (character === '/' && (source[index + 1] === '/' || source[index + 1] === '*')) {
+        const end = source[index + 1] === '/' ? source.indexOf('\n', index) : source.indexOf('*/', index + 2) + 1;
+        index = end < 1 ? source.length : end;
+        continue;
+      }
       if (character === "'" || character === '"' || character === '`') {
         quote = character;
       } else if (character === '{') {

@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useCallback, useEffect, useMemo, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import type { Element } from '../geometry/types';
 import { isCanvasKeydownTargetAFormControl } from '../lib/canvasGeometryKeyboardPolicy';
 import { selectionForDrawnElement } from '../lib/drawnElementSelection';
-import { quickAddKinds, quickAddOpening, quickAddSize, wallOpeningSpans, type QuickAddKind } from '../lib/wallQuickAdd';
+import { quickAddKinds, quickAddOpening, quickAddRefusal, quickAddSize, wallOpeningSpans, type QuickAddKind } from '../lib/wallQuickAdd';
 import type { CarryKind } from '../lib/windowCarry';
-import type { GeometryStoreApi } from '../stores/geometryStore';
+import type { GeometryState, GeometryStoreApi } from '../stores/geometryStore';
 import { useKeyedState } from './useKeyedState';
 
 /** How a quick-add opening was started: its chip on the wall's label, or its key. */
@@ -30,13 +30,14 @@ export interface WallQuickAddDeps {
   selection: CanvasSelection;
   selectedElementIds: readonly string[];
   elementsById: Record<string, Element>;
+  floors: GeometryState['floors'];
   currentFloorZ: number;
-  partyOrShelteredDoors: boolean;
   /** The existing-building EPC: a part wall takes only the openings it can (`partOpeningRefusal`). */
   epc: boolean;
   /** The last opening drawn of each kind (the canvas's carry). */
   carrySources: Partial<Record<CarryKind, string>>;
-  setCarrySources: Dispatch<SetStateAction<Partial<Record<CarryKind, string>>>>;
+  /** The dropped opening is the next one's carry; `from`: the one it was filled from. */
+  rememberOpening: (kind: CarryKind, id: string, from: string | undefined) => void;
   carryHostKeys?: readonly string[];
   setSelection: (selection: CanvasSelection) => void;
   onOpeningQuickAdd?: (event: { kind: QuickAddKind; source: OpeningQuickAddSource }) => void;
@@ -49,37 +50,42 @@ export interface WallQuickAddDeps {
  * and becomes the next one's carry.
  */
 export function useWallQuickAdd({
-  store, active, selection, selectedElementIds, elementsById, currentFloorZ, partyOrShelteredDoors, epc,
-  carrySources, setCarrySources, carryHostKeys, setSelection, onOpeningQuickAdd,
+  store, active, selection, selectedElementIds, elementsById, floors, currentFloorZ, epc,
+  carrySources, rememberOpening, carryHostKeys, setSelection, onOpeningQuickAdd,
 }: WallQuickAddDeps) {
   const quickAddWall = active && selection?.type === 'element' && selectedElementIds.length <= 1
     ? elementsById[selection.id] : undefined;
   const quickAddWallKinds = useMemo(
-    () => quickAddKinds(quickAddWall, partyOrShelteredDoors, Object.values(elementsById), epc),
-    [elementsById, epc, partyOrShelteredDoors, quickAddWall],
+    () => quickAddKinds(quickAddWall, Object.values(elementsById), epc),
+    [elementsById, epc, quickAddWall],
   );
+  // Off, with its reason on the chips, while the wall has no base.
+  const quickAddWallRefusal = quickAddRefusal(quickAddWall, { elementsById, floors });
+  // A base cleared while placing ends the placing too.
   const [quickAdd, setQuickAdd] = useKeyedState<{ kind: QuickAddKind; source: OpeningQuickAddSource } | null>(
-    `${quickAddWall?.id ?? ''}|${currentFloorZ}`, null);
+    `${quickAddWall?.id ?? ''}|${currentFloorZ}|${quickAddWallRefusal ?? ''}`, null);
   const carryId = quickAdd ? carrySources[quickAdd.kind] : undefined;
   const carrySource = carryId ? elementsById[carryId] : undefined;
   const quickAddPlan = useMemo(() => (quickAdd && quickAddWall && quickAddWallKinds.includes(quickAdd.kind) ? {
     wall: quickAddWall,
     kind: quickAdd.kind,
-    size: quickAddSize(quickAdd.kind, carrySource, elementsById, carryHostKeys),
+    size: quickAddSize(quickAdd.kind, carrySource, { elementsById, floors }, carryHostKeys),
     spans: wallOpeningSpans(quickAddWall, Object.values(elementsById)),
-  } : null), [carryHostKeys, carrySource, elementsById, quickAdd, quickAddWall, quickAddWallKinds]);
+  } : null), [carryHostKeys, carrySource, elementsById, floors, quickAdd, quickAddWall, quickAddWallKinds]);
+  // The one place that refuses a start on a wall with no base: the chips and the keys both call it.
   const startQuickAdd = useCallback((kind: QuickAddKind, source: OpeningQuickAddSource) => {
+    if (quickAddWallRefusal) return;
     setQuickAdd({ kind, source });
-  }, [setQuickAdd]);
+  }, [quickAddWallRefusal, setQuickAdd]);
   const cancelQuickAdd = useCallback(() => setQuickAdd(null), [setQuickAdd]);
   const dropQuickAdd = useCallback((placement: { startM: number; endM: number }) => {
     if (!quickAddPlan || !quickAdd) return;
     const id = quickAddOpening(store, quickAddPlan.wall, quickAddPlan.kind, quickAddPlan.size, placement);
-    setCarrySources((sources) => ({ ...sources, [quickAddPlan.kind]: id }));
+    rememberOpening(quickAddPlan.kind, id, carrySource?.id);
     setQuickAdd(null);
     setSelection(selectionForDrawnElement(store, id));
     onOpeningQuickAdd?.({ kind: quickAddPlan.kind, source: quickAdd.source });
-  }, [onOpeningQuickAdd, quickAdd, quickAddPlan, setCarrySources, setQuickAdd, setSelection, store]);
+  }, [carrySource, onOpeningQuickAdd, quickAdd, quickAddPlan, rememberOpening, setQuickAdd, setSelection, store]);
 
   useEffect(() => {
     if (!quickAddWallKinds.length) return;
@@ -95,5 +101,5 @@ export function useWallQuickAdd({
     return () => window.removeEventListener('keydown', onKey);
   }, [quickAddWallKinds, startQuickAdd]);
 
-  return { quickAddWall, quickAddWallKinds, quickAdd, quickAddPlan, startQuickAdd, cancelQuickAdd, dropQuickAdd };
+  return { quickAddWall, quickAddWallKinds, quickAddWallRefusal, quickAdd, quickAddPlan, startQuickAdd, cancelQuickAdd, dropQuickAdd };
 }

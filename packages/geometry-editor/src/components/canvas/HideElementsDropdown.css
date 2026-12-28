@@ -54,7 +54,7 @@
   transition: all 0.2s ease;
 }
 
-.hide-panels-dropdown .files-dropdown-action-pill:hover:not(:disabled) {
+.hide-panels-dropdown .files-dropdown-action-pill:hover:not(:disabled, [aria-disabled="true"]) {
   color: var(--text-primary);
   background: var(--hover-bg);
   border-color: var(--border);

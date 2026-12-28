@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { interpolateProfileHeight, wallFaceBreakpoints, wallFaceProblem, wallFootFromExportedBaseHeight, type ProfilePoint } from '../profileLineFace';
+import { interpolateProfileHeight, profileInOrder, wallFaceBreakpoints, wallFaceProblem, wallFootFromExportedBaseHeight, type ProfilePoint } from '../profileLineFace';
 import { deriveWallEdgeFromRoofs, isRoofSnapshotStale, wallLeavesRoofsAtM } from '../wallEdgeFromRoofs';
 import { getAreaBasedElementExportGeometry, getElementGrossArea } from '../elementArea';
 import { getUnheatedPitchedRoofCeilingElevationM } from '../unheatedPitchedRoofCeiling';
@@ -154,18 +154,55 @@ describe('deriveWallEdgeFromRoofs', () => {
     expect(fit?.profile.map((p) => p.h)).toEqual([2.5, 2.5, 2.5]);
   });
 
-  it('fits only to the roofs of the wall\'s own storey', () => {
-    const on = (z: number) => ({ ...wall([0, 0], [0, 6]), coordinates: [{ x: 0, y: 0, z }, { x: 0, y: 6, z }] });
-    const roofsOn = (z: number) => [front, rear].map((r) => ({ ...r, coordinates: r.coordinates.map((q) => ({ ...q, z })) }));
+  // The storey F2 over an F1 wall: its walls round the 8 × 6 m house.
+  const storeyOn = (z: number) => ([[[0, 0], [8, 0]], [[8, 0], [8, 6]], [[8, 6], [0, 6]], [[0, 6], [0, 0]]] as Array<[[number, number], [number, number]]>)
+    .map(([a, b], i) => ({ ...wall(a, b), id: `up${i}`, name: `Up ${i}`, coordinates: [{ x: a[0], y: a[1], z }, { x: b[0], y: b[1], z }] }));
+  const on = (z: number) => ({ ...wall([0, 0], [0, 6]), coordinates: [{ x: 0, y: 0, z }, { x: 0, y: 6, z }] });
+  const roofsOn = (z: number) => [front, rear].map((r) => ({ ...r, coordinates: r.coordinates.map((q) => ({ ...q, z })) }));
+
+  // A wall that stops under the storey above fits only to the roofs of its own storey: the roof two storeys up is
+  // over the storey above, not over the wall.
+  it('fits a wall under the storey above only to the roofs of its own storey', () => {
     // A roof drawn on the wall's storey (a room in the roof) or the one above (the roof over the storey).
     expect(derive(on(1), 'top', roofsOn(1))?.profile).toEqual([{ t: 0, h: 0 }, { t: 0.5, h: 3 }, { t: 1, h: 0 }]);
     expect(derive(on(0), 'top', roofsOn(1))?.profile).toEqual([{ t: 0, h: 0 }, { t: 0.5, h: 3 }, { t: 1, h: 0 }]);
     // A roof over another storey.
-    expect(derive(on(0), 'top', roofsOn(2))).toBeNull();
+    expect(derive(on(0), 'top', [...roofsOn(2), ...storeyOn(1)])).toBeNull();
     expect(derive(on(2), 'top', roofsOn(1))).toBeNull();
     expect(derive(on(0), 'bottom', roofsOn(2))).toBeNull();
-    expect(wallLeavesRoofsAtM(on(0), roofsOn(2))).toBe(0);
+    expect(wallLeavesRoofsAtM(on(0), [...roofsOn(2), ...storeyOn(1)])).toBe(0);
     expect(wallLeavesRoofsAtM(on(0), roofsOn(1))).toBeNull();
+  });
+
+  // A wall of a double-height void (an F1 wall with no storey over it) rises to the roof drawn on F3: Under roof fits
+  // it to that roof, the lowest one over its line, with the gable triangle.
+  it('fits the top of a wall with no storey over it to the roof two storeys up, gable triangle included', () => {
+    const hall = { ...on(0), base_height: 0, height: 5 };
+    const fit = derive(hall, 'top', roofsOn(2));
+    expect(fit?.profile).toEqual([{ t: 0, h: 5 }, { t: 0.5, h: 8 }, { t: 1, h: 5 }]);
+    expect(fit?.roofNames).toEqual(['Front roof', 'Rear roof']);
+    expect(wallLeavesRoofsAtM(hall, roofsOn(2))).toBeNull();
+    // 6 × 5 m below the eaves and the 9 m² gable triangle.
+    expect(getElementGrossArea({ ...hall, extra_json: {
+      geometry_face: { kind: 'profiled-line-face', top_profile: fit!.profile, bottom_profile: flat(0), top_mode: 'roof' },
+    } })).toBeCloseTo(6 * 5 + 9);
+    // A lower roof over the line (one drawn on F2) is the one over the wall.
+    const lower = roofsOn(1).map((r) => ({ ...r, id: `${r.id} low`, name: `${r.name} low`, base_height: 2.5 }));
+    expect(derive(hall, 'top', [...roofsOn(2), ...lower])?.roofNames).toEqual(['Front roof low', 'Rear roof low']);
+    // The bottom edge never stands on a roof above the storey over the wall.
+    expect(derive(hall, 'bottom', roofsOn(2))).toBeNull();
+    // A triple-height wall takes the roof three storeys up.
+    expect(derive(hall, 'top', roofsOn(3))?.profile).toEqual([{ t: 0, h: 5 }, { t: 0.5, h: 8 }, { t: 1, h: 5 }]);
+  });
+
+  // The storey above over part of the wall (a floor over y 3..6 of it, its walls round it): the wall stops under it
+  // there, so it does not rise to the roof two storeys up anywhere, and Under roof is greyed.
+  it('gives no top fit two storeys up to a wall the storey above is over in part', () => {
+    const hall = { ...on(0), base_height: 0, height: 5 };
+    const upper = ([[[0, 3], [8, 3]], [[8, 3], [8, 6]], [[8, 6], [0, 6]], [[0, 6], [0, 3]]] as Array<[[number, number], [number, number]]>)
+      .map(([a, b], i) => ({ ...wall(a, b), id: `part${i}`, name: `Part ${i}`, coordinates: [{ x: a[0], y: a[1], z: 1 }, { x: b[0], y: b[1], z: 1 }] }));
+    expect(derive(hall, 'top', [...roofsOn(2), ...upper])).toBeNull();
+    expect(wallLeavesRoofsAtM(hall, [...roofsOn(2), ...upper])).toBe(0);
   });
 
   it('gives no top fit when part of the wall line has no roof over it', () => {
@@ -270,5 +307,19 @@ describe('roof fits never give a zero-height wall', () => {
       }
     }
     expect(rows).toEqual([]);
+  });
+});
+
+describe('the points of an edge Vulcan draws, stored in order', () => {
+  it('drops a point that rounds onto the next, as released wall tops did, and keeps released values to the bit', () => {
+    // Three points at the ridge, one height: one stays.
+    expect(profileInOrder([{ t: 0, h: 0 }, { t: 0.4999996, h: 2.2 }, { t: 0.5000001, h: 2.2 }, { t: 0.5000004, h: 2.2 }, { t: 1, h: 0 }], 5))
+      .toEqual([{ t: 0, h: 0 }, { t: 0.5, h: 2.2 }, { t: 1, h: 0 }]);
+    // The first point is never pushed below 0.
+    expect(profileInOrder([{ t: 0, h: 1 }, { t: 0.0001, h: 2 }, { t: 1, h: 2 }], 3).every((p) => p.t >= 0)).toBe(true);
+    // As a gable rounded t before (to 2 decimals in millimetres per metre), to the bit.
+    for (const t of [0.8632, 0.86320004, 0.123456789, 2 / 3]) {
+      expect(profileInOrder([{ t: 0, h: 0 }, { t, h: 3 }, { t: 1, h: 0 }], 5)[1]!.t).toBe(Math.round(t * 1000 * 100) / 100 / 1000);
+    }
   });
 });

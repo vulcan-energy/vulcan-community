@@ -29,6 +29,15 @@ export type ToastExtras = { link?: ToastAction; actions?: readonly ToastAction[]
  */
 export type UndoToastPlace = 'canvas' | 'fabric';
 
+/**
+ * Where a notice shows: an offer's place, or `page`, the corner of whatever screen is open
+ * (`PageDialogs`), for what the app outside the editor says (Calculate, files, presets).
+ */
+export type NoticePlace = UndoToastPlace | 'page';
+
+/** The page's notice: a message, no step and no question. */
+export type PageNotice = Readonly<{ id: number; message: string; error?: boolean; actions?: readonly ToastAction[] }>;
+
 /** The history entry the document is at now. */
 export const headStep = (state: { history: HistoryEntry[]; historyIndex: number }): HistoryEntry | undefined =>
   state.history[state.historyIndex];
@@ -41,6 +50,8 @@ export const headStep = (state: { history: HistoryEntry[]; historyIndex: number 
 export const isOfferedStep = (entry: HistoryEntry | undefined, step: HistoryEntry): boolean => entry?.seq === step.seq;
 
 let current: UndoToast | null = null;
+// The page's notice has a slot of its own: it never takes the place of an offer of Undo.
+let currentPage: PageNotice | null = null;
 let published = 0;
 const listeners = new Set<() => void>();
 const publish = (next: UndoToast | null) => {
@@ -122,12 +133,28 @@ export function undoStep(store: GeometryStoreApi): void {
 
 export const dismissUndoToast = (): void => publish(null);
 
+/** Drops the page's notice. */
+export const dismissPageNotice = (): void => {
+  currentPage = null;
+  for (const listener of listeners) listener();
+};
+
 /**
  * Says once what the editor did with no step of its own to undo, such as what opening the model updated or what a move
  * took with it, or why it refused a change, such as a part that cannot redraw.
  */
-export const showNotice = (message: string, options?: { at?: UndoToastPlace; error?: boolean; actions?: readonly ToastAction[] }): void =>
-  publish({ id: ++published, message, step: null, store: null, ...options });
+export const showNotice = (message: string, options?: { at?: NoticePlace; error?: boolean; actions?: readonly ToastAction[] }): void => {
+  const { at, ...rest } = options ?? {};
+  if (at !== 'page') {
+    publish({ id: ++published, message, step: null, store: null, ...(at ? { at } : {}), ...rest });
+    return;
+  }
+  currentPage = { id: ++published, message, ...rest };
+  for (const listener of listeners) listener();
+};
 
-/** The change or notice on offer now (`subscribeUndoToast` says when it changes). */
+/** The change or notice on offer now in the editor (`subscribeUndoToast` says when it changes). */
 export const currentUndoToast = (): UndoToast | null => current;
+
+/** The page's notice now (`showNotice` at `page`), shown by `PageDialogs`. */
+export const currentPageNotice = (): PageNotice | null => currentPage;

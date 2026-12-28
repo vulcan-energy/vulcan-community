@@ -51,12 +51,3 @@ export function schemaType(value: unknown): string | string[] {
   }
   return 'unknown';
 }
-
-export function variantTitleFor(node: SchemaNode): string | undefined {
-  const title = node.title;
-  const typeNode = node.properties?.type;
-  const constValue = typeNode?.const;
-  const enumValue = Array.isArray(typeNode?.enum) ? typeNode.enum[0] : undefined;
-  const value = title ?? constValue ?? enumValue;
-  return typeof value === 'string' ? value : undefined;
-}

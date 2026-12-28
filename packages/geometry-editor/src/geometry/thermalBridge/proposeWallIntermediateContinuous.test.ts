@@ -110,8 +110,6 @@ function makeWall(
 ): BuildingElementOpaque {
   return {
     type: 'BuildingElementOpaque',
-    id: overrides.id,
-    name: overrides.name,
     zoneId: overrides.zoneId ?? 'z1',
     parent_element: overrides.parent_element ?? null,
     coordinates: overrides.coordinates ?? [
@@ -134,8 +132,6 @@ function makeUpperWindow(
 ): BuildingElementTransparent {
   return {
     type: 'BuildingElementTransparent',
-    id: overrides.id,
-    name: overrides.name,
     zoneId: overrides.zoneId ?? 'z1',
     parent_element: overrides.parent_element ?? 'North wall',
     coordinates: overrides.coordinates ?? [

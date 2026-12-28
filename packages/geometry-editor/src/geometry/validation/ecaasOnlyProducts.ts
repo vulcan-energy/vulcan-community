@@ -9,7 +9,7 @@ import { parseCsvSections } from '../io/csvSectionRows';
  * carrying one can be submitted to ECaaS but not run in Vulcan.
  */
 export const ecaasOnlyProductMessage = (labels: readonly string[]): string =>
-  `ECaaS-only product (${labels.join(', ')}): this model can be submitted to ECaaS but can't run locally in Vulcan.`;
+  `The model uses an ECaaS-only product (${labels.join(', ')}). ECaaS takes the model, but Vulcan cannot run the model. Pick a HEM Database product to run the model in Vulcan.`;
 
 const collectProductReferences = (value: unknown, out: string[]): void => {
   if (Array.isArray(value)) {

@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { createGeometryStore } from '../geometryStore';
+import { CURRENT_VULCAN_WRITER, writerRow } from '../../geometry/io/openFixes';
 
 const square = (x0: number, y0: number, side: number, z: number) => [
   { x: x0, y: y0, z }, { x: x0 + side, y: y0, z }, { x: x0 + side, y: y0 + side, z }, { x: x0, y: y0 + side, z },
@@ -99,5 +100,64 @@ describe('a roof window saved with the upright mid-height rule', () => {
     expect(notices[0]).not.toContain('Typed mid height');
     // Saved and opened again, nothing changes.
     expect(open(store.getState().generateCSV()).notices.filter((notice) => notice.startsWith('Opening the model'))).toEqual([]);
+  });
+
+  it('keeps the mid height of a file this Vulcan saved, where base + height ÷ 2 is a value the user typed', () => {
+    const { notices, byName } = open(SAVED.replace('VulcanCsvVersion,3\n', `VulcanCsvVersion,3\n${writerRow(CURRENT_VULCAN_WRITER)}\n`));
+    expect(byName('Old').mid_height).toBe(6.31);
+    expect(notices.join('\n')).not.toContain('mid height');
+  });
+});
+
+describe('a roof window saved with no base height and the upright mid-height rule', () => {
+  it('takes its storey base, as the editor does, and opens at its vertical centre', () => {
+    // On the ground storey, with no roof to place it: its base is the storey's, 0.
+    const file = SAVED.replace(/^Old,.*$/m, 'Old,Zone 1,BuildingElementTransparent,1.22,35,1,1.22,180,,,0.25,1.22,0.61,1.22,"2,1,0|3,1,0|3,2,0|2,2,0","{}"')
+      .replace(/^Typed,.*\n/m, '');
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    const { notices } = store.getState().loadFromCSV(file);
+    const old = Object.values(store.getState().elementsById).find((e) => e.name === 'Old')! as { mid_height?: number };
+    const vertical = Math.round((1.22 / 2 * Math.sin(35 * Math.PI / 180)) * 100) / 100;
+    expect(old.mid_height).toBe(vertical);
+    expect(notices.join('\n')).toContain(`Old mid height changed from 0.61 to ${vertical}`);
+    // Saved, the derived mid height is written as it is, and opened again nothing changes.
+    const saved = store.getState().generateCSV();
+    expect(saved).toMatch(new RegExp(`^Old,.*,${vertical},`, 'm'));
+    const again = createGeometryStore({ defaultDefaultsPath: null }).getState().loadFromCSV(saved);
+    expect(again.notices.join('\n')).not.toContain('Old mid height');
+  });
+});
+
+// A roof window drawn with its first edge up the slope: 0.5 m along the eaves, 0.58 m up in plan
+// (0.71 m on the 35° slope). Anticlockwise and clockwise, it keeps the corners drawn, and its corners
+// start at its low edge (y = 1) anticlockwise, the order the 3D view and the overheating run lift it from.
+const upSlopeFirst = [
+  [{ x: 2.5, y: 1, z: 2 }, { x: 2.5, y: 1.58, z: 2 }, { x: 2, y: 1.58, z: 2 }, { x: 2, y: 1, z: 2 }],
+  [{ x: 2, y: 1, z: 2 }, { x: 2, y: 1.58, z: 2 }, { x: 2.5, y: 1.58, z: 2 }, { x: 2.5, y: 1, z: 2 }],
+];
+const lowEdgeFirst = [[2, 1], [2.5, 1], [2.5, 1.58], [2, 1.58]];
+type Drawn = { coordinates?: Array<{ x: number; y: number }>; width?: number; height?: number; _widthUserOverride?: boolean; _heightUserOverride?: boolean };
+const plan = (coords: Array<{ x: number; y: number }>) => coords.map((c) => [c.x, c.y]);
+
+describe('a roof window drawn with its first edge up the slope', () => {
+  it.each(upSlopeFirst)('keeps its corners and size when its corners are written, from its low edge', (...corners) => {
+    const { store, byName } = build();
+    store.getState().updateElement(byName('Roof window').id, { coordinates: corners });
+    const after = byName('Roof window') as Drawn;
+    expect(plan(after.coordinates!)).toEqual(lowEdgeFirst);
+    expect([after.width, after.height]).toEqual([0.5, 0.71]);
+  });
+
+  it.each(upSlopeFirst)('keeps its corners and size when a file another program wrote opens', (...corners) => {
+    const coords = corners.map((c) => `${c.x},${c.y},${c.z}`).join('|');
+    // Its width and height as the file's own corner order gives them: 0.58 along its first edge, 0.61 up.
+    // With no version row, the open infers which sizes are the user's from the values.
+    const file = SAVED.replace(/^Typed,.*\n/m, '').replace('VulcanCsvVersion,3\n', '').replace('"2,1,2|3,1,2|3,2,2|2,2,2"', `"${coords}"`)
+      .replace('Old,Zone 1,BuildingElementTransparent,1.22,35,1,1.22,', 'Old,Zone 1,BuildingElementTransparent,0.35,35,0.58,0.61,');
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.getState().loadFromCSV(file);
+    const old = Object.values(store.getState().elementsById).find((e) => e.name === 'Old')! as Drawn;
+    expect(plan(old.coordinates!)).toEqual(lowEdgeFirst);
+    expect([old.width, old.height, old._widthUserOverride === true, old._heightUserOverride === true]).toEqual([0.5, 0.71, false, false]);
   });
 });

@@ -14,9 +14,9 @@ afterEach(() => __setSchemaObjectForTests(null as never));
 // An existing building's conversion never reads some inputs the form no longer shows: no check asks for them.
 function fieldsAskedFor(element: Partial<Element>, constructionBands: boolean): string[] {
   __setSchemaObjectForTests(epcSchema as never);
-  const port: GeometrySchemaPort = { ...canonicalGeometrySchemaPort, targetSchemaMode: () => 'core', targetRules: () => ({ constructionBands,
-    // As HEM:EPC's rules give an existing building (`editorTargetRules`): a vent's own height and facing are unread.
-    hiddenFields: constructionBands ? { Vents: ['mid_height_air_flow_path', 'orientation360', 'pitch'] } : {} }) };
+  // As HEM:EPC's rules give an existing building (`editorTargetRules`): a vent's own height and facing are unread.
+  const hiddenFields: Record<string, string[]> = constructionBands ? { Vents: ['mid_height_air_flow_path', 'orientation360', 'pitch'] } : {};
+  const port: GeometrySchemaPort = { ...canonicalGeometrySchemaPort, targetSchemaMode: () => 'core', targetRules: () => ({ constructionBands, hiddenFields }) };
   const el = { id: 'x', name: 'x', zoneId: 'z', ...element } as Element;
   return validateElementCore(el, { schemaPort: port, elementsById: { x: el } }).issues.map((issue) => issue.fieldKey ?? '');
 }
@@ -50,6 +50,18 @@ it('does not ask an existing building for a vent\'s pitch or mid height, which i
   expect(fieldsAskedFor({ ...vent, mid_height_air_flow_path: undefined } as Partial<Element>, false)).toContain('mid_height_air_flow_path');
 });
 
+it('names a wrong heat capacity on a window only in a party wall, where its field shows and the run reads it', () => {
+  __setSchemaObjectForTests(epcSchema as never);
+  const port: GeometrySchemaPort = { ...canonicalGeometrySchemaPort, targetSchemaMode: () => 'core', targetRules: () => ({ constructionBands: true }) };
+  const asked = (wall: string) => {
+    const host = { id: 'h', name: 'Wall', zoneId: 'z', type: wall, coordinates: [], extra_json: {} } as unknown as Element;
+    const window = { id: 'w', name: 'Window', zoneId: 'z', type: 'BuildingElementTransparent', parent_element: 'Wall', coordinates: [], extra_json: { areal_heat_capacity: 'heavy' } } as unknown as Element;
+    return validateElementCore(window, { schemaPort: port, elementsById: { h: host, w: window } }).issues.some((issue) => issue.fieldKey === 'areal_heat_capacity');
+  };
+  expect(asked('BuildingElementPartyWall')).toBe(true);
+  expect(asked('BuildingElementOpaque')).toBe(false);
+});
+
 const guidedLight = (grade: string, efficacy?: number) => ({
   type: 'Lighting', count: 4, power: 10, ...(efficacy === undefined ? {} : { efficacy }),
   extra_json: { _lighting_entry_mode: 'guided', _lighting_grade: grade, _lighting_lamp_type: 'LED' },
@@ -68,5 +80,5 @@ it('names the grade, not the hidden efficacy, for a guided light with grade G or
 });
 
 it('still names the efficacy for a detailed light', () => {
-  expect(lightingMessages({ type: 'Lighting', count: 4, power: 10, extra_json: {} } as Partial<Element>)).toContain('Efficacy is required and must be greater than 0');
+  expect(lightingMessages({ type: 'Lighting', count: 4, power: 10, extra_json: {} } as Partial<Element>)).toContain('Enter an efficacy.');
 });

@@ -4,7 +4,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createGeometryStore } from '../geometryStore';
-import { NO_TARGET_SIZING_REASON_PREFIX } from '../../lib/heatingSizing';
+import { canonicalGeometrySchemaPort } from '../../lib/geometrySchemaPort';
+import { NO_TARGET_SIZING_REASON_PREFIX, type DesignHeatLoss } from '../../lib/heatingSizing';
+import type { System } from '../../geometry/types';
 import {
   NO_HEATING_SIZING_PROVIDER,
   selectHeatingSizing,
@@ -12,9 +14,10 @@ import {
   type HeatingSizingProvider,
 } from '../geometryStore/slices/heatingSizingSlice';
 
-const loss = {
+const loss: DesignHeatLoss = {
   coldestHourC: -3,
   setpointC: 21,
+  weatherName: 'Bedford',
   zones: { zone: { htcWPerK: 100, fabricWPerK: 60, thermalBridgesWPerK: 10, ventilationWPerK: 30, designLossKw: 2.4 } },
 };
 const heated = (boilerKw: number) => ({
@@ -187,7 +190,7 @@ describe('heating sizing slice', () => {
   it('keeps the last result while the next model computes, and the element warnings with it', async () => {
     const { provider, calls } = deferredProvider();
     const store = createGeometryStore({ heatingSizingProvider: provider });
-    const boiler = { id: 'b', name: 'boiler', type: 'System', subcategory: 'HeatSourceWet' } as const;
+    const boiler: System = { id: 'b', name: 'boiler', type: 'System', subcategory: 'HeatSourceWet', parent_element: null, coordinates: [] };
     store.setState({ elementsById: { b: boiler }, elementIds: ['b'] });
     const sizingWarnings = () => store.getState().validateElement(boiler).warnings.filter((w) => w.source === 'sizing');
     store.getState().requestHeatingSizing(request(heated(2)));
@@ -195,7 +198,7 @@ describe('heating sizing slice', () => {
     calls[0].resolve({ status: 'ready', model: heated(2), designHeatLoss: loss });
     await flush();
     expect(sizingWarnings().map((w) => w.message.replace(/\u00a0/g, ' '))).toEqual([
-      'boiler (System): The boiler is too small for the house on the design day.',
+      'boiler (System): The boiler is too small for the house on the design day. Choose a larger boiler, or check the U-values.',
     ]);
     const { result } = selectHeatingSizing(store.getState());
     store.getState().requestHeatingSizing(request(heated(3)));
@@ -205,6 +208,40 @@ describe('heating sizing slice', () => {
     calls[1].reject(new Error('failed'));
     await flush();
     expect(sizingWarnings()).toEqual([]);
+  });
+
+  // Each fix the flag names, done: another size, and the heat loss the U-values give.
+  it.each([
+    ['too big', 24, 7, 8],
+    ['too small', 2, 3, 1.5],
+  ])('a boiler %s: another size clears the flag, and so does the heat loss of other U-values', async (verdict, kw, otherKw, otherLossKw) => {
+    const flags = async (boilerKw: number, designLossKw: number) => {
+      const { provider, calls } = deferredProvider();
+      const store = createGeometryStore({ heatingSizingProvider: provider });
+      const boiler: System = { id: 'b', name: 'boiler', type: 'System', subcategory: 'HeatSourceWet', parent_element: null, coordinates: [] };
+      store.setState({ elementsById: { b: boiler }, elementIds: ['b'] });
+      store.getState().requestHeatingSizing(request(heated(boilerKw)));
+      calls[0].resolve({ status: 'ready', model: heated(boilerKw), designHeatLoss: { ...loss, zones: { zone: { ...loss.zones.zone!, designLossKw } } } });
+      await flush();
+      return store.getState().validateElement(boiler).warnings.filter((w) => w.source === 'sizing').map((w) => w.message);
+    };
+    expect(await flags(kw, 2.4)).toEqual([expect.stringContaining(verdict)]);
+    expect(await flags(otherKw, 2.4)).toEqual([]);
+    expect(await flags(kw, otherLossKw)).toEqual([]);
+  });
+
+  // One owner: the store marks the boiler, and its row and its Sizing block read that mark.
+  it('on a target that takes HEM Database products, a boiler too big has one size and no warning on its row', async () => {
+    const { provider, calls } = deferredProvider();
+    const schemaPort = { ...canonicalGeometrySchemaPort, targetRules: () => ({ hemDatabaseProducts: true }) };
+    const store = createGeometryStore({ heatingSizingProvider: provider, schemaPort });
+    const boiler: System = { id: 'b', name: 'boiler', type: 'System', subcategory: 'HeatSourceWet', parent_element: null, coordinates: [] };
+    store.setState({ elementsById: { b: boiler }, elementIds: ['b'] });
+    store.getState().requestHeatingSizing(request(heated(24)));
+    calls[0].resolve({ status: 'ready', model: heated(24), designHeatLoss: loss });
+    await flush();
+    expect(selectHeatingSizing(store.getState()).result?.heatSources[0]).toMatchObject({ verdict: 'too-big', oneSize: true });
+    expect(store.getState().validateElement(boiler).warnings.filter((w) => w.source === 'sizing')).toEqual([]);
   });
 
   it('clears to idle when a load clears the target check', async () => {

@@ -16,12 +16,6 @@ const PARALLEL_GROUND_BOUNDARY_CROSS_TOL = 0.08;
 type PointXY = { x: number; y: number };
 type SegmentXY = [PointXY, PointXY];
 
-function readTopLevelOpaqueUValue(el: BuildingElementOpaque): number | null {
-  const v = (el as { u_value?: unknown }).u_value;
-  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
-  return null;
-}
-
 function isFinitePointXY(point: unknown): point is PointXY {
   return (
     !!point &&
@@ -126,12 +120,11 @@ function hasPositiveGroundBoundaryOverlap(
 }
 
 type ThermalTransmAutofillBasis =
-  | 'top_level_u_value'
   | 'stored_fabric_u'
   | 'assembly'
   | 'project_default';
 
-export interface SuspendedThermalTransmWallsAutofillSource {
+interface SuspendedThermalTransmWallsAutofillSource {
   elementId: string;
   label: string;
   areaM2: number;
@@ -164,15 +157,6 @@ function resolveOpaqueWallUAutofillSource(
 } {
   if (element.type !== 'BuildingElementOpaque') {
     return { uValue_W_m2K: null, basis: null, basisLabel: null };
-  }
-
-  const top = readTopLevelOpaqueUValue(element);
-  if (top != null) {
-    return {
-      uValue_W_m2K: top,
-      basis: 'top_level_u_value',
-      basisLabel: 'wall U-value',
-    };
   }
 
   // A live build-up's U is its layers' (lib/assemblyFabric.ts).
@@ -208,8 +192,7 @@ function resolveOpaqueWallUAutofillSource(
 }
 
 /**
- * Effective U for suspended-floor `thermal_transm_walls` autofill: top-level `u_value` when set, otherwise
- * the layers' U for a live build-up, `extra_json.u_value`, then project defaults for opaque walls.
+ * Effective U for suspended-floor `thermal_transm_walls` autofill: the layers' U for a live build-up, `extra_json.u_value`, then project defaults for opaque walls.
  */
 export function resolveOpaqueWallUValueForThermalTransmAutofill(
   element: Element,

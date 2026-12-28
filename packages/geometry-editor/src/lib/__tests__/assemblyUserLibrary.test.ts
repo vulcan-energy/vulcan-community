@@ -9,7 +9,9 @@ import {
   fnv1aHex16,
   libraryElementTypeForMode,
   userAssemblyIdFromCanonical,
-  userMaterialIdFromNameLambda,
+  layerWithOwnMaterial,
+  ownMaterials,
+  withLayerMaterialProperties,
 } from '../assemblyUserLibrary';
 import type { AssemblyLayer, CavityRow, ExternalDetailProfileLink, MaterialRow } from '../assemblyTypes';
 
@@ -87,13 +89,27 @@ describe('userAssemblyIdFromCanonical', () => {
   });
 });
 
-describe('userMaterialIdFromNameLambda', () => {
-  it('is case-insensitive on name', () => {
-    expect(userMaterialIdFromNameLambda('OSB', 0.13)).toBe(userMaterialIdFromNameLambda('osb', 0.13));
+describe('layerWithOwnMaterial', () => {
+  const brick = { id: 'mat.brick', name: 'Brick', shortName: 'Brick', category: 'brick_block', lambda_W_mK: 0.77, density_kg_m3: 1700, specific_heat_J_kg_K: 800 };
+  const layer = { kind: 'solid' as const, materialId: 'mat.brick', thickness_m: 0.1, lambda_W_mK: 0.77 };
+
+  it('one name with two λ is two materials, each with its own values', () => {
+    const [a, b] = [0.5, 0.6].map((lambda_W_mK) => layerWithOwnMaterial(layer, { ...brick, lambda_W_mK }));
+    expect(a!.materialId).not.toBe(b!.materialId);
+    expect(ownMaterials([a!, b!]).map((m) => [m.name, m.lambda_W_mK])).toEqual([['Brick', 0.5], ['Brick', 0.6]]);
   });
 
-  it('changes when lambda changes', () => {
-    expect(userMaterialIdFromNameLambda('OSB', 0.13)).not.toBe(userMaterialIdFromNameLambda('OSB', 0.14));
+  it('keeps a volumetric heat capacity', () => {
+    const own = layerWithOwnMaterial(layer, { id: 'mat.x', name: 'X', shortName: 'X', lambda_W_mK: 0.04, volumetric_heat_capacity_MJ_m3K: 0.02 });
+    expect(own).toMatchObject({ volumetric_heat_capacity_MJ_m3K: 0.02 });
+    expect(ownMaterials([own])[0]).toMatchObject({ volumetric_heat_capacity_MJ_m3K: 0.02 });
+  });
+
+  it('a layer given a library material again keeps nothing of the own one', () => {
+    const own = layerWithOwnMaterial(layer, { ...brick, name: 'Lime brick', lambda_W_mK: 0.5 });
+    expect(withLayerMaterialProperties([{ ...own, materialId: brick.id }], new Map([[brick.id, brick]]))).toEqual([
+      { kind: 'solid', materialId: 'mat.brick', thickness_m: 0.1, lambda_W_mK: 0.77, density_kg_m3: 1700, specific_heat_J_kg_K: 800 },
+    ]);
   });
 });
 

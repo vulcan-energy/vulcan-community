@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use vulcan_model_transform::{
-    transform_geometry_csv, ModelProfile, TransformRequest, VersionMetadata,
+    transform_geometry_csv, ConversionProfile, ModelProfile, TransformRequest, VersionMetadata,
 };
 
 const MINIMAL_SCHEMA: &str = r#"{
@@ -46,6 +46,35 @@ fn transform_uses_caller_selected_profile_and_version_metadata() {
     assert_eq!(
         output.model.pointer("/metadata/hem_core_version"),
         Some(&serde_json::json!("caller-core-version")),
+    );
+}
+
+/// Core takes the defaults template whole, but its sample battery never joins a model whose own
+/// battery is on another supply. No other test has a template battery that no row replaces.
+#[test]
+fn a_supply_with_no_battery_row_has_no_battery() {
+    let asset =
+        |path: &str| std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")));
+    let defaults = asset("../../data/defaults/defaults_template.json").unwrap();
+    assert!(defaults.contains("\"ElectricBattery\""));
+    let output = transform_geometry_csv(TransformRequest {
+        conversion_profile: Default::default(),
+        product_data: Default::default(),
+        csv: format!("{MINIMAL_CSV}\nSystems\nName,Zone,Type,subcategory,extra_json\nBattery,Living,ElectricBattery,ElectricBattery,\"{{\"\"EnergySupply\"\":\"\"second elec\"\"}}\"\n"),
+        schema_json: asset("../../data/schemas/core-input.schema.json").unwrap(),
+        defaults_json: defaults,
+        profile: ModelProfile::Core,
+        version_metadata: VersionMetadata {
+            hem_core_version: "1.0.0a7".into(),
+            wrapper_version: None,
+        },
+    })
+    .unwrap();
+    let supplies = &output.model["EnergySupply"];
+    assert!(supplies["second elec"]["ElectricBattery"].is_object());
+    assert!(
+        supplies["mains elec"].get("ElectricBattery").is_none(),
+        "{supplies}"
     );
 }
 
@@ -473,15 +502,15 @@ fn derived_numbers_that_overflow_fail_with_e055_instead_of_panicking() {
         format!("{name},{zone},BuildingElementOpaque,{area},90,180,0.2,{rest}\n")
     };
     let cases = [
-        (false, "Zone Living volume", "Zone\nName,Type,volume,floor_area,height\nLiving,Zone,,1e200,1e200\n".to_string()),
-        (false, "Wall area", format!("{zone}{walls}{}", wall("Wall", "Living", "", "1e200,1e200,0,"))),
-        (false, "Zone Living ThermalBridging", format!("{}{walls}{}{}", zone.replace("FALSE", "TRUE"), wall("A", "Living", "1e308", "2.5,4,0,"), wall("B", "Living", "1e308", "2.5,4,0,"))),
-        (false, "env_area", format!("{zone}{walls}{}{}", wall("A", "Living", "1e308", "2.5,4,0,"), wall("B", "Living", "1e308", "2.5,4,0,"))),
-        (false, "length", format!("{zone}Wet Emitters\nName,Zone,Type,subcategory,unit_number,extra_json\nR,Living,WetEmitter,radiator,10,\"{{\"\"length\"\":1e308,\"\"c_per_m\"\":0.04,\"\"product_id\"\":650047}}\"\n")),
-        (false, "mid_height", format!("Metadata\nVentilation_ventilation_zone_base_height,2.4\n\n{zone}Window Elements\nName,Zone,Type,area,pitch,width,height,orientation360,base_height,mid_height\nwin,Living,BuildingElementTransparent,1.2,90,1,1.2,90,3.2,1e307\n")),
-        (false, "height (from coords)", format!("{zone}On-Site Generation\nName,Type,generation_type,pitch,orientation360,base_height,peak_power,width,height,coords\nPV,OnSiteGeneration,PhotovoltaicSystem,30,180,1,3.5,0,0,\"0,0,0|1e-300,0,0|1e5,1e5,0|0,1e5,0\"\n")),
+        (false, "volume of zone 'Living'", "Zone\nName,Type,volume,floor_area,height\nLiving,Zone,,1e200,1e200\n".to_string()),
+        (false, "area of 'Wall'", format!("{zone}{walls}{}", wall("Wall", "Living", "", "1e200,1e200,0,"))),
+        (false, "thermal bridging of zone Living", format!("{}{walls}{}{}", zone.replace("FALSE", "TRUE"), wall("A", "Living", "1e308", "2.5,4,0,"), wall("B", "Living", "1e308", "2.5,4,0,"))),
+        (false, "envelope area", format!("{zone}{walls}{}{}", wall("A", "Living", "1e308", "2.5,4,0,"), wall("B", "Living", "1e308", "2.5,4,0,"))),
+        (false, "emitter length", format!("{zone}Systems\nName,Zone,Type,subcategory,extra_json\nC,Living,System,SpaceHeatSystem,\"{{\"\"SpaceHeatSystem\"\":{{\"\"C\"\":{{\"\"type\"\":\"\"WetDistribution\"\"}}}}}}\"\n\nWet Emitters\nName,Zone,Type,subcategory,unit_number,extra_json,space_heat_system\nR,Living,WetEmitter,radiator,10,\"{{\"\"length\"\":1e308,\"\"c_per_m\"\":0.04,\"\"product_id\"\":650047}}\",C\n")),
+        (false, "window's mid height", format!("Metadata\nVentilation_ventilation_zone_base_height,2.4\n\n{zone}Window Elements\nName,Zone,Type,area,pitch,width,height,orientation360,base_height,mid_height\nwin,Living,BuildingElementTransparent,1.2,90,1,1.2,90,3.2,1e307\n")),
+        (false, "PV height from its drawn corners", format!("{zone}On-Site Generation\nName,Type,generation_type,pitch,orientation360,base_height,peak_power,width,height,coords\nPV,OnSiteGeneration,PhotovoltaicSystem,30,180,1,3.5,0,0,\"0,0,0|1e-300,0,0|1e5,1e5,0|0,1e5,0\"\n")),
         (true, "volume (sum of zones)", "Zone\nName,Type,volume,floor_area\nA,Zone,1e308,40\nB,Zone,1e308,40\n".to_string()),
-        (true, "ThermalBridging (sum of zones)", {
+        (true, "thermal bridging (sum of zones)", {
             let zones: String = (0..6).map(|i| format!("Z{i},Zone,100,40,2.5,TRUE\n")).collect();
             let elements: String = (0..6).map(|i| wall(&format!("W{i}"), &format!("Z{i}"), "1.7e308", "2.5,4,0,")).collect();
             format!("Zone\nName,Type,volume,floor_area,height,simplified thermal bridging\n{zones}{walls}{elements}")
@@ -490,7 +519,7 @@ fn derived_numbers_that_overflow_fail_with_e055_instead_of_panicking() {
     for (fhs, field, csv) in cases {
         let error = convert(csv, fhs).unwrap_err().to_string();
         assert!(
-            error.contains(&format!("[E055] '{field}")),
+            error.contains(&format!("[E055] Vulcan could not work out the {field}")),
             "{field}: {error}"
         );
     }
@@ -539,21 +568,19 @@ Unset,Living,BuildingElementTransparent,1.2,90,1,1.2,3.6,1.2,,0.5,"2,0,1|3,0,1",
         })
         .unwrap();
         let elements = &output.model["Zone"]["Living"]["BuildingElement"];
-        assert_eq!(
-            elements["Upper"]["window_part_list"],
-            serde_json::json!([{"mid_height_air_flow_path": 4.2}]),
-            "{conversion_profile:?}: {elements}"
-        );
-        assert!(
-            elements["Unset"].get("window_part_list").is_none(),
-            "{conversion_profile:?}: a window with no mid_height kept the template's parts: {}",
-            elements["Unset"]
-        );
-        assert!(
-            elements["Unset"].get("mid_height").is_none(),
-            "{conversion_profile:?}: {}",
-            elements["Unset"]
-        );
+        // Unset's blank mid height is its own window's middle, 3.6 + 1.2 / 2, as the editor shows it.
+        for name in ["Upper", "Unset"] {
+            let window = &elements[name];
+            assert_eq!(
+                window["window_part_list"],
+                serde_json::json!([{"mid_height_air_flow_path": 4.2}]),
+                "{conversion_profile:?} {name}: {window}"
+            );
+            assert_eq!(
+                window["mid_height"], 4.2,
+                "{conversion_profile:?} {name}: {window}"
+            );
+        }
     }
 }
 
@@ -614,10 +641,11 @@ fn authored_element_field_the_target_drops_is_a_target_warning() {
         "Element 'W2': this HEM version takes the colour, not the solar absorption coefficient, so the run leaves the coefficient out and uses the colour, Dark."
     );
     let insulation = notice("/Zone/Living/BuildingElement/F1/thermal_resist_insul");
-    assert_eq!(insulation.code, "W_TARGET_INPUT");
+    // The code that puts the value in the floor's kept-values line, where the assessor can clear it.
+    assert_eq!(insulation.code, "W_TARGET_UNUSED_INPUT");
     assert_eq!(
         insulation.message,
-        "Element 'F1': Void base insulation thermal resistance is not used by the floor type Ground floor, no edge insulation, so the run leaves it out. Remove it, or change the floor type."
+        "Element 'F1': Void base insulation thermal resistance is not used by the floor type Ground floor, no edge insulation, so the run leaves it out. Remove the value, or change the floor type."
     );
     // No floor type: the schema's required-field error says so, and nothing is dropped.
     assert!(!output
@@ -631,7 +659,7 @@ fn authored_element_field_the_target_drops_is_a_target_warning() {
     let named: Vec<_> = output
         .schema_omissions
         .iter()
-        .filter(|n| n.code == "W_TARGET_INPUT" && n.path.contains("/F3/"))
+        .filter(|n| n.code.starts_with("W_") && n.path.contains("/F3/"))
         .collect();
     assert!(named.is_empty(), "{named:?}");
 }
@@ -724,5 +752,80 @@ fn a_floor_without_a_type_is_asked_for_the_type_not_a_basement_s_inputs() {
             !on_floor.iter().any(|m| m.contains(basement)),
             "{on_floor:#?}"
         );
+    }
+}
+
+/// A suspended timber floor over bare ground: its layers end at the ventilated void. The FHS schema takes 0 for the
+/// insulation on the ground; the Core and HEM:EPC schemas take only more than 0.
+#[test]
+fn a_suspended_floor_over_bare_ground_runs_on_every_target() {
+    let layers = r#"{""floor_type"":""Suspended_floor"",""thickness_walls"":0.3,""thermal_transm_walls"":0.3,""area_per_perimeter_vent"":0.0015,""shield_fact_location"":""Average"",""thermal_resist_insul"":2,""vulcan_assembly_v1"":{""schemaVersion"":1,""assemblySnapshot"":{""layers"":[{""kind"":""solid"",""materialId"":""m"",""thickness_m"":0.02,""lambda_W_mK"":0.13},{""kind"":""cavity"",""ventilation"":""well_ventilated"",""gap_thickness_m"":0.18,""surface_emissivity"":""high""}]}}}"#;
+    let read = |path: &str| {
+        std::fs::read_to_string(format!("{}/../../data/{path}", env!("CARGO_MANIFEST_DIR")))
+            .unwrap()
+    };
+    let database = format!(
+        "{}/../../data/hem_database/1.0.0a10",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let products: std::collections::BTreeMap<String, String> = std::fs::read_dir(database)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, std::fs::read_to_string(entry.path()).unwrap())
+        })
+        .collect();
+    for (profile, conversion_profile, schema, expected) in [
+        (
+            ModelProfile::Fhs,
+            ConversionProfile::PythonFhsA9,
+            "input_fhs",
+            0.0,
+        ),
+        (
+            ModelProfile::Core,
+            ConversionProfile::default(),
+            "core-input",
+            1e-12,
+        ),
+        (
+            ModelProfile::Epc,
+            ConversionProfile::EpcFullInputV1,
+            "hem_epc_orchestrator_input",
+            1e-12,
+        ),
+    ] {
+        let output = transform_geometry_csv(TransformRequest {
+            conversion_profile,
+            product_data: if profile == ModelProfile::Epc { products.clone() } else { Default::default() },
+            csv: format!("Zone\nName,Type,volume,floor_area\nLiving,Zone,100,40\n\nGround Elements\nName,Zone,Type,area,total_area,perimeter,floor_type,extra_json\nF1,Living,BuildingElementGround,40,40,26,Suspended_floor,\"{layers}\"\n"),
+            schema_json: read(&format!("schemas/{schema}.schema.json")),
+            defaults_json: read("defaults/defaults_template.json"),
+            profile,
+            version_metadata: VersionMetadata {
+                hem_core_version: "1.0.0a9".into(),
+                wrapper_version: (profile != ModelProfile::Core).then(|| "1.0.0a9".into()),
+            },
+        })
+        .expect("transform");
+        let floor = &output.model["Zone"]["Living"]["BuildingElement"]["F1"];
+        assert_eq!(
+            floor["thermal_resist_insul"].as_f64(),
+            Some(expected),
+            "{schema}: {floor}"
+        );
+        assert_eq!(
+            floor["thermal_resistance_floor_construction"], 0.15,
+            "{schema}"
+        );
+        assert_eq!(floor["height_upper_surface"], 0.18, "{schema}");
+        let errors: Vec<_> = output
+            .validation
+            .errors
+            .iter()
+            .filter(|e| e.path.ends_with("/thermal_resist_insul"))
+            .collect();
+        assert!(errors.is_empty(), "{schema}: {errors:?}");
     }
 }

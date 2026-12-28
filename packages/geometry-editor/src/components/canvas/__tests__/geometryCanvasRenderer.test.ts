@@ -9,7 +9,8 @@ import { createGeometryCanvasRenderer } from '../geometryCanvasRenderer';
 
 describe('createGeometryCanvasRenderer', () => {
   it('suppresses WebGL context-restore events only during renderer construction', () => {
-    let restoreListener: EventListener | null = null;
+    // Assigned inside a callback: declared so TS does not narrow it to null.
+    let restoreListener = null as EventListener | null;
     const canvas = {
       addEventListener: vi.fn((type: string, listener: EventListener, options?: boolean | AddEventListenerOptions) => {
         if (type === 'webglcontextrestored' && options === true) {

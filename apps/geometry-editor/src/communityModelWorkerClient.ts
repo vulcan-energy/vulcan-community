@@ -65,8 +65,17 @@ export function createCommunityModelWorkerBuilder(
     else request.reject(responseError(response.error));
   };
 
+  const stopWorker = () => {
+    worker?.removeEventListener('message', onMessage);
+    worker?.removeEventListener('error', onError);
+    worker?.terminate();
+    worker = null;
+  };
+
+  // A failed worker may never answer again (its script did not load), so the next build starts a new one.
   const onError = (event: ErrorEvent) => {
-    rejectAll(responseError(event.message));
+    stopWorker();
+    rejectAll(new Error(event.message || 'The model check did not start. Reload the page.'));
   };
 
   const requireWorker = (): Worker => {
@@ -100,12 +109,7 @@ export function createCommunityModelWorkerBuilder(
       if (disposed) return;
       disposed = true;
       rejectAll(new Error('Community model worker was disposed'));
-      if (worker) {
-        worker.removeEventListener('message', onMessage);
-        worker.removeEventListener('error', onError);
-        worker.terminate();
-        worker = null;
-      }
+      stopWorker();
     },
   });
 }

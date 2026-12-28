@@ -11,6 +11,7 @@ import {
   LINE_WALL_SNAP_TYPES,
 } from './snapUtils';
 import { getElementShape } from './shapeUtils';
+import { pitchFacing } from '../geometry/constants';
 import { getDormerBundleInfo } from './dormerGeometry';
 import { nextBayShape, type BayDraft } from './hemieBundles';
 import { looseDuctRunEndNearestUnit, primaryPipeRunGap } from './mvhrDuctwork';
@@ -58,25 +59,28 @@ export function getDrawModeTooltipPillWidth(text: string): number {
   return width;
 }
 
-export const UNSNAPPED_VERTEX_CHIP_TEXT = 'Unsnapped vertex';
+const UNSNAPPED_VERTEX_CHIP_TEXT = 'Unsnapped vertex';
 export const UNSNAPPED_VERTEX_CHIP_FONT_SIZE = 11;
-export const UNSNAPPED_VERTEX_CHIP_HEIGHT = 20;
+const UNSNAPPED_VERTEX_CHIP_HEIGHT = 20;
 export const UNSNAPPED_VERTEX_CHIP_PADDING_X = 8;
 const UNSNAPPED_VERTEX_CHIP_CHAR_WIDTH = 6.2;
 const UNSNAPPED_VERTEX_CHIP_OFFSET_Y = 10;
 
-export const POLYGON_VERTEX_GUIDANCE_TYPES = new Set<string>([
+const POLYGON_VERTEX_GUIDANCE_TYPES = new Set<string>([
   ...LINE_WALL_SNAP_TYPES,
   'BuildingElementGround',
 ]);
 
-export function shouldShowUnsnappedVertexGuidance(element: Element, shape: string): boolean {
+function shouldShowUnsnappedVertexGuidance(element: Element, shape: string): boolean {
   if (shape === 'line' && element.coordinates?.length === 2) {
     if (element.type === 'BuildingElementOpaque' && (element as { is_external_door?: unknown }).is_external_door) return false;
     return LINE_WALL_SNAP_TYPES.has(element.type);
   }
 
   if (shape === 'polygon' && !!element.coordinates && element.coordinates.length >= 3) {
+    // A roof (flat or sloped) stands over its walls, so its corners meet no wall in the plan: no chips.
+    const pitch = (element as { pitch?: unknown }).pitch;
+    if (typeof pitch === 'number' && pitchFacing(pitch) === 'up') return false;
     return POLYGON_VERTEX_GUIDANCE_TYPES.has(element.type);
   }
 
@@ -84,7 +88,7 @@ export function shouldShowUnsnappedVertexGuidance(element: Element, shape: strin
 }
 
 /** Canvas rect of the warning chip drawn above a vertex handle. */
-export function getUnsnappedVertexChipRect(
+function getUnsnappedVertexChipRect(
   position: { x: number; y: number },
   handleRadius: number,
   text = UNSNAPPED_VERTEX_CHIP_TEXT,
@@ -98,7 +102,7 @@ export function getUnsnappedVertexChipRect(
   };
 }
 
-export const DISCONNECTED_DUCT_CHIP_TEXT = 'Disconnected';
+const DISCONNECTED_DUCT_CHIP_TEXT = 'Disconnected';
 
 export type VertexGuidance = { snapped: ReadonlySet<number>; looseEnd: { x: number; y: number } | null };
 

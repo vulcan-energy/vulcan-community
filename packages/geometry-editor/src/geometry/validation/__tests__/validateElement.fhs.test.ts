@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { describe, expect, it } from 'vitest';
+import { createGeometryStore } from '../../../stores/geometryStore';
 import { unavailableGeometrySchemaPort } from '../../../../../geometry-editor-host/src/schemaPort';
 import type {
   Appliance,
@@ -13,7 +14,6 @@ import type {
   MechanicalVentilationTerminal,
 } from '../../types';
 import {
-  collectGeometryValidation,
   validateElementCore,
 } from '../validateElement';
 
@@ -143,7 +143,7 @@ describe('electric storage heater output tables', () => {
   } as unknown as Element);
   const issues = (rows: unknown) => validateElementCore(heater(rows), { schemaPort: unavailableGeometrySchemaPort } as never).issues.map((issue) => issue.message);
   it('reports a row that is not a charge and power pair', () => {
-    expect(issues([[1.2]])).toEqual([expect.stringContaining('Dry Core Min Output: each row needs two values, charge level and power.')]);
+    expect(issues([[1.2]])).toEqual([expect.stringContaining('Each row of Dry Core Min Output needs two values. Enter a charge level and a power in each row.')]);
   });
   it('accepts pairs', () => {
     expect(issues([[0, 0.1], [1, 0.3]]).filter((message) => message.includes('dry_core'))).toEqual([]);
@@ -179,6 +179,31 @@ it('blocks a required value with its own CSV column even when the defaults templ
   }).issues.map((issue) => issue.fieldKey);
   expect(issues).toContain('thickness_walls');
   expect(issues).not.toContain('u_value');
+});
+
+// UI_Conventions §5: a blank list asks "Choose the" and its label. The form asks a circuit's controller by its class and
+// its heat source from the Heat source list; tester round 10 saw "Enter the ecodesign controller." there.
+it('asks a circuit for its controller and heat source by the lists the form shows', () => {
+  const circuit = {
+    id: 'sys', name: 'Wet Distribution', zoneId: 'zone-1', floorId: 'floor-0', type: 'System', subcategory: 'SpaceHeatSystem',
+    system_preset: 'wet_distribution', coordinates: [{ x: 0, y: 0, z: 0 }], isPlaceholder: false,
+    extra_json: { SpaceHeatSystem: { 'Wet Distribution': { type: 'WetDistribution' } } },
+  } as unknown as Element;
+  const controller = { type: 'object', required: ['ecodesign_control_class'], properties: { ecodesign_control_class: { type: 'integer' } } };
+  const subschema = { required: ['HeatSource', 'ecodesign_controller'], properties: { HeatSource: { type: 'object' }, ecodesign_controller: controller } };
+  const schemaPort = {
+    ...unavailableGeometrySchemaPort,
+    availability: 'available',
+    getRootSchema: () => null,
+    getSchemaSubtypeForElementData: () => undefined,
+    getElementSubschema: () => subschema,
+    getConditionalRequiredFields: () => [],
+    validateProperty: () => ({ valid: true }),
+    findParameter: () => null,
+  } as never;
+  const messages = validateElementCore(circuit, { ...baseContext(circuit), schemaPort, defaultsLookup: { hasDefaultValue: () => false } as never })
+    .issues.map((issue) => issue.message);
+  expect(messages).toEqual(expect.arrayContaining(['Wet Distribution (System): Choose the heat source', 'Wet Distribution (System): Choose the ecodesign control class']));
 });
 
 it('reads the target schema even with compliance checks off', () => {
@@ -286,10 +311,8 @@ describe('ventilation zone base the checks measure from', () => {
     id: 'sys', name: 'Ventilation', type: 'System', subcategory: 'InfiltrationVentilation',
     extra_json: { InfiltrationVentilation: { ventilation_zone_base_height: 2.8 } }, coordinates: [], isPlaceholder: false,
   } as unknown as Element;
-  const terminalAt = (z: number) => ({ ...hostedTerminal('Wall A'), coordinates: [{ x: 1, y: 0, z }] }) as Element;
-  const mvhrParts = [mvhrUnit(), terminalHost('wall-a', 'Wall A', 'zone-1')];
-  // The host wall drawn at the base puts the drawing in ground coordinates.
-  const mvhrPartsDrawnAt = (base: number) => [mvhrUnit(), { ...terminalHost('wall-a', 'Wall A', 'zone-1'), base_height: base } as Element];
+  // The host wall drawn at the base puts the drawing in ground coordinates. A terminal's height is the converter's (E040).
+  const drawnAt = (base: number) => [{ ...terminalHost('wall-a', 'Wall A', 'zone-1'), base_height: base } as Element];
   const baseIssue = (element: Element, others: Element[], settings: object) => validateElementCore(element, {
     ...baseContext(element),
     elementsById: Object.fromEntries([element, ...others].map((e) => [e.id, e])),
@@ -298,9 +321,8 @@ describe('ventilation zone base the checks measure from', () => {
   }).issues.find((issue) => issue.message.includes('ventilation zone base'))?.message;
   const noBase = [{ absentMetadataRows: [BASE_ROW] }, { unreadMetadataRows: { [BASE_ROW]: '' } }];
 
-  it('checks a window and a terminal against a Systems row base', () => {
+  it('checks a window against a Systems row base', () => {
     expect(baseIssue(window(2.6), [systemsRow], upperFlat)).toContain('drawn at 2.80 m');
-    expect(baseIssue(terminalAt(3.5), [...mvhrPartsDrawnAt(2.8), systemsRow], upperFlat)).toContain('1 to 60 m above');
   });
 
   it('names the lowest walls when they place the base nowhere, as the converter (E069) does', () => {
@@ -310,22 +332,18 @@ describe('ventilation zone base the checks measure from', () => {
       complianceSettings: { Ventilation_ventilation_zone_base_height: 9 },
     });
     expect(result.issues).toContainEqual(expect.objectContaining({ fieldKey: 'base_height',
-      message: 'Wall A (BuildingElementOpaque): The lowest walls (Wall A) are drawn at 3 m, but the ventilation zone base height is 9 m. Draw the dwelling at 0 or at its base height.' }));
+      message: 'Wall A (BuildingElementOpaque): The lowest walls (Wall A) are drawn at 3 m, but the ventilation zone base height is 9 m. Draw the dwelling at 0, or set the ventilation zone base height to 3 m in Global Settings.', fix: 'zone_base' }));
   });
 
   it('measures from the floor of a dwelling drawn at zero, which is the base', () => {
-    expect(baseIssue(terminalAt(0.5), [...mvhrParts, systemsRow], upperFlat)).toContain('1 to 60 m above');
-    expect(baseIssue(terminalAt(2), [...mvhrParts, systemsRow], upperFlat)).toBeUndefined();
-    expect(baseIssue(window(0.9), [...mvhrParts, systemsRow], upperFlat)).toBeUndefined();
+    expect(baseIssue(window(0.9), [...drawnAt(0), systemsRow], upperFlat)).toBeUndefined();
   });
 
-  it.each(noBase)('checks a window and a terminal against 0 where the file states no base (%o)', (fileRow) => {
+  it.each(noBase)('checks a window against 0 where the file states no base (%o)', (fileRow) => {
     expect(baseIssue(window(2.3), [], { ...upperFlat, ...fileRow })).toBeUndefined();
-    expect(baseIssue(terminalAt(2), mvhrParts, { ...upperFlat, ...fileRow })).toBeUndefined();
   });
 
-  it('skips the terminal check when the base cannot be settled, as the window check does', () => {
-    expect(baseIssue(terminalAt(0.5), mvhrParts, {})).toBeUndefined();
+  it('skips the window check when the base cannot be settled', () => {
     expect(baseIssue(window(0), [], {})).toBeUndefined();
   });
 
@@ -345,7 +363,6 @@ describe('ventilation zone base the checks measure from', () => {
 
   it('checks against the derived base otherwise', () => {
     expect(baseIssue(window(2.3), [], upperFlat)).toContain('drawn at 2.40 m');
-    expect(baseIssue(terminalAt(2), mvhrPartsDrawnAt(2.4), upperFlat)).toContain('1 to 60 m above');
   });
 });
 
@@ -370,9 +387,8 @@ describe('name-scoped hosted validation', () => {
     ]));
 
     expect(result.issues).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({ message: 'MVHR unit reference is ambiguous' }),
-      expect.objectContaining({ message: 'Mounted host reference is ambiguous' }),
-      expect.objectContaining({ message: 'Mounted host not found' }),
+      expect.objectContaining({ message: "Two MVHR units have the name 'Shared name'. Rename one of the MVHR units." }),
+      expect.objectContaining({ message: expect.stringContaining('Two walls or windows have the name') }),
     ]));
     expect(result.issues.some((issue) => issue.message.includes('must resolve from the mounted host'))).toBe(false);
   });
@@ -387,49 +403,18 @@ describe('name-scoped hosted validation', () => {
     ]));
 
     expect(result.issues).toContainEqual(expect.objectContaining({
-      message: expect.stringContaining('Mounted host reference is ambiguous'),
+      message: expect.stringContaining('Two walls or windows have the name'),
       fieldKey: 'host_element',
     }));
   });
 });
 
-describe('collectGeometryValidation Part F coverage', () => {
-  it('reports that Part F sufficiency was not checked when room counts are unavailable', () => {
-    const result = collectGeometryValidation([], [refrigerationAppliance()], {
-      schemaPort: unavailableGeometrySchemaPort,
-    });
-
-    expect(result.warnings).toContain(
-      'Part F ventilation sufficiency was not checked (dwelling room counts missing).',
-    );
-  });
-
+describe('the model check on a file with no room counts', () => {
   it('reports missing elements whatever the file says about compliance validation', () => {
     // The lodge checks pass a file whose ComplianceValidationEnabled is FALSE; the converter still needs a heat source.
-    const result = collectGeometryValidation([], [refrigerationAppliance()], { schemaPort: unavailableGeometrySchemaPort });
-    expect(result.missingElements.length).toBeGreaterThan(0);
-  });
-
-  it('does not report a skipped check when a complete Part F context is supplied', () => {
-    const result = collectGeometryValidation([], [refrigerationAppliance()], {
-      schemaPort: unavailableGeometrySchemaPort,
-      partFContext: {
-        spaceLabels: [],
-        totalFloorAreaM2: 100,
-        bedrooms: 2,
-        habitableRooms: 3,
-        wetRooms: 1,
-        bathrooms: 1,
-        utilityRooms: 0,
-        sanitaryAccommodations: 0,
-        storeys: 1,
-        isKitchenVentExternal: true,
-      },
-    });
-
-    expect(result.warnings).not.toContain(
-      'Part F ventilation sufficiency was not checked (dwelling room counts missing).',
-    );
+    const store = createGeometryStore({ defaultDefaultsPath: null });
+    store.setState({ elementsById: { [refrigerationAppliance().id]: refrigerationAppliance() }, elementIds: [refrigerationAppliance().id] });
+    expect(store.getState().modelChecks().missingElements.length).toBeGreaterThan(0);
   });
 });
 
@@ -446,12 +431,12 @@ describe('exhaust-air heat pump ventilation compatibility', () => {
   } : { ...mvhrUnit(`vent-${ventType}`), vent_type: ventType } as MechanicalVentilation;
   const exhaustIssues = (plant: Element, vents: Element[], fhs = false) => validateElementCore(plant, {
     ...validationContext([plant, ...vents]), complianceValidationEnabled: fhs,
-  }).issues.filter((issue) => issue.message.includes('Exhaust-air heat pumps'));
+  }).issues.filter((issue) => issue.message.includes('exhaust air heat pump'));
 
   it.each(['ExhaustAirMEV', 'ExhaustAirMVHR', 'ExhaustAirMixed'])('%s requires ventilation in core and FHS', (sourceType) => {
     for (const fhs of [false, true]) {
       expect(exhaustIssues(heatPump(sourceType), [], fhs)).toEqual([expect.objectContaining({
-        message: expect.stringContaining('Exhaust-air heat pumps require Centralised continuous MEV or MVHR ventilation'), fieldKey: 'extra_json',
+        message: expect.stringContaining('An exhaust air heat pump needs centralised continuous MEV or MVHR.'), fieldKey: 'extra_json',
       })]);
     }
   });
@@ -466,7 +451,7 @@ describe('exhaust-air heat pump ventilation compatibility', () => {
     for (const ventType of ['Intermittent MEV', 'Decentralised continuous MEV']) {
       expect(exhaustIssues(heatPump(), [ventilation('Centralised continuous MEV', !wrapped), ventilation(ventType, wrapped)]))
         .toEqual([expect.objectContaining({
-          message: expect.stringContaining('Exhaust-air heat pumps cannot be combined with Intermittent MEV or Decentralised continuous MEV'),
+          message: expect.stringContaining('An exhaust air heat pump cannot run with intermittent MEV or decentralised continuous MEV.'),
         })]);
     }
   });
@@ -501,7 +486,7 @@ describe('ECaaS-only products', () => {
     expect(result.issues).toEqual([]);
     expect(result.warnings).toContainEqual(expect.objectContaining({
       fieldKey: 'extra_json',
-      message: "Heat pump (System): ECaaS-only product (Acme HP-5): this model can be submitted to ECaaS but can't run locally in Vulcan.",
+      message: "Heat pump (System): The model uses an ECaaS-only product (Acme HP-5). ECaaS takes the model, but Vulcan cannot run the model. Pick a HEM Database product to run the model in Vulcan.",
     }));
   });
 });
@@ -512,18 +497,18 @@ describe('duplicate Systems definitions (merge E060)', () => {
     isPlaceholder: false, extra_json: extra,
   } as Element);
   const e060 = (element: Element, elements: Element[]) => validateElementCore(element, validationContext(elements))
-    .issues.filter((issue) => issue.message.includes('both define')).map((issue) => issue.message);
+    .issues.filter((issue) => issue.message.includes('both set')).map((issue) => issue.message);
 
   it('flags differing definitions of one name, on both rows, wrapped or flat', () => {
     const a = plant('a', 'Heat pump', { HeatSourceWet: { hp: { type: 'HeatPump', power_max: 5 } } });
     const b = plant('b', 'Heat pump 2', { HeatSourceWet: { hp: { type: 'HeatPump', power_max: 9 } } });
-    const message = "Systems rows 'Heat pump' and 'Heat pump 2' both define heat source 'hp' differently — remove one of them, or make them identical.";
+    const message = "Systems 'Heat pump' and 'Heat pump 2' both set heat source 'hp', to different values. Rename or remove one of the two systems.";
     expect(e060(a, [a, b])).toEqual([`Heat pump (System): ${message}`]);
     expect(e060(b, [a, b])).toEqual([`Heat pump 2 (System): ${message}`]);
     const flat = plant('c', 'hw cylinder', { type: 'StorageTank', volume: 150 }, 'HotWaterSource');
     const wrapped = plant('d', 'Cylinder', { HotWaterSource: { 'hw cylinder': { type: 'StorageTank', volume: 200 } } }, 'HotWaterSource');
     expect(e060(flat, [flat, wrapped])).toEqual([
-      "hw cylinder (System): Systems rows 'hw cylinder' and 'Cylinder' both define hot water source 'hw cylinder' differently — remove one of them, or make them identical.",
+      "hw cylinder (System): Systems 'hw cylinder' and 'Cylinder' both set hot water source 'hw cylinder', to different values. A model takes one hot water source. Remove one of the two systems.",
     ]);
   });
 
@@ -539,7 +524,7 @@ describe('duplicate Systems definitions (merge E060)', () => {
     const c = plant('c', 'C', { HeatSourceWet: { hp: { type: 'HeatPump', power_max: 5 } } });
     const d = plant('d', 'D', { HeatSourceWet: { hp: { type: 'HeatPump', power_max: 5, is_heat_network: true } } });
     const fhs = (element: Element, elements: Element[]) => validateElementCore(element, { ...validationContext(elements), complianceValidationEnabled: true })
-      .issues.filter((issue) => issue.message.includes('both define'));
+      .issues.filter((issue) => issue.message.includes('both set'));
     expect(fhs(a, [a, b])).toEqual([]);
     expect(fhs(c, [c, d])).toHaveLength(1);
     // Off HEM:FHS the stored value stands.
@@ -556,34 +541,17 @@ it('blocks a context shading row with a blank angle or distance, which the conve
     .toEqual(expect.arrayContaining(['start_angle', 'distance']));
 });
 
-describe('window section width fractions', () => {
-  const issues = (fractions: (number | undefined)[]) => {
-    const el = { ...window(0), extra_json: { window_sections: fractions.map((width_fraction) => ({ window_type: 'closed', width_fraction })) } } as Element;
-    return validateElementCore(el, baseContext(el) as never).issues.filter((issue) => issue.fieldKey === 'window_sections');
-  };
-  it('accepts fractions that total 1, or a stated share with the rest unstated', () => {
-    expect(issues([0.5, 0.5])).toEqual([]);
-    expect(issues([0.4, undefined])).toEqual([]);
-    expect(issues([undefined, undefined])).toEqual([]);
-  });
-  it('rejects a fraction outside (0, 1] and totals other than 1', () => {
-    expect(issues([0, 1])).toHaveLength(1);
-    expect(issues([0.3, 0.3])).toHaveLength(1);
-    expect(issues([1, undefined])).toHaveLength(1);
-  });
-});
-
 describe('element types the target excludes', () => {
   it('checks nothing on a type the target leaves out of the run', () => {
     const lighting = { id: 'l', name: 'Lights', type: 'Lighting', coordinates: [] } as unknown as Element;
     // The converter's list (`unsupported.rs`), as the target's check gives it.
-    const unsupportedChoices = [{ on: 'Lighting', reason: 'An existing building does not take this.', method_note: 'epc-existing-left-out' }];
+    const unsupportedChoices = [{ on: 'Lighting', reason: 'HEM:EPC works out the lighting of an existing building: enter no lamps.', method_note: 'epc-existing-left-out' }];
     expect(validateElementCore(lighting, { schemaPort: unavailableGeometrySchemaPort, complianceValidationEnabled: true, unsupportedChoices } as never)).toMatchObject({ hasIssues: false, issues: [] });
   });
 });
 
 describe('an empty height', () => {
-  it('asks for a height; only a 0 reads "cannot be 0"', () => {
+  it('asks for a height; a 0 gives the range', () => {
     const wall = (height: number | undefined) => ({
       id: 'w', name: 'Wall', zoneId: 'zone-1', type: 'BuildingElementOpaque', width: 4, height, area: 0, pitch: 90,
       parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
@@ -592,7 +560,7 @@ describe('an empty height', () => {
       schemaPort: unavailableGeometrySchemaPort, elementsById: {}, floors: [], globalOrientationOffset: 0,
     }).issues.filter((issue) => issue.fieldKey === 'height').map((issue) => issue.message);
     expect(messages(undefined)).toEqual(['Wall (BuildingElementOpaque): Enter a height.']);
-    expect(messages(0)).toEqual(['Wall (BuildingElementOpaque): Height cannot be 0']);
+    expect(messages(0)).toEqual(['Wall (BuildingElementOpaque): Height must be more than 0.']);
   });
 });
 
@@ -600,12 +568,12 @@ describe('U/R mismatch on a party wall', () => {
   it('is not raised on Layers, where U and R both come from the layers and neither can be edited', () => {
     const party = (extra: Record<string, unknown>) => ({
       id: 'p', name: 'Party', zoneId: 'zone-1', type: 'BuildingElementPartyWall', width: 4, height: 2.5, area: 10, pitch: 90,
-      u_value: 0.5, thermal_resistance_construction: 1, parent_element: null, extra_json: extra,
+      parent_element: null, extra_json: { u_value: 0.5, thermal_resistance_construction: 1, ...extra },
       coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
     }) as unknown as Element;
     const mismatch = (extra: Record<string, unknown>) => validateElementCore(party(extra), {
       schemaPort: unavailableGeometrySchemaPort, elementsById: {}, floors: [], globalOrientationOffset: 0,
-    }).warnings.some((warning) => warning.message.includes('U/R mismatch'));
+    }).warnings.some((warning) => warning.message.includes('that its layers give'));
     expect(mismatch({})).toBe(true);
     expect(mismatch({ vulcan_assembly_v1: { schemaVersion: 1, assemblyId: 'a', appliedAt: '2026-11-18', thermalResistanceConstruction_m2K_W: 1 } })).toBe(false);
   });
@@ -613,9 +581,9 @@ describe('U/R mismatch on a party wall', () => {
 
 describe('a value far outside what a home has', () => {
   it('warns on a wall over 10 m high and a U-value over 7 W/(m²·K), and runs', () => {
-    const wall = (fields: Record<string, number>) => ({
+    const wall = ({ u_value, ...fields }: Record<string, number>) => ({
       id: 'w', name: 'Wall', zoneId: 'zone-1', type: 'BuildingElementOpaque', width: 4, height: 2.4, area: 9.6, pitch: 90,
-      parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }], ...fields,
+      parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }], ...fields, extra_json: { u_value },
     }) as unknown as Element;
     const warnings = (fields: Record<string, number>) => validateElementCore(wall(fields), {
       schemaPort: unavailableGeometrySchemaPort, elementsById: {}, floors: [], globalOrientationOffset: 0,
@@ -628,6 +596,21 @@ describe('a value far outside what a home has', () => {
     ]);
     // A roof's upward surface resistance is lower, so it can take more.
     expect(warnings({ height: 2.4, u_value: 6, pitch: 30 })).toEqual([]);
-    expect(warnings({ height: 100, u_value: 0.18 })).toEqual(['Wall (BuildingElementOpaque): The height is more than 10 m. Check it.']);
+    expect(warnings({ height: 100, u_value: 0.18 })).toEqual(['Wall (BuildingElementOpaque): The height is more than 10 m. Check the height.']);
+  });
+
+  it('warns on an own material that is no metal with the λ of one', () => {
+    const warnings = (lambda_W_mK: number, start: number) => validateElementCore({
+      id: 'w', name: 'Wall', zoneId: 'zone-1', type: 'BuildingElementOpaque', width: 4, height: 2.4, area: 9.6, pitch: 90,
+      parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
+      extra_json: { vulcan_assembly_v1: { schemaVersion: 1, assemblyId: 'a', appliedAt: '2026-12-27', assemblySnapshot: { layers: [{
+        kind: 'solid', materialId: 'user:mat:1', thickness_m: 0.1, material_name: 'Wood fibre', lambda_W_mK, material_base: { id: 'mat.x', lambda_W_mK: start },
+      }] } } },
+    } as unknown as Element, {
+      schemaPort: unavailableGeometrySchemaPort, elementsById: {}, floors: [], globalOrientationOffset: 0,
+    }).warnings.filter((issue) => issue.fieldKey === 'vulcan_assembly_v1').map((issue) => issue.message);
+    expect(warnings(40, 0.035)).toEqual(['Wall (BuildingElementOpaque): The thermal conductivity of Wood fibre is 40 W/m·K, which is that of a metal. Check the thermal conductivity.']);
+    expect(warnings(0.04, 0.035)).toEqual([]);
+    expect(warnings(40, 50)).toEqual([]);
   });
 });

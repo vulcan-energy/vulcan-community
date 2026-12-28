@@ -73,25 +73,32 @@ never runs as if part of it were not there.
 | Construction type | Values | Range |
 | --- | --- | --- |
 | `wall`, `door` | `u_value` or `thermal_resistance_construction`, `colour`, `solar_absorption_coeff`, `areal_heat_capacity`, `mass_distribution_class` | U above 0, up to 10 W/m²·K; R above 0, up to 20 m²·K/W; solar absorption 0 to 1; colour Light, Intermediate or Dark; heat capacity a class or a number above 0 |
-| `roof` | `is_unheated_pitched_roof` (true or false), then the wall's | as above |
-| `adjacent_wall` (walls, floors and ceilings next to unheated space) | `u_value` | as above |
-| `internal_wall` (walls between heated spaces, version 3) | `u_value` | as above |
-| `party_wall` | `u_value_whole_wall` | 0 up to 10 W/m²·K |
-| `ground_floor` | `thermal_resistance_floor_construction` | above 0, up to 20 m²·K/W |
-| `window` | `u_value` or `thermal_resistance_construction`, `g_value`, `free_area_height`, `frame_area_fraction`, `treatment`, `window_sections` | g and frame area fraction 0 to 1; free area height above 0, up to 20 m; the last two are lists |
+| `roof` | the wall's (the drawing decides whether a roof is an unheated pitched roof) | as above |
+| `adjacent_wall` (walls, floors and ceilings next to unheated space) | `u_value`, `areal_heat_capacity`, `mass_distribution_class` | as above |
+| `internal_wall` (walls between heated spaces, version 3) | `u_value`, `areal_heat_capacity`, `mass_distribution_class` | as above |
+| `party_wall` | `u_value_whole_wall`, `thermal_resistance_construction`, `party_wall_cavity_type`, `party_wall_lining_type`, `areal_heat_capacity`, `mass_distribution_class` | whole-wall U 0 up to 10 W/m²·K; R above 0, up to 20 m²·K/W, from the room to the cavity; cavity `solid`, `unfilled_unsealed`, `unfilled_sealed`, `filled_sealed` or `filled_unsealed` (not `defined_resistance`, which needs the cavity's own resistance); lining `wet_plaster` or `dry_lined`, only with an unfilled or a filled and unsealed cavity; heat capacity as above |
+| `ground_floor` | `thermal_resistance_floor_construction`, `areal_heat_capacity`, `mass_distribution_class` | above 0, up to 20 m²·K/W; heat capacity as above |
+| `window` | `u_value` or `thermal_resistance_construction`, `g_value`, `free_area_height`, `frame_area_fraction`, `treatment`, `window_sections`; how the window opens: `_vulcan_ui_opening_part` (Part that opens), `_vulcan_overheating_opening_style` (How it opens), `_vulcan_overheating_opening_angle` (Opens to), `_vulcan_width_fraction` (Width); and `window_part_list`, the parts that open | g and frame area fraction 0 to 1; free area height above 0, up to 20 m; `window_sections` a list; part `whole`, `top` or `bottom`; style `side_hung`, `top_hung`, `bottom_hung`, `centre_pivot`, `sash`, `sliding` or `tilt_and_turn`; angle 10 to 90 in steps of 10; width above 0, up to 1 (a share of the window width); each part holds the same opening keys, its `free_area_height` and an optional `max_window_open_area`, and no mid height (the drawing gives it) |
 
 These are the values elements follow. The editor's list of preset fields
 (`packages/geometry-editor/src/lib/elementPresetFields.ts`) holds them too, with
 the values an element takes once, when it is placed (a window's size, sill and
 shading, a door's height, a build-up). A wall or roof preset holds no size: the
-storey gives it.
+storey gives it. A window's own parts list, or its own free area height or open area, keeps the
+preset's parts list off; the one-entry airflow list every single-opening window holds does not.
 
 A preset gives no ground floor U-value: the floor calculation derives it from
 the construction resistance and the drawing.
 
-A party wall's value is its whole-wall U-value, for both leaves. Only targets
-that take a whole-wall U-value use it; it is for the compliance report, not the
-energy calculation.
+A party wall's whole-wall U-value is for both leaves. Only targets that take a
+whole-wall U-value use it; it is for the compliance report, not the energy
+calculation. Its construction resistance is the one the party wall states, from
+the room to the cavity; HEM adds the cavity's resistance from the cavity type.
+A party wall that states its own cavity type does not take the preset's lining.
+
+A heat capacity class or number goes to the target as the element's own does:
+the target's check refuses one it does not take. The built-in presets hold no
+heat capacity or mass distribution.
 
 In versions 1 and 2, `adjacent_wall` was internal walls too. A version 1 or 2
 preset with `adjacent_wall` values and no `internal_wall` values gives internal
@@ -135,8 +142,12 @@ above the window's height is the window's height. A window that takes its free
 area height from its preset, and states no open area of its own, takes its
 width (to 0.01 m) times that height as its open area, as the editor works it
 out. A wall between heated spaces
-takes a preset's U-value as the whole construction's (`construction_basis`
-`full`): its own would be for half of it.
+takes a preset's U-value, resistance and heat capacity number as the whole
+construction's (`construction_basis` `full`): its own would be for half of it.
+The divided-half contract halves a whole heat capacity number; the
+full-partition contract keeps it. A heat capacity class is never scaled. A wall
+that states half-construction numbers of its own takes none of the preset's
+numbers, but takes its class.
 
 An element that names a preset the model does not have, or one for another
 construction type, does not convert (E073), and the message names it.

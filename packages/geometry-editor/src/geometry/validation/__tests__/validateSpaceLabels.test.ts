@@ -3,6 +3,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { validateSpaceLabels } from '../validateSpaceLabels';
+import { modelChecks } from '../validateElement';
+import { unavailableGeometrySchemaPort } from '../../../../../geometry-editor-host/src/schemaPort';
 import type { SpaceLabel, Zone } from '../../types';
 
 describe('validateSpaceLabels', () => {
@@ -16,6 +18,62 @@ describe('validateSpaceLabels', () => {
       simplifiedThermalBridging: false,
     },
   ];
+
+  // The zone area goes to HEM on every target, so the check does not depend on the target.
+  it('stops a zone treated floor area the space labels do not give, on every target', () => {
+    const living: SpaceLabel = {
+      id: 's1',
+      name: 'Living',
+      zoneId: 'z1',
+      storey: 0,
+      room_type: 'living_room',
+      coordinates: [
+        { x: 0, y: 0, z: 0 },
+        { x: 10, y: 0, z: 0 },
+        { x: 10, y: 10, z: 0 },
+        { x: 0, y: 10, z: 0 },
+      ],
+    };
+    const r = validateSpaceLabels({ s1: living }, ['s1'], { zones });
+    expect(r.issues.map((issue) => issue.message)).toContain(
+      `The zone's treated floor area is 50.0 m², but the space labels give 100.0 m². Select "Use the space labels" to use their area.`,
+    );
+  });
+
+  describe('on a HEM:EPC target, the model check', () => {
+    const living: SpaceLabel = {
+      id: 's1', name: 'Living', zoneId: 'z1', storey: 0, room_type: 'living_room',
+      coordinates: [{ x: 0, y: 0, z: 0 }, { x: 10, y: 0, z: 0 }, { x: 10, y: 10, z: 0 }, { x: 0, y: 10, z: 0 }],
+    };
+    // A typed area the labels do not give, as the label sync keeps it (`applySpaceLabelsToZonesAndCompliance`).
+    const checks = (floorArea: number, mode: 'core' | 'fhs' = 'core', source = 'Space labels') => {
+      const zone: Zone = { ...zones[0]!, floorArea, _floorAreaUserOverride: true, _derivedFloorArea: 100, _areaSource: source };
+      const result = modelChecks(
+        { zones: [zone], elementsById: {}, elementIds: [], floors: [], globalOrientationOffset: 0, spaceLabelsById: { s1: living }, spaceLabelIds: ['s1'], complianceSettings: {} },
+        { schemaPort: { ...unavailableGeometrySchemaPort, targetSchemaMode: () => mode } },
+      );
+      return { issues: result.issues.map((issue) => issue.message), warnings: result.warnings.map((warning) => warning.message) };
+    };
+
+    it('shows a material difference from the labels as the treated floor area error only', () => {
+      const { issues, warnings } = checks(95);
+      expect(issues).toContain(`The zone's treated floor area is 95.0 m², but the space labels give 100.0 m². Select "Use the space labels" to use their area.`);
+      expect(warnings.filter((message) => message.includes('differs from the drawing'))).toEqual([]);
+    });
+
+    it('shows a smaller difference as the zone warning only', () => {
+      const { issues, warnings } = checks(99.5);
+      expect(issues.filter((message) => message.includes('space labels give'))).toEqual([]);
+      expect(warnings).toContain('The floor area, 99.5 m², differs from the drawing, 100 m². Use the floor area the drawing gives, 100 m².');
+    });
+
+    it('names an area typed over the drawing on every target, and on HEM:FHS leaves the labels\' to their own error', () => {
+      const typed = 'The floor area, 20 m², differs from the drawing, 100 m². Use the floor area the drawing gives, 100 m².';
+      expect(checks(20, 'core', 'Floor (100 m²)').warnings).toContain(typed);
+      expect(checks(20, 'fhs', 'Floor (100 m²)').warnings).toContain(typed);
+      expect(checks(20, 'fhs').warnings).not.toContain(typed);
+    });
+  });
 
   it('warns when room_type is empty', () => {
     const sl: SpaceLabel = {
@@ -49,10 +107,10 @@ describe('validateSpaceLabels', () => {
       ],
     };
     const r = validateSpaceLabels({ s1: sl }, ['s1'], { zones });
-    expect(r.warnings.some((w) => w.message.includes('unknown room_type'))).toBe(true);
+    expect(r.warnings.some((w) => w.message.includes('has a room type Vulcan does not know'))).toBe(true);
   });
 
-  it('warns when an open-to-living space is not adjacent to a living room', () => {
+  it('warns when an open-to-living space does not touch a living room', () => {
     const living: SpaceLabel = {
       id: 'living',
       name: 'Living',
@@ -82,7 +140,7 @@ describe('validateSpaceLabels', () => {
     };
 
     const r = validateSpaceLabels({ living, kitchen }, ['living', 'kitchen'], { zones });
-    const warning = r.warnings.find((w) => w.message.includes('not adjacent to a living room'));
+    const warning = r.warnings.find((w) => w.message.includes('does not touch a living room'));
 
     expect(warning).toBeDefined();
     expect(warning?.spaceLabelId).toBe('kitchen');
@@ -119,7 +177,7 @@ describe('validateSpaceLabels', () => {
 
     const r = validateSpaceLabels({ living, kitchen }, ['living', 'kitchen'], { zones });
 
-    expect(r.warnings.some((w) => w.message.includes('not adjacent to a living room'))).toBe(true);
+    expect(r.warnings.some((w) => w.message.includes('does not touch a living room'))).toBe(true);
   });
 
   it('does not warn when an open-to-living space shares an edge with a living room', () => {
@@ -153,7 +211,7 @@ describe('validateSpaceLabels', () => {
 
     const r = validateSpaceLabels({ living, kitchen }, ['living', 'kitchen'], { zones });
 
-    expect(r.warnings.some((w) => w.message.includes('not adjacent to a living room'))).toBe(false);
+    expect(r.warnings.some((w) => w.message.includes('does not touch a living room'))).toBe(false);
   });
 
   it('adds host issues as errors on their label', () => {

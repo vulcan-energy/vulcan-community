@@ -59,5 +59,9 @@ describe('annexFCavity', () => {
       airVoidLevel: 0, airVoidLayerIndex: 1, fastenerNf_per_m2: 4, fastenerChi_W_per_m2K: 0.002,
       invertedRoof: false, p_mm_per_day: 2.5, f_times_x: 0.04,
     });
+    // A value below zero is stored too, so the Rust calculator sees it and refuses it (annex_input_errors).
+    const noCavity: AssemblyLayer[] = [{ kind: 'solid', materialId: 'a', thickness_m: 0.1 }];
+    expect(annexFEnvelopeInputs(noCavity, sampleRows, null, { ...defaults, nf: -2 })?.fastenerNf_per_m2).toBe(-2);
+    expect(annexFEnvelopeInputs(noCavity, sampleRows, null, { ...defaults, chi: -0.1 })?.fastenerChi_W_per_m2K).toBe(-0.1);
   });
 });

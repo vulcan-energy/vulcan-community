@@ -42,5 +42,5 @@ it('shows the preset a drawn PV panel was made with', async () => {
       </GeometryStoreProvider>
     </GeometryEditorServicePortsProvider>,
   );
-  expect(await screen.findByText('Typical 415 W panel')).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: 'Preset: Typical 415 W panel' })).toBeInTheDocument();
 });

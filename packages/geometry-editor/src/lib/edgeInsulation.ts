@@ -8,8 +8,6 @@
  * thickness, material and thermal conductivity in place of its resistance.
  */
 
-export type EdgeInsulationOrientation = 'horizontal' | 'vertical';
-
 export interface EdgeInsulationSegmentValues {
   edgeThermalResistance: string;
   /** Width for a horizontal segment, depth for a vertical one. */

@@ -4,12 +4,14 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
+import { Hint } from './geometryFilesHint';
 import type { GeometryFilesMenuAction, GeometryFilesMenuEntry } from './geometryFilesMenuContracts';
 import { isMenuAction, placeActionMenu, type GeometryFilesActionMenuPlacement } from './geometryFilesMenuModel';
 
@@ -92,13 +94,15 @@ export function GeometryFilesActionMenu({
   );
 
   // Focus the revealed entry, or the first one, when the menu opens (not when a submenu opens instead).
-  useEffect(() => {
+  const focusOnOpen = useEffectEvent(() => {
     if (submenuId !== null) return;
     // A revealed entry that is turned off cannot take focus: the first that can takes it.
     const revealed = reveal ? itemRefs.current.get(reveal) : undefined;
     // With every item off (busy), the menu itself holds focus, so Escape still closes it first.
     (revealed && !revealed.disabled ? revealed : items()[0] ?? menuRef.current)?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  });
+  useEffect(() => {
+    focusOnOpen();
   }, []);
 
   // Busy turns items off under the focus: the menu holds it, so Escape still closes the menu first.
@@ -198,8 +202,8 @@ export function GeometryFilesActionMenu({
           }
           const hasSubmenu = Boolean(entry.submenu);
           return (
+            <Hint key={entry.id} text={entry.hint ?? null}>
             <button
-              key={entry.id}
               ref={(node) => {
                 if (node) itemRefs.current.set(entry.id, node);
                 else itemRefs.current.delete(entry.id);
@@ -209,7 +213,6 @@ export function GeometryFilesActionMenu({
               tabIndex={-1}
               className={`files-action-menu-item ${entry.danger ? 'files-action-menu-item--danger' : ''} ${submenuId === entry.id ? 'files-action-menu-item--open' : ''}`}
               disabled={isBusy || entry.disabled}
-              title={entry.title}
               aria-label={entry.ariaLabel}
               aria-haspopup={hasSubmenu ? 'menu' : undefined}
               aria-expanded={hasSubmenu ? submenuId === entry.id : undefined}
@@ -226,6 +229,7 @@ export function GeometryFilesActionMenu({
               {entry.meta ? <span className="files-action-menu-meta">{entry.meta}</span> : null}
               {hasSubmenu ? <span className="files-action-menu-chevron" aria-hidden>›</span> : null}
             </button>
+            </Hint>
           );
         })}
       </div>

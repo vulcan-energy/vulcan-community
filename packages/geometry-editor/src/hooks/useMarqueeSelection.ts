@@ -3,7 +3,9 @@
 
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { segmentIntersectsRect, worldToCanvas, canvasToWorld } from '../lib/shapeUtils';
-import type { Element } from '../geometry/types';
+import type Konva from 'konva';
+import type { Element, ElementType } from '../geometry/types';
+import type { Selection } from '../stores/geometryStore/slices/selectionSlice';
 import { clearVertexLengthPillPreview } from '../components/canvas/elementDragPreview';
 import {
   beginCanvasInteraction,
@@ -18,7 +20,7 @@ import {
   getVertexDragState,
   setVertexDragState,
 } from '../components/canvas/vertexDragSession';
-import type { DrawnRectangleRoomState } from './useDrawingMode';
+import type { DrawMode, DrawnRectangleRoomState } from './useDrawingMode';
 import { MIN_RECTANGLE_ROOM_SIDE_M } from '../lib/rectangleRoomSize';
 import { isElementOnActiveCanvasFloor, type CanvasFloorListEntry } from '../lib/elementCanvasFloor';
 import { selectionForElement } from '../lib/drawnElementSelection';
@@ -36,7 +38,7 @@ export interface UseMarqueeSelectionDeps {
   elementsById: Record<string, Element>;
   elementIds: string[];
   drawMode: string;
-  setSelection: (sel: any) => void;
+  setSelection: (sel: Selection) => void;
   setSelectedElementIds: (ids: string[]) => void;
   updateElement: (id: string, updates: Partial<Element>, skipAutoSave?: boolean) => void;
   currentFloorZ: number;
@@ -50,14 +52,16 @@ export interface UseMarqueeSelectionDeps {
   setDrawnRectangleRoom: (v: DrawnRectangleRoomState) => void;
   finalizeRoom: (roomElementIds: string[]) => void;
   createPlaceholderZone: () => string;
-  createPlaceholderElement: (zoneId: string, elementType: any, name?: string) => string;
-  drawElementType: string;
-  setDrawMode: (mode: any) => void;
+  createPlaceholderElement: (zoneId: string, elementType: ElementType, name?: string) => string;
+  drawElementType: ElementType;
+  setDrawMode: (mode: DrawMode) => void;
   setCurrentFloorZ: (z: number) => void;
   zones: Array<{ id: string }>;
   commitVertexPositionUpdates?: (updates: Array<{ elementId: string; vertexIndex: number; newPosition: { x: number; y: number; z: number } }>, skipAutoSave?: boolean) => void;
   /** An empty marquee (a click on empty canvas) asks this first; true when it set the selection itself. */
   leaveToOrigin?: () => boolean;
+  /** Where a rectangle room's corner goes: the snapped point the pointer shows (`resolveDrawSnap`). */
+  snapRoomCorner: (world: { x: number; y: number }) => { x: number; y: number };
 }
 
 /**
@@ -104,6 +108,7 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
     zones,
     commitVertexPositionUpdates,
     leaveToOrigin,
+    snapRoomCorner,
   } = deps;
 
   const [marqueeSelection, setMarqueeSelectionState] = useState<MarqueeState | null>(null);
@@ -129,29 +134,42 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
       cancelCanvasInteraction(session);
     }
   }, []);
+  // A button released off the canvas (over a panel) never reaches the stage: the box would stay until Esc.
+  // The stage's own release runs first and ends the box; this one only catches a release that missed it.
+  const marqueeIsActive = marqueeSelection !== null;
+  useEffect(() => {
+    if (!marqueeIsActive) return undefined;
+    const release = () => {
+      if (!marqueeSelectionRef.current) return;
+      setMarqueeSelection(null);
+      completeMarqueeInteraction(false);
+    };
+    window.addEventListener('mouseup', release);
+    return () => window.removeEventListener('mouseup', release);
+  }, [marqueeIsActive, setMarqueeSelection, completeMarqueeInteraction]);
   useEffect(() => () => {
     completeMarqueeInteraction(false);
   }, [completeMarqueeInteraction]);
 
   const handleMarqueeStart = useCallback(
-    (e: any) => {
+    (e: Konva.KonvaEventObject<MouseEvent>) => {
       if (overlayMoveMode || overlayCalibrateMode) return;
       pressTargetRef.current = e.target;
 
       if (drawMode === 'orthogonal-room') {
-        const stage = e.target.getStage();
+        const stage = e.target.getStage()!;
         const pointer = stage.getPointerPosition();
         if (!pointer) return;
-        const mouseWorld = canvasToWorld(pointer, scale, panOffset, canvasCenter);
-        setOrthogonalRoomStart(mouseWorld);
-        setOrthogonalRoomEnd(mouseWorld);
+        const corner = snapRoomCorner(canvasToWorld(pointer, scale, panOffset, canvasCenter));
+        setOrthogonalRoomStart(corner);
+        setOrthogonalRoomEnd(corner);
         return;
       }
 
       if (drawMode !== 'none') return;
       if (e.target !== e.target.getStage()) return;
 
-      const stage = e.target.getStage();
+      const stage = e.target.getStage()!;
       const pointer = stage.getPointerPosition();
       if (!pointer) return;
       const session = beginCanvasInteraction({
@@ -175,24 +193,23 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
         endY: pointer.y,
       });
     },
-    [drawMode, scale, panOffset, canvasCenter, overlayMoveMode, overlayCalibrateMode, setOrthogonalRoomStart, setOrthogonalRoomEnd, setMarqueeSelection]
+    [drawMode, scale, panOffset, canvasCenter, overlayMoveMode, overlayCalibrateMode, setOrthogonalRoomStart, setOrthogonalRoomEnd, setMarqueeSelection, snapRoomCorner]
   );
 
   const handleMarqueeMove = useCallback(
-    (e: any) => {
+    (e: Konva.KonvaEventObject<MouseEvent>) => {
       if (drawMode === 'orthogonal-room' && orthogonalRoomStart) {
-        const stage = e.target.getStage();
+        const stage = e.target.getStage()!;
         const pointer = stage.getPointerPosition();
         if (!pointer) return;
-        const mouseWorld = canvasToWorld(pointer, scale, panOffset, canvasCenter);
-        setOrthogonalRoomEnd(mouseWorld);
+        setOrthogonalRoomEnd(snapRoomCorner(canvasToWorld(pointer, scale, panOffset, canvasCenter)));
         return;
       }
 
       const activeMarquee = marqueeSelectionRef.current;
       if (!activeMarquee?.isActive) return;
 
-      const stage = e.target.getStage();
+      const stage = e.target.getStage()!;
       const pointer = stage.getPointerPosition();
       if (!pointer) {
         completeMarqueeInteraction(false);
@@ -207,11 +224,11 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
       marqueeSelectionRef.current = next;
       marqueePreviewSignal.set(next);
     },
-    [drawMode, orthogonalRoomStart, scale, panOffset, canvasCenter, setOrthogonalRoomEnd, marqueePreviewSignal, completeMarqueeInteraction]
+    [drawMode, orthogonalRoomStart, scale, panOffset, canvasCenter, setOrthogonalRoomEnd, marqueePreviewSignal, completeMarqueeInteraction, snapRoomCorner]
   );
 
   const handleMarqueeEnd = useCallback(
-    (e: any) => {
+    (e: Konva.KonvaEventObject<MouseEvent>) => {
       const vertexDragState = getVertexDragState();
       const vertexDragTarget = vertexDragState?.draggedNode;
 
@@ -309,7 +326,7 @@ export function useMarqueeSelection(deps: UseMarqueeSelectionDeps) {
       const activeMarquee = marqueeSelectionRef.current;
       if (!activeMarquee?.isActive) return;
 
-      const stage = e.target.getStage();
+      const stage = e.target.getStage()!;
       const pointer = stage.getPointerPosition();
       if (!pointer) return;
 

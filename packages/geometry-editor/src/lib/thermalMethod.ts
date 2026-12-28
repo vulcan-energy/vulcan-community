@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { Element } from '../geometry/types';
-import { ASSEMBLY_SET_ASIDE_KEY, layerWrittenFields, parseVulcanAssemblyV1FromExtraJson, setAsideAssemblyEnvelope, WALL_LAYERS_SET_ASIDE_KEY } from './assemblyAppliedUi';
+import { ASSEMBLY_SET_ASIDE_KEY, layersWrote, layerWrittenFields, parseVulcanAssemblyV1FromExtraJson, WALL_LAYERS_SET_ASIDE_KEY } from './assemblyAppliedUi';
 import { GROUND_U_VALUE_MANUAL_KEY } from './groundSuspendedFabricSync';
-import { HEMIE_DETAIL_FIELDS } from './hemieFabric';
+import { HEMIE_DETAIL_FIELDS, isHemieLayeredWall } from './hemieFabric';
+import { jsonValuesEqual } from './jsonTypes';
 
 /**
  * How an element's U-value is known ("Thermal values from"): from its age band and construction
@@ -19,22 +20,33 @@ const METHOD_TYPES: ReadonlySet<string> = new Set([
   'BuildingElementPartyWall',
 ]);
 const PARTY_WALL = 'BuildingElementPartyWall';
+const WINDOW = 'BuildingElementTransparent';
+const GROUND = 'BuildingElementGround';
+/** How a party wall's U-value or resistance is read: it goes with the value. */
+const PARTY_WALL_READING_KEYS = ['u_value_interpretation', 'u_value_interpreted_value', 'construction_basis'];
 /** A party wall's U-value inputs: its half or whole U, or its resistance, with how the U was read. */
-const PARTY_WALL_U_KEYS = ['u_value', 'u_value_whole_wall', 'thermal_resistance_construction',
-  'u_value_interpretation', 'u_value_interpreted_value', 'construction_basis'] as const;
+const PARTY_WALL_U_KEYS = ['u_value', 'u_value_whole_wall', 'thermal_resistance_construction', ...PARTY_WALL_READING_KEYS];
 
 /**
  * The keys that hold an element type's entered U-value: a party wall's are its dwelling-side half (or whole) U and
  * resistance; any other type's are the whole element's. A door's "insulated" is taken only with its U-value (HEM:EPC).
  */
-export const thermalUKeys = (type: string | undefined): readonly string[] =>
+const thermalUKeys = (type: string | undefined): readonly string[] =>
   type === PARTY_WALL ? PARTY_WALL_U_KEYS : ['u_value', 'thermal_resistance_construction', 'is_insulated'];
 
 /**
- * The keys whose meaning changes across the party-wall boundary (half construction on a party wall, whole element on
- * any other): the type's U inputs and its areal heat capacity. A type change into or out of a party wall drops them.
+ * The keys a type change drops, as the new type drawn new has none, rather than reuse values that mean something else.
+ * Into or out of a party wall (half construction, or whole element): the old type's U inputs and areal heat capacity.
+ * Into or out of a window (its U-value is the whole window's, frame included; it has no heat capacity or mass): the old
+ * type's U inputs, areal heat capacity and mass distribution. Into or out of a ground floor (its U-value takes in the
+ * ground): the old type's U inputs, and the mark that the user typed the floor's U. Between the other types (an
+ * opaque element, a door, a wall to an unheated space) the U-value is the element's own, so it stays.
  */
-export const partyBoundaryKeys = (type: string | undefined): readonly string[] => [...thermalUKeys(type), 'areal_heat_capacity'];
+export const typeChangeDroppedKeys = (from: string | undefined, to: string | undefined): readonly string[] => [
+  ...((from === PARTY_WALL) !== (to === PARTY_WALL) ? [...thermalUKeys(from), 'areal_heat_capacity'] : []),
+  ...((from === WINDOW) !== (to === WINDOW) ? [...thermalUKeys(from), 'areal_heat_capacity', 'mass_distribution_class'] : []),
+  ...((from === GROUND) !== (to === GROUND) ? [...thermalUKeys(from), GROUND_U_VALUE_MANUAL_KEY] : []),
+];
 
 /**
  * Element types whose thermal values the "Thermal values from" block shows. An existing building's
@@ -71,7 +83,12 @@ const finite = (value: unknown): number | undefined => {
   return Number.isFinite(number) ? number : undefined;
 };
 const stated = (element: Element, key: string): number | undefined =>
-  finite((element.extra_json as Record<string, unknown> | undefined)?.[key]) ?? finite((element as unknown as Record<string, unknown>)[key]);
+  finite((element.extra_json as Record<string, unknown> | undefined)?.[key]);
+
+/** Whether an element states a U-value or a resistance, on a party wall the whole wall's too. */
+export const statesThermalValue = (element: Element): boolean => stated(element, 'u_value') !== undefined
+  || stated(element, 'thermal_resistance_construction') !== undefined
+  || (element.type === PARTY_WALL && stated(element, 'u_value_whole_wall') !== undefined);
 
 /**
  * The method an element's stored values say it uses: the one whose value the converter takes. A
@@ -96,13 +113,9 @@ export function inferThermalMethod(
     return !constructionBands || parseVulcanAssemblyV1FromExtraJson(extra) ? 'calculation' : 'band';
   }
   if (parseVulcanAssemblyV1FromExtraJson(extra)) return 'calculation';
-  const typed = u !== undefined || stated(element, 'thermal_resistance_construction') !== undefined
-    || (element.type === PARTY_WALL && stated(element, 'u_value_whole_wall') !== undefined);
-  // Layers (or an existing wall's rows) a typed U-value set aside: the run takes the typed value,
-  // so the element is on U-value, and Layers brings them back (`thermalMethodSwitchPatch`).
-  if (setAsideAssemblyEnvelope(extra) || (constructionBands && Array.isArray(extra[WALL_LAYERS_SET_ASIDE_KEY]))) {
-    return typed ? 'u_value' : 'calculation';
-  }
+  const typed = statesThermalValue(element);
+  // Layers (or an existing wall's rows) set aside, by a typed U-value or a switch of method, are not sent: the element
+  // is on the method the run takes, and Layers brings them back (`thermalMethodSwitchPatch`).
   if (typed) return 'u_value';
   return constructionBands ? 'band' : 'u_value';
 }
@@ -139,12 +152,33 @@ export function bandOnlyFields(constructionType: string | undefined): readonly s
  */
 export function hemieWallFieldPlacement(constructionType: string | undefined, method: ThermalMethod | undefined,
   extra: Readonly<Record<string, unknown>>): { more: readonly string[]; hidden: readonly string[] } {
-  if (constructionType !== 'external_wall' && constructionType !== 'sheltered_wall') return { more: [], hidden: [] };
+  if (!isHemieLayeredWall(constructionType)) return { more: [], hidden: [] };
   if (method === 'u_value') return { more: ['age_band', 'wall_construction_type', 'retrofit_insulation'], hidden: [] };
   if (method === 'calculation' && (Array.isArray(extra.wall_layers) || parseVulcanAssemblyV1FromExtraJson(extra))) {
     return { more: ['age_band', 'wall_construction_type'], hidden: ['retrofit_insulation'] };
   }
   return { more: [], hidden: [] };
+}
+
+/**
+ * The entered thermal values a window shows with its method: its U- and g-value under "U and g". Under the glazing
+ * description the glazing type gives both, and HEM:EPC takes a stated g-value before it (`window.py` `g_value`): a glass
+ * label can give a g-value and no window U-value, so the g-value shows there too, blank with the glazing type's.
+ */
+export function windowEnteredFields(method: ThermalMethod): readonly ('u_value' | 'g_value')[] {
+  return method === 'band' ? ['g_value'] : ['u_value', 'g_value'];
+}
+
+const isStated = (value: unknown) => value !== undefined && value !== null && value !== '';
+
+/**
+ * The construction fields a window does not show under its method: those that only work out what it enters. With both a
+ * U- and a g-value the glazing type gives nothing of this window; HEM:EPC then reads it for the home's air leakage
+ * alone, which the Fabric tab's answers. One the window states still counts there, so it stays in view, to clear.
+ */
+export function windowUnaskedFields(method: ThermalMethod | undefined, extra: Readonly<Record<string, unknown>>): readonly string[] {
+  if (method !== 'u_value') return [];
+  return ['glazing_gap', ...(isStated(extra.age_band) ? [] : ['age_band']), ...(isStated(extra.g_value) && !isStated(extra.glazing_type) ? ['glazing_type'] : [])];
 }
 
 /** The More summary's words for the wall fields `hemieWallFieldPlacement` puts there. */
@@ -166,12 +200,8 @@ export function thermalMethodSwitchPatch(
   options: { constructionBands: boolean; constructionType?: string; groundComputedU?: number | null },
 ): Partial<Element> {
   const extra = { ...((element.extra_json ?? {}) as Record<string, unknown>) };
-  const top: Record<string, unknown> = {};
   const clear = (keys: readonly string[]) => {
-    for (const key of keys) {
-      delete extra[key];
-      if ((element as unknown as Record<string, unknown>)[key] !== undefined) top[key] = undefined;
-    }
+    for (const key of keys) delete extra[key];
   };
   const ground = element.type === 'BuildingElementGround';
   const uKeys = thermalUKeys(element.type);
@@ -180,21 +210,48 @@ export function thermalMethodSwitchPatch(
   const rowsAside = extra[WALL_LAYERS_SET_ASIDE_KEY];
   if (from === 'calculation' && to === 'band' && Array.isArray(rowsAside)) extra.wall_layers = rowsAside;
   const setAside = extra[ASSEMBLY_SET_ASIDE_KEY] !== undefined || rowsAside !== undefined;
-  // The heat capacity and mass distribution the layers wrote go with them (`layerWrittenFields`).
-  if (from === 'calculation') clear(to === 'u_value' && setAside ? [ASSEMBLY_SET_ASIDE_KEY, WALL_LAYERS_SET_ASIDE_KEY, ...layerWrittenFields(extra)]
-    : ['vulcan_assembly_v1', ASSEMBLY_SET_ASIDE_KEY, WALL_LAYERS_SET_ASIDE_KEY, ...uKeys, ...layerWrittenFields(extra)]);
+  // A build-up set aside stays aside on every switch but to Layers, which brings it back; the heat capacity and mass
+  // distribution the layers wrote go (`layerWrittenFields`).
+  if (from === 'calculation' && to === 'u_value' && setAside) clear(layerWrittenFields(extra));
+  else if (from === 'calculation') {
+    // Rows aside went back to the age band above.
+    clear([...uKeys, ...layerWrittenFields(extra), ...(to === 'band' ? [WALL_LAYERS_SET_ASIDE_KEY] : [])]);
+    // The build-up is set aside, not dropped, as typing over it does: Layers brings it back. An existing wall's
+    // rows are the age band's, so they stay on the age band and wait aside under a U-value.
+    if (extra.vulcan_assembly_v1 !== undefined) {
+      extra[ASSEMBLY_SET_ASIDE_KEY] = extra.vulcan_assembly_v1;
+      delete extra.vulcan_assembly_v1;
+    }
+    if (to === 'u_value' && Array.isArray(extra.wall_layers)) {
+      extra[WALL_LAYERS_SET_ASIDE_KEY] = extra.wall_layers;
+      delete extra.wall_layers;
+    }
+  }
   // Under Layers the U-value is the layers' result, never typed (UI conventions §4): the typed value
   // goes, and layers it set aside come back. An existing wall's rows set aside come back on Layers
   // or the age band, whose rows they are.
   if (from === 'u_value') {
     clear(uKeys);
-    if (to === 'calculation' && extra[ASSEMBLY_SET_ASIDE_KEY] !== undefined) extra.vulcan_assembly_v1 = extra[ASSEMBLY_SET_ASIDE_KEY];
-    if (Array.isArray(rowsAside) && !extra.vulcan_assembly_v1) extra.wall_layers = rowsAside;
-    delete extra[ASSEMBLY_SET_ASIDE_KEY];
-    delete extra[WALL_LAYERS_SET_ASIDE_KEY];
+    if (to === 'calculation' && extra[ASSEMBLY_SET_ASIDE_KEY] !== undefined) {
+      extra.vulcan_assembly_v1 = extra[ASSEMBLY_SET_ASIDE_KEY];
+      delete extra[ASSEMBLY_SET_ASIDE_KEY];
+    }
+    if (Array.isArray(rowsAside) && !extra.vulcan_assembly_v1) {
+      extra.wall_layers = rowsAside;
+      delete extra[WALL_LAYERS_SET_ASIDE_KEY];
+    }
   }
-  // A wall's edited layers (`wall_layers`) are HEMIE's rows, which Layers starts from: a U-value replaces them.
-  if (from === 'band') clear([...bandOnlyFields(options.constructionType), ...(to === 'calculation' ? [] : ['wall_layers'])]);
+  // A wall's edited layers (`wall_layers`) are HEMIE's rows, which Layers starts from: a U-value sets them aside.
+  if (from === 'band') clear(bandOnlyFields(options.constructionType));
+  if (from === 'band' && to === 'u_value' && Array.isArray(extra.wall_layers)) {
+    extra[WALL_LAYERS_SET_ASIDE_KEY] = extra.wall_layers;
+    delete extra.wall_layers;
+  }
+  // Layers a switch set aside come back on Layers.
+  if (from === 'band' && to === 'calculation' && extra[ASSEMBLY_SET_ASIDE_KEY] !== undefined && !extra.vulcan_assembly_v1) {
+    extra.vulcan_assembly_v1 = extra[ASSEMBLY_SET_ASIDE_KEY];
+    delete extra[ASSEMBLY_SET_ASIDE_KEY];
+  }
   if (ground) {
     delete extra[GROUND_U_VALUE_MANUAL_KEY];
     // Without construction bands the floor's U-value follows its calculation unless entered.
@@ -207,5 +264,65 @@ export function thermalMethodSwitchPatch(
       extra[GROUND_U_VALUE_MANUAL_KEY] = true;
     }
   }
-  return { ...top, extra_json: extra } as Partial<Element>;
+  return { extra_json: extra } as Partial<Element>;
 }
+
+/**
+ * How the thermal value is entered: a method, or the U-value method's value given as a construction resistance. One
+ * control offers them (ThermalMethodControl), in this order: Age band, U-value, R-value, Layers.
+ */
+export type ThermalEntry = ThermalMethod | 'r_value';
+
+/** The method an entry is: an R-value is the U-value method's, in the other unit. */
+export const entryMethod = (entry: ThermalEntry): ThermalMethod => (entry === 'r_value' ? 'u_value' : entry);
+
+/** The entries an element offers, from its methods; R-value where it takes a construction resistance. */
+export function thermalEntries(methods: readonly { value: ThermalMethod; label: string }[], takesResistance: boolean): { value: ThermalEntry; label: string }[] {
+  const by = (value: ThermalMethod) => methods.filter((method) => method.value === value);
+  return [...by('band'), ...by('u_value'), ...(takesResistance && by('u_value').length ? [{ value: 'r_value' as const, label: 'R-value' }] : []), ...by('calculation')];
+}
+
+/** The entry an element's stored values state: on the U-value method, R-value while it states a resistance and no U-value. */
+export function inferThermalEntry(element: Element, constructionBands: boolean, takesResistance: boolean, groundComputedU?: number | null): ThermalEntry {
+  const method = inferThermalMethod(element, constructionBands, groundComputedU);
+  return method === 'u_value' && takesResistance && stated(element, 'u_value') === undefined
+    && stated(element, 'thermal_resistance_construction') !== undefined ? 'r_value' : method;
+}
+
+/**
+ * The write that switches an element to another entry, in one update (`thermalMethodSwitchPatch`). Between U-value and
+ * R-value the value stated in the other unit goes: HEM takes one or the other.
+ */
+export function thermalEntrySwitchPatch(
+  element: Element,
+  from: ThermalEntry,
+  to: ThermalEntry,
+  options: Parameters<typeof thermalMethodSwitchPatch>[3],
+): Partial<Element> {
+  if (entryMethod(from) !== entryMethod(to)) return thermalMethodSwitchPatch(element, entryMethod(from), entryMethod(to), options);
+  const extra = { ...((element.extra_json ?? {}) as Record<string, unknown>) };
+  if (from !== to) delete extra[to === 'r_value' ? 'u_value' : 'thermal_resistance_construction'];
+  return { extra_json: extra } as Partial<Element>;
+}
+
+/**
+ * The stated values a write clears or replaces, for its hint, so none goes unannounced: not what it keeps aside, what
+ * the old layers wrote, or the value it copies (`copied`).
+ */
+export function switchClears(element: Element, patch: Partial<Element>, copied?: string): string[] {
+  const before = (element.extra_json ?? {}) as Record<string, unknown>;
+  const after = (patch.extra_json ?? {}) as Record<string, unknown>;
+  // What moved aside is the same object under its aside key.
+  const aside = new Set<unknown>(Object.values(after).filter((value) => typeof value === 'object' && value !== null));
+  const layered = { ...before, vulcan_assembly_v1: before.vulcan_assembly_v1 ?? before[ASSEMBLY_SET_ASIDE_KEY] };
+  return Object.keys(before).filter((key) => !key.startsWith('_') && key !== copied && !PARTY_WALL_READING_KEYS.includes(key) && before[key] !== undefined && !jsonValuesEqual(before[key], after[key])
+    && !aside.has(before[key]) && !layersWrote(layered, key));
+}
+
+/**
+ * Whether the R-value entry is offered, from the element's schema: not on a window or ground floor, which take no
+ * construction resistance, nor a party wall, whose U-value inputs keep their own U / R toggle.
+ */
+export const takesConstructionResistance = (type: string | undefined, subschema: { properties?: Record<string, unknown> } | null | undefined): boolean =>
+  type !== 'BuildingElementTransparent' && type !== 'BuildingElementGround' && type !== 'BuildingElementPartyWall'
+  && !!subschema?.properties?.thermal_resistance_construction;

@@ -8,6 +8,8 @@ import { DraftSafeNumberInput } from '../DraftSafeNumberInput';
 import { SourceNote } from '../FieldSource';
 import { DEFAULT_OVERLAY_PDF_PAGE } from '../../lib/overlayPdfPage';
 import './OverlayPdfImportModal.css';
+import { onEscapeKey } from '../../lib/topModal';
+import { closeOnBackdropClick, notePressOnBackdrop } from '../../lib/keyActivation';
 
 interface OverlayPdfImportModalProps {
   isOpen: boolean;
@@ -45,23 +47,22 @@ const OpenOverlayPdfImportModal: React.FC<OverlayPdfImportModalProps> = ({
   const canGoNext = page < numPages;
 
   return ReactDOM.createPortal(
-    <div className="modal-backdrop" onClick={onClose}>
+    <div role="presentation" className="modal-backdrop" onMouseDown={notePressOnBackdrop} onClick={(event) => closeOnBackdropClick(event, onClose)} onKeyDown={(e) => onEscapeKey(e, onClose)}>
       <div
         className="modal-container overlay-pdf-import-modal"
-        onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label="Select PDF overlay page"
       >
         <ModalHeader
-          title="Select PDF Overlay Page"
+          title="Select PDF overlay page"
           onClose={onClose}
           titleAccessory={fileName ? <span className="overlay-pdf-import-file">{fileName}</span> : undefined}
         />
 
         <div className="modal-body overlay-pdf-import-body">
           <div className="overlay-pdf-import-controls">
-            <button
+            <button type="button"
               className="draw-button"
               onClick={() => { setPageBlank(false); onPageChange(page - 1); }}
               disabled={!canGoPrev || isPreviewLoading || isImporting}
@@ -87,7 +88,7 @@ const OpenOverlayPdfImportModal: React.FC<OverlayPdfImportModalProps> = ({
               />
               <span>of {numPages}</span>
             </label>
-            <button
+            <button type="button"
               className="draw-button"
               onClick={() => { setPageBlank(false); onPageChange(page + 1); }}
               disabled={!canGoNext || isPreviewLoading || isImporting}
@@ -123,7 +124,7 @@ const OpenOverlayPdfImportModal: React.FC<OverlayPdfImportModalProps> = ({
             onClick={onConfirm}
             disabled={isPreviewLoading || isImporting || !!error || !previewUrl}
           >
-            {isImporting ? 'Importing...' : 'Use This Page'}
+            {isImporting ? 'Importing...' : 'Use this page'}
           </button>
         </div>
       </div>

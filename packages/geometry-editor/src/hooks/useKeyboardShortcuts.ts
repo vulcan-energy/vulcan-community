@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { SpaceLabel, Element, ElementType } from '../geometry/types';
 import { CANVAS_CONSTANTS } from '../lib/canvasConstants';
 import type { DrawMode } from './useDrawingMode';
@@ -9,6 +9,8 @@ import { isServiceLineElementType } from '../lib/serviceLineDrawModes';
 import {
   isCanvasKeydownTargetAFormControl,
   isGeometryHistoryKeyboardCombo,
+  isKeyForSelectedSpaceLabel,
+  isKeyInAnotherSpaceLabelRow,
   shouldReserveNativeTextUndoForGeometry,
 } from '../lib/canvasGeometryKeyboardPolicy';
 import { partGeometryLocked } from '../lib/partGeometryLock';
@@ -131,13 +133,14 @@ export function isDrawModeShapeShortcutKey(e: KeyboardEvent, drawElementType: El
   return resolveDrawModeShortcut(e.key, drawElementType) !== null;
 }
 
-export type Selection = { type: 'zone' | 'element' | 'global' | 'dormer'; id: string; isPlaceholder?: boolean } | null;
+type Selection = { type: 'zone' | 'element' | 'global' | 'dormer'; id: string; isPlaceholder?: boolean } | null;
 
 export interface UseKeyboardShortcutsDeps {
   // Selection & multi-select
   setSelection: (selection: Selection) => void;
   clearElementSelection: () => void;
-  selectAllElementsOnCurrentFloor: () => void;
+  clearSpaceLabelSelection?: () => void;
+  selectAllElements: () => void;
   setMarqueeSelection: (value: { isActive: boolean; startX: number; startY: number; endX: number; endY: number } | null) => void;
 
   // Drawing mode
@@ -157,24 +160,24 @@ export interface UseKeyboardShortcutsDeps {
   // Undo/redo
   undo: () => void;
   redo: () => void;
-  canUndo: boolean;
-  canRedo: boolean;
 
   // Selection state
   selection: Selection;
   selectedElementIds: string[];
   elementsById: Record<string, Element>;
   updateElement: (id: string, updates: Partial<Element>, skipAutoSave?: boolean) => void;
+  /** The arrow nudge: one edit that moves the selection with what it hosts (the store's `moveSelectedElements`). */
+  moveSelectedElements: (elementIds: string[], dx: number, dy: number) => void;
 
   // Vertex / hover
   hoverPoint: { x: number; y: number; insertIndex: number } | null;
   /** Clears the add-point marker once S has used it. */
   setHoverPoint: (v: null) => void;
   selectedVertex: { elementId: string; vertexIndex: number } | null;
-  setSelectedVertex: (v: { elementId: string; vertexIndex: number } | null) => void;
+  setSelectedVertex: (v: null) => void;
   selectedSpaceLabelId?: string | null;
   selectedSpaceLabelVertex?: { labelId: string; vertexIndex: number } | null;
-  setSelectedSpaceLabelVertex?: (v: { labelId: string; vertexIndex: number } | null) => void;
+  setSelectedSpaceLabelVertex?: (v: null) => void;
   spaceLabelHoverPoint?: { x: number; y: number; insertIndex: number } | null;
   setSpaceLabelHoverPoint?: (v: { x: number; y: number; insertIndex: number } | null) => void;
   spaceLabelsById?: Record<string, SpaceLabel>;
@@ -196,23 +199,30 @@ export interface UseKeyboardShortcutsDeps {
   tryPopLastDrawPoint?: () => boolean;
   /** Handles a selected host-owned virtual canvas annotation before physical deletion. */
   tryDeleteVirtualSelection?: () => boolean;
-  /** When true, L/P/O/… do not start fabric draw (e.g. Space Labeller is open). */
-  fabricDrawShortcutsDisabled?: boolean;
+  /** With the Space Labeller open L/P/O/… start no drawing. S, the arrows and Delete still act on what is selected, a label's point or corner first. */
+  spaceLabellerOpen?: boolean;
+  /** Deletes one space label, with Undo: the selected one, or one that needs the point that was selected. */
+  deleteSpaceLabelWithUndo?: (id: string) => void;
   /** A temporary canvas preview owns editing, while undo/redo and navigation stay available. */
   geometryEditingSuspended?: boolean;
+  showOverlayPanel?: boolean;
+  setShowOverlayPanel?: (show: boolean) => void;
 }
+
+/** A key pressed while nothing has the focus, after a press that missed a field of the editor still open. */
+const meantForField = (missed: boolean) => missed && (document.activeElement ?? document.body) === document.body && !!document.querySelector('.details-panel');
 
 /**
  * Registers window/document keyboard shortcuts for the geometry canvas:
- * - Escape: cancel drawing or clear selections
- * - Ctrl/Cmd+A: select all on current floor
+ * - Escape: cancel drawing, close the Overlay panel or clear selections
+ * - Ctrl/Cmd+A: select every element on every storey (not after a press on the open editor that missed a field)
  * - Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y: undo/redo (also from numeric and select fields; text
  *   fields keep native text undo; see `canvasGeometryKeyboardPolicy` and `data-*` opt-outs)
  * - +/-: zoom; 0: fit the model in view
- * - Arrows: move selected elements or pan view
+ * - Arrows: move selected elements or pan view (a selected space label too)
  * - S: split polygon at hover point
  * - Backspace/Delete: pop last point while drawing; with a selected polygon vertex, remove it;
- *   else open delete modal
+ *   else delete the selected elements or space label, with Undo
  * - L, P, O, R/K, Q, J: draw mode shortcuts
  * - Service lines: L = plan line, V = vertical line, S = slope line (S otherwise splits ground)
  */
@@ -220,7 +230,8 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
   const {
     setSelection,
     clearElementSelection,
-    selectAllElementsOnCurrentFloor,
+    clearSpaceLabelSelection,
+    selectAllElements,
     setMarqueeSelection,
     drawMode,
     drawDraftInProgress = false,
@@ -231,14 +242,39 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
     setOrthogonalRoomStart,
     setOrthogonalRoomEnd,
     resetDrawing,
-    fabricDrawShortcutsDisabled,
+    spaceLabellerOpen,
     geometryEditingSuspended = false,
+    showOverlayPanel = false,
+    setShowOverlayPanel,
+    selectedSpaceLabelId,
   } = deps;
+
+  // The last press was on the open editor, beside its controls: a click meant for a field. What is typed next is meant for
+  // that field too, so it does not select, frame, draw on or delete from the drawing. Escape, Delete and undo still work.
+  const missedField = useRef(false);
+  useEffect(() => {
+    const onPointerDown = (event: Event) => {
+      const target = event.target instanceof HTMLElement || event.target instanceof SVGElement ? event.target : null;
+      missedField.current = !!target?.closest('.details-panel') && !target.closest('button, a, input, select, textarea, label, [role="button"], [tabindex]');
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, []);
 
   // First effect: Escape + Ctrl+A (document)
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (geometryEditingSuspended || isCanvasKeydownTargetAFormControl(event.target)) {
+      // A dialog over the canvas has its own Escape.
+      if (document.querySelector('[data-suppress-canvas-keyboard]')) return;
+      // Escape in a field (a placed part focuses its first blank one) leaves the field, so the next Escape clears the
+      // selection. A field whose own list took the key (an open menu) keeps it.
+      if (event.key === 'Escape' && !geometryEditingSuspended && !event.defaultPrevented
+        && (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
+        && !event.target.closest('[role="combobox"], [aria-expanded="true"]')) {
+        event.target.blur();
+        return;
+      }
+      if (geometryEditingSuspended || (isCanvasKeydownTargetAFormControl(event.target) && !isKeyForSelectedSpaceLabel(event, selectedSpaceLabelId))) {
         return;
       }
 
@@ -247,12 +283,19 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
           resetDrawing();
           return;
         }
+        // The press that leaves Calibrate (`useOverlay`) is taken; the next one closes the panel.
+        if (showOverlayPanel && !event.defaultPrevented) {
+          setShowOverlayPanel?.(false);
+          return;
+        }
         setSelection(null);
         clearElementSelection();
+        clearSpaceLabelSelection?.();
         setMarqueeSelection(null);
       } else if ((event.metaKey || event.ctrlKey) && event.key === 'a') {
         event.preventDefault();
-        selectAllElementsOnCurrentFloor();
+        if (meantForField(missedField.current)) return;
+        selectAllElements();
         setSelection(null);
       }
     };
@@ -262,26 +305,28 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
   }, [
     setSelection,
     clearElementSelection,
-    selectAllElementsOnCurrentFloor,
+    clearSpaceLabelSelection,
+    selectAllElements,
     setMarqueeSelection,
     drawMode,
     resetDrawing,
     geometryEditingSuspended,
+    showOverlayPanel,
+    setShowOverlayPanel,
+    selectedSpaceLabelId,
   ]);
 
   // Second effect: undo/redo, zoom, arrows, delete, draw mode shortcuts (window)
   const {
     undo,
     redo,
-    canUndo,
-    canRedo,
     selection,
     elementsById,
     updateElement,
+    moveSelectedElements,
     hoverPoint,
     selectedElementIds,
     selectedVertex,
-    selectedSpaceLabelId,
     selectedSpaceLabelVertex,
     setSelectedSpaceLabelVertex,
     spaceLabelHoverPoint,
@@ -294,6 +339,7 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
     fitToView,
     deleteSelection,
     deleteElementWithUndo,
+    deleteSpaceLabelWithUndo,
     setHoverPoint,
     setSelectedVertex,
     updateSpaceLabel,
@@ -303,7 +349,7 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isCanvasKeydownTargetAFormControl(e.target)) {
+      if (isCanvasKeydownTargetAFormControl(e.target) && !isKeyForSelectedSpaceLabel(e, selectedSpaceLabelId)) {
         if (isGeometryHistoryKeyboardCombo(e)) {
           if (shouldReserveNativeTextUndoForGeometry(e.target)) {
             return;
@@ -321,23 +367,22 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
 
       if (geometryEditingSuspended && !e.ctrlKey && !e.metaKey && !['+', '=', '-', '0', 'z', 'Z'].includes(e.key)) return;
 
+      if (!e.ctrlKey && !e.metaKey && (e.key.length === 1 || e.key === 'Backspace') && meantForField(missedField.current)) return;
+
       if (e.ctrlKey || e.metaKey) {
         switch (e.key) {
           case 'z':
           case 'Z':
             e.preventDefault();
-            if (e.shiftKey && canRedo) {
-              redo();
-            } else if (canUndo) {
-              undo();
-            }
+            // Not asked of `canUndo` first: an edit becomes a step a moment later (`HISTORY_CAPTURE_QUIET_MS`), and
+            // `undo` takes it as one. With no step to go to, both do nothing.
+            if (e.shiftKey) redo();
+            else undo();
             break;
           case 'y':
           case 'Y':
             e.preventDefault();
-            if (canRedo) {
-              redo();
-            }
+            redo();
             break;
         }
       } else {
@@ -366,17 +411,9 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
             if (selectedElementIds.length > 0) {
               // Some of a part's walls move only with the whole part.
               if (partGeometryLocked(selectedElementIds, elementsById)) break;
-              movableSelection(selectedElementIds, elementsById).forEach((element) => {
-                if (!element.coordinates?.length) return;
-                updateElement(element.id, {
-                  coordinates: element.coordinates.map((coord) => ({
-                    x: coord.x + step.nudgeM.x,
-                    y: coord.y + step.nudgeM.y,
-                    z: coord.z,
-                  })),
-                });
-              });
+              moveSelectedElements(movableSelection(selectedElementIds, elementsById).map((element) => element.id), step.nudgeM.x, step.nudgeM.y);
             } else {
+              // A selected space label stays on its walls: a room moved by a key press is easy to miss.
               setPanOffset((prev) => ({
                 x: prev.x + step.panPx.x,
                 y: prev.y + step.panPx.y,
@@ -387,7 +424,7 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
           case 's':
           case 'S':
             e.preventDefault();
-            if (fabricDrawShortcutsDisabled && isServiceLineElementType(drawElementType)) {
+            if (spaceLabellerOpen && isServiceLineElementType(drawElementType)) {
               break;
             }
             if (isServiceLineElementType(drawElementType)) {
@@ -398,18 +435,6 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
             } else if (!sKeyAddsPoint(drawElementType, drawMode)) {
               // A tool is drawing: its marker is hidden, so S adds nothing.
               break;
-            } else if ((selection?.type === 'element' || selection?.type === 'global') && hoverPoint) {
-              const element = elementsById[selection.id];
-              if (element && getElementShape(element) === 'polygon' && element.coordinates && element.coordinates.length >= 3) {
-                const newCoordinates = [...element.coordinates];
-                newCoordinates.splice(hoverPoint.insertIndex, 0, {
-                  x: hoverPoint.x,
-                  y: hoverPoint.y,
-                  z: element.coordinates[0].z,
-                });
-                updateElement(element.id, { coordinates: newCoordinates });
-                setHoverPoint(null);
-              }
             } else if (selectedSpaceLabelId && spaceLabelHoverPoint && spaceLabelsById && updateSpaceLabel) {
               const label = spaceLabelsById[selectedSpaceLabelId];
               if (label?.coordinates?.length >= 3) {
@@ -421,6 +446,18 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
                 });
                 updateSpaceLabel(label.id, { coordinates: newCoordinates });
                 setSpaceLabelHoverPoint?.(null);
+              }
+            } else if ((selection?.type === 'element' || selection?.type === 'global') && hoverPoint) {
+              const element = elementsById[selection.id];
+              if (element && getElementShape(element) === 'polygon' && element.coordinates && element.coordinates.length >= 3) {
+                const newCoordinates = [...element.coordinates];
+                newCoordinates.splice(hoverPoint.insertIndex, 0, {
+                  x: hoverPoint.x,
+                  y: hoverPoint.y,
+                  z: element.coordinates[0].z,
+                });
+                updateElement(element.id, { coordinates: newCoordinates });
+                setHoverPoint(null);
               }
             }
             break;
@@ -438,6 +475,7 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
             if (tryDeleteVirtualSelection?.()) {
               break;
             }
+            if (selectedSpaceLabelId && isKeyInAnotherSpaceLabelRow(e.target, selectedSpaceLabelId)) break;
             if (selectedVertex) {
               const element = elementsById[selectedVertex.elementId];
               if (element && canDeleteVertexFromElement(element)) {
@@ -456,8 +494,12 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
                 const newCoordinates = [...label.coordinates];
                 newCoordinates.splice(selectedSpaceLabelVertex.vertexIndex, 1);
                 updateSpaceLabel(label.id, { coordinates: newCoordinates });
-                setSelectedSpaceLabelVertex?.(null);
+              } else if (label) {
+                deleteSpaceLabelWithUndo?.(label.id);
               }
+              setSelectedSpaceLabelVertex?.(null);
+            } else if (selectedSpaceLabelId) {
+              deleteSpaceLabelWithUndo?.(selectedSpaceLabelId);
             } else {
               deleteSelection();
             }
@@ -468,7 +510,7 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
             setZenMode((prev) => !prev);
             break;
           default: {
-            if (fabricDrawShortcutsDisabled) break;
+            if (spaceLabellerOpen) break;
             if (e.key.length !== 1) break;
             const shortcut = resolveDrawModeShortcut(e.key, drawElementType);
             if (!shortcut) break;
@@ -497,11 +539,10 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
   }, [
     undo,
     redo,
-    canUndo,
-    canRedo,
     selection,
     elementsById,
     updateElement,
+    moveSelectedElements,
     hoverPoint,
     selectedElementIds,
     selectedVertex,
@@ -525,6 +566,7 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
     fitToView,
     deleteSelection,
     deleteElementWithUndo,
+    deleteSpaceLabelWithUndo,
     setHoverPoint,
     setSelectedVertex,
     setSelectedSpaceLabelVertex,
@@ -532,7 +574,7 @@ export function useKeyboardShortcuts(deps: UseKeyboardShortcutsDeps): void {
     updateSpaceLabel,
     tryPopLastDrawPoint,
     tryDeleteVirtualSelection,
-    fabricDrawShortcutsDisabled,
+    spaceLabellerOpen,
     geometryEditingSuspended,
   ]);
 }

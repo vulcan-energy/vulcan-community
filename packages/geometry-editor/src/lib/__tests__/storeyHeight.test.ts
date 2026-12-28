@@ -69,20 +69,20 @@ describe('storeyCeilingHeight', () => {
 describe('storeyWallHeightPatches', () => {
   it('moves the walls at the old height and their area; others stay', () => {
     const elements = [wall('a', 0, 2.5), wall('b', 0, 3.1), wall('c', 1, 2.5)];
-    expect(storeyWallHeightPatches(0, { ceiling: 2.5, zone: 0.25 }, { ceiling: 2.7, zone: 0.25 }, elements)).toEqual([
+    expect(storeyWallHeightPatches(0, { ceiling: 2.5, zone: 0.25 }, { ceiling: 2.7, zone: 0.25 }, elements, [])).toEqual([
       { elementId: 'a', patch: { height: 2.7, area: 10.8 } },
     ]);
   });
 
   it('adds the floor zone to a wall under a storey above', () => {
     const elements = [wall('a', 0, 2.75), ...upperStorey];
-    expect(storeyWallHeightPatches(0, { ceiling: 2.5, zone: 0.25 }, { ceiling: 2.5, zone: 0.3 }, elements)).toEqual([
+    expect(storeyWallHeightPatches(0, { ceiling: 2.5, zone: 0.25 }, { ceiling: 2.5, zone: 0.3 }, elements, [])).toEqual([
       { elementId: 'a', patch: { height: 2.8, area: 11.2 } },
     ]);
   });
 
   it('does nothing without an old height', () => {
-    expect(storeyWallHeightPatches(0, { ceiling: 0, zone: 0.25 }, { ceiling: 2.7, zone: 0.25 }, [wall('a', 0, 0)])).toEqual([]);
+    expect(storeyWallHeightPatches(0, { ceiling: 0, zone: 0.25 }, { ceiling: 2.7, zone: 0.25 }, [wall('a', 0, 0)], [])).toEqual([]);
   });
 });
 

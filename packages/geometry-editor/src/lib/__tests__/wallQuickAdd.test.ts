@@ -6,9 +6,9 @@ import type { BuildingElementOpaque, Element } from '../../geometry/types';
 import { proposeFacadeOpeningThermalBridges } from '../../geometry/thermalBridge/proposeFacadeOpenings';
 import { createGeometryStore } from '../../stores/geometryStore';
 import { getOpaqueOpeningArea } from '../elementArea';
-import { placeQuickAddOpening, quickAddChips, quickAddKinds, quickAddOpening, quickAddSize, wallOpeningSpans } from '../wallQuickAdd';
+import { placeQuickAddOpening, quickAddChips, quickAddKinds, quickAddOpening, quickAddRefusal, quickAddSize, wallOpeningSpans } from '../wallQuickAdd';
 
-const flatWall = (lengthM: number, height = 2.4) => ({ coordinates: [{ x: 0, y: 0, z: 0 }, { x: lengthM, y: 0, z: 0 }], height });
+const flatWall = (lengthM: number, height = 2.4) => ({ coordinates: [{ x: 0, y: 0, z: 0 }, { x: lengthM, y: 0, z: 0 }], height, base_height: 0 });
 const place = (over: Partial<Parameters<typeof placeQuickAddOpening>[0]>) => placeQuickAddOpening({
   wall: flatWall(7), spans: [], width: 1, height: 1.2, sill: 0.9, cursorM: 0, snapTolM: 0.2, ...over,
 });
@@ -104,8 +104,8 @@ describe('quickAddOpening', () => {
     const { store, byName } = open();
     store.getState().saveToHistory('loaded');
     const wall = byName('Wall (S)');
-    expect(quickAddKinds(wall, false, Object.values(store.getState().elementsById), true)).toEqual(['window', 'door']);
-    const size = quickAddSize('window', byName('Window'), store.getState().elementsById);
+    expect(quickAddKinds(wall, Object.values(store.getState().elementsById), true)).toEqual(['window', 'door']);
+    const size = quickAddSize('window', byName('Window'), store.getState());
     expect(size).toMatchObject({ width: 1.5, height: 1, sill: 1.1 });
     const placement = placeQuickAddOpening({ wall, spans: wallOpeningSpans(wall, Object.values(store.getState().elementsById)), width: size.width, height: size.height, sill: size.sill, cursorM: 3.02, snapTolM: 0.1 });
     expect(placement).toMatchObject({ ok: true, startM: 2.25, endM: 3.75, snap: 'centre' });
@@ -126,13 +126,13 @@ describe('quickAddOpening', () => {
 
   it('with no earlier window, takes 1.2 m by 1.2 m on a 0.9 m sill', () => {
     const { store } = open();
-    expect(quickAddSize('window', undefined, store.getState().elementsById)).toEqual({ width: 1.2, height: 1.2, sill: 0.9, carry: null });
+    expect(quickAddSize('window', undefined, store.getState())).toEqual({ width: 1.2, height: 1.2, sill: 0.9, carry: null });
   });
 
   it('a door carries from the last door, never as a second front door', () => {
     const { store, byName } = open();
     const wall = byName('Wall (S)');
-    const size = quickAddSize('door', byName('Front Door'), store.getState().elementsById);
+    const size = quickAddSize('door', byName('Front Door'), store.getState());
     expect(size).toMatchObject({ width: 1, height: 2.1, sill: 0 });
     const id = quickAddOpening(store, wall, 'door', size, { startM: 0.5, endM: 1.5 });
     const door = store.getState().elementsById[id]!;
@@ -144,7 +144,7 @@ describe('quickAddOpening', () => {
   it('nets the wall and gives thermal-bridge lengths as a drawn window does', () => {
     const { store, byName } = open();
     const wall = byName('Wall (S)') as BuildingElementOpaque;
-    const size = quickAddSize('window', undefined, store.getState().elementsById);
+    const size = quickAddSize('window', undefined, store.getState());
     const id = quickAddOpening(store, wall, 'window', size, { startM: 2.4, endM: 3.6 });
     const state = store.getState();
     expect(getOpaqueOpeningArea(state.elementsById[wall.id] as BuildingElementOpaque, state.elementsById, state.floors, 0)).toBeCloseTo(1.44);
@@ -155,9 +155,63 @@ describe('quickAddOpening', () => {
   });
 });
 
+describe('quickAddKinds on a party or corridor wall', () => {
+  const wall = (type: string) => ({ id: type, name: type, zoneId: 'z', type, pitch: 90, ...flatWall(4) }) as unknown as Element;
+  // HEMIE takes a window in a party wall (`window.py` `_party_window_building_element`); HEM:FHS's window is to outside air.
+  it('offers a window in a party wall on an existing building only, and a door on every target', () => {
+    const party = wall('BuildingElementPartyWall');
+    expect(quickAddKinds(party, [party], true)).toEqual(['window', 'door']);
+    expect(quickAddKinds(party, [party], false)).toEqual(['door']);
+    const internal = wall('BuildingElementAdjacentConditionedSpace');
+    expect(quickAddKinds(internal, [internal], false)).toEqual([]);
+  });
+
+  // HEMIE's sheltered wall takes windows (a window to a garage); HEM:FHS's window is to outside air.
+  it('offers a window in a wall to an unheated space on an existing building only', () => {
+    const unheated = wall('BuildingElementAdjacentUnconditionedSpace_Simple');
+    expect(quickAddKinds(unheated, [unheated], true)).toEqual(['window', 'door']);
+    expect(quickAddKinds(unheated, [unheated], false)).toEqual(['door']);
+  });
+});
+
+describe('quick-add on a wall with no base height', () => {
+  const { base_height: _base, ...footless } = { id: 'w', name: 'W', zoneId: 'z', type: 'BuildingElementOpaque', pitch: 90, ...flatWall(4) };
+  const wall = footless as unknown as Element;
+  const model = (element: Element) => ({ elementsById: { [element.id]: element }, floors: [{ id: 'f0', name: '0', zIndex: 0, height: 0, isRoofSpace: false }] });
+
+  it('offers its openings, refused with the fix: an opening has no foot to stand on', () => {
+    expect(quickAddKinds(wall, [], false)).toEqual(['window', 'door']);
+    expect(quickAddRefusal(wall, model(wall))).toBe("Enter the wall's base height.");
+    expect(quickAddRefusal({ ...wall, base_height: 0 } as Element, model(wall))).toBeNull();
+    // A party or unheated wall keeps its base as `_base_height` once edited or opened from a file.
+    expect(quickAddRefusal({ ...wall, type: 'BuildingElementPartyWall', _base_height: 2.6 } as unknown as Element, model(wall))).toBeNull();
+  });
+
+  // A party or corridor wall as drawn: no base of its own, which its form shows from the floor.
+  it('stands an opening on the floor of the storey where a party or corridor wall states no base', () => {
+    for (const type of ['BuildingElementPartyWall', 'BuildingElementAdjacentUnconditionedSpace_Simple'] as const) {
+      const lowest = { ...wall, type } as unknown as Element;
+      expect(quickAddRefusal(lowest, model(lowest))).toBeNull();
+      const { store } = open();
+      const id = store.getState().createPlaceholderElement(store.getState().zones[0]!.id, type);
+      store.getState().updateElement(id, { name: 'Corridor', pitch: 90, height: 2.4, coordinates: [{ x: 20, y: 0, z: 0 }, { x: 28, y: 0, z: 0 }] } as Partial<Element>, true);
+      const drawn = store.getState().elementsById[id]!;
+      expect(drawn).not.toHaveProperty('_base_height');
+      const door = quickAddOpening(store, drawn, 'door', { width: 0.9, height: 2, sill: 0, carry: null }, { startM: 1, endM: 1.9 });
+      expect(store.getState().elementsById[door]).toMatchObject({ base_height: 0, parent_element: 'Corridor' });
+    }
+  });
+
+  it('shows its chips off, each with the reason', () => {
+    const chips = quickAddChips(['window', 'door'], 100, 400, quickAddRefusal(wall, model(wall)));
+    expect(chips.map((chip) => chip.refusal)).toEqual(["Enter the wall's base height.", "Enter the wall's base height."]);
+    expect(quickAddChips(['window'], 100, 400, null)[0]!.refusal).toBeNull();
+  });
+});
+
 describe('quickAddKinds on a part wall', () => {
   const partWall = (kind: 'bay' | 'conservatory', name: string) => ({
-    id: name, name, zoneId: 'z', type: 'BuildingElementOpaque', pitch: 90, height: 2.4, ...flatWall(2),
+    id: name, name, zoneId: 'z', type: 'BuildingElementOpaque', pitch: 90, ...flatWall(2),
     extra_json: { hemie_bundle: { kind, bundle_id: `${kind}-1`, role: 'front-wall', host_wall: 'W' } },
   }) as unknown as Element;
   const window = (host: string) => ({ id: `${host} window`, name: `${host} window`, zoneId: 'z', type: 'BuildingElementTransparent', parent_element: host, ...flatWall(1) }) as unknown as Element;
@@ -165,17 +219,17 @@ describe('quickAddKinds on a part wall', () => {
   it('offers on an existing building only the openings the wall can take', () => {
     const bay = partWall('bay', 'Bay S');
     const conservatory = partWall('conservatory', 'C N');
-    expect(quickAddKinds(bay, false, [bay], true)).toEqual(['window']);
-    expect(quickAddKinds(bay, false, [bay, window('Bay S')], true)).toEqual([]);
-    expect(quickAddKinds(conservatory, false, [conservatory], true)).toEqual([]);
+    expect(quickAddKinds(bay, [bay], true)).toEqual(['window']);
+    expect(quickAddKinds(bay, [bay, window('Bay S')], true)).toEqual([]);
+    expect(quickAddKinds(conservatory, [conservatory], true)).toEqual([]);
     // Off the existing building each part wall takes both.
-    expect(quickAddKinds(bay, false, [bay, window('Bay S')], false)).toEqual(['window', 'door']);
+    expect(quickAddKinds(bay, [bay, window('Bay S')], false)).toEqual(['window', 'door']);
   });
 });
 
 describe('quickAddChips', () => {
   it('reads "+ Window" and "+ Door" when the label with them fits along the wall on screen', () => {
-    const chips = quickAddChips(['window', 'door'], 100, 400);
+    const chips = quickAddChips(['window', 'door'], 100, 400, null);
     expect(chips.map((chip) => chip.text)).toEqual(['+ Window', '+ Door']);
     expect(chips.every((chip) => !chip.compact)).toBe(true);
     // Each starts a spacing after the one before, as the label's metric pills do.
@@ -183,7 +237,7 @@ describe('quickAddChips', () => {
   });
 
   it('turns compact on a short wall, titled with what it adds and its key', () => {
-    const chips = quickAddChips(['window', 'door'], 100, 120);
+    const chips = quickAddChips(['window', 'door'], 100, 120, null);
     expect(chips.every((chip) => chip.compact)).toBe(true);
     expect(chips.map((chip) => chip.title)).toEqual(['Add a window (W)', 'Add a door (D)']);
   });

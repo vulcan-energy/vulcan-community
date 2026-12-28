@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { GeometryWorkspaceResourcePort } from '../../../geometry-editor-host/src/workspaceResourcePort';
+import { libraryFileLabel } from './libraryLabels';
 
 export type LibraryManifest = Record<string, string[]>;
-export type WorkspaceSnippetSource = 'library' | 'user';
+type WorkspaceSnippetSource = 'library' | 'user';
 
 export interface WorkspaceSnippetOption {
   id: string;
@@ -13,7 +14,7 @@ export interface WorkspaceSnippetOption {
   source: WorkspaceSnippetSource;
 }
 
-export interface ElementPresetCatalogOption extends WorkspaceSnippetOption {
+interface ElementPresetCatalogOption extends WorkspaceSnippetOption {
   type: string;
 }
 
@@ -35,24 +36,8 @@ function stripJsonSuffix(file: string): string {
   return file.replace(/\.json$/, '');
 }
 
-/** Plain names for shipped library files whose file name is shorthand. Other files show their name with spaces. */
-const LIBRARY_LABELS: Record<string, string> = {
-  a2a_heat_pump: 'Air-to-air heat pump',
-  hp: 'Heat pump',
-  hp_large: 'Heat pump, large',
-  hp_no_wc: 'Heat pump, no weather compensation',
-  hp_wc: 'Heat pump, weather compensation',
-  elec_storage_heater: 'Electric storage heater',
-  instant_elec_heater: 'Instant electric heater',
-  hwo_heat_pump_cylinder: 'Heat pump cylinder, hot water only',
-  mvhr_standard: 'MVHR, standard',
-  mvhr_high_efficiency: 'MVHR, high efficiency',
-  mev_standard: 'MEV, standard',
-  mev_intermittent: 'MEV, intermittent',
-};
-
 function formatOptionLabel(id: string, source: WorkspaceSnippetSource): string {
-  return (source === 'library' ? LIBRARY_LABELS[id] : undefined) ?? id.replace(/_/g, ' ');
+  return libraryFileLabel(id, source === 'library');
 }
 
 function readEntryName(entry: unknown): string | null {

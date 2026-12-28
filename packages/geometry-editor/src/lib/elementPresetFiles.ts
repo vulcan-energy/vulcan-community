@@ -46,7 +46,7 @@ export const TYPE_OF_ROW: Readonly<Record<FabricRow, string>> = {
 const stated = (value: unknown) => value !== undefined && value !== null && value !== '';
 
 /** A preset's file: its kind's fields where an element stores them, its name, and the flags that say its kind. */
-export function presetFileFromEntry(entry: PresetEntry): Record<string, unknown> {
+function presetFileFromEntry(entry: PresetEntry): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
   const extra: Record<string, unknown> = {};
   for (const field of PRESET_FIELDS[entry.row as PresetKind]) {
@@ -64,7 +64,7 @@ export function presetFileFromEntry(entry: PresetEntry): Record<string, unknown>
 }
 
 /** A preset from a preset file: the values its kind follows, and those copied once. */
-export function entryFromFile(file: Record<string, unknown>): Omit<PresetEntry, 'id' | 'name'> | null {
+function entryFromFile(file: Record<string, unknown>): Omit<PresetEntry, 'id' | 'name'> | null {
   const kind = presetFileKind(file);
   if (!kind || kind === 'pv') return null;
   const { fields, extra } = presetValues(kind, file);
@@ -144,7 +144,7 @@ export async function presetNameProblem(
 export const presetFileName = (name: string): string => `${presetFileStem(name) ?? 'preset'}.json`;
 
 /** "Saved as plot_7_wall.json in your presets folder." */
-export const savedInFolder = (file: string) => `Saved as ${file} in your presets folder.`;
+const savedInFolder = (file: string) => `Saved as ${file} in your presets folder.`;
 
 /**
  * Writes the preset's file after the model took the change (`toastId`, its toast), and says so in

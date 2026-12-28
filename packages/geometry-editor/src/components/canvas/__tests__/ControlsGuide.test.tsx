@@ -43,7 +43,6 @@ describe('ControlsGuide', () => {
     expect(screen.getAllByText('Pan the view')).toHaveLength(2);
     expect(screen.getByText('Add an element to the selection or remove it')).toBeTruthy();
     expect(screen.getByText('Snap to corners')).toBeTruthy();
-    expect(screen.queryByText('Snap to parent')).toBeNull();
     expect(screen.queryByText('Snap to right angles')).toBeNull();
     expect(screen.queryByText('Vertex snap mode')).toBeNull();
     expect(screen.queryByText('Cancel drawing / Clear selection')).toBeNull();

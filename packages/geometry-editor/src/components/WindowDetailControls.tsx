@@ -3,6 +3,7 @@
 
 import React from 'react';
 import { YES_NO_OPTIONS } from '../lib/yesNoOptions';
+import { Tooltip } from './Tooltip';
 
 export const WINDOW_DETAIL_ROW_MARGIN = (compact: boolean) => (compact ? '6px 0' : '10px 0');
 
@@ -77,14 +78,14 @@ export function CompactSwitch({
 }) {
   const blocked = !!unsupported && !checked;
   return (
+    <Tooltip tier="hint" text={unsupported ?? (hideLabel ? label : null)}>
     <button
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={hideLabel ? label : undefined}
-      disabled={blocked}
-      onClick={() => onChange(!checked)}
-      title={unsupported ?? label}
+      aria-disabled={blocked || undefined}
+      onClick={() => { if (!blocked) onChange(!checked); }}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -126,31 +127,43 @@ export function CompactSwitch({
       </span>
       {!hideLabel && <span>{label}</span>}
     </button>
+    </Tooltip>
   );
 }
+
+/** A group's name: its own words, or (`labelledBy`) the id of the field label that names it. */
+export type GroupName = { ariaLabel: string; labelledBy?: undefined } | { labelledBy: string; ariaLabel?: undefined };
 
 export function CompactSegmentedControl<T extends string>({
   value,
   options,
   onChange,
   ariaLabel,
+  labelledBy,
   compact = false,
+  onPreview,
 }: {
   value: T;
-  options: Array<{ value: T; label: string; disabled?: boolean; title?: string }>;
+  /** A label may carry a marker after its words, such as a plan pill. */
+  options: Array<{ value: T; label: React.ReactNode; disabled?: boolean; title?: string }>;
   onChange: (value: T) => void;
-  ariaLabel: string;
+  /**
+   * The choice under the pointer or keyboard focus, before it is picked, or null when it leaves
+   * (`usePreviewChoice`). The option chosen now, or one that is disabled, previews nothing.
+   */
+  onPreview?: (value: T | null) => void;
   /**
    * Sized to its text, for a toggle inline beside a label or in a section header. Without it
    * the control is a form row: it fills its column, each option an equal share, at input height.
    */
   compact?: boolean;
-}) {
+} & GroupName) {
   const fullWidth = !compact;
   return (
     <div
       role="group"
       aria-label={ariaLabel}
+      aria-labelledby={labelledBy}
       // A field's issue outlines the whole control (fieldControl, lib/fieldKey.ts).
       data-segmented-control=""
       style={{
@@ -171,13 +184,18 @@ export function CompactSegmentedControl<T extends string>({
         // A thin rule between two unchosen options, so a row with nothing chosen still reads as equal halves.
         const ruled = index > 0 && !active && options[index - 1]!.value !== value;
         return (
+          <Tooltip key={option.value} tier="hint" text={option.title ?? null}>
           <button
-            key={option.value}
             type="button"
-            onClick={() => onChange(option.value)}
+            onClick={() => { if (!option.disabled) { onPreview?.(null); onChange(option.value); } }}
+            {...(onPreview ? {
+              onPointerEnter: () => onPreview(active || option.disabled ? null : option.value),
+              onFocus: () => onPreview(active || option.disabled ? null : option.value),
+              onPointerLeave: () => onPreview(null),
+              onBlur: () => onPreview(null),
+            } : {})}
             aria-pressed={active}
-            disabled={option.disabled}
-            title={option.title}
+            aria-disabled={option.disabled || undefined}
             style={fullWidth ? {
               flex: '1 1 0',
               minWidth: 0,
@@ -186,7 +204,10 @@ export function CompactSegmentedControl<T extends string>({
               background: active ? 'var(--row-highlight-bg)' : 'transparent',
               boxShadow: active ? 'inset 0 0 0 1px var(--row-highlight-border)' : ruled ? '-2px 0 0 -1px var(--border-subtle)' : 'none',
               color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-              padding: '8px 6px',
+              // Four choices fit a 360 px panel on one line each.
+              padding: '8px 2px',
+              // A line break in a label makes two lines (a roof pitch: its name over its angle).
+              whiteSpace: 'pre',
               fontSize: '12px',
               fontWeight: 500,
               lineHeight: 1.2,
@@ -207,6 +228,7 @@ export function CompactSegmentedControl<T extends string>({
           >
             {option.label}
           </button>
+          </Tooltip>
         );
       })}
     </div>
@@ -218,15 +240,14 @@ export function CompactSegmentedControl<T extends string>({
  * A Yes/No answer as two segments; undefined chooses neither. Picking the answer shown does nothing. `yesBlocked` says
  * why Yes cannot be chosen (No can always be).
  */
-export function YesNoControl({ value, onChange, ariaLabel, yesBlocked }: {
+export function YesNoControl({ value, onChange, yesBlocked, ...name }: {
   value: boolean | undefined;
   onChange: (value: boolean) => void;
-  ariaLabel: string;
   yesBlocked?: string;
-}) {
+} & GroupName) {
   return (
     <CompactSegmentedControl<'yes' | 'no' | ''>
-      ariaLabel={ariaLabel}
+      {...name}
       value={value === undefined ? '' : value ? 'yes' : 'no'}
       // Yes says why it cannot run; once on, it can still be turned off.
       options={yesBlocked
@@ -291,11 +312,11 @@ export function WindowDetailCollectionShell({
           </div>
         )}
       </div>
+      <Tooltip tier="hint">
       <button
         type="button"
         onClick={onAdd}
         disabled={!canAdd}
-        title={addLabel}
         aria-label={addLabel}
         style={{
           flex: '0 0 auto',
@@ -311,6 +332,7 @@ export function WindowDetailCollectionShell({
       >
         +
       </button>
+      </Tooltip>
     </div>
   );
 }
@@ -318,22 +340,23 @@ export function WindowDetailCollectionShell({
 export function WindowDetailChip({
   children,
   onClick,
-  title,
+  hint,
   minWidth = 98,
   maxWidth = 170,
 }: {
   children: React.ReactNode;
   onClick?: () => void;
-  title?: string;
+  /** The chip's note on hover and focus (`Tooltip tier="hint"`). */
+  hint?: string;
   minWidth?: number;
   maxWidth?: number;
 }) {
   const Tag = onClick ? 'button' : 'div';
   return (
+    <Tooltip tier="hint" text={hint ?? null}>
     <Tag
       type={onClick ? 'button' : undefined}
       onClick={onClick}
-      title={title}
       style={{
         flex: '0 0 auto',
         textAlign: 'left',
@@ -351,20 +374,19 @@ export function WindowDetailChip({
     >
       {children}
     </Tag>
+    </Tooltip>
   );
 }
 
 export function WindowDetailMiniButton({
   children,
   onClick,
-  title,
   ariaLabel,
   ariaExpanded,
   style,
 }: {
   children: React.ReactNode;
   onClick: () => void;
-  title?: string;
   ariaLabel?: string;
   ariaExpanded?: boolean;
   style?: React.CSSProperties;
@@ -373,7 +395,6 @@ export function WindowDetailMiniButton({
     <button
       type="button"
       onClick={onClick}
-      title={title}
       aria-label={ariaLabel}
       aria-expanded={ariaExpanded}
       style={{

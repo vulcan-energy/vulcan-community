@@ -22,10 +22,9 @@ import {
   type FabricPropDescriptor,
 } from '../lib/fabricDefaultsEditableProps';
 import { resolveFieldPresentation, type ResolvedFieldPresentation } from '../lib/fieldPresentation';
-import { formatSchemaInfoForTooltip } from '../utils/schemaTooltipHelpers';
 import { StandardDropdown } from './StandardDropdown';
 import { StandardInput } from './StandardInput';
-import { Tooltip } from './Tooltip';
+import { ResolvedFieldLabel } from './ResolvedFieldLabel';
 import { shownErrorText } from '../lib/jsonTypes';
 
 function defaultsContentSig(root: unknown): string {
@@ -419,16 +418,7 @@ export function FabricDefaultsEditorPanel({
                                   color: 'var(--text-primary)',
                                 }}
                               >
-                                <Tooltip
-                                  content={presentation.tooltipInfo
-                                    ? formatSchemaInfoForTooltip(presentation.tooltipInfo)
-                                    : undefined}
-                                  useFHSSchema={useFHSSchema}
-                                  position="right"
-                                  maxWidth={350}
-                                >
-                                  <span style={{ fontSize: 12, fontWeight: 500, cursor: 'help' }}>{presentation.label}</span>
-                                </Tooltip>
+                                <ResolvedFieldLabel presentation={presentation} />
                               </td>
                               <td style={{ padding: '4px 6px', borderBottom: '1px solid var(--border-subtle)', verticalAlign: 'middle' }}>
                                 {renderControl({

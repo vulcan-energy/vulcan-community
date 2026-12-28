@@ -161,7 +161,7 @@
 .fabric-table__value:focus {
   border-color: var(--accent-primary);
   background: var(--bg-primary);
-  outline: none;
+  outline-offset: -2px;
 }
 
 span.fabric-table__dropdown--missing {
@@ -233,7 +233,7 @@ span.fabric-table__dropdown--missing {
 .fabric-menu__item:hover,
 .fabric-menu__item:focus-visible {
   background: var(--row-highlight-bg);
-  outline: none;
+  outline-offset: -2px;
 }
 
 .fabric-menu__badge {

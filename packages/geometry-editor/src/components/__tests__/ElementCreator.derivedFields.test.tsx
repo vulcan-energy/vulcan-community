@@ -72,7 +72,7 @@ it('says a sizing verdict once, in the Sizing block', () => {
       verdict: 'too-big', shortfallKw: null, backupNeedKw: null, balancePointC: null, backup: null, otherSystemsInZone: false, stopsAtC: null, notes: [] }],
   } } } as never));
   expect(store.getState().validateElement(hp, store.getState().elementsById).warnings.map((warning) => warning.message))
-    .toContain('hp (System): The heat pump is too big for the house. It switches on and off all year.');
+    .toContain('hp (System): The heat pump is too big for the house, so it switches on and off all year. Choose a smaller heat pump, or check the U-values.');
   expect(screen.queryByText(/switches on and off all year/)).not.toBeInTheDocument();
 });
 

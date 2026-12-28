@@ -208,7 +208,9 @@ describe('ventilationZoneBaseFrame', () => {
     ['a base within 0.25 m of 0, walls at 0.2', [wall('a', 0.2)], 0, 0],
     ['a base within 0.25 m of 0, walls at 3', [wall('a', 3)], 0.2, 0.2],
     ['drawn at zero on a 9 m base', [wall('a', 0), wall('b', 2.8)], 9, 0],
-    ['a wall with no base height is at 0', [wall('a', undefined)], 9, 0],
+    // The converter names a wall with no base height (E_NO_BASE_HEIGHT); it does not place the drawing.
+    ['a wall with no base height stands nowhere', [wall('a', undefined)], 9, 9],
+    ['a wall with no base height beside walls drawn at zero', [wall('a', undefined), wall('b', 0)], 9, 0],
     ['drawn at its 9 m base', [wall('a', 9.1), wall('b', 11.8)], 9, 9],
     ['a basement drawn at zero, base -2.5', [wall('a', 0)], -2.5, 0],
     ['a basement drawn at its base', [wall('a', -2.5)], -2.5, -2.5],
@@ -228,7 +230,12 @@ describe('ventilationZoneBaseFrame', () => {
     expect(ventilationZoneBaseFrame([wall('a', 3), wall('b', 3.1)], 9)).toEqual({
       drawingZ: 9, problemElementIds: ['a', 'b'],
       problem: 'The lowest walls (a, b) are drawn at 3 m, but the ventilation zone base height is 9 m.',
-      problemAction: 'Draw the dwelling at 0 or at its base height.',
+      // The survey's height above the ground, typed on the walls: it has one place.
+      problemAction: 'Draw the dwelling at 0, or set the ventilation zone base height to 3 m in Global Settings.', drawnBase: 3,
+    });
+    // Both heights to 0.01 m, as the converter's message.
+    expect(ventilationZoneBaseFrame([wall('a', 3.0567)], 9.1234)).toMatchObject({
+      problem: 'The lowest walls (a) are drawn at 3.06 m, but the ventilation zone base height is 9.12 m.', drawnBase: 3.06,
     });
   });
 });

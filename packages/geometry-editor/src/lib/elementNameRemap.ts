@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import type { Element } from '../geometry/types';
+import { PV_SHADING_OFF } from './pvCloseShading';
 import { keyZoneByRowName, ZONE_UNCONDITIONED } from './unconditionedZones';
 
 /** Resolve a unique name within the requested zone, or globally for unscoped links. */
@@ -94,32 +95,103 @@ const resolveNameArray = (value: unknown, renameMap: Map<string, string>): unkno
 };
 
 /**
- * A roof part member's role names the wall it stands on: `<kind>:<wall>`, then `:upper` or
- * `:set-in`, and `:<n>` (roofPart.ts).
+ * A roof part member's role names the wall it stands on: `<kind>:<wall>` (`RoofRoleKind`), then
+ * `:upper`, `:set-in`, `:step` or `:plane <n>`, then `:on:<floor>` (the floor a loft piece is over,
+ * `ROLE_FLOOR`), and `:<n>` (roofPart.ts).
  */
-const WALL_ROLE = /^(slope|void|over|knee|gable):(.*?)((?::upper|:set-in)?(?::\d+)?)$/;
+const WALL_ROLE = /^(slope|over|void|loft|knee|gable|cheek|glazing):(.*?)((?::upper|:set-in|:step|:plane \d+)?)(?::on:(.+?))?((?::\d+)?)$/;
 
-/** The wall names a roof member refers to: its role's wall and, on the anchor, the edge types' keys. */
-const roofWallNames = (hemie: Record<string, unknown>): string[] => {
-  if (hemie.kind !== 'roof') return [];
-  const wall = typeof hemie.role === 'string' ? WALL_ROLE.exec(hemie.role)?.[2] : undefined;
-  const edges = (hemie.parameters as { edges?: Record<string, unknown> } | undefined)?.edges;
-  return [...(wall ? [wall] : []), ...Object.keys(edges ?? {})];
+/** The wall a roof part member's role names. */
+export const roofRoleWall = (role: string): string | undefined => WALL_ROLE.exec(role)?.[2];
+
+/** The floor a roof part member's role names (`ROLE_FLOOR`), if any. */
+export const roofRoleFloor = (role: string): string | undefined => WALL_ROLE.exec(role)?.[4];
+
+/** A roof part member's role without the floor it names: the role of the slope it was cut from. */
+export const roofRoleWithoutFloor = (role: string): string => {
+  const match = WALL_ROLE.exec(role);
+  return match ? `${match[1]}:${match[2]}${match[3]}${match[5]}` : role;
 };
 
-/** A roof member with its role's wall and edge-type keys renamed; the same object when none moves. */
-const remapRoofBundle = (hemie: Record<string, unknown>, renameMap: Map<string, string>): Record<string, unknown> => {
-  if (hemie.kind !== 'roof' || !roofWallNames(hemie).some((name) => renameMap.has(name))) return hemie;
-  const match = typeof hemie.role === 'string' ? WALL_ROLE.exec(hemie.role) : null;
-  const parameters = hemie.parameters as { edges?: Record<string, unknown> } | undefined;
+/** A roof's parameters keyed by wall or naming one: edge types, slope pitches, Room position, Room over. */
+type RoofWallParameters = { edges?: Record<string, unknown>; edgePitch?: Record<string, unknown>; roomPosition?: string; roomWing?: string };
+const remapRoofParameters = <P extends RoofWallParameters>(p: P, namesNow: (name: string) => readonly string[]): P => {
+  const keyed = (record: Record<string, unknown>) => Object.fromEntries(Object.entries(record).flatMap(([wall, v]) => namesNow(wall).map((name) => [name, v])));
   return {
-    ...hemie,
-    ...(match ? { role: `${match[1]}:${renameMap.get(match[2]) ?? match[2]}${match[3]}` } : {}),
-    ...(parameters?.edges ? {
-      parameters: { ...parameters, edges: Object.fromEntries(Object.entries(parameters.edges).map(([wall, type]) => [renameMap.get(wall) ?? wall, type])) },
-    } : {}),
+    ...p,
+    ...(p.edges ? { edges: keyed(p.edges) } : {}),
+    ...(p.edgePitch ? { edgePitch: keyed(p.edgePitch) } : {}),
+    ...(p.roomPosition ? { roomPosition: namesNow(p.roomPosition)[0] ?? p.roomPosition } : {}),
+    ...(p.roomWing ? { roomWing: namesNow(p.roomWing)[0] ?? p.roomWing } : {}),
   };
 };
+
+/** A bay, conservatory or roof member's tag with the walls it names renamed: its host wall, its role's wall, and its roof's parameters (a covered bay keeps its roof's). */
+const remapHemieBundle = (hemie: Record<string, unknown>, renameMap: Map<string, string>): Record<string, unknown> => {
+  const next: Record<string, unknown> = { ...hemie, ...('host_wall' in hemie ? { host_wall: resolveName(hemie.host_wall, renameMap) } : {}) };
+  const p = hemie.parameters as (RoofWallParameters & { coveredRoof?: RoofWallParameters }) | undefined;
+  const renamed = (name: string) => [renameMap.get(name) ?? name];
+  if (hemie.kind === 'roof') {
+    const match = typeof hemie.role === 'string' ? WALL_ROLE.exec(hemie.role) : null;
+    if (match) {
+      const floor = match[4] === undefined ? '' : `:on:${renameMap.get(match[4]) ?? match[4]}`;
+      next.role = `${match[1]}:${renameMap.get(match[2]) ?? match[2]}${match[3]}${floor}${match[5]}`;
+    }
+    if (p) next.parameters = remapRoofParameters(p, renamed);
+  } else if (p?.coveredRoof) {
+    next.parameters = { ...p, coveredRoof: remapRoofParameters(p.coveredRoof, renamed) };
+  }
+  return next;
+};
+
+
+/**
+ * The array's extra_json with each wall it has turned off under the names `namesNow` gives it (none:
+ * the wall is gone), the key gone with the last; the same object when nothing changes. The list is a
+ * set the converter matches by name in every zone, so one name can become several.
+ */
+function withPvShadingOffNames(extra: Record<string, unknown>, namesNow: (name: string) => readonly string[]): Record<string, unknown> {
+  const off = extra[PV_SHADING_OFF];
+  // A list Vulcan cannot read stays for the converter to refuse (E055).
+  if (!Array.isArray(off) || !off.every((name) => typeof name === 'string')) return extra;
+  const next = [...new Set(off.flatMap(namesNow))];
+  if (next.length === off.length && next.every((name, i) => name === off[i])) return extra;
+  const { [PV_SHADING_OFF]: _before, ...rest } = extra;
+  void _before;
+  return next.length ? { ...rest, [PV_SHADING_OFF]: next } : rest;
+}
+
+/** The arrays whose turned-off walls change when a wall's name comes to stand for `namesNow` (a delete, a split), as updates by id. */
+function pvShadingOffUpdates(elements: Iterable<Element>, namesNow: (name: string) => readonly string[]): Record<string, Partial<Element>> {
+  const updates: Record<string, Partial<Element>> = {};
+  for (const element of elements) {
+    if (element.type !== 'OnSiteGeneration' || !element.extra_json) continue;
+    const extra = withPvShadingOffNames(element.extra_json, namesNow);
+    if (extra !== element.extra_json) updates[element.id] = { extra_json: extra };
+  }
+  return updates;
+}
+
+/** The updates when the elements `going` go: an array forgets a turned-off wall, unless a wall that stays, in any zone, has its name. */
+export function pvShadingOffWithout(elements: readonly Element[], going: ReadonlySet<string>): Record<string, Partial<Element>> {
+  const staying = elements.filter((element) => !going.has(element.id));
+  const gone = new Set(elements.flatMap((element) => (going.has(element.id) ? [element.name] : [])));
+  for (const element of staying) if (element.type === 'BuildingElementOpaque') gone.delete(element.name);
+  return pvShadingOffUpdates(staying, (name) => (gone.has(name) ? [] : [name]));
+}
+
+/**
+ * The updates for `from` split into itself and `pieces`: a piece is off in Close shading where `from` is, and has its
+ * edge type and pitch on a fitted roof, whatever an earlier wall of its name was.
+ */
+export function wallSplitUpdates(elements: readonly Element[], from: string, pieces: readonly string[]): Record<string, Partial<Element>> {
+  const namesNow = (name: string) => (name === from ? [from, ...pieces] : pieces.includes(name) ? [] : [name]);
+  return { ...pvShadingOffUpdates(elements, namesNow), ...Object.fromEntries(elements.flatMap(({ id, extra_json }) => {
+    const roof = extra_json?.hemie_bundle as { kind?: string; parameters?: RoofWallParameters } | undefined;
+    if (roof?.kind !== 'roof' || (roof.parameters?.edges?.[from] ?? roof.parameters?.edgePitch?.[from]) === undefined) return [];
+    return [[id, { extra_json: { ...extra_json, hemie_bundle: { ...roof, parameters: remapRoofParameters(roof.parameters!, namesNow) } } }]];
+  })) };
+}
 
 const normalizedRenameEntries = (renamePlan: ElementRenameEntry[]): ElementRenameEntry[] =>
   renamePlan
@@ -165,39 +237,15 @@ const groupRenameEntriesByOldName = (
   return groups;
 };
 
-const collectElementReferenceNames = (element: Element): Set<string> => {
+/** The names the remap asks of an element: the fields it reads are the one list of those that hold a name. */
+export const collectElementReferenceNames = (element: Element): Set<string> => {
   const names = new Set<string>();
-  const add = (value: unknown) => {
-    if (typeof value === 'string' && value.trim()) names.add(value);
+  const asked = new Map<string, string>();
+  asked.get = (name) => {
+    names.add(name);
+    return undefined;
   };
-  const addArray = (value: unknown) => {
-    if (!Array.isArray(value)) return;
-    for (const entry of value) add(entry);
-  };
-
-  add(element.parent_element);
-  add((element as ElementWithNameRefs).host_element);
-  add((element as ElementWithNameRefs).space_heat_system);
-
-  const extraJson = element.extra_json;
-  if (extraJson && typeof extraJson === 'object' && !Array.isArray(extraJson)) {
-    const bundle = (extraJson as Record<string, unknown>).dormer_bundle;
-    if (bundle && typeof bundle === 'object' && !Array.isArray(bundle)) {
-      const bundleObj = bundle as Record<string, unknown>;
-      for (const key of ['host_element_name', 'anchor_name', 'roof_name', 'window_name']) {
-        add(bundleObj[key]);
-      }
-      for (const key of ['roof_names', 'cheek_wall_names']) {
-        addArray(bundleObj[key]);
-      }
-    }
-    const hemie = (extraJson as Record<string, unknown>).hemie_bundle;
-    if (hemie && typeof hemie === 'object' && !Array.isArray(hemie)) {
-      add((hemie as Record<string, unknown>).host_wall);
-      for (const wall of roofWallNames(hemie as Record<string, unknown>)) add(wall);
-    }
-  }
-
+  remapElementNameReferences(element, asked);
   return names;
 };
 
@@ -243,7 +291,8 @@ const buildPreRenameElementsById = (
   for (const entry of normalizedRenameEntries(renamePlan)) {
     const current = oldElementsById[entry.elementId];
     oldElementsById[entry.elementId] = current
-      ? { ...current, name: entry.from, ...('zoneId' in entry ? { zoneId: entry.zoneId ?? undefined } : {}) }
+      // Its type before too: an edit that makes a wall a party wall renames it, and its windows resolve it as the wall they were on.
+      ? ({ ...current, name: entry.from, type: entry.type ?? current.type, ...('zoneId' in entry ? { zoneId: entry.zoneId ?? undefined } : {}) } as Element)
       : ({
           id: entry.elementId,
           name: entry.from,
@@ -290,6 +339,12 @@ const remapDormerBundle = (
   return { bundle: changed ? next : bundle, changed };
 };
 
+/**
+ * The element with every element name it stores renamed. The one owner of the fields that hold another
+ * element's name, for a rename and for a copy (`duplicateElements`): a new one goes here (`geometryStore.storedNames.test.ts`). Two need more than a name
+ * map and follow in `applyElementRenamePlanToElementsById`: an unconditioned zone's row and an array's
+ * turned-off walls.
+ */
 export const remapElementNameReferences = (
   element: Element,
   renameMap: Map<string, string>,
@@ -324,14 +379,25 @@ export const remapElementNameReferences = (
     }
     const hemie = extraObj.hemie_bundle as Record<string, unknown> | undefined;
     if (hemie && typeof hemie === 'object') {
-      const hostWall = resolveName(hemie.host_wall, renameMap);
-      const roof = remapRoofBundle(hemie, renameMap);
-      if (hostWall !== hemie.host_wall || roof !== hemie) {
-        patch.extra_json = {
-          ...(patch.extra_json ?? extraObj),
-          hemie_bundle: { ...roof, ...(hostWall !== hemie.host_wall ? { host_wall: hostWall } : {}) },
-        } as Element['extra_json'];
+      const nextHemie = remapHemieBundle(hemie, renameMap);
+      if (JSON.stringify(nextHemie) !== JSON.stringify(hemie)) {
+        patch.extra_json = { ...(patch.extra_json ?? extraObj), hemie_bundle: nextHemie } as Element['extra_json'];
       }
+    }
+    const sharedInverter = resolveName(extraObj.inverter_shared_with, renameMap);
+    if (sharedInverter !== extraObj.inverter_shared_with) {
+      patch.extra_json = { ...(patch.extra_json ?? extraObj), inverter_shared_with: sharedInverter } as Element['extra_json'];
+    }
+    // The lines held with a split wall name their hosts as a save does (`HostSplitTag.held`).
+    const split = extraObj.hemie_host_split as { held?: Array<Record<string, unknown>> } | undefined;
+    if (split?.held) {
+      const held = split.held.map((line) => {
+        const extra = line.extra_json as Record<string, unknown> | undefined;
+        const source = extra?.thermal_bridge_source as Record<string, unknown> | undefined;
+        const hosts = source && Object.fromEntries(Object.entries(source).map(([key, value]) => [key, key.endsWith('_name') ? resolveName(value, renameMap) : value]));
+        return { ...line, parent_element: resolveName(line.parent_element, renameMap), ...(hosts ? { extra_json: { ...extra, thermal_bridge_source: hosts } } : {}) };
+      });
+      if (JSON.stringify(held) !== JSON.stringify(split.held)) patch.extra_json = { ...(patch.extra_json ?? extraObj), hemie_host_split: { ...split, held } } as Element['extra_json'];
     }
   }
 
@@ -402,6 +468,20 @@ const remapUnconditionedZoneReference = (element: Element, zoneRenames: Map<stri
   return { ...element, extra_json: { ...extra, [ZONE_UNCONDITIONED]: to }, _v: ((element as ElementWithNameRefs)._v ?? 0) + 1 } as Element;
 };
 
+const WALL_TYPES: ReadonlySet<string | undefined> = new Set(['BuildingElementOpaque', 'BuildingElementPartyWall', 'BuildingElementAdjacentConditionedSpace', 'BuildingElementAdjacentUnconditionedSpace_Simple']);
+
+/** An array's turned-off walls: a name two walls hold (in two zones) becomes the names of both, also where one is now of another type. */
+const remapPvShadingOff = (element: Element, groups: Map<string, ElementRenameEntry[]>, elementsById: Record<string, Element>): Element => {
+  if (element.type !== 'OnSiteGeneration' || !element.extra_json) return element;
+  const extra = withPvShadingOffNames(element.extra_json, (name) => {
+    const held = groups.get(name) ?? [];
+    const walls = held.filter((entry) => WALL_TYPES.has(entry.type) || WALL_TYPES.has(elementsById[entry.elementId]?.type));
+    const now = (walls.length ? walls : held).map((entry) => entry.to);
+    return now.length ? now : [name];
+  });
+  return extra === element.extra_json ? element : { ...element, extra_json: extra, _v: (element._v ?? 0) + 1 };
+};
+
 export const applyElementRenamePlanToElementsById = (
   elementsById: Record<string, Element>,
   elementIds: string[],
@@ -423,7 +503,12 @@ export const applyElementRenamePlanToElementsById = (
     const row = elementsById[entry.elementId];
     return row?.type === 'System' && row.subcategory === ZONE_UNCONDITIONED ? [[entry.from, entry.to] as const] : [];
   }));
-  const resolveOldParent = createParentElementLookup(Object.values(oldElementsById));
+  // A host keeps its links whatever its type is now: a wall made a party wall is no parent to
+  // `createParentElementLookup`, and its windows still follow its name when it is made external again.
+  const byOldName = createElementNameLookup(Object.values(oldElementsById));
+  const oldParentOf = createParentElementLookup(Object.values(oldElementsById));
+  const resolveOldParent = (child: Element) => oldParentOf(child)
+    ?? byOldName(child.parent_element, child.type === 'Vents' || child.type === 'MechanicalVentilation' ? undefined : child.zoneId);
   const resolveOldHost = createElementNameLookup(
     Object.values(oldElementsById).filter((candidate) =>
       candidate.type === 'BuildingElementOpaque' || candidate.type === 'BuildingElementTransparent',
@@ -438,14 +523,14 @@ export const applyElementRenamePlanToElementsById = (
     const oldElement = oldElementsById[elementId] ?? element;
     const parent = resolveOldParent(oldElement);
     const host = oldElement.type === 'MechanicalVentilationTerminal'
-      ? resolveOldHost(oldElement.host_element)
+      ? resolveOldHost(oldElement.host_element) ?? byOldName(oldElement.host_element)
       : undefined;
-    const remapped = remapUnconditionedZoneReference(remapElementNameReferences(
+    const remapped = remapPvShadingOff(remapUnconditionedZoneReference(remapElementNameReferences(
       element,
       scopedNameMap,
       parent ? renameTargetById.get(parent.id) ?? parent.name : element.parent_element,
       host ? renameTargetById.get(host.id) ?? host.name : (element as ElementWithNameRefs).host_element,
-    ), zoneRenames);
+    ), zoneRenames), groups, elementsById);
     const nextElement = renameTargetById.has(elementId) ? keyZoneByRowName(remapped) : remapped;
     if (nextElement === element) continue;
 

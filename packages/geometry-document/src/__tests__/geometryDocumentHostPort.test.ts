@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createInMemoryGeometryDocumentSession,
   createSerializedGeometryDocumentHostPort,
+  type GeometryDocumentDirtyDecision,
   type GeometryDocumentHostDriver,
   type GeometryDocumentHostPort,
   type GeometryDocumentHostResult,
@@ -338,7 +339,7 @@ describe('serialized geometry document host port', () => {
     let fileName = 'Captured.csv';
     let storageVersion = 'captured:v1';
     let text = 'captured\n';
-    let dirtyDecision = 'discard';
+    let dirtyDecision: GeometryDocumentDirtyDecision = 'discard';
     let confirmed = true;
     const reads = {
       target: 0,

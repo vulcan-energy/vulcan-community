@@ -19,12 +19,16 @@ use crate::builder::{map_csv_type_to_schema_type, BuildError, JSONBuilder};
 use crate::ModelProfile;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 pub(crate) const FABRIC_PRESET_ROW: &str = "FabricPreset";
 
 /// The `extra_json` key that names the preset an element follows, by its id. An element that names
 /// none follows its type's first preset. Not HEM input: the converter reads it, and never merges it.
-pub(crate) const PRESET_ID_KEY: &str = "preset_id";
+/// The editor writes it too (`model_file_words.json`).
+pub(crate) fn preset_id_key() -> &'static str {
+    &crate::shared_tables::MODEL_FILE.keys.preset_id
+}
 
 /// The newest preset version this converter reads. Version 2 adds `presets`, more than one preset
 /// per construction type; version 3 makes internal walls a type of their own (`internal_wall`),
@@ -107,7 +111,8 @@ enum At {
 /// What a preset value must be.
 #[derive(Debug, Clone, Copy)]
 enum Kind {
-    /// A number in a range: min, max, whether min is excluded, and the unit.
+    /// A number in a range: min, max, whether min is excluded, and the unit. With unit "%" the
+    /// value and its range are shares, and the editor shows them in %: so does a message.
     Number(f64, f64, bool, &'static str),
     Text,
     /// A colour the converter reads (`epc_mappings::solar_absorption_coeff`): Light, Intermediate or Dark.
@@ -115,6 +120,12 @@ enum Kind {
     /// A class name or a number (a heat capacity: "Medium", or J/m²·K).
     TextOrNumber,
     List,
+    /// One of the listed names.
+    Choice(&'static [&'static str]),
+    /// An angle Approved Document O's tables list: 10° to 90° in steps of 10°.
+    Angle,
+    /// A window's parts that open: a list of parts, each with the values `PART_FIELDS` allows.
+    Parts,
 }
 
 /// A value a preset holds that elements follow: the element's key, its name in a message (the
@@ -204,6 +215,36 @@ const WHOLE: Field = Field {
     at: At::Extra,
     kind: Kind::Number(0.0, 10.0, false, W),
 };
+/// A party wall's resistance from the room to the cavity (to the middle of a solid or filled and
+/// sealed wall), as the element states it (`construction_basis` half); HEM adds the cavity's.
+const PARTY_R: Field = Field {
+    key: "thermal_resistance_construction",
+    label: "construction resistance",
+    at: At::Extra,
+    kind: Kind::Number(0.0, 20.0, true, RSI),
+};
+/// The party wall cavity types every target takes. Not a defined resistance: HEM:FHS a9 does not
+/// take it, and it needs the cavity's own resistance, which a preset does not hold.
+const CAVITY: Field = Field {
+    key: "party_wall_cavity_type",
+    label: "cavity type",
+    at: At::Extra,
+    kind: Kind::Choice(&[
+        "solid",
+        "unfilled_unsealed",
+        "unfilled_sealed",
+        "filled_sealed",
+        "filled_unsealed",
+    ]),
+};
+/// The lining of a cavity that takes one (`epc_mappings::LINED_PARTY_WALL_CAVITIES`): every new
+/// build target takes both.
+const LINING: Field = Field {
+    key: "party_wall_lining_type",
+    label: "lining type",
+    at: At::Extra,
+    kind: Kind::Choice(&["wet_plaster", "dry_lined"]),
+};
 const R_FLOOR: Field = Field {
     key: "thermal_resistance_floor_construction",
     label: "construction resistance",
@@ -211,8 +252,86 @@ const R_FLOOR: Field = Field {
     kind: Kind::Number(0.0, 20.0, true, RSI),
 };
 
+const OPENING_PART: Field = Field {
+    key: crate::window_open_area::OPENING_PART_KEY,
+    label: "part that opens",
+    at: At::Extra,
+    kind: Kind::Choice(&["whole", "top", "bottom"]),
+};
+fn opening_style() -> Field {
+    Field {
+        key: crate::window_open_area::opening_style_key(),
+        label: "how it opens",
+        at: At::Extra,
+        kind: Kind::Choice(&[
+            "side_hung",
+            "top_hung",
+            "bottom_hung",
+            "centre_pivot",
+            "sash",
+            "sliding",
+            "tilt_and_turn",
+        ]),
+    }
+}
+fn opening_angle() -> Field {
+    Field {
+        key: crate::window_open_area::opening_angle_key(),
+        label: "opens to",
+        at: At::Extra,
+        kind: Kind::Angle,
+    }
+}
+fn width_share() -> Field {
+    Field {
+        key: crate::window_open_area::width_fraction_key(),
+        label: "part width",
+        at: At::Extra,
+        kind: Kind::Number(0.0, 1.0, true, "%"),
+    }
+}
+const OPEN_AREA: Field = Field {
+    key: "max_window_open_area",
+    label: "open area",
+    at: At::Column,
+    kind: Kind::Number(0.0, 20.0, false, " m²"),
+};
+const PARTS: Field = Field {
+    key: "window_part_list",
+    label: "parts that open",
+    at: At::Extra,
+    kind: Kind::Parts,
+};
+/// The values one part that opens in a preset may state. No mid height: a preset holds no height
+/// above the ground; the part's Part that opens places it on each window.
+static PART_FIELDS: LazyLock<[Field; 6]> = LazyLock::new(|| {
+    [
+        FREE,
+        OPEN_AREA,
+        OPENING_PART,
+        opening_style(),
+        opening_angle(),
+        width_share(),
+    ]
+});
+
 const OPAQUE: &[Field] = &[U, R, COLOUR, SOLAR, HEAT, MASS];
-const WINDOW: &[Field] = &[U, R, G, FREE, FRAME, TREATMENT, SECTIONS];
+static WINDOW: LazyLock<[Field; 12]> = LazyLock::new(|| {
+    [
+        U,
+        R,
+        G,
+        FREE,
+        FRAME,
+        TREATMENT,
+        SECTIONS,
+        OPENING_PART,
+        opening_style(),
+        opening_angle(),
+        width_share(),
+        PARTS,
+    ]
+});
 
 /// The construction types a preset has values for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -274,18 +393,18 @@ impl FabricRow {
 
     /// The values a preset of this type may hold, which elements follow, in the editor's order.
     /// Not a ground floor's U-value: the floor calculation (`ground_u_value.rs`) derives it from the
-    /// construction's resistance and the drawing. A party wall's whole-wall U-value only: its
-    /// construction resistance is to the wall's midpoint, a value no limit states, and the target
-    /// mapping drops the whole-wall value where the target takes none. Walls to unheated space,
-    /// internal walls and ground floors hold their key value only, for now.
+    /// construction's resistance and the drawing. A party wall holds its whole-wall U-value (the
+    /// target mapping drops it where the target takes none), its construction resistance, its
+    /// cavity type and the lining that cavity takes. Each opaque type holds the heat capacity and the mass distribution the
+    /// external walls hold.
     fn fields(self) -> &'static [Field] {
         match self {
             // The drawing decides whether a roof is an unheated pitched roof, not its preset.
             Self::Wall | Self::Roof | Self::Door => OPAQUE,
-            Self::Window => WINDOW,
-            Self::PartyWall => &[WHOLE],
-            Self::AdjacentWall | Self::InternalWall => &[U],
-            Self::GroundFloor => &[R_FLOOR],
+            Self::Window => &*WINDOW,
+            Self::PartyWall => &[WHOLE, PARTY_R, CAVITY, LINING, HEAT, MASS],
+            Self::AdjacentWall | Self::InternalWall => &[U, HEAT, MASS],
+            Self::GroundFloor => &[R_FLOOR, HEAT, MASS],
         }
     }
 
@@ -307,12 +426,18 @@ impl FabricRow {
 
     /// The element values that keep a preset value off: the value itself, the other way of
     /// stating it, and a build-up where the layers write it. The layers give no party wall a
-    /// whole-wall U-value (`assembly_u_value.rs`), so only its own keeps the preset's off. A colour
-    /// and a solar absorption state one thing; a window's parts state their own free heights.
+    /// whole-wall U-value (`assembly_u_value.rs`), so only its own keeps the preset's off; they
+    /// give its construction resistance and heat capacity. A colour and a solar absorption state
+    /// one thing; a window's parts state their own free heights. A window's own parts, free area
+    /// height or open area keep a preset's parts off.
     fn blocking_keys(self, key: &str) -> &'static [&'static str] {
         match (self, key) {
-            (Self::PartyWall, _) => &["u_value_whole_wall"],
-            (Self::GroundFloor, _) => &[
+            (Self::PartyWall, "u_value_whole_wall") => &["u_value_whole_wall"],
+            // A wall's own cavity decides whether it takes a lining: the preset's is for its own cavity.
+            (Self::PartyWall, "party_wall_lining_type") => {
+                &["party_wall_lining_type", "party_wall_cavity_type"]
+            }
+            (Self::GroundFloor, "thermal_resistance_floor_construction") => &[
                 "thermal_resistance_floor_construction",
                 "vulcan_assembly_v1",
             ],
@@ -327,6 +452,11 @@ impl FabricRow {
             (_, "areal_heat_capacity") => &["areal_heat_capacity", "vulcan_assembly_v1"],
             (_, "colour" | "solar_absorption_coeff") => &["colour", "solar_absorption_coeff"],
             (_, "free_area_height") => &["free_area_height", "window_part_list"],
+            (Self::Window, "window_part_list") => &[
+                "window_part_list",
+                "free_area_height",
+                "max_window_open_area",
+            ],
             _ => self
                 .field(key)
                 .map_or(&[], |field| std::slice::from_ref(&field.key)),
@@ -344,6 +474,20 @@ impl FabricRow {
             }
         }
         keys
+    }
+
+    /// Each value a preset of the type gives, with the element keys that keep it off
+    /// (`blocking_keys`): the editor reads which own value a fault on a key is about.
+    fn blocking(self) -> serde_json::Map<String, Value> {
+        let mut out = serde_json::Map::new();
+        for key in self.fields().iter().map(|field| field.key) {
+            for blocked in std::iter::once(key).chain(self.blocking_keys(key).iter().copied()) {
+                if !out.contains_key(blocked) {
+                    out.insert(blocked.to_string(), json!(self.blocking_keys(blocked)));
+                }
+            }
+        }
+        out
     }
 
     /// The construction types in a message, more than one: "windows".
@@ -435,11 +579,11 @@ impl MissingPreset {
     /// What is wrong, and what to do, for the element named `element` of type `row`.
     pub(crate) fn message(&self, element: &str, row: FabricRow) -> String {
         match self {
-            Self::NotHeld => format!("{element} uses a preset that this model does not have. In the Fabric tab, click Use the first preset."),
+            Self::NotHeld => format!("{element} uses a preset that this model does not have. Give the element its type's first preset in the Fabric tab."),
             Self::OtherType { name, row: other } => format!(
-                "{element} uses the preset {name}, which is for {}, not {}. In the Fabric tab, click Use the first preset.",
+                "{element} uses the preset {name}, which is for {}, not {wanted}. Choose a preset for {wanted}.",
                 other.plural(),
-                row.plural()
+                wanted = row.plural()
             ),
         }
     }
@@ -449,7 +593,7 @@ impl MissingPreset {
 fn named_preset(element_row: &BTreeMap<String, Value>) -> Option<&str> {
     element_row
         .get("extra_json")
-        .and_then(|extra| extra.get(PRESET_ID_KEY))
+        .and_then(|extra| extra.get(preset_id_key()))
         .and_then(Value::as_str)
         .filter(|id| !id.trim().is_empty())
 }
@@ -513,7 +657,7 @@ impl FabricPreset {
             .filter(|(key, _)| {
                 !row.blocking_keys(key)
                     .iter()
-                    .any(|own| stated(element_row, own))
+                    .any(|own| states_own(row, element_row, own))
             })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
@@ -535,6 +679,34 @@ impl FabricPreset {
     }
 }
 
+/// The element's row states its own `key`: `stated`, except that a legacy list of airflow
+/// divisions (`[{"mid_height_air_flow_path": h}]`, saved on single-opening windows) states no parts
+/// of the window's own, so a preset's parts or free area height replace it, and a party wall's
+/// U-value keeps the preset's construction resistance off unless it means the whole wall
+/// (`target_mappings::map_party_wall`): a whole-wall one gives no resistance, and one with no
+/// meaning stays the assessor's to resolve, as before presets held a resistance.
+fn states_own(row: FabricRow, element_row: &BTreeMap<String, Value>, key: &str) -> bool {
+    if row == FabricRow::PartyWall && key == "u_value" {
+        let meaning = element_row
+            .get("extra_json")
+            .and_then(|extra| extra.get("u_value_interpretation"))
+            .or_else(|| element_row.get("u_value_interpretation"))
+            .and_then(Value::as_str);
+        return meaning != Some("whole_wall") && stated(element_row, key);
+    }
+    if key == "window_part_list" {
+        let list = element_row
+            .get("extra_json")
+            .and_then(|extra| extra.get(key))
+            .or_else(|| element_row.get(key))
+            .and_then(Value::as_array);
+        if list.is_some_and(|parts| crate::target_mappings::is_legacy_airflow_list(parts)) {
+            return false;
+        }
+    }
+    stated(element_row, key)
+}
+
 /// The element's row states `key`, in a column or in `extra_json`.
 fn stated(element_row: &BTreeMap<String, Value>, key: &str) -> bool {
     let extra = element_row.get("extra_json").and_then(Value::as_object);
@@ -549,7 +721,7 @@ fn invalid(message: String) -> BuildError {
 }
 
 /// How the converter names a model's preset that is not a preset at all.
-const ROW_SUBJECT: &str = "Metadata row FabricPreset is not a fabric preset";
+const ROW_SUBJECT: &str = "Vulcan cannot read the model's fabric presets";
 
 /// The model's presets for this conversion.
 #[derive(Debug, Clone, PartialEq)]
@@ -607,14 +779,6 @@ pub(crate) fn read(
 /// came from, in a message, and the keys.
 pub(crate) type Followed = BTreeMap<(String, String), (String, Vec<String>)>;
 
-/// The element sections a preset's values reach.
-const ELEMENT_SECTIONS: [&str; 4] = [
-    "Exposed Elements",
-    "Window Elements",
-    "Ground Elements",
-    "Non-Exposed Elements",
-];
-
 /// Gives each element row the values of the preset it follows that it does not state itself,
 /// where the element's own would be (its section's column for the key, else the field's place), so every later reader takes them
 /// as the element's: the one owner of a preset's values in a run. Returns what each element took,
@@ -630,7 +794,8 @@ pub(crate) fn follow(
     if *preset == ModelPreset::Unused {
         return (followed, missing);
     }
-    for section in ELEMENT_SECTIONS {
+    // The element sections (`model_file_words.json`): a preset's values reach each.
+    for section in crate::shared_tables::strs(&crate::shared_tables::MODEL_FILE.element_sections) {
         for row in csv_data.get_mut(section).into_iter().flatten() {
             let text = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_string);
             let (Some(zone), Some(name), Some(csv_type)) =
@@ -652,7 +817,7 @@ pub(crate) fn follow(
                 Ok(Some((source, mut values))) => {
                     let half = partition_half(&schema_type, row);
                     if half == Some(true) {
-                        values.retain(|key, _| !HALF_KEYS.contains(&key.as_str()));
+                        values.retain(|key, value| !half_number(key, value));
                     }
                     let whole = half == Some(false)
                         && HALF_KEYS.iter().any(|key| values.contains_key(*key));
@@ -670,10 +835,6 @@ pub(crate) fn follow(
                     if whole {
                         extra_json(row).insert("construction_basis".into(), json!("full"));
                     }
-                    if kind == FabricRow::Window && keys.iter().any(|key| key == "free_area_height")
-                    {
-                        give_open_area(row);
-                    }
                     followed.insert((zone, name), (source, keys));
                 }
                 Ok(None) => {}
@@ -681,28 +842,6 @@ pub(crate) fn follow(
         }
     }
     (followed, missing)
-}
-
-/// A window that took its preset's free area height and states no open area of its own opens over
-/// its width and that height, as the editor works it out (`openAreaOf` in `windowOpenings.ts`: the
-/// width to 2 decimals, the area down to the litre). Without a width it takes none, and the run
-/// asks for one, as before.
-fn give_open_area(row: &mut BTreeMap<String, Value>) {
-    if stated(row, "max_window_open_area") {
-        return;
-    }
-    let (Some(width), Some(free)) = (
-        cell_number(row.get("width")),
-        cell_number(row.get("free_area_height")),
-    ) else {
-        return;
-    };
-    if width <= 0.0 || free <= 0.0 {
-        return;
-    }
-    let width = (width * 100.0).round() / 100.0;
-    let area = (width * free * 1000.0 + 1e-6).floor() / 1000.0;
-    row.insert("max_window_open_area".into(), json!(area));
 }
 
 /// The row's `extra_json` object, made when it has none.
@@ -725,6 +864,13 @@ const HALF_KEYS: [&str; 3] = [
     "u_value",
     "areal_heat_capacity",
 ];
+
+/// A preset value that cannot join a partition's own half-construction numbers: a number for one of
+/// `HALF_KEYS`. A heat capacity class is the full depth's on every scale (`map_partition` never
+/// doubles one), so it joins them.
+fn half_number(key: &str, value: &Value) -> bool {
+    HALF_KEYS.contains(&key) && value.is_number()
+}
 
 /// How a wall between two heated spaces takes its preset's values. None for any other element, or
 /// one that states its construction basis. `Some(true)`: the row states half-construction numbers
@@ -863,52 +1009,115 @@ fn parse_row_values(
         let field = row
             .field(key)
             .ok_or_else(|| format!("{what} values do not take {}", value_words(key)))?;
-        let label = field.label;
-        let fits = match field.kind {
-            Kind::Number(min, max, min_exclusive, unit) => {
-                let number = value
-                    .as_f64()
-                    .filter(|n| n.is_finite())
-                    .ok_or_else(|| format!("{what} {label} is not a number"))?;
-                if number > max
-                    || (if min_exclusive {
-                        number <= min
-                    } else {
-                        number < min
-                    })
-                {
-                    return Err(format!(
-                        "{what} {label} {number} is outside {min} to {max}{unit}"
-                    ));
-                }
-                true
-            }
-            Kind::Text => value.as_str().is_some_and(|text| !text.trim().is_empty()),
-            Kind::Colour => value
-                .as_str()
-                .and_then(crate::epc_mappings::solar_absorption_coeff)
-                .is_some(),
-            Kind::TextOrNumber => {
-                value.as_str().is_some_and(|text| !text.trim().is_empty())
-                    || value.as_f64().is_some_and(|n| n.is_finite() && n > 0.0)
-            }
-            Kind::List => value.is_array(),
-        };
-        if !fits {
-            let should = match field.kind {
-                Kind::List => "a list",
-                Kind::Colour => "Light, Intermediate or Dark",
-                _ => "a value",
-            };
-            return Err(format!("{what} {label} is not {should}"));
+        if key == "party_wall_cavity_type" && value == "defined_resistance" {
+            return Err(format!(
+                "{what} cavity type cannot be a defined resistance: a preset does not hold the cavity's own resistance"
+            ));
         }
+        check_value(field, value, what)?;
     }
     if values.contains_key("u_value") && values.contains_key("thermal_resistance_construction") {
         return Err(format!(
             "{what} values take a U-value or a thermal resistance, not both"
         ));
     }
+    if values.contains_key("party_wall_lining_type")
+        && !values
+            .get("party_wall_cavity_type")
+            .and_then(Value::as_str)
+            .is_some_and(|cavity| crate::epc_mappings::LINED_PARTY_WALL_CAVITIES.contains(&cavity))
+    {
+        return Err(format!(
+            "{what} lining type needs a cavity that takes a lining: unfilled, or filled and unsealed"
+        ));
+    }
     Ok(values.clone())
+}
+
+/// What is wrong with one value of a preset; `what` names its holder in a message ("the window").
+fn check_value(field: &Field, value: &Value, what: &str) -> Result<(), String> {
+    let label = field.label;
+    let fits = match field.kind {
+        Kind::Number(min, max, min_exclusive, unit) => {
+            let number = value
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| format!("{what} {label} is not a number"))?;
+            if number > max
+                || (if min_exclusive {
+                    number <= min
+                } else {
+                    number < min
+                })
+            {
+                let shown = |n: f64| {
+                    if unit == "%" {
+                        (n * 1e8).round() / 1e6
+                    } else {
+                        n
+                    }
+                };
+                let (number, min, max) = (shown(number), shown(min), shown(max));
+                return Err(format!(
+                    "{what} {label} {number} is outside {min} to {max}{unit}"
+                ));
+            }
+            true
+        }
+        Kind::Text => value.as_str().is_some_and(|text| !text.trim().is_empty()),
+        Kind::Colour => value
+            .as_str()
+            .and_then(crate::epc_mappings::solar_absorption_coeff)
+            .is_some(),
+        Kind::TextOrNumber => {
+            value.as_str().is_some_and(|text| !text.trim().is_empty())
+                || value.as_f64().is_some_and(|n| n.is_finite() && n > 0.0)
+        }
+        Kind::List => value.is_array(),
+        Kind::Choice(names) => value.as_str().is_some_and(|name| names.contains(&name)),
+        Kind::Angle => value.as_f64().is_some_and(|angle| {
+            crate::window_open_area::ANGLES
+                .iter()
+                .any(|a| f64::from(*a) == angle)
+        }),
+        Kind::Parts => {
+            let parts = value
+                .as_array()
+                .filter(|parts| !parts.is_empty())
+                .ok_or_else(|| format!("{what} {label} are not a list of parts"))?;
+            for (index, part) in parts.iter().enumerate() {
+                check_part(part, &format!("{what} opening {}", index + 1))?;
+            }
+            true
+        }
+    };
+    if !fits {
+        let should = match field.kind {
+            Kind::List => "a list",
+            Kind::Colour => "Light, Intermediate or Dark",
+            Kind::Choice(_) => "a choice Vulcan knows",
+            Kind::Angle => "10 to 90 degrees in steps of 10",
+            _ => "a value",
+        };
+        return Err(format!("{what} {label} is not {should}"));
+    }
+    Ok(())
+}
+
+/// What is wrong with one part that opens in a window preset's parts (`PART_FIELDS`); `what` names
+/// it in a message ("the window opening 2").
+fn check_part(part: &Value, what: &str) -> Result<(), String> {
+    let part = part
+        .as_object()
+        .ok_or_else(|| format!("{what} is not a part that opens"))?;
+    for (key, value) in part {
+        let field = PART_FIELDS
+            .iter()
+            .find(|field| field.key == key)
+            .ok_or_else(|| format!("{what} does not take {}", value_words(key)))?;
+        check_value(field, value, what)?;
+    }
+    Ok(())
 }
 
 /// More presets per construction type (`presets`): each with an id, a type, a name and values.
@@ -1084,6 +1293,7 @@ pub fn fabric_preset_element(
         "preset": Value::Null,
         "takes": {},
         "own_keys": row.own_keys(),
+        "blocking": row.blocking(),
     });
     if let Some((preset, _)) = preset {
         match preset.values_for(row, element) {
@@ -1092,7 +1302,7 @@ pub fn fabric_preset_element(
                 let mut takes = takes.map(|(_, values)| values).unwrap_or_default();
                 // As the run takes them (`follow`).
                 if partition_half(&schema_type, element) == Some(true) {
-                    takes.retain(|key, _| !HALF_KEYS.contains(&key.as_str()));
+                    takes.retain(|key, value| !half_number(key, value));
                 }
                 out["takes"] = Value::Object(takes);
             }
@@ -1270,9 +1480,32 @@ mod tests {
             serde_json::from_str::<Value>(BUILT_IN_FABRIC_PRESETS).unwrap()[0].clone();
         let element =
             |fields: Value| -> BTreeMap<String, Value> { serde_json::from_value(fields).unwrap() };
-        let read = |kind: &str, fields: Value| {
-            fabric_preset_element(Some(&partl), kind, &element(fields)).unwrap()
+        // `blocking` is read on its own below.
+        let without_blocking = |rule: Option<Value>| {
+            rule.map(|mut rule| {
+                rule.as_object_mut().unwrap().remove("blocking");
+                rule
+            })
         };
+        let read = |kind: &str, fields: Value| {
+            without_blocking(fabric_preset_element(Some(&partl), kind, &element(fields)).unwrap())
+        };
+        // Each key with the element keys that keep it off: a wall's own build-up keeps its U-value off.
+        let wall = fabric_preset_element(
+            Some(&partl),
+            "BuildingElementOpaque",
+            &element(json!({"pitch": 90})),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            wall["blocking"]["u_value"],
+            json!([
+                "u_value",
+                "thermal_resistance_construction",
+                "vulcan_assembly_v1"
+            ])
+        );
         // An opaque element: a door by its flag, a roof by its pitch band, else a wall.
         assert_eq!(
             read("BuildingElementOpaque", json!({"pitch": 90})),
@@ -1355,7 +1588,10 @@ mod tests {
         assert_eq!(read("Vents", json!({})), None);
         // No preset: the row and the own keys, nothing taken.
         assert_eq!(
-            fabric_preset_element(None, "BuildingElementTransparent", &element(json!({}))).unwrap(),
+            without_blocking(
+                fabric_preset_element(None, "BuildingElementTransparent", &element(json!({})))
+                    .unwrap()
+            ),
             Some(json!({"row": "window", "preset": null, "takes": {},
                 "own_keys": ["u_value", "thermal_resistance_construction", "g_value"]}))
         );
@@ -1458,11 +1694,11 @@ mod tests {
         let problem = preset.values_for(FabricRow::Wall, &wrong).unwrap_err();
         assert_eq!(
             problem.message("Wall (S)", FabricRow::Wall),
-            "Wall (S) uses the preset Rooflight, which is for windows, not external walls. In the Fabric tab, click Use the first preset."
+            "Wall (S) uses the preset Rooflight, which is for windows, not external walls. Choose a preset for external walls."
         );
         assert_eq!(
             MissingPreset::NotHeld.message("Wall (S)", FabricRow::Wall),
-            "Wall (S) uses a preset that this model does not have. In the Fabric tab, click Use the first preset."
+            "Wall (S) uses a preset that this model does not have. Give the element its type's first preset in the Fabric tab."
         );
     }
 
@@ -1714,7 +1950,12 @@ mod tests {
         );
         assert_eq!(
             catalogue["fields"]["party_wall"],
-            json!([{"key": "u_value_whole_wall", "at": "extra"}])
+            json!([{"key": "u_value_whole_wall", "at": "extra"},
+                {"key": "thermal_resistance_construction", "at": "extra"},
+                {"key": "party_wall_cavity_type", "at": "extra"},
+                {"key": "party_wall_lining_type", "at": "extra"},
+                {"key": "areal_heat_capacity", "at": "extra"},
+                {"key": "mass_distribution_class", "at": "extra"}])
         );
         assert_eq!(catalogue["labels"]["window_sections"], "part that opens");
     }
@@ -1770,6 +2011,255 @@ mod tests {
             assert_eq!(fabric_preset_problem(&entry["from"].to_string()), None);
             assert!(renamed_built_in(&entry["from"]).is_some(), "{entry}");
         }
+    }
+
+    /// Party walls, ground floors, internal walls and walls to unheated space hold the heat
+    /// capacity and mass distribution the external walls hold; a party wall also its construction
+    /// resistance and cavity type. Each element takes the values it does not state itself, where
+    /// its own would be; its own value or a build-up keeps the preset's off.
+    #[test]
+    fn every_opaque_type_holds_its_heat_capacity_and_mass_distribution() {
+        let mass = "D: Mass equally distributed";
+        let preset = json!({"name": "Spec", "family": "epc", "version": 3, "values": {
+            "party_wall": {"thermal_resistance_construction": 0.5, "party_wall_cavity_type": "filled_sealed",
+                "areal_heat_capacity": "Medium", "mass_distribution_class": mass},
+            "ground_floor": {"thermal_resistance_floor_construction": 4.5, "areal_heat_capacity": "Heavy", "mass_distribution_class": mass},
+            "internal_wall": {"u_value": 0.5, "areal_heat_capacity": "Light", "mass_distribution_class": mass},
+            "adjacent_wall": {"u_value": 0.3, "areal_heat_capacity": 110000, "mass_distribution_class": mass},
+        }});
+        assert_eq!(fabric_preset_problem(&preset.to_string()), None);
+        let row = |section_type: &str, name: &str, extra: Value| {
+            element_row(
+                json!({"Name": name, "Zone": "Z", "Type": section_type, "extra_json": extra}),
+            )
+        };
+        let mut data = csv(preset, false);
+        data.insert(
+            "Non-Exposed Elements".into(),
+            vec![
+                row("BuildingElementPartyWall", "Party", json!({})),
+                // Its own heat capacity and resistance keep the preset's off; a build-up keeps both off.
+                row(
+                    "BuildingElementPartyWall",
+                    "Own",
+                    json!({"areal_heat_capacity": "Heavy", "thermal_resistance_construction": 0.7}),
+                ),
+                row(
+                    "BuildingElementPartyWall",
+                    "Layers",
+                    json!({"vulcan_assembly_v1": {}}),
+                ),
+                row(
+                    "BuildingElementAdjacentConditionedSpace",
+                    "Internal",
+                    json!({}),
+                ),
+                // Half-construction numbers of its own: the preset's U-value cannot join them; its class can.
+                row(
+                    "BuildingElementAdjacentConditionedSpace",
+                    "Half",
+                    json!({"u_value": 1.2}),
+                ),
+                row(
+                    "BuildingElementAdjacentUnconditionedSpace_Simple",
+                    "Unheated",
+                    json!({}),
+                ),
+            ],
+        );
+        let mut floor = row("BuildingElementGround", "Floor", json!({}));
+        // A CSV column owns its key: the preset's value goes there.
+        floor.insert("mass_distribution_class".into(), json!(""));
+        data.insert("Ground Elements".into(), vec![floor]);
+        let model = read(&data, ModelProfile::Epc, false).unwrap();
+        let (_, missing) = follow(&mut data, &model);
+        assert!(missing.is_empty());
+        let extra = |section: &str, index: usize| data[section][index]["extra_json"].clone();
+        assert_eq!(
+            extra("Non-Exposed Elements", 0),
+            json!({"thermal_resistance_construction": 0.5, "party_wall_cavity_type": "filled_sealed",
+                "areal_heat_capacity": "Medium", "mass_distribution_class": mass})
+        );
+        assert_eq!(
+            extra("Non-Exposed Elements", 1),
+            json!({"areal_heat_capacity": "Heavy", "thermal_resistance_construction": 0.7,
+                "party_wall_cavity_type": "filled_sealed", "mass_distribution_class": mass})
+        );
+        assert_eq!(
+            extra("Non-Exposed Elements", 2),
+            json!({"vulcan_assembly_v1": {}, "party_wall_cavity_type": "filled_sealed", "mass_distribution_class": mass})
+        );
+        assert_eq!(
+            extra("Non-Exposed Elements", 3),
+            json!({"u_value": 0.5, "areal_heat_capacity": "Light", "mass_distribution_class": mass, "construction_basis": "full"})
+        );
+        assert_eq!(
+            extra("Non-Exposed Elements", 4),
+            json!({"u_value": 1.2, "areal_heat_capacity": "Light", "mass_distribution_class": mass})
+        );
+        assert_eq!(
+            extra("Non-Exposed Elements", 5),
+            json!({"u_value": 0.3, "areal_heat_capacity": 110000, "mass_distribution_class": mass})
+        );
+        let floor = &data["Ground Elements"][0];
+        assert_eq!(floor["mass_distribution_class"], json!(mass));
+        assert_eq!(
+            floor["extra_json"],
+            json!({"thermal_resistance_floor_construction": 4.5, "areal_heat_capacity": "Heavy"})
+        );
+        // The editor reads the same values.
+        let model = json!({"name": "Spec", "family": "epc", "values": {"party_wall": {"party_wall_cavity_type": "solid"}}});
+        assert_eq!(
+            fabric_preset_element(
+                Some(&model),
+                "BuildingElementPartyWall",
+                &element_row(json!({"extra_json": {}}))
+            )
+            .unwrap()
+            .unwrap()["takes"],
+            json!({"party_wall_cavity_type": "solid"})
+        );
+        // Each value is checked as the external walls' are; a cavity takes no defined resistance.
+        let check = |row: &str, values: Value| {
+            fabric_preset_problem(
+                &json!({"name": "S", "family": "fhs", "values": {row: values}}).to_string(),
+            )
+            .map(|p| p.reason)
+        };
+        assert_eq!(
+            check(
+                "party_wall",
+                json!({"party_wall_cavity_type": "defined_resistance"})
+            )
+            .unwrap(),
+            "the party wall cavity type cannot be a defined resistance: a preset does not hold the cavity's own resistance"
+        );
+        assert_eq!(
+            check("party_wall", json!({"thermal_resistance_construction": 0})).unwrap(),
+            "the party wall construction resistance 0 is outside 0 to 20 m²·K/W"
+        );
+        assert_eq!(
+            check("ground_floor", json!({"areal_heat_capacity": ""})).unwrap(),
+            "the ground floor heat capacity per area is not a value"
+        );
+        assert_eq!(
+            check("internal_wall", json!({"mass_distribution_class": ""})).unwrap(),
+            "the internal wall mass distribution is not a value"
+        );
+        assert_eq!(
+            check("adjacent_wall", json!({"colour": "Dark"})).unwrap(),
+            "the wall to unheated space values do not take the colour"
+        );
+        // A lining goes with a cavity that takes one; a wall's own cavity keeps the preset's lining off.
+        assert_eq!(
+            check(
+                "party_wall",
+                json!({"party_wall_cavity_type": "filled_unsealed", "party_wall_lining_type": "dry_lined"})
+            ),
+            None
+        );
+        for values in [
+            json!({"party_wall_lining_type": "dry_lined"}),
+            json!({"party_wall_cavity_type": "solid", "party_wall_lining_type": "dry_lined"}),
+        ] {
+            assert_eq!(
+                check("party_wall", values).unwrap(),
+                "the party wall lining type needs a cavity that takes a lining: unfilled, or filled and unsealed"
+            );
+        }
+        assert_eq!(
+            check("party_wall", json!({"party_wall_cavity_type": "unfilled_sealed", "party_wall_lining_type": "unknown"})).unwrap(),
+            "the party wall lining type is not a choice Vulcan knows"
+        );
+        let lined = json!({"name": "S", "family": "epc", "values": {"party_wall": {"party_wall_cavity_type": "unfilled_unsealed", "party_wall_lining_type": "wet_plaster"}}});
+        let takes = |extra: Value| {
+            fabric_preset_element(
+                Some(&lined),
+                "BuildingElementPartyWall",
+                &element_row(json!({"extra_json": extra})),
+            )
+            .unwrap()
+            .unwrap()["takes"]
+                .clone()
+        };
+        assert_eq!(
+            takes(json!({})),
+            json!({"party_wall_cavity_type": "unfilled_unsealed", "party_wall_lining_type": "wet_plaster"})
+        );
+        assert_eq!(takes(json!({"party_wall_cavity_type": "solid"})), json!({}));
+    }
+
+    /// A party wall's own U-value keeps the preset's construction resistance off unless it means
+    /// the whole wall, which gives no resistance. One with no meaning fails the run until the
+    /// assessor chooses one (`map_party_wall`): the preset does not choose for them.
+    #[test]
+    fn a_party_wall_half_u_value_keeps_the_preset_resistance_off_and_a_whole_wall_one_does_not() {
+        let preset = json!({"name": "S", "family": "fhs", "values": {"party_wall": {"thermal_resistance_construction": 0.5}}});
+        let takes = |extra: Value| {
+            fabric_preset_element(
+                Some(&preset),
+                "BuildingElementPartyWall",
+                &element_row(json!({"extra_json": extra})),
+            )
+            .unwrap()
+            .unwrap()["takes"]
+                .clone()
+        };
+        assert_eq!(
+            takes(json!({"u_value": 0.4, "u_value_interpretation": "half_construction"})),
+            json!({})
+        );
+        assert_eq!(takes(json!({"u_value": 0.4})), json!({}));
+        assert_eq!(
+            takes(json!({"u_value": 0.2, "u_value_interpretation": "whole_wall"})),
+            json!({"thermal_resistance_construction": 0.5})
+        );
+    }
+
+    /// A preset heat capacity number is the whole construction's: an internal wall that states
+    /// half-construction numbers of its own takes none; one that states none takes it whole
+    /// (`construction_basis` full), which the divided-half contract halves and the full-partition
+    /// contract keeps.
+    #[test]
+    fn a_preset_heat_capacity_number_is_the_whole_partitions() {
+        let preset = json!({"name": "S", "family": "fhs", "values": {"internal_wall": {"u_value": 0.5, "areal_heat_capacity": 110000}}});
+        let mut data = csv(preset, false);
+        let internal = |extra: Value| {
+            element_row(
+                json!({"Name": "I", "Zone": "Z", "Type": "BuildingElementAdjacentConditionedSpace", "extra_json": extra}),
+            )
+        };
+        data.insert(
+            "Non-Exposed Elements".into(),
+            vec![
+                internal(json!({"thermal_resistance_construction": 0.6})),
+                internal(json!({})),
+            ],
+        );
+        let model = read(&data, ModelProfile::Fhs, false).unwrap();
+        follow(&mut data, &model);
+        assert_eq!(
+            data["Non-Exposed Elements"][0]["extra_json"],
+            json!({"thermal_resistance_construction": 0.6})
+        );
+        let whole = &data["Non-Exposed Elements"][1];
+        assert_eq!(whole["extra_json"]["areal_heat_capacity"], json!(110000));
+        assert_eq!(whole["extra_json"]["construction_basis"], json!("full"));
+        // The builder has merged the row's values into the element before the contract maps it.
+        let output = || json!({"type": "BuildingElementAdjacentConditionedSpace", "area": 10, "pitch": 90, "areal_heat_capacity": 110000});
+        let mut divided = output();
+        crate::target_mappings::map_divided_opening_half_partition_element(
+            whole,
+            &mut divided,
+            "w",
+            0.0,
+        );
+        assert_eq!(divided["areal_heat_capacity"], json!(55000.0));
+        let mut full = output();
+        crate::target_mappings::map_physical_opening_full_partition_element(
+            whole, &mut full, "w", true, 0.0,
+        );
+        assert_eq!(full["areal_heat_capacity"], json!(110000));
     }
 
     /// Internal walls and walls to unheated space are two types (version 3). An older preset's
@@ -1840,7 +2330,7 @@ mod tests {
                 row: FabricRow::AdjacentWall
             }
             .message("Wall 3", FabricRow::InternalWall),
-            "Wall 3 uses the preset Loft hatch wall, which is for walls to unheated space, not internal walls. In the Fabric tab, click Use the first preset."
+            "Wall 3 uses the preset Loft hatch wall, which is for walls to unheated space, not internal walls. Choose a preset for internal walls."
         );
     }
 
@@ -1904,38 +2394,60 @@ mod tests {
         );
     }
 
-    /// A window that follows its preset's free area height and states no open area of its own
-    /// opens over its width and that height, as the editor works it out (`openAreaOf`).
+    /// A window follows its preset's free area height, how it opens and its parts; the preset gives
+    /// no open area (the converter reads it from Approved Document O, `target_mappings`). A legacy
+    /// list of airflow divisions is no parts of the window's own: the preset's replace it. The
+    /// window's own parts, free area height or open area keep the preset's parts off.
     #[test]
-    fn a_followed_free_area_height_gives_the_window_its_open_area() {
+    fn a_window_follows_its_presets_opening_and_parts_but_no_open_area() {
+        let parts = json!([{"_vulcan_ui_opening_part": "top", "free_area_height": 0.5,
+            "_vulcan_overheating_opening_style": "top_hung", "_vulcan_overheating_opening_angle": 30}]);
         let mut data = csv(
-            json!({"name": "S", "family": "fhs", "version": 3, "values": {"window": {"free_area_height": 1.0}}}),
+            json!({"name": "S", "family": "fhs", "version": 3, "values": {"window": {"free_area_height": 1.0,
+                "_vulcan_overheating_opening_style": "side_hung", "_vulcan_overheating_opening_angle": 30,
+                "_vulcan_width_fraction": 0.5, "window_part_list": parts}}}),
             false,
         );
+        let window = |name: &str, extra: Value, own: Value| {
+            let mut row = json!({"Name": name, "Zone": "Z", "Type": "BuildingElementTransparent",
+                "width": 1.2, "height": 1.5, "free_area_height": "", "max_window_open_area": "", "extra_json": extra});
+            row.as_object_mut()
+                .unwrap()
+                .extend(own.as_object().unwrap().clone());
+            element_row(row)
+        };
         data.insert(
             "Window Elements".into(),
             vec![
-                element_row(json!({"Name": "W1", "Zone": "Z", "Type": "BuildingElementTransparent",
-                    "width": 1.234, "height": 1.5, "free_area_height": "", "max_window_open_area": ""})),
-                element_row(json!({"Name": "W2", "Zone": "Z", "Type": "BuildingElementTransparent",
-                    "width": 1.2, "height": 0.8, "free_area_height": "", "max_window_open_area": ""})),
-                element_row(json!({"Name": "W3", "Zone": "Z", "Type": "BuildingElementTransparent",
-                    "width": 1.2, "height": 1.5, "free_area_height": "", "max_window_open_area": 0.5})),
-                element_row(json!({"Name": "W4", "Zone": "Z", "Type": "BuildingElementTransparent",
-                    "width": 1.2, "height": 1.5, "free_area_height": 0.6, "max_window_open_area": ""})),
+                window("W1", json!({}), json!({})),
+                window("W2", json!({"window_part_list": [{"mid_height_air_flow_path": 1.5}]}), json!({})),
+                window("W3", json!({}), json!({"max_window_open_area": 0.5})),
+                window("W4", json!({}), json!({"free_area_height": 0.6})),
+                window("W5", json!({"window_part_list": [{"mid_height": 1.5, "free_area_height": 1, "max_window_open_area": 0.4}],
+                    "_vulcan_overheating_opening_style": "sash"}), json!({})),
             ],
         );
         let preset = read(&data, ModelProfile::Fhs, false).unwrap();
         follow(&mut data, &preset);
         let windows = &data["Window Elements"];
-        // 1.23 m (the editor's 2 decimals) x 1.0 m.
-        assert_eq!(windows[0]["max_window_open_area"], json!(1.23));
-        // The free area height is no more than the window: 1.2 x 0.8.
-        assert_eq!(windows[1]["free_area_height"], json!(0.8));
-        assert_eq!(windows[1]["max_window_open_area"], json!(0.96));
-        // Its own open area, or its own free area height, is its own.
+        let extra = |i: usize, key: &str| windows[i]["extra_json"][key].clone();
+        for i in [0, 1] {
+            assert_eq!(windows[i]["max_window_open_area"], json!(""), "{i}");
+            assert_eq!(windows[i]["free_area_height"], json!(1.0), "{i}");
+            assert_eq!(extra(i, "window_part_list"), parts, "{i}");
+            assert_eq!(
+                extra(i, "_vulcan_overheating_opening_style"),
+                json!("side_hung")
+            );
+            assert_eq!(extra(i, "_vulcan_width_fraction"), json!(0.5));
+        }
         assert_eq!(windows[2]["max_window_open_area"], json!(0.5));
-        assert_eq!(windows[3]["max_window_open_area"], json!(""));
+        assert_eq!(extra(2, "window_part_list"), Value::Null);
+        assert_eq!(windows[3]["free_area_height"], json!(0.6));
+        assert_eq!(extra(3, "window_part_list"), Value::Null);
+        assert_eq!(extra(4, "window_part_list")[0]["mid_height"], json!(1.5));
+        assert_eq!(extra(4, "_vulcan_overheating_opening_style"), json!("sash"));
+        assert_eq!(extra(4, "_vulcan_overheating_opening_angle"), json!(30));
     }
 
     #[test]

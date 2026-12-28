@@ -11,6 +11,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseCsvToGeometry } from '../../geometry/io/parseCsvToGeometry';
 import { wallUnderFloorAbove } from '../zoneDerivation';
+import type { Element } from '../../geometry/types';
 
 const community = resolve(__dirname, '../../../../..');
 const table = JSON.parse(readFileSync(
@@ -32,5 +33,17 @@ describe('a floor zone over a wall: the editor and the converter agree', () => {
       return [name, wall ? wallUnderFloorAbove(wall, elements) : 'missing'];
     }));
     expect(editor).toEqual(walls);
+  });
+
+  it('keeps a room in the roof on its own plan deciding, with a floor drawn across the storey above', () => {
+    // The F2 floor drawn over the whole of F1, the flat roof beside the room included: the walls
+    // beside the room stay under the flat roof, as the converter has them (`hemie.rs` `RoofRoom.outline`).
+    const path = 'crates/vulcan-model-transform/tests/fixtures/floor_over/full_height_room_on_part_of_a_storey.csv';
+    const parsed = parseCsvToGeometry(readFileSync(resolve(community, path), 'utf8')).elements;
+    const floor = { id: 'up-floor', name: 'Up floor', type: 'BuildingElementAdjacentConditionedSpace', zoneId: parsed[0]!.zoneId, pitch: 180,
+      parent_element: null, coordinates: [[0, 0], [8, 0], [8, 6], [0, 6]].map(([x, y]) => ({ x: x!, y: y!, z: 1 })) } as unknown as Element;
+    const elements = [...parsed, floor];
+    const walls = table[path]!;
+    expect(Object.fromEntries(Object.keys(walls).map((name) => [name, wallUnderFloorAbove(elements.find((el) => el.name === name)!, elements)]))).toEqual(walls);
   });
 });

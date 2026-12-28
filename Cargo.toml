@@ -4,6 +4,7 @@
 [workspace]
 members = [
     "crates/vulcan-csv-codec",
+    "crates/vulcan-engine-facts",
     "crates/vulcan-model-transform",
     "crates/vulcan-model-wasm",
 ]

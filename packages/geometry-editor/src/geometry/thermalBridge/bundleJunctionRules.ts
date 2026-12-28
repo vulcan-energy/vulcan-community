@@ -31,6 +31,7 @@ import type { StackFloor } from '../../lib/elementCanvasFloor';
 import type { Floor } from '../../geometry/types';
 import { elementBaseElevationMForTb } from '../../lib/geometry3dMapper';
 import { getHemieBundle, type HemieBundleTag } from '../../lib/hemieBundles';
+import { isColdRoofPlane } from '../../lib/roofElement';
 import { lineFaceEdgesAtPoint } from '../../lib/profileLineFace';
 import { psiTable37ForCode } from '../../lib/simplifiedFabricMap';
 import { withEffectiveStoreyHeights } from '../../lib/zoneDerivation';
@@ -43,7 +44,7 @@ type P = FacadeOpeningTbProposal;
 type XY = { x: number; y: number };
 type XYZ = XY & { z: number };
 
-const ON_LINE_M = 0.05;
+export const ON_LINE_M = 0.05;
 /** Main's conservatory glazing stops 0.1 m short of each wall end. */
 const JAMB_AT_HOST_M = 0.15;
 const MIN_LEN_M = 0.05;
@@ -291,7 +292,7 @@ export function applyBundleJunctionRules(raw: P[], elements: Element[], floors: 
         // Level with the host's own roof edge, the part's roof carries straight on: no junction.
         if (p.coordinates.every((c) => Math.abs(c.z - hostTop) <= 0.1)) return [];
         const flat = (opening as { pitch?: number } | undefined)?.pitch === 0;
-        const cold = flat || !!(opening as { is_unheated_pitched_roof?: boolean } | undefined)?.is_unheated_pitched_roof;
+        const cold = flat || (!!opening && isColdRoofPlane(opening, elements));
         const code = cold ? 'E24' : 'R8';
         return [{
           ...withCode(p, code, flat ? 'flat_roof_edge' : 'sloped_roof_to_adjacent_wall_r8_r9',

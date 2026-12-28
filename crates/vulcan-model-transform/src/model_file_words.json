@@ -1,0 +1,84 @@
+{
+  "about": "What the editor writes in a model file or shows, which the converter reads or names in its messages: one copy, read by the converter (builder.rs, fabric_preset.rs, hemie.rs, hemie_bundles.rs, window_open_area.rs, hemie_systems.rs, epc_mappings.rs, epc_products.rs, lib.rs, metadata_labels.rs), by geometry-editor and by the address estimate.",
+  "csv_version": {
+    "about": "The model file versions: the oldest, and the newest, which the editor writes and the converter reads up to.",
+    "legacy": 1,
+    "current": 7
+  },
+  "element_sections": ["Exposed Elements", "Window Elements", "Ground Elements", "Non-Exposed Elements"],
+  "keys": {
+    "about": "Field keys the editor writes and the converter reads.",
+    "preset_id": "preset_id",
+    "opening_style": "_vulcan_overheating_opening_style",
+    "opening_angle": "_vulcan_overheating_opening_angle",
+    "width_fraction": "_vulcan_width_fraction",
+    "heated_floor_area": "heated_floor_area",
+    "shared_inverter": "inverter_shared_with",
+    "radiator_output_dt50": "heat_output_dt50",
+    "ufh_room_key": "_ufh_room",
+    "shading_in_run": "_in_run"
+  },
+  "build_types": {
+    "about": "The General build type the editor writes and the address estimate sets. The converter matches the same word in its own code (hemie.rs, hemie_envelope.rs), where a match needs a literal.",
+    "park_home": "park home"
+  },
+  "electric_only_types": [
+    "AirConditioning",
+    "DirectElectricBoiler",
+    "DryElectricUnderfloorHeating",
+    "ElecStorageHeater",
+    "HeatPump",
+    "HeatPumpFanCoilCooling",
+    "HeatPump_HWOnly",
+    "ImmersionHeater",
+    "InstantElecHeater",
+    "InstantElecShower",
+    "SolarThermalSystem",
+    "WarmAirElectric"
+  ],
+  "ground_floor_type_labels": [
+    ["Heated_basement", "Heated basement"],
+    ["Slab_no_edge_insulation", "Ground floor, no edge insulation"],
+    ["Slab_edge_insulation", "Ground floor, edge insulated"],
+    ["Suspended_floor", "Suspended floor"],
+    ["Unheated_basement", "Unheated basement"]
+  ],
+  "window_opening_types": [
+    ["closed", "Does not open"],
+    ["full opening", "Hinged, full height"],
+    ["half opening top", "Hinged, top half only"],
+    ["top third opening", "Hinged, top third only"],
+    ["top dual air flow path", "Hinged, top light and casement below"],
+    ["central dual air flow path", "Hinged, top half and bottom half"],
+    ["multi air flow path", "Hinged, three parts one above another"],
+    ["half opening vertical bottom", "Sash, bottom half slides up"],
+    ["half opening vertical top", "Sash, top half slides down"],
+    ["sliding window", "Slides sideways"],
+    ["hinged glass door", "Glass door or French doors, hinged"],
+    ["sliding glass door", "Glass door, slides or folds fully open"]
+  ],
+  "supply_labels": [
+    ["mains elec", "Mains electricity"],
+    ["mains gas", "Mains gas"],
+    ["LPG bulk", "LPG, bulk"],
+    ["LPG bottled", "LPG, bottled"],
+    ["LPG condition 11F", "LPG, special condition 11F"],
+    ["wood logs", "Wood logs"],
+    ["wood pellets", "Wood pellets"],
+    ["wood chips", "Wood chips"],
+    ["house coal", "House coal"],
+    ["anthracite", "Anthracite"],
+    ["smokeless fuel", "Smokeless fuel"]
+  ],
+  "context_shading_join_parts_label": "Join shading parts",
+  "hot_water_source_message": "Add the home's hot water source.",
+  "hot_water_takes": {
+    "about": "The types of heat source that a type of hot water takes its heat from, with the label of the one to add (`add`) and what its list says of any other (`other`); HEM stops with any other (corpus.rs hot water sources; hem_core project.py, primary thermal store, and heat_network.py: a heat interface unit and a direct feed are its two heat networks; hem_epc_orchestrator shared_substitution.py:821-829, DESNZ question E108: a combi takes its data from a combi boiler product, so not from a direct electric boiler). Types not listed name no heat source here: a tank's coils take any.",
+    "types": {
+      "CombiBoiler": { "heat_sources": ["Boiler"], "add": "Boiler", "words": "A combi boiler needs a heat source of type Boiler.", "other": "not for a combi boiler" },
+      "HIU": { "heat_sources": ["HIU", "DirectFeed"], "add": "Heat interface unit", "words": "A heat interface unit takes its heat only from a heat network.", "other": "not for a heat interface unit" },
+      "HeatBattery": { "heat_sources": ["HeatBattery"], "add": "Heat battery", "words": "A heat battery needs a heat source of type Heat battery.", "other": "not for a heat battery" },
+      "PrimaryThermalStore": { "heat_sources": ["PrimaryThermalStore"], "add": "Primary thermal store", "words": "A primary thermal store needs a heat source of type Primary thermal store.", "other": "not for a primary thermal store" }
+    }
+  }
+}

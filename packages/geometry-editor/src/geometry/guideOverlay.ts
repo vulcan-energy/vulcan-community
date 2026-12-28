@@ -18,6 +18,9 @@ export type GuideOverlay = {
   };
 };
 
+/** What a calibration gives a plan. */
+export type GuideOverlayScale = Required<Pick<GuideOverlay, 'pxPerM' | 'calibration'>>;
+
 export type GuideOverlaySource = {
   kind: 'image' | 'pdf';
   source_path: string;

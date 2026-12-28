@@ -42,7 +42,7 @@ export function partyWallVerticalExtentM(
 }
 
 /** Vertical span of a line at a plan point on it: its face there, above its foot. */
-function verticalExtentAtPointM(
+export function verticalExtentAtPointM(
   el: HeatLossLineWall | BuildingElementPartyWall,
   ext: LineVerticalExtentM,
   p: { x: number; y: number },

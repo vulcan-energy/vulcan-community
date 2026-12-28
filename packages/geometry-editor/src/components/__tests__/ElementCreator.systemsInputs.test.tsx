@@ -114,11 +114,38 @@ it('a decentralised fan stores the orientation and pitch typed, and shows none i
   expect(store.getState().elementsById.f1.extra_json).not.toHaveProperty('pitch');
 });
 
+// The wall that holds a fan is first in its form, as a window's and a vent's wall is.
+it('a fan names its wall on the On line at the top of its form, and moves and leaves the wall there', async () => {
+  const wall = (id: string, name: string, y: number) => ({ id, name, type: 'BuildingElementOpaque', zoneId: 'z1', floorId: 'ground', pitch: 90, height: 2.5,
+    width: 5, base_height: 0, coordinates: [{ x: 0, y, z: 0 }, { x: 5, y, z: 0 }] });
+  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+  store.setState({
+    zones: [{ id: 'z1', name: 'Zone 1', floorArea: 80, height: 2.5 }], floors: [{ id: 'ground', name: 'Ground', zIndex: 0 }], defaultsLoading: false,
+    elementsById: { w1: wall('w1', 'Wall (S)', 0), w2: wall('w2', 'Wall (N)', 5),
+      f1: { id: 'f1', type: 'MechanicalVentilation', name: 'Fan', vent_type: 'Intermittent MEV', parent_element: 'Wall (S)', coordinates: [{ x: 1, y: 0, z: 0 }] } },
+    elementIds: ['w1', 'w2', 'f1'],
+  } as never);
+  const { container } = render(
+    <GeometryStoreProvider store={store}><ElementCreator selection={{ type: 'global', id: 'f1' } as never} setSelection={vi.fn()} useCard={false} /></GeometryStoreProvider>,
+  );
+  const on = container.querySelector('[data-window-wall-link]') as HTMLElement;
+  const type = screen.getByRole('combobox', { name: /^Ventilation type/ });
+  expect(on.compareDocumentPosition(type) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(on).toHaveTextContent('Wall (S)');
+  expect(screen.queryByText(/Parent element/)).toBeNull();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: 'Move to another wall or roof' }));
+  await user.selectOptions(on.querySelector('select')!, 'Wall (N)');
+  expect((store.getState().elementsById.f1 as { parent_element?: string }).parent_element).toBe('Wall (N)');
+  await user.click(screen.getByRole('button', { name: 'Detach' }));
+  expect((store.getState().elementsById.f1 as { parent_element?: string | null }).parent_element).toBeNull();
+});
+
 // The Part F count row adds one more fan of the type it counts, with the fan settings of one in the model.
 it('the decentralised MEV count row adds a decentralised fan like the others, with no position', () => {
   const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
   const fan = {
-    id: 'f1', type: 'MechanicalVentilation', name: 'Fan 1', vent_type: 'Decentralised continuous MEV', coordinates: [{ x: 0, y: 0, z: 0 }],
+    id: 'f1', type: 'MechanicalVentilation', name: 'Fan 1', parent_element: null, vent_type: 'Decentralised continuous MEV', coordinates: [{ x: 0, y: 0, z: 0 }],
     extra_json: { EnergySupply: 'mains elec', design_outdoor_air_flow_rate: 80, SFP: 0.2, mid_height_air_flow_path: 2, orientation360: 90, pitch: 90 },
   } as Element;
   store.setState({
@@ -127,9 +154,9 @@ it('the decentralised MEV count row adds a decentralised fan like the others, wi
     elementsById: { f1: fan }, elementIds: ['f1'], defaultsLoading: false,
   } as never);
   const id = store.getState().addMissingElement(
-    { type: 'MechanicalVentilation', requiredBy: 'fhs', path: '/InfiltrationVentilation/decentralised_cmev_count', message: '' },
+    { type: 'MechanicalVentilation', path: '/InfiltrationVentilation/decentralised_cmev_count' },
     { x: 1, y: 1, z: 0 },
-  );
+  )!;
   const added = store.getState().elementsById[id] as Element & { vent_type: string };
   expect(added.vent_type).toBe('Decentralised continuous MEV');
   expect(added.extra_json).toMatchObject({ EnergySupply: 'mains elec', design_outdoor_air_flow_rate: 80, SFP: 0.2 });

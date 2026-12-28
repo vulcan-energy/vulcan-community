@@ -81,41 +81,37 @@ const expectNameKept = (name: string) => expect(screen.getByPlaceholderText('Pre
 // The library presets are read-only: a new preset whose file name is a library file's must not replace it.
 it('refuses a new preset name that writes over a library preset', async () => {
   const writeText = vi.fn(async () => undefined);
-  const alert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
   renderPv(workspaceWith(writeText));
   await saveAs('PV Typical');
-  await vi.waitFor(() => expect(alert).toHaveBeenCalledWith('"PV Typical" is a library preset. Choose another name.'));
+  await vi.waitFor(() => expect(currentUndoToast()).toMatchObject({ message: '"PV Typical" is a library preset. Choose another name.', error: true }));
   expect(writeText).not.toHaveBeenCalled();
   expectNameKept('PV Typical');
 });
 
 it('saves a new preset under a name no library file has', async () => {
   const writeText = vi.fn(async () => undefined);
-  const alert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
   renderPv(workspaceWith(writeText));
   await saveAs('My panel');
   await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('input/batch_parameters/element_presets/my_panel.json', expect.any(String)));
-  expect(alert).not.toHaveBeenCalled();
+  expect(currentUndoToast()?.error).not.toBe(true);
   await vi.waitFor(() => expect(screen.queryByPlaceholderText('Preset name')).toBeNull());
 });
 
 // Save as new never replaces a file: ↻ Update changes an existing preset.
 it('refuses a new preset name whose file exists', async () => {
   const writeText = vi.fn(async () => undefined);
-  const alert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
   renderPv(workspaceWith(writeText));
   await saveAs('Roof Panel');
-  await vi.waitFor(() => expect(alert).toHaveBeenCalledWith('A preset named "Roof Panel" already exists. Choose another name.'));
+  await vi.waitFor(() => expect(currentUndoToast()).toMatchObject({ message: 'A preset named "Roof Panel" already exists. Choose another name.', error: true }));
   expect(writeText).not.toHaveBeenCalled();
   expectNameKept('Roof Panel');
 });
 
 it('says why a name with no letters or numbers is not saved', async () => {
   const writeText = vi.fn(async () => undefined);
-  const alert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
   renderPv(workspaceWith(writeText));
   await saveAs('???');
-  await vi.waitFor(() => expect(alert).toHaveBeenCalledWith('Use letters or numbers in the preset name.'));
+  await vi.waitFor(() => expect(currentUndoToast()).toMatchObject({ message: 'Use letters or numbers in the preset name.', error: true }));
   expect(writeText).not.toHaveBeenCalled();
   expectNameKept('???');
 });
@@ -123,17 +119,15 @@ it('says why a name with no letters or numbers is not saved', async () => {
 // Two names that make one file name are two presets: the second must not take the first one's file.
 it('refuses a new name whose file a preset with another name uses, and names that preset', async () => {
   const writeText = vi.fn(async () => undefined);
-  const alert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
   renderPv(workspaceWith(writeText));
   await saveAs('Plot 7/8');
-  await vi.waitFor(() => expect(alert).toHaveBeenCalledWith('"Plot 7/8" is too close to the name of the preset "Plot 7-8". Choose another name.'));
+  await vi.waitFor(() => expect(currentUndoToast()).toMatchObject({ message: '"Plot 7/8" is too close to the name of the preset "Plot 7-8". Choose another name.', error: true }));
   expect(writeText).not.toHaveBeenCalled();
   expectNameKept('Plot 7/8');
 });
 
 it('saves a name in another script under its own letters', async () => {
   const writeText = vi.fn(async () => undefined);
-  vi.spyOn(window, 'alert').mockImplementation(() => undefined);
   renderPv(workspaceWith(writeText));
   await saveAs('Стена');
   await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(`${presetDir}/стена.json`, expect.any(String)));
@@ -142,7 +136,6 @@ it('saves a name in another script under its own letters', async () => {
 // A preset keeps the panel's own data, never what belongs to the one element it was saved from.
 it('saves only the keys a preset carries', async () => {
   const writeText = vi.fn(async () => undefined);
-  vi.spyOn(window, 'alert').mockImplementation(() => undefined);
   renderPv(workspaceWith(writeText), { inverter_type: 'string_inverter', _name_auto_sync: false, product_id: 'p1', _pv_base_height_user_override: true });
   await saveAs('My panel');
   await vi.waitFor(() => expect(writeText).toHaveBeenCalled());
@@ -153,22 +146,20 @@ it('saves only the keys a preset carries', async () => {
 // A library preset's name is taken whatever file name it gives ("pv_typical.json" here).
 it('refuses the name of a library preset whose file has another name', async () => {
   const writeText = vi.fn(async () => undefined);
-  const alert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
   renderPv(workspaceWith(writeText));
-  await vi.waitFor(() => expect(screen.getByText('None (manual)')).toBeInTheDocument());
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Preset: None (manual)' })).toBeInTheDocument());
   await saveAs('typical 415 W panel');
-  await vi.waitFor(() => expect(alert).toHaveBeenCalledWith('"typical 415 W panel" is a library preset. Choose another name.'));
+  await vi.waitFor(() => expect(currentUndoToast()).toMatchObject({ message: '"typical 415 W panel" is a library preset. Choose another name.', error: true }));
   expect(writeText).not.toHaveBeenCalled();
 });
 
 // A user's preset name is taken whatever file holds it ("plot_7_8.json" holds "Plot 7-8").
 it('refuses the name of a user preset whose file has another name', async () => {
   const writeText = vi.fn(async () => undefined);
-  const alert = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
   renderPv(workspaceWith(writeText));
-  await vi.waitFor(() => expect(screen.getByText('None (manual)')).toBeInTheDocument());
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Preset: None (manual)' })).toBeInTheDocument());
   await saveAs('plot 7-8');
-  await vi.waitFor(() => expect(alert).toHaveBeenCalledWith('A preset named "plot 7-8" already exists. Choose another name.'));
+  await vi.waitFor(() => expect(currentUndoToast()).toMatchObject({ message: 'A preset named "plot 7-8" already exists. Choose another name.', error: true }));
   expect(writeText).not.toHaveBeenCalled();
 });
 
@@ -201,7 +192,7 @@ it('says when a preset cannot be opened, and why', async () => {
     },
   };
   renderPv(broken);
-  await vi.waitFor(() => expect(screen.getByText('None (manual)')).toBeInTheDocument());
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Preset: None (manual)' })).toBeInTheDocument());
   await openPresets();
   const option = await screen.findByRole('menuitemradio', { name: 'Roof panel' });
   applying = true;
@@ -212,7 +203,7 @@ it('says when a preset cannot be opened, and why', async () => {
 it('says when a preset is not deleted, and why', async () => {
   const workspace = { ...workspaceWith(vi.fn(async () => undefined)), removeFile: async () => { throw new DOMException('The file is locked.', 'NoModificationAllowedError'); } };
   renderPv(workspace);
-  await vi.waitFor(() => expect(screen.getByText('None (manual)')).toBeInTheDocument());
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Preset: None (manual)' })).toBeInTheDocument());
   await openPresets();
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete Roof panel' }));
   fireEvent.click((await screen.findAllByRole('button', { name: 'Delete' })).at(-1)!);

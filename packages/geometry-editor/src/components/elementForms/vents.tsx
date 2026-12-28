@@ -21,6 +21,7 @@
 
 import { hostFacing } from '../../lib/parentOrientation';
 import type { Element } from '../../geometry/types';
+import { roundToTwoDecimals } from '../../geometry/constants';
 import { WindowWallLink } from '../WindowWallLink';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
@@ -72,7 +73,7 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
     state.midHeightAirFlowPathInput.setValue('mid_height_air_flow_path' in element ? element.mid_height_air_flow_path ?? '' : '');
     state.areaCm2Input.setValue('area_cm2' in element ? element.area_cm2 ?? '' : '');
     state.setParentElement('parent_element' in element ? element.parent_element ?? '' : '');
-    state.orientationInput.setValue(typeof element.orientation360 === 'number' ? Math.round(element.orientation360) : '');
+    state.orientationInput.setValue(typeof element.orientation360 === 'number' ? roundToTwoDecimals(element.orientation360) : '');
     state.pitchInput.setValue(typeof element.pitch === 'number' ? element.pitch : '');
   },
 
@@ -98,6 +99,7 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
       elementType,
       elementsById,
       fieldUnit,
+      fieldId,
       renderFieldLabel,
       registerBaseFieldRefs,
       getFieldValidationIssue,
@@ -125,16 +127,15 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
               setParentElement(value);
               updateElement(selection.id, { parent_element: value });
             }}
-            onSelectWall={() => {
-              const host = Object.values(elementsById).find((el) => el.name === parentElement && (el.type === 'BuildingElementOpaque' || el.type === 'BuildingElementTransparent'));
-              if (host) ctx.setSelection({ type: 'element', id: host.id });
-            }}
+            hostId={Object.values(elementsById).find((el) => el.name === parentElement && (el.type === 'BuildingElementOpaque' || el.type === 'BuildingElementTransparent'))?.id}
+            onSelectHost={(id) => ctx.setSelection({ type: 'element', id })}
           />
         )}
         {!hidden('mid_height_air_flow_path') && <>
-        {renderFieldLabel('Mid height air flow path (m):', elementType)}
+        {renderFieldLabel(fieldId('mid_height_air_flow_path'), 'Mid height air flow path (m):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['midHeightAirFlowPath', 'mid_height_air_flow_path'])}>
           <StandardInput
+            id={fieldId('mid_height_air_flow_path')}
             {...numericInputProps(midHeightAirFlowPathInput)}
             unit={fieldUnit('mid_height_air_flow_path')}
             required
@@ -145,9 +146,10 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
               <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('midHeightAirFlowPath', midHeightAirFlowPathInput.value)} issue={getFieldValidationIssue('midHeightAirFlowPath', midHeightAirFlowPathInput.value) || undefined} />
         </div>
         </>}
-        {renderFieldLabel('Area (cm²):', elementType)}
+        {renderFieldLabel(fieldId('area_cm2'), 'Area (cm²):', elementType)}
         <div className="element-input" ref={registerBaseFieldRefs(['areaCm2', 'area_cm2'])}>
           <StandardInput
+            id={fieldId('area_cm2')}
             {...numericInputProps(areaCm2Input)}
             unit={fieldUnit('area_cm2')}
             required
@@ -158,9 +160,10 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
               <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('areaCm2', areaCm2Input.value)} issue={getFieldValidationIssue('areaCm2', areaCm2Input.value) || undefined} />
         </div>
         {!parentElement && !hidden('orientation360') && <>
-        {renderFieldLabel('Orientation (degrees):', elementType, 'orientation360')}
+        {renderFieldLabel(fieldId('orientation360'), 'Orientation (degrees):', elementType, 'orientation360')}
         <div className="element-input" ref={registerBaseFieldRefs('orientation360')}>
           <StandardInput
+            id={fieldId('orientation360')}
             {...numericInputProps(orientationInput)}
             unit={fieldUnit('orientation360')}
             variant="ghost"
@@ -169,9 +172,10 @@ export const ventsFormModule: ElementFormModule<VentsFormState> = {
         </div>
         </>}
         {!parentElement && !hidden('pitch') && <>
-        {renderFieldLabel('Pitch (degrees):', elementType, 'pitch')}
+        {renderFieldLabel(fieldId('pitch'), 'Pitch (degrees):', elementType, 'pitch')}
         <div className="element-input" style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'stretch' }} ref={registerBaseFieldRefs('pitch')}>
           <StandardInput
+            id={fieldId('pitch')}
             {...numericInputProps(pitchInput)}
             unit={fieldUnit('pitch')}
             variant="ghost"

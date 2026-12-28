@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { beforeEach, expect, it } from 'vitest';
+import type { BuildingElementOpaque } from '../../geometry/types';
 import { createGeometryStore } from '../geometryStore';
 import { currentUndoToast, dismissUndoToast, undoOfferedChange } from '../../lib/undoToast';
 
@@ -25,7 +26,7 @@ it('a roof pitched to vertical follows the first wall preset, keeps its own valu
 
   store.getState().updateElement(id, { pitch: 90 } as never);
 
-  const wall = store.getState().elementsById[id]!;
+  const wall = store.getState().elementsById[id] as BuildingElementOpaque;
   expect(wall.pitch).toBe(90);
   expect(wall.extra_json).toEqual({ u_value: 0.15 });
   expect(currentUndoToast()?.message).toBe('Roof 1 is now an external wall, so it uses the first external wall preset.');
@@ -33,7 +34,7 @@ it('a roof pitched to vertical follows the first wall preset, keeps its own valu
   // Undo takes back the edit with the move: a roof again, on its own preset (never a wall naming a roof preset).
   expect(undoOfferedChange()).toBe(true);
   expect(store.getState().elementsById[id]!.extra_json).toMatchObject({ preset_id: 'roof-2', u_value: 0.15 });
-  expect(store.getState().elementsById[id]!.pitch).toBe(40);
+  expect((store.getState().elementsById[id] as BuildingElementOpaque).pitch).toBe(40);
 });
 
 it('a wall made a door follows the first door preset', () => {
@@ -86,8 +87,8 @@ it('a bulk edit that changes the kind of several elements moves them in one step
   expect(undoOfferedChange()).toBe(true);
   expect(store.getState().elementsById[first]!.extra_json).toMatchObject({ preset_id: 'roof-2' });
   expect(store.getState().elementsById[second]!.extra_json).toMatchObject({ preset_id: 'roof-2' });
-  expect(store.getState().elementsById[first]!.pitch).toBe(40);
-  expect(store.getState().elementsById[second]!.pitch).toBe(40);
+  expect((store.getState().elementsById[first] as BuildingElementOpaque).pitch).toBe(40);
+  expect((store.getState().elementsById[second] as BuildingElementOpaque).pitch).toBe(40);
 });
 
 it('an element that names a preset of its new kind keeps it', () => {

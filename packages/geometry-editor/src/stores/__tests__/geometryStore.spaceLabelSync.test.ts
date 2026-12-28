@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { createGeometryStore } from '../geometryStore';
+import { asOlderWriter } from '../../lib/__tests__/olderWriter';
 
 type Store = ReturnType<typeof createGeometryStore>;
 
@@ -36,6 +37,29 @@ it('a drawn zone is a real zone, so its space labels give its living room area',
   const zone = store.getState().zones.find((candidate) => candidate.id === zoneId)!;
   expect(zone.livingroom_area).toBe(16);
   expect(zone.restofdwelling_area).toBe(16);
+});
+
+it('a closed room drawn with the wall tool makes its zone real, so "Label the spaces" has a zone', () => {
+  // The wall tool's path: each leg is a placeholder element (createPlaceholderElement) that its line fills (updateElement).
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  const zoneId = store.getState().createPlaceholderZone();
+  const corners = square(0, 6);
+  corners.forEach((corner, i) => {
+    const id = store.getState().createPlaceholderElement(zoneId, 'BuildingElementOpaque');
+    store.getState().updateElement(id, { height: 2.4, pitch: 90, base_height: 0, coordinates: [corner, corners[(i + 1) % 4]!] } as never, true);
+  });
+  expect(store.getState().zones.find((zone) => zone.id === zoneId)?.isPlaceholder).toBe(false);
+  // Its space labels give its living room area.
+  store.getState().addSpaceLabel({ zoneId, room_type: 'living_room', coordinates: square(0, 4) });
+  expect(store.getState().zones.find((zone) => zone.id === zoneId)?.livingroom_area).toBe(16);
+});
+
+it('a room the marquee finalises makes its zone real', () => {
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  const zoneId = store.getState().createPlaceholderZone();
+  const id = store.getState().createPlaceholderElement(zoneId, 'BuildingElementOpaque');
+  store.getState().finalizeRoom([id]);
+  expect(store.getState().zones.find((zone) => zone.id === zoneId)?.isPlaceholder).toBe(false);
 });
 
 it('labelling spaces fills the room counts nobody typed and keeps the ones the user typed', () => {
@@ -216,12 +240,17 @@ it('opening a model saved with the living room area that labels with no living r
   const { store, zoneId } = drawnWithFloor();
   store.getState().addSpaceLabel({ zoneId, room_type: 'bedroom', coordinates: square(0, 4) });
   // Saved before 3 Dec 2026: such labels wrote a living room area of 0.
-  const saved = store.getState().generateCSV().replace(/^(Zone 1,Zone,[^\n]*,FALSE),,$/m, '$1,0,16');
+  const stamped = store.getState().generateCSV().replace(/^(Zone 1,Zone,[^\n]*,FALSE),,$/m, '$1,0,16');
+  const saved = asOlderWriter(stamped);
   expect(saved).toMatch(/,FALSE,0,16$/m);
   const reopened = createGeometryStore({ defaultDefaultsPath: null });
   const { notices } = reopened.getState().loadFromCSV(saved);
   expect(reopened.getState().zones.find((zone) => !zone.isPlaceholder)?.livingroom_area).toBeUndefined();
   expect(notices.join('\n')).toMatch(/living room area[^\n]*no space is labelled living room, so enter the living room area on the zone/);
+  // Labels this Vulcan saves never write 0, and the zone refuses one typed: a 0 in a file it saved stays, for the zone's check to show.
+  const kept = createGeometryStore({ defaultDefaultsPath: null });
+  kept.getState().loadFromCSV(stamped);
+  expect(kept.getState().zones.find((zone) => !zone.isPlaceholder)?.livingroom_area).toBe(0);
 });
 
 it('keeps a typed living room area on open', () => {
@@ -247,4 +276,36 @@ it('Undo brings back the living room area the last living room label gave', () =
   // Undo restores the label (under a new id), so the area comes from it again.
   const restored = labelled.getState().spaceLabelIds.map((id) => labelled.getState().spaceLabelsById[id]);
   expect(restored.map((label) => label?.room_type)).toEqual(['living_room']);
+});
+
+it('opening a model closes the Space Labeller of the last one, so it never shows a zone the model does not have', () => {
+  const store = createGeometryStore({ defaultDefaultsPath: null });
+  const zoneId = store.getState().createPlaceholderZone();
+  const corners = square(0, 4);
+  store.getState().addElements(corners.map((start, i) => {
+    const end = corners[(i + 1) % corners.length]!;
+    return {
+      type: 'BuildingElementOpaque', name: `Wall ${i + 1}`, zoneId, height: 2.4, width: 4, area: 9.6,
+      pitch: 90, base_height: 0, parent_element: null, coordinates: [start, end],
+    };
+  }) as never);
+  store.getState().openSpaceLabeller(zoneId);
+  expect(store.getState().syncInferredSpaceLabelsForZone(zoneId).footprintCount).toBe(1);
+  store.getState().setSpaceLabellerSelectedLabelId(store.getState().spaceLabelIds[0]!, 'room_type');
+
+  // The same file opened again: the open gives its zone a new id.
+  store.getState().loadFromCSV(store.getState().generateCSV());
+
+  const state = store.getState();
+  expect(state.zones.some((zone) => zone.id === zoneId)).toBe(false);
+  expect(state.spaceLabellerOpen).toBe(false);
+  expect(state.spaceLabellerZoneId).toBeNull();
+  expect(state.spaceLabellerSelectedLabelId).toBeNull();
+  expect(state.spaceLabellerShownLabel).toBeNull();
+  expect(state.spaceInferenceWallPrintByZone).toEqual({});
+  // Opened again on the model's zone, the labeller finds the room.
+  const reopened = state.zones.find((zone) => !zone.isPlaceholder)!.id;
+  state.openSpaceLabeller(reopened);
+  store.getState().syncInferredSpaceLabelsForZone(reopened);
+  expect(store.getState().spaceLabelIds.length).toBe(1);
 });

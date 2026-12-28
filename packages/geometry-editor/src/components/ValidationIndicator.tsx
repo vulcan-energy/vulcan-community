@@ -3,8 +3,9 @@
 
 import React from 'react';
 import type { ValidationIssue } from '../geometry/validation/types';
+import { Tooltip } from './Tooltip';
 
-export type ValidationVariant = 'error' | 'warning' | 'info';
+type ValidationVariant = 'error' | 'warning' | 'info';
 
 const VALIDATION_PALETTE: Record<ValidationVariant, { background: string; border: string; foreground: string }> = {
   error: {
@@ -56,6 +57,7 @@ export const ValidationIndicator: React.FC<ValidationIndicatorProps> = ({
   return (
     <div
       className={`validation-indicator ${className}`}
+      data-variant={variant}
       title={title}
       style={{
         width: sizePx,
@@ -106,14 +108,15 @@ export const FieldValidationIndicator: React.FC<FieldValidationIndicatorProps> =
 
 interface ValidationPillProps {
   message: string;
-  title?: string;
+  /** The pill's hint on hover and focus, when it adds to the message. */
+  hint?: string;
   variant: ValidationVariant;
   onClick?: () => void;
 }
 
 export const ValidationPill: React.FC<ValidationPillProps> = ({
   message,
-  title,
+  hint,
   variant,
   onClick
 }) => {
@@ -121,10 +124,10 @@ export const ValidationPill: React.FC<ValidationPillProps> = ({
   const isClickable = !!onClick;
 
   return (
+    <Tooltip tier="hint" text={hint ?? null}>
     <button
       type="button"
       onClick={onClick}
-      title={title || message}
       style={{
         border: 'none',
         background: 'none',
@@ -150,6 +153,7 @@ export const ValidationPill: React.FC<ValidationPillProps> = ({
         {message}
       </div>
     </button>
+    </Tooltip>
   );
 };
 
@@ -167,15 +171,16 @@ export const ValidationCountBadges: React.FC<{
       ? `${count} ${count === 1 ? 'error' : 'errors'} to fix`
       : `${count} ${count === 1 ? 'warning' : 'warnings'} to check`;
     return (
-      <button
-        type="button"
-        className={`elements-panel__status-chip elements-panel__status-chip--${variant === 'error' ? 'critical' : 'warning'}`}
-        aria-label={`${name}. Go to the first ${variant}.`}
-        title={`${name}. Click to go to the first ${variant}.`}
-        onClick={() => onSelect(variant)}
-      >
-        {count}
-      </button>
+      <Tooltip tier="hint">
+        <button
+          type="button"
+          className={`elements-panel__status-chip elements-panel__status-chip--${variant === 'error' ? 'critical' : 'warning'}`}
+          aria-label={`${name}. Go to the ${count === 1 ? '' : 'next '}${variant}.`}
+          onClick={() => onSelect(variant)}
+        >
+          {count}
+        </button>
+      </Tooltip>
     );
   };
   return (

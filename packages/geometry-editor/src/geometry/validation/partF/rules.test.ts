@@ -262,9 +262,9 @@ describe('Part F pathway parity', () => {
       vents: Array.from({ length: 5 }, () => makeVent(150)), mechanicalVentilation: [makeMv('Intermittent MEV', 200)], labelledWetRooms });
     const message = (labelled: number) => findRule(input(labelled), 'imev_count')!.fullMessage;
     expect(message(0)).toBe('Part F: at least one intermittent MEV per wet room (3 wet rooms; current intermittent MEV count 1). '
-      + 'No space is labelled as a wet room: draw the internal walls to make rooms, then label them in the Space Labeller.');
+      + 'Add an intermittent MEV to each wet room. No space is labelled as a wet room: draw the internal walls to make rooms, then label them in the Space Labeller.');
     // Labelled wet rooms that differ from the count are the count's own fault: no hint.
-    expect(message(1)).toBe('Part F: at least one intermittent MEV per wet room (3 wet rooms; current intermittent MEV count 1).');
+    expect(message(1)).toBe('Part F: at least one intermittent MEV per wet room (3 wet rooms; current intermittent MEV count 1). Add an intermittent MEV to each wet room.');
   });
 
   it('iMEV count meets wet rooms but largest under kitchen threshold → large_imev', () => {
@@ -591,6 +591,16 @@ describe('Part F false-positive guards', () => {
     expect(partFInput).not.toBeNull();
     const findings = evaluatePartF(partFInput!);
     expect(findings.find((f) => f.rule === 'background_area_continuous')).toBeFalsy();
+  });
+
+  it('an unanswered cooker hood takes the No the run takes: 216 m³/h for the kitchen, not 108', () => {
+    const fan = { id: newId(), name: 'fan', type: 'MechanicalVentilation', vent_type: 'Intermittent MEV', parent_element: null,
+      coordinates: [{ x: 0, y: 0, z: 0 }], isPlaceholder: false, extra_json: { design_outdoor_air_flow_rate: 120 } } as unknown as MechanicalVentilation;
+    const kitchen = (hood?: boolean) => evaluatePartF(partFInputFromContext({ totalFloorAreaM2: 50, bedrooms: 1, habitableRooms: 2, wetRooms: 1,
+      bathrooms: 1, utilityRooms: 0, sanitaryAccommodations: 0, storeys: 1, isKitchenVentExternal: hood }, [fan])!).find((f) => f.rule === 'large_imev')?.required;
+    expect(kitchen()).toBe(216);
+    expect(kitchen(false)).toBe(216);
+    expect(kitchen(true)).toBeUndefined();
   });
 
   it('partFInputFromContext is pure when defaults arg is omitted (no global cache read)', () => {

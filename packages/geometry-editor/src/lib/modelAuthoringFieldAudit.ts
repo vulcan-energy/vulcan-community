@@ -102,6 +102,21 @@ function stringTypes(node: GeometrySchemaNode): string[] {
   return Array.from(new Set(types));
 }
 
+/**
+ * Keys the editor sets itself from the element, subtype or system the assessor chose, so no
+ * assessor edits them: the `type` of an element, system, shading or treatment, and the
+ * `wet_emitter_type` that the emitter subtype fixes. A field whose schema is one constant is
+ * excluded for the same reason.
+ */
+const EDITOR_SET_KEYS: ReadonlySet<string> = new Set(['type', 'wet_emitter_type']);
+
+/** A value the assessor types or picks: not an object or array, which only hold other fields. */
+function isLeafSchema(node: GeometrySchemaNode, propertyKey: string): boolean {
+  if (EDITOR_SET_KEYS.has(propertyKey) || 'const' in node) return false;
+  if (stringTypes(node).some((type) => type === 'object' || type === 'array')) return false;
+  return !isRecord(node.properties) && !isRecord(node.items);
+}
+
 function isNumericSchema(node: GeometrySchemaNode): boolean {
   if (stringTypes(node).some((type) => type === 'number' || type === 'integer')) return true;
   if (Array.isArray(node.enum) && node.enum.length > 0) {
@@ -144,9 +159,10 @@ function childEntries(value: unknown): Array<[string, GeometrySchemaNode]> {
  * hand-selected; the field paths are derived here and are never registered a
  * second time in tests or audit scripts.
  */
-export function collectModelAuthoringNumericFields(
+function collectModelAuthoringNumericFields(
   schemaPort: GeometrySchemaPort,
   configuration: ModelAuthoringFieldConfiguration,
+  fieldKind: 'numeric' | 'leaf' = 'numeric',
 ): ModelAuthoringNumericField[] {
   if (schemaPort.availability !== 'available') return [];
   const schema = schemaPort.getElementSubschema(
@@ -178,7 +194,7 @@ export function collectModelAuthoringNumericFields(
       const effectiveSchema = refSchema
         ? ({ ...refSchema, ...propertySchema } as GeometrySchemaNode)
         : propertySchema;
-      if (isNumericSchema(effectiveSchema)) {
+      if (fieldKind === 'leaf' ? isLeafSchema(effectiveSchema, propertyKey) : isNumericSchema(effectiveSchema)) {
         const presentation = resolveFieldPresentation({
           ...configuration,
           propertyKey,
@@ -237,7 +253,7 @@ function metadataFieldContext(metadataKey: string): Omit<ModelAuthoringFieldConf
  * registry itself. This keeps tests and audit tooling from owning a parallel
  * list of UI-only fields or their units.
  */
-export function collectMetadataModelAuthoringNumericFields(
+function collectMetadataModelAuthoringNumericFields(
   schemaPort: GeometrySchemaPort,
   modes: readonly GeometrySchemaMode[] = BOTH_SCHEMA_MODES,
 ): ModelAuthoringNumericField[] {
@@ -276,9 +292,10 @@ export function collectMetadataModelAuthoringNumericFields(
 export function collectVisibleModelAuthoringNumericFields(
   schemaPort: GeometrySchemaPort,
   configurations: readonly ModelAuthoringFieldConfiguration[] = MODEL_AUTHORING_FIELD_CONFIGURATIONS,
+  fieldKind: 'numeric' | 'leaf' = 'numeric',
 ): ModelAuthoringNumericField[] {
   const fields = configurations.flatMap((configuration) =>
-    collectModelAuthoringNumericFields(schemaPort, configuration));
+    collectModelAuthoringNumericFields(schemaPort, configuration, fieldKind));
   const modes = Array.from(new Set(configurations.map(({ mode }) => mode)));
   fields.push(...collectMetadataModelAuthoringNumericFields(schemaPort, modes));
 
@@ -314,6 +331,21 @@ export function collectVisibleModelAuthoringNumericFields(
 
 function formatRawCandidate(candidate: FieldUnitCandidate): string {
   return `${candidate.source}:${candidate.raw}=>${candidate.normalized}`;
+}
+
+/** Fields an assessor can reach that show no description, in the format the gap diagnostics use. */
+export function missingDescriptionDiagnostics(
+  fields: readonly ModelAuthoringNumericField[],
+): string[] {
+  return fields
+    .flatMap(({ configuration, propertyPath, presentation }) => presentation.description?.trim() ? [] : [[
+      `mode=${configuration.mode}`,
+      `type=${configuration.elementType}`,
+      `subtype=${configuration.subtype ?? '-'}`,
+      `path=${propertyPath}`,
+      `metadata=${presentation.overrideMetadata?.key ?? presentation.schemaInfo?.source ?? '-'}`,
+    ].join(' ')])
+    .sort((a, b) => a.localeCompare(b));
 }
 
 /** Stable, grep-friendly failure output shared by tests and the CLI audit. */

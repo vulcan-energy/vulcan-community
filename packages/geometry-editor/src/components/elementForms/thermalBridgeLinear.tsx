@@ -25,11 +25,12 @@
 // shortcut buttons below) and moves here with its only caller.
 
 import { useEffect, useRef } from 'react';
-import type { Element } from '../../geometry/types';
+import type { Element, ThermalBridgeLinear } from '../../geometry/types';
 import { useGeometryStore } from '../../stores/geometryStore';
 import { junctionPsiSource } from '../../lib/junctionPsiDefaultsCsv';
 import { isServiceLineElementType } from '../../lib/serviceLineDrawModes';
 import { baseLinearPsiForJunction, getPApportionedLinearPsiForEditor } from '../../geometry/thermalBridge/linearTbPsi';
+import { hasOutdatedCalculatedPsi, solveOfCalculatedPsi } from '../../geometry/thermalBridge/calculatedPsi';
 import { StandardInput } from '../StandardInput';
 import { numericInputProps, useDecimalInput, type NumericDraftInputBinding } from './formPrimitives';
 import {
@@ -42,12 +43,20 @@ import type { ElementFormModule, ElementFormStateCtx } from './types';
 import { ResetFieldButton } from '../ResetFieldButton';
 import { SourceNote } from '../FieldSource';
 
+const PSI_LABEL = 'Linear thermal transmittance (W/m·K):';
+
 /** Compact ψ for button labels (e.g. 0.05, 1, −0.09). TBL-only — moved from
  * ElementCreator.tsx with its only caller below. */
 function formatPsiButtonLabel(v: number): string {
   if (!Number.isFinite(v)) return '';
   const s = v.toFixed(4).replace(/\.?0+$/, '');
   return s === '-0' ? '0' : s;
+}
+
+/** The ψ as the field shows it: a calculated one rounded (the element keeps every digit), any other as it was entered. */
+function shownPsi(element: ThermalBridgeLinear): number | string | undefined {
+  const psi = element.linear_thermal_transmittance;
+  return typeof psi === 'number' && solveOfCalculatedPsi(element) ? formatPsiButtonLabel(psi) : psi;
 }
 
 export interface ThermalBridgeLinearFormState {
@@ -62,6 +71,7 @@ export interface ThermalBridgeLinearFormState {
 }
 
 function useFormState(ctx: ElementFormStateCtx): ThermalBridgeLinearFormState {
+  const { selection, getElementById, selectedElementV } = ctx;
   const linearThermalTransmittanceInput = useDecimalInput(
     '',
     ctx.commitElementNumericField('linear_thermal_transmittance'),
@@ -82,17 +92,14 @@ function useFormState(ctx: ElementFormStateCtx): ThermalBridgeLinearFormState {
   // (elementForms/serviceLine.tsx); this is what's left behind. Same dep shape and
   // ref idiom as that hook's own effect.
   useEffect(() => {
-    void ctx.selectedElementV;
-    if (ctx.selection?.type !== 'element' && ctx.selection?.type !== 'global') return;
-    const el = ctx.getElementById(ctx.selection.id);
+    void selectedElementV;
+    if (selection?.type !== 'element' && selection?.type !== 'global') return;
+    const el = getElementById(selection.id);
     if (!el || !isServiceLineElementType(el.type)) return;
     if (el.type === 'ThermalBridgeLinear') {
-      linearThermalTransmittanceInputSetValueRef.current(
-        'linear_thermal_transmittance' in el ? el.linear_thermal_transmittance ?? 0 : 0,
-      );
+      linearThermalTransmittanceInputSetValueRef.current(shownPsi(el) ?? 0);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally only when selection or element version changes
-  }, [ctx.selection?.type, ctx.selection?.id, ctx.selectedElementV, ctx.getElementById]);
+  }, [selection?.type, selection?.id, selectedElementV, getElementById]);
 
   return {
     linearThermalTransmittanceInput,
@@ -111,9 +118,7 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
   hydrate(state, element) {
     if (element.type !== 'ThermalBridgeLinear') return;
     hydrateServiceLineFromElement(state.serviceLine, element);
-    state.linearThermalTransmittanceInput.setValue(
-      'linear_thermal_transmittance' in element ? element.linear_thermal_transmittance ?? '' : '',
-    );
+    state.linearThermalTransmittanceInput.setValue(shownPsi(element) ?? '');
   },
 
   reset(state) {
@@ -154,15 +159,13 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
     const rawJunctionType = element?.extra_json?.junction_type;
     const junctionType = typeof rawJunctionType === 'string' ? rawJunctionType : undefined;
     const currentPsi = linearThermalTransmittanceInput.value;
-    const currentPsiNumber = typeof currentPsi === 'number' ? currentPsi : Number(currentPsi);
+    const isCalculated = element.type === 'ThermalBridgeLinear' && solveOfCalculatedPsi(element) !== null;
+    // An out-of-date one can hold the ψ of the whole junction: the release of 22 December 2026 wrote it to each home.
+    const isThisHomesShare = isCalculated && !hasOutdatedCalculatedPsi(element);
+    // The field shows a calculated ψ rounded: compare what the element holds.
+    const currentPsiNumber = isCalculated ? element.linear_thermal_transmittance! : currentPsi === '' || currentPsi == null ? NaN : Number(currentPsi);
 
-    const defaultTablePsi =
-      junctionType &&
-      currentPsi !== '' &&
-      currentPsi !== undefined &&
-      currentPsi !== null
-        ? baseLinearPsiForJunction(junctionType, null)
-        : undefined;
+    const defaultTablePsi = junctionType ? baseLinearPsiForJunction(junctionType, null) : undefined;
     const workspacePsi =
       junctionType &&
       currentPsi !== '' &&
@@ -208,42 +211,43 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
     };
 
     // The Table 3.7 value is the field's source, in its label row; the file's and the half-party values stay as chips under it.
-    const psiTag = defaultTablePsi === undefined ? undefined : currentPsiNumber === defaultTablePsi ? (
-      <SourceNote>default · Table 3.7</SourceNote>
-    ) : (
+    // A calculated ψ has its own source there, and the Table 3.7 chip goes under the field with the others.
+    const tableChip = defaultTablePsi === undefined || currentPsiNumber === defaultTablePsi ? null : (
       <ResetFieldButton
         align="note"
         onClick={() => applyPsi(defaultTablePsi)}
-        title={`Table 3.7 default for ${junctionType}`}
+        hint={`Table 3.7 default for ${junctionType}`}
         ariaLabel={`Linear thermal transmittance: use default, ${formatPsiButtonLabel(defaultTablePsi)}`}
         label={`Use default: ${formatPsiButtonLabel(defaultTablePsi)}`}
       />
     );
+    const psiTag = isCalculated ? <SourceNote>from the junction calculation</SourceNote>
+      : tableChip ?? (defaultTablePsi === undefined ? undefined : <SourceNote>default · Table 3.7</SourceNote>);
 
     return (
       <>
         {ctx.junctionType}
-        {renderServiceLineCoreFields(serviceLine, ctx, {
-          lengthLabel: (mode) =>
-            mode === 'vertical'
-              ? 'Vertical Length (m):'
-              : mode === 'slope'
-                ? 'Actual Slope Length (m):'
-                : 'Plan Length (m):',
-          lengthReadOnlyWhenVertical: false,
-          zRefKeys: ['tb_z0', 'tb_z1'],
-          showActualLengthWhenSlope: false,
-        })}
-        {renderFieldLabel('Linear Thermal Transmittance (W/m·K):', elementType, undefined, psiTag)}
+        {renderFieldLabel(ctx.fieldId('linear_thermal_transmittance'), PSI_LABEL, elementType, undefined, psiTag)}
         <div className="element-input" ref={ctx.registerBaseFieldRefs('linear_thermal_transmittance')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <StandardInput
-              {...numericInputProps(linearThermalTransmittanceInput)}
-              unit={fieldUnit('linear_thermal_transmittance')}
-              variant="ghost"
-              size="md"
-              style={{ flex: 1 }}
-            />
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px' }}>
+            <div style={{ flex: '1 1 120px' }}>
+              <StandardInput
+                id={ctx.fieldId('linear_thermal_transmittance')}
+                {...numericInputProps(linearThermalTransmittanceInput)}
+                unit={fieldUnit('linear_thermal_transmittance')}
+                variant="ghost"
+                size="md"
+              />
+            </div>
+            {DetailedJunctionControl && selection ? (
+              <DetailedJunctionControl
+                elementId={selection.id}
+                onAdoptPsi={(psiWPerMK) => {
+                  linearThermalTransmittanceInput.setValue(formatPsiButtonLabel(psiWPerMK));
+                }}
+                onHostReadinessAction={onHostReadinessAction}
+              />
+            ) : null}
           </div>
           {(() => {
                 const tableShortcuts =
@@ -262,19 +266,20 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
                           <ResetFieldButton
                             align="note"
                             onClick={() => applyPsi(workspacePsi)}
-                            title={`${junctionPsiSourceLabel} value for ${junctionType}`}
+                            hint={`${junctionPsiSourceLabel} value for ${junctionType}`}
                             ariaLabel={`Linear thermal transmittance: use ${junctionPsiSourceLabel}, ${formatPsiButtonLabel(workspacePsi)}`}
                             label={`Use ${junctionPsiSourceLabel}: ${formatPsiButtonLabel(workspacePsi)}`}
                           />
                         )}
                       {pApportionedPsi !== undefined &&
+                        !isThisHomesShare &&
                         Math.abs(currentPsiNumber - pApportionedPsi) > 1e-9 && (
                           <ResetFieldButton
                             align="note"
                             onClick={() => applyPsi(pApportionedPsi)}
-                            title="P1–P3: half the tabulated ψ for a party wall or an adjacent conditioned space, from the linked line"
-                            ariaLabel={`Linear thermal transmittance: use half the party value, ${formatPsiButtonLabel(pApportionedPsi)}`}
-                            label={`Use half the party value: ${formatPsiButtonLabel(pApportionedPsi)}`}
+                            hint="The default value divided by the number of homes that share this junction, from the linked line"
+                            ariaLabel={`Linear thermal transmittance: divide by the number of homes, ${formatPsiButtonLabel(pApportionedPsi)}`}
+                            label={`Divide by the number of homes: ${formatPsiButtonLabel(pApportionedPsi)}`}
                           />
                         )}
                     </>
@@ -291,20 +296,23 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
                       marginTop: 4,
                     }}
                   >
+                    {isCalculated ? tableChip : null}
                     {tableShortcuts}
-                    {DetailedJunctionControl && selection ? (
-                      <DetailedJunctionControl
-                        elementId={selection.id}
-                        onAdoptPsi={(psiWPerMK) => {
-                          linearThermalTransmittanceInput.setValue(psiWPerMK);
-                        }}
-                        onHostReadinessAction={onHostReadinessAction}
-                      />
-                    ) : null}
                   </div>
                 );
               })()}
         </div>
+        {renderServiceLineCoreFields(serviceLine, ctx, {
+          lengthLabel: (mode) =>
+            mode === 'vertical'
+              ? 'Vertical length (m):'
+              : mode === 'slope'
+                ? 'Actual slope length (m):'
+                : 'Plan length (m):',
+          lengthReadOnlyWhenVertical: false,
+          zRefKeys: ['tb_z0', 'tb_z1'],
+          showActualLengthWhenSlope: false,
+        })}
       </>
     );
   },

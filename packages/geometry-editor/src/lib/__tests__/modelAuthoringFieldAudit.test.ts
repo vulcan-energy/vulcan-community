@@ -12,6 +12,7 @@ import {
 import {
   collectVisibleModelAuthoringNumericFields,
   fieldPresentationGapDiagnostics,
+  missingDescriptionDiagnostics,
   MODEL_AUTHORING_FIELD_CONFIGURATIONS,
 } from '../modelAuthoringFieldAudit';
 
@@ -76,6 +77,17 @@ describe('model-authoring field-unit completeness', () => {
     expect(
       diagnostics,
       `Unresolved/conflicting model-authoring units:\n${diagnostics.join('\n')}`,
+    ).toEqual([]);
+  });
+
+  it('gives every field an assessor edits a description', () => {
+    // Every number, text, choice and yes/no field, except the keys the editor sets itself.
+    const fields = collectVisibleModelAuthoringNumericFields(canonicalGeometrySchemaPort, undefined, 'leaf');
+    const diagnostics = missingDescriptionDiagnostics(fields);
+
+    expect(
+      diagnostics,
+      `Fields with no description (add one to schemaDescriptionOverrides.ts):\n${diagnostics.join('\n')}`,
     ).toEqual([]);
   });
 

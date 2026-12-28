@@ -27,6 +27,9 @@ describe('HEM:EPC schema resolvers', () => {
     expect(mv('Positive input ventilation').properties).not.toHaveProperty('leakage_when_stopped');
     expect(mv('Centralised continuous MEV').properties).toHaveProperty('installation_type');
     expect(mv('Centralised continuous MEV').properties).not.toHaveProperty('mvhr_location');
+    // The engine needs both to find a decentralised fan's product data, and takes neither for a central unit.
+    expect(mv('Decentralised continuous MEV').required).toEqual(expect.arrayContaining(['configuration', 'location']));
+    for (const field of ['configuration', 'location']) expect(mv('Centralised continuous MEV').properties).not.toHaveProperty(field);
   });
 
   it('carries element conditions so they show while editing', () => {
@@ -68,9 +71,9 @@ describe('HEM:EPC conditions in the live validation', () => {
     const none = run(wall);
     expect(none).toContain(UR);
     expect(none).toContain('Enter the orientation (°)');
-    expect(none).toContain('Choose yes or no for unheated pitched roof');
-    expect(run({ ...wall, u_value: 0.3, thermal_resistance_construction: 3 })).toContain(`${UR.slice(0, -1)}, not both.`);
-    expect(run({ ...wall, u_value: 0.3 })).not.toContain(UR);
+    expect(none).toContain("Set Unheated pitched roof to Yes if a cold loft is under slope 'Wall', or to No if a heated space is.");
+    expect(run({ ...wall, extra_json: { u_value: 0.3, thermal_resistance_construction: 3 } })).toContain(`${UR.slice(0, -1)}, not both.`);
+    expect(run({ ...wall, extra_json: { u_value: 0.3 } })).not.toContain(UR);
     // Layers give both (the converter derives them): nothing to state, and no stored copy is asked for.
     const layers = { schemaVersion: 1, assemblyId: 'a', appliedAt: 't', assemblySnapshot: { layers: [] } };
     expect(run({ ...wall, extra_json: { vulcan_assembly_v1: layers } })).not.toContain(UR);

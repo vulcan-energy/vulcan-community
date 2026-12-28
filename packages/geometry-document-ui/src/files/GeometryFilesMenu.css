@@ -37,11 +37,6 @@
   transform: translateY(-1px);
 }
 
-.geometry-files-menu-root .files-button:focus {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: 2px;
-}
-
 .geometry-files-menu-root .files-button svg {
   flex-shrink: 0;
   color: var(--text-primary);
@@ -174,12 +169,12 @@
   cursor: pointer;
 }
 
-.geometry-files-menu .files-dropdown-folder-btn:hover:not(:disabled) {
+.geometry-files-menu .files-dropdown-folder-btn:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--hover-bg);
   border-color: var(--border-hover);
 }
 
-.geometry-files-menu .files-dropdown-folder-btn:disabled {
+.geometry-files-menu .files-dropdown-folder-btn:is(:disabled, [aria-disabled="true"]) {
   cursor: default;
   opacity: 0.6;
 }
@@ -390,7 +385,7 @@
 
 /* A focused row shows its outline round the row and its ⋯. */
 .geometry-files-menu.files-dropdown .files-dropdown-item-container:has(.files-dropdown-item:focus-visible) {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 
@@ -418,7 +413,7 @@
   background: var(--hover-bg);
 }
 
-.geometry-files-menu .files-dropdown-item:disabled {
+.geometry-files-menu .files-dropdown-item:is(:disabled, [aria-disabled="true"]) {
   cursor: default;
 }
 
@@ -505,11 +500,6 @@
   height: 26px;
 }
 
-.geometry-files-menu .files-dropdown-more-btn:focus-visible {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: 0;
-}
-
 .geometry-files-menu .files-dropdown-more-btn[aria-expanded="true"] {
   background: var(--selected-bg, var(--hover-bg));
   color: var(--text-primary);
@@ -555,24 +545,24 @@
   cursor: pointer;
 }
 
-.geometry-files-menu .files-action-menu-item:hover:not(:disabled),
+.geometry-files-menu .files-action-menu-item:hover:not(:disabled, [aria-disabled="true"]),
 .geometry-files-menu .files-action-menu-item:focus-visible,
 .geometry-files-menu .files-action-menu-item:focus,
 .geometry-files-menu .files-action-menu-item--open {
   background: var(--hover-bg);
-  outline: none;
+  outline-offset: -2px;
 }
 
-.geometry-files-menu .files-action-menu-item:disabled {
+.geometry-files-menu .files-action-menu-item:is(:disabled, [aria-disabled="true"]) {
   cursor: default;
   color: var(--text-muted);
 }
 
-.geometry-files-menu .files-action-menu-item--danger:not(:disabled) {
+.geometry-files-menu .files-action-menu-item--danger:not(:disabled, [aria-disabled="true"]) {
   color: var(--error-text);
 }
 
-.geometry-files-menu .files-action-menu-item--danger:hover:not(:disabled),
+.geometry-files-menu .files-action-menu-item--danger:hover:not(:disabled, [aria-disabled="true"]),
 .geometry-files-menu .files-action-menu-item--danger:focus {
   background: var(--error-bg);
 }
@@ -730,10 +720,6 @@
   background: var(--hover-bg);
 }
 
-.geometry-files-menu .fproj-scope:focus-visible {
-  outline: 2px solid var(--accent-primary);
-}
-
 .geometry-files-menu .files-dropdown-header {
   position: relative;
 }
@@ -760,7 +746,7 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.geometry-files-menu .fproj-scope:disabled {
+.geometry-files-menu .fproj-scope:is(:disabled, [aria-disabled="true"]) {
   cursor: not-allowed;
   opacity: 0.55;
 }
@@ -811,7 +797,7 @@
 .geometry-files-menu .fproj-menu-project-select:hover,
 .geometry-files-menu .fproj-menu-project-select:focus-visible {
   background: var(--hover-bg);
-  outline: none;
+  outline-offset: -2px;
 }
 
 .geometry-files-menu .fproj-menu-item--selected,
@@ -908,15 +894,15 @@
 .geometry-files-menu .fproj-menu-membership-button:focus-visible {
   border-color: var(--accent-primary, var(--accent-primary));
   color: var(--accent-text);
-  outline: none;
+  outline-offset: -2px;
 }
 
-.geometry-files-menu .fproj-menu-membership-button:disabled {
+.geometry-files-menu .fproj-menu-membership-button:is(:disabled, [aria-disabled="true"]) {
   cursor: not-allowed;
   opacity: 0.45;
 }
 
-.geometry-files-menu .fproj-menu-membership-button:disabled:hover {
+.geometry-files-menu .fproj-menu-membership-button:is(:disabled, [aria-disabled="true"]):hover {
   border-color: var(--border-subtle, var(--border-subtle));
   color: var(--text-secondary, var(--text-muted));
 }
@@ -931,7 +917,7 @@
 .geometry-files-menu .fproj-menu-icon-button:focus-visible {
   background: var(--hover-bg);
   color: var(--text-primary);
-  outline: none;
+  outline-offset: -2px;
 }
 
 .geometry-files-menu .fproj-menu-icon-button--danger:hover,
@@ -985,16 +971,15 @@
   cursor: pointer;
 }
 
-.geometry-files-menu .fproj-menu-create button:disabled {
+.geometry-files-menu .fproj-menu-create button:is(:disabled, [aria-disabled="true"]) {
   cursor: not-allowed;
   opacity: 0.45;
 }
 
-.geometry-files-menu .fproj-menu-create button:hover:not(:disabled),
-.geometry-files-menu .fproj-menu-create button:focus-visible:not(:disabled) {
+.geometry-files-menu .fproj-menu-create button:hover:not(:disabled, [aria-disabled="true"]),
+.geometry-files-menu .fproj-menu-create button:focus-visible:not(:disabled, [aria-disabled="true"]) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
-  outline: none;
 }
 
 .geometry-files-menu .files-dropdown-project-actions .btn-batch-workflow {
@@ -1014,13 +999,13 @@
   flex-shrink: 0;
 }
 
-.geometry-files-menu .files-dropdown-project-actions .btn-batch-workflow:hover:not(:disabled) {
+.geometry-files-menu .files-dropdown-project-actions .btn-batch-workflow:hover:not(:disabled, [aria-disabled="true"]) {
   border-color: var(--accent-primary, var(--accent-primary));
   color: var(--accent-text);
   background: var(--hover-bg);
 }
 
-.geometry-files-menu .files-dropdown-project-actions .btn-batch-workflow:disabled {
+.geometry-files-menu .files-dropdown-project-actions .btn-batch-workflow:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.45;
   cursor: not-allowed;
 }

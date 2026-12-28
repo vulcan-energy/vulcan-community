@@ -60,6 +60,8 @@
 .roof-section__roof { fill: var(--accent-primary); fill-opacity: 0.18; stroke: var(--text-secondary); stroke-width: 2; stroke-linejoin: round; }
 .roof-section__roof--void { fill: var(--text-muted); fill-opacity: 0.12; }
 .roof-section__room { fill: var(--accent-primary); fill-opacity: 0.22; }
+/* The room a Room position choice would draw: the drawing guide's lime, dashed, as a choice's preview on the plan. */
+.roof-section__preview { fill: var(--canvas-drawing-guide-fill); stroke: var(--canvas-drawing-guide); stroke-width: 2; stroke-dasharray: 5 3; }
 .roof-section__wall { stroke: var(--accent-primary); stroke-width: 2; stroke-linecap: round; }
 .roof-section__eaves { stroke: var(--text-secondary); stroke-width: 2; stroke-linecap: round; }
 .roof-section__svg .roof-section__fill { fill: var(--text-muted); }
@@ -70,4 +72,4 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
-.roof-section__svg .roof-section__link:focus-visible { outline: 1px solid var(--accent-primary); }
+.roof-section__svg .roof-section__link:focus-visible { outline: 1px solid var(--focus-ring-color); }

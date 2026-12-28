@@ -6,12 +6,15 @@ import type {
   GeometrySchemaMode,
   GeometrySchemaParameterInfo,
   GeometrySchemaPort,
-} from '../../../../../geometry-editor-host/src/schemaPort';
+} from '../../../../geometry-editor-host/src/schemaPort';
 import {
   normalizeFieldUnit,
   resolveFieldPresentation,
   sentenceCaseLabel,
 } from '../fieldPresentation';
+import core from '../../../../../data/schemas/core-input.schema.json';
+import fhs from '../../../../../data/schemas/input_fhs.schema.json';
+import { readRecord } from '../jsonTypes';
 import { resolveFieldLabelContent } from '../schemaDescriptionOverrides';
 
 function schemaInfo(
@@ -181,7 +184,7 @@ describe('resolveFieldPresentation', () => {
       label: 'Width (m)',
     }, schemaPort(() => null));
 
-    expect(result.overrideMetadata?.key).toBe('width_BuildingElementAdjacentConditionedSpace');
+    expect(result.overrideMetadata?.key).toBe('BuildingElementAdjacentConditionedSpace:width');
     expect(result.unit).toMatchObject({
       status: 'resolved',
       display: 'm',
@@ -219,7 +222,7 @@ describe('resolveFieldPresentation', () => {
   it('classifies fraction explicitly without percentage conversion', () => {
     const result = resolveFieldPresentation({
       mode: 'core',
-      propertyKey: 'frame_area_fraction',
+      propertyKey: 'trans_red',
       elementType: 'BuildingElementTransparent',
     }, schemaPort(() => null));
 
@@ -239,6 +242,11 @@ describe('resolveFieldPresentation', () => {
     }, schemaPort(() => null));
 
     expect(result.unit).toEqual({ status: 'unitless', source: 'semantic_unitless' });
+  });
+
+  // The label says "fraction", and a g-value has no unit: the box shows neither.
+  it.each(['frame_area_fraction', 'g_value'])('shows no unit in a window\'s %s', (propertyKey) => {
+    expect(resolveFieldPresentation({ mode: 'fhs', propertyKey, elementType: 'BuildingElementTransparent' }, schemaPort(() => null)).unit.status).toBe('unitless');
   });
 
   it('reports an unclassified numeric field as unresolved', () => {
@@ -278,7 +286,7 @@ describe('resolveFieldPresentation', () => {
     ['core', 'BuildingElementOpaque', undefined, 'pitch', '°'],
     ['core', 'BuildingElementOpaque', undefined, 'u_value', 'W/m²·K'],
     ['core', 'BuildingElementOpaque', undefined, 'areal_heat_capacity', 'J/m²·K'],
-    ['core', 'BuildingElementTransparent', undefined, 'frame_area_fraction', 'fraction'],
+    ['core', 'BuildingElementTransparent', undefined, 'trans_red', 'fraction'],
     ['core', 'BuildingElementTransparent', undefined, 'max_window_open_area', 'm²'],
     ['fhs', 'HotWaterDemand', 'MixerShower', 'flowrate', 'L/min'],
     ['fhs', 'HotWaterDemand', 'Bath', 'size', 'L'],
@@ -346,17 +354,17 @@ describe('resolveFieldLabelContent (R4.6b-3 label content rule)', () => {
       'Heat Storage kJ Per K Above Phase Transition',
       'Heat Storage kJ Per K Above Phase Transition',
     ],
-    // Different letters: curated copy, kept verbatim (Core's `ach_*` divergence).
-    ['ach_max_static_calcs', 'ACH Maximum Static Calcs', 'ACH Maximum Static Calcs'],
+    // A field label (field_labels.json) beats the schema's title, whose "ACH" and "Calcs" an assessor would decode.
+    ['ach_max_static_calcs', 'ACH Maximum Static Calcs', 'Highest air changes per hour for the heat loss calculation'],
+    ['time_constant_onoff_operation', undefined, 'On/off time constant'],
     // Step 1: stripped where the row demonstrably still shows `mm`...
-    ['external_diameter_mm', undefined, 'External Diameter'],
+    ['external_diameter_mm', undefined, 'External diameter'],
     // ...and NOT stripped where nothing else would show it.
     ['inlet_diameter_mm', undefined, 'Inlet diameter'],
     // Step 0: an override beats a title the rule would otherwise have to derive around.
     ['sup_air_flw_ctrl', 'SupplyAirFlowRateControlType', 'Supply Air Flow Rate Control'],
     ['test_data_EN14825', 'Test Data En14825', 'Test Data EN14825'],
-    // Step 3 on a key-derived label, both spellings and both profiles' `u_value`.
-    ['time_constant_onoff_operation', undefined, 'Time Constant On/Off Operation'],
+    // Step 3 on a key-derived label, both profiles' `u_value`.
     ['min_temp_diff_flow_return_for_hp_to_operate', undefined, 'Minimum flow-return temperature difference'],
     ['u_value', undefined, 'U-Value'],
     ['u_value', 'U-Value', 'U-Value'],
@@ -379,14 +387,43 @@ describe('window opening tooltips', () => {
   // HEM: free_area_height is "corrected for obstruction due to the window frame of the openable
   // section"; max_window_open_area "ignor[es] the obstructing affect of the frame of the openable
   // part" (hem_engine_upstream/src/input.rs). The area is geometric: HEM applies its own Cd.
-  it('asks for the geometric area of the part that opens, not an airflow area', async () => {
+  it('says the open area is the equivalent area from Approved Document O, and how to type another', async () => {
     const { TOOLTIP_OVERRIDES } = await import('../schemaDescriptionOverrides');
     const area = TOOLTIP_OVERRIDES.max_window_open_area.description;
-    expect(area).not.toMatch(/airflow|free area/i);
-    expect(area).toMatch(/height × width of the part that opens/);
-    expect(area).toMatch(/Do not take off its frame/);
+    // The owner's decision (4 Dec): the open area is AD O's equivalent area, no longer height × width.
+    expect(area).toMatch(/equivalent area of the part that opens/);
+    expect(area).toMatch(/Approved Document O Tables D1 to D9/);
+    expect(area).toMatch(/BS EN 13141-1/);
     const height = TOOLTIP_OVERRIDES.free_area_height.description;
     expect(height).not.toMatch(/free/i);
     expect(height).toMatch(/part that opens/);
   });
+});
+
+it.each([['core', core], ['fhs', fhs]] as const)('shows a unit beside each power, energy and heat loss of a system (%s): a power in watts typed as kW is 1,000 times too much', (mode, root) => {
+  const schema = root as Record<string, unknown>;
+  const noUnit = new Set<string>();
+  let read = 0;
+  const walk = (value: unknown, subtype: string, seen: readonly string[]) => {
+    if (!value || typeof value !== 'object') return;
+    const node = readRecord(value);
+    if (typeof node.$ref === 'string') {
+      const name = node.$ref.split('/').pop()!;
+      if (!seen.includes(name)) walk(readRecord(schema.$defs)[name], subtype, [...seen, name]);
+    }
+    for (const key of ['anyOf', 'oneOf', 'allOf']) for (const branch of Array.isArray(node[key]) ? node[key] as unknown[] : []) walk(branch, subtype, seen);
+    for (const key of ['then', 'else', 'items', 'additionalProperties']) walk(node[key], subtype, seen);
+    for (const [key, field] of Object.entries(readRecord(node.properties))) {
+      const types = [readRecord(field), ...(Array.isArray(readRecord(field).anyOf) ? (readRecord(field).anyOf as unknown[]).map(readRecord) : [])].map(({ type }) => type);
+      if (types.includes('number') && /power|pwr|electricity|energy|loss|storage_capacity/i.test(key)) {
+        read += 1;
+        const { unit } = resolveFieldPresentation({ mode, propertyKey: key, elementType: 'System', subtype, schemaNode: readRecord(field) });
+        if (unit.status !== 'resolved' && unit.status !== 'unitless') noUnit.add(`${subtype}.${key}: ${unit.status}`);
+      }
+      walk(field, subtype, seen);
+    }
+  };
+  for (const subtype of ['HeatSourceWet', 'HotWaterSource', 'PreHeatedWaterSource', 'SpaceHeatSystem', 'SpaceCoolSystem']) walk(readRecord(schema.properties)[subtype], subtype, []);
+  expect([...noUnit]).toEqual([]);
+  expect(read).toBeGreaterThan(20);
 });

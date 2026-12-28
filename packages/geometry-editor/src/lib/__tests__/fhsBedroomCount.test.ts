@@ -12,12 +12,12 @@ import { describe, expect, it } from 'vitest';
 import { fhsBedroomCountIssue } from '../globalSettingsValidation';
 
 describe('fhsBedroomCountIssue', () => {
-  it('flags zero bedrooms', () => {
-    expect(fhsBedroomCountIssue(0)).toMatch(/at least one bedroom/i);
+  it('flags zero bedrooms, naming HEM:FHS, which refuses it', () => {
+    expect(fhsBedroomCountIssue(0)).toBe('HEM:FHS sets the occupancy from one bedroom up, and a bedsit counts as one. Label a space as a bedroom, or enter the number of bedrooms.');
   });
 
   it('flags negative counts', () => {
-    expect(fhsBedroomCountIssue(-1)).toMatch(/at least one bedroom/i);
+    expect(fhsBedroomCountIssue(-1)).toMatch(/from one bedroom up/);
   });
 
   it('accepts one or more bedrooms', () => {

@@ -128,6 +128,7 @@ export function renderWallPitchField(
     updateElement,
     fieldUnit,
     renderFieldLabel,
+    fieldId,
     selectedShape,
     selectedElement,
     elementsById,
@@ -143,11 +144,15 @@ export function renderWallPitchField(
   return (
     <>
       {renderFieldLabel(
+        fieldId('pitch'),
         selectedShape === 'polygon' ? 'Surface:' : 'Pitch (degrees):',
         elementType,
         'pitch',
         inherited ? <ParentSourceNote parentName={parentElement} zoneId={ctx.selectedElement?.zoneId} ctx={ctx} />
           : partDrawn ? <SourceNote>{PART_DRAWN_SOURCE}</SourceNote> : undefined,
+        // The typed pitch's own commit, where the field takes a typed pitch.
+        selectedShape === 'polygon' || inherited || partDrawn ? undefined
+          : { put: ({ pitch: next }) => pitchDraftInput.commitRawValue(String(next)) },
       )}
       <div
         className="element-input"
@@ -158,11 +163,10 @@ export function renderWallPitchField(
           selectedElement,
           Object.values(elementsById).filter((element) => element.zoneId === selectedElement.zoneId),
         ) ? (
-          <div className="field-source-note">
-            Internal floor. Counts as treated floor area.
-          </div>
+          <Readout value="Internal floor. Counts as treated floor area." id={fieldId('pitch')} />
         ) : selectedShape === 'polygon' ? (
           <StandardDropdown
+            id={fieldId('pitch')}
             value={horizontalPolygonSurfaceSelectValue(horizontalPolygonControlPitch)}
             unit={fieldUnit('pitch')}
             onChange={(value) => {
@@ -182,9 +186,10 @@ export function renderWallPitchField(
             disabled={opts.disabledWhenParented ? !!parentElement : undefined}
           />
         ) : inherited || partDrawn ? (
-          <Readout value={shownPitch === undefined ? '' : formatConditionalDecimals(shownPitch)} unit={fieldUnit('pitch')} label="Pitch" />
+          <Readout value={shownPitch === undefined ? '' : formatConditionalDecimals(shownPitch)} unit={fieldUnit('pitch')} id={fieldId('pitch')} />
         ) : (
           <StandardInput
+            id={fieldId('pitch')}
             {...numericInputProps(pitchDraftInput)}
             unit={fieldUnit('pitch')}
             variant="ghost"

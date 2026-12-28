@@ -13,6 +13,7 @@
 
 use serde_json::{Map, Value};
 use std::f64::consts::PI;
+use vulcan_engine_facts::{floor_on_ground_u, underfloor_transmittance, Underfloor};
 
 /// λ_g, thermal conductivity of the ground, W/(m·K): clay or silt, ISO 13370 §6.4.1 Table 7.
 /// BR 443 §9: "The ground type in the UK is most commonly clay". HEM uses the same value
@@ -24,7 +25,7 @@ const LAMBDA_G: f64 = 1.5;
 const R_SI_FLOOR: f64 = 0.17;
 /// R_si for a basement wall (horizontal heat flow), m²K/W: ISO 6946 Table 7; BR 443 §10.1.
 const R_SI_WALL: f64 = 0.13;
-/// R_se, m²K/W: ISO 13370 §6.4.3 takes it from ISO 6946 Table 7 (0.04); RdSAP 10 §6.12 uses the
+/// R_se, m²K/W: ISO 13370 §6.4.3 takes it from ISO 6946 Table 7 (0.04); RdSAP 10 uses the
 /// same value in its transcription of ISO 13370.
 const R_SE: f64 = 0.04;
 /// Mean wind speed at 10 m over the heating season when the row gives none, m/s: BR 443 §9.2
@@ -33,8 +34,11 @@ const DEFAULT_WIND_SPEED_MPS: f64 = 5.0;
 /// Basement ventilation rate when no specific value is known, ach: ISO 13370 §7.4; BR 443 §10.2.
 const BASEMENT_VENTILATION_RATE_ACH: f64 = 0.3;
 /// ρc of air in the §7.4 ventilation term, Wh/(m³·K): ISO 13370 §7.4 (0.33·n·V). HEM uses the
-/// same constant in its unheated-basement coefficients.
-const AIR_HEAT_CAPACITY_WH_PER_M3K: f64 = 0.33;
+/// same constant in its unheated-basement coefficients. In `fabric_values.json`: the editor's
+/// floor calculation shows it.
+fn air_heat_capacity_wh_per_m3k() -> f64 {
+    crate::shared_tables::FABRIC.air_heat_capacity_wh_per_m3k
+}
 
 fn positive(value: f64) -> bool {
     value.is_finite() && value > 0.0
@@ -61,18 +65,6 @@ fn characteristic_dimension(area: f64, perimeter: f64) -> f64 {
 /// d_t = w + λ·(R_si + R_f + R_se).
 fn floor_equivalent_thickness(w: f64, r_f: f64) -> f64 {
     w + LAMBDA_G * (R_SI_FLOOR + r_f + R_SE)
-}
-
-/// U of a floor on the ground from B' and an equivalent thickness d, W/(m²K). §7.1 for a slab
-/// (d = d_t); §7.3.2 for a basement floor (d = d_t + 0.5·z).
-/// - d < B' (uninsulated or moderately insulated): U = 2λ/(πB' + d) · ln(πB'/d + 1)
-/// - d ≥ B' (well insulated): U = λ/(0.457·B' + d)
-fn floor_on_ground_u(b: f64, d: f64) -> f64 {
-    if d < b {
-        2.0 * LAMBDA_G / (PI * b + d) * ((PI * b) / d + 1.0).ln()
-    } else {
-        LAMBDA_G / (0.457 * b + d)
-    }
 }
 
 /// Ψ_ge of one edge insulation, W/(m·K): Annex D. d' = R'·λ is the additional equivalent
@@ -134,60 +126,148 @@ pub(crate) const FLOOR_TYPES: [&str; 5] = [
     "Unheated_basement",
 ];
 
-/// The inputs the floor calculation needs for this floor type, in words, for the error that says
-/// it could not run.
-pub(crate) fn required_inputs(floor_type: &str, whole_basement: bool) -> &'static str {
-    match floor_type {
-        "Heated_basement" if !whole_basement => "a total area, perimeter, wall thickness and basement depth",
-        "Suspended_floor" => "a total area, perimeter, wall thickness, height of the floor above ground, U-value of the underfloor walls, vent area per perimeter and resistance of the insulation under the void",
-        "Heated_basement" => "a total area, perimeter, wall thickness, basement depth and basement wall resistance",
-        "Slab_edge_insulation" => "a total area, perimeter and wall thickness, and for each edge insulation its width or depth, resistance, and thickness or thermal conductivity",
-        "Unheated_basement" => "a total area, perimeter, wall thickness, basement depth, U-value of the floor above the basement, basement wall U-value, height and resistance",
-        _ => "a total area, perimeter and wall thickness",
+/// The floor calculation's inputs, by key: the label the editor gives the field, and whether it
+/// must be above 0 (else 0 or more). The one list an error naming a refused input reads.
+const INPUTS: [(&str, &str, bool); 12] = [
+    ("total_area", "total area", true),
+    ("perimeter", "exposed perimeter", true),
+    ("thickness_walls", "wall thickness", true),
+    (
+        "thermal_resistance_floor_construction",
+        CONSTRUCTION_RESISTANCE,
+        false,
+    ),
+    ("height_upper_surface", "upper surface height", true),
+    ("thermal_transm_walls", "wall thermal transmittance", true),
+    ("area_per_perimeter_vent", "vent area per perimeter", false),
+    (
+        "thermal_resist_insul",
+        "void base insulation thermal resistance",
+        false,
+    ),
+    ("depth_basement_floor", "basement floor depth", true),
+    (
+        "thermal_resist_walls_base",
+        "basement wall thermal resistance",
+        false,
+    ),
+    (
+        "thermal_transm_envi_base",
+        "floor above basement thermal transmittance",
+        true,
+    ),
+    (
+        "height_basement_walls",
+        "basement wall height above ground",
+        true,
+    ),
+];
+
+/// The editor's label of the floor's construction resistance.
+pub(crate) const CONSTRUCTION_RESISTANCE: &str = "floor construction thermal resistance";
+
+/// What an unreadable edge insulation entry lacks, for the error that names it.
+const EDGE_INSULATION: &str =
+    "width or depth, resistance, and thickness or thermal conductivity of each edge insulation";
+
+/// Reads the floor calculation's inputs, keeping the label of each it refuses.
+struct Inputs<'a> {
+    element: &'a Map<String, Value>,
+    refused: Vec<&'static str>,
+}
+
+impl Inputs<'_> {
+    /// The input's value; a missing or out-of-range one is refused, and reads as NaN until the
+    /// calculation returns the refused labels.
+    fn get(&mut self, key: &str) -> f64 {
+        let (_, label, above_zero) = INPUTS
+            .iter()
+            .find(|(k, _, _)| *k == key)
+            .expect("a floor calculation input");
+        match number(self.element.get(key)) {
+            Some(v)
+                if if *above_zero {
+                    positive(v)
+                } else {
+                    non_negative(v)
+                } =>
+            {
+                v
+            }
+            _ => {
+                if !self.refused.contains(label) {
+                    self.refused.push(label);
+                }
+                f64::NAN
+            }
+        }
     }
 }
 
-/// The floor's U-value before rounding; None when an input it needs is missing or out of range.
-/// `whole_basement`: a heated basement's U carries its walls below ground (see `Heated_basement`).
-fn unrounded(
+/// The inputs the floor calculation refuses for this floor, by their labels in the editor, for
+/// the error that says it could not run. Empty when it refuses none (or has no floor type, which
+/// the schema names).
+pub(crate) fn refused_inputs(
+    element: &Map<String, Value>,
+    whole_basement: bool,
+) -> Vec<&'static str> {
+    calculate(element, None, whole_basement)
+        .err()
+        .unwrap_or_default()
+}
+
+/// The floor's U-value before rounding, or the labels of the inputs it refuses (none when the
+/// inputs are all in range but give no U). `whole_basement`: a heated basement's U carries its
+/// walls below ground (see `Heated_basement`).
+fn calculate(
     element: &Map<String, Value>,
     wind_speed_mps: Option<f64>,
     whole_basement: bool,
-) -> Option<f64> {
-    let field = |key: &str| number(element.get(key));
-    let area = field("total_area").filter(|v| positive(*v))?;
-    let perimeter = field("perimeter").filter(|v| positive(*v))?;
-    let w = field("thickness_walls").filter(|v| positive(*v))?;
-    let r_f = field("thermal_resistance_floor_construction").filter(|v| non_negative(*v))?;
+) -> Result<f64, Vec<&'static str>> {
     // No floor type gives no U: the schema names a missing or unknown one.
-    let floor_type = element.get("floor_type").and_then(Value::as_str)?;
-    let b = characteristic_dimension(area, perimeter);
-    let d_t = floor_equivalent_thickness(w, r_f);
-
+    let floor_type = element
+        .get("floor_type")
+        .and_then(Value::as_str)
+        .ok_or_else(Vec::new)?;
+    let mut inputs = Inputs {
+        element,
+        refused: Vec::new(),
+    };
+    let area = inputs.get("total_area");
+    let perimeter = inputs.get("perimeter");
+    let w = inputs.get("thickness_walls");
+    let r_f = inputs.get("thermal_resistance_floor_construction");
     let u = match floor_type {
         // §7.2. Valid for an underfloor space no more than 0.5 m below ground (BR 443 §9.2);
         // HEM carries no void depth, so this is not checked.
         "Suspended_floor" => {
-            let h = field("height_upper_surface").filter(|v| positive(*v))?;
-            let u_w = field("thermal_transm_walls").filter(|v| positive(*v))?;
-            let epsilon = field("area_per_perimeter_vent")?;
-            let r_g = field("thermal_resist_insul")?;
+            let h = inputs.get("height_upper_surface");
+            let u_w = inputs.get("thermal_transm_walls");
+            let epsilon = inputs.get("area_per_perimeter_vent");
+            let r_g = inputs.get("thermal_resist_insul");
+            refuse(&mut inputs)?;
             let v = wind_speed_mps.unwrap_or(DEFAULT_WIND_SPEED_MPS);
-            if !non_negative(epsilon) || !non_negative(r_g) || !non_negative(v) {
-                return None;
+            if !non_negative(v) {
+                return Err(Vec::new());
             }
+            let b = characteristic_dimension(area, perimeter);
             // U_f, floor deck between inside and the underfloor space: 1/(R_si + R_f + R_si),
             // R_si = 0.17 at both surfaces (BR 443 §9.2).
             let u_f = 1.0 / (2.0 * R_SI_FLOOR + r_f);
             // d_g = w + λ·(R_si + R_g + R_se), R_g the insulation on the ground under the void.
             let d_g = w + LAMBDA_G * (R_SI_FLOOR + r_g + R_SE);
-            // U_g = 2λ/(πB' + d_g) · ln(πB'/d_g + 1) (eq. 10, as BR 443 §9.2 cites it).
-            let u_g = 2.0 * LAMBDA_G / (PI * b + d_g) * ((PI * b) / d_g + 1.0).ln();
-            // U_x = 2·h·U_w/B' + 1450·ε·v·f_w/B'.
-            let u_x = 2.0 * h * u_w / b
-                + 1450.0 * epsilon * v * shield_factor(element.get("shield_fact_location")) / b;
-            // 1/U = 1/U_f + 1/(U_g + U_x).
-            1.0 / (1.0 / u_f + 1.0 / (u_g + u_x))
+            let underfloor = underfloor_transmittance(&Underfloor {
+                b,
+                soil: LAMBDA_G,
+                d_g,
+                height: h,
+                wall_u: u_w,
+                vent_area: epsilon,
+                wind_speed: v,
+                shelter_factor: shield_factor(element.get("shield_fact_location")),
+            });
+            // 1/U = 1/U_f + 1/(U_g + U_x), the last two `underfloor_transmittance`.
+            1.0 / (1.0 / u_f + 1.0 / underfloor)
         }
         // The basement floor, §7.3.2 (z the depth of the basement floor below ground). With
         // `whole_basement`, the floor and the walls below ground (§7.3.3) weighted by area:
@@ -195,29 +275,55 @@ fn unrounded(
         // `u_value`, and the walls below ground are then carried here, not as walls of their
         // own; the surface resistances stay this module's (R_se 0.04, not the DESNZ-defined 0).
         "Heated_basement" => {
-            let z = field("depth_basement_floor").filter(|v| positive(*v))?;
-            let u_bf = floor_on_ground_u(b, d_t + 0.5 * z);
-            if !whole_basement {
-                return positive(u_bf).then_some(u_bf);
+            let z = inputs.get("depth_basement_floor");
+            let r_w = whole_basement.then(|| inputs.get("thermal_resist_walls_base"));
+            refuse(&mut inputs)?;
+            let b = characteristic_dimension(area, perimeter);
+            let d_t = floor_equivalent_thickness(w, r_f);
+            let u_bf = floor_on_ground_u(LAMBDA_G, b, d_t + 0.5 * z);
+            match r_w {
+                None => u_bf,
+                Some(r_w) => {
+                    let u_bw = basement_wall_u(z, r_w, d_t);
+                    (area * u_bf + z * perimeter * u_bw) / (area + z * perimeter)
+                }
             }
-            let r_w = field("thermal_resist_walls_base").filter(|v| non_negative(*v))?;
-            let u_bw = basement_wall_u(z, r_w, d_t);
-            (area * u_bf + z * perimeter * u_bw) / (area + z * perimeter)
         }
         // §7.4: 1/U = 1/U_f + A/(A·U_bf + z·P·U_bw + h·P·U_w + 0.33·n·V), U_f the floor over the
-        // basement (`thermal_transm_envi_base`). V = A·(z + h), the basement air volume HEM uses
-        // for the same element (`init_unheated_basement`). R_f is the element's own construction,
-        // the deck over the basement (HEM's r_vi split takes it so); HEM's basement-floor term
-        // `d_eq` uses the same R_f, and so does U_bf here.
+        // basement (`thermal_transm_envi_base`) and U_bf the basement floor's own U (§7.3.2).
+        // V = A·(z + h), the basement air volume HEM uses for the same element
+        // (`init_unheated_basement`). R_f is the element's own construction, the deck over the
+        // basement (HEM's r_vi split takes it so); HEM's basement-floor term `d_eq` uses the same
+        // R_f, and so do U_bf and U_bw here.
         "Unheated_basement" => {
-            let z = field("depth_basement_floor").filter(|v| positive(*v))?;
-            unheated_basement(element, floor_on_ground_u(b, d_t + 0.5 * z))?
+            let z = inputs.get("depth_basement_floor");
+            let u_f = inputs.get("thermal_transm_envi_base");
+            let u_w = inputs.get("thermal_transm_walls");
+            let h = inputs.get("height_basement_walls");
+            let r_w = inputs.get("thermal_resist_walls_base");
+            refuse(&mut inputs)?;
+            let d_t = floor_equivalent_thickness(w, r_f);
+            let u_bf = floor_on_ground_u(
+                LAMBDA_G,
+                characteristic_dimension(area, perimeter),
+                d_t + 0.5 * z,
+            );
+            let u_bw = basement_wall_u(z, r_w, d_t);
+            let volume = area * (z + h);
+            let transfer = area * u_bf
+                + z * perimeter * u_bw
+                + h * perimeter * u_w
+                + air_heat_capacity_wh_per_m3k() * BASEMENT_VENTILATION_RATE_ACH * volume;
+            1.0 / (1.0 / u_f + area / transfer)
         }
         // §7.1, then Annex D for edge insulation: U = U_0 + 2·Ψ_ge/B'. Where horizontal and
         // vertical edge insulation are both given, only the one with the greater effect counts
         // (Annex D; BR 443 §9.1).
         "Slab_no_edge_insulation" | "Slab_edge_insulation" => {
-            let u_0 = floor_on_ground_u(b, d_t);
+            refuse(&mut inputs)?;
+            let b = characteristic_dimension(area, perimeter);
+            let d_t = floor_equivalent_thickness(w, r_f);
+            let u_0 = floor_on_ground_u(LAMBDA_G, b, d_t);
             let psi = if floor_type == "Slab_edge_insulation" {
                 element
                     .get("edge_insulation")
@@ -227,77 +333,29 @@ fn unrounded(
                     .map(|edge| edge_psi(edge, d_t))
                     // An entry the calculation cannot read leaves the floor without a U-value
                     // (E068), never with the U-value of a floor without that insulation.
-                    .try_fold(0.0, |best: f64, psi| Some(best.min(psi?)))?
+                    .try_fold(0.0, |best: f64, psi| Some(best.min(psi?)))
+                    .ok_or_else(|| vec![EDGE_INSULATION])?
             } else {
                 0.0
             };
             u_0 + 2.0 * psi / b
         }
-        _ => return None,
+        _ => return Err(Vec::new()),
     };
-    positive(u).then_some(u)
+    if positive(u) {
+        Ok(u)
+    } else {
+        Err(Vec::new())
+    }
 }
 
-/// §7.4: 1/U = 1/U_f + A/(A·U_bf + z·P·U_bw + h·P·U_w + 0.33·n·V), U_f the floor over the
-/// basement (`thermal_transm_envi_base`) and U_bf the basement floor's own U. V = A·(z + h), the
-/// basement air volume HEM uses for the same element (`init_unheated_basement`). R_f is the
-/// element's own construction, the deck over the basement (HEM's r_vi split takes it so); HEM's
-/// basement-floor term `d_eq` uses the same R_f, and so does U_bw here.
-fn unheated_basement(element: &Map<String, Value>, u_bf: f64) -> Option<f64> {
-    let field = |key: &str| number(element.get(key));
-    let area = field("total_area").filter(|v| positive(*v))?;
-    let perimeter = field("perimeter").filter(|v| positive(*v))?;
-    let w = field("thickness_walls").filter(|v| positive(*v))?;
-    let r_f = field("thermal_resistance_floor_construction").filter(|v| non_negative(*v))?;
-    let z = field("depth_basement_floor").filter(|v| positive(*v))?;
-    let u_f = field("thermal_transm_envi_base").filter(|v| positive(*v))?;
-    let u_w = field("thermal_transm_walls").filter(|v| positive(*v))?;
-    let h = field("height_basement_walls").filter(|v| positive(*v))?;
-    let r_w = field("thermal_resist_walls_base").filter(|v| non_negative(*v))?;
-    let u_bw = basement_wall_u(z, r_w, floor_equivalent_thickness(w, r_f));
-    let volume = area * (z + h);
-    let transfer = area * u_bf
-        + z * perimeter * u_bw
-        + h * perimeter * u_w
-        + AIR_HEAT_CAPACITY_WH_PER_M3K * BASEMENT_VENTILATION_RATE_ACH * volume;
-    let u = 1.0 / (1.0 / u_f + area / transfer);
-    positive(u).then_some(u)
-}
-
-/// The inputs a basement's U-value lacks, in words, for an error naming them.
-pub(crate) fn basement_missing(element: &Map<String, Value>, heated: bool) -> Vec<&'static str> {
-    let field = |key: &str| number(element.get(key)).filter(|v| *v > 0.0);
-    let unheated_only = [
-        (
-            "thermal_transm_envi_base",
-            "U-value of the floor over the basement",
-        ),
-        ("thermal_transm_walls", "U-value of the basement walls"),
-        (
-            "height_basement_walls",
-            "height of the basement walls above ground",
-        ),
-    ];
-    [
-        ("total_area", "total area"),
-        ("perimeter", "perimeter"),
-        ("thickness_walls", "wall thickness"),
-        ("depth_basement_floor", "basement floor depth"),
-        (
-            "thermal_resist_walls_base",
-            "basement wall thermal resistance",
-        ),
-    ]
-    .into_iter()
-    .chain(unheated_only.into_iter().filter(|_| !heated))
-    .filter(|(key, _)| field(key).is_none())
-    .map(|(_, words)| words)
-    .chain(
-        number(element.get("thermal_resistance_floor_construction"))
-            .is_none()
-            .then_some("construction resistance"),
-    )
-    .collect()
+/// Stops the calculation with the inputs it refused, if any.
+fn refuse(inputs: &mut Inputs) -> Result<(), Vec<&'static str>> {
+    if inputs.refused.is_empty() {
+        Ok(())
+    } else {
+        Err(std::mem::take(&mut inputs.refused))
+    }
 }
 
 /// The basement floor's own U, W/(m²K): §7.3.2, d = d_t + z/2, for a heated or an unheated
@@ -310,7 +368,11 @@ pub(crate) fn basement_floor_u(element: &Map<String, Value>) -> Option<f64> {
     let r_f = field("thermal_resistance_floor_construction").filter(|v| non_negative(*v))?;
     let z = field("depth_basement_floor").filter(|v| positive(*v))?;
     let d_t = floor_equivalent_thickness(w, r_f);
-    let u = floor_on_ground_u(characteristic_dimension(area, perimeter), d_t + 0.5 * z);
+    let u = floor_on_ground_u(
+        LAMBDA_G,
+        characteristic_dimension(area, perimeter),
+        d_t + 0.5 * z,
+    );
     positive(u).then_some(u)
 }
 
@@ -350,7 +412,9 @@ pub fn ground_floor_u_value(
     wind_speed_mps: Option<f64>,
     whole_basement: bool,
 ) -> Option<f64> {
-    unrounded(element, wind_speed_mps, whole_basement).map(|u| (u * 1e4).round() / 1e4)
+    calculate(element, wind_speed_mps, whole_basement)
+        .ok()
+        .map(|u| (u * 1e4).round() / 1e4)
 }
 
 #[cfg(test)]
@@ -359,7 +423,7 @@ mod tests {
     use serde_json::json;
 
     fn exact(element: Value) -> Option<f64> {
-        unrounded(element.as_object().unwrap(), None, false)
+        calculate(element.as_object().unwrap(), None, false).ok()
     }
 
     fn u(element: Value) -> Option<f64> {
@@ -368,7 +432,7 @@ mod tests {
 
     /// On a target that takes a heated basement's U as the whole basement (HEM:EPC).
     fn exact_whole(element: Value) -> Option<f64> {
-        unrounded(element.as_object().unwrap(), None, true)
+        calculate(element.as_object().unwrap(), None, true).ok()
     }
 
     fn slab(area: f64, perimeter: f64, r_f: f64) -> Value {
@@ -378,7 +442,7 @@ mod tests {
 
     #[test]
     fn slab_matches_the_rdsap_transcription_of_iso_13370() {
-        // RdSAP 10 §6.12 restates ISO 13370 §7.1 with the same constants; sap-calculator's
+        // RdSAP 10 restates ISO 13370 §7.1 with the same constants; sap-calculator's
         // `inferred_ground_floor_u_value` implements it and gives 0.6705115590422333 for
         // A 80 m², P 36 m, w 0.25 m, no insulation.
         let floor = json!({"total_area": 80, "perimeter": 36, "thickness_walls": 0.25,
@@ -394,7 +458,7 @@ mod tests {
 
     #[test]
     fn suspended_floor_matches_the_rdsap_transcription_of_iso_13370() {
-        // RdSAP 10 §6.12 suspended floor: R_f 0.2, h 0.3 m, U_w 1.5, ε 0.003 m²/m, v 5 m/s,
+        // RdSAP 10's suspended floor: R_f 0.2, h 0.3 m, U_w 1.5, ε 0.003 m²/m, v 5 m/s,
         // f_w 0.05; sap-calculator gives 0.697012152479731 for A 80 m², P 36 m, w 0.25 m.
         let floor = json!({"floor_type": "Suspended_floor", "total_area": 80, "perimeter": 36,
             "thickness_walls": 0.25, "thermal_resistance_floor_construction": 0.2,
@@ -596,6 +660,21 @@ mod tests {
         assert!(u(floor).is_some());
         let suspended = json!({"floor_type": "Suspended_floor", "total_area": 35.6, "perimeter": 25.8,
             "thickness_walls": 0.3, "thermal_resistance_floor_construction": 2.0});
-        assert_eq!(u(suspended), None);
+        assert_eq!(u(suspended.clone()), None);
+        assert_eq!(
+            refused_inputs(suspended.as_object().unwrap(), false),
+            [
+                "upper surface height",
+                "wall thermal transmittance",
+                "vent area per perimeter",
+                "void base insulation thermal resistance"
+            ]
+        );
+        let mut floor = slab(35.6, 25.8, 4.5);
+        floor.as_object_mut().unwrap().remove("thickness_walls");
+        assert_eq!(
+            refused_inputs(floor.as_object().unwrap(), false),
+            ["wall thickness"]
+        );
     }
 }

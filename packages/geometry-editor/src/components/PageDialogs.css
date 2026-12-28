@@ -1,0 +1,25 @@
+/* SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+/* The page notice: the editor's notice (UndoToast.css) in the corner of the open screen, above an
+   open question (20000), whose answer it may report. */
+.page-notice-region {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20100;
+  max-width: 420px;
+}
+
+.page-notice {
+  padding: 10px 12px;
+  border: 1px solid var(--surface-control-strong);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.modal-body-field {
+  margin: 0 0 18px;
+}

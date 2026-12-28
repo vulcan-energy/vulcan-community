@@ -1,0 +1,186 @@
+{
+  "about": "Inputs and answers of window_old_rule_open_area (the width × free area height rule an earlier Vulcan wrote). tests/window_open_area_parity.rs checks them against Rust; the editor's stand-in answers from them.",
+  "cases": [
+    {
+      "note": "exact match: 1.20 m × 1.10 m",
+      "input": {
+        "area": 1.32,
+        "free_area_height": 1.1,
+        "height": 1.3,
+        "widths": [
+          1.2
+        ]
+      },
+      "expected": {
+        "old_rule": true
+      }
+    },
+    {
+      "note": "within 0.005 m²",
+      "input": {
+        "area": 1.324,
+        "free_area_height": 1.1,
+        "height": 1.3,
+        "widths": [
+          1.2
+        ]
+      },
+      "expected": {
+        "old_rule": true
+      }
+    },
+    {
+      "note": "outside 0.005 m²",
+      "input": {
+        "area": 1.33,
+        "free_area_height": 1.1,
+        "height": 1.3,
+        "widths": [
+          1.2
+        ]
+      },
+      "expected": {
+        "old_rule": false
+      }
+    },
+    {
+      "note": "a typed value",
+      "input": {
+        "area": 0.95,
+        "free_area_height": 1.1,
+        "height": 1.3,
+        "widths": [
+          1.2
+        ]
+      },
+      "expected": {
+        "old_rule": false
+      }
+    },
+    {
+      "note": "free above height: the height counts",
+      "input": {
+        "area": 1.56,
+        "free_area_height": 1.5,
+        "height": 1.3,
+        "widths": [
+          1.2
+        ]
+      },
+      "expected": {
+        "old_rule": true
+      }
+    },
+    {
+      "note": "free above height: width × free is not the rule",
+      "input": {
+        "area": 1.8,
+        "free_area_height": 1.5,
+        "height": 1.3,
+        "widths": [
+          1.2
+        ]
+      },
+      "expected": {
+        "old_rule": false
+      }
+    },
+    {
+      "note": "a part matched by the whole window width",
+      "input": {
+        "area": 1.32,
+        "free_area_height": 1.1,
+        "height": 1.3,
+        "widths": [
+          0.6,
+          1.2
+        ]
+      },
+      "expected": {
+        "old_rule": true
+      }
+    },
+    {
+      "note": "a part matched by its own width",
+      "input": {
+        "area": 0.66,
+        "free_area_height": 1.1,
+        "height": 1.3,
+        "widths": [
+          0.6,
+          1.2
+        ]
+      },
+      "expected": {
+        "old_rule": true
+      }
+    },
+    {
+      "note": "no width",
+      "input": {
+        "area": 1.32,
+        "free_area_height": 1.1,
+        "height": 1.3,
+        "widths": []
+      },
+      "expected": {
+        "old_rule": false
+      }
+    },
+    {
+      "note": "blank free area height",
+      "input": {
+        "area": 1.32,
+        "free_area_height": null,
+        "height": 1.3,
+        "widths": [
+          1.2
+        ]
+      },
+      "expected": {
+        "old_rule": false
+      }
+    },
+    {
+      "note": "zero values",
+      "input": {
+        "area": 0,
+        "free_area_height": 0,
+        "height": 1.3,
+        "widths": [
+          0
+        ]
+      },
+      "expected": {
+        "old_rule": false
+      }
+    },
+    {
+      "note": "no height; width rounded to 0.01 m",
+      "input": {
+        "area": 1.323,
+        "free_area_height": 1.1,
+        "height": null,
+        "widths": [
+          1.204
+        ]
+      },
+      "expected": {
+        "old_rule": true
+      }
+    },
+    {
+      "note": "blank area",
+      "input": {
+        "free_area_height": 1.1,
+        "height": 1.3,
+        "widths": [
+          1.2
+        ]
+      },
+      "expected": {
+        "old_rule": false
+      }
+    }
+  ]
+}

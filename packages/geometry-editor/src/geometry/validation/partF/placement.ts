@@ -3,7 +3,7 @@
 
 // Batched-CTA placement for Part F vent findings.
 //
-// Given a finding ("need 5 background vents totalling 200 cm²"), this module picks where
+// Given a finding ("need 5 air vents totalling 200 cm²"), this module picks where
 // each new vent should go — parented to a window in a habitable space when possible — and
 // what area each should carry so the gap is closed without misleading the user about the
 // minimum (per-vent area is at least the fair share of the total minimum).
@@ -14,7 +14,8 @@ import {
   spaceLabelPlanAreaM2,
 } from '../../../lib/spaceLabelDerivation';
 import { pointInPolygon } from '../../../lib/spaceInference';
-import { calculateDerivedWindowMidHeight } from '../../../lib/zoneDerivation';
+import { opensToOutsideAir } from '../../../lib/snapUtils';
+import { derivedWindowMidHeightOrPending } from '../../../lib/zoneDerivation';
 import type { BatchPlan } from '../types';
 import type { PartFFinding } from './rules';
 import {
@@ -24,8 +25,8 @@ import {
   minimumBackgroundCountIntermittent,
 } from './rules';
 
-/** A vent draft with the sizing this plan always sets. */
-type PlannedVentDraft = Extract<ElementDraft, { type: 'Vents' }> & Pick<Vents, 'area_cm2' | 'mid_height_air_flow_path'>;
+/** A vent draft with the sizing and points this plan always sets (a draft allows CSV text for points). */
+type PlannedVentDraft = Extract<ElementDraft, { type: 'Vents' }> & Pick<Vents, 'area_cm2' | 'mid_height_air_flow_path' | 'coordinates'>;
 
 interface PlacementContext {
   elements: Element[];
@@ -49,19 +50,29 @@ function windowPlanMidpoint(window: BuildingElementTransparent): { x: number; y:
 
 /**
  * Best-available mid-height for a vent parented to this window. Prefer the canonical
- * `mid_height` field, then the derived one (calculateDerivedWindowMidHeight), then the centroid z,
+ * `mid_height` field, then the derived one (derivedWindowMidHeightOrPending), then the centroid z,
  * and finally a 1.5 m fallback so the resulting vent never trips the per-element
  * `mid_height_air_flow_path === 0` validator.
  */
 function windowMidHeight(window: BuildingElementTransparent): number {
   if (typeof window.mid_height === 'number' && window.mid_height > 0) return window.mid_height;
-  const base = typeof window.base_height === 'number' ? window.base_height : 0;
-  const h = typeof window.height === 'number' ? window.height : 0;
-  const derived = h > 0 ? calculateDerivedWindowMidHeight(base, h, 'whole', undefined, window.pitch) : base;
-  if (derived > 0) return derived;
+  const { base_height: base, height: h } = window as { base_height?: unknown; height?: unknown };
+  // While the converter's rule is still loading, or with no base or height, the next source below gives the height.
+  const derived = typeof base !== 'number' ? undefined
+    : typeof h === 'number' && h > 0 ? derivedWindowMidHeightOrPending(base, h, 'whole', undefined, window.pitch) : base;
+  if (derived !== undefined && derived > 0) return derived;
   const centroidZ = windowPlanMidpoint(window).z;
   if (centroidZ > 0) return centroidZ;
   return FALLBACK_MID_HEIGHT_M;
+}
+
+/**
+ * An air vent in `window`: the window is its host, so it faces as the window does (`hostFacing`), the
+ * store places it on the window's line, and its mid height is the window's. The one shape of a vent
+ * in a window: the Part F plan and the window form's Add trickle vent both write it.
+ */
+export function ventInWindow(window: BuildingElementTransparent): Pick<PlannedVentDraft, 'parent_element' | 'coordinates' | 'mid_height_air_flow_path'> {
+  return { parent_element: window.name, coordinates: [windowPlanMidpoint(window)], mid_height_air_flow_path: roundOneDp(windowMidHeight(window)) };
 }
 
 /** True when the label represents a habitable room per the registry. */
@@ -177,7 +188,7 @@ export function planBackgroundVents(
     storeys: number;
   },
   context: PlacementContext,
-): (BatchPlan & { drafts: PlannedVentDraft[] }) | null {
+): (Omit<BatchPlan, 'drafts'> & { drafts: PlannedVentDraft[] }) | null {
   const target = backgroundTargetFor(finding, input);
   if (!target) return null;
 
@@ -208,7 +219,7 @@ export function planBackgroundVents(
 
   const windows = context.elements.filter(
     (e): e is BuildingElementTransparent =>
-      e.type === 'BuildingElementTransparent' && !e.isPlaceholder,
+      e.type === 'BuildingElementTransparent' && !e.isPlaceholder && opensToOutsideAir(e, context.elements),
   );
   const ranked = rankWindowsForBackgroundVents(windows, context.spaceLabels);
 
@@ -224,18 +235,7 @@ export function planBackgroundVents(
   for (let i = 0; i < countToAdd; i++) {
     const area = i === 0 ? roundOneDp(baseRoundedArea + residual) : baseRoundedArea;
     if (ranked.length > 0) {
-      const host = ranked[i % ranked.length];
-      const mid = windowPlanMidpoint(host);
-      const midHeight = windowMidHeight(host);
-      planned.push({
-        name: '',
-        type: 'Vents',
-        isPlaceholder: false,
-        area_cm2: area,
-        mid_height_air_flow_path: roundOneDp(midHeight),
-        parent_element: host.name,
-        coordinates: [mid], // the window's storey band; the store places the vent on its parent,
-      });
+      planned.push({ name: '', type: 'Vents', isPlaceholder: false, area_cm2: area, ...ventInWindow(ranked[i % ranked.length]!) });
     } else {
       // No habitable-room windows — create unparented (per-element validator already warns
       // on missing parent, so the user is prompted to attach).
@@ -251,7 +251,7 @@ export function planBackgroundVents(
     }
   }
 
-  const summary = `${planned.length} background vent${planned.length === 1 ? '' : 's'} (${roundOneDp(planned.reduce((s, p) => s + p.area_cm2, 0))} cm² total)`;
+  const summary = `${planned.length} air vent${planned.length === 1 ? '' : 's'} (${roundOneDp(planned.reduce((s, p) => s + p.area_cm2, 0))} cm² total)`;
 
   return { drafts: planned, summary };
 }

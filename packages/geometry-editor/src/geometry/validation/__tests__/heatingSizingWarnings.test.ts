@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { unavailableGeometrySchemaPort } from '../../../../../geometry-editor-host/src/schemaPort';
 import type { HeatingSizing, HeatSourceSizing, SystemSizing } from '../../../lib/heatingSizing';
@@ -20,12 +22,12 @@ const sys = (over: Partial<SystemSizing> = {}): SystemSizing => ({
 const src = (over: Partial<HeatSourceSizing> = {}): HeatSourceSizing => ({
   name: 'hp', kind: 'HeatPump', systems: ['rads'], status: 'ok', reason: null, designLossKw: 9.12, flowTempC: 45,
   minKw: 2, maxKw: 8.8, verdict: 'too-small', shortfallKw: 0.32, backupNeedKw: null, balancePointC: -2.08, backup: null,
-  stopsAtC: null, notes: [],
+  stopsAtC: null, otherSystemsInZone: false, notes: [],
   ...over,
 });
 const ready = (result: Partial<HeatingSizing>) => ({
   status: 'ready' as const,
-  result: { coldestHourC: -6.5, setpointC: 21, weatherName: 'Bedford', zoneCount: 1, systems: [], heatSources: [], notes: [], ...result },
+  result: { coldestHourC: -6.5, setpointC: 21, weatherName: 'Bedford', zoneCount: 1, systems: [], heatSources: [], cylinder: null, notes: [], ...result },
 });
 
 const hp = system('e-hp', 'hp', 'HeatSourceWet');
@@ -34,8 +36,9 @@ const elements = [hp, rads, emitter('e-r1', 'Rad 1', 'rads'), emitter('e-r2', 'R
 const messages = (map: ReadonlyMap<string, readonly { message: string }[]>) =>
   Object.fromEntries([...map].map(([id, issues]) => [id, issues.map((i) => i.message.replace(/\u00a0/g, ' '))]));
 
-const EMITTERS_SMALL = 'The radiators are too small at 45 °C flow.';
-const HP_SMALL = 'The heat pump is too small for the house on the design day.';
+const EMITTERS_SMALL = 'The radiators are too small at 45 °C flow. Add radiator output, or raise the flow temperature.';
+const HP_SMALL = 'The heat pump is too small for the house on the design day. Choose a larger heat pump, or check the U-values.';
+const HP_BIG = 'The heat pump is too big for the house, so it switches on and off all year. Choose a smaller heat pump, or check the U-values.';
 
 describe('heatingSizingWarnings', () => {
   // The flag says the verdict only; the same message whatever the backup, test point or numbers.
@@ -43,11 +46,34 @@ describe('heatingSizingWarnings', () => {
     ['heat pump too small, no backup', src(), HP_SMALL],
     ['heat pump too small, backup heater too small', src({ backup: { kw: 0.2, replacesHeatPump: false }, backupNeedKw: 0.32 }), HP_SMALL],
     ['boiler too small', src({ kind: 'Boiler', backup: null }),
-      'The boiler is too small for the house on the design day.'],
+      'The boiler is too small for the house on the design day. Choose a larger boiler, or check the U-values.'],
     ['too big', src({ verdict: 'too-big', minKw: 3.5, maxKw: 12, designLossKw: 2.3, balancePointC: null, shortfallKw: null }),
-      'The heat pump is too big for the house. It switches on and off all year.'],
+      HP_BIG],
   ])('%s', (_label, heatSource, message) => {
     expect(messages(heatingSizingWarnings(ready({ heatSources: [heatSource] }), elements))).toEqual({ 'e-hp': [message] });
+  });
+
+  // HEM:EPC takes a boiler as a HEM Database product. Its database has one size for each kind, so "too big" has no fix there.
+  it('flags no boiler with one size as too big, and keeps every other flag', () => {
+    const flags = (over: Partial<HeatSourceSizing>) => messages(heatingSizingWarnings(ready({ heatSources: [src(over)] }), elements))['e-hp'];
+    const big = { verdict: 'too-big' as const, minKw: 7.4, maxKw: 24.5, designLossKw: 5.6 };
+    expect(flags({ ...big, kind: 'Boiler', oneSize: true })).toBeUndefined();
+    expect(flags(big)).toEqual([HP_BIG]);
+    expect(flags({ kind: 'Boiler', oneSize: true })).toEqual(['The boiler is too small for the house on the design day. Check the U-values.']);
+    expect(flags({})).toEqual([HP_SMALL]);
+  });
+
+  // The day a database gives a second size, a smaller boiler is a choice again and the flag must come back.
+  it.each(['CombiBoiler', 'RegularBoiler'])('%s has one HEM Database product for each fuel and condensing type', (table) => {
+    const root = join(import.meta.dirname, '../../../../../../data/hem_database');
+    for (const version of readdirSync(root)) {
+      const [head, ...rows] = readFileSync(join(root, version, `${table}.csv`), 'utf8').trim().split(/\r?\n/).map((line) => line.split(','));
+      const [fuel, condensing] = [head!.indexOf('fuel'), head!.indexOf('condensing')];
+      expect([fuel, condensing]).not.toContain(-1);
+      const kinds = rows.map((row) => `${row[fuel]} ${row[condensing]!.toLowerCase()}`);
+      expect(kinds.length).toBeGreaterThan(1);
+      expect(new Set(kinds).size, `${version} ${kinds.join(', ')}`).toBe(kinds.length);
+    }
   });
 
   it('a heat pump whose backup heater covers the gap gives no warning', () => {
@@ -87,7 +113,7 @@ describe('heatingSizingWarnings', () => {
     const list = [system('src', 'Main', 'HeatSourceWet'), system('shs', 'Main', 'SpaceHeatSystem'), emitter('rad', 'Main', 'Main'),
       system('hw', 'Main', 'HotWaterSource')];
     const map = messages(heatingSizingWarnings(ready({ systems: [sys({ name: 'Main' })], heatSources: [src({ name: 'Main', verdict: 'too-big', minKw: 3.5, designLossKw: 2.3 })] }), list));
-    expect(map.src[0]).toBe('The heat pump is too big for the house. It switches on and off all year.');
+    expect(map.src[0]).toBe(HP_BIG);
     expect(map.shs).toEqual([EMITTERS_SMALL]);
     expect(map.rad).toEqual([EMITTERS_SMALL]);
     expect(map.hw).toBeUndefined();
@@ -185,7 +211,7 @@ describe('heating sizing entries by element name', () => {
   it('names the plant in the flag when the element holds several, one flag per verdict', () => {
     const plant = system('a', 'Plant room', 'HeatSourceWet', { HeatSourceWet: { boiler: {}, hp: {} } });
     const result = ready({ heatSources: [src({ name: 'boiler', kind: 'Boiler', verdict: 'ok' }), src({ name: 'hp' })] });
-    expect(messages(heatingSizingWarnings(result, [plant]))).toEqual({ a: ['The heat pump "hp" is too small for the house on the design day.'] });
+    expect(messages(heatingSizingWarnings(result, [plant]))).toEqual({ a: ['The heat pump "hp" is too small for the house on the design day. Choose a larger heat pump, or check the U-values.'] });
   });
 
   // A stale result after a rename: until the next model computes, the result names the old key.
@@ -196,13 +222,13 @@ describe('heating sizing entries by element name', () => {
   it('says zone, not house, when the model has several zones', () => {
     const many = ready({ zoneCount: 2, heatSources: [src()], systems: [sys()] });
     const out = messages(heatingSizingWarnings(many, elements));
-    expect(out['e-hp'][0]).toBe('The heat pump is too small for the zone on the design day.');
+    expect(out['e-hp'][0]).toBe(HP_SMALL.replace('house', 'zone'));
     expect(out['e-rads'][0]).toBe(EMITTERS_SMALL);
   });
 
   it('writes the emitter flow temperature with a no-break space and a degree sign, and a negative one with a typographic minus', () => {
     const flag = (flow: number) => heatingSizingWarnings(ready({ systems: [sys({ flowTempAtDesignC: flow })] }), elements).get('e-rads')![0].message;
-    expect(flag(55)).toBe('The radiators are too small at 55\u00a0\u00b0C flow.');
+    expect(flag(55)).toBe('The radiators are too small at 55\u00a0\u00b0C flow. Add radiator output, or raise the flow temperature.');
     expect(flag(-5)).toContain('at \u22125\u00a0\u00b0C flow');
   });
 

@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import fabricValues from '../../../../../crates/vulcan-model-transform/src/fabric_values.json';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { Element } from '../../geometry/types';
 import { HEMIE_CONSTRUCTION_FIELDS, hemieRowSummary, hemieElementDefaults, hasDoubleGlazedWindow, hemieConstructionType, hemieFabric, hemieHeatCapacityBands, hemieFieldLabel, hemieDefaultPlaceholder, hemieValueLabel,
   hemieConstructionKeys, hemieDetailFields, hemieHiddenDetails, hemieFinishEnum, hemieOutsideSurface, statedOutsideSurfaceMethod, postcodeBorderArea, postcodeOutsideArea, postcodeRegion, statedBuildType,
-  ROOF_LOCATION_TYPES, withRoofStart, hemieRoofLocations, hemieOfferedValues, roofLocationsOnOpen } from '../hemieFabric';
+  ROOF_LOCATION_TYPES, withRoofStart, hemieRoofLocations, hemieOfferedValues, roofLocationsOnOpen, hemieRowUse,
+  besideRowUValue, replacedByRowUValue } from '../hemieFabric';
 import { setFabricPresetRules } from '../fabricPreset';
 import { fakeFabricPresetRules, registerFakeFabricPresets } from './fakeFabricPresets';
 
@@ -71,7 +73,7 @@ it("gives a room in the roof's flat ceiling the unheated pitched roof constructi
 
 it('gives a door in a party or sheltered wall the party or sheltered door construction', () => {
   const walls = [el({ name: 'PW', type: 'BuildingElementPartyWall' }), el({ name: 'SW', type: 'BuildingElementAdjacentUnconditionedSpace_Simple' }), el({ name: 'EW', type: 'BuildingElementOpaque', pitch: 90 })];
-  const door = (host: string) => el({ type: 'BuildingElementOpaque', is_external_door: true, parent_element: host });
+  const door = (host: string) => el({ id: 'door', type: 'BuildingElementOpaque', is_external_door: true, parent_element: host });
   expect(hemieConstructionType(door('PW'), walls)).toBe('party_or_sheltered_door');
   expect(hemieConstructionType(door('SW'), walls)).toBe('party_or_sheltered_door');
   expect(hemieConstructionType(door('EW'), walls)).toBe('external_door');
@@ -79,13 +81,13 @@ it('gives a door in a party or sheltered wall the party or sheltered door constr
 
 it('takes the band and construction from the element, else its host wall, else the Defaults', () => {
   const wall = el({ type: 'BuildingElementOpaque', pitch: 90 });
-  expect(hemieFabric(wall, settings)).toMatchObject({ constructionType: 'external_wall', band: 'D' });
+  expect(hemieFabric(wall, [wall], { settings })).toMatchObject({ constructionType: 'external_wall', band: 'D' });
   const extension = el({ name: 'X', type: 'BuildingElementOpaque', pitch: 90, extra_json: { age_band: 'K', wall_construction_type: 'timber frame' } });
-  expect(hemieFabric(extension, settings)).toMatchObject({ band: 'K' });
-  expect(hemieFabric(el({ type: 'Appliance' }), settings)).toBeUndefined();
+  expect(hemieFabric(extension, [extension], { settings })).toMatchObject({ band: 'K' });
+  expect(hemieFabric(el({ type: 'Appliance' }), [], { settings })).toBeUndefined();
   const window = el({ type: 'BuildingElementTransparent', parent_element: 'X' });
-  expect(hemieFabric(window, settings, [extension])).toMatchObject({ band: 'K', hostBand: 'K' });
-  expect(hemieFabric(window, settings, [wall])).toMatchObject({ band: 'D', hostBand: undefined });
+  expect(hemieFabric(window, [extension, window], { settings })).toMatchObject({ band: 'K', hostBand: 'K' });
+  expect(hemieFabric(window, [wall, window], { settings })).toMatchObject({ band: 'D', hostBand: undefined });
 });
 
 it('labels fields and values for people, with units', () => {
@@ -98,6 +100,9 @@ it('labels fields and values for people, with units', () => {
   expect(hemieValueLabel('insulation_location', 'at_joists', 'flat_roof')).toBe('At joists (cold roof)');
   expect(hemieValueLabel('insulation_location', 'above_joists', 'mini_flat_roof')).toBe('Above joists (warm roof)');
   expect(hemieValueLabel('glazing_gap', 16)).toBe('16 mm or more');
+  // A close shading value reads as the window's own menu names it.
+  expect(hemieValueLabel('overhang', 'small fixed canopy')).toBe('Small canopy or veranda (under 1.5 m)');
+  expect(hemieValueLabel('side_fin_left', 'frosted glass')).toBe('Frosted glass');
   expect(hemieValueLabel('retrofit_insulation', true)).toBe('Yes');
 });
 
@@ -148,7 +153,8 @@ it('offers each construction type the areal heat capacity the converter takes', 
   const arms = [...body.matchAll(/((?:\|?\s*"[a-z_]+"\s*)+)=> HeatCapacity::(\w+)(?:\(&(\w+)\))?/g)]
     .map(([, types, rule, table]) => ({ types: [...types!.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]!), rule, table }));
   expect(arms.length).toBeGreaterThan(2);
-  const labels = JSON.parse(/const HEAT_CAPACITY_BANDS: \[&str; \d\] = (\[[^\]]*\])/.exec(rust)![1]!);
+  // The classes the converter reads a band by (`fabric_values.json`).
+  const labels = fabricValues.areal_heat_capacity.classes;
   for (const { types, rule, table } of arms) {
     for (const type of types) {
       if (rule === 'Fixed') expect(hemieHeatCapacityBands(type), type).toBeUndefined();
@@ -170,13 +176,13 @@ it('offers each construction type the areal heat capacity the converter takes', 
 });
 
 it('shows the door, window and room-in-roof slope heat capacity the converter fills as the placeholder', () => {
-  const rust = readFileSync(join(import.meta.dirname, '../../../../../crates/vulcan-model-transform/src/hemie.rs'), 'utf8');
-  const value = (name: string) => Number(new RegExp(`const ${name}: f64 = ([\\d_.]+);`).exec(rust)![1].replace(/_/g, '')).toString();
-  expect(hemieDefaultPlaceholder('external_door', 'areal_heat_capacity')).toBe(`${value('DOOR_HEAT_CAPACITY')}`);
-  expect(hemieDefaultPlaceholder('party_or_sheltered_door', 'areal_heat_capacity')).toBe(`${value('DOOR_HEAT_CAPACITY')}`);
-  expect(hemieDefaultPlaceholder('window', 'areal_heat_capacity')).toBe(`${value('WINDOW_HEAT_CAPACITY')}`);
+  // The converter's values, through its catalogue (`hemie_band_defaults` `filled_heat_capacity`).
+  expect(hemieDefaultPlaceholder('external_door', 'areal_heat_capacity')).toBe('50000');
+  expect(hemieDefaultPlaceholder('party_or_sheltered_door', 'areal_heat_capacity')).toBe('50000');
+  expect(hemieDefaultPlaceholder('window', 'areal_heat_capacity')).toBe('20000');
   expect(hemieDefaultPlaceholder('window', 'glazing_type')).toBeUndefined();
-  expect(hemieDefaultPlaceholder('heated_pitched_roof', 'areal_heat_capacity')).toBe(`${value('HEATED_PITCHED_ROOF_HEAT_CAPACITY')}`);
+  expect(hemieDefaultPlaceholder('heated_pitched_roof', 'areal_heat_capacity')).toBe('50000');
+  expect(hemieDefaultPlaceholder('suspended_floor', 'areal_heat_capacity')).toBeUndefined();
   // The Fabric tab offers it, as it does a door's.
   expect(HEMIE_CONSTRUCTION_FIELDS.heated_pitched_roof).toContain('areal_heat_capacity');
 });
@@ -381,4 +387,22 @@ it('moves a saved roof location that does not describe the roof to its equivalen
   } finally {
     setFabricPresetRules(fakeFabricPresetRules);
   }
+});
+
+it('counts edited layers as an external or sheltered wall\'s own, as the converter sends them', () => {
+  const wall = { extra_json: { wall_layers: [{ material: 'Brick', thickness_mm: 225 }] } } as unknown as Element;
+  expect(hemieRowUse(wall, 'external_wall')).toBe('layers');
+  expect(hemieRowUse(wall, 'sheltered_wall')).toBe('layers');
+  // HEM:EPC takes no layers for a party wall.
+  expect(hemieRowUse(wall, 'party_wall')).toBeUndefined();
+});
+
+it('says what to do under a field beside a held U-value, and keeps a ground floor\'s insulation with no line', () => {
+  for (const type of ['heated_pitched_roof', 'thatched_roof']) {
+    expect(besideRowUValue(type, 'insulation_thickness')).toBe('Enter the insulation thickness if you know it.');
+  }
+  expect(besideRowUValue('suspended_floor', 'insulation_thickness')).toBe('');
+  expect(replacedByRowUValue('suspended_floor', { u_value: 0.2 }, 'insulation_thickness')).toBe(false);
+  // A saved mean reads to 3 decimals in the row's summary.
+  expect(hemieRowSummary('external_wall', { u_value: (60 * 0.2 + 30 * 0.34) / 90 })[0]!.text).toBe('U-value 0.247 W/m²·K');
 });

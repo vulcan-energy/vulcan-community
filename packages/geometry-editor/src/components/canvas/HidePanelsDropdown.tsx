@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ReactDOM from 'react-dom';
 import './HideElementsDropdown.css';
 import { placeBelowAnchor, type PopoverPlacement } from '../../lib/anchoredPopover';
+import { ContainedClickLabel } from '../ContainedClickLabel';
 
 export type HidePanelKey = 'file' | 'compass' | 'drawToolbar' | `contribution:${string}`;
 
@@ -124,14 +125,14 @@ export const HidePanelsDropdown: React.FC<HidePanelsDropdownProps> = ({
         {availableOptions.map(({ key, label }) => {
           const hidden = hiddenPanelKeys.has(key);
           return (
-            <label
+            <ContainedClickLabel
               key={key}
               className="files-dropdown-item hide-elements-dropdown__row"
-              onClick={(e) => e.stopPropagation()}
             >
+              {/* react-doctor-disable-next-line react-doctor/control-has-associated-label -- the ContainedClickLabel around it is a <label>; React Doctor does not read it as one. */}
               <input type="checkbox" checked={hidden} onChange={() => onTogglePanel(key)} />
               <span style={{ fontSize: 11, flex: 1, minWidth: 0 }}>{label}</span>
-            </label>
+            </ContainedClickLabel>
           );
         })}
       </div>

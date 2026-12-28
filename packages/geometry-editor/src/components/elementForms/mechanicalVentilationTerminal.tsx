@@ -199,10 +199,10 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
       point && typeof point.z === 'number' ? roundToTwoDecimals(point.z) : '',
     );
     state.mvhrTerminalOrientationInput.setValue(
-      typeof element.orientation360 === 'number' ? Math.round(element.orientation360) : '',
+      typeof element.orientation360 === 'number' ? roundToTwoDecimals(element.orientation360) : '',
     );
     state.mvhrTerminalPitchInput.setValue(
-      typeof element.pitch === 'number' ? Math.round(element.pitch) : '',
+      typeof element.pitch === 'number' ? roundToTwoDecimals(element.pitch) : '',
     );
   },
 
@@ -239,6 +239,7 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
       elementIds,
       elementsById,
       fieldUnit,
+      fieldId,
       renderFieldLabel,
       registerBaseFieldRefs,
       getFieldValidationIssue,
@@ -270,9 +271,10 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
 
     return (
       <>
-        {renderFieldLabel('MVHR unit:', elementType, 'parent_element')}
+        {renderFieldLabel(fieldId('parent_element'), 'MVHR unit:', elementType, 'parent_element')}
         <div className="element-input" ref={registerBaseFieldRefs(['parentElement', 'parent_element'])}>
           <ParentElementDropdown
+            id={fieldId('parent_element')}
             value={parentElement}
             onChange={(value) => {
               setParentElement(value);
@@ -286,9 +288,10 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
             selfId={selection?.type === 'element' ? selection.id : undefined}
           />
         </div>
-        {renderFieldLabel('Terminal Type:', elementType, 'terminal_type')}
+        {renderFieldLabel(fieldId('terminal_type'), 'Terminal type:', elementType, 'terminal_type')}
         <div className="element-input" ref={registerBaseFieldRefs(['terminalType', 'terminal_type'])}>
           <StandardDropdown
+            id={fieldId('terminal_type')}
             value={terminalType}
             onChange={(value) => {
               const nextValue = value as ElementOfType<'MechanicalVentilationTerminal'>['terminal_type'];
@@ -300,9 +303,10 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
             size="md"
           />
         </div>
-        {renderFieldLabel('Mounted on:', elementType, 'host_element')}
+        {renderFieldLabel(fieldId('host_element'), 'Mounted on:', elementType, 'host_element')}
         <div className="element-input" ref={registerBaseFieldRefs(['hostElement', 'host_element'])}>
           <StandardDropdown
+            id={fieldId('host_element')}
             value={usesManualExternalPosition ? MVHR_TERMINAL_MANUAL_POSITION_VALUE : hostElement}
             onChange={(value) => {
               const nextValue = String(value || '');
@@ -311,14 +315,15 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
               setHostElement(nextHostElement);
               if (selection && (selection.type === 'element' || selection.type === 'global')) {
                 if (useManualPosition) {
-                  const nextOrientation = Math.round(derivedPosition?.orientation360 ?? 0);
-                  const nextPitch = Math.round(derivedPosition?.pitch ?? 90);
+                  // The host's position, or blank with none: validation asks for it.
+                  const nextOrientation = derivedPosition ? roundToTwoDecimals(derivedPosition.orientation360) : '';
+                  const nextPitch = derivedPosition ? roundToTwoDecimals(derivedPosition.pitch) : '';
                   mvhrTerminalOrientationInput.setValue(nextOrientation);
                   mvhrTerminalPitchInput.setValue(nextPitch);
                   updateElement(selection.id, {
                     host_element: null,
-                    orientation360: nextOrientation,
-                    pitch: nextPitch,
+                    orientation360: nextOrientation === '' ? undefined : nextOrientation,
+                    pitch: nextPitch === '' ? undefined : nextPitch,
                   } as Partial<Element>);
                 } else {
                   mvhrTerminalOrientationInput.setValue('');
@@ -343,9 +348,10 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
           const shown = stated === 'middle' ? '' : stated;
           return (
             <>
-              {renderFieldLabel('Position in host:', elementType, 'vent_position', shown ? undefined : <SourceNote>default</SourceNote>)}
+              {renderFieldLabel(fieldId('vent_position'), 'Position in host:', elementType, 'vent_position', shown ? undefined : <SourceNote>default</SourceNote>)}
               <div className="element-input" ref={registerBaseFieldRefs('vent_position')}>
                 <StandardDropdown
+                  id={fieldId('vent_position')}
                   value={shown}
                   onChange={(value) => updateElement(selection.id, {
                     extra_json: { ...current?.extra_json, vent_position: value || undefined },
@@ -360,9 +366,10 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
         })()}
         {usesManualExternalPosition && (
           <>
-            {renderFieldLabel('External orientation (degrees):', elementType, 'orientation360')}
+            {renderFieldLabel(fieldId('orientation360'), 'External orientation (degrees):', elementType, 'orientation360')}
             <div className="element-input" ref={registerBaseFieldRefs('orientation360')}>
               <StandardInput
+                id={fieldId('orientation360')}
                 {...numericInputProps(mvhrTerminalOrientationInput)}
                 unit={fieldUnit('orientation360')}
                 variant="ghost"
@@ -374,9 +381,10 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
                 issue={getFieldValidationIssue('orientation360', mvhrTerminalOrientationInput.value) || undefined}
               />
             </div>
-            {renderFieldLabel('External pitch (degrees):', elementType, 'pitch')}
+            {renderFieldLabel(fieldId('pitch'), 'External pitch (degrees):', elementType, 'pitch')}
             <div className="element-input" ref={registerBaseFieldRefs('pitch')}>
               <StandardInput
+                id={fieldId('pitch')}
                 {...numericInputProps(mvhrTerminalPitchInput)}
                 unit={fieldUnit('pitch')}
                 variant="ghost"
@@ -390,9 +398,10 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
             </div>
           </>
         )}
-        {renderFieldLabel('Mid height air flow path:', elementType, 'mid_height_air_flow_path')}
+        {renderFieldLabel(fieldId('mid_height_air_flow_path'), 'Mid height air flow path:', elementType, 'mid_height_air_flow_path')}
         <div className="element-input" ref={registerBaseFieldRefs(['mvhrTerminalMidHeightAirFlowPath', 'mid_height_air_flow_path'])}>
           <StandardInput
+            id={fieldId('mid_height_air_flow_path')}
             {...numericInputProps(mvhrTerminalMidHeightAirFlowPathInput)}
             unit={fieldUnit('mid_height_air_flow_path')}
             variant="ghost"
@@ -406,7 +415,7 @@ export const mechanicalVentilationTerminalFormModule: ElementFormModule<Mechanic
         </div>
         {derivedPosition ? (
           <div className="element-editor-note" title="Its height above the zone base, the way it faces and its pitch, as the run takes them.">
-            Position: {formatConditionalDecimals(roundToTwoDecimals(derivedPosition.mid_height_air_flow_path - ventilationZoneBaseHeightM))} m up, facing {Math.round(derivedPosition.orientation360)}°, pitch {Math.round(derivedPosition.pitch)}°
+            Position: {formatConditionalDecimals(roundToTwoDecimals(derivedPosition.mid_height_air_flow_path - ventilationZoneBaseHeightM))} m up, facing {formatConditionalDecimals(roundToTwoDecimals(derivedPosition.orientation360))}°, pitch {formatConditionalDecimals(roundToTwoDecimals(derivedPosition.pitch))}°
           </div>
         ) : mountedHost ? (
           <div className="element-editor-note">Place it on its host to set its position</div>

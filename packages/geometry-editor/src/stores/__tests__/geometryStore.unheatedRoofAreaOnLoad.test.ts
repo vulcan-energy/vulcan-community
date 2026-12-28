@@ -115,7 +115,7 @@ it('stores, for every drawn element, its gross area on open and after a coordina
   }
 });
 
-it('keeps the stored area of a face stored in 3D when its outline is edited', () => {
+it('takes the area of a roof face stored in 3D from the face, on open and when its outline is edited', () => {
   const face = JSON.stringify({ geometry_face: { kind: 'planar-face-3d', points: [
     { x: 0, y: 0, z: 3 }, { x: 2, y: 0, z: 3 }, { x: 2, y: 1, z: 4 }, { x: 0, y: 1, z: 4 },
   ] } }).replace(/"/g, '""');
@@ -134,7 +134,7 @@ Cheek,Zone 1,BuildingElementOpaque,2.5,45,2,1.25,180,3,FALSE,FALSE,,"0,0,3|2,0,3
   const cheek = byName.Cheek!;
   const saved = store.getState().generateCSV();
   store.getState().updateElement(cheek.id, { coordinates: cheek.coordinates.map((point) => ({ ...point, x: point.x + 1 })) } as Partial<Element>);
-  expect((store.getState().elementsById[cheek.id] as { area?: number }).area).toBe(2.5);
+  expect((store.getState().elementsById[cheek.id] as { area?: number }).area).toBe(2.83);
   expect(store.getState().generateCSV().split('\n').find((line) => line.startsWith('Cheek,'))!.split(',')[3])
     .toBe(saved.split('\n').find((line) => line.startsWith('Cheek,'))!.split(',')[3]);
 });

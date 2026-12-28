@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { openNoticeLine, shownValue } from './openNoticeLine';
+import { openNoticeLine, openNoticeToCheck, shownValue } from './openNoticeLine';
 import { PINNED_FHS_TEMPLATE } from './templateClasses';
 import type {
-  BuildingElementTransparent,
   Element,
   Floor,
   SpaceLabel,
@@ -15,15 +14,16 @@ import type { TargetRules } from '../../../geometry-editor-host/src/schemaPort';
 import { derivedVentilationBaseHeight, fileStatesNoVentilationBase, resolveEffectiveDwellingDetails, systemsRowVentilationBaseHeight } from './effectiveDwellingDetails';
 import { targetFieldAccepts, targetFieldAvailability, targetFieldEnum, targetFieldRange } from './schemaCache';
 import { inRange, rangeMessage } from './rangeMessage';
-import { TOOLTIP_OVERRIDES } from './schemaDescriptionOverrides';
-import { resolveBuildingElementPitch } from '../geometry/derivePitchFromGeometry';
-import { getAreaBasedElementExportGeometry } from './elementArea';
+import { roomCountLabelFix, USE_SPACE_LABELS } from './spaceLabelDerivation';
+import { TOOLTIP_OVERRIDES, type MissingFieldKind } from './schemaDescriptionOverrides';
+import { GLOBAL_SETTINGS_CHOICES } from './globalSettingsFormRows';
 import {
   calculateGroundFloorArea,
   calculateGroundFloorBasementVentilationBaseHeight,
   calculateDwellingDetailsSuggestion,
   calculateSuggestedVentilationBaseHeight,
   calculateSuggestedVentilationHeight,
+  storeyStackHeight,
   hasGroundFloorBasementVentilationBaseHeightCandidate,
   withEffectiveStoreyHeights,
 } from './zoneDerivation';
@@ -62,7 +62,7 @@ export function parseDimensionOverride(raw: string): number | undefined {
 export function fhsBedroomCountIssue(bedrooms: number | undefined): string | undefined {
   if (typeof bedrooms !== 'number' || !Number.isFinite(bedrooms)) return undefined;
   if (bedrooms >= 1) return undefined;
-  return 'FHS requires at least one bedroom (a bedsit counts as one). Assign bedroom space labels or set the count manually.';
+  return 'HEM:FHS sets the occupancy from one bedroom up, and a bedsit counts as one. Label a space as a bedroom, or enter the number of bedrooms.';
 }
 
 /**
@@ -160,7 +160,7 @@ export function resolveEffectiveVentilationZoneBaseHeight(args: {
     ?? dwelling.storeyOfDwelling;
   if (buildType === 'flat' && storeyOfDwelling === undefined) return undefined;
 
-  const derivedVentilationHeight = calculateSuggestedVentilationHeight(
+  const derivedVentilationHeight = storeyStackHeight(
     args.elements,
     args.floors,
   );
@@ -187,97 +187,6 @@ export function resolveEffectiveVentilationZoneBaseHeight(args: {
   });
 }
 
-const FHS_MAX_GLAZING_FRACTION = 0.25;
-const FHS_ROOFLIGHT_REFERENCE_U_VALUE = 1.2;
-const FHS_UPWARDS_PITCH_LIMIT_DEG = 60;
-const R_SI_UPWARDS = 1 / (5.13 + 5);
-const R_SE = 1 / (20 + 4.14);
-
-function readFiniteElementValue(
-  element: BuildingElementTransparent,
-  key: string,
-): number | undefined {
-  const direct = (element as unknown as Record<string, unknown>)[key];
-  if (typeof direct === 'number' && Number.isFinite(direct)) return direct;
-  const extra = element.extra_json?.[key];
-  return typeof extra === 'number' && Number.isFinite(extra) ? extra : undefined;
-}
-
-function resolveTransparentElementUValue(
-  element: BuildingElementTransparent,
-): number | undefined {
-  const uValue = readFiniteElementValue(element, 'u_value');
-  if (uValue !== undefined && uValue > 0) return uValue;
-
-  const constructionResistance = readFiniteElementValue(
-    element,
-    'thermal_resistance_construction',
-  );
-  if (constructionResistance === undefined) return undefined;
-  const totalResistance = constructionResistance + R_SI_UPWARDS + R_SE;
-  return totalResistance > 0 ? 1 / totalResistance : undefined;
-}
-
-function formatAreaForWarning(value: number): string {
-  return String(Math.round((value + Number.EPSILON) * 100) / 100);
-}
-
-export function collectFhsGlazingLimitWarnings(args: {
-  elements: Element[];
-  zones: Zone[];
-  globalOrientationOffset?: number;
-}): string[] {
-  const zones = args.zones.filter((zone) => !zone.isPlaceholder);
-  if (
-    zones.length === 0
-    || zones.some((zone) => !Number.isFinite(zone.floorArea) || zone.floorArea <= 0)
-  ) {
-    return [];
-  }
-
-  const totalFloorArea = zones.reduce((sum, zone) => sum + zone.floorArea, 0);
-  const windows = args.elements.filter(
-    (element): element is BuildingElementTransparent =>
-      !element.isPlaceholder && element.type === 'BuildingElementTransparent',
-  );
-  if (windows.length === 0) return [];
-
-  let totalGlazingArea = 0;
-  let totalRooflightArea = 0;
-  let rooflightUValueArea = 0;
-
-  for (const window of windows) {
-    const { width, height } = getAreaBasedElementExportGeometry(window, args.globalOrientationOffset);
-    if (!(width > 0) || !(height > 0)) return [];
-    const area = width * height;
-    totalGlazingArea += area;
-
-    const pitch = resolveBuildingElementPitch(window);
-    if (pitch === undefined) return [];
-    if (pitch >= FHS_UPWARDS_PITCH_LIMIT_DEG) continue;
-
-    const uValue = resolveTransparentElementUValue(window);
-    if (uValue === undefined) return [];
-    totalRooflightArea += area;
-    rooflightUValueArea += area * uValue;
-  }
-
-  const rooflightCorrection = totalRooflightArea === 0
-    ? 0
-    : Math.max(
-        0,
-        (totalRooflightArea / totalFloorArea)
-          * ((rooflightUValueArea / totalRooflightArea) - FHS_ROOFLIGHT_REFERENCE_U_VALUE)
-          / FHS_ROOFLIGHT_REFERENCE_U_VALUE,
-      );
-  const glazingLimit = (FHS_MAX_GLAZING_FRACTION - rooflightCorrection) * totalFloorArea;
-  if (totalGlazingArea <= glazingLimit) return [];
-
-  return [
-    `Total glazing (${formatAreaForWarning(totalGlazingArea)} m²) exceeds the FHS notional glazing limit (${formatAreaForWarning(glazingLimit)} m²). FHS preprocessing is known to fail on such models.`,
-  ];
-}
-
 function getBasementGroundFloorBaseHeightCheckWarning(args: {
   elements: Element[];
   buildType?: string;
@@ -299,23 +208,14 @@ function getBasementGroundFloorBaseHeightCheckWarning(args: {
 export function collectGlobalSettingsWarnings(args: {
   elements: Element[];
   floors?: Floor[];
-  zones?: Zone[];
-  complianceValidationEnabled?: boolean;
   complianceSettings: GlobalSettingsShape;
-  globalOrientationOffset?: number;
-  /** The target counts the storeys itself and reads no stated count (`TargetRules.constructionBands`). */
+  /** An existing building: the target counts the storeys itself and reads no stated count (`TargetRules.constructionBands`). */
   storeysFromConversion?: boolean;
   /** The target's root schema: a target whose General has no storeys_in_building (HEM:EPC) reads none, so none is checked. */
   targetRoot?: unknown;
-}): string[] {
-  const warnings: string[] = [];
-  if (args.complianceValidationEnabled && args.zones) {
-    warnings.push(...collectFhsGlazingLimitWarnings({
-      elements: args.elements,
-      zones: args.zones,
-      globalOrientationOffset: args.globalOrientationOffset,
-    }));
-  }
+}): Pick<GlobalSettingsFieldIssue, 'key' | 'message'>[] {
+  const warnings: Pick<GlobalSettingsFieldIssue, 'key' | 'message'>[] = [];
+  const warn = (key: string, message: string) => warnings.push({ key, message });
   const settings = args.complianceSettings;
   const dwelling = calculateDwellingDetailsSuggestion(args.elements);
   const buildType = settings.build_type;
@@ -329,7 +229,7 @@ export function collectGlobalSettingsWarnings(args: {
     derivedDimensions.lengthM > 0 &&
     Math.abs(manualBuildingLength - derivedDimensions.lengthM) > BUILDING_DIMENSION_TOLERANCE_M
   ) {
-    warnings.push(
+    warn('BuildingLength',
       `Building length is manually set to ${manualBuildingLength} m, but geometry calculates ${derivedDimensions.lengthM} m.`,
     );
   }
@@ -340,7 +240,7 @@ export function collectGlobalSettingsWarnings(args: {
     derivedDimensions.widthM > 0 &&
     Math.abs(manualBuildingWidth - derivedDimensions.widthM) > BUILDING_DIMENSION_TOLERANCE_M
   ) {
-    warnings.push(
+    warn('BuildingWidth',
       `Building width is manually set to ${manualBuildingWidth} m, but geometry calculates ${derivedDimensions.widthM} m.`,
     );
   }
@@ -351,15 +251,15 @@ export function collectGlobalSettingsWarnings(args: {
     dwelling.storeysInDwelling !== undefined &&
     settings.storeys_in_dwelling !== dwelling.storeysInDwelling
   ) {
-    warnings.push(
-      `Storeys in dwelling is ${settings.storeys_in_dwelling}, but floor geometry suggests ${dwelling.storeysInDwelling}.`,
+    warn('General_storeys_in_dwelling',
+      `Storeys in dwelling is ${settings.storeys_in_dwelling}, but the drawn floors give ${dwelling.storeysInDwelling}.`,
     );
   }
 
   const metadataBaseHeight = finiteNumber(settings.Ventilation_ventilation_zone_base_height);
   const explicitBaseHeight = metadataBaseHeight ?? systemsRowVentilationBaseHeight(args.elements);
   if (explicitBaseHeight !== undefined && buildType !== undefined) {
-    const derivedVentHeight = calculateSuggestedVentilationHeight(args.elements, args.floors);
+    const derivedVentHeight = storeyStackHeight(args.elements, args.floors);
     const effectiveVentHeight = finiteNumber(settings.AirPermeability_ventilation_zone_height)
       ?? (derivedVentHeight > 0 ? derivedVentHeight : undefined);
     const basementGroundFloorCheckWarning = getBasementGroundFloorBaseHeightCheckWarning({
@@ -376,7 +276,7 @@ export function collectGlobalSettingsWarnings(args: {
       ventilationZoneHeight: effectiveVentHeight,
     });
     if (!canCheckBaseHeight) {
-      warnings.push(
+      warn('Ventilation_ventilation_zone_base_height',
         basementGroundFloorCheckWarning
           ?? 'Ventilation zone base height cannot be checked because no storey height or ventilation zone height is available.',
       );
@@ -388,10 +288,11 @@ export function collectGlobalSettingsWarnings(args: {
         ventilationZoneHeight: effectiveVentHeight,
       });
 
-      if (Math.abs(explicitBaseHeight - suggestedBaseHeight) > STOREY_BASE_HEIGHT_TOLERANCE_M) {
+      // An existing building takes no height below the ground (`hemie.rs`), so none is suggested.
+      if (!(args.storeysFromConversion && suggestedBaseHeight < 0) && Math.abs(explicitBaseHeight - suggestedBaseHeight) > STOREY_BASE_HEIGHT_TOLERANCE_M) {
         const suggestedBy = buildType === 'house' ? 'build type' : 'storey of dwelling';
-        warnings.push(
-          `Ventilation zone base height is ${explicitBaseHeight} m${metadataBaseHeight === undefined ? ' (from a Systems InfiltrationVentilation row)' : ''}, but ${suggestedBy} suggests ${suggestedBaseHeight} m.`,
+        warn('Ventilation_ventilation_zone_base_height',
+          `Ventilation zone base height is ${explicitBaseHeight} m${metadataBaseHeight === undefined ? ' (from the Systems section)' : ''}, but ${suggestedBy} suggests ${suggestedBaseHeight} m.`,
         );
       }
     }
@@ -400,7 +301,7 @@ export function collectGlobalSettingsWarnings(args: {
   if (buildType !== 'flat') return warnings;
 
   if (settings.storey_of_dwelling === 0) {
-    warnings.push(
+    warn('General_storey_of_dwelling',
       'Storey of dwelling 0 means one basement level below ground. Use 1 for a ground-floor flat.',
     );
   }
@@ -415,13 +316,13 @@ export function collectGlobalSettingsWarnings(args: {
   ) {
     const highestOccupiedStorey = storeyOfDwelling + storeysInDwelling - 1;
     if (highestOccupiedStorey > storeysInBuilding) {
-      warnings.push(
+      warn('General_storey_of_dwelling',
         `Storey of dwelling (${storeyOfDwelling}) plus storeys in dwelling (${storeysInDwelling}) exceeds storeys in building (${storeysInBuilding}).`,
       );
     }
   }
 
-  return Array.from(new Set(warnings));
+  return warnings;
 }
 
 export type GlobalSettingsFieldSection =
@@ -453,6 +354,7 @@ export const EPC_GLOBAL_VALUES_TITLES = {
 /** The HEM:EPC form's labels where they differ from REQUIRED_SETTINGS_LABELS; the form and its Build Errors both use them. */
 export const EPC_FORM_LABELS: Readonly<Record<string, string>> = {
   HeatingControlType: "Heating controls",
+  General_build_type: "Built form",
   HasElectricitySmartMeter: "Smart electricity meter",
   Ventilation_terrain_class: "Terrain",
   Ventilation_shield_class: "Shelter",
@@ -461,7 +363,7 @@ export const EPC_FORM_LABELS: Readonly<Record<string, string>> = {
 };
 
 /** The HEM:EPC form's Property rows; the other dwelling rows are under Rooms and services. */
-export const EPC_PROPERTY_ROWS: ReadonlySet<string> = new Set(["Postcode", "General_build_type", "General_storeys_in_dwelling", "General_storey_of_dwelling", "General_storeys_in_building"]);
+export const EPC_PROPERTY_ROWS: ReadonlySet<string> = new Set(["Postcode", "HEMIE_nation", "General_build_type", "General_storeys_in_dwelling", "General_storey_of_dwelling", "General_storeys_in_building", "HEMIE_heat_loss_corridor"]);
 
 /** Whether Global Settings shows the HEM:EPC form: the target's rules ask whether the building exists. */
 export const usesEpcGlobalValues = (requiredMetadataRows: readonly string[]): boolean =>
@@ -492,12 +394,33 @@ const DWELLING_FIELD_KEYS: ReadonlySet<string> = new Set([
   "ElectricitySmartMeterGUID",
 ]);
 
+/**
+ * The Global Settings values in the order the form shows them (the HEM:EPC form, then the fields only the FHS form
+ * has, in its order). The Elements panel's Global Settings row opens at the first unset one. GlobalSettingsModal.test
+ * holds this order equal to each form's own.
+ */
+export const GLOBAL_SETTINGS_FIELD_ORDER: readonly string[] = [
+  "IsExistingBuilding", "Postcode", "General_build_type", "General_built_form", "General_storeys_in_dwelling", "General_storey_of_dwelling",
+  "General_storeys_in_building", "HEMIE_heat_loss_corridor", "HEMIE_nation", "HEMIE_age_band", "PartO_active_cooling_required",
+  "NumberOfBedrooms", "NumberOfWetRooms", "NumberOfHabitableRooms", "NumberOfHotTappedRooms", "NumberOfUtilityRooms", "NumberOfBathrooms",
+  "NumberOfSanitaryAccommodations", "GroundFloorArea", "BuildingLength", "BuildingWidth",
+  "HeatingControlType", "ColdWaterSource", "HasElectricitySmartMeter", "ElectricitySmartMeterGUID", "PartGcompliance", "KitchenExtractorHoodExternal",
+  "Appliances_has_dryer", "Appliances_has_dishwasher", "Appliances_has_separate_fridge_or_freezer",
+  "AirPermeability_test_pressure", "AirPermeability_test_result", "AirPermeability_ventilation_zone_height", "HEMIE_number_of_open_fireplaces",
+  "HEMIE_double_glazing_installation_period",
+  "Ventilation_terrain_class", "Ventilation_altitude", "Ventilation_cross_vent_possible", "Ventilation_shield_class",
+  "Ventilation_ventilation_zone_base_height", "Ventilation_noise_nuisance",
+  "ElectricitySupply_is_export_capable", "ElectricitySupply_power_limit_export", "ElectricitySupply_priority",
+];
+
 /** Where a CSV Metadata key is edited in Global Settings; null when it is not. */
 export function globalSettingsFieldSection(key: string): GlobalSettingsFieldSection | null {
   // The fabric source, the build-ups for new elements, and an existing building's age band and constructions.
   if (key === "DefaultsPath" || key.startsWith("DefaultAssembly") || key.startsWith("FabricRow_") || key === "HEMIE_age_band" || key.startsWith("HEMIE_construction_")) return "fabric";
-  // The nation goes under the Postcode, a dwelling field.
-  if (key === "HEMIE_nation") return "dwelling";
+  // The nation goes under the Postcode, a dwelling field, and a flat's corridor under its storeys.
+  if (key === "HEMIE_nation" || key === "HEMIE_heat_loss_corridor") return "dwelling";
+  // HEM:EPC's other leakage inputs show under the air test, when there is none.
+  if (key === "HEMIE_number_of_open_fireplaces" || key === "HEMIE_double_glazing_installation_period") return "airTightness";
   // Distant shading is read out under Site.
   if (key === "HEMIE_distant_shading") return "ventilation";
   // The host's Run section (its overheating and FHS compliance rows) sits under the target, in its slot.
@@ -506,14 +429,16 @@ export function globalSettingsFieldSection(key: string): GlobalSettingsFieldSect
   if (key.startsWith("AirPermeability_test_")) return "airTightness";
   if (key.startsWith("Ventilation_") || key === "AirPermeability_ventilation_zone_height") return "ventilation";
   if (key === "JunctionPsiDefaultsPath" || key.startsWith("DetailedBridgePsiProfile")) return "thermalBridging";
-  if (key.startsWith("General_") || key.startsWith("NumberOf") || key.startsWith("Appliances_") || DWELLING_FIELD_KEYS.has(key)) return "dwelling";
+  if (key.startsWith("General_") || key.startsWith("NumberOf") || key.startsWith("Appliances_") || key.startsWith(ELECTRICITY_SUPPLY_PREFIX)
+    || DWELLING_FIELD_KEYS.has(key)) return "dwelling";
   return null;
 }
 
 /**
  * Metadata rows that set a model input, with the label the Global Settings form shows. These are
- * the rows the converter reports as E066 when present with no value (`METADATA_INPUT_FIELD_NAMES`
- * in crates/vulcan-model-transform/src/builder.rs). An absent row takes the defaults template's
+ * the rows the converter reports as E066 when present with no value. The converter's copy,
+ * `METADATA_INPUTS` in crates/vulcan-model-transform/src/metadata_labels.rs, names them in its
+ * messages; a test there holds the two equal. An absent row takes the defaults template's
  * value there, so the editor shows and saves that value (see absentMetadataRowFill).
  */
 export const METADATA_INPUT_LABELS: Readonly<Record<string, string>> = {
@@ -559,17 +484,31 @@ const UNREAD_ONLY_INPUT_LABELS: Readonly<Record<string, string>> = {
   AirPermeability_env_area: 'Envelope area',
 };
 
+/**
+ * The dwelling's electricity supply rows (HEM:FHS), with their Global Settings labels: they state mains electricity
+ * (`EnergySupply` "mains elec"). The converter's rules for them: `electricity_supply.rs`.
+ */
+const ELECTRICITY_SUPPLY_PREFIX = 'ElectricitySupply_';
+export const ELECTRICITY_SUPPLY_LABELS = {
+  ElectricitySupply_is_export_capable: 'Export to the grid',
+  ElectricitySupply_power_limit_export: 'Export limit',
+  ElectricitySupply_priority: 'Surplus electricity goes first to',
+} as const;
+/** What can take surplus electricity first, by stored value, with the words the form shows. */
+export const SURPLUS_FIRST_CHOICES = [{ value: 'ElectricBattery', label: 'Battery' }, { value: 'diverter', label: 'PV diverter' }] as const;
+
 /** The words a Build Error uses for each Global Settings row a target requires: the model inputs, and the rows the form asks by choice. */
 export const REQUIRED_SETTINGS_LABELS: Readonly<Record<string, string>> = {
   ...METADATA_INPUT_LABELS,
   ColdWaterSource: UNREAD_ONLY_INPUT_LABELS.ColdWaterSource,
+  ...ELECTRICITY_SUPPLY_LABELS,
 };
 
 /**
  * TRUE or FALSE Metadata rows that only some targets take. Global Settings shows one, and the
  * editor asks for it, only when the target lists it in `TargetRules.requiredMetadataRows`.
  */
-export const TARGET_INPUT_ROWS = [
+const TARGET_INPUT_ROWS = [
   'HasElectricitySmartMeter',
   'IsExistingBuilding',
   'Ventilation_cross_vent_possible',
@@ -579,6 +518,27 @@ export const TARGET_INPUT_ROWS = [
 ] as const;
 export type TargetInputRow = (typeof TARGET_INPUT_ROWS)[number];
 export const TARGET_INPUT_ROW_SET: ReadonlySet<string> = new Set(TARGET_INPUT_ROWS);
+
+/** Global Settings rows asked as Yes or No (its `YesNoField`s). */
+export const YES_NO_SETTINGS: ReadonlySet<string> = new Set([...TARGET_INPUT_ROWS, 'PartGcompliance', 'Ventilation_noise_nuisance',
+  'KitchenExtractorHoodExternal', 'PartO_active_cooling_required']);
+
+/** Global Settings rows asked from a list whose options are not in GLOBAL_SETTINGS_CHOICES. */
+const OTHER_LIST_SETTINGS = ['General_build_type', 'General_built_form', 'AirPermeability_test_pressure'] as const;
+
+/** A Global Settings row asked from a list: the form shows it as a `SettingsDropdown`, keyed by it. */
+export type ListSettingRow = keyof typeof GLOBAL_SETTINGS_CHOICES | (typeof OTHER_LIST_SETTINGS)[number];
+
+/** Every Global Settings row asked from a list. */
+export const LIST_SETTING_ROWS: readonly ListSettingRow[] = [...Object.keys(GLOBAL_SETTINGS_CHOICES) as Array<keyof typeof GLOBAL_SETTINGS_CHOICES>, ...OTHER_LIST_SETTINGS];
+const LIST_SETTING_SET: ReadonlySet<string> = new Set(LIST_SETTING_ROWS);
+
+/** How Global Settings asks for a row: Yes or No, from a list, or a value to enter. Its blank row's messages say so. */
+export const settingsFieldKind = (key: string): MissingFieldKind => YES_NO_SETTINGS.has(key) ? 'yesNo'
+  : LIST_SETTING_SET.has(key) ? 'choice' : 'value';
+
+/** How Global Settings asks for an unset row: a yes/no or a list is chosen, any other value entered. */
+export const settingsVerb = (key: string) => (settingsFieldKind(key) === 'value' ? 'Enter' : 'Choose');
 
 /** The appliance elements that say yes to each HEM:EPC appliance row. */
 const APPLIANCE_ROW_KEYS: Readonly<Record<string, readonly string[]>> = {
@@ -606,6 +566,7 @@ export const metadataSchemaPath = (key: string): string[] => {
   if (key.startsWith('Ventilation_')) return ['InfiltrationVentilation', key.slice('Ventilation_'.length)];
   if (key.startsWith('AirPermeability_')) return ['InfiltrationVentilation', 'Leaks', key.slice('AirPermeability_'.length)];
   if (key.startsWith('Appliances_')) return ['Appliances', key.slice('Appliances_'.length)];
+  if (key.startsWith(ELECTRICITY_SUPPLY_PREFIX)) return ['EnergySupply', 'mains elec', key.slice(ELECTRICITY_SUPPLY_PREFIX.length)];
   return [key];
 };
 
@@ -633,9 +594,31 @@ const text = (value: string | undefined) => (value ? value : undefined);
 /** The target rules the metadata rows follow. */
 export type MetadataTargetRules = Pick<TargetRules, 'requiredMetadataRows' | 'storeyBuildTypes'> & Partial<Pick<TargetRules, 'desnzDefaultRows' | 'derivedMetadataRows' | 'constructionBands'>>;
 /** The target rules the saved metadata values follow. */
-export type MetadataRowRules = Pick<MetadataTargetRules, 'storeyBuildTypes' | 'derivedMetadataRows'>;
+export type MetadataRowRules = Pick<MetadataTargetRules, 'storeyBuildTypes' | 'derivedMetadataRows' | 'constructionBands'>
+  & Partial<Pick<MetadataTargetRules, 'requiredMetadataRows'>>;
 
-export type MetadataRowInputs = Pick<GeometryState, 'zones' | 'elementsById' | 'spaceLabelsById' | 'spaceLabelIds' | 'complianceSettings'> & {
+/**
+ * True when the selected target reads no value from this row the drawing gives (DRAWING_ROWS) and
+ * the user has typed none, so the save writes no derived value and no notice says Vulcan set one. A typed value is still saved, so
+ * it is there when the model goes back to a target that reads it. Two sources say a target reads
+ * nothing: its schema lacks the top-level field and it does not require the row (HEM:EPC drops the
+ * ground floor area, length, width and the utility, bathroom and sanitary counts, HEM:FHS a9 the
+ * sanitary count: TARGET_FIELD_OMITTED; a General row is not judged so, as the conversion reads the
+ * storey rows before the schema drops them), or an existing building's conversion counts the storeys itself (a room in
+ * the roof is not one; vulcan-model-transform `counts_storeys`), which holds with no schema loaded.
+ */
+export const targetLeavesRow = (
+  key: string,
+  settings: GeometryState['complianceSettings'],
+  rules: Pick<MetadataRowRules, 'constructionBands' | 'requiredMetadataRows'>,
+  targetRoot: unknown,
+): boolean =>
+  DRAWING_ROWS.has(key) && (settings as Record<string, unknown>)[metadataSettingKey(key)] === undefined
+  && ((key === 'General_storeys_in_dwelling' && !!rules.constructionBands)
+    || (metadataSchemaPath(key).length === 1 && !rules.requiredMetadataRows?.includes(key)
+      && targetFieldAvailability(targetRoot, metadataSchemaPath(key)) === 'absent'));
+
+export type MetadataRowInputs = Pick<GeometryState, 'zones' | 'elementsById' | 'spaceLabelsById' | 'spaceLabelIds' | 'complianceSettings' | 'globalOrientationOffset'> & {
   floors: Floor[];
   elements: Element[];
 };
@@ -675,10 +658,18 @@ export function buildTypeHasStoreyRows(targetRoot: unknown, buildType: string | 
 }
 
 /**
+ * The build type the saved model gives the converter (its General_build_type row): the one chosen in Global Settings.
+ * A converter that works out the build type (HEM:EPC) gets the stated one, a pick or the file's (a maisonette), and
+ * works it out from the party walls where there is none. The floors cannot tell house from flat, so they give none.
+ */
+export function writtenBuildType(compliance: MetadataRowInputs['complianceSettings'], rules: Pick<MetadataRowRules, 'derivedMetadataRows'>): string | undefined {
+  return rules.derivedMetadataRows?.includes('General_build_type') ? statedBuildType(compliance) : compliance.build_type;
+}
+
+/**
  * Each compliance metadata row in file order with the user's value, or else the value the geometry
- * or space labels give (a build type only where the target takes it, see targetBuildTypes, and the
- * converter does not work it out). Rows
- * that do not apply (flat-only rows on a house) are left out.
+ * or space labels give (the build type as `writtenBuildType` gives it). Rows that do not apply
+ * (flat-only rows on a house) are left out.
  */
 function enteredOrDerivedRowValues(state: MetadataRowInputs, targetRoot: unknown, rules: MetadataRowRules): Array<[string, string | undefined]> {
   const compliance = state.complianceSettings;
@@ -689,16 +680,12 @@ function enteredOrDerivedRowValues(state: MetadataRowInputs, targetRoot: unknown
     spaceLabelIds: state.spaceLabelIds,
     complianceSettings: compliance,
   });
-  // A converter that works out the build type (HEM:EPC) gets only the stated one (a pick or the
-  // file's, such as a maisonette): the floors' `flat` would skip its flat-or-maisonette question.
-  const buildType = rules.derivedMetadataRows?.includes('General_build_type')
-    ? statedBuildType(compliance)
-    : compliance.build_type ?? (dd.buildType && targetBuildTypes(targetRoot).includes(dd.buildType) ? dd.buildType : undefined);
+  const buildType = writtenBuildType(compliance, rules);
   const derivedGFA = calculateGroundFloorArea(state.elements);
   // A height the converter works out itself (an existing building) is written only when typed.
   const derivedVentHeight = rules.derivedMetadataRows?.includes('AirPermeability_ventilation_zone_height')
     ? 0
-    : calculateSuggestedVentilationHeight(state.elements, state.floors);
+    : calculateSuggestedVentilationHeight(state.elements, state.floors, { offset: state.globalOrientationOffset });
   const rows: Array<[string, string | undefined]> = [
     ['PartO_active_cooling_required', bool(compliance.PartO_active_cooling_required)],
     ['NumberOfBedrooms', count(dd.bedrooms)],
@@ -782,7 +769,7 @@ export function metadataRowValues(state: MetadataRowInputs, targetRoot: unknown,
   // The drawing answers a blank or absent row; text the file states ('two') stays and blocks.
   const drawingAnswers = (key: string, value: string | undefined) => DRAWING_ROWS.has(key) && value !== undefined && !unread[key]?.trim();
   return enteredOrDerivedRowValues(state, targetRoot, rules).map(([key, value]) => [key,
-    entered[metadataSettingKey(key)] === undefined
+    targetLeavesRow(key, state.complianceSettings, rules, targetRoot) ? undefined : entered[metadataSettingKey(key)] === undefined
       && ((fileDecides.has(key) && !drawingAnswers(key, value)) || systemsRowSetsMetadataInput(state.elements, key))
       // A drawn appliance answers its row even where the file left it blank, as Global values show.
       && derivedApplianceValue(state.elements, key, targetRoot) === undefined ? undefined : value]);
@@ -798,6 +785,19 @@ const ABSENT_ROW_DEFAULTS: Readonly<Record<string, boolean>> = {
   KitchenExtractorHoodExternal: false,
   PartO_active_cooling_required: false,
 };
+
+/**
+ * Rows the defaults template never fills: the template's terrain is the HEM demo dwelling's. On a Core model the run
+ * takes the value here from the converter itself (vulcan-model-transform `default_terrain_class`), and Global Settings
+ * shows it with the default tag; HEM:FHS and HEM:EPC require the row, and the converter refuses a model without it.
+ * No path writes the value into the model.
+ */
+export const SHOWN_ROW_DEFAULTS = { Ventilation_terrain_class: 'Suburban' } as const;
+
+/** The value Global Settings shows for an unset row of SHOWN_ROW_DEFAULTS: only a Core model runs with it. */
+export function shownRowDefault(key: keyof typeof SHOWN_ROW_DEFAULTS, rules: Pick<TargetRules, 'modelProfile'>): string | undefined {
+  return rules.modelProfile === 'core' ? SHOWN_ROW_DEFAULTS[key] : undefined;
+}
 
 /**
  * The defaults template's ventilation zone base when `key` is that row and the base is not 0. The
@@ -826,7 +826,8 @@ export function templateMetadataValue(defaults: unknown, key: string): unknown {
  *
  * A row the file lacks takes that value even where the geometry or space labels give another, and
  * so does a row the save would otherwise leave out. A blank row is not filled (the converter blocks
- * it), nor a row a Systems row sets, nor a DESNZ-default row (`rules.desnzDefaultRows`), nor a row in `rules.requiredMetadataRows`: the target requires the user to
+ * it), nor a row a Systems row sets, nor a DESNZ-default row (`rules.desnzDefaultRows`), nor a row whose default is only shown
+ * (SHOWN_ROW_DEFAULTS), nor a height, area or storey row the drawing gives (DRAWING_ROWS: a home not drawn yet has none), nor a row in `rules.requiredMetadataRows`: the target requires the user to
  * state it, so no defaults value stands in, nor a row the user emptied (`clearedValueRows`). Filled rows leave `absentMetadataRows`, so later defaults never
  * replace a value the user has since edited, and join `initialValueRows`, so a target switch can drop
  * them (withoutTargetInitialValues). `notice` is undefined when the save adds no row.
@@ -873,7 +874,7 @@ export function templateRowsOnOpen(
       // The editor shows the drawing's value and saves it; a path that reads the file without
       // opening it (savedCsvOnOpen) writes it in.
       drawn.push([key, fromDrawing]);
-      drawnLines.push(`${(METADATA_INPUT_LABELS[key] ?? key).replace(/\s*\(m\)$/, '')} ${fromDrawing}`);
+      drawnLines.push(`${(METADATA_INPUT_LABELS[key] ?? key).replace(/\s*\(m\)$/, '')}: ${fromDrawing}`);
       continue;
     }
     const value = valueAt(PINNED_FHS_TEMPLATE, metadataSchemaPath(key));
@@ -882,10 +883,45 @@ export function templateRowsOnOpen(
     rows.push([key, value]);
     // Settled: the later defaults fill does not list it again (absentMetadataRowFill).
     absent.delete(key);
-    lines.push(`${(METADATA_INPUT_LABELS[key] ?? key).replace(/\s*\(m\)$/, '')} ${shownValue(value)}${key === 'Ventilation_altitude' ? ' m' : ''}`);
+    lines.push(`${(METADATA_INPUT_LABELS[key] ?? key).replace(/\s*\(m\)$/, '')}: ${shownValue(value)}${key === 'Ventilation_altitude' ? ' m' : ''}`);
   }
   if (lines.length) patch.absentMetadataRows = [...absent];
   return { patch, rows, lines, count: lines.length, drawn, drawnLines };
+}
+
+/**
+ * HEM:FHS: a saved Open field terrain to check. Versions before writer 8 copied the defaults template's terrain into
+ * each new model, so the value may be nobody's choice. HEM:FHS requires the row, so the run takes it without a block:
+ * the notice is the one sign. The value stays: the file cannot say who set it.
+ */
+export function openFieldTerrainOnOpen(settings: GeometryState['complianceSettings'], rules: Pick<TargetRules, 'modelProfile'>): string[] {
+  return rules.modelProfile === 'fhs' && settings.Ventilation_terrain_class === 'OpenField' ? [openNoticeToCheck({
+    what: 'Terrain class', value: 'Open field', action: "choose the site's terrain in Global Settings", why: 'earlier versions set Open field on new models and the file does not show who chose it',
+  })] : [];
+}
+
+/**
+ * HEM:FHS: a saved file with no terrain class row. Versions before writer 11 ran it with Suburban, the converter's
+ * default then; HEM:FHS now asks for the row (vulcan-model-transform `ModelProfile::Fhs.required_metadata_rows`).
+ * Open writes Suburban in, so the results do not change: `lines` lists it with the other values written in, and
+ * `toCheck` asks the assessor to check it. A Systems row that sets the terrain keeps it; a new model has no file and
+ * is asked.
+ */
+export function suburbanTerrainOnOpen(
+  state: Pick<MetadataRowInputs, 'complianceSettings' | 'elements'>,
+  rules: Pick<TargetRules, 'modelProfile'>,
+): { patch: Partial<GeometryState['complianceSettings']>; lines: string[]; toCheck: string[] } {
+  const settings = state.complianceSettings;
+  const key = 'Ventilation_terrain_class';
+  if (rules.modelProfile !== 'fhs' || settings[key] !== undefined || !settings.absentMetadataRows?.includes(key)
+    || systemsRowSetsMetadataInput(state.elements, key)) return { patch: {}, lines: [], toCheck: [] };
+  return {
+    patch: { [key]: 'Suburban', absentMetadataRows: settings.absentMetadataRows.filter((row) => row !== key) },
+    lines: [`${METADATA_INPUT_LABELS[key]}: Suburban`],
+    toCheck: [openNoticeToCheck({
+      what: METADATA_INPUT_LABELS[key]!, action: "choose the site's terrain in Global Settings", why: 'earlier versions used Suburban when no terrain class was chosen',
+    })],
+  };
 }
 
 export function absentMetadataRowFill(
@@ -906,7 +942,7 @@ export function absentMetadataRowFill(
   const cleared = new Set(settings.clearedValueRows);
   for (const [key, value] of metadataRowValues(state, targetRoot, rules)) {
     if ((value !== undefined && !absent.has(key)) || !(key in METADATA_INPUT_LABELS) || blank.has(key)
-      || required.has(key) || desnzDefault.has(key) || cleared.has(metadataSettingKey(key)) || systemsRowSetsMetadataInput(state.elements, key)) continue;
+      || required.has(key) || desnzDefault.has(key) || key in SHOWN_ROW_DEFAULTS || (DRAWING_ROWS.has(key) && !key.startsWith('NumberOf')) || cleared.has(metadataSettingKey(key)) || systemsRowSetsMetadataInput(state.elements, key)) continue;
     const template = templateMetadataValue(defaults, key);
     // The editor measures a file that states no base from 0: a non-zero template base is not filled,
     // and unsetMetadataInputIssues asks for the base (see nonZeroTemplateBase).
@@ -920,22 +956,18 @@ export function absentMetadataRowFill(
   }
   const added = metadataRowValues({ ...state, complianceSettings: { ...settings, ...patch } }, targetRoot, rules)
     .flatMap(([key, value]) => (value !== undefined && absent.has(key)
-      ? [openNoticeLine({ what: METADATA_INPUT_LABELS[key] ?? key, after: shownValue(value), why: sources.get(key) ?? savedMetadataReason(state, key, targetRoot) })]
+      ? [{ what: METADATA_INPUT_LABELS[key] ?? key, after: shownValue(value), why: sources.get(key) ?? savedMetadataReason(state, key, targetRoot) }]
       : []));
-  // A required row the file lacks that blocks the run (the one check beside Save): say so on open.
-  const asked = unsetMetadataInputRows(state, targetRoot, defaults, rules)
-    .flatMap((row) => (row.severity === 'error' && absent.has(row.key) && required.has(row.key) ? [METADATA_INPUT_LABELS[row.key] ?? row.key] : []));
+  // A required row the file lacks is not said here: it is a run blocker (E_REQUIRED_INPUT), which goes when it is entered.
   for (const key of sources.keys()) absent.delete(key);
   if (sources.size && settings.absentMetadataRows) patch.absentMetadataRows = [...absent];
   if (sources.size) patch.initialValueRows = [...new Set([...(settings.initialValueRows ?? []), ...[...sources.keys()].map(metadataSettingKey)])];
+  // Each setting is listed with its value and reason, under a line that counts them.
   const one = added.length === 1;
-  const ask = asked.length
-    ? `The file does not state ${asked.length === 1 ? 'a setting' : 'settings'} the run needs: ${asked.map((label) => label.replace(/\s*\([^)]*\)$/, '')).join(', ')}. Enter ${asked.length === 1 ? 'it' : 'them'} in Global Settings.`
-    : undefined;
   const set = added.length
-    ? `The file does not state ${one ? 'this setting' : `these ${added.length} settings`}. Vulcan set ${one ? 'it' : 'them'}. Check the ${one ? 'value' : 'values'}.\n${added.join('\n')}`
+    ? `The file does not state ${one ? 'this setting' : `these ${added.length} settings`}. Vulcan set ${one ? 'it' : 'them'}:\n${added.map(openNoticeLine).join('\n')}`
     : undefined;
-  return { patch, notice: ask && set ? `${ask}\n${set}` : ask ?? set };
+  return { patch, notice: set };
 }
 
 /**
@@ -984,18 +1016,20 @@ function schemaRequiresMetadataValue(root: unknown, key: string): boolean {
 }
 
 /** A smart meter GUID: 16 hexadecimal characters, or eight pairs separated by hyphens or colons (DESNZ-defined). */
-export const isSmartMeterGuid = (value: string): boolean =>
+const isSmartMeterGuid = (value: string): boolean =>
   /^[0-9a-f]{16}$/i.test(value) || /^[0-9a-f]{2}(-[0-9a-f]{2}){7}$/i.test(value) || /^[0-9a-f]{2}(:[0-9a-f]{2}){7}$/i.test(value);
 
 /**
- * The smart meter GUID's issue, where the target asks whether the dwelling has a smart meter: the
- * GUID is required when it has one, and must be in the DESNZ format whenever it is entered.
+ * The smart meter GUID's issue, where the target asks whether the dwelling has a smart meter: with
+ * one and no GUID, a warning that HEM:EPC uses its default GUID (the converter's notice,
+ * `check_smart_meter_guid`); a GUID entered must be in the DESNZ format.
  */
-export function smartMeterGuidIssue(settings: MetadataRowInputs['complianceSettings'], required: ReadonlySet<string>): string | undefined {
+function smartMeterGuidIssue(settings: MetadataRowInputs['complianceSettings'], required: ReadonlySet<string>): GlobalSettingsFieldIssue | undefined {
   if (!required.has('HasElectricitySmartMeter')) return undefined;
   const guid = settings.ElectricitySmartMeterGUID;
-  if (!guid) return settings.HasElectricitySmartMeter === true ? 'Global Settings: Smart meter GUID is not set. Enter it in Global Settings.' : undefined;
-  return isSmartMeterGuid(guid) ? undefined : `Global Settings: Smart meter GUID '${guid}' must be 16 hexadecimal characters, or eight pairs separated by hyphens or colons. Enter it in Global Settings.`;
+  const key = 'ElectricitySmartMeterGUID';
+  if (!guid) return settings.HasElectricitySmartMeter === true ? { key, severity: 'warning', message: 'Global Settings: You did not enter a Smart meter GUID. HEM:EPC uses its default GUID, 00-00-00-00-00-00-00-00. If you have the GUID from the meter, enter it.' } : undefined;
+  return isSmartMeterGuid(guid) ? undefined : { key, severity: 'error', message: `Global Settings: Smart meter GUID '${guid}' must be 16 hexadecimal characters, or eight pairs separated by hyphens or colons. Correct the GUID in Global Settings.` };
 }
 
 /**
@@ -1020,7 +1054,33 @@ export type GlobalSettingsFieldIssue = Readonly<{
   message: string;
   /** `error` blocks the run; `warning` is a row the converter fills from the defaults template (`W_TARGET_INPUT`) and the run goes ahead. */
   severity: 'error' | 'warning';
+  /**
+   * An unset row whose hint gives a value the target takes: the run lists' button that takes it (the setting cleared),
+   * with Global Settings' words for its source (`label`) and the value it gives (`shown`).
+   */
+  use?: Readonly<{ label: string; shown: string }>;
 }>;
+
+/**
+ * What a write to Metadata rows' settings does to the file's own say over those rows (`metadataRowValues`), whether the
+ * value is typed or cleared: the file's text for the row no longer decides it, and a row the drawing answers
+ * (DRAWING_ROWS) is no longer absent, so a cleared one follows the drawing. Nothing is lost: the drawing already
+ * answers an absent DRAWING_ROWS row, and the lists are made again when a file opens. `setComplianceSettings` applies it.
+ */
+export function fileRowsAfterWrite(
+  settings: Pick<GeometryState['complianceSettings'], 'unreadMetadataRows' | 'absentMetadataRows'>,
+  written: readonly string[],
+): Pick<GeometryState['complianceSettings'], 'unreadMetadataRows' | 'absentMetadataRows'> {
+  const rows = new Set(written.flatMap((key) => [key, `General_${key}`]));
+  const out: Pick<GeometryState['complianceSettings'], 'unreadMetadataRows' | 'absentMetadataRows'> = {};
+  const unread = settings.unreadMetadataRows;
+  if (unread && Object.keys(unread).some((row) => rows.has(row))) {
+    out.unreadMetadataRows = Object.fromEntries(Object.entries(unread).filter(([row]) => !rows.has(row)));
+  }
+  const absent = settings.absentMetadataRows;
+  if (absent?.some((row) => rows.has(row) && DRAWING_ROWS.has(row))) out.absentMetadataRows = absent.filter((row) => !(rows.has(row) && DRAWING_ROWS.has(row)));
+  return out;
+}
 
 /** `unsetMetadataInputIssues` with the Metadata row each issue belongs to, so Global Settings can mark the field. */
 export function unsetMetadataInputRows(
@@ -1044,25 +1104,42 @@ export function unsetMetadataInputRows(
     if (value === undefined) return '';
     return key.startsWith('NumberOf') ? ` Space labels show ${value}.` : ` The geometry gives ${value}.`;
   };
+  // The hint's value as a button, for a row the drawing or the labels answer (DRAWING_ROWS) and where the target takes
+  // the value (an out-of-range value would only swap one error for another).
+  const use = (key: string): Pick<GlobalSettingsFieldIssue, 'use'> => {
+    const value = DRAWING_ROWS.has(key) ? derived.get(key) : undefined;
+    const range = value === undefined ? undefined : targetFieldRange(targetRoot, metadataSchemaPath(key));
+    if (value === undefined || (range && !inRange(Number(value), range))) return {};
+    const unit = TOOLTIP_OVERRIDES[`Global:${key}`]?.units;
+    const shown = `${value}${unit ? ` ${unit}` : ''}`;
+    return { use: { label: key.startsWith('NumberOf') ? USE_SPACE_LABELS : 'Use the drawing', shown } };
+  };
   const desnzDefault = new Set([...Object.keys(rules.desnzDefaultRows ?? {}), ...(rules.derivedMetadataRows ?? [])]);
   const guidIssue = smartMeterGuidIssue(state.complianceSettings, required);
   // smartMeterGuidIssue alone judges the GUID: it is required only with a smart meter.
   // A number typed outside the range the target's schema states: the message gives the range.
+  const entered = state.complianceSettings as Record<string, unknown>;
   const outOfRange = metadataRowValues(state, targetRoot, rules).flatMap(([key, value]): GlobalSettingsFieldIssue[] => {
     const range = value === undefined || !(key in METADATA_INPUT_LABELS) ? undefined : targetFieldRange(targetRoot, metadataSchemaPath(key));
-    return range && Number.isFinite(Number(value)) && !inRange(Number(value), range)
-      ? [{ key, message: `Global Settings: ${rangeMessage(METADATA_INPUT_LABELS[key]!, { ...range, unit: TOOLTIP_OVERRIDES[`Global:${key}`]?.units })}`, severity: 'error' as const }] : [];
+    if (!range || !Number.isFinite(Number(value)) || inRange(Number(value), range)) return [];
+    // A room count the space labels give that is too low: more labelled rooms of a type that counts raise it. A typed
+    // value, or one above the maximum, is entered again.
+    const derivedBelow = entered[metadataSettingKey(key)] === undefined && !inRange(Number(value), { min: range.min, minExclusive: range.minExclusive });
+    const fix = (derivedBelow && roomCountLabelFix(key)) || `Change the ${METADATA_INPUT_LABELS[key]!.replace(/\s*\(m\)$/, '').toLowerCase()} in Global Settings.`;
+    return [{ key, message: `Global Settings: ${rangeMessage(METADATA_INPUT_LABELS[key]!, { ...range, unit: TOOLTIP_OVERRIDES[`Global:${key}`]?.units })} ${fix}`, severity: 'error' as const }];
   });
   // Model inputs outside METADATA_INPUT_LABELS (the converter's E066 rows) that a file can hold as
   // text the editor cannot read (parseCsvToGeometry keepUnread): the save writes the text back and the converter blocks it.
   const unreadOnly = Object.entries(UNREAD_ONLY_INPUT_LABELS).flatMap(([key, label]): GlobalSettingsFieldIssue[] => (unread[key]
-    ? [{ key, message: `Global Settings: ${label} is '${unread[key]}', which the target does not accept. Enter it in Global Settings.`, severity: 'error' }] : []));
-  return [...outOfRange, ...unreadOnly, ...(guidIssue ? [{ key: 'ElectricitySmartMeterGUID', message: guidIssue, severity: 'error' as const }] : []), ...metadataRowValues(state, targetRoot, rules).flatMap(([key, value]): GlobalSettingsFieldIssue[] => (value === undefined && key in METADATA_INPUT_LABELS && key !== 'ElectricitySmartMeterGUID' && !accepted.has(key)
+    ? [{ key, message: `Global Settings: ${label} is '${unread[key]}', which the target does not accept. ${settingsVerb(key)} a value in Global Settings.`, severity: 'error' }] : []));
+  return [...outOfRange, ...unreadOnly, ...(guidIssue ? [guidIssue] : []), ...metadataRowValues(state, targetRoot, rules).flatMap(([key, value]): GlobalSettingsFieldIssue[] => (value === undefined && key in METADATA_INPUT_LABELS && key !== 'ElectricitySmartMeterGUID' && !accepted.has(key)
       && !desnzDefault.has(key)
-      // The save writes no storeys row where the conversion counts the storeys (generateCSV).
-      && !(rules.constructionBands && key === 'General_storeys_in_dwelling')
+      // The save writes no storeys row where the conversion counts the storeys.
+      && !targetLeavesRow(key, state.complianceSettings, rules, targetRoot)
       && !systemsRowSetsMetadataInput(state.elements, key)
-      && (required.has(key) || (!TARGET_INPUT_ROW_SET.has(key)
+      && (required.has(key) || (!TARGET_INPUT_ROW_SET.has(key) && !(key in SHOWN_ROW_DEFAULTS && !blank.has(key))
+        // The converter takes this height from the walls, and names it where they give none.
+        && (key !== 'AirPermeability_ventilation_zone_height' || blank.has(key))
         && targetFieldAvailability(targetRoot, metadataSchemaPath(key)) !== 'absent'
         // A row the template fills is judged only against a loaded target schema: until it loads (the first open
         // downloads it) whether the target takes the row at all is not known. The base-height ask compares the
@@ -1078,8 +1155,9 @@ export function unsetMetadataInputRows(
       message: nonZeroTemplateBase(defaults, key) !== undefined
       ? `Global Settings: The defaults set the ventilation zone base height to ${nonZeroTemplateBase(defaults, key)} m, but this file states none. Enter the base height in Global Settings.`
       : unread[key]
-      ? `Global Settings: ${METADATA_INPUT_LABELS[key]} is '${unread[key]}', which the target does not accept. Enter it in Global Settings.${hint(key)}`
-      : `Global Settings: ${METADATA_INPUT_LABELS[key]} is not set. Enter it in Global Settings.${hint(key)}` }]
+      ? `Global Settings: ${METADATA_INPUT_LABELS[key]} is '${unread[key]}', which the target does not accept. ${settingsVerb(key)} a value in Global Settings.${hint(key)}`
+      : `Global Settings: ${METADATA_INPUT_LABELS[key]} is not set. ${settingsVerb(key)} a value in Global Settings.${hint(key)}`,
+      ...use(key) }]
     : []))];
 }
 

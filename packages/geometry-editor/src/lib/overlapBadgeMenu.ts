@@ -12,7 +12,7 @@ export interface OverlapBadgeMenuLayerStyle {
   pointerEvents: 'auto';
 }
 
-export const OVERLAP_BADGE_MENU_OFFSET_PX = 8;
+const OVERLAP_BADGE_MENU_OFFSET_PX = 8;
 
 export function getOverlapBadgeMenuViewportPosition(
   worldCenter: OverlapBadgeMenuAnchor,

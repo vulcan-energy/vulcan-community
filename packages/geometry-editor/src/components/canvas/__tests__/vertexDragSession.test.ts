@@ -44,12 +44,14 @@ function installCanvasContextStub() {
   } as unknown as CanvasRenderingContext2D;
 
   return vi
-    .spyOn(HTMLCanvasElement.prototype, 'getContext')
+    // The 2D overload only: the code under test asks for a 2D context.
+    .spyOn(HTMLCanvasElement.prototype as { getContext(contextId: '2d'): CanvasRenderingContext2D | null }, 'getContext')
     .mockReturnValue(context);
 }
 
 function makeDragTarget() {
   return {
+    position: vi.fn(),
     getAttr: vi.fn(() => null),
     setAttr: vi.fn(),
   };
@@ -143,7 +145,7 @@ describe('vertex drag session state', () => {
         originalPosition: { x: 0, y: 0, z: 0 },
         connectedElements: [],
         lengthPills: [],
-        draggedNode: stage.vertex as any,
+        draggedNode: stage.vertex,
         connectedElementWorldCoords: new Map([
           ['wall-a-0', { x: 1, y: 2, z: 0 }],
         ]),
@@ -179,7 +181,7 @@ describe('vertex drag session state', () => {
         originalPosition: { x: 0, y: 0, z: 0 },
         connectedElements: [],
         lengthPills: [],
-        draggedNode: stage.vertex as any,
+        draggedNode: stage.vertex,
         connectedElementWorldCoords: new Map([
           ['wall-a-0', { x: 5, y: 6, z: 0 }],
         ]),
@@ -212,7 +214,7 @@ describe('vertex drag session state', () => {
       originalPosition: { x: 0, y: 0, z: 0 },
       connectedElements: [{ elementId: 'wall-b', vertexIndex: 1 }],
       lengthPills: [],
-      draggedNode: dragTarget as any,
+      draggedNode: dragTarget,
       connectedElementWorldCoords: new Map([
         ['wall-a-0', { x: 1, y: 2, z: 0 }],
         ['wall-b-1', { x: 1, y: 2, z: 0 }],
@@ -247,7 +249,7 @@ describe('vertex drag session state', () => {
       originalPosition: { x: 0, y: 0, z: 0 },
       connectedElements: [],
       lengthPills: [],
-      draggedNode: makeDragTarget() as any,
+      draggedNode: makeDragTarget(),
       connectedElementWorldCoords: new Map([
         ['wall-a-0', { x: 5, y: 6, z: 0 }],
       ]),
@@ -272,7 +274,7 @@ describe('vertex drag session state', () => {
       originalPosition: { x: 0, y: 0, z: 0 },
       connectedElements: [],
       lengthPills: [],
-      draggedNode: makeDragTarget() as any,
+      draggedNode: makeDragTarget(),
       connectedElementWorldCoords: new Map([
         ['wall-a-0', { x: 3, y: 4, z: 0 }],
       ]),

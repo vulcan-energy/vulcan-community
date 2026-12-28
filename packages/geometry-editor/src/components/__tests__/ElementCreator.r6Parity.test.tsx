@@ -9,7 +9,7 @@ import { unavailableGeometryWorkspaceResourcePort } from '../../../../geometry-e
 import { emptyGeometryInspectorContributions } from '../../../../geometry-editor-host/src/inspectorContributions';
 import { useStore } from 'zustand';
 import { ElementCreator } from '../ElementCreator';
-import type { Element } from '../../geometry/types';
+import type { BuildingElementGround, Element, Lighting } from '../../geometry/types';
 import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
 import { GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR } from '../../lib/overrideProvenance';
 
@@ -30,7 +30,7 @@ function renderElement(
   store.setState({
     elementsById: Object.fromEntries(elements.map((candidate) => [candidate.id, candidate])),
     elementIds: elements.map((candidate) => candidate.id),
-    zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2 }], zoneIds: ['zone'],
+    zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2 }],
   });
   beforeRender?.(store);
   render(
@@ -64,8 +64,8 @@ describe('global element geometry controls', () => {
       [],
       (geometryStore) => geometryStore.setState({
         floors: [
-          { id: 'floor-0', name: 'Ground floor', zIndex: 0 },
-          { id: 'floor-1', name: 'First floor', zIndex: 1 },
+          { id: 'floor-0', name: 'Ground floor', zIndex: 0, height: 2.4, isRoofSpace: false },
+          { id: 'floor-1', name: 'First floor', zIndex: 1, height: 2.4, isRoofSpace: false },
         ],
       }),
       'global',
@@ -122,7 +122,7 @@ function windowShading(fields: Record<string, unknown> = {}): Element {
 
 function dropdownAfterLabel(label: string): HTMLSelectElement {
   const labelText = screen.getByText(label);
-  const labelContainer = labelText.closest('.tooltip-container') ?? labelText.closest('.element-label');
+  const labelContainer = labelText.closest('.element-label');
   const dropdown = labelContainer?.nextElementSibling?.querySelector('select');
   expect(dropdown).toBeInstanceOf(HTMLSelectElement);
   return dropdown as HTMLSelectElement;
@@ -151,10 +151,10 @@ describe('R6 ElementCreator Lighting commit fence', () => {
       coordinates: [{ x: 0, y: 0, z: 0 }], efficacy: 90, count: 4, power: 8,
     } as Element);
     const fieldLabel = screen.getByText(label);
-    const fieldInput = (fieldLabel.closest('.field-label-row') ?? fieldLabel.closest('.tooltip-container'))?.nextElementSibling?.querySelector('input');
+    const fieldInput = (fieldLabel.closest('.field-label-row') ?? fieldLabel.closest('.element-label'))?.nextElementSibling?.querySelector('input');
     expect(fieldInput).toBeInstanceOf(HTMLInputElement);
     fireEvent.change(fieldInput as HTMLInputElement, { target: { value: String(value) } });
-    const edited = store.getState().elementsById.light;
+    const edited = store.getState().elementsById.light as Lighting | undefined;
     expect(edited?.[property]).toBeUndefined();
     expect(Object.prototype.hasOwnProperty.call(edited, property)).toBe(true);
     expect(edited).toMatchObject({
@@ -178,11 +178,12 @@ describe('R6 ElementCreator Lighting commit fence', () => {
 });
 
 describe('R6 ElementCreator WindowShading projection fence', () => {
+  // The link gives the shading its window's storey (z 30), so the projection that follows holds it too.
   it.each([
-    ['interior', { x: 5, y: 4, z: 7 }, [{ x: 0, y: 0, z: 30 }, { x: 10, y: 0, z: 40 }], { x: 5, y: 0, z: 7 }],
-    ['before start', { x: -3, y: 4, z: 8 }, [{ x: 0, y: 0, z: 30 }, { x: 10, y: 0, z: 40 }], { x: 0, y: 0, z: 8 }],
-    ['after end', { x: 14, y: 4, z: 9 }, [{ x: 0, y: 0, z: 30 }, { x: 10, y: 0, z: 40 }], { x: 10, y: 0, z: 9 }],
-    ['degenerate parent', { x: 14, y: 4, z: 10 }, [{ x: 2, y: 3, z: 30 }, { x: 2, y: 3, z: 40 }], { x: 2, y: 3, z: 10 }],
+    ['interior', { x: 5, y: 4, z: 7 }, [{ x: 0, y: 0, z: 30 }, { x: 10, y: 0, z: 40 }], { x: 5, y: 0, z: 30 }],
+    ['before start', { x: -3, y: 4, z: 8 }, [{ x: 0, y: 0, z: 30 }, { x: 10, y: 0, z: 40 }], { x: 0, y: 0, z: 30 }],
+    ['after end', { x: 14, y: 4, z: 9 }, [{ x: 0, y: 0, z: 30 }, { x: 10, y: 0, z: 40 }], { x: 10, y: 0, z: 30 }],
+    ['degenerate parent', { x: 14, y: 4, z: 10 }, [{ x: 2, y: 3, z: 30 }, { x: 2, y: 3, z: 40 }], { x: 2, y: 3, z: 30 }],
   ] as const)('keeps the linked-window %s projection and its two separate updates', (_case, point, parentCoordinates, expected) => {
     const store = renderElement(
       windowShading({ coordinates: [point] }),
@@ -295,10 +296,11 @@ describe('R6 ElementCreator WindowShading projection fence', () => {
 });
 
 describe('BuildingElementGround selection stability', () => {
-  it('settles one-zone line objects with their own total areas', () => {
+  it('settles one-zone line objects with the storey\'s total area', () => {
     const west = {
       id: 'ground-west',
       type: 'BuildingElementGround',
+      parent_element: null,
       name: 'West ground floor',
       zoneId: 'zone',
       floorId: '0',
@@ -338,7 +340,7 @@ describe('BuildingElementGround selection stability', () => {
       groundStore.setState({
         updateElement: (id, patch, skipAutoSave) => {
           originalUpdate(id, patch, skipAutoSave);
-          const current = groundStore.getState().elementsById[id];
+          const current = groundStore.getState().elementsById[id] as BuildingElementGround | undefined;
           updates.push([id, patch, current && {
             area: current.area,
             total_area: current.total_area,
@@ -354,7 +356,7 @@ describe('BuildingElementGround selection stability', () => {
 
     expect(store.getState().elementsById['ground-west']).toMatchObject({
       area: 10,
-      total_area: 10,
+      total_area: 16,
     });
     expect(updates.length).toBeLessThan(10);
   });
@@ -376,6 +378,7 @@ describe('BuildingElementGround selection stability', () => {
     const ground = {
       id: 'ground',
       type: 'BuildingElementGround',
+      parent_element: null,
       name: 'Ground floor',
       zoneId: 'zone',
       floorId: '0',
@@ -394,7 +397,7 @@ describe('BuildingElementGround selection stability', () => {
     } as Element;
     const store = renderElement(ground);
     const fieldLabel = screen.getByText('Total area');
-    const fieldInput = (fieldLabel.closest('.field-label-row') ?? fieldLabel.closest('.tooltip-container'))?.nextElementSibling?.querySelector('input');
+    const fieldInput = (fieldLabel.closest('.field-label-row') ?? fieldLabel.closest('.element-label'))?.nextElementSibling?.querySelector('input');
     expect(fieldInput).toBeInstanceOf(HTMLInputElement);
 
     fireEvent.change(fieldInput as HTMLInputElement, { target: { value: '12' } });
@@ -403,7 +406,7 @@ describe('BuildingElementGround selection stability', () => {
       total_area: 12,
       [GROUND_TOTAL_AREA_OVERRIDE_DESCRIPTOR.flag]: true,
     });
-    expect(screen.getByText(/Use the drawing: 10 m²/)).toBeTruthy();
+    expect(screen.getByText(/Use the drawing: 10 m²/, { selector: 'button' })).toBeTruthy();
 
     act(() => {
       store.getState().updateElement('ground', { perimeter: 4 });
@@ -428,7 +431,7 @@ describe('BuildingElementGround selection stability', () => {
 describe('generic inspector element fields contribution', () => {
   it('renders for declared element types and patches extra_json through the store while preserving unrelated keys', () => {
     const window = {
-      id: 'window', type: 'BuildingElementTransparent', name: 'Window', zoneId: 'zone',
+      id: 'window', type: 'BuildingElementTransparent', name: 'Window', zoneId: 'zone', parent_element: null,
       coordinates: [{ x: 0, y: 0, z: 0 }], width: 1, height: 1, area: 1,
       extra_json: { retained: { source: 'csv' } },
     } as Element;
@@ -444,7 +447,7 @@ describe('generic inspector element fields contribution', () => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     store.setState({
       elementsById: { window }, elementIds: ['window'],
-      zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2 }], zoneIds: ['zone'],
+      zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2 }],
     });
     render(
       <GeometryEditorServicePortsProvider
@@ -475,7 +478,6 @@ describe('generic inspector element fields contribution', () => {
     }), undefined);
     expect(store.getState().elementsById.window?.extra_json).toEqual({
       retained: { source: 'csv' },
-      security_risk: true,
       _host_marker: 'set',
     });
     const csv = store.getState().generateCSV();
@@ -485,7 +487,6 @@ describe('generic inspector element fields contribution', () => {
       .find((element) => element.name === 'Window');
     expect(roundTripped?.extra_json).toEqual({
       retained: { source: 'csv' },
-      security_risk: true,
       _host_marker: 'set',
     });
   });
@@ -513,17 +514,17 @@ describe('SpaceHeatSystem heat source creation', () => {
   it.each(['WetDistribution', 'WarmAir'])('creates and links a source for %s through preset changes', async (type) => {
     const store = createGeometryStore({ defaultDefaultsPath: null });
     const system = {
-      id: 'heating', type: 'System', name: 'Heating', subcategory: 'SpaceHeatSystem',
+      id: 'heating', type: 'System', name: 'Heating', subcategory: 'SpaceHeatSystem', parent_element: null,
       zoneId: 'zone', floorId: 'floor-1', coordinates: [{ x: 2, y: 3, z: 1 }],
       extra_json: { SpaceHeatSystem: { circuit: { type, HeatSource: { temp_flow_limit_upper: 65 } } } },
     } as Element;
     store.setState({
       elementsById: { heating: system, ...(type === 'WarmAir' ? { existing: {
-        id: 'existing', type: 'System', subcategory: 'HeatSourceWet', name: 'Existing plant',
+        id: 'existing', type: 'System', subcategory: 'HeatSourceWet', name: 'Existing plant', parent_element: null,
         coordinates: [{ x: 0, y: 0, z: 1 }], extra_json: { HeatSourceWet: { first: {}, 'Heat source': {} } },
       } as Element } : {}) }, elementIds: type === 'WarmAir' ? ['heating', 'existing'] : ['heating'],
-      zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2 }], zoneIds: ['zone'],
-      floors: [{ id: 'floor-1', name: 'First floor', zIndex: 1 }],
+      zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2 }],
+      floors: [{ id: 'floor-1', name: 'First floor', zIndex: 1, height: 2.4, isRoofSpace: false }],
       selection: { type: 'element', id: 'heating' },
     });
     const resources = {
@@ -557,39 +558,40 @@ describe('SpaceHeatSystem heat source creation', () => {
     await waitFor(() => expect(store.getState().selection?.id).not.toBe('heating'));
     const sourceId = store.getState().selection!.id;
     const source = store.getState().elementsById[sourceId];
-    if (type === 'WarmAir') expect(source.name).not.toBe('Heat source');
+    // Its key is its own from the start, and every later preset and product keeps it, so the link holds.
+    const key = type === 'WarmAir' ? 'Heat source 2' : 'Heat source';
+    const keys = () => Object.keys(store.getState().elementsById[sourceId].extra_json!.HeatSourceWet as object);
+    expect(keys()).toEqual([key]);
     expect(source).toMatchObject({ type: 'System', subcategory: 'HeatSourceWet', zoneId: 'zone', floorId: 'floor-1' });
     const heatSource = () => store.getState().elementsById.heating.extra_json!.SpaceHeatSystem as Record<string, { HeatSource: { name: string; temp_flow_limit_upper: number } }>;
-    expect(heatSource().circuit.HeatSource).toEqual({ name: source.name, temp_flow_limit_upper: 65 });
+    expect(heatSource().circuit.HeatSource).toEqual({ name: key, temp_flow_limit_upper: 65 });
     expect(system.extra_json).toEqual({ SpaceHeatSystem: { circuit: { type, HeatSource: { temp_flow_limit_upper: 65 } } } });
-    await screen.findByRole('option', { name: 'boiler' });
+    await screen.findByRole('option', { name: 'Boiler' });
     fireEvent.change(dropdownAfterLabel('Preset'), { target: { value: 'boiler' } });
-    await waitFor(() => expect(heatSource().circuit.HeatSource.name).toBe('boiler'));
+    const holds = (words: string) => waitFor(() => {
+      expect(JSON.stringify(store.getState().elementsById[sourceId].extra_json)).toContain(words);
+      expect(keys()).toEqual([key]);
+      expect(heatSource().circuit.HeatSource).toEqual({ name: key, temp_flow_limit_upper: 65 });
+    });
+    await holds('"rated_power":24');
     fireEvent.change(dropdownAfterLabel('Preset'), { target: { value: 'hp' } });
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-    await waitFor(() => expect(heatSource().circuit.HeatSource.name).toBe('hp'));
+    await holds('"type":"HeatPump"');
     fireEvent.change(dropdownAfterLabel('Preset'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-    await waitFor(() => expect(heatSource().circuit.HeatSource.name).toBe(store.getState().elementsById[sourceId].name));
+    await holds(`"HeatSourceWet":{"${key}":{}}`);
     fireEvent.change(dropdownAfterLabel('Preset'), { target: { value: 'boiler' } });
-    await waitFor(() => expect(heatSource().circuit.HeatSource.name).toBe('boiler'));
+    await holds('"rated_power":24');
     fireEvent.click(screen.getByRole('button', { name: 'PCDB' }));
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-    expect(heatSource().circuit.HeatSource.name).toBe(store.getState().elementsById[sourceId].name);
     fireEvent.click(screen.getByRole('button', { name: 'Apply product' }));
-    expect(heatSource().circuit.HeatSource.name).toBe('product');
-    expect(heatSource().circuit.HeatSource.temp_flow_limit_upper).toBe(65);
+    await holds('"_pcdb":{"id":"test"}');
     act(() => store.getState().setSelection({ type: 'element', id: 'heating' }));
     expect(screen.getByRole('option', { name: 'Create heat source' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     expect(store.getState().selection?.id).toBe(sourceId);
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply product' })).toBeTruthy());
-    if (type === 'WarmAir') {
-      act(() => store.getState().updateElement('existing', { extra_json: { HeatSourceWet: { first: {}, product: {} } } } as Partial<Element>));
-      fireEvent.click(screen.getByRole('button', { name: 'Replace product' }));
-      expect(store.getState().elementsById[sourceId].extra_json?.HeatSourceWet).toHaveProperty('replacement');
-      expect(heatSource().circuit.HeatSource.name).toBe('product');
-    }
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace product' }));
+    await holds('"type":"Boiler"');
   });
 });
 
@@ -598,12 +600,12 @@ describe('System source on a HEM Database products target', () => {
     const port = { ...unavailableGeometrySchemaPort, targetRules: () => ({ hemDatabaseProducts: true }) };
     const store = createGeometryStore({ defaultDefaultsPath: null });
     const cylinder = {
-      id: 'hw', type: 'System', name: 'Cylinder', subcategory: 'HotWaterSource', zoneId: 'zone',
+      id: 'hw', type: 'System', name: 'Cylinder', subcategory: 'HotWaterSource', zoneId: 'zone', parent_element: null,
       coordinates: [{ x: 0, y: 0, z: 1 }], extra_json: { HotWaterSource: { 'hw cylinder': { type: 'StorageTank' } } },
     } as Element;
     store.setState({
       elementsById: { hw: cylinder }, elementIds: ['hw'],
-      zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2 }], zoneIds: ['zone'],
+      zones: [{ id: 'zone', name: 'Zone', floorArea: 1, height: 2 }],
     });
     render(
       <GeometryEditorServicePortsProvider schemaPort={port} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
@@ -618,5 +620,20 @@ describe('System source on a HEM Database products target', () => {
     expect(screen.queryByRole('button', { name: 'PCDB' })).toBeNull();
     expect(screen.queryByText('Preset')).toBeNull();
     expect(screen.getByText('Category')).toBeTruthy();
+  });
+});
+
+describe('changing a wall type', () => {
+  it('shows the wall in the new type\'s fields: its base height and height stay', () => {
+    const store = renderElement({
+      id: 'wall', type: 'BuildingElementOpaque', name: 'Wall (E)', zoneId: 'zone', pitch: 90, height: 2.45, base_height: 2.6,
+      coordinates: [{ x: 0, y: 0, z: 1 }, { x: 4, y: 0, z: 1 }],
+    } as unknown as Element);
+    expect(screen.getByDisplayValue('2.6')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Element type' }));
+    fireEvent.click(screen.getByRole('option', { name: /Party wall/i }));
+    expect(store.getState().elementsById.wall).toMatchObject({ type: 'BuildingElementPartyWall', base_height: 2.6 });
+    expect(screen.getByDisplayValue('2.6')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('2.45')).toBeInTheDocument();
   });
 });

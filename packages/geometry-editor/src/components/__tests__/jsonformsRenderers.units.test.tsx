@@ -4,7 +4,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { fabricPresetRowRequest } from '../../lib/fieldSource';
 import coreSchema from '../../../../../data/schemas/core-input.schema.json';
 import fhsSchema from '../../../../../data/schemas/input_fhs.schema.json';
@@ -50,6 +50,7 @@ function renderControl(
     handleChange = vi.fn(),
     defaultsJson = null,
     contextSchemaPort = null,
+    selected = null,
   }: {
     data?: unknown;
     path?: string;
@@ -58,7 +59,7 @@ function renderControl(
     uischema?: Record<string, unknown>;
     config?: Record<string, unknown>;
     enabled?: boolean;
-    handleChange?: ReturnType<typeof vi.fn>;
+    handleChange?: Mock;
     /**
      * Seeds the store's template defaults. The controls read their default value off
      * the store (`useDefaultValues`/`useDefaultsLookup`), not off `config`, so this is
@@ -73,10 +74,16 @@ function renderControl(
      * hand back `unavailableGeometrySchemaPort`.
      */
     contextSchemaPort?: GeometrySchemaPort | null;
+    /** The element the control edits, selected in the store (a window for WindowPartListControl). */
+    selected?: Record<string, unknown> | null;
   } = {},
 ) {
   const store = createGeometryStore({ defaultDefaultsPath: null });
   if (defaultsJson !== null) store.setState({ defaultsJson });
+  if (selected) {
+    const element = { id: 'selected', name: 'Window 1', type: 'BuildingElementTransparent', parent_element: null, coordinates: [], ...selected };
+    store.setState({ selection: { type: 'element', id: 'selected' }, elementsById: { selected: element as never }, elementIds: ['selected'] });
+  }
   const props = {
     data,
     path,
@@ -105,7 +112,7 @@ function renderControl(
 
   const tree = (
     <GeometryStoreProvider store={store}>
-      <Control {...props as never} />
+      <Control {...(props as React.ComponentProps<typeof Control>)} />
     </GeometryStoreProvider>
   );
 
@@ -159,7 +166,7 @@ describe('advanced numeric field presentations', () => {
   it('keeps a fraction numeric-enum value unchanged', () => {
     const handleChange = vi.fn();
     renderControl(EnumControl, {
-      path: 'frame_area_fraction',
+      path: 'trans_red',
       label: 'Frame area fraction',
       schema: { type: 'number', enum: [0.25, 0.5] },
       config: { elementType: 'BuildingElementTransparent' },
@@ -168,7 +175,7 @@ describe('advanced numeric field presentations', () => {
 
     expect(expectUnit('fraction')).toBeVisible();
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '0.5' } });
-    expect(handleChange).toHaveBeenCalledWith('frame_area_fraction', 0.5);
+    expect(handleChange).toHaveBeenCalledWith('trans_red', 0.5);
   });
 
   it('keeps the adornment on a read-only numeric enum', () => {
@@ -225,7 +232,7 @@ describe('advanced numeric field presentations', () => {
 
     const button = screen.getByRole('button', { name: 'Edit R_u' });
     expect(button.textContent).toBe('Edit R_u');
-    expect(button).toHaveAttribute('title', 'Edit calculated R_u');
+    expect(button).toHaveAccessibleDescription('Change the inputs for the thermal resistance of the unheated space (R_u)');
   });
 
   // Ported from the deleted web jsonformsRenderers.test.tsx's "JsonForms Renderers -
@@ -271,6 +278,25 @@ describe('advanced numeric field presentations', () => {
  * prove that a commit happened), and that a bare tab-through of an already-empty row
  * emits nothing at all.
  */
+describe('every advanced field input is named by its label', () => {
+  it('names a number input, a text input and a choice list by the label words', () => {
+    renderControl(NumberControl, { label: 'Pitch', schema: { type: 'number', title: 'Pitch' } });
+    expect(screen.getByRole('textbox', { name: 'Pitch' })).toBeInTheDocument();
+    cleanup();
+    renderControl(TextControl, { data: 'a', label: 'Reference', schema: { type: 'string', title: 'Reference' } });
+    expect(screen.getByRole('textbox', { name: 'Reference' })).toBeInTheDocument();
+    cleanup();
+    renderControl(EnumControl, { data: 'x', label: 'Parent element', schema: { type: 'string', enum: ['x', 'y'], title: 'Parent element' } });
+    expect(screen.getByRole('combobox', { name: 'Parent element' })).toBeInTheDocument();
+  });
+});
+
+it('a number field shows a converted value without the noise of the conversion', () => {
+  renderControl(NumberControl, { data: 37.152 * 3.6, label: 'Flow', schema: { type: 'number', title: 'Flow' } });
+  expect(String(37.152 * 3.6)).not.toBe('133.7472');
+  expect(screen.getByRole('textbox', { name: 'Flow' })).toHaveValue('133.7472');
+});
+
 describe('TextControl JSON-blob commit (R4.5 follow-up, R4.6a)', () => {
   const objectSchema = { type: 'object' };
 
@@ -695,11 +721,11 @@ describe('advanced control label resolution falls back to the provider schema po
 
   /** The label's own hover target, not a pill's or an input adornment's. */
   function labelTooltip(container: HTMLElement): HTMLElement | null {
-    return container.querySelector<HTMLElement>('.tooltip-container');
+    return container.querySelector<HTMLElement>('.help-trigger');
   }
 
   it('reads the provider port when the config carries none, and asks it for the real property key', () => {
-    const findParameter = vi.fn(() => DESCRIBED);
+    const findParameter = vi.fn<GeometrySchemaPort['findParameter']>(() => DESCRIBED);
     const { container } = renderControl(TextControl, {
       data: 'x',
       schema: { type: 'string' },
@@ -783,7 +809,7 @@ describe('R4.6b-2: the window-part midpoint presentation follows the same port a
   };
 
   /** Answers only for the ITEM field, so a hit proves WHICH of the two resolutions asked. */
-  function midpointOnlyPort(spy: ReturnType<typeof vi.fn>): GeometrySchemaPort {
+  function midpointOnlyPort(spy: Mock): GeometrySchemaPort {
     return {
       ...schemaPort,
       findParameter: (paramId, ...rest) => {
@@ -801,9 +827,26 @@ describe('R4.6b-2: the window-part midpoint presentation follows the same port a
       path: 'window_part_list',
       label: 'Window Part List',
       schema: { type: 'array' },
+      selected: { base_height: 1, height: 1.2 },
       ...overrides,
     });
   }
+
+  it('a window with no base height or no height lists its parts as saved and asks for what is missing', () => {
+    for (const [selected, missing] of [
+      [{ height: 1.2 }, 'Sill'],
+      [{ base_height: 1 }, 'Height'],
+      [{ base_height: 1, height: 0 }, 'Height'],
+      [null, 'Sill and Height'],
+    ] as const) {
+      cleanup();
+      const { handleChange } = renderWindowParts({ selected });
+      expect(screen.getByText('Part 1: midpoint 1.5 m')).toBeVisible();
+      expect(screen.getByText(`Enter the window's ${missing} to set its parts.`)).toBeVisible();
+      expect(screen.queryByLabelText('Window part 1 midpoint in metres above window base')).toBeNull();
+      expect(handleChange).not.toHaveBeenCalled();
+    }
+  });
 
   it('asks the PROVIDER port for the item key when the config carries no port', () => {
     const asked = vi.fn();
@@ -855,7 +898,7 @@ describe('where a value comes from (one source treatment)', () => {
 
   it('an imported value that differs from its default is entered: white, one "Use default", no Custom chip', () => {
     const handleChange = vi.fn();
-    const { container } = renderControl(NumberControl, { data: 55, path: 'temp_flow', label: 'Design flow temp', config: { derivedDefaults: { temp_flow: 45 } }, handleChange });
+    const { container } = renderControl(NumberControl, { data: 55, path: 'temp_flow', label: 'Design flow temp', config: { systemSamplePathSegments: ['temp_flow'], derivedDefaults: { '/temp_flow': 45 } }, handleChange });
     expect(screen.queryByText('Custom')).not.toBeInTheDocument();
     expect(inputRow()).not.toHaveClass('field-value--source');
     fireEvent.click(screen.getByRole('button', { name: 'Design flow temp: use default, 45 m' }));
@@ -864,14 +907,14 @@ describe('where a value comes from (one source treatment)', () => {
   });
 
   it('a stated value equal to its default reads as the default, not as entered', () => {
-    renderControl(NumberControl, { data: 45, path: 'temp_flow', config: { derivedDefaults: { temp_flow: 45 } } });
+    renderControl(NumberControl, { data: 45, path: 'temp_flow', config: { systemSamplePathSegments: ['temp_flow'], derivedDefaults: { '/temp_flow': 45 } } });
     expect(inputRow()).toHaveClass('field-value--source');
     expect(screen.getByRole('button', { name: 'default' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /use default/i })).not.toBeInTheDocument();
   });
 
   it('a blank field with a default shows the default placeholder and the "default" link', () => {
-    renderControl(NumberControl, { data: null, path: 'temp_flow', config: { derivedDefaults: { temp_flow: 45 } } });
+    renderControl(NumberControl, { data: null, path: 'temp_flow', config: { systemSamplePathSegments: ['temp_flow'], derivedDefaults: { '/temp_flow': 45 } } });
     expect(screen.getByRole('textbox')).toHaveAttribute('placeholder', '45');
     expect(screen.getByRole('button', { name: 'default' })).toBeInTheDocument();
   });
@@ -916,7 +959,7 @@ describe('where a value comes from (one source treatment)', () => {
   });
 
   it('a blank ground U-value is the floor calculation\'s, and "Use calculation" goes back to blank', () => {
-    const config = { elementType: 'BuildingElementGround', groundUComputedWPerM2K: 0.1744, groundUFromCalculation: true, derivedDefaults: { u_value: 0.1744 } };
+    const config = { elementType: 'BuildingElementGround', groundUComputedWPerM2K: 0.1744, groundUFromCalculation: true, systemSamplePathSegments: ['u_value'], derivedDefaults: { '/u_value': 0.1744 } };
     const { container } = renderControl(NumberControl, { data: null, path: 'u_value', label: 'U-value', config });
     expect(sourceOf(container)).toHaveTextContent('from the floor calculation');
     expect(screen.getByRole('textbox')).toHaveAttribute('placeholder', '0.1744');
@@ -930,7 +973,7 @@ describe('where a value comes from (one source treatment)', () => {
   it('with no calculator in the host, a blank ground U-value says it is calculated, without a number or a calculator button', () => {
     const config = {
       elementType: 'BuildingElementGround', groundUFromCalculation: true, groundUDerivedWithoutNumber: true,
-      derivedDefaults: { u_value: "Calculated from the floor's resistance and size (BR 443)" },
+      systemSamplePathSegments: ['u_value'], derivedDefaults: { '/u_value': "Calculated from the floor's resistance and size (BR 443)" },
     };
     const { container } = renderControl(NumberControl, { data: null, path: 'u_value', label: 'U-value', config });
     expect(sourceOf(container)).toHaveTextContent('from the floor calculation');
@@ -947,11 +990,24 @@ describe('where a value comes from (one source treatment)', () => {
     const handleChange = vi.fn();
     renderControl(NumberControl, {
       data: null, path: 'temp_flow', handleChange,
-      config: { systemSampleMode: true, systemSampleBaselineExtraJson: {}, derivedDefaults: { temp_flow: 45 } },
+      config: { systemSampleMode: true, systemSampleBaselineExtraJson: {}, systemSamplePathSegments: ['temp_flow'], derivedDefaults: { '/temp_flow': 45 } },
     });
     expect(screen.getByRole('button', { name: 'default' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /use default/i })).not.toBeInTheDocument();
     expect(handleChange).not.toHaveBeenCalled();
+  });
+
+  it('System Sample: a stated value the preset omits, with no default to show, is cleared by "Clear", not "Use default"', () => {
+    // A weather compensation curve beside stated coefficients: blank removes the curve, so the
+    // run uses the coefficients; no default curve then applies.
+    const handleChange = vi.fn();
+    renderControl(NumberControl, {
+      data: 7, path: 'weather_compensation_curve_id', label: 'Weather compensation curve', handleChange,
+      config: { systemSampleMode: true, systemSampleBaselineExtraJson: {} },
+    });
+    expect(screen.queryByRole('button', { name: /use default/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Weather compensation curve: clear' }));
+    expect(handleChange).toHaveBeenLastCalledWith('weather_compensation_curve_id', undefined);
   });
 
   it('ground U-value matches the calculation at the precision the button shows', () => {

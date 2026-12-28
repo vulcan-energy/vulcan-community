@@ -42,7 +42,7 @@ function splitAlongUnit(w: Vec3, u: Vec3): { parallel: Vec3; perp: Vec3 } {
 }
 
 /** Two finite endpoints from any element with at least two XYZ coordinates (duct, pipe, thermal bridge line). */
-export function finiteSegmentEndpointsFromCoordinates(
+function finiteSegmentEndpointsFromCoordinates(
   coordinates: Element['coordinates'] | undefined,
 ): [Vec3, Vec3] | null {
   if (!coordinates || coordinates.length < 2) return null;

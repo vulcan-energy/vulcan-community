@@ -11,6 +11,7 @@ import {
   type ElementCategoryGhostKey,
   type ElementCategoryGhostState,
 } from '../../lib/elementCategoryVisibility';
+import { ContainedClickLabel } from '../ContainedClickLabel';
 
 type HideElementsDropdownProps = {
   categoryGhost: ElementCategoryGhostState;
@@ -27,7 +28,7 @@ export const HideElementsDropdown: React.FC<HideElementsDropdownProps> = ({
   hiddenElementIds,
   elementsById,
   onUnhideElement,
-  buttonText = 'Hide Elements',
+  buttonText = 'Hide elements',
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [dropdownPosition, setDropdownPosition] = useState<PopoverPlacement>({ left: 0, top: 0, maxHeight: 0 });
@@ -105,14 +106,14 @@ export const HideElementsDropdown: React.FC<HideElementsDropdownProps> = ({
           By category
         </div>
         {ELEMENT_CATEGORY_GHOST_OPTIONS.map(({ key, label }) => (
-          <label
+          <ContainedClickLabel
             key={key}
             className="files-dropdown-item hide-elements-dropdown__row"
-            onClick={(e) => e.stopPropagation()}
           >
+            {/* react-doctor-disable-next-line react-doctor/control-has-associated-label -- the ContainedClickLabel around it is a <label>; React Doctor does not read it as one. */}
             <input type="checkbox" checked={categoryGhost[key]} onChange={() => onToggle(key)} />
             <span style={{ fontSize: 11, flex: 1, minWidth: 0 }}>{label}</span>
-          </label>
+          </ContainedClickLabel>
         ))}
 
         <div className="hide-elements-dropdown__divider" />
@@ -127,12 +128,12 @@ export const HideElementsDropdown: React.FC<HideElementsDropdownProps> = ({
             const el = elementsById[id];
             const label = el?.name || el?.type || id;
             return (
-              <label
+              <ContainedClickLabel
                 key={id}
                 className="files-dropdown-item hide-elements-dropdown__row"
                 title={`${label} — unchecked shows on canvas`}
-                onClick={(e) => e.stopPropagation()}
               >
+                {/* react-doctor-disable-next-line react-doctor/control-has-associated-label -- the ContainedClickLabel around it is a <label>; React Doctor does not read it as one. */}
                 <input
                   type="checkbox"
                   checked
@@ -141,7 +142,7 @@ export const HideElementsDropdown: React.FC<HideElementsDropdownProps> = ({
                   }}
                 />
                 <span className="hide-elements-dropdown__individual-label">{label}</span>
-              </label>
+              </ContainedClickLabel>
             );
           })
         )}

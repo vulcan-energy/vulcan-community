@@ -12,13 +12,21 @@ export function inRange(value: number, { min, max, minExclusive, maxExclusive }:
 }
 
 /** The range in words, such as "more than 0 and no more than 50 kWh". The owner of every range message. */
-export function rangeWords({ min, max, minExclusive, maxExclusive, unit }: Range): string {
+function rangeWords({ min, max, minExclusive, maxExclusive, unit }: Range): string {
   const suffix = unit ? (unit === '°' ? unit : ` ${unit}`) : '';
   const low = min === undefined ? undefined : `${minExclusive ? 'more than' : 'at least'} ${min}`;
   const high = max === undefined ? undefined : `${maxExclusive ? 'less than' : 'no more than'} ${max}`;
   if (low && high) return !minExclusive && !maxExclusive ? `from ${min} to ${max}${suffix}` : `${low} and ${high}${suffix}`;
   return `${low ?? high ?? ''}${suffix}`;
 }
+
+/** The fields that hold a share from 0 to 1, which an assessor may type in percent. A new one goes here; not one its field takes in % (`width_fraction`). */
+const SHARES: ReadonlySet<string> = new Set(['g_value', 'frame_area_fraction', 'glazing_fraction',
+  'frac_convective', 'mvhr_eff', 'efficiency', 'efficiency_full_load', 'charge_discharge_efficiency_round_trip']);
+
+/** Refuses a number over the limit of the field `key`: for a share, a typed 30 means percent, so the message shows how to give it. */
+export const atMostMessage = (key: string, limit: number): string =>
+  `Enter a value of at most ${limit}.${SHARES.has(key) ? ' For 30%, enter 0.3.' : ''}`;
 
 /** "Capacity must be more than 0 and no more than 50 kWh." */
 export const rangeMessage = (label: string, range: Range): string => `${label} must be ${rangeWords(range)}.`;
@@ -31,3 +39,12 @@ export function numberProblem(label: string, value: unknown, range: Range): stri
   if (value === undefined || value === null || value === '') return `Enter ${/^[aeiou]/i.test(label) ? 'an' : 'a'} ${label.toLowerCase()}.`;
   return typeof value === 'number' && inRange(value, range) ? undefined : rangeMessage(label, range);
 }
+
+const POSITIVE: Range = { min: 0, minExclusive: true };
+
+/**
+ * The message for a number that must be above 0 and is not: "Enter a width." when it is blank, else "Width must be
+ * more than 0." A blank field never reads "cannot be 0" (UI_Conventions §5).
+ */
+export const positiveMessage = (label: string, value: unknown): string =>
+  numberProblem(label, value, POSITIVE) ?? rangeMessage(label, POSITIVE);

@@ -20,15 +20,14 @@ import {
 } from './proposeFacadeOpenings';
 import {
   bestPlanEdgeMatchForLinearTb,
-  readThermalBridgeSourceWallIds,
+  missingHostsMessage,
+  missingSourceHostNames,
   resolveHostElementForLinearTb,
   linearTbSegmentLengthM,
   shouldSkipOutlineChecksForTwoHostRoofJunction,
   tbPlanSegmentLengthM,
 } from './tbLinkage';
 import { lengthMismatch, TB_MIN_PLAN_LENGTH_FOR_ALIGNMENT_M } from './thermalBridgeTolerances';
-
-export { linearTbSegmentLengthM } from './tbLinkage';
 
 export type ThermalBridgeInventoryBucket = 'validated' | 'problematic' | 'manual_only';
 
@@ -80,7 +79,7 @@ export interface ProposedLineMatch {
  * starts, so a row that is a proposer line has the right length by that rule. How much of that line
  * is covered is the overlap check's rule ({@link coveredLengthOnProposal}), whatever zone or host a row names.
  */
-export function proposedLineForThermalBridge(
+function proposedLineForThermalBridge(
   tb: ThermalBridgeLinear,
   proposals: readonly FacadeOpeningTbProposal[],
   elementsById: Readonly<Record<string, Element>>,
@@ -115,7 +114,7 @@ function severityOrder(s: LinearThermalBridgeIssue['severity']): number {
 }
 
 /** Group validation issues; errors before warnings; stable by kind. */
-export function groupLinearThermalBridgeIssuesByElementId(
+function groupLinearThermalBridgeIssuesByElementId(
   issues: LinearThermalBridgeIssue[],
 ): Map<string, LinearThermalBridgeIssue[]> {
   const m = new Map<string, LinearThermalBridgeIssue[]>();
@@ -132,24 +131,6 @@ export function groupLinearThermalBridgeIssuesByElementId(
     });
   }
   return m;
-}
-
-function staleThermalBridgeSourceNotes(tb: ThermalBridgeLinear, elementsById: Record<string, Element>): string[] {
-  const ex = tb.extra_json;
-  if (!ex || typeof ex !== 'object') return [];
-  const raw = (ex as Record<string, unknown>).thermal_bridge_source;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
-  const o = raw as Record<string, unknown>;
-  const notes: string[] = [];
-  const a = typeof o.host_wall_id === 'string' ? o.host_wall_id.trim() : '';
-  const b = typeof o.host_wall_b_id === 'string' ? o.host_wall_b_id.trim() : '';
-  if (a && !elementsById[a]) {
-    notes.push(`Saved thermal bridge host link "${a}" is not present in this loaded model`);
-  }
-  if (b && !elementsById[b]) {
-    notes.push(`Saved thermal bridge host link "${b}" is not present in this loaded model`);
-  }
-  return notes;
 }
 
 /**
@@ -188,7 +169,11 @@ export function classifyThermalBridgeForInventory(
   }
   const linearTbIssueCategory = issueList?.[0]?.category;
 
-  notes.push(...staleThermalBridgeSourceNotes(tb, elementsById));
+  // An issue that already names the missing hosts (a corner's, or a line with no parent): one message for one fault.
+  const missingHosts = missingSourceHostNames(tb.extra_json as Record<string, unknown> | undefined, elementsById);
+  if (missingHosts.length > 0 && !issueList?.some((issue) => issue.kind === 'orphan_e16e17_incomplete_walls' || issue.kind === 'orphan_source_hosts_missing')) {
+    notes.push(missingHostsMessage('line', missingHosts));
+  }
 
   const exObj =
     tb.extra_json && typeof tb.extra_json === 'object' && !Array.isArray(tb.extra_json)
@@ -221,10 +206,6 @@ export function classifyThermalBridgeForInventory(
       notes.push(`The line is ${planLen.toFixed(2)} m long, but the edge of ${hostName} is ${hostSpan.toFixed(2)} m. Change the line to the length of the edge, or link it to the correct element.`);
     }
   }
-  const { a: idA, b: idB } = readThermalBridgeSourceWallIds(exObj);
-  if ((jt === 'E16' || jt === 'E17') && (!idA || !idB)) {
-    notes.push('Corner TB needs links to its two host walls');
-  }
 
   const bucket: ThermalBridgeInventoryBucket = (() => {
     if (notes.length > 0) return 'problematic';
@@ -236,7 +217,7 @@ export function classifyThermalBridgeForInventory(
     tb,
     bucket,
     linearTbIssueCategory,
-    notes: bucket === 'problematic' ? notes : bucket === 'manual_only' ? [`Junction ${jt ?? '—'} not in auto-suggest set`] : [],
+    notes: bucket === 'problematic' ? notes : bucket === 'manual_only' ? [`Vulcan does not add ${jt ?? 'this junction'} lines. Check this line yourself.`] : [],
     zoneName: zoneNameForId(zones, tb.zoneId),
     junctionType: jt,
     tbLengthM: tbLen,

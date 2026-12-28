@@ -70,7 +70,8 @@ fn cell(value: &Value) -> String {
     format!("\"{}\"", value.to_string().replace('"', "\"\""))
 }
 
-/// The two-room house with its internal floor and a party wall layered, each with `stored` values.
+/// The two-room house with its internal floor and a party wall layered, each with `stored` values. The party wall is
+/// off the house: over a wall of it, the run stops (`doubled_walls`).
 fn house(fixture: &str, stored: Value) -> String {
     let mut floor = stored.clone();
     floor["vulcan_assembly_v1"] = build_up("BuildingElementAdjacentConditionedSpace", 180.0);
@@ -94,7 +95,7 @@ fn house(fixture: &str, stored: Value) -> String {
                     floor.as_object_mut().unwrap().entry(key.clone()).or_insert(value.clone());
                 }
                 format!(
-                    "{},{}\nParty,Zone 1,BuildingElementPartyWall,10,90,4,2.5,0,,\"0,0,0|4,0,0\",{}",
+                    "{},{}\nParty,Zone 1,BuildingElementPartyWall,10,90,4,2.5,0,,\"0,-1,0|4,-1,0\",{}",
                     row,
                     cell(&floor),
                     cell(&party)
@@ -180,7 +181,7 @@ fn stored_values_the_layers_replace_are_named_in_a_warning() {
     // Half the construction for a partition (0.3), and half its 200 000 J/(m²K).
     assert_eq!(
         warning.message,
-        "Internal floor takes its values from its layers, not the stored ones: construction resistance 0.9 → 0.3, areal heat capacity 50000 → 100000. Open and save the model to store them."
+        "Internal floor takes its values from its layers, not the stored ones: construction resistance 0.9 → 0.3, areal heat capacity 50000 → 100000. Open and save the model to store the values from the layers."
     );
 }
 

@@ -11,6 +11,7 @@ import type {
   BuildingElementGround,
   BuildingElementOpaque,
   BuildingElementTransparent,
+  Element,
   Floor,
   ThermalBridgeLinear,
 } from '../types';
@@ -127,8 +128,6 @@ function makeWall(overrides: Partial<BuildingElementOpaque> & Pick<BuildingEleme
 function makeGround(overrides: Partial<BuildingElementGround> & Pick<BuildingElementGround, 'id' | 'name'>): BuildingElementGround {
   return {
     type: 'BuildingElementGround',
-    id: overrides.id,
-    name: overrides.name,
     zoneId: overrides.zoneId ?? 'z1',
     parent_element: null,
     coordinates: overrides.coordinates ?? [
@@ -154,8 +153,6 @@ function makeConditionedFloor(
 ): BuildingElementAdjacentConditionedSpace {
   return {
     type: 'BuildingElementAdjacentConditionedSpace',
-    id: overrides.id,
-    name: overrides.name,
     zoneId: overrides.zoneId ?? 'z1',
     parent_element: null,
     coordinates: overrides.coordinates ?? [
@@ -223,6 +220,20 @@ describe('isExternalDoorFacadeOpening', () => {
 });
 
 describe('proposeFacadeOpeningThermalBridges', () => {
+  it('gives a door in a party wall no edge junctions, and a door in a wall to an unheated space all four', () => {
+    const door = makeExternalDoor({ id: 'door', name: 'Door' });
+    const wall = (type: string) => ({ ...makeWall({ id: 'host', name: 'Wall (N)' }), type }) as unknown as Element;
+    expect(proposeFacadeOpeningThermalBridges([wall('BuildingElementPartyWall'), door])).toEqual([]);
+    expect(proposeFacadeOpeningThermalBridges([wall('BuildingElementAdjacentUnconditionedSpace_Simple'), door])).toHaveLength(4);
+  });
+
+  it('gives a window in a party wall no edge junctions: HEMIE enters it as a party element, which loses no heat', () => {
+    const window = { ...makeWindow({ id: 'win', name: 'W' }), parent_element: 'Wall (N)' } as unknown as Element;
+    const wall = (type: string) => ({ ...makeWall({ id: 'host', name: 'Wall (N)' }), type }) as unknown as Element;
+    expect(proposeFacadeOpeningThermalBridges([wall('BuildingElementPartyWall'), window])).toEqual([]);
+    expect(proposeFacadeOpeningThermalBridges([wall('BuildingElementOpaque'), window]).length).toBeGreaterThan(0);
+  });
+
   it('emits four proposals per opaque external door (CSV exposes doors as BuildingElementOpaque)', () => {
     const door = makeExternalDoor({ id: 'door-ex', name: 'Door' });
     const proposals = proposeFacadeOpeningThermalBridges([door]);
@@ -500,6 +511,39 @@ describe('proposeFacadeOpeningThermalBridges', () => {
     const p = proposeFacadeOpeningThermalBridges([opening], floors);
     expect(p.some((x) => x.edgeRole === 'wall_intermediate_floor_foot')).toBe(false);
     expect(p.find((x) => x.edgeRole === 'wall_ground_foot')?.junctionCode).toBe('E5');
+    // With a wall and no ground element drawn, with and without the floor stack: still the lowest storey, so E5.
+    const wall = makeWall({ id: 'wall-1', name: 'Wall 1', floorId: 'f0' });
+    const sparse = { ...opening, parent_element: 'Wall 1' };
+    for (const withFloors of [floors, undefined]) {
+      const q = proposeFacadeOpeningThermalBridges([wall, sparse], withFloors);
+      expect(q.some((x) => x.edgeRole === 'sill')).toBe(false);
+      expect(q.find((x) => x.edgeRole === 'wall_ground_foot')?.junctionCode).toBe('E5');
+    }
+  });
+
+  it('a floor-level window on F1 over a basement on F0 has a sill; on a plain ground floor, the E5 foot', () => {
+    const floors: Floor[] = [
+      { id: 'b', name: 'Basement', zIndex: -1, height: 2.4, isRoofSpace: false },
+      { id: 'f1', name: 'Ground', zIndex: 0, height: 2.4, isRoofSpace: false },
+    ];
+    const at = (z: number) => [{ x: 0, y: 0, z }, { x: 5, y: 0, z }, { x: 5, y: 4, z }, { x: 0, y: 4, z }];
+    const basement = makeGround({ id: 'g', name: 'Basement floor', floor_type: 'Heated_basement', depth_basement_floor: 2.4, coordinates: at(-1) });
+    const basementWall = makeWall({ id: 'w0', name: 'Wall 0', floorId: 'b', coordinates: [{ x: 0, y: 0, z: -1 }, { x: 5, y: 0, z: -1 }] });
+    const wall = makeWall({ id: 'w1', name: 'Wall 1', floorId: 'f1' });
+    const window = makeWindow({
+      id: 'win', name: 'French window', floorId: 'f1', base_height: 0, height: 2.1,
+      coordinates: [{ x: 1, y: 0, z: 0 }, { x: 3, y: 0, z: 0 }],
+    });
+    const over = proposeFacadeOpeningThermalBridges([basement, basementWall, wall, window], floors);
+    expect(over.some((x) => x.edgeRole === 'wall_ground_foot')).toBe(false);
+    expect(over.find((x) => x.edgeRole === 'sill')?.junctionCode).toBe('E3');
+    // With no floor stack, as the CSV parse links saved rows (`normalizeThermalBridgeSourceLinks`): a saved E3 sill row keeps its proposal.
+    const parsed = proposeFacadeOpeningThermalBridges([basement, basementWall, wall, window]);
+    expect(parsed.some((x) => x.edgeRole === 'wall_ground_foot')).toBe(false);
+    expect(parsed.find((x) => x.edgeRole === 'sill')?.junctionCode).toBe('E3');
+    const ground = makeGround({ id: 'g1', name: 'Ground floor', floor_type: 'Slab_no_edge_insulation', coordinates: at(0) });
+    const plain = proposeFacadeOpeningThermalBridges([ground, wall, window], floors.slice(1));
+    expect(plain.find((x) => x.edgeRole === 'wall_ground_foot')?.junctionCode).toBe('E5');
   });
 
   it('does not propose opening-foot E5 when the host wall is linked to a basement ground floor', () => {
@@ -704,7 +748,8 @@ describe('proposeFacadeOpeningThermalBridges', () => {
   });
 
   it('skips non-transparent and invalid windows', () => {
-    const opaque = { type: 'BuildingElementOpaque', id: 'o', name: 'Wall', coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }] } as any;
+    // Only the fields the proposal reads: its type and line.
+    const opaque = { type: 'BuildingElementOpaque', id: 'o', name: 'Wall', coordinates: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }] } as Element;
     expect(proposeFacadeOpeningThermalBridges([opaque])).toHaveLength(0);
   });
 });

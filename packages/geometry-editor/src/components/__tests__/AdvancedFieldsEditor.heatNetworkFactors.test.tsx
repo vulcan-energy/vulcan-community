@@ -43,6 +43,8 @@ function Harness({ initial, onChange }: { initial: Record<string, unknown>; onCh
 function renderPlant(plant: Record<string, unknown>) {
   const onChange = vi.fn();
   const store = createGeometryStore({ defaultDefaultsPath: null });
+  // The model's supplies, as the defaults give them: a supply field lists them (not a heat network's).
+  store.setState({ defaultsJson: { EnergySupply: { 'mains elec': { fuel: 'electricity' }, 'mains gas': { fuel: 'mains_gas' } } } } as never);
   const utils = render(
     <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
       <GeometryStoreProvider store={store}>

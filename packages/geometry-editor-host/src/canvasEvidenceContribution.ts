@@ -8,7 +8,7 @@ export type GeometryCanvasOverlayEvidenceRequest = Readonly<{
   sourcePath?: string;
 }>;
 
-export type GeometryCanvasEvidenceState = Readonly<{
+type GeometryCanvasEvidenceState = Readonly<{
   uploadOverlayEvidence?: (
     request: GeometryCanvasOverlayEvidenceRequest,
   ) => Promise<void>;

@@ -23,18 +23,18 @@
   background: none;
   padding: 0;
   margin: 0;
-  outline: none;
 }
 
-.btn:focus {
-  outline: none;
-  box-shadow: 0 0 0 var(--focus-ring-width) var(--focus-ring-color);
-}
-
-.btn:disabled {
+.btn:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.6;
   cursor: not-allowed;
   transform: none !important;
+}
+
+/* A checkbox or radio off for a reason stays focusable (aria-disabled) and looks off, as a disabled one does. */
+input:is([type="checkbox"], [type="radio"])[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* Button Sizes */
@@ -53,7 +53,7 @@
   color: var(--text-primary) !important;
 }
 
-.btn-nav:hover:not(:disabled):not(.active) {
+.btn-nav:hover:not(:disabled, [aria-disabled="true"]):not(.active) {
   background: var(--surface-control-strong) !important;
   border-color: var(--border-medium) !important;
   transform: translateY(-1px);
@@ -128,15 +128,15 @@
   box-shadow: 0 1px 2px rgba(26, 52, 55, 0.06);
 }
 
-.btn-yellow:hover:not(:disabled),
-.btn.btn-primary:hover:not(:disabled) {
+.btn-yellow:hover:not(:disabled, [aria-disabled="true"]),
+.btn.btn-primary:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--accent-hover) !important;
   transform: translateY(-1px);
   box-shadow: 0 2px 4px rgba(26, 52, 55, 0.12);
 }
 
-.btn-yellow:active:not(:disabled),
-.btn.btn-primary:active:not(:disabled) {
+.btn-yellow:active:not(:disabled, [aria-disabled="true"]),
+.btn.btn-primary:active:not(:disabled, [aria-disabled="true"]) {
   transform: translateY(0);
   box-shadow: 0 1px 2px rgba(26, 52, 55, 0.06);
 }
@@ -148,14 +148,14 @@
   border: 1px solid var(--border-subtle);
 }
 
-.btn-grey:hover:not(:disabled) {
+.btn-grey:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--hover-bg) !important;
   border-color: var(--border-medium);
   transform: translateY(-1px);
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
-.btn-grey:active:not(:disabled) {
+.btn-grey:active:not(:disabled, [aria-disabled="true"]) {
   transform: translateY(0);
   box-shadow: none;
 }
@@ -168,16 +168,16 @@
   border: 1px solid var(--border-subtle) !important;
 }
 
-.btn-ghost:hover:not(:disabled),
-.btn.btn-secondary:hover:not(:disabled) {
+.btn-ghost:hover:not(:disabled, [aria-disabled="true"]),
+.btn.btn-secondary:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--hover-bg) !important;
   border-color: var(--border-medium) !important;
   transform: translateY(-1px);
   box-shadow: 0 2px 4px rgba(26, 52, 55, 0.1);
 }
 
-.btn-ghost:active:not(:disabled),
-.btn.btn-secondary:active:not(:disabled) {
+.btn-ghost:active:not(:disabled, [aria-disabled="true"]),
+.btn.btn-secondary:active:not(:disabled, [aria-disabled="true"]) {
   transform: translateY(0);
   box-shadow: none;
 }
@@ -188,7 +188,7 @@
   border-color: color-mix(in srgb, var(--error-text) 40%, transparent) !important;
 }
 
-.btn-ghost.btn-ghost--danger:hover:not(:disabled) {
+.btn-ghost.btn-ghost--danger:hover:not(:disabled, [aria-disabled="true"]) {
   border-color: var(--error-text) !important;
 }
 
@@ -201,12 +201,12 @@
   text-decoration: none;
 }
 
-.btn.btn-link:hover:not(:disabled) {
+.btn.btn-link:hover:not(:disabled, [aria-disabled="true"]) {
   color: var(--text-primary) !important;
   background: var(--hover-bg) !important;
 }
 
-.btn.btn-link:active:not(:disabled) {
+.btn.btn-link:active:not(:disabled, [aria-disabled="true"]) {
   color: var(--text-primary) !important;
   background: var(--surface-control-active) !important;
   transform: translateY(1px);
@@ -219,19 +219,14 @@
   border: none !important;
 }
 
-.btn-danger:focus {
-  outline: none;
-  box-shadow: 0 0 0 var(--focus-ring-width) var(--focus-ring-color);
-}
-
-.btn-danger:hover:not(:disabled) {
+.btn-danger:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--error-hover) !important;
   border-color: var(--error-hover);
   transform: translateY(-1px);
   box-shadow: 0 2px 4px var(--error-hover);
 }
 
-.btn-danger:active:not(:disabled) {
+.btn-danger:active:not(:disabled, [aria-disabled="true"]) {
   transform: translateY(0);
   box-shadow: none;
 }
@@ -355,6 +350,20 @@
   line-height: 1.32;
 }
 
+/* A header or row that acts as a whole (a disclosure header, a list row): a real button that looks like its text. */
+.btn-bare {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
 .save-error-details-button {
   width: 100%;
   text-align: left;
@@ -387,11 +396,6 @@
 .save-error-ask.field-source-note__link:hover,
 .save-error-ask.field-source-note__link:focus-visible {
   color: var(--accent-text);
-}
-
-.save-error-details-button:focus-visible {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: 2px;
 }
 
 .save-error-header-count {
@@ -430,6 +434,13 @@
 
 .save-error-row-content {
   min-width: 0;
+}
+
+/* The problems behind a Run blockers row, under its words: each one a link to its input. */
+.save-error-row-items {
+  border-left: 2px solid var(--border-subtle);
+  margin-top: 4px;
+  padding-left: 8px;
 }
 
 .save-error-action {
@@ -551,17 +562,12 @@ button.global-button {
   gap: 6px;
 }
 
-button.global-button:hover:not(:disabled) {
+button.global-button:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--bg-hover);
   border-color: var(--border-hover);
 }
 
-button.global-button:focus-visible {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: 2px;
-}
-
-button.global-button:disabled {
+button.global-button:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.4;
   cursor: not-allowed;
 }
@@ -575,8 +581,8 @@ button.global-button.global-button--primary {
   box-shadow: none;
 }
 
-button.global-button--primary:hover:not(:disabled),
-button.global-button.global-button--primary:hover:not(:disabled) {
+button.global-button--primary:hover:not(:disabled, [aria-disabled="true"]),
+button.global-button.global-button--primary:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--accent-hover);
   border-color: var(--accent-primary);
   box-shadow: none;
@@ -589,7 +595,7 @@ button.global-button.global-button--primary:hover:not(:disabled) {
   border-color: var(--border-subtle);
 }
 
-.junction-palette-toolbar button.global-button:not(.global-button--primary):hover:not(:disabled) {
+.junction-palette-toolbar button.global-button:not(.global-button--primary):hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--bg-hover);
   border-color: var(--border-medium);
 }
@@ -603,13 +609,20 @@ button.global-button.global-button--primary:hover:not(:disabled) {
   --junction-toolbar-font: 12px;
   display: flex;
   flex-direction: row;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding-bottom: 10px;
   flex-shrink: 0;
   min-width: 0;
   overflow-x: auto;
+}
+
+/* On a narrow window, or at a high zoom, the row wraps, so that its result and buttons stay in view. */
+@media (min-width: 1000px) {
+  .junction-toolbar-row--one-line {
+    flex-wrap: nowrap;
+  }
 }
 
 /* global-button row actions — same box as Save (.btn) and the preset input */
@@ -627,43 +640,6 @@ button.global-button.global-button--primary:hover:not(:disabled) {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-}
-
-/*
- * Solve + mesh (gear): two real <button>s for accessibility, one visual control.
- * Without this, each child keeps full toolbar radius and reads as separate pills.
- */
-.junction-toolbar-row .junction-solve-split {
-  display: inline-flex;
-  align-items: stretch;
-  flex-shrink: 0;
-  border-radius: var(--junction-toolbar-radius);
-  overflow: hidden;
-}
-
-.junction-toolbar-row .junction-solve-split > button.junction-toolbar-action-btn.global-button {
-  border-radius: 0 !important;
-  margin: 0;
-}
-
-.junction-toolbar-row .junction-solve-split > button.junction-toolbar-action-btn.global-button:first-child {
-  border-top-left-radius: var(--junction-toolbar-radius) !important;
-  border-bottom-left-radius: var(--junction-toolbar-radius) !important;
-}
-
-.junction-toolbar-row .junction-solve-split > button.junction-toolbar-action-btn.global-button:last-child {
-  border-top-right-radius: var(--junction-toolbar-radius) !important;
-  border-bottom-right-radius: var(--junction-toolbar-radius) !important;
-  padding-left: 8px !important;
-  padding-right: 9px !important;
-  min-width: 34px;
-}
-
-.junction-toolbar-row
-  .junction-solve-split
-  > button.junction-toolbar-action-btn.global-button
-  + button.junction-toolbar-action-btn.global-button {
-  border-left: 1px solid rgba(255, 255, 255, 0.22);
 }
 
 .junction-toolbar-row .junction-preset-name-input {

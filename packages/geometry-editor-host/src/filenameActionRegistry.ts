@@ -1,6 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+/** What the host says on the Save button in place of the bar's own Save or Saved. With its own `text` the button stays on. */
+export type SaveButtonWords = Readonly<{
+  text?: string;
+  /** Names the state for the host's styles and tests (`data-save-state`). */
+  kind?: string;
+  saving?: boolean;
+  hint?: string;
+}>;
+
 export type FilenameActionContribution<HostContext, RenderResult> = Readonly<{
   id: string;
   order?: number;
@@ -12,18 +21,11 @@ export type FilenameActionContribution<HostContext, RenderResult> = Readonly<{
   isAvailable?: (context: HostContext) => boolean;
   render: (context: HostContext) => RenderResult;
   /**
-   * Replaces the Save button's icon and "Save" text while it returns a value
-   * (null keeps both), so a host can make the button itself read as the save
-   * status; it renders `SaveButtonIcon` to keep the icon agreeing with its text.
-   * The first available contribution that returns a value wins.
+   * Renders the Save button: `button()` is the bar's own, which says what is true of the document, and `button(words)`
+   * the same button where the host knows more. Null for no Save button at all, in a host state where another control
+   * owns the decision (a conflict bar). The first available contribution with it wins.
    */
-  renderSaveLabel?: (context: HostContext) => RenderResult | null;
-  /**
-   * Renders the Save button (`button`, label included) or, by returning null,
-   * no Save button at all: for a host state where another control owns the
-   * decision (a conflict bar). The first available contribution with it wins.
-   */
-  renderSaveButton?: (context: HostContext, button: RenderResult) => RenderResult | null;
+  renderSaveButton?: (context: HostContext, button: (words?: SaveButtonWords | null) => RenderResult) => RenderResult | null;
   /**
    * The contribution shows the model's build errors itself (a host's run control), so the bar shows no Build Error
    * chip. The list opens from the contribution by the `open-build-errors` event, with `detail.anchor` to place it.

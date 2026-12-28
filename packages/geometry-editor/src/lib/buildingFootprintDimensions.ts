@@ -21,7 +21,7 @@ export interface Vec2 {
   y: number;
 }
 
-export type FootprintDimensionMode = 'convex_mbr' | 'orthogonal_l' | 'convex_hull_fallback';
+type FootprintDimensionMode = 'convex_mbr' | 'orthogonal_l' | 'convex_hull_fallback';
 
 export interface BuildingFootprintDimensions {
   lengthM: number;

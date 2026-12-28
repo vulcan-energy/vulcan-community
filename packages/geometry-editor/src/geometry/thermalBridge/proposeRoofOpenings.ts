@@ -56,8 +56,7 @@ export function isRoofWindowOpening(el: BuildingElementTransparent): boolean {
 
   if (coords.length === 2) {
     const w = isFinitePositive(el.width) ? el.width : dist2XY(coords[0], coords[1]);
-    const h = isFinitePositive(el.height) ? el.height : 0;
-    if (w <= 0 || h <= 0) return false;
+    if (w <= 0 || !isFinitePositive(el.height)) return false;
   } else if (!isFinitePositive(el.area) && (!isFinitePositive(el.width) || !isFinitePositive(el.height))) {
     return false;
   }
@@ -233,7 +232,9 @@ export function proposeRoofOpeningThermalBridges(
     const zSill = zBottomM;
     const geomWidthM = roundToTwoDecimals(dist2XY(p0, p1));
     const width = typeof t.width === 'number' && t.width > 0 ? t.width : geomWidthM;
-    const height = typeof t.height === 'number' && t.height > 0 ? t.height : 0;
+    // isRoofWindowOpening passes a 2-point opening only with a height.
+    if (!isFinitePositive(t.height)) continue;
+    const height = t.height;
     const zTop = zSill + height;
 
     const sillA = { x: p0.x, y: p0.y, z: zSill };

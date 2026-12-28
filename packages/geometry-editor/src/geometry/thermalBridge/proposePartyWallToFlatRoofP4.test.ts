@@ -48,4 +48,12 @@ describe('proposePartyWallToFlatRoofP4ThermalBridges', () => {
     expect(p.some((x) => x.edgeRole === 'party_wall_to_flat_roof' && x.junctionCode === 'P4')).toBe(true);
     expect(p.find((x) => x.edgeRole === 'party_wall_to_flat_roof')!.hostElementIds).toEqual(['roof-flat', 'pw']);
   });
+
+  // No other test has one party wall that ends at the deck and one that starts there.
+  it('gives one length to party walls of two storeys at the deck', () => {
+    const roof = { ...flatRoofRect, base_height: 3 };
+    const propose = (...walls: object[]) => proposePartyWallToFlatRoofP4ThermalBridges([roof, ...walls] as Element[]);
+    const deckM = propose({ ...partyOnLeftEdge, height: 6 })[0]!.coordinates[0]!.z;
+    expect(propose({ ...partyOnLeftEdge, id: 'upper', base_height: deckM }, { ...partyOnLeftEdge, height: deckM }).map((row) => row.openingId)).toEqual(['pw']);
+  });
 });

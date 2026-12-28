@@ -29,9 +29,9 @@ import { fieldLabel, valueLabel } from '../../lib/fieldPresentation';
 const LIGHTING_ENTRY_MODE_KEY = '_lighting_entry_mode';
 const LIGHTING_GRADE_KEY = '_lighting_grade';
 const LIGHTING_LAMP_TYPE_KEY = '_lighting_lamp_type';
-export type LightingEntryMode = 'guided' | 'detailed';
-export type LightingGrade = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'unknown';
-export type LightingLampType = 'Linear fluorescent' | 'LED' | 'Halogen LV' | 'Halogen' | 'Incandescent' | 'CFL';
+type LightingEntryMode = 'guided' | 'detailed';
+type LightingGrade = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'unknown';
+type LightingLampType = 'Linear fluorescent' | 'LED' | 'Halogen LV' | 'Halogen' | 'Incandescent' | 'CFL';
 const LIGHTING_GRADE_TO_EFFICACY: Record<LightingGrade, number | undefined> = {
   A: 210,
   B: 185,
@@ -254,7 +254,7 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
       lightingLampType, setLightingLampType,
       efficacyInput, countInput, powerInput,
     } = state;
-    const { elementType, fieldUnit, renderFieldLabel, registerBaseFieldRefs, selection, getElementById, commitExistingElementDraft } = ctx;
+    const { elementType, fieldUnit, fieldId, renderFieldLabel, registerBaseFieldRefs, selection, getElementById, commitExistingElementDraft } = ctx;
 
     const applyGuidedLightingSelection = (
       grade: LightingGrade,
@@ -329,9 +329,10 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
             options={[{ value: 'guided', label: 'Guided' }, { value: 'detailed', label: 'Detailed' }]}
           />
         </div>
-        {renderFieldLabel(fieldLabel('count'), elementType, 'count')}
+        {renderFieldLabel(fieldId('count'), fieldLabel('count'), elementType, 'count')}
         <div className="element-input" ref={registerBaseFieldRefs('count')}>
           <StandardInput
+            id={fieldId('count')}
             {...numericInputProps(countInput)}
             unit={fieldUnit('count')}
             required
@@ -341,9 +342,10 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
         </div>
         {lightingEntryMode === 'guided' && (
           <>
-            {renderFieldLabel('Efficiency Grade:', elementType)}
+            {renderFieldLabel(fieldId('efficiency_grade'), 'Efficiency grade:', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('efficacy')}>
               <StandardDropdown
+                id={fieldId('efficiency_grade')}
                 value={lightingGrade}
                 onChange={(value) => applyGuidedLightingSelection(value as LightingGrade, lightingLampType)}
                 options={[
@@ -360,9 +362,10 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
                 size="md"
               />
             </div>
-            {renderFieldLabel('Lamp Type:', elementType)}
+            {renderFieldLabel(fieldId('lamp_type'), 'Lamp type:', elementType)}
             <div className="element-input">
               <StandardDropdown
+                id={fieldId('lamp_type')}
                 value={lightingLampType}
                 onChange={(value) => {
                   const nextLampType = value as LightingLampType;
@@ -384,9 +387,10 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
         )}
         {lightingEntryMode === 'detailed' && (
           <>
-            {renderFieldLabel('Efficacy (lm/W):', elementType)}
+            {renderFieldLabel(fieldId('efficacy'), 'Efficacy (lm/W):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('efficacy')}>
               <StandardInput
+                id={fieldId('efficacy')}
                 {...numericInputProps(efficacyInput)}
                 unit={fieldUnit('efficacy')}
                 required
@@ -394,9 +398,10 @@ export const lightingFormModule: ElementFormModule<LightingFormState> = {
                 size="md"
               />
             </div>
-            {renderFieldLabel('Power (W):', elementType)}
+            {renderFieldLabel(fieldId('power'), 'Power (W):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('power')}>
               <StandardInput
+                id={fieldId('power')}
                 {...numericInputProps(powerInput)}
                 unit={fieldUnit('power')}
                 required

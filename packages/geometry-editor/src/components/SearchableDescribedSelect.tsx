@@ -78,6 +78,25 @@ const focusOnMount = (node: HTMLElement | null) => node?.focus();
 const scrollActiveOptionIntoView = (node: HTMLElement | null) =>
   node?.scrollIntoView?.({ block: 'nearest' });
 
+/** Text as the search compares it: its words, with one space between them ("0.04" stays one, "50mm" is "50 mm"). */
+const searchWords = (text: string) =>
+  text.toLowerCase().replace(/[^\p{L}\p{N}.]+|\.(?!\d)/gu, ' ').replace(/(\d)(?=\p{L})/gu, '$1 ').trim();
+
+/**
+ * How well `option` matches the search: 2 with the whole phrase in its label, 1 with the phrase elsewhere or every word
+ * in any order ("lightweight plaster" finds "Plaster (Lightweight)"), 0 not. A word of one or two characters is only
+ * the start of a word of the name: a description's figures ("λ 1.13") hold most digits.
+ */
+function matchRank(option: SearchableDescribedOption, query: string): 0 | 1 | 2 {
+  const phrase = searchWords(query);
+  const name = searchWords(`${option.label} ${option.searchText || ''}`);
+  const all = `${name} ${searchWords(`${option.value} ${option.description || ''}`)}`;
+  if (` ${searchWords(option.label)}`.includes(` ${phrase}`)) return 2;
+  if (phrase.length > 2 && all.includes(phrase)) return 1;
+  // The words as typed: "35kw" is one, and can be in the description.
+  return query.split(/\s+/).map(searchWords).every((word) => (word.length > 2 ? all.includes(word) : ` ${name}`.includes(` ${word}`))) ? 1 : 0;
+}
+
 export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps> = ({
   id,
   value,
@@ -138,20 +157,19 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
     return found?.label || value || '';
   }, [allOptions, value]);
 
-  const normalizedNeedle = searchQuery.trim().toLowerCase();
+  const normalizedNeedle = searchWords(searchQuery);
 
   const filteredSections = useMemo(() => {
     if (!searchable || !normalizedNeedle) return sections;
     return sections
-      .map((s) => ({
-        ...s,
-        options: s.options.filter((o) => {
-          const hay = `${o.label} ${o.value} ${o.description || ''} ${o.searchText || ''}`.toLowerCase();
-          return hay.includes(normalizedNeedle);
-        }),
-      }))
-      .filter((s) => s.options.length > 0);
-  }, [sections, searchable, normalizedNeedle]);
+      .map((s) => {
+        const ranked = s.options.map((option) => ({ option, rank: matchRank(option, searchQuery) }))
+          .filter(({ rank }) => rank > 0).sort((a, b) => b.rank - a.rank);
+        return { ...s, options: ranked.map(({ option }) => option), rank: ranked[0]?.rank ?? 0 };
+      })
+      .filter((s) => s.rank > 0)
+      .sort((a, b) => b.rank - a.rank);
+  }, [sections, searchable, normalizedNeedle, searchQuery]);
 
   const totalFilteredCount = useMemo(
     () => filteredSections.reduce((acc, s) => acc + s.options.length, 0),
@@ -280,7 +298,7 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
     }
   }, [closeMenuToTrigger, isOpen]);
 
-  const updatePosition = () => {
+  const updatePosition = useCallback(() => {
     if (!triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
     const viewportMargin = 12;
@@ -311,7 +329,7 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
       maxHeight,
     });
     setIsPositioned(true);
-  };
+  }, [menuBoundsSelector, menuMinWidth]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -324,8 +342,7 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
       window.removeEventListener('scroll', updatePosition, true);
       window.removeEventListener('resize', updatePosition);
     };
-
-  }, [isOpen]);
+  }, [isOpen, updatePosition]);
 
   const showEmpty = displaySections.length === 0;
 
@@ -398,7 +415,6 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
                 padding: 'var(--spacing-sm) var(--spacing-lg)',
                 paddingRight: 'var(--spacing-xxxl)',
                 cursor: disabled ? 'not-allowed' : 'pointer',
-                outline: 'none',
                 transition: 'var(--transition-colors)',
                 textAlign: 'left',
                 display: 'flex',
@@ -667,6 +683,7 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
 
           {menuFooter && (
             <div
+              role="presentation"
               onMouseDown={(e) => e.stopPropagation()}
               style={{
                 borderTop: '1px solid var(--border)',

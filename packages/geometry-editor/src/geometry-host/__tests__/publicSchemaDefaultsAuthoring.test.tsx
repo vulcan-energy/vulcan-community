@@ -4,7 +4,7 @@
 import React from 'react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -12,6 +12,16 @@ import {
   type GeometryWorkspaceResourcePort,
 } from '../../../../geometry-editor-host/src/index';
 import { DefaultsEditorModal } from '../../components/DefaultsEditorModal';
+import { PageDialogs } from '../../components/PageDialogs';
+
+const DISCARD = 'Discard the changes to the defaults that are not saved?';
+/** Answers the discard question in the page's dialog. */
+async function answerDiscard(user: ReturnType<typeof userEvent.setup>, answer: 'Discard' | 'Cancel') {
+  const dialog = await screen.findByRole('dialog', { name: 'Discard changes' });
+  expect(dialog).toHaveTextContent(DISCARD);
+  await user.click(within(dialog).getByRole('button', { name: answer }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Discard changes' })).not.toBeInTheDocument());
+}
 import {
   canonicalGeometrySchemaPort,
   configureGeometrySchemaAssetSource,
@@ -82,11 +92,12 @@ describe('public schema and defaults authoring', () => {
         'BuildingElementOpaque',
       )?.properties,
     ).toHaveProperty('u_value');
+    // Integer in the FHS schema, but the converter rounds it for FHS alone (TARGET_ROUNDED_KEYS).
     expect(
       canonicalGeometrySchemaPort.getStrictestIntegerKeysForElementType(
         'OnSiteGeneration',
       ),
-    ).toContain('orientation360');
+    ).not.toContain('orientation360');
     expect(
       canonicalGeometrySchemaPort.findParameter(
         'u_value',
@@ -245,12 +256,11 @@ describe('public schema and defaults authoring', () => {
       schemaPort: canonicalGeometrySchemaPort,
       workspaceResourcePort: resources,
     });
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
-
     render(
       <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={resources}>
         <GeometryStoreProvider store={store}>
           <DefaultsEditorModal isOpen filePath="input/defaults/broken.json" onClose={vi.fn()} />
+          <PageDialogs />
         </GeometryStoreProvider>
       </GeometryEditorServicePortsProvider>,
     );
@@ -260,8 +270,8 @@ describe('public schema and defaults authoring', () => {
       target: { value: '{"Zone":{}}' },
     });
     await user.click(screen.getByRole('button', { name: /^Back to fabric defaults$/i }));
+    await answerDiscard(user, 'Discard');
 
-    expect(confirm).toHaveBeenCalledWith('Discard unsaved defaults changes?');
     expect(await screen.findByText(/Invalid JSON:/i)).toBeInTheDocument();
     expect(screen.getByText(/repair the defaults file/i)).toBeInTheDocument();
   });
@@ -307,12 +317,12 @@ describe('public schema and defaults authoring', () => {
       schemaPort: canonicalGeometrySchemaPort,
       workspaceResourcePort: resources,
     });
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
 
     render(
       <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={resources}>
         <GeometryStoreProvider store={store}>
           <DefaultsEditorModal isOpen filePath="input/defaults/editable.json" onClose={vi.fn()} />
+          <PageDialogs />
         </GeometryStoreProvider>
       </GeometryEditorServicePortsProvider>,
     );
@@ -323,17 +333,17 @@ describe('public schema and defaults authoring', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /Save fabric defaults/i })).toBeEnabled());
 
     await user.click(screen.getByRole('button', { name: /Edit full JSON/i }));
-    expect(confirm).toHaveBeenCalledWith('Discard unsaved defaults changes?');
+    await answerDiscard(user, 'Cancel');
     expect(screen.queryByRole('textbox', { name: /Defaults JSON/i })).not.toBeInTheDocument();
 
-    confirm.mockReturnValue(true);
     await user.click(screen.getByRole('button', { name: /Edit full JSON/i }));
+    await answerDiscard(user, 'Discard');
     const rawEditor = await screen.findByRole('textbox', { name: /Defaults JSON/i });
     expect(rawEditor).toHaveValue(editableDefaultsText);
 
     fireEvent.change(rawEditor, { target: { value: `${editableDefaultsText}\n` } });
     await user.click(screen.getByRole('button', { name: /^Fabric defaults$/i }));
-    expect(confirm).toHaveBeenCalledTimes(3);
+    await answerDiscard(user, 'Cancel');
   });
 
   it('confirms unsaved raw drafts before closing from the header or backdrop', async () => {
@@ -345,11 +355,11 @@ describe('public schema and defaults authoring', () => {
       workspaceResourcePort: resources,
     });
     const onClose = vi.fn();
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     render(
       <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={resources}>
         <GeometryStoreProvider store={store}>
           <DefaultsEditorModal isOpen filePath="input/defaults/editable.json" onClose={onClose} />
+          <PageDialogs />
         </GeometryStoreProvider>
       </GeometryEditorServicePortsProvider>,
     );
@@ -359,9 +369,11 @@ describe('public schema and defaults authoring', () => {
       target: { value: `${editableDefaultsText}\n` },
     });
     await user.click(screen.getByRole('button', { name: /Close modal/i }));
-    fireEvent.click(document.querySelector('.modal-backdrop')!);
+    await answerDiscard(user, 'Cancel');
+    // A real click: the press starts on the backdrop too.
+    await user.click(document.querySelector<HTMLElement>('.modal-backdrop')!);
+    await answerDiscard(user, 'Cancel');
 
-    expect(confirm).toHaveBeenCalledTimes(2);
     expect(onClose).not.toHaveBeenCalled();
   });
 

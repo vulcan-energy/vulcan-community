@@ -1,0 +1,18 @@
+/* SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors */
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+.tb-psi-empty,
+.tb-psi-total { margin: 0 0 8px; font-size: 13px; color: var(--text-secondary); }
+.tb-psi-scroll { flex: 1; min-height: 0; overflow: auto; }
+.tb-psi-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tb-psi-table :is(th, td) { padding: 5px 8px; border-bottom: 1px solid var(--border-subtle); text-align: left; }
+.tb-psi-table thead th { position: sticky; top: 0; background: var(--bg-primary); color: var(--text-secondary); white-space: nowrap; }
+.tb-psi-table .is-number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tb-psi-quiet { color: var(--text-secondary); font-weight: 400; }
+.tb-psi-table th[scope='row'] { min-width: 200px; }
+/* One line that never makes its column wider: long names are cut, the count is not, and the hint has it all. */
+.tb-psi-place { display: flex; width: 0; min-width: 100%; white-space: pre; }
+.tb-psi-place > span { overflow: hidden; text-overflow: ellipsis; }
+.tb-psi-bar { width: 30%; min-width: 60px; }
+.tb-psi-bar > div { min-width: 3px; height: 6px; border-radius: 3px; background: var(--accent-primary); }
+.tb-psi-table .tb-psi-action { width: 170px; min-width: 170px; text-align: right; }

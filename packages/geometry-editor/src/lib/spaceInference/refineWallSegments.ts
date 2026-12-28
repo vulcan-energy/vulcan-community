@@ -141,11 +141,11 @@ export function refineWallSegments(raw: WallSegment2D[], eps: number): RawSeg[] 
     const ts = collectSplitParams(s.ax, s.ay, s.bx, s.by, pts, eps * 0.5);
     const { dx, dy, L2 } = segDir(s.ax, s.ay, s.bx, s.by);
     if (L2 < MIN_SEG_LEN2) continue;
-    const segLen = Math.sqrt(L2);
     for (let k = 0; k < ts.length - 1; k++) {
       const t0 = ts[k];
       const t1 = ts[k + 1];
-      if ((t1 - t0) * segLen <= eps * 1e-3) continue;
+      // However short, a piece stays: without it the wall stops short of its corner, or of the wall that ends on it.
+      if (t1 <= t0) continue;
       const p0 = { x: s.ax + t0 * dx, y: s.ay + t0 * dy };
       const p1 = { x: s.ax + t1 * dx, y: s.ay + t1 * dy };
       refined.push({ ax: p0.x, ay: p0.y, bx: p1.x, by: p1.y });

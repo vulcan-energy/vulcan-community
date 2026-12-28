@@ -19,17 +19,41 @@ import { YesNoControl } from '../WindowDetailControls';
 import { numericInputProps, useDecimalInput } from './formPrimitives';
 import type { ElementFormModule, ElementFormStateCtx } from './types';
 import { valueLabel } from '../../lib/fieldPresentation';
+import { SourceNote } from '../FieldSource';
+import { rowDerivedDefaults } from '../../lib/systemSchemaFlatten';
+import { encodePointerToken } from '../../lib/schemaRefResolver';
 
 type HotWaterDemandElement = Extract<Element, { type: 'HotWaterDemand' }>;
 
 /** HEM's instantaneous WWHRS configurations: where the recovered heat goes. */
 const WWHRS_OPTIONS = [
   { value: '', label: 'None' },
-  { value: 'A', label: 'To the shower and the water heater (A)' },
-  { value: 'B', label: 'To the shower only (B)' },
-  { value: 'C', label: 'To the water heater only (C)' },
+  { value: 'A', label: 'To the shower and the water heater (System A)' },
+  { value: 'B', label: 'To the shower only (System B)' },
+  { value: 'C', label: 'To the water heater only (System C)' },
 ];
 type HotWaterSubcategory = '' | 'MixerShower' | 'Bath' | 'InstantElecShower' | 'OtherWaterUseDetails';
+
+/** The shower's waste water heat recovery keys in its extra_json: where the heat goes, and (HEM:FHS) its WWHRS system. */
+const WWHRS_KEYS = ['WWHRS_configuration', 'WWHRS'] as const;
+
+/** The extra_json without the shower's waste water heat recovery. */
+function withoutWwhrs(extra: Record<string, unknown>): Record<string, unknown> {
+  const rest = { ...extra };
+  for (const key of WWHRS_KEYS) delete rest[key];
+  return rest;
+}
+
+/** The model's WWHRS systems, as a shower names them: each Systems row's WWHRS key, labelled with the row's name. */
+function wwhrsSystemOptions(elementIds: readonly string[], elementsById: Record<string, Element>) {
+  return elementIds.flatMap((id) => {
+    const element = elementsById[id];
+    if (element?.type !== 'System' || element.subcategory !== 'WWHRS') return [];
+    const systems = element.extra_json?.WWHRS;
+    const keys = systems && typeof systems === 'object' && !Array.isArray(systems) ? Object.keys(systems) : [];
+    return keys.map((key) => ({ value: key, label: keys.length === 1 ? element.name || key : `${element.name}: ${key}` }));
+  });
+}
 
 export interface HotWaterDemandFormState {
   hotWaterSubcategory: HotWaterSubcategory;
@@ -82,16 +106,30 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
 
   renderPanel(state, ctx) {
     const { hotWaterSubcategory, setHotWaterSubcategory, allowLowFlowrate, setAllowLowFlowrate, sizeInput, flowrateInput, ratedPowerInput } = state;
-    const { elementType, fieldUnit, renderFieldLabel, registerBaseFieldRefs, getFieldValidationIssue, commitExistingElementDraft, hemDatabaseProducts, selection, getElementById } = ctx;
-    // HEM:EPC: a shower's waste water heat recovery is its configuration; the converter adds the
-    // WWHRS system and its HEM Database product for it.
-    const extra = (selection ? getElementById(selection.id)?.extra_json : undefined) ?? {};
+    const { elementType, fieldUnit, fieldId, renderFieldLabel, registerBaseFieldRefs, getFieldValidationIssue, commitExistingElementDraft, selection, getElementById, hidden, elementIds, elementsById } = ctx;
+    // A shower's waste water heat recovery: where the heat goes (A, B or C), and on HEM:FHS the WWHRS Systems row
+    // it uses (`builder.rs` `link_shower_wwhrs`). HEM:EPC adds the WWHRS and its HEM Database product for the
+    // configuration (`epc_mappings::map_shower_wwhrs`), so it hides the system.
+    const shower = selection ? getElementById(selection.id) : undefined;
+    const extra = shower?.extra_json ?? {};
     const wwhrs = typeof extra.WWHRS_configuration === 'string' ? extra.WWHRS_configuration : '';
+    const wwhrsSystem = typeof extra.WWHRS === 'string' ? extra.WWHRS : '';
+    const systemOptions = wwhrs && !hidden('WWHRS') ? wwhrsSystemOptions(elementIds, elementsById) : [];
+    // A stored system that no Systems row holds stays visible, so the assessor can see and change it.
+    const staleSystem = wwhrsSystem && !systemOptions.some((option) => option.value === wwhrsSystem)
+      ? [{ value: wwhrsSystem, label: `${wwhrsSystem} (not in the model)` }] : [];
+    // With one system the converter uses it for a blank choice (`link_shower_wwhrs`), so the choice shows only with two or more.
+    const chooseSystem = systemOptions.length > 1 || staleSystem.length > 0;
+    const onlySystem = wwhrs && !wwhrsSystem && shower
+      ? rowDerivedDefaults(ctx.derivedDefaults, `/HotWaterDemand/Shower/${encodePointerToken(shower.name)}`)?.WWHRS
+      : undefined;
+    const onlySystemLabel = systemOptions.find((option) => option.value === onlySystem)?.label;
     return (
       <>
-        {renderFieldLabel('Type:', elementType, 'subcategory')}
+        {renderFieldLabel(fieldId('subcategory'), 'Type:', elementType, 'subcategory')}
         <div className="element-input" ref={registerBaseFieldRefs('subcategory')}>
           <StandardDropdown
+            id={fieldId('subcategory')}
             value={hotWaterSubcategory}
             onChange={(value) => {
               const nextValue = value as HotWaterDemandElement['subcategory'];
@@ -99,6 +137,8 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
               commitExistingElementDraft({
                 subcategory: nextValue,
                 allow_low_flowrate: nextValue === 'MixerShower' ? allowLowFlowrate : undefined,
+                // Only a mixer shower takes waste water heat recovery.
+                ...(nextValue !== 'MixerShower' && WWHRS_KEYS.some((key) => key in extra) ? { extra_json: withoutWwhrs(extra) } : {}),
               });
             }}
             options={(['OtherWaterUseDetails', 'MixerShower', 'InstantElecShower', 'Bath'] as const)
@@ -110,10 +150,10 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
         {ctx.productSlots}
         {hotWaterSubcategory === 'MixerShower' && (
           <>
-            {renderFieldLabel('Air Pressure Shower?', elementType, 'allow_low_flowrate')}
+            {renderFieldLabel({ group: fieldId('allow_low_flowrate') }, 'Air pressure shower?', elementType, 'allow_low_flowrate')}
             <div className="element-input" ref={registerBaseFieldRefs('allow_low_flowrate')}>
               <YesNoControl
-                ariaLabel="Air pressure shower"
+                labelledBy={fieldId('allow_low_flowrate')}
                 value={allowLowFlowrate}
                 onChange={(airPressure) => {
                   setAllowLowFlowrate(airPressure);
@@ -121,19 +161,36 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
                 }}
               />
             </div>
-            {hemDatabaseProducts && (
+            {renderFieldLabel(fieldId('WWHRS_configuration'), 'Waste water heat recovery', elementType, 'WWHRS_configuration')}
+            <div className="element-input" ref={registerBaseFieldRefs('WWHRS_configuration')}>
+              <StandardDropdown
+                id={fieldId('WWHRS_configuration')}
+                value={wwhrs}
+                onChange={(value) => {
+                  // None clears the system with it: a system with nowhere to send the heat does nothing.
+                  const rest = value ? { ...extra } : withoutWwhrs(extra);
+                  delete rest.WWHRS_configuration;
+                  commitExistingElementDraft({ extra_json: value ? { ...rest, WWHRS_configuration: value } : rest });
+                }}
+                options={WWHRS_OPTIONS}
+                variant="ghost"
+                size="md"
+              />
+              {onlySystemLabel && <SourceNote>{`Uses ${onlySystemLabel}, the only one`}</SourceNote>}
+            </div>
+            {wwhrs && !hidden('WWHRS') && chooseSystem && (
               <>
-                {renderFieldLabel('Waste water heat recovery', elementType, 'WWHRS_configuration')}
-                <div className="element-input" ref={registerBaseFieldRefs('WWHRS_configuration')}>
+                {renderFieldLabel(fieldId('WWHRS'), 'Waste water heat recovery system', elementType, 'WWHRS')}
+                <div className="element-input" ref={registerBaseFieldRefs('WWHRS')}>
                   <StandardDropdown
-                    aria-label="Waste water heat recovery"
-                    value={wwhrs}
+                    id={fieldId('WWHRS')}
+                    value={wwhrsSystem}
                     onChange={(value) => {
                       const rest = { ...extra };
-                      delete rest.WWHRS_configuration;
-                      commitExistingElementDraft({ extra_json: value ? { ...rest, WWHRS_configuration: value } : rest });
+                      delete rest.WWHRS;
+                      commitExistingElementDraft({ extra_json: value ? { ...rest, WWHRS: value } : rest });
                     }}
-                    options={WWHRS_OPTIONS}
+                    options={[{ value: '', label: 'Choose' }, ...systemOptions, ...staleSystem]}
                     variant="ghost"
                     size="md"
                   />
@@ -144,9 +201,10 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
         )}
         {hotWaterSubcategory === 'Bath' && (
           <>
-            {renderFieldLabel('Size (L):', elementType)}
+            {renderFieldLabel(fieldId('size'), 'Size (L):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('size')}>
               <StandardInput
+                id={fieldId('size')}
                 {...numericInputProps(sizeInput)}
                 unit={fieldUnit('size')}
                 required
@@ -158,9 +216,10 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
         )}
         {(hotWaterSubcategory === 'MixerShower' || hotWaterSubcategory === 'OtherWaterUseDetails') && (
           <>
-            {renderFieldLabel('Flowrate (L/min):', elementType)}
+            {renderFieldLabel(fieldId('flowrate'), 'Flowrate (L/min):', elementType)}
             <div className="element-input" ref={registerBaseFieldRefs('flowrate')}>
               <StandardInput
+                id={fieldId('flowrate')}
                 {...numericInputProps(flowrateInput)}
                 unit={fieldUnit('flowrate')}
                 required
@@ -176,9 +235,10 @@ export const hotWaterDemandFormModule: ElementFormModule<HotWaterDemandFormState
         )}
         {hotWaterSubcategory === 'InstantElecShower' && (
           <>
-            {renderFieldLabel('Rated Power:', elementType, 'rated_power')}
+            {renderFieldLabel(fieldId('rated_power'), 'Rated power:', elementType, 'rated_power')}
             <div className="element-input" ref={registerBaseFieldRefs(['ratedPower', 'rated_power'])}>
               <StandardInput
+                id={fieldId('rated_power')}
                 {...numericInputProps(ratedPowerInput)}
                 unit={fieldUnit('rated_power')}
                 required

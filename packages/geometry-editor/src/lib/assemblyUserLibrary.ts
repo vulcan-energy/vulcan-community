@@ -7,10 +7,12 @@
  */
 
 import { openNoticeLine } from './openNoticeLine';
+import type { BundledAssemblyLibrary } from './assemblyLibrary';
 import type {
   AssemblyElementMode,
   AssemblyExample,
   AssemblyLayer,
+  AssemblyLayerSolid,
   CavityRow,
   ExternalDetailProfileLink,
   LayerMaterialProperties,
@@ -60,17 +62,32 @@ export function layersFromLibraryAssembly(
 
 const MATERIAL_PROPERTY_KEYS = ['lambda_W_mK', 'density_kg_m3', 'specific_heat_J_kg_K', 'volumetric_heat_capacity_MJ_m3K'] as const;
 
-/** A material's thermal properties, the ones it states. */
-function materialProperties(material: MaterialRow): LayerMaterialProperties {
+const OWN_MATERIAL_ID_PREFIX = 'user:mat:';
+export const isOwnMaterialId = (id: string): boolean => id.startsWith(OWN_MATERIAL_ID_PREFIX);
+
+/** The thermal properties that a material, or a layer, states. */
+function statedProperties(from: LayerMaterialProperties): LayerMaterialProperties {
   return Object.fromEntries(MATERIAL_PROPERTY_KEYS.flatMap((key) =>
-    typeof material[key] === 'number' ? [[key, material[key]]] : [])) as LayerMaterialProperties;
+    typeof from[key] === 'number' ? [[key, from[key]]] : [])) as LayerMaterialProperties;
+}
+
+/** What a layer stores of its material: its properties, and the name, category and base of an own one. */
+function materialProperties(material: MaterialRow): LayerMaterialProperties {
+  return {
+    ...statedProperties(material),
+    ...(isOwnMaterialId(material.id) ? {
+      material_name: material.name,
+      ...(material.category ? { material_category: material.category } : {}),
+      ...(material.base ? { material_base: material.base } : {}),
+    } : {}),
+  };
 }
 
 /** `row` with exactly its material's properties: a library material's replace the ones it had. */
 function withProperties<T extends LayerMaterialProperties>(row: T, material: MaterialRow | undefined): T {
   if (!material) return row;
   const out = { ...row };
-  for (const key of MATERIAL_PROPERTY_KEYS) delete out[key];
+  for (const key of [...MATERIAL_PROPERTY_KEYS, 'material_name', 'material_category', 'material_base'] as const) delete out[key];
   return { ...out, ...materialProperties(material) };
 }
 
@@ -89,6 +106,37 @@ export function withLayerMaterialProperties(
       ? { ...solid, repeatingBridges: layer.repeatingBridges.map((b) => withProperties(b, materialsById.get(b.bridgeMaterialId))) }
       : solid;
   });
+}
+
+/** The own materials that the layers and their bridges carry. */
+export function ownMaterials(layers: readonly AssemblyLayer[]): MaterialRow[] {
+  return layers.flatMap((layer) => (layer?.kind !== 'solid' ? [] : [
+    { ...layer, id: layer.materialId },
+    ...(layer.repeatingBridges ?? []).map((bridge) => ({ ...bridge, id: bridge.bridgeMaterialId })),
+  ])).flatMap((row) => {
+    const { id, material_name: name, material_category: category, material_base: base, lambda_W_mK } = row;
+    return id && isOwnMaterialId(id) && name !== undefined && lambda_W_mK !== undefined
+      ? [{ id, name, shortName: name, ...(category ? { category } : {}), ...(base ? { base } : {}), ...statedProperties(row), lambda_W_mK }] : [];
+  });
+}
+
+/** The workspace library with the own materials of `layers`: the model carries them, so each reader finds them in any workspace. */
+export function libraryWithOwnMaterials(library: BundledAssemblyLibrary, layers: readonly AssemblyLayer[]): BundledAssemblyLibrary {
+  const own = ownMaterials(layers);
+  return own.length ? { ...library, materialsById: new Map([...library.materialsById, ...own.map((m) => [m.id, m] as const)]) } : library;
+}
+
+/**
+ * The layer with an own material of these values. The id comes from all of them, so one name with two λ is two
+ * materials, and the thermal bridge calculator, which knows a material by its id, keeps them apart. A library
+ * `material` is the base of the own one, which keeps it through each later change (`materialKind`).
+ */
+export function layerWithOwnMaterial(layer: AssemblyLayerSolid, material: MaterialRow): AssemblyLayerSolid {
+  const { name, category, lambda_W_mK } = material;
+  const base = isOwnMaterialId(material.id) ? material.base : { id: material.id, lambda_W_mK };
+  const own = { name, category, base, ...statedProperties(material), lambda_W_mK };
+  const id = `${OWN_MATERIAL_ID_PREFIX}${fnv1aHex16(JSON.stringify(own))}`;
+  return withProperties({ ...layer, materialId: id }, { ...own, id, shortName: name });
 }
 
 /** `row` with its material's properties when it states none. */
@@ -141,7 +189,7 @@ export function fillLayerMaterialProperties<E extends { id: string; name?: strin
   return { changed, lines };
 }
 
-export function round6(n: number): number {
+function round6(n: number): number {
   return Math.round(n * 1e6) / 1e6;
 }
 
@@ -213,11 +261,6 @@ export function fnv1aHex16(input: string): string {
 
 export function userAssemblyIdFromCanonical(canonicalJson: string): string {
   return `user:asm:${fnv1aHex16(canonicalJson)}`;
-}
-
-export function userMaterialIdFromNameLambda(name: string, lambda_W_mK: number): string {
-  const key = `${name.trim().toLowerCase()}\0${lambda_W_mK}`;
-  return `user:mat:${fnv1aHex16(key)}`;
 }
 
 /** @deprecated Use `buildAssemblyDisplayName` from `assemblyNaming.ts`. */

@@ -47,7 +47,7 @@ F1 2,Zone 1,BuildingElementOpaque,21.20,90,8.00,2.65,0,2.65,FALSE,FALSE,,"8.000,
 F1 3,Zone 1,BuildingElementOpaque,15.90,90,6.00,2.65,0,2.65,FALSE,FALSE,,"0.000,6.000,1.000|0.000,0.000,1.000",
 Front,Zone 1,BuildingElementOpaque,2,90,1,2,0,0,FALSE,TRUE,G 0,"3.500,0.000,0.000|4.500,0.000,0.000","{""is_front_door"": true, ""u_value"": 1.5}"
 Roof S,Zone 1,BuildingElementOpaque,24.00,40,1,1,0,5.3,TRUE,FALSE,,"0.000,0.000,2.000|8.000,0.000,2.000|8.000,3.000,2.000|0.000,3.000,2.000",
-Roof N,Zone 1,BuildingElementOpaque,24.00,40,1,1,0,5.3,TRUE,FALSE,,"0.000,3.000,2.000|8.000,3.000,2.000|8.000,6.000,2.000|0.000,6.000,2.000",
+Roof N,Zone 1,BuildingElementOpaque,24.00,40,1,1,0,5.3,TRUE,FALSE,,"8.000,6.000,2.000|0.000,6.000,2.000|0.000,3.000,2.000|8.000,3.000,2.000",
 Ext roof,Zone 1,BuildingElementOpaque,12.00,0,1,1,0,2.65,FALSE,FALSE,,"0.000,6.000,1.000|4.000,6.000,1.000|4.000,9.000,1.000|0.000,9.000,1.000","{""u_value"": 0.3}"
 
 Window Elements,,,,
@@ -84,12 +84,12 @@ Background Vent 4,Vents,,,,1.5,30,90,90,,"-25.700,-2.080,0.000","{}"
 Centralised Continuous MEV,MechanicalVentilation,,,,,,,,Centralised continuous MEV,"-29.086,1.835,0.000","{""EnergySupply"":""mains elec"",""design_outdoor_air_flow_rate"":120,""SFP"":0.15,""design_zone_cooling_covered_by_mech_vent"":3.4,""design_zone_heating_covered_by_mech_vent"":1,""position_exhaust"":{""mid_height_air_flow_path"":1.5,""orientation360"":180,""pitch"":90}}"
 
 Wet Emitters,,,,,,,,,
-Name,Zone,Type,subcategory,area,unit_number,coords,extra_json
-Radiator GF A,Zone 1,WetEmitter,radiator,,1,"-28.700,0.300,0.000|-27.260,0.300,0.000","{""product_id"":650047,""c_per_m"":0.0112,""length"":1.44,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}"
-Radiator GF B,Zone 1,WetEmitter,radiator,,1,"-28.160,-4.400,0.000|-26.720,-4.400,0.000","{""product_id"":650047,""c_per_m"":0.0112,""length"":1.44,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}"
-Radiator,Zone 1,WetEmitter,radiator,,1,"-27.757,-6.174,1.000|-26.317,-6.174,1.000","{""product_id"":650047,""c_per_m"":0.0112,""length"":1.44,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}"
-Radiator 1,Zone 1,WetEmitter,radiator,,1,"-27.657,-0.715,1.000|-26.217,-0.715,1.000","{""product_id"":650047,""c_per_m"":0.0112,""length"":1.44,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}"
-Radiator 1 1,Zone 1,WetEmitter,radiator,,1,"-27.037,-1.375,1.000|-26.456,-1.375,1.000","{""product_id"":650047,""c_per_m"":0.0112,""length"":0.58,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}"
+Name,Zone,Type,subcategory,area,unit_number,coords,extra_json,space_heat_system
+Radiator GF A,Zone 1,WetEmitter,radiator,,1,"-28.700,0.300,0.000|-27.260,0.300,0.000","{""product_id"":650047,""c_per_m"":0.0112,""length"":1.44,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}",Zone 1 radiator
+Radiator GF B,Zone 1,WetEmitter,radiator,,1,"-28.160,-4.400,0.000|-26.720,-4.400,0.000","{""product_id"":650047,""c_per_m"":0.0112,""length"":1.44,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}",Zone 1 radiator
+Radiator,Zone 1,WetEmitter,radiator,,1,"-27.757,-6.174,1.000|-26.317,-6.174,1.000","{""product_id"":650047,""c_per_m"":0.0112,""length"":1.44,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}",Zone 1 radiator
+Radiator 1,Zone 1,WetEmitter,radiator,,1,"-27.657,-0.715,1.000|-26.217,-0.715,1.000","{""product_id"":650047,""c_per_m"":0.0112,""length"":1.44,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}",Zone 1 radiator
+Radiator 1 1,Zone 1,WetEmitter,radiator,,1,"-27.037,-1.375,1.000|-26.456,-1.375,1.000","{""product_id"":650047,""c_per_m"":0.0112,""length"":0.58,""thermal_mass_per_m"":0.019,""frac_convective"":0.92,""n"":1.2}",Zone 1 radiator
 
 Appliances,,,,
 Name,Type,appliancekey,coords
@@ -109,6 +109,7 @@ Systems,,,,,,,
 Name,Zone,Type,subcategory,system_preset,coords,extra_json
 Heat Pump,Zone 1,System,HeatSourceWet,hp_large,"-29.566,3.815,0.000","{""HeatSourceWet"":{""hp"":{""EnergySupply"":""mains elec"",""backup_ctrl_type"":""TopUp"",""min_modulation_rate_35"":0.43166666667,""min_modulation_rate_55"":0.64640883978,""min_temp_diff_flow_return_for_hp_to_operate"":0,""modulating_control"":true,""power_crankcase_heater"":0.01,""power_heating_circ_pump"":0.015,""power_off"":0.007,""power_source_circ_pump"":0.01,""power_standby"":0.008,""sink_type"":""Water"",""source_type"":""OutsideAir"",""temp_lower_operating_limit"":-15,""temp_return_feed_max"":70,""test_data_EN14825"":[{""capacity"":7.08,""cop"":2.69,""design_flow_temp"":35,""temp_outlet"":34,""temp_source"":-7,""temp_test"":-7,""test_letter"":""A""},{""capacity"":5.85,""cop"":4.24,""design_flow_temp"":35,""temp_outlet"":30,""temp_source"":2,""temp_test"":2,""test_letter"":""B""},{""capacity"":3.885,""cop"":5.75,""design_flow_temp"":35,""temp_outlet"":27,""temp_source"":7,""temp_test"":7,""test_letter"":""C""},{""capacity"":3.915,""cop"":7.27,""design_flow_temp"":35,""temp_outlet"":24,""temp_source"":12,""temp_test"":12,""test_letter"":""D""},{""capacity"":7.050000000000001,""cop"":2.29,""design_flow_temp"":35,""temp_outlet"":35,""temp_source"":-10,""temp_test"":-10,""test_letter"":""F""},{""capacity"":6.75,""cop"":2.02,""design_flow_temp"":55,""temp_outlet"":52,""temp_source"":-7,""temp_test"":-7,""test_letter"":""A""},{""capacity"":6.645,""cop"":3.17,""design_flow_temp"":55,""temp_outlet"":42,""temp_source"":3,""temp_test"":2,""test_letter"":""B""},{""capacity"":5.265,""cop"":4.2,""design_flow_temp"":55,""temp_outlet"":36,""temp_source"":7,""temp_test"":7,""test_letter"":""C""},{""capacity"":4.92,""cop"":5.82,""design_flow_temp"":55,""temp_outlet"":30,""temp_source"":12,""temp_test"":12,""test_letter"":""D""},{""capacity"":6.93,""cop"":1.74,""design_flow_temp"":55,""temp_outlet"":55,""temp_source"":-10,""temp_test"":-10,""test_letter"":""F""}],""time_constant_onoff_operation"":140,""power_max_backup"":5,""type"":""HeatPump"",""var_flow_temp_ctrl_during_test"":true}},""_system_source"":""presets""}"
 Storage Tank,Zone 1,System,HotWaterSource,heat_pump_cylinder,"-29.246,-2.665,0.000","{""HotWaterSource"":{""hw cylinder"":{""type"":""StorageTank"",""volume"":200,""daily_losses"":1.6,""init_temp"":55,""ColdWaterSource"":""mains water"",""HeatSource"":{""hp"":{""type"":""HeatSourceWet"",""name"":""hp"",""temp_flow_limit_upper"":65,""heater_position"":0.1,""thermostat_position"":0.33}}}},""_system_source"":""presets""}"
+Zone 1 radiator,Zone 1,System,SpaceHeatSystem,,,"{""SpaceHeatSystem"":{""Zone 1 radiator"":{""type"":""WetDistribution"",""temp_diff_emit_dsgn"":10,""variable_flow"":true,""min_flow_rate"":3,""max_flow_rate"":18,""ecodesign_controller"":{""ecodesign_control_class"":2,""min_outdoor_temp"":-4,""max_outdoor_temp"":20,""min_flow_temp"":30},""design_flow_temp"":55,""HeatSource"":{""temp_flow_limit_upper"":65,""name"":""hp""},""Zone"":""Zone 1""}}}"
 
 Water Pipework,,,,,,,,
 Name,Type,length,location,pipework_type,coords,extra_json

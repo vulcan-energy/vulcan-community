@@ -178,7 +178,7 @@ describe('complete geometry document resource lifecycle', () => {
         return 1;
       }
 
-      override *[Symbol.iterator](): Uint8ArrayIterator<number> {
+      override *[Symbol.iterator](): ArrayIterator<number> {
         iteratorReads += 1;
         yield 9;
         yield 8;

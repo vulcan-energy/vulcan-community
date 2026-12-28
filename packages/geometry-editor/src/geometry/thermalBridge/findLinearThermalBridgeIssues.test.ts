@@ -60,6 +60,14 @@ function tbLinear(
 }
 
 describe('findLinearThermalBridgeIssues', () => {
+  it('flags a bridge with no parent when the element it joins is not in the model', () => {
+    const coords: Parameters<typeof tbLinear>[3] = [{ x: 0, y: 0, z: 1 }, { x: 1, y: 0, z: 1 }];
+    const gone = tbLinear('t1', 'E1', null, coords, { thermal_bridge_source: { host_wall_id: 'gone' } });
+    const kept = tbLinear('t2', 'E1', null, coords, { thermal_bridge_source: { host_wall_id: 'w1' } });
+    const issues = findLinearThermalBridgeIssues([wall('w1', 'Wall', 0, 0, 1, 0), gone, kept] as Element[], []);
+    expect(issues.filter((i) => i.kind === 'orphan_source_hosts_missing').map((i) => i.elementId)).toEqual(['t1']);
+  });
+
   it('flags unresolved parent', () => {
     const t = tbLinear('t1', 'E4', 'no-such-name', [
       { x: 0, y: 0, z: 0 },

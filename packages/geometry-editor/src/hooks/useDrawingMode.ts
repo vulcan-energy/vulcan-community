@@ -8,6 +8,7 @@ import type { ElementType } from '../geometry/types';
 import type { RectangleRoomSide } from '../lib/rectangleRoomSize';
 import type { GeometryCanvasLiveEdit } from '../components/canvas/canvasInteractionSession';
 import type { DrawingPreviewSignal } from '../components/canvas/drawingPreviewSignal';
+import type { RectBounds } from '../lib/labelUtils';
 
 export type DrawMode =
   | 'none'
@@ -45,7 +46,8 @@ export type PendingHostElementCreation = Readonly<{
 }>;
 
 /** A tip on the canvas after a click the tool refused, at a canvas position. */
-export type DrawingTip = { visible: boolean; text: string; position: { x: number; y: number } };
+/** `avoid`: a box on screen the message keeps clear of, as of a panel (the chip a refusal is about). */
+export type DrawingTip = { visible: boolean; text: string; position: { x: number; y: number }; avoid?: RectBounds };
 export const HIDDEN_DRAWING_TIP: DrawingTip = { visible: false, text: '', position: { x: 0, y: 0 } };
 
 export function useDrawingMode() {
@@ -89,7 +91,7 @@ export function useDrawingMode() {
 
   // Element preset state – selected preset filename ('' = none) and its loaded data
   const [drawPreset, setDrawPreset] = useState<string>('');
-  const [drawPresetData, setDrawPresetData] = useState<Record<string, any> | null>(null);
+  const [drawPresetData, setDrawPresetData] = useState<Record<string, unknown> | null>(null);
 
   const resetDrawing = useCallback(() => {
     drawModeRef.current = 'none';

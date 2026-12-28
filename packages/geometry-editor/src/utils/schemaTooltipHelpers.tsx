@@ -5,6 +5,15 @@ import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { GeometrySchemaParameterInfo } from '../../../geometry-editor-host/src/schemaPort';
 
+/** A tooltip's markdown text, as every tooltip shows it. */
+export function TooltipMarkdown({ children }: { children: string }) {
+  return (
+    <div className="tooltip-markdown">
+      <ReactMarkdown>{children}</ReactMarkdown>
+    </div>
+  );
+}
+
 /**
  * Format ParameterInfo from schema into React content for tooltip display
  */
@@ -14,34 +23,15 @@ export function formatSchemaInfoForTooltip(info: GeometrySchemaParameterInfo): R
   // Description (rendered as markdown)
   if (info.description) {
     parts.push(
-      <div key="description" className="tooltip-markdown">
-        <ReactMarkdown
-          components={{
-            code: ({ inline, className, children, ...props }: any) => {
-              delete props.node;
-              if (inline) {
-                return <code className={className} {...props}>{children}</code>;
-              }
-              return (
-                <pre className={className}>
-                  <code {...props}>{children}</code>
-                </pre>
-              );
-            },
-            text: ({ children }) => <span>{children}</span>
-          }}
-        >
-          {info.description}
-        </ReactMarkdown>
-      </div>
+      <TooltipMarkdown key="description">{info.description}</TooltipMarkdown>
     );
   }
 
   // Metadata section (type, units, constraints)
   const metadata: React.ReactNode[] = [];
 
-  // Units
-  if (info.units) {
+  // Units, unless the description already says them ("… (unit: m)").
+  if (info.units && !/\(units?: /i.test(info.description ?? '')) {
     metadata.push(
       <span key="units" className="tooltip-metadata-item">
         <strong>Units:</strong> {info.units}
@@ -58,13 +48,7 @@ export function formatSchemaInfoForTooltip(info: GeometrySchemaParameterInfo): R
     if (info.constraints.max !== undefined) {
       constraintParts.push(`Max: ${info.constraints.max}`);
     }
-    if (info.constraints.enum && info.constraints.enum.length > 0) {
-      const enumPreview = info.constraints.enum.slice(0, 3).join(', ');
-      const enumSuffix = info.constraints.enum.length > 3
-        ? ` (+${info.constraints.enum.length - 3} more)`
-        : '';
-      constraintParts.push(`Values: ${enumPreview}${enumSuffix}`);
-    }
+    // Not the values of a list: the list shows them in words, and the stored ones are code names.
     if (constraintParts.length > 0) {
       metadata.push(
         <span key="constraints" className="tooltip-metadata-item">

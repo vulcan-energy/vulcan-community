@@ -101,7 +101,7 @@ describe('ThermalBridgePreview2D hit testing', () => {
     const area = screen.getByTestId('preview-hit-area');
     fireEvent.click(area, { clientX: 133, clientY: 100, button: 0 });
     expect(preview.onActivate).toHaveBeenCalledWith(['point'], { x: 133, y: 100 });
-    preview.onActivate.mockClear();
+    vi.mocked(preview.onActivate).mockClear();
     fireEvent.click(area, { clientX: 133.1, clientY: 100, button: 0 });
     expect(preview.onActivate).toHaveBeenCalledWith([], { x: 133.1, y: 100 });
   });

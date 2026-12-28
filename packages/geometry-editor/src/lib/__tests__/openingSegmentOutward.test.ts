@@ -94,15 +94,7 @@ describe('deriveWallProperties import boundary', () => {
       area: 0,
     };
 
-    expect(deriveWallProperties(wall, 30)).toEqual({
-      width: 5,
-      height: 2.4,
-      orientation360: 150,
-      area: 12,
-      perimeter: 14.8,
-      center_x: 2.5,
-      center_y: 0,
-    });
+    expect(deriveWallProperties(wall, 30)).toEqual({ width: 5, orientation360: 150 });
   });
 });
 

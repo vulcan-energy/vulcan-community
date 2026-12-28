@@ -8,7 +8,6 @@ import {
   buildTransparentOpeningNumericPatch,
   deriveTransparentOpeningDerivedValues,
 } from '../transparentOpeningDerivedFields';
-import { openAreaOf } from '../windowOpenings';
 
 const makeOpening = (
   overrides: Partial<BuildingElementTransparent> = {},
@@ -39,22 +38,15 @@ const floors: StackFloor[] = [
 ];
 
 describe('transparent opening derived fields', () => {
-  it('derives max open area from width and free-area height, capped by opening area', () => {
-    expect(openAreaOf(1.2, 1, 0.4)).toBe(0.48);
-    expect(openAreaOf(1.2, 0.3, 0.5)).toBe(0.36);
+  it('derives the mid height, never an open area: the converter reads a blank one from Approved Document O', () => {
+    expect(deriveTransparentOpeningDerivedValues(makeOpening())).toEqual({ midHeight: 1.4 });
   });
 
-  it('never rounds the open area up past the window (HEM refuses that)', () => {
-    // 1.25 × 0.9 = 1.125: to 2 decimals it was 1.13, more than the window.
-    expect(openAreaOf(1.25, 0.9, 0.9)).toBeLessThanOrEqual(1.25 * 0.9);
-    expect(deriveTransparentOpeningDerivedValues(makeOpening({ width: 1.25, height: 0.9, free_area_height: 0.9 })).maxWindowOpenArea).toBe(1.125);
-  });
-
-  it('derives transparent opening automatic values from one helper', () => {
-    expect(deriveTransparentOpeningDerivedValues(makeOpening())).toEqual({
-      midHeight: 1.4,
-      maxWindowOpenArea: 0.36,
-    });
+  it('follows the part that opens the window takes from its preset', () => {
+    // Top: 0.8 + 1.2 − 0.4 / 2 = 1.8; the store passes the followed part (`followedOpeningPartOf`).
+    expect(deriveTransparentOpeningDerivedValues(makeOpening(), {}, { openingPart: 'top' }).midHeight).toBe(1.8);
+    expect(buildTransparentOpeningNumericPatch(makeOpening({ mid_height: 1.8 }), { base_height: 1 }, { openingPart: 'top' }))
+      .toEqual({ base_height: 1, mid_height: 2 });
   });
 
   it('uses floorId when coordinates are missing for derived mid-height', () => {
@@ -102,34 +94,9 @@ describe('transparent opening derived fields', () => {
     expect(patch).toEqual({ base_height: 1 });
   });
 
-  it('updates max_window_open_area when free_area_height changes and the current value is automatic', () => {
-    const patch = buildTransparentOpeningNumericPatch(makeOpening(), { free_area_height: 0.6 });
-
-    expect(patch).toEqual({
-      free_area_height: 0.6,
-      max_window_open_area: 0.54,
-    });
-  });
-
-  it('repairs zero max_window_open_area as an unset automatic value', () => {
-    const patch = buildTransparentOpeningNumericPatch(
-      makeOpening({ max_window_open_area: 0 }),
-      { free_area_height: 0.6 },
-    );
-
-    expect(patch).toEqual({
-      free_area_height: 0.6,
-      max_window_open_area: 0.54,
-    });
-  });
-
-  it('preserves a manual max_window_open_area when free_area_height changes', () => {
-    const patch = buildTransparentOpeningNumericPatch(
-      makeOpening({ max_window_open_area: 0.5 }),
-      { free_area_height: 0.6 },
-    );
-
-    expect(patch).toEqual({ free_area_height: 0.6 });
+  it('never writes an open area when the size or free area height changes (the old width × free height rule is gone)', () => {
+    expect(buildTransparentOpeningNumericPatch(makeOpening(), { free_area_height: 0.6 })).toEqual({ free_area_height: 0.6 });
+    expect(buildTransparentOpeningNumericPatch(makeOpening({ max_window_open_area: 0 }), { width: 1.2 })).toEqual({ width: 1.2 });
   });
 
   it('uses the floor-derived base height when base_height is zero', () => {

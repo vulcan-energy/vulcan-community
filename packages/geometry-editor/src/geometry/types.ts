@@ -3,9 +3,9 @@
 
 import { ZONE_NAME_SUGGESTIONS } from './constants';
 
-export type ZoneName = typeof ZONE_NAME_SUGGESTIONS[number] | string;
+type ZoneName = typeof ZONE_NAME_SUGGESTIONS[number] | string;
 
-export type SpaceLabelSource = 'inferred' | 'manual' | 'edited_inferred';
+type SpaceLabelSource = 'inferred' | 'manual' | 'edited_inferred';
 
 /** SAP 10.2 `Built-Form` code. This is explicit assessment data, never geometry-derived. */
 export type SapBuiltFormCode = 1 | 2 | 3 | 4 | 5 | 6;
@@ -57,8 +57,10 @@ export interface Zone {
   _areaSource?: string; // Human-readable description of where the floor area came from
   _floorAreaUserOverride?: boolean; // When true, floorArea is user-set and won't auto-update from geometry
   // Metadata for derived height (used for reset-to-default UI)
-  _derivedHeight?: number; // Always-calculated height: storey heights weighted by treated floor area
-  _heightUserOverride?: boolean; // When true, height is user-set and won't auto-update from storey heights
+  _derivedHeight?: number; // Always-calculated height: the mean height of the drawing, its volume over its floor area
+  _storeyHeight?: number; // The storeys' mean height, where the space under a roof makes the drawing's another
+  _heightUserOverride?: boolean; // When true, height is user-set and won't auto-update from the drawing
+  _roofSlopes?: readonly string[]; // The heated slopes drawn by hand that its volume goes up to, by name
   // Metadata for multi-floor ground element validation
   _groundFloorLevels?: number[]; // Distinct Z-levels of BuildingElementGround elements in this zone
   /** Numeric CSV cells that held text on load, by column: saved back as typed, and blocking until the field is edited. */
@@ -140,6 +142,10 @@ export interface BaseElement {
   _heightUserOverride?: boolean;
   /** Internal UX state: window security risk was explicitly authored rather than storey-derived. */
   _windowSecurityRiskUserOverride?: boolean;
+  /** Internal UX state: the user gave this roof part's member its type, so the next draw keeps it (`typeIsTheUsers`). */
+  _typeUserOverride?: boolean;
+  /** Internal UX state: this roof's wall has a construction of its own, not its storey wall's (`roofWallConstruction.ts`). */
+  _constructionUserOverride?: boolean;
   zoneId?: string; // Made optional for global objects
   type: ElementType;
   isPlaceholder?: boolean;

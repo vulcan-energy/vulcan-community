@@ -69,7 +69,7 @@ describe('assembly library workspace resource seam', () => {
   it('loads all three assembly resources through the supplied workspace port', async () => {
     const { port } = workspaceResourcePort({
       'input/assembly_library/materials.json': JSON.stringify({
-        materials: [{ id: 'brick', name: 'Brick', lambda_W_mK: 0.77 }],
+        materials: [{ id: 'brick', name: 'Brick', lambda_W_mK: 0.77 }, { id: 'felt_amp_membrane', name: 'Felt &amp; Membrane', lambda_W_mK: 0.19 }],
         materialCategories: [{ id: 'masonry', label: 'Masonry' }],
         sourceEdition: 'test-edition',
       }),
@@ -95,6 +95,8 @@ describe('assembly library workspace resource seam', () => {
     expect(port.readText).toHaveBeenCalledWith('input/assembly_library/cavity_resistances.json');
     expect(port.readText).toHaveBeenCalledWith('input/assembly_library/assemblies.json');
     expect(library.materialsById.get('brick')?.name).toBe('Brick');
+    // A workspace's own copy can hold the HTML form that the shipped library had.
+    expect(library.materialsById.get('felt_amp_membrane')?.name).toBe('Felt & Membrane');
     expect(library.cavityResistanceByType.get('wall_cavity')).toBe(0.18);
     expect(library.examples[0]?.name).toContain('Brick');
     expect(library.sourceEdition).toBe('test-edition');
@@ -114,6 +116,7 @@ describe('assembly library workspace resource seam', () => {
     const material: MaterialRow = {
       id: 'brick',
       name: 'New brick',
+      shortName: 'Brick',
       lambda_W_mK: 0.77,
     };
     const assembly: AssemblyExample = {
